@@ -61,6 +61,100 @@ func analyze(_ module: OfflineChordAnalysis, _ url: String) -> (Any?, String?) {
   precondition(done.wait(timeout: .now() + 60) == .success, "Analysis did not settle")
   return (result, code)
 }
+
+func resampleInput(rate: Double, input: [Double], chunks: [Int] = [4096]) throws -> [Int16] {
+  var output = [Int16]()
+  var batches = [Int]()
+  let stream = ChordPCMStream(rate: rate) { samples, count in
+    precondition((1...4096).contains(count))
+    batches.append(count)
+    output.append(contentsOf: samples.prefix(count))
+  }
+  var offset = 0
+  var chunk = 0
+  while offset < input.count {
+    let end = min(input.count, offset + chunks[chunk % chunks.count])
+    for frame in offset..<end { try stream.append(input[frame]) }
+    offset = end
+    chunk += 1
+  }
+  try stream.finish()
+  precondition(output.count == Int(Double(input.count) * 16000 / rate))
+  precondition(stream.outputFrames == Int64(output.count))
+  precondition(batches.dropLast().allSatisfy { $0 == 4096 })
+  return output
+}
+
+func middleRms(_ samples: [Int16]) -> Double {
+  // Exclude filter boundaries; these fixtures contain 0.25 s of audio.
+  var energy = 0.0
+  for index in 400..<(samples.count - 400) {
+    let value = Double(samples[index])
+    energy += value * value
+  }
+  return sqrt(energy / Double(samples.count - 800))
+}
+
+func checkInputResampling() throws {
+  for rate in [8000.0, 16000, 22050, 44100, 48000, 96000, 192000, 384000,
+               44100.25, 15999.5, 16000.5, 383999.75] {
+    let input = (0..<(Int(rate / 40) + 7)).map { sin(2 * .pi * 440 * Double($0) / rate) * 12000 }
+    let output = try resampleInput(rate: rate, input: input)
+    precondition(output.max()! > 10000)
+  }
+  for rate in [8000.0, 44100, 48000, 44100.25] {
+    let input = (0..<(Int(rate / 3) + 7)).map { Double(($0 * 7919 + 12345) % 50021 - 25010) }
+    let whole = try resampleInput(rate: rate, input: input, chunks: [input.count])
+    let chunks = try resampleInput(rate: rate, input: input, chunks: [1, 17, 4096, 3, 97])
+    precondition(whole == chunks, "Input chunk boundaries changed PCM at \(rate) Hz")
+  }
+  for rate in [44100.0, 48000, 96000] {
+    for frequency in [14000.0, 15000, 18000] {
+      let input = (0..<Int(rate / 4)).map { sin(2 * .pi * frequency * Double($0) / rate) * 12000 }
+      let output = try resampleInput(rate: rate, input: input)
+      precondition(middleRms(output) < 2, "\(frequency) Hz source leaked an alias at source rate \(rate)")
+    }
+    for frequency in [3000.0, 7000] {
+      let input = (0..<Int(rate / 4)).map { sin(2 * .pi * frequency * Double($0) / rate) * 12000 }
+      let output = try resampleInput(rate: rate, input: input)
+      let gain = middleRms(output) / (12000 / sqrt(2))
+      precondition(abs(gain - 1) < 0.002, "Passband amplitude changed at \(frequency) Hz/\(rate)")
+    }
+  }
+  let integers = (0..<10017).map { Double(($0 * 7919) % 65536 - 32768) }
+  let identity = try resampleInput(rate: 16000, input: integers, chunks: [1, 4096, 7])
+  precondition(identity.indices.allSatisfy { identity[$0] == Int16(integers[$0]) })
+  let ties = try resampleInput(rate: 16000, input: [-0.5, 0.5, -32768.8, 32767.8])
+  precondition(ties == [-1, 1, -32768, 32767])
+  for rate in [8000.0, 44100, 48000, 384000, 44100.25] {
+    let length = Int(rate / 50)
+    for position in [0, length / 2 + 1, length - 1] {
+      var input = [Double](repeating: 0, count: length)
+      input[position] = 12000
+      let output = try resampleInput(rate: rate, input: input, chunks: [37, 4096, 1])
+      let peak = output.indices.max { abs(Int(output[$0])) < abs(Int(output[$1])) }!
+      let expected = min(output.count - 1, Int((Double(position) * 16000 / rate).rounded()))
+      precondition(output[peak] != 0 && abs(peak - expected) <= 1,
+                   "Impulse timing moved at \(rate) Hz: expected \(expected), found \(peak)")
+    }
+  }
+  var completedFrames = 0
+  let closed = ChordPCMStream(rate: 16000) { _, count in completedFrames += count }
+  try closed.append(1)
+  try closed.finish()
+  try closed.finish()
+  precondition(completedFrames == 1 && closed.outputFrames == 1)
+  do { try closed.append(0); fatalError("Closed input stream accepted more audio") }
+  catch { precondition((error as NSError).domain == "AudioAnalysisFailed") }
+  // The harness exposes private fields; this checks the counter boundary only,
+  // without claiming a 900 s throughput measurement on the CI host.
+  for rate in [8000.0, 44100.25, 384000] {
+    let limited = ChordPCMStream(rate: rate) { _, _ in fatalError("Overlong sample was emitted") }
+    limited.sourceFrames = Int64((rate * 900).rounded(.down))
+    do { try limited.append(0); fatalError("Input exceeded the 900 s limit") }
+    catch { precondition((error as NSError).domain == "AudioTooLong") }
+  }
+}
 '''
 checks = r'''
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -141,14 +235,8 @@ blocked.complete(["late": true], error: nil)
 do { try blocked.check(); fatalError("Late completion revived a session") }
 catch { precondition((error as NSError).domain == "Cancelled") }
 
-for rate in [8000.0, 16000, 22050, 44100, 48000, 96000, 192000, 384000] {
-  var count = 0
-  let stream = ChordPCMStream(rate: rate) { _, frames in precondition((1...4096).contains(frames)); count += frames }
-  for _ in 0..<Int(rate * 2) { try stream.append(1000) }
-  try stream.finish()
-  precondition(count == 32000 && stream.outputFrames == 32000)
-}
-print("Production Swift offline analysis passed: real stereo WAV/AAC decode and Rust core, full timeline, URI/short-file errors, Busy, cancellation, blocked-provider detachment, retry and eight sample rates.")
+try checkInputResampling()
+print("Production Swift offline analysis passed: real stereo WAV/AAC decode and Rust core, full timeline, URI/short-file errors, Busy, cancellation, blocked-provider detachment, retry; integer/noninteger sample rates, exact durations, chunk invariance, alias rejection, passband gain, 16 kHz identity, boundary impulses and input limits.")
 '''
 
 subprocess.run(["cargo", "build", "--release", "--locked", "--lib", "--manifest-path",
