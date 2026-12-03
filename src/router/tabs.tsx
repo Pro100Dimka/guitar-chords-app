@@ -113,6 +113,7 @@ const layout = StyleSheet.create({
   playSurface: { backgroundColor: palette.paper.background },
   tabButton: {
     borderRadius: 14,
+    paddingHorizontal: 0,
     paddingVertical: 4,
     justifyContent: "center",
     gap: 2
