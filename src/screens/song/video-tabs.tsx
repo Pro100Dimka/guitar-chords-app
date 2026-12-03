@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Alert,
   Linking,
+  Platform,
   StyleSheet,
   TouchableOpacity,
   View
@@ -20,12 +21,14 @@ function VideoFrame({ videoId, width }: { videoId: string; width: number }) {
   const unavailable = () => {
     if (attempt.current === generation) setFailed(true);
   };
-  if (failed || width < 200)
+  if (Platform.OS === "ios" || failed || width < 200)
     return (
       <View style={styles.failure}>
-        <Text accessibilityRole="alert" style={styles.tabText}>
-          {t("VideoUnavailable")}
-        </Text>
+        {Platform.OS !== "ios" && (
+          <Text accessibilityRole="alert" style={styles.tabText}>
+            {t("VideoUnavailable")}
+          </Text>
+        )}
         <TouchableOpacity
           accessibilityRole="link"
           style={styles.fallbackButton}
