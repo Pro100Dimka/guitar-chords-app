@@ -108,7 +108,8 @@ jobs:
               assert not entitlements.get('get-task-allow')
               assert not profile.get('ProvisionedDevices') and not profile.get('ProvisionsAllDevices')
               assert profile['ExpirationDate'] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-              identifier = str(uuid.UUID(profile['UUID'])).upper()
+              identifier = profile['UUID']
+              assert str(uuid.UUID(identifier)) == identifier.lower()
               profiles[bundle] = identifier
               for directory in ['Library/MobileDevice/Provisioning Profiles', 'Library/Developer/Xcode/UserData/Provisioning Profiles']:
                   target = Path.home() / directory / (identifier + '.mobileprovision')
