@@ -11,6 +11,7 @@ react {
 tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
     sources.exclude("__tests__/**", "scripts/**", "test-*.ts", "test-*.js")
     inputs.dir(file("../../assets"))
+    inputs.dir(file("../../src/locales"))
     inputs.files(file("../../package.json"), file("../../package-lock.json"),
         file("../../metro.config.cjs"), file("../../babel.config.cjs"))
 }
