@@ -666,7 +666,7 @@
   },
   "GuideSectionHints": {
     "tuner": "Strings, chromatic mode and tunings.",
-    "library": "Manually, from the microphone or a file.",
+    "library": "Add manually or identify with the microphone.",
     "playing": "Chords, scrolling, strumming and changes.",
     "recording": "Record, listen and export.",
     "data": "Backups and privacy.",
