@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AAB200000000000000000008 /* Notation license in Resources */ = {isa = PBXBuildFile; fileRef = AAB200000000000000000007; };
         AAC300000000000000000001 /* SongRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC300000000000000000002; };
         AAB100000000000000000001 /* PerformanceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB100000000000000000002; };
         AAB100000000000000000003 /* tuner_success.wav in Resources */ = {isa = PBXBuildFile; fileRef = AAB100000000000000000004; };
@@ -45,6 +46,7 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+        AAB200000000000000000007 /* Notation license */ = {isa = PBXFileReference; lastKnownFileType = text; name = "notation-symbols.LICENSE.txt"; path = "../assets/notation-symbols.LICENSE.txt"; sourceTree = "<group>"; };
         AAC300000000000000000002 /* SongRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongRecognition.swift; sourceTree = "<group>"; };
         AAB100000000000000000002 /* PerformanceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceAudio.swift; sourceTree = "<group>"; };
         AAB100000000000000000004 /* tuner_success.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = tuner_success.wav; path = freetune/tuner_success.wav; sourceTree = "<group>"; };
@@ -129,6 +131,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				AAB200000000000000000001 /* Manrope-Regular.ttf */,
                 AAB200000000000000000003 /* Manrope-SemiBold.ttf */,
                 AAB200000000000000000005 /* Manrope license */,
+                AAB200000000000000000007 /* Notation license */,
                 13B07FB51A68108700A75B9A /* Images.xcassets */,
 				761780EC2CA45674006654EE /* AppDelegate.swift */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
@@ -287,6 +290,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				AAB200000000000000000002 /* Manrope-Regular.ttf in Resources */,
                 AAB200000000000000000004 /* Manrope-SemiBold.ttf in Resources */,
                 AAB200000000000000000006 /* Manrope license in Resources */,
+                AAB200000000000000000008 /* Notation license in Resources */,
                 13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				1175EDDC4BD4E922B2B48DC1 /* PrivacyInfo.xcprivacy in Resources */,
 			);

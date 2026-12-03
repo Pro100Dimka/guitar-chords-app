@@ -219,6 +219,7 @@ jobs:
           else
             app="$IOS_DERIVED_DATA/Build/Products/Debug-iphonesimulator/freetune.app"
           fi
+          test -s "$app/notation-symbols.LICENSE.txt"
           test ! -e "$app/PlugIns/PlaybackBroadcast.appex"
           test ! -e "$app/PlugIns/RecognitionControl.appex"
           python3 - "$app" <<'PY'
