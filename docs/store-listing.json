@@ -57,6 +57,7 @@
   "google_play_app_id": "4974569608372443306",
   "app_store": {
     "status": "prepared_locally_not_submitted",
+    "sku": "freetune-ios",
     "bundle_id": "com.freetune",
     "extension_bundle_id": "com.freetune.RecognitionControl",
     "version": "1.0",
@@ -65,6 +66,9 @@
     "primary_category": "MUSIC",
     "secondary_category": "EDUCATION",
     "price": "Free",
+    "copyright": "2026 Dmytro Andreiev",
+    "release_mode": "MANUAL",
+    "sign_in_required": false,
     "device_family": "iPhone",
     "minimum_ios": "15.1",
     "privacy_url": "https://pro100dimka.github.io/guitar-chords-app/privacy.html",
@@ -92,14 +96,58 @@
         "description": "Налаштуйте гітару. Знайдіть акорди. Грайте частіше.\n\nFreeTune поєднує гітарний тюнер, довідник акордів та особистий пісенник на вашому iPhone.\n\nНАЛАШТУЙТЕ ГІТАРУ\nГітарний і хроматичний тюнери працюють через мікрофон. Обирайте готові строї, зберігайте власні, змінюйте калібрування й слухайте опорні ноти. Для налаштування інтернет не потрібен.\n\nГРАЙТЕ ТА ПРАКТИКУЙТЕСЯ\nВивчайте аплікатури по грифу. Слухайте акорди й окремі струни, пробуйте бої та перебори, тримайте темп із метрономом. Займайтеся на зручній швидкості.\n\nЗБЕРІТЬ ВЛАСНИЙ ПІСЕННИК\nДодавайте свої тексти й акорди. Зберігайте обране, транспонуйте, задавайте каподастр і вмикайте автопрокрутку. Працюйте з табулатурами та прослуховуйте власні аранжування.\n\nСЛУХАЙТЕ СВІЙ ПРОГРЕС\nЗаписуйте виконання, переслуховуйте й експортуйте вдалі дублі. Записи залишаються на пристрої, доки ви самі не вирішите ними поділитися. Вони не входять до резервної копії бібліотеки: експортуйте важливі дублі окремо.\n\nЗНАЙДІТЬ ПІСНЮ\nВикористовуйте розпізнавання музики з мікрофона. Онлайн-сервіси допомагають знайти відомості про пісню, обкладинку, текст та акорди. Результат залежить від пісні й доступності сервісу; збіг не гарантується.\n\nОсновні функції налаштування, збережені пісні та практика працюють офлайн. Без обов'язкової реєстрації та платного розблокування. Інтерфейс та інструкція з пошуком доступні українською, англійською та російською.\n\nМікрофон потрібен для звукового вводу. Онлайн-пошук і відео потребують інтернету. Відкриті вами відео можуть містити рекламу YouTube. Пісні додаєте ви: вбудованого ліцензованого каталогу комерційних текстів немає.\n\nПідтримка: pro100dimka.and@gmail.com"
       }
     },
-    "review_notes": "No login or paid unlock is required. Open Tuner and allow microphone access to tune an instrument. In Play, tap strings or chords and start a rhythm or the metronome. Add a song manually in the library to test editing, transposition and scrolling. Recognition uses online services and requires network access; permission denial must leave manual entry available. Recordings remain local and are exported separately from library backups. YouTube videos load only after the user chooses to show videos. On iOS 18+, the RecognitionControl extension offers a Control Center action and Live Activity for recognition. Test this on a physical iPhone before submission. The optional consumable tip product freetune_support does not unlock any functionality; its App Store configuration and sandbox verification are still pending.",
+    "review_notes": "No login or paid unlock is required. Open Tuner and allow microphone access to tune an instrument. In Play, tap strings or chords and start a rhythm or the metronome. Add a song manually in Library to test editing, transposition and scrolling. Example chord sequence: Am, C, G, Em. Recognition uses online services and requires network access; a match or available lyrics is not guaranteed. Manual song entry is available without microphone access. Record a short performance from the song recording panel, stop it, wait for processing and play or export the take. Recordings remain local and are exported separately from library backups. YouTube videos load only after the user chooses to show videos. The iOS 18+ RecognitionControl extension provides a Control Center action for recognition, with progress shown in a Live Activity. Background audio supports a user-initiated recognition session. The consumable tip product freetune_support is voluntary, repeatable and does not unlock functionality. Support: pro100dimka.and@gmail.com.",
+    "testflight": {
+      "feedback_email": "pro100dimka.and@gmail.com",
+      "description": "FreeTune is a guitar tuner, chord reference and personal songbook for iPhone. Tune offline, play strings and rhythms, practise chord changes, edit tablature and record your progress. No sign-in is required.",
+      "what_to_test": "Check cold start and touch-to-sound response with the phone speaker first, then your headphones. Test tuner pitch, chord and rhythm playback, recording, interruptions, background/foreground return, song editing and backup restore. Test recognition with and without network access, microphone denial, and Control Center on iOS 18+. Check English, Ukrainian and Russian layouts, large text and landscape. Send your iPhone model, iOS version, app build, audio output and reproduction steps. Use StoreKit sandbox purchases only; do not include private recordings in feedback without removing personal information."
+    },
+    "in_app_purchase": {
+      "status": "metadata_draft_not_configured_or_tested",
+      "product_id": "freetune_support",
+      "reference_name": "Support FreeTune",
+      "type": "CONSUMABLE",
+      "proposed_base_price_usd": "0.99",
+      "price_status": "proposal_only_not_published",
+      "localizations": {
+        "en-US": { "name": "Support FreeTune", "description": "An optional tip. All features stay free." },
+        "ru": { "name": "Поддержать FreeTune", "description": "Поддержка по желанию. Все функции бесплатны." },
+        "uk": { "name": "Підтримати FreeTune", "description": "Добровільна підтримка. Усі функції безплатні." }
+      },
+      "review_notes": "Open Settings and the support action. This repeatable tip does not unlock content, currency or features. Review the displayed localized StoreKit price and confirm using the store sheet. A cancelled or pending transaction must not show a success message.",
+      "prerequisites": [
+        "Account Holder completes Paid Apps Agreement, tax and banking requirements in App Store Connect.",
+        "Configure actual price and availability; capture the real support screen for IAP review.",
+        "Verify purchase, cancellation, deferred approval, retry and transaction completion in sandbox on the signed iPhone build.",
+        "Attach this first consumable to the first app-version review submission."
+      ]
+    },
+    "screenshots": {
+      "status": "capture_plan_only_no_iphone_images_yet",
+      "format": "opaque PNG, actual iOS UI, portrait",
+      "capture_sizes": [
+        { "device": "iPhone 16 Pro", "width": 1206, "height": 2622 },
+        { "device": "iPhone 16 Pro Max", "width": 1320, "height": 2868 }
+      ],
+      "presentation": "Use the existing dark and gold visual style, consistent margins and one short headline per image. Keep the real app interface readable. Capture each locale separately; do not translate UI by editing pixels or substitute Android screens.",
+      "scenes": [
+        { "id": "01-tuner", "screen": "Guitar tuner with an actual stable input note", "en-US": "Tune. Play. Make progress.", "ru": "Настройтесь на музыку", "uk": "Налаштуйтеся на музику" },
+        { "id": "02-play", "screen": "Play with Am, C, G and Em selected", "en-US": "Hear every chord", "ru": "Услышьте каждый аккорд", "uk": "Почуйте кожен акорд" },
+        { "id": "03-songbook", "screen": "Saved original practice song with visible chords", "en-US": "Your songs, close at hand", "ru": "Ваши песни всегда рядом", "uk": "Ваші пісні завжди поруч" },
+        { "id": "04-rhythm", "screen": "Rhythm preview and tempo controls", "en-US": "Find your rhythm", "ru": "Найдите свой ритм", "uk": "Знайдіть свій ритм" },
+        { "id": "05-tablature", "screen": "Original short tablature in the Play editor", "en-US": "Keep your musical ideas", "ru": "Сохраняйте музыкальные идеи", "uk": "Зберігайте музичні ідеї" },
+        { "id": "06-recording", "screen": "A completed, playable recording of the original exercise", "en-US": "Listen to your progress", "ru": "Слушайте свой прогресс", "uk": "Слухайте свій прогрес" }
+      ],
+      "inspection": "No personal library content, commercial lyrics or album artwork, notifications, automation overlays, cursor halos, debug menus or fabricated tuner/recording states. Review each final PNG at full size. App preview video is optional and not required for the first release."
+    },
     "submission_blockers": [
-      "Sign in to Apple Developer and App Store Connect; verify paid program membership, legal identity and agreements.",
+      "Wait for paid membership activation, then verify App Store Connect access. Enrollment and the membership order are already submitted; do not pay twice.",
       "Register or verify both bundle IDs and signing profiles; configure distribution signing without committing credentials.",
       "Complete Xcode 26.2 build validation, create a signed distribution archive and upload it to App Store Connect.",
       "Capture and inspect actual iPhone screenshots for each localization; Android captures are not iOS evidence.",
       "Verify tuner, sound latency, recording, audio interruptions, Control Center and optional StoreKit support on a physical iPhone.",
       "Confirm third-party data practices for recognition, lookup and embedded YouTube before submitting App Privacy and tracking declarations.",
+      "Resolve permission evidence for third-party lyric/chord sources and the direct Shazam service endpoint; online availability alone does not prove redistribution or API authorization.",
       "Complete age rating, content rights, regional compliance, review contact phone and the optional consumable product configuration.",
       "Select the processed build, complete TestFlight validation and submit the version to App Review."
     ],
@@ -107,7 +155,10 @@
       "https://developer.apple.com/support/upcoming-requirements/requirement-20260428a",
       "https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information/",
       "https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/",
-      "https://developer.apple.com/app-store/app-privacy-details/"
+      "https://developer.apple.com/app-store/app-privacy-details/",
+      "https://developer.apple.com/app-store/review/guidelines/",
+      "https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-in-app-purchase",
+      "https://developer.apple.com/help/app-store-connect/manage-app-information/set-an-app-age-rating/"
     ]
   },
   "ads_declaration": {
