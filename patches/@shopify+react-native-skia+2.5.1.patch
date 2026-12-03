@@ -1,0 +1,16 @@
+diff --git a/node_modules/@shopify/react-native-skia/android/src/main/java/com/shopify/reactnative/skia/PlatformContext.java b/node_modules/@shopify/react-native-skia/android/src/main/java/com/shopify/reactnative/skia/PlatformContext.java
+--- a/node_modules/@shopify/react-native-skia/android/src/main/java/com/shopify/reactnative/skia/PlatformContext.java
++++ b/node_modules/@shopify/react-native-skia/android/src/main/java/com/shopify/reactnative/skia/PlatformContext.java
+@@ -117,11 +117,7 @@
+ 
+     @DoNotStrip
+     public void notifyTaskReady() {
+-        if (Looper.myLooper() == Looper.getMainLooper()) {
+-            notifyTaskReadyNative();
+-        } else {
+-            mainHandler.post(this::notifyTaskReadyNative);
+-        }
++        mainHandler.post(this::notifyTaskReadyNative);
+     }
+ 
+     // Private c++ native methods

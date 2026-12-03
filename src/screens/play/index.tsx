@@ -346,20 +346,29 @@ export default function PlayGuitar() {
     performanceAudio.metronome(tempo, enabled, phase, beats);
   }, [active, metronome, tempo, beats, playing, tabOwnsAudio]);
   useEffect(() => {
-    prepared.current.clear();
-    if (!active || tabPlayback) return;
+    if (!active || tabPlayback) {
+      prepared.current.clear();
+      return;
+    }
     const controller = new AbortController();
     const notes = currentPitches.current;
     notes.forEach((midi, index) => {
-      if (previousPitches.current[index] !== midi)
+      if (previousPitches.current[index] !== midi) {
+        prepared.current.delete(
+          `440:${previousPitches.current[index]}:string${index}`
+        );
         performanceAudio.stopGuitarString(index);
+      }
     });
     previousPitches.current = notes;
     void (async () => {
       for (let index = 0; index < notes.length; index++) {
         if (controller.signal.aborted) break;
         const midi = notes[index];
-        if (midi !== null) {
+        if (
+          midi !== null &&
+          !prepared.current.has(`440:${midi}:string${index}`)
+        ) {
           await warmGuitar([midi], 440, controller.signal, index);
           if (!controller.signal.aborted)
             prepared.current.add(`440:${midi}:string${index}`);

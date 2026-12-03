@@ -155,6 +155,7 @@ internal class PlaybackAudioCapture(
 
     override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != consentRequest) return
+        if (Build.VERSION.SDK_INT < 29) { fail(IllegalStateException("PlaybackCaptureUnavailable")); return }
         context.removeActivityEventListener(this)
         if (closed.get()) return
         if (resultCode != Activity.RESULT_OK || data == null) {

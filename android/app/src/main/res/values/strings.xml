@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">freetune</string>
+    <string name="app_name" translatable="false">FreeTune</string>
     <string name="recognition_tile">Find song chords</string>
     <string name="recognition_playback_active">Listening to audio from this phone</string>
     <string name="recognition_stop">Stop</string>

@@ -49,6 +49,7 @@ jest.mock("./src/components/performance-audio", () => ({
     stopMetronomeBeats: jest.fn(),
     prepareGuitar: jest.fn(),
     preparedFingeringSupported: false,
+    sampleRate: 22050,
     prepareFingering: jest.fn().mockResolvedValue(true),
     playPreparedGuitar: jest.fn(),
     listen: () => ({ remove() {} })

@@ -88,13 +88,13 @@ jobs:
           cache-bin: false
       - name: Native host fingerprint compilation
         run: cargo test --locked --manifest-path android/song-fingerprint/Cargo.toml
+      - name: Install JS dependencies
+        run: npm ci
       - name: Deterministic capture, recording stop and audio checks
         run: |
           KOTLIN_BIN=$(readlink -f "$(command -v kotlinc)")
           pwsh ./test-native.ps1 -KotlinLib "$(dirname "$KOTLIN_BIN")/../lib" -OutputDirectory "$RUNNER_TEMP/freetune-native-checks"
           python3 android/test-playback-capture.py --kotlin-lib "$(dirname "$KOTLIN_BIN")/../lib"
-      - name: Install JS dependencies
-        run: npm ci
       - name: Compile Android Kotlin and all three Rust JNI architectures (no APK)
         working-directory: android
         run: |

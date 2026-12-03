@@ -12,6 +12,50 @@ $previousTmp = $env:TMP
 try {
     $env:TEMP = $OutputDirectory
     $env:TMP = $OutputDirectory
+    $skiaPlatform = Get-Content -LiteralPath "$PSScriptRoot/node_modules/@shopify/react-native-skia/android/src/main/java/com/shopify/reactnative/skia/PlatformContext.java" -Raw
+    $dispatch = [regex]::Match($skiaPlatform, '(?ms)^    public void notifyTaskReady\(\) \{.*?^    \}').Value
+    if (!$dispatch) { throw 'Skia main-thread dispatcher not found' }
+    $dispatchProbe = Join-Path $OutputDirectory 'SkiaDispatchCheck.java'
+    Set-Content -LiteralPath $dispatchProbe -Encoding ascii -Value @"
+import java.util.ArrayDeque;
+public class SkiaDispatchCheck {
+    static class Looper {
+        static final Looper main = new Looper();
+        static Looper current = main;
+        static Looper getMainLooper() { return main; }
+        static Looper myLooper() { return current; }
+    }
+    static class Handler {
+        final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+        void post(Runnable task) { tasks.add(task); }
+    }
+    final Handler mainHandler = new Handler();
+    boolean handlingTouch = true;
+    int renders = 0;
+    void notifyTaskReadyNative() {
+        if (handlingTouch) throw new AssertionError("Rendering blocked the input callback");
+        renders++;
+    }
+$dispatch
+    public static void main(String[] args) {
+        SkiaDispatchCheck probe = new SkiaDispatchCheck();
+        probe.notifyTaskReady();
+        if (probe.renders != 0 || probe.mainHandler.tasks.size() != 1) throw new AssertionError("Main-thread dispatch was not deferred");
+        probe.handlingTouch = false;
+        probe.mainHandler.tasks.remove().run();
+        Looper.current = new Looper();
+        probe.notifyTaskReady();
+        if (probe.renders != 1 || probe.mainHandler.tasks.size() != 1) throw new AssertionError("Worker-thread dispatch changed");
+        probe.mainHandler.tasks.remove().run();
+        if (probe.renders != 2) throw new AssertionError("Queued draw was lost");
+        System.out.println("Production Skia dispatcher defers rendering outside input callbacks and preserves worker dispatch.");
+    }
+}
+"@
+    & javac -d $OutputDirectory $dispatchProbe
+    if ($LASTEXITCODE -ne 0) { throw 'Skia dispatcher check compilation failed' }
+    & java -cp $OutputDirectory SkiaDispatchCheck
+    if ($LASTEXITCODE -ne 0) { throw 'Skia dispatcher regression check failed' }
     $standardLibrary = @(Get-ChildItem -LiteralPath $KotlinLib -Filter 'kotlin-stdlib*.jar' | Where-Object { $_.Name -match '^kotlin-stdlib(?:-\d[^/]*)?\.jar$' -and $_.Name -notmatch '-(sources|javadoc)\.jar$' })[0].FullName
     $annotations = @(Get-ChildItem -LiteralPath $KotlinLib -Filter 'annotations-*.jar')[0].FullName
     if (!$standardLibrary -or !$annotations) { throw 'Kotlin runtime or annotations JAR not found' }
@@ -51,13 +95,13 @@ try {
     if (!$instrumentLimit) { throw 'Production instrument cache limit missing' }
     $instrumentProbe = Join-Path $OutputDirectory 'InstrumentPlaybackProbe.kt'
     $instrumentMethods = @('onHostResume', 'onHostPause', 'onHostDestroy', 'invalidate', 'clearGuitars', 'stopPlayback', 'finishTakePlayback', 'playMetronomeBeat', 'stopMetronomeBeats', 'playGuitarString', 'stopGuitarString', 'playPreparedGuitar', 'replenishGuitar', 'prepareFingering') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
-    Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ("import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport com.facebook.react.bridge.Promise`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`n$instrumentLimit`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n" + ($instrumentMethods -join "`n") + "`n}")
+    Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ("import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport com.facebook.react.bridge.Promise`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`nimport InstrumentTrack as GuitarVoice`n$instrumentLimit`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n" + ($instrumentMethods -join "`n") + "`n}")
     $recognition = Get-Content -LiteralPath "$PSScriptRoot/android/app/src/main/java/com/freetune/SongRecognitionModule.kt" -Raw
     $sessionStart = $recognition.IndexOf('internal class RecognitionSession')
     if ($sessionStart -lt 0) { throw 'Recognition session class not found' }
     Set-Content -LiteralPath (Join-Path $OutputDirectory 'RecognitionSession.kt') -Encoding utf8 -Value ("package com.freetune`nimport java.util.concurrent.*`nimport java.util.concurrent.atomic.*`nimport android.os.CancellationSignal`nimport java.io.Closeable`n" + $recognition.Substring($sessionStart))
     $separator = [IO.Path]::PathSeparator
-    & java -cp "$KotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$standardLibrary$separator$annotations" -d $artifact @sources (Join-Path $OutputDirectory 'RecognitionSession.kt') $filesProbe $instrumentProbe $recorderFile "$PSScriptRoot/android/app/src/main/java/com/freetune/MicrophoneStreamModule.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/RecordingPolish.kt"
+    & java -cp "$KotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$standardLibrary$separator$annotations" -d $artifact @sources (Join-Path $OutputDirectory 'RecognitionSession.kt') $filesProbe $instrumentProbe $recorderFile "$PSScriptRoot/android/app/src/main/java/com/freetune/GuitarMixer.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/MicrophoneStreamModule.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/RecordingPolish.kt"
     if ($LASTEXITCODE -ne 0) { throw 'Kotlin compilation failed' }
     & java -cp "$artifact$separator$standardLibrary" CheckKt "$PSScriptRoot/assets/notebooks" $OutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Native regression checks failed' }

@@ -203,6 +203,27 @@ test.each(
   }
 );
 
+test.each([[32000, 46], [44100, 47], [48000, 48], [96000, 49]])(
+  "device rate %s preserves note pitch and duration",
+  (rate, midi) => {
+    const previous = performanceAudio.sampleRate;
+    performanceAudio.sampleRate = rate;
+    try {
+      const wave = prepareGuitar([midi], 437, 1);
+      const bytes = toByteArray(wave);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      expect(view.getUint32(24, true)).toBe(rate);
+      expect((bytes.length - 44) / 2 / rate).toBe(3);
+      const target = 437 * 2 ** ((midi - 69) / 12);
+      for (const [start, end] of [[0.1, 0.5], [0.7, 1.1]]) {
+        expect(Math.abs(1200 * Math.log2(pitchWindow(wave, target, start, end) / target))).toBeLessThanOrEqual(5);
+      }
+    } finally {
+      performanceAudio.sampleRate = previous;
+    }
+  }
+);
+
 describe("responsive cold guitar preparation", () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -339,6 +360,16 @@ describe("awaited native guitar preparation", () => {
     finish(true);
     await pending;
     expect(ready).toBe(true);
+  });
+
+  test("cached strings prepare immediately without waiting for another frame", async () => {
+    prepareGuitar([55], 440, 3);
+    jest.useFakeTimers();
+    jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(true);
+    const pending = warmGuitar([55], 440, new AbortController().signal, 3);
+    expect(performanceAudio.prepareFingering).toHaveBeenCalledWith("440:55:string3", "");
+    expect(jest.getTimerCount()).toBe(0);
+    await pending;
   });
 
   test("a refused native preparation does not play a missing voice or reject a fire-and-forget preview", async () => {

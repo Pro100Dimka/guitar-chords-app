@@ -1,8 +1,8 @@
 {
   "app_id": "com.freetune",
   "version": "1.0",
-  "build": 17,
-  "category": "Music & Audio / Music",
+  "build": 21,
+  "category": "Music & Audio",
   "price": "Free",
   "contact": {
     "name": "Андреев Дмитрий",
@@ -11,24 +11,24 @@
   "localizations": {
     "ru": {
       "title": "FreeTune: тюнер и аккорды",
-      "short_description": "Настраивайте гитару, храните песни, изучайте аккорды и записывайте исполнение",
-      "description": "FreeTune помогает настроить гитару и играть любимые песни.\n\n• Гитарный и хроматический тюнер, готовые и собственные строи.\n• Личная библиотека песен: текст, аккорды, обложки и ссылки на видео.\n• Аппликатуры по грифу, транспонирование и каподастр.\n• Каталог боёв с прослушиванием и практика последовательности аккордов.\n• Автопрокрутка текста и запись исполнения на устройстве.\n• Импорт TXT и ChordPro, резервная копия библиотеки.\n• Распознавание песни с микрофона или аудиофайла, поиск обложки, текста и аккордов.\n• Инструкция с поиском по вопросам и разделам.\n\nОсновные функции работают без интернета. Распознавание, поиск текста и обложек, видео и добровольная поддержка через магазин требуют подключения. Найти текст и аккорды удаётся не для каждой песни: это зависит от доступных источников. Реклама и обязательная регистрация отсутствуют.\n\nПесни добавляет пользователь. Аудиозаписи экспортируются отдельно от резервной копии библиотеки."
+      "short_description": "Тюнер для гитары, аккорды, метроном и ваши песни для ежедневной практики",
+      "description": "Настройте гитару. Найдите аккорды. Играйте чаще.\n\nFreeTune объединяет гитарный тюнер, справочник аккордов и личный песенник. Проверьте строй, потренируйте смену аккордов или откройте песню, которую хотите сыграть.\n\nНАСТРОЙТЕ ГИТАРУ\nГитарный и хроматический тюнер работают через микрофон телефона. Выбирайте готовые строи, сохраняйте свои, меняйте калибровку и слушайте опорные ноты. Для настройки интернет не нужен.\n\nИГРАЙТЕ И ПРАКТИКУЙТЕСЬ\nИзучайте аппликатуры по грифу. Слушайте аккорды и отдельные струны виртуальной гитары, пробуйте бои и переборы, держите темп с метрономом. Выбирайте удобную скорость занятий.\n\nСОБЕРИТЕ СВОЙ ПЕСЕННИК\nДобавляйте собственные тексты и аккорды или импортируйте TXT и ChordPro. Сохраняйте избранное, транспонируйте аккорды, задавайте каподастр и включайте автопрокрутку. Работайте с табулатурами и прослушивайте свои аранжировки.\n\nСЛУШАЙТЕ СВОЙ ПРОГРЕСС\nЗаписывайте исполнение на устройстве, переслушивайте и экспортируйте удачные дубли. Записи остаются на телефоне, пока вы сами не решите ими поделиться.\n\nНАЙДИТЕ ПЕСНЮ\nРаспознавайте музыку с микрофона или аудиофайла. На поддерживаемых Android можно распознать звук другого приложения после системного подтверждения. Онлайн-сервисы помогают найти сведения о песне, обложку, текст и аккорды. Результат зависит от песни и доступности сервиса; совпадение не гарантируется.\n\nОсновные функции настройки, сохранённые песни и практика работают офлайн. Без обязательной регистрации. В FreeTune нет рекламного SDK; открытые пользователем видео YouTube могут показывать рекламу YouTube. Интерфейс и инструкция с поиском доступны на русском, украинском и английском. Добровольная поддержка через Google Play не открывает и не ограничивает функции.\n\nМикрофон нужен для звукового ввода. Онлайн-поиск, видео и покупки требуют интернета. Песни добавляете вы: встроенного лицензированного каталога коммерческих текстов нет. Записи не входят в резервную копию библиотеки, экспортируйте важные дубли отдельно.\n\nПоддержка: pro100dimka.and@gmail.com"
     },
     "uk": {
       "title": "FreeTune: тюнер і акорди",
-      "short_description": "Налаштовуйте гітару, зберігайте пісні, вивчайте акорди й записуйте виконання",
-      "description": "FreeTune допомагає налаштувати гітару та грати улюблені пісні.\n\n• Гітарний і хроматичний тюнер, готові й власні строї.\n• Особиста бібліотека: текст, акорди, обкладинки й відеопосилання.\n• Аплікатури по грифу, транспонування й каподастр.\n• Каталог боїв із прослуховуванням і практика акордів пісні.\n• Автопрокрутка тексту й запис виконання на пристрої.\n• Імпорт TXT та ChordPro, резервна копія бібліотеки.\n• Розпізнавання пісні з мікрофона або аудіофайлу, пошук обкладинки, тексту й акордів.\n• Інструкція з пошуком за питаннями та розділами.\n\nОсновні функції працюють без інтернету. Розпізнавання, пошук тексту й обкладинок, відео та добровільна підтримка через магазин потребують з’єднання. Текст і акорди знаходяться не для кожної пісні: це залежить від доступних джерел. Без реклами й обов’язкової реєстрації.\n\nПісні додає користувач. Аудіозаписи експортуються окремо від резервної копії бібліотеки."
+      "short_description": "Гітарний тюнер, акорди, метроном і власний пісенник для щоденної практики",
+      "description": "Налаштуйте гітару. Знайдіть акорди. Грайте частіше.\n\nFreeTune поєднує гітарний тюнер, довідник акордів та особистий пісенник. Перевірте стрій, потренуйте зміну акордів або відкрийте пісню, яку хочете зіграти.\n\nНАЛАШТУЙТЕ ГІТАРУ\nГітарний і хроматичний тюнери працюють через мікрофон телефона. Вибирайте готові строї, зберігайте власні, змінюйте калібрування й слухайте опорні ноти. Для налаштування інтернет не потрібен.\n\nГРАЙТЕ ТА ПРАКТИКУЙТЕСЯ\nВивчайте аплікатури по грифу. Слухайте акорди й окремі струни віртуальної гітари, пробуйте бої та перебори, тримайте темп із метрономом. Обирайте зручну швидкість занять.\n\nЗБЕРІТЬ ВЛАСНИЙ ПІСЕННИК\nДодавайте свої тексти й акорди або імпортуйте TXT і ChordPro. Зберігайте обране, транспонуйте акорди, задавайте каподастр і вмикайте автопрокрутку. Працюйте з табулатурами та прослуховуйте власні аранжування.\n\nСЛУХАЙТЕ СВІЙ ПРОГРЕС\nЗаписуйте виконання на пристрої, переслуховуйте й експортуйте вдалі дублі. Записи залишаються на телефоні, доки ви самі не вирішите ними поділитися.\n\nЗНАЙДІТЬ ПІСНЮ\nРозпізнавайте музику з мікрофона або аудіофайла. На підтримуваних Android можна розпізнати звук іншого застосунку після системного підтвердження. Онлайн-сервіси допомагають знайти відомості про пісню, обкладинку, текст та акорди. Результат залежить від пісні й доступності сервісу; збіг не гарантується.\n\nОсновні функції налаштування, збережені пісні та практика працюють офлайн. Без обов’язкової реєстрації. У FreeTune немає рекламного SDK; відкриті користувачем відео YouTube можуть показувати рекламу YouTube. Інтерфейс та інструкція з пошуком доступні українською, англійською та російською. Добровільна підтримка через Google Play не відкриває й не обмежує функції.\n\nМікрофон потрібен для звукового вводу. Онлайн-пошук, відео й покупки потребують інтернету. Пісні додаєте ви: вбудованого ліцензованого каталогу комерційних текстів немає. Записи не входять до резервної копії бібліотеки, експортуйте важливі дублі окремо.\n\nПідтримка: pro100dimka.and@gmail.com"
     },
     "en": {
-      "title": "FreeTune: Tuner & Chords",
-      "short_description": "Tune your guitar, organize songs, explore chords and record your performances",
-      "description": "FreeTune helps you tune your guitar and play your favorite songs.\n\n• Guitar and chromatic tuners, preset and custom tunings.\n• Your song library with lyrics, chords, covers and video links.\n• Chord fingerings across the neck, transposition and capo settings.\n• Strumming patterns with playback and chord-sequence practice.\n• Auto-scrolling lyrics and local performance recording.\n• TXT and ChordPro import, plus library backup.\n• Identify songs from the microphone or an audio file and look up artwork, lyrics and chords.\n• A searchable guide to features and common questions.\n\nCore features work offline. Recognition, lyric and artwork lookup, videos and optional store-based developer support require an internet connection. Lyrics and chords are not available for every song and depend on external sources. No ads or mandatory account.\n\nUsers add their own songs. Export audio recordings separately from library backups."
+      "title": "FreeTune: Guitar Tuner, Chords",
+      "short_description": "Guitar tuner, chord library, metronome and songbook for your daily practice",
+      "description": "Tune your guitar. Find your chords. Make time to play.\n\nFreeTune brings a guitar tuner, chord reference and personal songbook into one place. Check your tuning, practise chord changes or open a song you want to learn.\n\nTUNE YOUR GUITAR\nGuitar and chromatic tuners use your phone microphone. Choose a preset tuning or save your own, adjust calibration and listen to reference notes. Tuning works offline.\n\nPLAY AND PRACTISE\nExplore chord fingerings across the fretboard. Hear chords and individual strings on the virtual guitar, practise strumming and fingerpicking patterns, and keep time with the metronome. Adjust tempo to work at your own pace.\n\nBUILD YOUR SONGBOOK\nAdd your own lyrics and chords or import TXT and ChordPro files. Keep favourites, transpose chords, set a capo and use auto-scroll while playing. Work with tablature and play back your arrangements.\n\nCAPTURE YOUR PROGRESS\nRecord a performance on your device, listen back and export the takes you want to keep. Recordings stay on the device unless you choose to share them.\n\nLOOK UP A SONG\nIdentify music using the microphone or an audio file. Supported Android devices can also identify audio playing in another app after system consent. Online services can help find song details, artwork, lyrics and chords. Results depend on the song and service availability; a match is not guaranteed.\n\nCore tuning, saved-song and practice features work offline. No mandatory account. FreeTune has no advertising SDK; user-opened YouTube videos may show advertising supplied by YouTube. The interface and searchable guide are available in English, Ukrainian and Russian. Optional developer support through Google Play does not unlock or restrict any feature.\n\nMicrophone access is requested for audio input. Online lookup, videos and purchases require internet access. You add your own songs; no licensed catalogue of commercial lyrics is included. Library backups do not include recordings, so export important takes separately.\n\nHelp: pro100dimka.and@gmail.com"
     }
   },
-  "privacy_url": null,
-  "support_url": null,
+  "privacy_url": "https://pro100dimka.github.io/guitar-chords-app/privacy.html",
+  "support_url": "https://pro100dimka.github.io/guitar-chords-app/support.html",
   "public_submission_ready": false,
-  "reviewer_notes": "No login is required. Microphone access is optional and used for tuning, user-started performance recording, and microphone song recognition. Android library > Add offers manual entry, microphone recognition, audio-file recognition and TXT/ChordPro import. Recognition and content lookup need a network connection; external services can be unavailable or return no match. Retrieved content is reviewed in the song form before saving. Imported and recognized chords appear above the lyrics. Tap a chord to preview fingerings. Open song settings for rhythm playback and practice. Local recording starts only on user action. Recordings are exported separately from library backups. YouTube players load only after Show videos is selected. The optional consumable freetune_support unlocks no features; its store configuration and sandbox verification remain pending. The embedded guitar bank uses owner-provided acoustic recordings, included at the owner's explicit request. No CC0 or third-party licence is claimed for these recordings. Physical-device verification and final store configuration remain required.",
+  "reviewer_notes": "No login or paid unlock is required. Optional microphone permission supports tuning, recording and recognition. Library > Add offers manual entry, TXT/ChordPro import and recognition. Android 10+ playback recognition requests system consent and uses a visible mediaProjection foreground service to read permitted audio without screen images. Cancellation stops capture. Lookup depends on external services. Recordings are local and exported separately from library backups. YouTube loads after the user chooses to show videos. Optional consumable support product: freetune_support. Billing validation and final candidate acceptance remain pending.",
   "screenshot_plan": [
     "Guitar tuner with input",
     "Chromatic tuner with input",
@@ -39,9 +39,9 @@
     "Practice",
     "Local recording list"
   ],
-  "screenshot_note": "Use actual emulator or device captures with original demonstration content. The prepared graphics use captures from the last verified emulator candidate. Current source fixes have not been packaged. Refresh and review captures against the final release candidate before submission. The review collage is not an upload screenshot. Do not include commercial song lyrics, artists or artwork without appropriate rights.",
-  "prepared_on": "2026-11-15",
-  "preparation_scope": "Listing and review materials only. No new APK or Android App Bundle created. Nothing submitted to a store.",
+  "screenshot_note": "Upload reviewed captures matching version 21, with original demonstration content. Old captures require verification before upload.",
+  "prepared_on": "2026-12-03",
+  "preparation_scope": "Google Play setup and release preparation. Production access requires closed testing with at least 12 opted-in testers for 14 continuous days.",
   "target_audience_draft": {
     "age_groups": [
       "13-15",
@@ -52,5 +52,11 @@
     "basis": "General guitar tuning and song practice for teenagers and adults. External lyrics and videos require a separate content-rating review.",
     "content_rating": "IARC questionnaire not completed; no rating assigned",
     "source": "https://support.google.com/googleplay/android-developer/answer/9867159?hl=en"
+  },
+  "default_language": "en-US",
+  "google_play_app_id": "4974569608372443306",
+  "ads_declaration": {
+    "contains_ads": true,
+    "reason": "Embedded user-selected YouTube videos can serve third-party ads; no advertising SDK is included in FreeTune."
   }
 }
