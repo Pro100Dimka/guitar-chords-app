@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       device_ipa:
-        description: Build an unsigned Release IPA for personal device signing
+        description: Build an unsigned iPhone archive and IPA for signing
         type: boolean
         default: false
       refresh_lock:
@@ -28,7 +28,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -165,28 +165,45 @@ jobs:
               exit 1
             }
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
-      - name: Build unsigned iPhone Release package
+      - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
+            -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
-              grep -n -E '(fatal )?error:|BUILD FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
+            archive > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
+              grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
             }
-          app="$IOS_DERIVED_DATA/Build/Products/Release-iphoneos/freetune.app"
+          app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           test -d "$app"
           test -s "$app/main.jsbundle"
+          test -s "$app/PrivacyInfo.xcprivacy"
+          test -s "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM/Contents/Resources/DWARF/freetune"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.freetune
           xcrun lipo "$app/freetune" -verify_arch arm64
           xcrun vtool -show-build "$app/freetune" | tee "$RUNNER_TEMP/ios-device-platform.txt"
           grep -Eq 'platform IOS$' "$RUNNER_TEMP/ios-device-platform.txt"
+          {
+            echo "source=$GITHUB_SHA"
+            echo 'signing=unsigned; distribution export and validation required'
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist"
+            xcrun dwarfdump --uuid "$app/freetune"
+            xcrun dwarfdump --uuid "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM"
+          } > "$RUNNER_TEMP/ios-release-manifest.txt"
+          ditto -c -k --keepParent "$RUNNER_TEMP/FreeTune.xcarchive" "$RUNNER_TEMP/FreeTune-unsigned-archive.zip"
+          unzip -t "$RUNNER_TEMP/FreeTune-unsigned-archive.zip" | tail -n 1
+          shasum -a 256 "$RUNNER_TEMP/FreeTune-unsigned-archive.zip"
           mkdir -p "$RUNNER_TEMP/iphone-package/Payload"
           ditto "$app" "$RUNNER_TEMP/iphone-package/Payload/freetune.app"
           cd "$RUNNER_TEMP/iphone-package"
@@ -196,17 +213,19 @@ jobs:
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Verify embedded recognition extensions
         run: |
+          set -euo pipefail
           if [ '${{ inputs.device_ipa }}' = 'true' ]; then
-            configuration=Release-iphoneos
+            app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           else
-            configuration=Debug-iphonesimulator
+            app="$IOS_DERIVED_DATA/Build/Products/Debug-iphonesimulator/freetune.app"
           fi
-          app="$IOS_DERIVED_DATA/Build/Products/$configuration/freetune.app"
           test ! -e "$app/PlugIns/PlaybackBroadcast.appex"
           for extension in RecognitionControl; do
             bundle="$app/PlugIns/$extension.appex"
             test -s "$bundle/$extension"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")" = "com.freetune.$extension"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$bundle/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
           done
       - name: Record native input identity and cache footprint
         if: ${{ success() && !inputs.refresh_lock }}
@@ -233,6 +252,8 @@ jobs:
           name: freetune-unsigned-iphone
           path: |
             ${{ runner.temp }}/FreeTune-unsigned-device.ipa
+            ${{ runner.temp }}/FreeTune-unsigned-archive.zip
+            ${{ runner.temp }}/ios-release-manifest.txt
             ${{ runner.temp }}/ios-device-platform.txt
           retention-days: 7
       - uses: actions/upload-artifact@v4

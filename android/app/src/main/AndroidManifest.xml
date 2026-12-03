@@ -2,8 +2,6 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <application
       android:name=".MainApplication"
@@ -32,7 +30,7 @@
         </intent-filter>
       </activity>
       <service android:name=".PlaybackCaptureService"
-        android:exported="false" android:foregroundServiceType="mediaProjection" />
+        android:enabled="false" android:exported="false" android:foregroundServiceType="mediaProjection" />
       <service android:name=".RecognitionTileService"
         android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
         android:icon="@drawable/ic_recognize_song" android:label="@string/recognition_tile">
