@@ -71,6 +71,7 @@ jest.mock("@react-navigation/native", () => ({
     require("react").useEffect(callback, [callback])
 }));
 jest.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: require("react-native").View,
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: jest.fn(() => ({ top: 0, bottom: 0, left: 0, right: 0 }))
 }));

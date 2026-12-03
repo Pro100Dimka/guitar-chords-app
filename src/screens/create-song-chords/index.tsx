@@ -34,6 +34,7 @@ import {
   useWindowDimensions
 } from "react-native";
 import {
+  SafeAreaProvider,
   SafeAreaView,
   useSafeAreaInsets
 } from "react-native-safe-area-context";
@@ -577,67 +578,71 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                       }, 100);
                     }}
                   >
-                    <SafeAreaView style={styles.editor}>
-                      <KeyboardAvoidingView
-                        style={styles.flex}
-                        behavior={Platform.OS === "ios" ? "padding" : "height"}
-                      >
-                        <View
-                          style={[
-                            styles.editorHeader,
-                            width > height && styles.editorHeaderCompact
-                          ]}
+                    <SafeAreaProvider>
+                      <SafeAreaView style={styles.editor}>
+                        <KeyboardAvoidingView
+                          style={styles.flex}
+                          behavior={
+                            Platform.OS === "ios" ? "padding" : "height"
+                          }
                         >
-                          <Text style={styles.editorTitle}>
-                            {t("ChordsLyrics")}
-                          </Text>
-                          <Action
-                            compact
-                            icon="arrow-collapse"
-                            label={t("CollapseEditor")}
-                            onPress={() => {
-                              Keyboard.dismiss();
-                              setEditingLyrics(false);
+                          <View
+                            style={[
+                              styles.editorHeader,
+                              width > height && styles.editorHeaderCompact
+                            ]}
+                          >
+                            <Text style={styles.editorTitle}>
+                              {t("ChordsLyrics")}
+                            </Text>
+                            <Action
+                              compact
+                              icon="arrow-collapse"
+                              label={t("CollapseEditor")}
+                              onPress={() => {
+                                Keyboard.dismiss();
+                                setEditingLyrics(false);
+                              }}
+                            />
+                          </View>
+                          <TextInput
+                            ref={lyricsInput}
+                            testID="lyrics-input"
+                            multiline
+                            disableFullscreenUI
+                            accessibilityLabel={t("ChordsLyrics")}
+                            value={lyricsDraft}
+                            editable={!formik.isSubmitting}
+                            onChangeText={(text) => {
+                              if (!formik.isSubmitting) {
+                                setLyricsDraft(text);
+                                void formik.setFieldValue(
+                                  "content",
+                                  songContentFromEditor(
+                                    formik.values.content,
+                                    text,
+                                    lyricsState.current
+                                  )
+                                );
+                              }
                             }}
+                            onBlur={() => formik.setFieldTouched("content")}
+                            placeholder={t("PasteSongHint")}
+                            placeholderTextColor={palette.glass.muted}
+                            selectionColor={palette.glass.accent}
+                            autoCorrect={false}
+                            autoCapitalize="none"
+                            keyboardAppearance="dark"
+                            textAlignVertical="top"
+                            style={[
+                              styles.lyricsText,
+                              styles.editorInput,
+                              width > height && styles.editorInputCompact
+                            ]}
                           />
-                        </View>
-                        <TextInput
-                          ref={lyricsInput}
-                          testID="lyrics-input"
-                          multiline
-                          disableFullscreenUI
-                          accessibilityLabel={t("ChordsLyrics")}
-                          value={lyricsDraft}
-                          editable={!formik.isSubmitting}
-                          onChangeText={(text) => {
-                            if (!formik.isSubmitting) {
-                              setLyricsDraft(text);
-                              void formik.setFieldValue(
-                                "content",
-                                songContentFromEditor(
-                                  formik.values.content,
-                                  text,
-                                  lyricsState.current
-                                )
-                              );
-                            }
-                          }}
-                          onBlur={() => formik.setFieldTouched("content")}
-                          placeholder={t("PasteSongHint")}
-                          placeholderTextColor={palette.glass.muted}
-                          selectionColor={palette.glass.accent}
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          keyboardAppearance="dark"
-                          textAlignVertical="top"
-                          style={[
-                            styles.lyricsText,
-                            styles.editorInput,
-                            width > height && styles.editorInputCompact
-                          ]}
-                        />
-                      </KeyboardAvoidingView>
-                    </SafeAreaView>
+                        </KeyboardAvoidingView>
+                      </SafeAreaView>
+                    </SafeAreaProvider>
                   </Modal>
                 )}
               </View>

@@ -37,6 +37,7 @@ def main():
     eligibility = next((line for line in source.splitlines() if "private var canPlayInstrument:" in line), "")
     interruption = method(source, "handleInterruption", "private") if "private func handleInterruption(" in source else ""
     foreground = method(source, "handleForeground", "private") if "private func handleForeground(" in source else ""
+    bridge_queue = next(line for line in source.splitlines() if "override var methodQueue:" in line).replace("override ", "")
     swift = r'''
 import Foundation
 typealias RCTPromiseResolveBlock = (Any?) -> Void
@@ -46,13 +47,15 @@ let AVAudioSessionInterruptionWasSuspendedKey = "suspended"
 
 struct DispatchTime {
     let seconds: Double
-    static func now() -> DispatchTime { DispatchTime(seconds: DispatchQueue.main.time) }
+    static func now() -> DispatchTime { DispatchTime(seconds: DispatchQueue.clock) }
     static func + (time: DispatchTime, delay: Double) -> DispatchTime {
         DispatchTime(seconds: time.seconds + delay)
     }
 }
 final class DispatchQueue {
     static let main = DispatchQueue()
+    static var current: DispatchQueue = main
+    static var clock = 0.0
     var time = 0.0
     private var work: [(Double, Int, () -> Void)] = []
     private var serial = 0
@@ -67,12 +70,19 @@ final class DispatchQueue {
             guard let first = work.first, first.0 <= end else { break }
             work.removeFirst()
             time = first.0
-            first.2()
+            Self.clock = time
+            async(execute: first.2)
         }
         time = end
+        Self.clock = time
     }
-    func async(execute: () -> Void) { execute() }
-    func reset() { work.removeAll(); time = 0 }
+    func async(execute: () -> Void) {
+        let previous = Self.current
+        Self.current = self
+        defer { Self.current = previous }
+        execute()
+    }
+    func reset() { work.removeAll(); time = 0; Self.clock = 0 }
 }
 final class AVAudioPlayer {
     init() {}
@@ -115,13 +125,17 @@ final class AVAudioSession {
     var category = Category.playback
     var deny = false
     var activations = 0
+    var activatedOnMain = false
     static func sharedInstance() -> AVAudioSession { instance }
     func setCategory(_ category: Category, mode: Mode, options: Set<Option>) throws {
         if deny { throw Failure.denied }
     }
     func setActive(_ active: Bool, options: SetActiveOptions = []) throws {
         if deny { throw Failure.denied }
-        if active { activations += 1 }
+        if active {
+            activations += 1
+            activatedOnMain = DispatchQueue.current === DispatchQueue.main
+        }
     }
 }
 final class UIApplication {
@@ -137,7 +151,9 @@ final class StringPlayer {
     var preparedAlternates: [String: AVAudioPlayer] = [:]
     var preparedSizes: [String: Int] = [:]
     var preparedStringOrder: [String] = []
-    let worker = DispatchQueue.main
+    let worker = DispatchQueue()
+    let control = DispatchQueue()
+    var applicationActive: Bool { UIApplication.shared.applicationState == .active }
     var guitarStrings: [Int: AVAudioPlayer] = [:]
     var stringGeneration: [Int: Int] = [:]
     var stringSessionActive = false
@@ -151,7 +167,7 @@ final class StringPlayer {
     var beatBuffers: [Int] = []
     func finishTake() { captureStops += 1 }
     func emit(_ state: String) { events.append(state) }
-''' + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
+''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }
 
 func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
@@ -166,15 +182,25 @@ func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     return (player, first, second)
 }
 
+// The real bridge queue selection must keep audio activation off main.
+do {
+    let (player, first, _) = fresh()
+    player.methodQueue.async { player.playGuitarString("first", index: 0) }
+    precondition(first.plays == 1 && !AVAudioSession.instance.activatedOnMain,
+                 "Audio session activation ran on the main queue")
+    player.methodQueue.async { player.stopPlayback() }
+    precondition(!first.isPlaying && player.guitarStrings.isEmpty)
+}
+
 // One tick at quarter BPM400 lasts 6.25ms. The command must start its voice
 // before the transport releases it; a deferred 10ms attack loses this note.
 do {
     let (player, first, _) = fresh()
     player.playGuitarString("first", index: 0)
     precondition(first.plays == 1, "A short note's attack was deferred")
-    DispatchQueue.main.advance(0.00625)
+    player.control.advance(0.00625)
     player.stopGuitarString(0)
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 1 && !first.isPlaying, "Released note started late")
     precondition(player.guitarStrings.isEmpty)
 }
@@ -185,10 +211,10 @@ do {
     player.playGuitarString("first", index: 0)
     player.stopGuitarString(0)
     precondition(first.pendingFade == 0)
-    DispatchQueue.main.advance(0.005)
+    player.control.advance(0.005)
     player.playGuitarString("first", index: 0)
     let stops = first.stops
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 2 && first.isPlaying && first.stops == stops)
     precondition(first.fades.last!.0 == 0.22 && first.fades.last!.1 == 0)
     precondition(first.pendingFade == nil, "A previous release fade was not cancelled")
@@ -201,10 +227,10 @@ do {
     player.playGuitarString("first", index: 0)
     precondition(first.plays == 2 && first.stops == 1)
     player.playGuitarString("second", index: 0)
-    DispatchQueue.main.advance(0.005)
+    player.control.advance(0.005)
     player.playGuitarString("first", index: 0)
     let stops = first.stops
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 3 && first.isPlaying && first.stops == stops)
     precondition(!second.isPlaying && player.guitarStrings[0] === first)
     precondition(AVAudioSession.instance.activations == 1)
@@ -215,7 +241,7 @@ do {
     player.playGuitarString("first", index: 0)
     player.playGuitarString("second", index: 5)
     player.stopGuitarString(0)
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(!first.isPlaying && second.isPlaying)
     precondition(player.guitarStrings[5] === second)
 }
@@ -238,7 +264,7 @@ do {
     precondition(player.guitarStrings.isEmpty && !second.isPlaying && !player.stringSessionActive)
     precondition(player.beatNodes.isEmpty && player.beatBuffers.isEmpty && player.beatEngine == nil)
     precondition(engine.stops == 1)
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(!first.isPlaying && !second.isPlaying && first.plays == 1 && second.plays == 1)
     precondition(player.events.isEmpty, "An ordinary stop must not emit an interruption")
 }
@@ -255,7 +281,7 @@ do {
     precondition(AVAudioSession.instance.activations == 0)
     AVAudioSession.instance.deny = true
     player.playGuitarString("second", index: 0)
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 0 && second.plays == 0 && player.guitarStrings.isEmpty)
 }
 // A command already queued on the native bridge must not restart guitar
@@ -265,7 +291,7 @@ do {
     for state in [UIApplication.State.inactive, .background] {
         UIApplication.shared.applicationState = state
         player.playGuitarString("first", index: 0)
-        DispatchQueue.main.advance(0.1)
+        player.control.advance(0.1)
         precondition(first.plays == 0 && player.guitarStrings.isEmpty)
         precondition(AVAudioSession.instance.activations == 0)
     }
@@ -282,10 +308,10 @@ do {
     player.handleInterruption(Notification(name: Notification.Name("interruption"), userInfo: [AVAudioSessionInterruptionTypeKey: UInt(1)]))
     precondition(player.events == ["playbackInterrupted"] && !first.isPlaying && player.captureStops == 1)
     player.playGuitarString("first", index: 0)
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 1 && player.guitarStrings.isEmpty)
     player.handleInterruption(Notification(name: Notification.Name("interruption"), userInfo: [AVAudioSessionInterruptionTypeKey: UInt(0)]))
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(first.plays == 1 && player.events == ["playbackInterrupted"] && player.captureStops == 1)
     player.playGuitarString("first", index: 0)
     precondition(first.plays == 2)
@@ -306,7 +332,7 @@ do {
     precondition(player.instrumentInterrupted && first.plays == 1)
     UIApplication.shared.applicationState = .active
     player.handleForeground()
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(!player.instrumentInterrupted && first.plays == 1 && !first.isPlaying)
     precondition(AVAudioSession.instance.activations == 1 && !player.stringSessionActive)
     AVAudioSession.instance.deny = true
@@ -322,7 +348,7 @@ do {
     let (player, first, _) = fresh()
     player.handleForeground()
     player.handleInterruption(Notification(name: Notification.Name("interruption"), userInfo: [AVAudioSessionInterruptionTypeKey: UInt(1), AVAudioSessionInterruptionWasSuspendedKey: true]))
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(!player.instrumentInterrupted && first.plays == 0)
     precondition(AVAudioSession.instance.activations == 0 && player.events == ["playbackInterrupted"])
     player.playGuitarString("first", index: 0)
@@ -340,9 +366,9 @@ do {
     let second = player.cue!
     precondition(AVAudioSession.instance.activations == 2, "Each fingering tap must reactivate the audio session")
     precondition(first !== second && first.plays == 1 && second.plays == 1)
-    DispatchQueue.main.advance(0.005)
+    player.control.advance(0.005)
     player.playPreparedGuitar("chord")
-    DispatchQueue.main.advance(0.1)
+    player.control.advance(0.1)
     precondition(player.cue === first && first.isPlaying && first.plays == 2 && !second.isPlaying)
     for index in 0..<33 {
         player.prepareFingering("note-\(index)", wave: "AAAA", resolver: { precondition($0 as? Bool == true) }, rejecter: { _, _, _ in fatalError("Preparation failed") })
