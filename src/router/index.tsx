@@ -1,4 +1,5 @@
 import { GuideArticle } from "@/screens/guide";
+import { Platform } from "react-native";
 // src/router/index.tsx
 import { createStaticNavigation, RouteProp } from "@react-navigation/native";
 import {
@@ -88,6 +89,7 @@ const RootStack = createNativeStackNavigator({
       }
     },
     recognizeSong: {
+      if: () => Platform.OS === "android",
       screen: RecognizeSong,
       linking: {
         path: "recognize/:mode",

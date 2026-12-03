@@ -95,6 +95,14 @@ describe("lyrics-only fallback", () => {
       ]
     }) as typeof fetch;
     const options = await lookupLyrics("Весна", "Скрябін");
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      expect.stringContaining("https://lrclib.net/api/search?"),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "Lrclib-App-Id": "aIszkPiSsWDCCYR24Ko5PlTod0hhUhcTMjGAuDPm7jc"
+        })
+      })
+    );
     expect(options).toHaveLength(1);
     expect(options[0].content).toBe("Рядок 1\nРядок 2");
     expect(options[0].source).toBe("LRCLIB");

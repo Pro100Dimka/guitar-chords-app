@@ -234,7 +234,7 @@ const Library: React.FC = () => {
               icon: "pencil-outline",
               onPress: () => navigation.navigate("createSong")
             },
-            ...(["android", "ios"].includes(Platform.OS)
+            ...(Platform.OS === "android"
               ? [
                   {
                     label: "AutofillRecognize",

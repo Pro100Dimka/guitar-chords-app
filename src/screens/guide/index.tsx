@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   Image,
   Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -36,7 +37,7 @@ const pictures = {
   editor: require("../../../assets/images/guide/editor.jpg"),
   record: require("../../../assets/images/guide/record.jpg")
 };
-const articles: {
+const allArticles: {
   id: string;
   section: (typeof sections)[number]["id"];
   icon: string;
@@ -111,6 +112,10 @@ const articles: {
   { id: "noMic", section: "help", icon: "microphone-off" },
   { id: "noSound", section: "help", icon: "volume-off" }
 ];
+const articles = allArticles.filter(
+  (article) =>
+    Platform.OS === "android" || !["recognize", "noLyrics"].includes(article.id)
+);
 const normalize = (value: string) =>
   value
     .toLocaleLowerCase()
@@ -378,7 +383,10 @@ export function GuideArticle() {
     );
   const key = `GuideArticles.${article.id}`;
   const steps = t(`${key}.steps`, { returnObjects: true });
-  const picture = article.picture ? pictures[article.picture] : undefined;
+  const picture =
+    article.picture && !(Platform.OS === "ios" && article.picture === "add")
+      ? pictures[article.picture]
+      : undefined;
   const imageSize = picture ? Image.resolveAssetSource(picture) : undefined;
   const imageWidth = Math.min(width - 72, 340);
   const imageHeight = imageSize

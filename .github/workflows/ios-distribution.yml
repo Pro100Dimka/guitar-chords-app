@@ -57,11 +57,10 @@ jobs:
           APPSTORE_CERTIFICATE_BASE64: ${{ secrets.APPSTORE_CERTIFICATE_BASE64 }}
           APPSTORE_CERTIFICATE_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATE_PASSWORD }}
           APPSTORE_APP_PROFILE_BASE64: ${{ secrets.APPSTORE_APP_PROFILE_BASE64 }}
-          APPSTORE_EXTENSION_PROFILE_BASE64: ${{ secrets.APPSTORE_EXTENSION_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
-          for secret in APPSTORE_CERTIFICATE_BASE64 APPSTORE_CERTIFICATE_PASSWORD APPSTORE_APP_PROFILE_BASE64 APPSTORE_EXTENSION_PROFILE_BASE64; do
+          for secret in APPSTORE_CERTIFICATE_BASE64 APPSTORE_CERTIFICATE_PASSWORD APPSTORE_APP_PROFILE_BASE64; do
             test -n "${!secret}" || { echo "Missing signing secret: $secret" >&2; exit 1; }
           done
           signing="$RUNNER_TEMP/freetune-signing"
@@ -96,7 +95,6 @@ jobs:
           profiles = {}
           for bundle, secret in {
               'com.freetune': 'APPSTORE_APP_PROFILE_BASE64',
-              'com.freetune.RecognitionControl': 'APPSTORE_EXTENSION_PROFILE_BASE64',
           }.items():
               data = base64.b64decode(os.environ[secret], validate=True)
               source = signing / (bundle + '.mobileprovision')
@@ -129,10 +127,10 @@ jobs:
           test -s "${ipas[0]}"
           ditto -x -k "${ipas[0]}" "$RUNNER_TEMP/signed-ipa"
           app="$RUNNER_TEMP/signed-ipa/Payload/freetune.app"
-          for bundle in "$app" "$app/PlugIns/RecognitionControl.appex"; do
-            codesign --verify --deep --strict "$bundle"
-            codesign -dv "$bundle" 2>&1 | grep -Fx 'TeamIdentifier=UDM787462L'
-          done
+          test ! -e "$app/PlugIns/RecognitionControl.appex"
+          test ! -e "$app/PlugIns/PlaybackBroadcast.appex"
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -Fx 'TeamIdentifier=UDM787462L'
           mkdir -p "$RUNNER_TEMP/distribution"
           cp "${ipas[0]}" "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa"
           cp "$RUNNER_TEMP/source-archive/ios-release-manifest.txt" "$RUNNER_TEMP/distribution/source-manifest.txt"

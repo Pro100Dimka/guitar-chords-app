@@ -1,5 +1,9 @@
 # iPhone song recognition
 
+The first App Store release does not include song recognition. The iOS app does not register the recognition route, native module, URL scheme or Control Center extension. The implementation below is retained for a future release after integration permissions and verification are complete.
+
+## Retained implementation
+
 Adding a song offers **Manual** and **Recognize**. Recognize starts listening immediately and opens the song form after finding its words and chords. There is no source selector or broadcast sheet. Legacy phone-audio links use the same listening action.
 
 On iOS 17 and later, `SHManagedSession` manages capture, including supported audio playing through headphones. A local `SHCustomCatalog` returns the captured query signature; the existing HTTPS recognizer identifies it. The app does not request a Shazam App ID service or App Group. On iOS 15.1 and 16, the existing microphone capture remains available and mixes with other playing audio.

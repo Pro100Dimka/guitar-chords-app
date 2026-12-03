@@ -35,7 +35,8 @@ import {
   usePreferences
 } from "./components/preferences";
 
-const linking = createRecognitionLinking();
+const linking =
+  Platform.OS === "android" ? createRecognitionLinking() : undefined;
 
 const App: FC = () => {
   const saveError = usePreferences((state) => state.saveError);

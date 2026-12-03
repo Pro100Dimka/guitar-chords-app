@@ -88,7 +88,7 @@ test.each(["Favorites", "RecentSongs"])(
 );
 
 test.each(["ios", "android"] as const)(
-  "%s offers only manual entry and unified recognition",
+  "%s offers only supported song entry methods",
   async (platform) => {
     jest.replaceProperty(Platform, "OS", platform);
     jest.mocked(getAllItems).mockResolvedValue(songs);
@@ -102,10 +102,11 @@ test.each(["ios", "android"] as const)(
           node.props.accessibilityLabel
         ) && typeof node.props.onPress === "function"
     );
-    expect(options.map((node) => node.props.accessibilityLabel)).toEqual([
-      "AddSongManual",
-      "AutofillRecognize"
-    ]);
+    expect(options.map((node) => node.props.accessibilityLabel)).toEqual(
+      platform === "android"
+        ? ["AddSongManual", "AutofillRecognize"]
+        : ["AddSongManual"]
+    );
     for (const label of [
       "AutofillRecognizeMic",
       "AutofillRecognizePlayback",
