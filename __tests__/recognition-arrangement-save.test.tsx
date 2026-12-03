@@ -23,6 +23,7 @@ import { Action } from "../src/screens/song/tools";
 import { emptyTablature } from "../src/components/tablature";
 
 jest.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: require("react-native").View,
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
 }));

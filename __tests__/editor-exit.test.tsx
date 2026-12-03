@@ -40,6 +40,7 @@ jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: String, i18n: { language: "en" } })
 }));
 jest.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: require("react-native").View,
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
 }));
