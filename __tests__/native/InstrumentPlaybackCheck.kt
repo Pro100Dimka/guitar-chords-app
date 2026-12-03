@@ -42,6 +42,7 @@ class InstrumentAudioManager {
     var abandoned = 0
     fun abandonAudioFocus(listener: Any) { abandoned++ }
 }
+class InstrumentMixer { fun close() {} }
 
 open class InstrumentModule(val context: InstrumentContext) {
     var recorder: Any? = null
@@ -51,6 +52,8 @@ open class InstrumentModule(val context: InstrumentContext) {
     var metronome: InstrumentTrack? = null
     val metronomeBeats = mutableMapOf<Int, InstrumentTrack>()
     val guitarStrings = mutableMapOf<Int, InstrumentTrack>()
+    val instrumentSampleRate = 48000
+    val guitarMixer = InstrumentMixer()
     val guitarPcm = linkedMapOf<String, ByteArray>()
     val preparedGuitars = linkedMapOf<String, InstrumentTrack>()
     val preparingGuitars = mutableSetOf<String>()
@@ -84,6 +87,7 @@ open class InstrumentModule(val context: InstrumentContext) {
 }
 
 fun main() {
+    checkGuitarMixer()
     // A callback from a released MediaPlayer may already be queued when a
     // new recording starts. It must not release the new player or emit an error.
     run {
@@ -346,4 +350,130 @@ fun main() {
         check(module.tracks.all { it.released })
     }
     println("Production Android instrument checks passed: stale lifecycle callbacks, click cache/ownership, rapid string retriggers and queued invalidate cleanup (deterministic audio/worker boundaries).")
+}
+
+private fun checkGuitarMixer() {
+    fun wave(rate: Int = 48000, frames: Int = 2048, channels: Int = 1, sample: (Int, Int) -> Int = { _, _ -> 1000 }): ByteArray {
+        val pcm = java.nio.ByteBuffer.allocate(44 + frames * channels * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        pcm.putShort(22, channels.toShort()); pcm.putInt(24, rate); pcm.putShort(34, 16)
+        for (frame in 0 until frames) for (channel in 0 until channels)
+            pcm.putShort(44 + (frame * channels + channel) * 2, sample(frame, channel).toShort())
+        return pcm.array()
+    }
+    for (invalid in listOf(ByteArray(44), wave().copyOf(47), wave(rate = 0))) {
+        check(runCatching { com.freetune.GuitarVoice(com.freetune.GuitarMix(48000), invalid) }.isFailure)
+    }
+    // Retain all twelve lookahead notes without reserving twelve hardware slots.
+    val mixer = com.freetune.GuitarMixer(48000, 256)
+    val voices = (0 until 12).map { mixer.prepare(wave()) }
+    check(android.media.AudioTrack.live.get() == 1)
+    val track = android.media.AudioTrack.instances.last()
+    check(track.chunks.isEmpty()) { "Idle preparation must not keep streaming silence" }
+    track.restoredBufferSize = track.bufferCapacityInFrames
+    voices[0].play()
+    val first = track.chunks.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: error("No guitar output")
+    if (track.bufferSizeInFrames != 512) {
+        mixer.close()
+        check(track.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        error("Automatic route recovery enlarged the low-latency buffer to ${track.bufferSizeInFrames} frames")
+    }
+    check(first.all { it == 1000.toShort() })
+    track.setBufferSizeInFrames(track.bufferCapacityInFrames)
+    track.permits.release()
+    check(track.chunks.poll(2, java.util.concurrent.TimeUnit.SECONDS) != null)
+    if (track.bufferSizeInFrames != 512) {
+        mixer.close()
+        check(track.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        error("A route change during write enlarged the audio buffer")
+    }
+    mixer.close() // also unblocks a pending write
+    check(track.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    check(android.media.AudioTrack.live.get() == 0)
+
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val notes = (0 until 6).map { com.freetune.GuitarVoice(mix, wave()).also { it.play() } }
+        val block = ShortArray(2)
+        mix.render(block)
+        check(block.toList() == listOf<Short>(6000, 6000))
+        notes[0].release()
+        mix.render(block)
+        check(block.toList() == listOf<Short>(5000, 5000)) { "Stopping one string stopped another" }
+        mix.clear()
+        com.freetune.GuitarVoice(mix, wave(channels = 2) { _, channel -> if (channel == 0) 12000 else -8000 }).play()
+        mix.render(block)
+        check(block.toList() == listOf<Short>(12000, -8000)) { "Stereo preview collapsed or swapped channels" }
+    }
+    for (rate in listOf(32000, 44100, 48000, 96000)) {
+        val mix = com.freetune.GuitarMix(rate)
+        com.freetune.GuitarVoice(mix, wave(22050, 2205) { frame, _ -> (10000 * kotlin.math.sin(2 * Math.PI * 440 * frame / 22050)).toInt() }).play()
+        val output = ShortArray((rate / 10 + 10) * 2)
+        mix.render(output)
+        val crossings = (2 until rate / 10 * 2 step 2).count { output[it - 2] <= 0 && output[it] > 0 }
+        check(crossings == 44) { "Wrong pitch at output rate $rate: $crossings cycles" }
+        check(output.takeLast(16).all { it == 0.toShort() }) { "Wrong duration at output rate $rate" }
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val note = com.freetune.GuitarVoice(mix, wave())
+        note.play(); note.fade()
+        val output = ShortArray((768 + 10) * 2)
+        mix.render(output)
+        check(output[0] == 1000.toShort() && output[1536] == 0.toShort())
+        check((2 until output.size step 2).all { output[it] <= output[it - 2] }) { "Release tail jumped upwards" }
+        repeat(20) { index ->
+            val voice = com.freetune.GuitarVoice(mix, wave(frames = 8) { frame, _ -> if (frame == 0) 1000 + index else 0 })
+            voice.play()
+            val attack = ShortArray(2)
+            mix.render(attack)
+            check(attack[0].toInt() == 1000 + index) { "Rapid attack $index was lost" }
+            voice.fade()
+        }
+        mix.clear()
+        repeat(6) { com.freetune.GuitarVoice(mix, wave { _, _ -> 30000 }).play() }
+        val loud = ShortArray(2)
+        mix.render(loud)
+        check(loud[0] == Short.MAX_VALUE) { "Mix overflow wrapped the signal" }
+        mix.clear()
+        repeat(100) {
+            com.freetune.GuitarVoice(mix, wave { _, _ -> 100 }).also { it.play(); it.fade() }
+        }
+        mix.render(loud)
+        check(loud[0].toInt() == 1400) { "Release tails grew without a bound" }
+    }
+    // Recover a lost audio route, preserving partial write offsets and one output.
+    android.media.AudioTrack.created.clear()
+    android.media.AudioTrack.failNext = android.media.AudioTrack.ERROR_DEAD_OBJECT
+    android.media.AudioTrack.maxWrite = 2
+    val recovering = com.freetune.GuitarMixer(48000, 256)
+    val voice = recovering.prepare(wave(frames = 8, channels = 2) { frame, channel -> frame * 100 + channel })
+    val old = android.media.AudioTrack.created.poll() ?: error("No initial output")
+    voice.play()
+    val replacement = android.media.AudioTrack.created.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: error("Dead output was not recreated")
+    check(old.released.count == 0L && android.media.AudioTrack.live.get() == 1)
+    repeat(8) { frame ->
+        val chunk = replacement.chunks.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: error("Missing partial write")
+        check(chunk.toList() == listOf((frame * 100).toShort(), (frame * 100 + 1).toShort()))
+        replacement.permits.release()
+    }
+    android.media.AudioTrack.maxWrite = Int.MAX_VALUE
+    replacement.underrunCount++
+    replacement.permits.release(100)
+    check(replacement.paused.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "Output did not park after the tail" }
+    check(replacement.bufferSizeInFrames > 512) { "Output did not adapt to underruns" }
+    val adaptedFrames = replacement.bufferSizeInFrames
+    replacement.chunks.clear()
+    replacement.permits.drainPermits()
+    replacement.restoredBufferSize = replacement.bufferCapacityInFrames
+    recovering.prepare(wave()).play()
+    check(replacement.chunks.poll(2, java.util.concurrent.TimeUnit.SECONDS) != null)
+    if (replacement.bufferSizeInFrames != adaptedFrames) {
+        recovering.close()
+        check(replacement.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        error("Route recovery lost the buffer adjustment for underruns")
+    }
+    recovering.close()
+    check(replacement.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    check(android.media.AudioTrack.maximumLive.get() == 1 && android.media.AudioTrack.live.get() == 0)
+    println("Guitar mixer passed: one hardware output for twelve notes, six-string mix, stereo, four output rates, 20 rapid attacks, fades, clipping, idle/close, partial writes, lost output and adaptive buffering.")
 }

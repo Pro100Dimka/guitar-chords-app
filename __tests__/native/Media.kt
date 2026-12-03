@@ -2,12 +2,72 @@ package android.media
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 class AudioFormat {
-    companion object { const val CHANNEL_IN_MONO = 1; const val ENCODING_PCM_16BIT = 2 }
+    companion object { const val CHANNEL_IN_MONO = 1; const val CHANNEL_OUT_STEREO = 12; const val ENCODING_PCM_16BIT = 2 }
     class Builder {
         fun setSampleRate(rate: Int) = this
         fun setEncoding(encoding: Int) = this
         fun setChannelMask(mask: Int) = this
         fun build() = AudioFormat()
+    }
+}
+class AudioAttributes {
+    companion object { const val USAGE_GAME = 14; const val CONTENT_TYPE_MUSIC = 2 }
+    class Builder {
+        fun setUsage(value: Int) = this
+        fun setContentType(value: Int) = this
+        fun build() = AudioAttributes()
+    }
+}
+class AudioTrack {
+    companion object {
+        const val MODE_STREAM = 1
+        const val PERFORMANCE_MODE_LOW_LATENCY = 1
+        const val WRITE_BLOCKING = 0
+        const val ERROR_DEAD_OBJECT = -6
+        val instances = java.util.concurrent.CopyOnWriteArrayList<AudioTrack>()
+        val created = java.util.concurrent.LinkedBlockingQueue<AudioTrack>()
+        val live = AtomicInteger()
+        val maximumLive = AtomicInteger()
+        var failNext = 0
+        var maxWrite = Int.MAX_VALUE
+        fun getMinBufferSize(rate: Int, channels: Int, encoding: Int) = 4096
+    }
+    class Builder {
+        fun setAudioAttributes(value: AudioAttributes) = this
+        fun setAudioFormat(value: AudioFormat) = this
+        fun setTransferMode(value: Int) = this
+        fun setBufferSizeInBytes(value: Int) = this
+        fun setPerformanceMode(value: Int) = this
+        fun build() = AudioTrack()
+    }
+    val chunks = java.util.concurrent.LinkedBlockingQueue<ShortArray>()
+    val permits = java.util.concurrent.Semaphore(0)
+    val released = CountDownLatch(1)
+    val paused = CountDownLatch(1)
+    var restoredBufferSize: Int? = null
+    @Volatile var underrunCount = 0
+    var bufferSizeInFrames = 512
+        private set
+    val bufferCapacityInFrames = 2048
+    init { instances.add(this); created.add(this); maximumLive.accumulateAndGet(live.incrementAndGet(), ::maxOf) }
+    fun setBufferSizeInFrames(frames: Int): Int { bufferSizeInFrames = minOf(frames, bufferCapacityInFrames); return bufferSizeInFrames }
+    fun play() {
+        check(released.count == 1L)
+        restoredBufferSize?.let { bufferSizeInFrames = it; restoredBufferSize = null }
+    }
+    fun write(data: ShortArray, offset: Int, count: Int, mode: Int): Int {
+        if (failNext != 0) { val result = failNext; failNext = 0; return result }
+        val size = minOf(count, maxWrite)
+        chunks.add(data.copyOfRange(offset, offset + size))
+        permits.acquire()
+        return size
+    }
+    fun pause() { permits.release(); paused.countDown() }
+    fun flush() {}
+    fun release() {
+        check(released.count == 1L) { "Hardware track released twice" }
+        live.decrementAndGet()
+        released.countDown()
     }
 }
 object MediaRecorder { object AudioSource { const val MIC = 1 } }

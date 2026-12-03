@@ -122,7 +122,7 @@ function* renderGuitar(
   const cached = previews.get(key);
   if (cached) return cached;
   const samples: typeof import("../../assets/guitar-samples.json") = require("../../assets/guitar-samples.json");
-  const rate = 22050;
+  const rate = performanceAudio.sampleRate ?? 22050;
   const mix = new Float32Array(
     Math.ceil(
       rate * Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0)
@@ -163,7 +163,7 @@ function* renderGuitar(
       sample = yield* decode(source);
       decoded.set(source, sample);
     }
-    const step = frequency / sample.frequency;
+    const step = (frequency / sample.frequency) * (22050 / rate);
     const brush =
       expression?.pick &&
       (
@@ -357,8 +357,9 @@ async function warmGuitarWave(
   if (!task) {
     const signals = new Set([signal]);
     const promise = (async () => {
-      // Let the press/navigation render before any sample-bank decoding begins.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      // Only uncached samples need to yield before decoding.
+      if (!previews.has(key))
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const render = renderGuitar(notes, reference, stringIndex, expression);
       const active = () => [...signals].some((consumer) => !consumer.aborted);
       try {

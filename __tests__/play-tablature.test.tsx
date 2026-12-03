@@ -1199,6 +1199,19 @@ test("a cold string prepares asynchronously and coalesces repeated touches", asy
   );
 });
 
+test("changing chords keeps unchanged strings ready while new notes prepare", async () => {
+  await render();
+  jest.mocked(warmGuitar).mockClear();
+  jest.mocked(warmGuitar).mockImplementation(() => new Promise(() => {}));
+  await act(async () => screen!.root.findAll((node) =>
+    node.props.accessibilityLabel === "C" && typeof node.props.onPress === "function"
+  )[0].props.onPress());
+  await pluck(2);
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith("440:52:string2", 2);
+  expect(jest.mocked(warmGuitar).mock.calls.some((call) => call[3] === 2)).toBe(false);
+});
+
 test.each(["blur", "record", "unmount"] as const)(
   "a cold string cannot sound after %s supersedes its touch",
   async (transition) => {

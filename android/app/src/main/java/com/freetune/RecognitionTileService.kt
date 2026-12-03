@@ -12,6 +12,7 @@ class RecognitionTileService : TileService() {
     override fun onStartListening() {
         qsTile?.apply { label = getString(R.string.recognition_tile); state = Tile.STATE_INACTIVE; updateTile() }
     }
+    @Suppress("StartActivityAndCollapseDeprecated") // Intent overload is needed below API 34.
     override fun onClick() {
         unlockAndRun {
             val intent = recognitionIntent(this, true)

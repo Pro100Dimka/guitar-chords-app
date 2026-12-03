@@ -34,12 +34,17 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private var recorder: PolishedRecorder? = null
     private var player: MediaPlayer? = null
     private var cue: MediaPlayer? = null
-    private var guitar: AudioTrack? = null
+    private var guitar: GuitarVoice? = null
     private var metronome: AudioTrack? = null
     private val metronomeBeats = mutableMapOf<Int, AudioTrack>()
-    private val guitarStrings = mutableMapOf<Int, AudioTrack>()
+    private val guitarStrings = mutableMapOf<Int, GuitarVoice>()
+    private val instrumentSampleRate = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
+        .takeIf { it in 8000..192000 } ?: 22050
+    private val guitarMixer = GuitarMixer(instrumentSampleRate,
+        (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+            .getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull() ?: 256)
     private val guitarPcm = linkedMapOf<String, ByteArray>()
-    private val preparedGuitars = linkedMapOf<String, AudioTrack>()
+    private val preparedGuitars = linkedMapOf<String, GuitarVoice>()
     private val preparingGuitars = mutableSetOf<String>()
     private var take: File? = null
     private var lastTake: String? = null
@@ -66,6 +71,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         filesWorker.execute { try { reconcileRecordings() } catch (_: Exception) { emit("error") } }
     }
     override fun getName() = "PerformanceAudio"
+    override fun getConstants(): Map<String, Any> = mapOf("sampleRate" to instrumentSampleRate)
     private fun emit(state: String, uri: String? = null) {
         val body = Arguments.createMap().apply { putString("state", state); putString("uri", uri) }
         context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit("onPerformanceAudio", body)
@@ -288,13 +294,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             start()
         }
     }
-    private fun guitarTrack(bytes: ByteArray): AudioTrack {
-        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val rate = header.getInt(24)
-        val channels = header.getShort(22).toInt()
-        require(rate in listOf(22050, 44100, 48000) && channels in listOf(1, 2) && header.getShort(34).toInt() == 16)
-        return pcmTrack(bytes, rate, channels, 44)
-    }
+    private fun guitarTrack(bytes: ByteArray): GuitarVoice = guitarMixer.prepare(bytes)
     private fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int, offset: Int = 0): AudioTrack {
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -315,7 +315,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         fadeGuitar(metronome); metronome = null
         if (!enabled || !instrumentPlaybackActive || recorder != null || !tempo.isFinite() || tempo !in 40.0..200.0 || !beats.isFinite()) return
         val count = beats.toInt().coerceIn(1, 32)
-        val rate = 22050
+        val rate = instrumentSampleRate
         val beatFrames = Math.round(rate * 60.0 / tempo).toInt()
         val frames = beatFrames * count
         val shift = if (phase.isFinite()) Math.round(beatFrames * ((phase % count + count) % count)).toInt() % frames else 0
@@ -345,7 +345,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         val kind = Math.round(accent.coerceIn(0.0, 2.0)).toInt()
         try {
             val voice = metronomeBeats.getOrPut(kind) {
-                val rate = 22050
+                val rate = instrumentSampleRate
                 val frames = (rate * 0.03).toInt()
                 val frequency = when (kind) { 2 -> 1800.0; 1 -> 1350.0; else -> 900.0 }
                 val level = when (kind) { 2 -> 0.24; 1 -> 0.18; else -> 0.12 }
@@ -398,7 +398,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         }
         if (wave.isEmpty() && !guitarPcm.containsKey(key)) { promise.resolve(false); return }
         try { samplerWorker.execute {
-            var prepared: AudioTrack? = null
+            var prepared: GuitarVoice? = null
             var ready = false
             try {
                 val bytes = synchronized(this) {
@@ -434,7 +434,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         if (!instrumentPlaybackActive || recorder != null || index !in 0..5) return
         val bytes = guitarPcm[key] ?: return
         val voice = try { preparedGuitars.remove(key) ?: guitarTrack(bytes) } catch (_: Exception) { return }
-        fadeGuitar(guitarStrings.remove(index), 0.22f)
+        fadeGuitar(guitarStrings.remove(index))
         try {
             voice.setVolume(0.22f)
             guitarStrings[index] = voice
@@ -448,8 +448,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             val needed = synchronized(this) {
                 !invalidated && guitarPcm[key] === bytes && !preparedGuitars.containsKey(key)
             }
-            // AudioTrack allocation and its PCM write can block. Never hold the
-            // module/lifecycle lock while creating a replacement voice.
+            // Output initialization can block. Keep it outside the module lock.
             val prepared = if (needed) runCatching { guitarTrack(bytes) }.getOrNull() else null
             synchronized(this) {
                 preparingGuitars.remove(key)
@@ -464,8 +463,9 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } } catch (_: RejectedExecutionException) { preparingGuitars.remove(key) }
     }
     @ReactMethod @Synchronized fun stopGuitarString(index: Int) {
-        fadeGuitar(guitarStrings.remove(index), 0.22f)
+        fadeGuitar(guitarStrings.remove(index))
     }
+    private fun fadeGuitar(previous: GuitarVoice?) { previous?.fade() }
     private fun fadeGuitar(previous: AudioTrack?, volume: Float = 1f) {
         if (previous == null) return
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -509,7 +509,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         preparedGuitars.clear(); guitarPcm.clear(); preparingGuitars.clear()
     }
     @Synchronized override fun onHostDestroy() { instrumentPlaybackActive = false; finishTake(); stopPlayback() }
-    @Synchronized override fun invalidate() { invalidated = true; instrumentPlaybackActive = false; finishTake(); stopPlayback(); clearGuitars(); worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); context.removeLifecycleEventListener(this); super.invalidate() }
+    @Synchronized override fun invalidate() { invalidated = true; instrumentPlaybackActive = false; finishTake(); stopPlayback(); clearGuitars(); guitarMixer.close(); worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); context.removeLifecycleEventListener(this); super.invalidate() }
     @ReactMethod fun addListener(name: String) {}
     @ReactMethod fun removeListeners(count: Int) {}
 }
@@ -528,6 +528,8 @@ internal fun reserveRecordingFile(directory: File, songId: String, now: Long = S
 
 private class PolishedRecorder {
     private val rate = 44100
+    // startTake catches construction failures, including denied microphone access.
+    @Suppress("MissingPermission")
     private val capture = AudioRecord.Builder()
         .setAudioSource(MediaRecorder.AudioSource.MIC)
         .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)

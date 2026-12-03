@@ -244,7 +244,7 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
     const key=notes.map(note=>note.string+':'+Math.round(69+12*Math.log2(note.frequency/440))).join(',');
     const recorded=recordings.find(item=>item.key===key);
     if(recorded)duration=Math.max(duration,recorded.down[0].buffer.duration);
-    const rate=[22050,44100,48000].includes(audio.sampleRate)?audio.sampleRate:44100;
+    const rate=audio.sampleRate;
     const offline=new OfflineAudioContext(2,Math.ceil((duration+.1+1.7)*rate),rate);
     const engine=createAcousticPlayer(offline,{buffers:buffers.slice(),recordings,impulse:room.buffer,wetGain:wet.gain.value});
     engine.stroke(notes,'D',0,0,false,'D-------');

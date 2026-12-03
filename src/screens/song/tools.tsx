@@ -1552,7 +1552,7 @@ function RhythmPlayer({
       if(current&&current.when<=now)count.textContent=chords[current.chordIndex]+' · '+current.beat+(practice?' · '+Math.max(0,60-Math.floor(elapsed))+' '+labels.seconds:'');
       timer=setTimeout(tick,20);
     }
-    function prepareAudio(){if(!context){context=${nativePreview ? "new OfflineAudioContext(2,1,44100)" : "new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'})"};engine=createAcousticPlayer(context);}return preparing;}
+    function prepareAudio(){if(!context){context=${nativePreview ? `new OfflineAudioContext(2,1,${performanceAudio.sampleRate ?? 44100})` : "new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'})"};engine=createAcousticPlayer(context);}return preparing;}
     function audioError(error){stop();button.textContent=labels.error;button.setAttribute('aria-label',labels.error);window.ReactNativeWebView?.postMessage(JSON.stringify({type:'audioError',message:String(error)}));}
     async function prepareFingerings(data,token){
       const remaining=new Set(data.previewKeys.map((_,index)=>index));
