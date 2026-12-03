@@ -3,7 +3,30 @@ import { getAllItems } from "../src/components/database/crud";
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
-import { Alert, TouchableOpacity, TextInput } from "react-native";
+import {
+  Alert,
+  TouchableOpacity,
+  TextInput,
+  StyleSheet,
+  View,
+  ScrollView
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Header from "../src/components/header";
+import Tabs from "../src/router/tabs";
+import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+jest.mock("../src/screens", () => ({
+  library: { component: () => null, icon: "music-clef-treble" }
+}));
+jest.mock("@react-navigation/bottom-tabs", () => ({
+  createBottomTabNavigator: () => ({
+    Navigator: "TabNavigator",
+    Screen: "TabScreen"
+  })
+}));
+jest.mock("@react-navigation/elements", () => ({
+  PlatformPressable: "PlatformPressable"
+}));
 import {
   StackRouter,
   StackActions,
@@ -28,7 +51,7 @@ jest.mock("../src/components/database/crud", () => ({
 }));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
+  useSafeAreaInsets: jest.fn(() => ({ top: 0, bottom: 0, left: 0, right: 0 }))
 }));
 jest.mock("../src/locales", () => ({ t: String }));
 jest.mock("react-i18next", () => ({
@@ -95,6 +118,87 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+test.each([1, 2])(
+  "tab labels retain room at font scale %s",
+  async (fontScale) => {
+    jest.spyOn(require("react-native"), "useWindowDimensions").mockReturnValue({
+      width: 390,
+      height: 844,
+      scale: 3,
+      fontScale
+    });
+    let screen: Renderer.ReactTestRenderer;
+    await act(() => {
+      screen = Renderer.create(<Tabs />);
+    });
+    const options = screen!.root
+      .findByType(createBottomTabNavigator().Navigator)
+      .props.screenOptions({
+        route: { name: "library" }
+      });
+    const label = screen!.root
+      .findByType(createBottomTabNavigator().Screen)
+      .props.options.tabBarLabel({
+        color: "white"
+      });
+    expect(label.props.adjustsFontSizeToFit).toBe(true);
+    const labelScale = Math.min(fontScale, label.props.maxFontSizeMultiplier);
+    expect(labelScale * label.props.minimumFontScale).toBeLessThanOrEqual(1);
+    // Labels, icon and button spacing must fit without clipping at large text sizes.
+    expect(options.tabBarStyle.height).toBeGreaterThanOrEqual(
+      48 + 16 * labelScale * label.props.numberOfLines
+    );
+    await act(() => screen!.unmount());
+  }
+);
+
+test.each([
+  { left: 44, right: 0 },
+  { left: 0, right: 44 }
+])("navigation controls clear the landscape cutout: %j", async (sides) => {
+  jest
+    .mocked(useSafeAreaInsets)
+    .mockReturnValue({ top: 0, bottom: 21, ...sides });
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Header title="Song" showBack />);
+    });
+    const style = StyleSheet.flatten(
+      screen.root.findAllByType(View)[0].props.style
+    );
+    expect(style.paddingLeft).toBeGreaterThanOrEqual(sides.left + 12);
+    expect(style.paddingRight).toBeGreaterThanOrEqual(sides.right + 12);
+  } finally {
+    await act(async () => screen.unmount());
+    jest
+      .mocked(useSafeAreaInsets)
+      .mockReturnValue({ top: 0, bottom: 0, left: 0, right: 0 });
+  }
+});
+
+test("guide article content clears landscape cutouts", async () => {
+  jest
+    .mocked(useSafeAreaInsets)
+    .mockReturnValue({ top: 0, bottom: 21, left: 44, right: 44 });
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<GuideArticle />);
+    });
+    const style = StyleSheet.flatten(
+      screen.root.findByType(ScrollView).props.contentContainerStyle
+    );
+    expect(style.paddingLeft ?? style.padding).toBeGreaterThanOrEqual(64);
+    expect(style.paddingRight ?? style.padding).toBeGreaterThanOrEqual(64);
+  } finally {
+    await act(async () => screen.unmount());
+    jest
+      .mocked(useSafeAreaInsets)
+      .mockReturnValue({ top: 0, bottom: 0, left: 0, right: 0 });
+  }
+});
+
 test.each(
   ["en", "ru", "ua"].flatMap((locale) =>
     ["backup", "restore"].map((id) => [locale, id])
@@ -139,6 +243,11 @@ test("guide search indexes the last backup step", async () => {
   await act(async () =>
     screen.root.findByType(TextInput).props.onChangeText(steps[3])
   );
+  expect(
+    screen.root
+      .findAllByType(ScrollView)
+      .every((view) => view.props.keyboardShouldPersistTaps === "handled")
+  ).toBe(true);
   expect(JSON.stringify(screen.toJSON())).toContain(
     require("../src/locales/en.json").GuideArticles.backup.title
   );

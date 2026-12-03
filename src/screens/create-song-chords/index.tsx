@@ -268,7 +268,10 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
     return (
       <View
         ref={form}
-        style={styles.flex}
+        style={[
+          styles.flex,
+          { paddingLeft: insets.left, paddingRight: insets.right }
+        ]}
         onLayout={() => form.current?.measureInWindow((_, y) => setFormTop(y))}
       >
         <KeyboardAvoidingView

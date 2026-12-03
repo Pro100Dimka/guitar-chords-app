@@ -35,7 +35,11 @@ const Header: React.FC<HeaderProps> = ({
       style={[
         styles.container,
         glass && styles.glass,
-        { marginTop: insets.top }
+        {
+          marginTop: insets.top,
+          paddingLeft: insets.left + 12,
+          paddingRight: insets.right + 12
+        }
       ]}
     >
       <View style={styles.left}>

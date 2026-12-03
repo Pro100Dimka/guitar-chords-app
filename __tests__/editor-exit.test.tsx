@@ -2,7 +2,15 @@ import * as libraryFiles from "../src/components/library-files";
 import type { SQLTransaction } from "react-native-sqlite-2";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
-import { Alert, TextInput, ScrollView, FlatList, Text } from "react-native";
+import {
+  Alert,
+  TextInput,
+  ScrollView,
+  FlatList,
+  Text,
+  View,
+  StyleSheet
+} from "react-native";
 import { Formik, FormikProps } from "formik";
 import Editor, { FormValues } from "../src/screens/create-song-chords";
 import initialValues from "../src/screens/create-song-chords/formik/initial-values";
@@ -97,6 +105,18 @@ async function change() {
     (node) => node.props.formik && node.props.name === "title"
   )[0].props.formik;
 }
+
+test("the song form and save controls stay inside landscape safe areas", async () => {
+  jest
+    .spyOn(require("react-native-safe-area-context"), "useSafeAreaInsets")
+    .mockReturnValue({ top: 0, bottom: 21, left: 44, right: 44 });
+  await act(async () => screen.update(<Editor key="landscape" />));
+  const style = StyleSheet.flatten(
+    screen.root.findAllByType(View)[0].props.style
+  );
+  expect(style.paddingLeft ?? 0).toBe(44);
+  expect(style.paddingRight ?? 0).toBe(44);
+});
 
 test("typing in the full-screen editor does not reformat its hidden preview", async () => {
   await change();

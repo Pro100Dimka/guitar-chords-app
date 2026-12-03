@@ -1053,6 +1053,10 @@ export function SongPlayback({
   onStopped: () => void;
 }) {
   const score = value.accompaniment === "pattern" ? undefined : value.tablature;
+  const scoreLength = useMemo(
+    () => (score ? tablatureLength(score) : 0),
+    [score]
+  );
   const lines = useMemo(
     () => songPlaybackLines(createSongEditorState(content).text),
     [content]
@@ -1070,11 +1074,11 @@ export function SongPlayback({
       const next = score.chords.findIndex((chord) => chord.tick > tick);
       const index = next < 0 ? score.chords.length - 1 : Math.max(0, next - 1);
       const start = score.chords[index].tick;
-      const end = score.chords[index + 1]?.tick ?? tablatureLength(score);
+      const end = score.chords[index + 1]?.tick ?? scoreLength;
       const first = lines.indexOf(lines[index]);
       const nextLine = lines.lastIndexOf(lines[index]) + 1;
       const lineStart = score.chords[first]?.tick;
-      const lineEnd = score.chords[nextLine]?.tick ?? tablatureLength(score);
+      const lineEnd = score.chords[nextLine]?.tick ?? scoreLength;
       onPosition(
         index + Math.min(0.99999, Math.max(0, (tick - start) / (end - start))),
         lines.length === score.chords.length && lineStart !== undefined
@@ -1085,7 +1089,7 @@ export function SongPlayback({
           : undefined
       );
     }
-  }, [tick, score, status, onPosition, lines]);
+  }, [tick, score, scoreLength, status, onPosition, lines]);
   useEffect(() => {
     if (score) {
       replaceTab({ ...score, tempo: value.tempo });

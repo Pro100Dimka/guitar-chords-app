@@ -77,6 +77,7 @@ export async function readGuitarPro({
   context: ChordProviderContext;
   signal?: AbortSignal;
 }) {
+  if (signal?.aborted) throw new Error("Cancelled");
   const originalContent = content;
   content = createSongEditorState(sourceSong(content, undefined, false).content)
     .text.split("\n")

@@ -76,8 +76,14 @@ const SongDetail: React.FC = () => {
   const { t } = useTranslation();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const readingStyle = [
+    styles.scroll,
+    { paddingLeft: insets.left + 20, paddingRight: insets.right + 20 }
+  ];
   const [song, setSong] = useState<ISong>();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [isEdit, setIsEdit] = useState(false);
   const editorExitAllowed = useRef(false);
   const deletedSong = useRef<number | null>(null);
@@ -146,6 +152,7 @@ const SongDetail: React.FC = () => {
   useFocusEffect(
     useCallback(() => {
       if (isEdit) return;
+      setLoadError("");
       if (!Number.isSafeInteger(songId) || songId <= 0) {
         setSong(undefined);
         setLoading(false);
@@ -288,7 +295,10 @@ const SongDetail: React.FC = () => {
         })
         .catch((error) => {
           console.error("Error loading song:", error);
-          if (active) setSong(undefined);
+          if (active) {
+            setSong(undefined);
+            setLoadError("SongLoadError");
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -300,7 +310,9 @@ const SongDetail: React.FC = () => {
         savePosition();
         flushPreferences();
       };
-    }, [songId, isEdit, savePosition, updateSong])
+      // Retry restarts the focus-scoped request and cancels its previous owner.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [songId, isEdit, savePosition, updateSong, loadAttempt])
   );
   useEffect(() => {
     metrics.current = {
@@ -823,8 +835,15 @@ const SongDetail: React.FC = () => {
       {loading || !song ? (
         <View style={styles.center}>
           <Text style={styles.status}>
-            {t(loading ? "LoadingSong" : "SongNotFound")}
+            {t(loading ? "LoadingSong" : loadError || "SongNotFound")}
           </Text>
+          {!loading && !!loadError && (
+            <Action
+              glass
+              label={t("Retry")}
+              onPress={() => setLoadAttempt((value) => value + 1)}
+            />
+          )}
         </View>
       ) : isEdit ? (
         <>
@@ -855,7 +874,7 @@ const SongDetail: React.FC = () => {
               initialNumToRender={4}
               maxToRenderPerBatch={4}
               windowSize={3}
-              contentContainerStyle={[styles.scroll, styles.virtualScroll]}
+              contentContainerStyle={[readingStyle, styles.virtualScroll]}
               ListHeaderComponent={
                 <View style={styles.listHeader}>{metadata}</View>
               }
@@ -867,7 +886,7 @@ const SongDetail: React.FC = () => {
             <ScrollView
               ref={scroll}
               {...scrollEvents}
-              contentContainerStyle={styles.scroll}
+              contentContainerStyle={readingStyle}
             >
               <View style={styles.paper}>
                 {metadata}
@@ -879,7 +898,11 @@ const SongDetail: React.FC = () => {
           <View
             style={[
               styles.toolbar,
-              { paddingBottom: Math.max(insets.bottom, 12) }
+              {
+                paddingBottom: Math.max(insets.bottom, 12),
+                paddingLeft: insets.left + 12,
+                paddingRight: insets.right + 12
+              }
             ]}
           >
             <SongRecorder

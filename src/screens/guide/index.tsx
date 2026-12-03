@@ -232,6 +232,7 @@ export default function Guide() {
       {!browsing && (
         <ScrollView
           horizontal
+          keyboardShouldPersistTaps="handled"
           style={styles.chipScroll}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chips}
@@ -401,7 +402,11 @@ export function GuideArticle() {
       showsVerticalScrollIndicator={false}
       contentContainerStyle={[
         styles.container,
-        { paddingBottom: Math.max(24, insets.bottom + 16) }
+        {
+          paddingBottom: Math.max(24, insets.bottom + 16),
+          paddingLeft: insets.left + 20,
+          paddingRight: insets.right + 20
+        }
       ]}
     >
       <Text style={styles.eyebrow}>
