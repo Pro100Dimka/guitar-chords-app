@@ -26,3 +26,25 @@ this policy does not add automatic deployment.
 Job-level conditions enforce this policy independently of event filters. When
 a job already has a condition (such as the audit summary's `always()`), the
 policy is combined with it using AND.
+
+Distribution signing runs only through `ios-distribution` dispatched on `main`.
+It exports the archive from a successful manual `ios-application` run on `main`
+without compiling again. The source run ID and archive manifest must agree.
+The `app-store-signing` environment needs these secrets:
+
+- `APPSTORE_CERTIFICATE_BASE64`: distribution certificate and private key as P12.
+- `APPSTORE_CERTIFICATE_PASSWORD`: password for that P12.
+- `APPSTORE_APP_PROFILE_BASE64`: App Store profile for `com.freetune`.
+- `APPSTORE_EXTENSION_PROFILE_BASE64`: profile for `com.freetune.RecognitionControl`.
+
+Restrict this environment to `main`. The workflow uses a temporary keychain,
+checks the profiles' team, app identifiers, expiry and distribution type, and
+removes signing material after export. Only the verified IPA and source manifests
+are uploaded as artifacts.
+
+The optional `upload_to_app_store` input validates the IPA with Apple's `altool`
+and uploads it to App Store Connect. It needs `APPSTORE_API_KEY_BASE64`,
+`APPSTORE_API_KEY_ID` and `APPSTORE_API_ISSUER_ID` in the same environment, using
+an App Store Connect key with the Developer role. The temporary API key is
+removed after upload. Upload does not submit the app for review or release it;
+Apple processing and physical iPhone testing remain separate release gates.
