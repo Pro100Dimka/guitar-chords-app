@@ -40,5 +40,11 @@ The `app-store-signing` environment needs these secrets:
 Restrict this environment to `main`. The workflow uses a temporary keychain,
 checks the profiles' team, app identifiers, expiry and distribution type, and
 removes signing material after export. Only the verified IPA and source manifests
-are uploaded as artifacts. This workflow does not upload to App Store Connect;
-store validation, upload and physical iPhone testing remain separate release gates.
+are uploaded as artifacts.
+
+The optional `upload_to_app_store` input validates the IPA with Apple's `altool`
+and uploads it to App Store Connect. It needs `APPSTORE_API_KEY_BASE64`,
+`APPSTORE_API_KEY_ID` and `APPSTORE_API_ISSUER_ID` in the same environment, using
+an App Store Connect key with the Developer role. The temporary API key is
+removed after upload. Upload does not submit the app for review or release it;
+Apple processing and physical iPhone testing remain separate release gates.

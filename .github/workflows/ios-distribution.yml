@@ -6,6 +6,10 @@ on:
         description: Successful ios-application device archive run on main
         required: true
         type: string
+      upload_to_app_store:
+        description: Validate and upload the signed IPA to App Store Connect
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -16,7 +20,7 @@ jobs:
   export:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: app-store-signing
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
@@ -142,3 +146,25 @@ jobs:
           name: freetune-app-store
           path: ${{ runner.temp }}/distribution
           retention-days: 7
+      - name: Validate and upload to App Store Connect
+        if: ${{ inputs.upload_to_app_store }}
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for secret in APPSTORE_API_KEY_BASE64 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID; do
+            test -n "${!secret}" || { echo "Missing upload secret: $secret" >&2; exit 1; }
+          done
+          [[ "$APPSTORE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]
+          upload="$RUNNER_TEMP/freetune-upload"
+          mkdir -p "$upload/private_keys"
+          trap 'rm -rf "$upload"' EXIT
+          printf '%s' "$APPSTORE_API_KEY_BASE64" | base64 --decode > "$upload/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8"
+          cd "$upload"
+          xcrun altool --validate-app -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
+            -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
+          xcrun altool --upload-app -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
+            -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
