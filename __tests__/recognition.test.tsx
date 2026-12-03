@@ -9,7 +9,9 @@ import {
   type AppStateStatus,
   AccessibilityInfo,
   NativeModules,
-  Platform
+  Platform,
+  ScrollView,
+  StyleSheet
 } from "react-native";
 import { pick } from "@react-native-documents/picker";
 import checkMicPermission from "../src/components/permissions";
@@ -55,6 +57,21 @@ jest.mock("@react-navigation/native", () => ({
     require("react").useEffect(callback, [callback])
 }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+test("recognition content clears landscape cutouts and the home indicator", async () => {
+  jest
+    .spyOn(require("react-native-safe-area-context"), "useSafeAreaInsets")
+    .mockReturnValue({ top: 0, bottom: 34, left: 44, right: 44 });
+  await act(async () => {
+    screen = Renderer.create(<RecognizeSong />);
+  });
+  const style = StyleSheet.flatten(
+    screen!.root.findByType(ScrollView).props.contentContainerStyle
+  );
+  expect(style.paddingLeft ?? style.padding).toBeGreaterThanOrEqual(68);
+  expect(style.paddingRight ?? style.padding).toBeGreaterThanOrEqual(68);
+  expect(style.paddingBottom ?? style.padding).toBeGreaterThanOrEqual(34);
+});
+
 let mockMode: string | undefined = "mic";
 let mockAutoStart = false;
 let mockRequestId: string | undefined;

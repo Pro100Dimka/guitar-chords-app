@@ -8,6 +8,51 @@ import {
   providerContext
 } from "../src/components/song-autofill/lyrics";
 import { readGuitarPro } from "../src/components/song-autofill/guitar-pro";
+import * as chordTools from "../src/screens/song/chords";
+
+test("cancelled Guitar Pro imports never start the binary parser", async () => {
+  const { importer }: typeof import("@coderline/alphatab") =
+    require("@coderline/alphatab");
+  const parse = jest.spyOn(importer.ScoreLoader, "loadScoreFromBytes");
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    await expect(
+      readGuitarPro({
+        data: new Uint8Array(),
+        content: "[Am]Original words",
+        title: "Synthetic Song",
+        artist: "Example Performer",
+        source: { name: "Guitar Pro", url: "https://example.com/song.gp" },
+        context: providerContext,
+        signal: controller.signal
+      })
+    ).rejects.toThrow("Cancelled");
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+test.each([
+  "Tempo: 92\n[Am]Original words [C]continue",
+  Array.from({ length: 1200 }, (_, index) => `[Em]Original line ${index}`).join(
+    "\n"
+  ),
+  "E|---0---\nB|-------\nG|-------\nD|-------\nA|-------\nE|-------"
+])(
+  "source parsing skips fingering inference without a chord to infer: %#",
+  (text) => {
+    const shapes = jest.spyOn(chordTools, "chordShapeOptions");
+    try {
+      const result = sourceSong(text);
+      expect(result.content).toBe(text.includes("|") ? "" : text);
+      expect(shapes).not.toHaveBeenCalled();
+    } finally {
+      shapes.mockRestore();
+    }
+  }
+);
 
 test("Guitar Pro import follows actual attacks, preserves repeated strokes and aligns lyric cues", async () => {
   const {

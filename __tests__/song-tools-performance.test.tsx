@@ -102,6 +102,46 @@ test("the lyric cursor follows elapsed score time across unequal chord durations
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.75, 2);
 });
 
+test("the song playhead reuses score length between clock updates", async () => {
+  jest.useFakeTimers();
+  jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
+  const length = jest.spyOn(
+    require("../src/components/tablature"),
+    "tablatureLength"
+  );
+  const position = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Em]Original words"
+        value={{
+          ...defaultSongPreferences,
+          tempo: 60,
+          tablature: {
+            ...emptyTablature(60),
+            barCount: 128,
+            notes: Array.from({ length: 4096 }, (_, index) => ({
+              string: 0,
+              fret: 0,
+              tick: index * 3,
+              duration: 3
+            })),
+            chords: [{ name: "Em", tick: 0 }]
+          }
+        }}
+        onPosition={position}
+        onStopped={jest.fn()}
+      />
+    );
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(100));
+  length.mockClear();
+  for (let frame = 0; frame < 10; frame++)
+    await act(async () => jest.advanceTimersByTimeAsync(25));
+  expect(position.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
+  expect(length).not.toHaveBeenCalled();
+});
+
 test.each(["rhythm", "reading"])(
   "the %s tab plays imported notes without choosing a stock pattern",
   async (tab) => {

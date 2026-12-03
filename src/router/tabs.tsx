@@ -1,7 +1,7 @@
 // src/router/tabs.tsx
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React from "react";
-import { StyleSheet } from "react-native";
+import { StyleSheet, useWindowDimensions } from "react-native";
 import {
   SafeAreaView,
   useSafeAreaInsets
@@ -22,6 +22,8 @@ const Tab = createBottomTabNavigator();
 const TabLayout = () => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
+  const { fontScale } = useWindowDimensions();
+  const labelLines = fontScale > 1.3 ? 2 : 1;
   const activeTab = usePreferences((state) => state.tab);
   return (
     <SafeAreaView
@@ -61,7 +63,10 @@ const TabLayout = () => {
             ...styles,
             tabBarStyle: {
               ...styles.tabBarStyle,
-              height: 64 + insets.bottom
+              height:
+                64 +
+                16 * (labelLines * Math.min(fontScale, 1.3) - 1) +
+                insets.bottom
             }
           };
         }}
@@ -76,7 +81,8 @@ const TabLayout = () => {
               tabBarButtonTestID: `tab-${name}`,
               tabBarLabel: ({ color }) => (
                 <Text
-                  numberOfLines={1}
+                  numberOfLines={labelLines}
+                  maxFontSizeMultiplier={1.3}
                   adjustsFontSizeToFit
                   minimumFontScale={0.75}
                   style={[layout.tabLabel, { color }]}

@@ -1,6 +1,6 @@
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
-import { FlatList, Platform, TextInput } from "react-native";
+import { FlatList, Platform, TextInput, Text } from "react-native";
 import Library from "../src/screens/library";
 import SearchBar from "../src/screens/library/search";
 import { Action } from "../src/screens/song/tools";
@@ -237,6 +237,21 @@ test("empty search keeps the search bar and starts only one request", async () =
   );
   expect(getAllItems).toHaveBeenCalledTimes(2);
   expect(screen.root.findAllByType(SearchBar)).toHaveLength(1);
+  expect(
+    screen.root
+      .findAllByType(Text)
+      .some((node) => node.props.children === "NoMatchingSongs")
+  ).toBe(true);
+});
+
+test("the native result list preserves handled taps while search has keyboard focus", async () => {
+  jest.mocked(getAllItems).mockResolvedValue(songs);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  expect(screen.root.findByType(FlatList).props.keyboardShouldPersistTaps).toBe(
+    "handled"
+  );
 });
 
 test("live search joins bands and binds apostrophes as data", async () => {

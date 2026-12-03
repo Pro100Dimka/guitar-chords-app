@@ -35,6 +35,11 @@ const SearchBar = ({
           style={styles.input}
           value={query}
           onChangeText={setQuery}
+          keyboardAppearance="dark"
+          selectionColor={palette.glass.accent}
+          underlineColorAndroid="transparent"
+          autoCorrect={false}
+          autoCapitalize="none"
           returnKeyType="search"
           onSubmitEditing={() => {
             setFilters(query.trim());
@@ -46,6 +51,7 @@ const SearchBar = ({
             accessibilityRole="button"
             accessibilityLabel={t("ClearSearch")}
             hitSlop={6}
+            style={({ pressed }) => [styles.clear, pressed && styles.pressed]}
             onPress={() => {
               setQuery("");
               setFilters("");
@@ -61,7 +67,11 @@ const SearchBar = ({
         accessibilityLabel={t("LibraryFilter")}
         accessibilityState={{ selected: filtered }}
         onPress={onFilter}
-        style={[styles.button, filtered && styles.filtered]}
+        style={({ pressed }) => [
+          styles.button,
+          filtered && styles.filtered,
+          pressed && styles.pressed
+        ]}
       >
         <Ionicons
           name="options-outline"
@@ -73,7 +83,11 @@ const SearchBar = ({
         accessibilityRole="button"
         accessibilityLabel={t("createSong")}
         onPress={onAdd}
-        style={[styles.button, styles.add]}
+        style={({ pressed }) => [
+          styles.button,
+          styles.add,
+          pressed && styles.pressed
+        ]}
       >
         <LinearGradient
           pointerEvents="none"
@@ -91,7 +105,7 @@ const styles = StyleSheet.create({
   search: {
     flex: 1,
     minWidth: 0,
-    height: 46,
+    minHeight: 46,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -104,7 +118,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     minWidth: 0,
-    height: 46,
+    minHeight: 44,
     paddingVertical: 8,
     paddingHorizontal: 0,
     fontSize: 14,
@@ -122,6 +136,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: palette.glass.surfaceEdge
   },
+  clear: {
+    width: 32,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  pressed: { opacity: 0.7 },
   filtered: {
     borderColor: palette.glass.accent,
     backgroundColor: palette.glass.cell

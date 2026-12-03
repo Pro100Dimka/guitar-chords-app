@@ -326,19 +326,27 @@ export function sourceSong(
   const notes: TabNote[] = [];
   const parts = new Map<string, SourcePart>();
   let scope = "";
-  const candidateNames = [
-    ...new Set([
-      ...songChordSequence(text),
-      ...["C", "D", "E", "F", "G", "A", "B"].flatMap((root) =>
-        ["", "m", "sus2", "sus4", "6", "add9"].map((suffix) => root + suffix)
-      )
-    ])
-  ];
-  const shapes = candidateNames.flatMap((name) =>
-    chordShapeOptions(name).map((shape) => ({ name, ...shape }))
-  );
+  let candidateNames: string[] = [];
+  let shapes:
+    | (ReturnType<typeof chordShapeOptions>[number] & { name: string })[]
+    | undefined;
   const inferChord = (values: TabNote[], previous?: string) => {
     if (values.length < 3) return;
+    if (!shapes) {
+      candidateNames = [
+        ...new Set([
+          ...songChordSequence(text),
+          ...["C", "D", "E", "F", "G", "A", "B"].flatMap((root) =>
+            ["", "m", "sus2", "sus4", "6", "add9"].map(
+              (suffix) => root + suffix
+            )
+          )
+        ])
+      ];
+      shapes = candidateNames.flatMap((name) =>
+        chordShapeOptions(name).map((shape) => ({ name, ...shape }))
+      );
+    }
     const first = [...values].sort(
       (a, b) => a.tick - b.tick || a.string - b.string
     )[0];

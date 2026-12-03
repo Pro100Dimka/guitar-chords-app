@@ -304,11 +304,15 @@ const Library: React.FC = () => {
             source={require("../../../assets/images/gold-folder.webp")}
             style={[styles.glow, height < 650 && styles.compactGlow]}
           />
-          <Text style={styles.noSongsText}>{t("NoSongs")}</Text>
+          <Text style={styles.noSongsText}>
+            {t(filters ? "NoMatchingSongs" : "NoSongs")}
+          </Text>
         </ScrollView>
       )}
       {songs.length > 0 && (
         <FlatList
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           data={songs}
           keyExtractor={(item) => String(item.id)}
           style={styles.list}
@@ -393,7 +397,8 @@ const styles = StyleSheet.create({
     color: palette.glass.ink,
     fontSize: 22,
     fontWeight: "700",
-    marginBottom: 0
+    marginBottom: 0,
+    textAlign: "center"
   }
 });
 

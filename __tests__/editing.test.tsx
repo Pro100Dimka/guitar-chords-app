@@ -12,8 +12,10 @@ import {
   NativeModules,
   Alert,
   Platform,
+  StyleSheet,
   type AppStateStatus
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
 import Editor from "../src/screens/create-song-chords";
@@ -70,7 +72,7 @@ jest.mock("@react-navigation/native", () => ({
 }));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
+  useSafeAreaInsets: jest.fn(() => ({ top: 0, bottom: 0, left: 0, right: 0 }))
 }));
 jest.mock("../src/screens/create-song-chords", () => () => null);
 jest.mock("../src/screens/song/header-modal", () => () => null);
@@ -109,6 +111,86 @@ function textContent(children: React.ReactNode): string {
     )
     .join("");
 }
+
+test("song read failure offers retry and preserves the saved song preferences", async () => {
+  const {
+    usePreferences,
+    flushPreferences
+  } = require("../src/components/preferences");
+  mockSongSave(1);
+  const saved = { ...defaultSongPreferences, favorite: true, tempo: 120 };
+  usePreferences.setState({ songs: { 1: saved } });
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  jest
+    .mocked(crud.getAllItems)
+    .mockRejectedValueOnce(new Error("database busy"))
+    .mockResolvedValueOnce([
+      { id: 1, title: "Saved song", content: "[Am]Words" }
+    ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  expect(usePreferences.getState().songs[1]).toEqual(saved);
+  const retry = screen!.root
+    .findAllByType(Action)
+    .find((node) => node.props.label === "Retry");
+  expect(retry).toBeDefined();
+  await act(async () => retry!.props.onPress());
+  expect(crud.getAllItems).toHaveBeenCalledTimes(2);
+  expect(screen!.root.findAllByType(Menu)[0].props.disabled).toBe(false);
+  expect(usePreferences.getState().songs[1]).toMatchObject({
+    favorite: true,
+    tempo: 120
+  });
+  await flushPreferences();
+});
+
+test.each([1, 160])(
+  "song reading clears both landscape cutouts with %i rows",
+  async (rows) => {
+    jest
+      .mocked(useSafeAreaInsets)
+      .mockReturnValue({ top: 0, bottom: 21, left: 44, right: 44 });
+    mockSongSave(1);
+    jest
+      .mocked(crud.getAllItems)
+      .mockResolvedValue([
+        {
+          id: 1,
+          title: "Landscape",
+          content: "[Am]Original words\n".repeat(rows)
+        }
+      ]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    const reader =
+      screen!.root.findAllByType(FlatList)[0] ??
+      screen!.root
+        .findAllByType(ScrollView)
+        .find((node) => node.props.contentContainerStyle);
+    const style = StyleSheet.flatten(reader!.props.contentContainerStyle);
+    expect(style.paddingLeft).toBeGreaterThanOrEqual(64);
+    expect(style.paddingRight).toBeGreaterThanOrEqual(64);
+  }
+);
+
+test("a missing song is distinguished from a failed read", async () => {
+  jest.mocked(crud.getAllItems).mockResolvedValue([]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  expect(
+    screen!.root
+      .findAllByType(Text)
+      .some((node) => node.props.children === "SongNotFound")
+  ).toBe(true);
+  expect(
+    screen!.root
+      .findAllByType(Action)
+      .some((node) => node.props.label === "Retry")
+  ).toBe(false);
+});
 
 test("disabled line autoplay selects a position and the note button starts there", async () => {
   jest.useFakeTimers();
@@ -623,6 +705,9 @@ test("recording list hides empty interrupted takes while retaining active proces
 });
 
 beforeEach(() => {
+  jest
+    .mocked(useSafeAreaInsets)
+    .mockReturnValue({ top: 0, bottom: 0, left: 0, right: 0 });
   jest
     .spyOn(AppState, "addEventListener")
     .mockImplementation(() => ({ remove: jest.fn() }));

@@ -19,6 +19,7 @@ import {
   useRoute
 } from "@react-navigation/native";
 import { useTranslation } from "react-i18next";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Text from "../../components/styled-text";
@@ -50,6 +51,7 @@ import { applyRecognitionDraft } from "../../components/song-autofill/draft";
 import { sourceSong } from "../../components/song-autofill/source-metadata";
 
 export default function RecognizeSong() {
+  const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<RootStackParamList, "recognizeSong">>();
   const mode =
     ({ auto: "auto", mic: "mic", playback: "auto", result: "result" } as const)[
@@ -451,7 +453,16 @@ export default function RecognizeSong() {
     result: "music-note-search"
   }[mode];
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView
+      contentContainerStyle={[
+        styles.content,
+        {
+          paddingLeft: insets.left + 24,
+          paddingRight: insets.right + 24,
+          paddingBottom: insets.bottom + 24
+        }
+      ]}
+    >
       {!found && (
         <>
           <Text accessibilityRole="header" style={styles.title}>
