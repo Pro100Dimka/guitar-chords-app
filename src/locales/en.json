@@ -360,11 +360,11 @@
       "title": "Start playing",
       "summary": "Add a song, tune the guitar and open its chords.",
       "steps": [
-        "In Library, tap + and choose manual entry or recognition.",
+        "In Library, tap + and choose manual entry.",
         "Review the artist, title, cover and text, then save.",
         "Open the song. Tap a chord to choose its fingering, or open the gear for strumming and practice."
       ],
-      "tip": "Tune each string before playing. Recognition needs internet; saved songs do not.",
+      "tip": "Tune each string before playing. Saved songs work offline.",
       "keywords": "start first song overview"
     },
     "guitar": {
@@ -413,10 +413,10 @@
     },
     "add": {
       "title": "Add a song",
-      "summary": "Add a song manually or recognize music.",
+      "summary": "Add your own song lyrics and chords.",
       "steps": [
         "Tap + beside the search field.",
-        "Choose Manual or Recognize.",
+        "Choose Manual and enter the artist, title and your text.",
         "Review the form, change the cover by tapping it and save."
       ],
       "tip": "Artist comes before song title. The save button stays available while you scroll the form.",
@@ -585,11 +585,11 @@
       "summary": "Saved songs and local audio functions work without internet.",
       "steps": [
         "Tune, read saved songs, preview chords, practise and use this guide offline.",
-        "Recognition, online lyric/chord lookup and online artwork need a connection.",
+        "Videos and external links need an internet connection.",
         "Read the current privacy policy in Settings for details about network requests."
       ],
-      "tip": "Recognition sends an audio fingerprint. Lyric lookup uses title and artist. Back up local data before uninstalling.",
-      "keywords": "offline internet privacy fingerprint data permissions"
+      "tip": "Keep a backup of local data before uninstalling. See the privacy policy for platform-specific online services.",
+      "keywords": "offline internet privacy data permissions"
     },
     "language": {
       "title": "Choose the interface language",
@@ -619,10 +619,10 @@
       "steps": [
         "Allow microphone access for FreeTune in the phone settings.",
         "Close other recording apps and check whether Bluetooth or a headset is using another microphone.",
-        "For tuning, play one string. For recognition, play an original released recording clearly nearby."
+        "For tuning, play one string and mute the others. For recording, start a new take in the song."
       ],
-      "tip": "The tuner measures pitch. Recognition identifies a recording; singing a melody is not a reliable substitute.",
-      "keywords": "microphone permission no input tuner recognition headset"
+      "tip": "The tuner measures pitch. A performance recording starts only when you choose Record.",
+      "keywords": "microphone permission no input tuner recording headset"
     },
     "noSound": {
       "title": "No sound or delayed sound",

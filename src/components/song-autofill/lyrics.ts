@@ -241,7 +241,11 @@ export async function lookupLyrics(
   try {
     const search = async (query: URLSearchParams): Promise<LrcResult[]> => {
       const response = await fetch(`https://lrclib.net/api/search?${query}`, {
-        headers: { "Lrclib-Client": client, Accept: "application/json" },
+        headers: {
+          "Lrclib-Client": client,
+          "Lrclib-App-Id": "aIszkPiSsWDCCYR24Ko5PlTod0hhUhcTMjGAuDPm7jc",
+          Accept: "application/json"
+        },
         signal: timeout.signal
       });
       if (response.status === 429) {

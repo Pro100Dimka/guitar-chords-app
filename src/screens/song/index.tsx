@@ -225,7 +225,10 @@ const SongDetail: React.FC = () => {
               return;
             try {
               const options =
-                !saved.tablature.sourceText && provider && saved.contentSource
+                Platform.OS === "android" &&
+                !saved.tablature.sourceText &&
+                provider &&
+                saved.contentSource
                   ? await lookupChordPage(
                       found.title,
                       found.band_name ?? "",
