@@ -56,6 +56,7 @@ class Store {
     var processing = Set<String>()
     var recorder: Recorder?
     let filesWorker = DispatchQueue(label: "recording.files.test")
+    let control = DispatchQueue.main
     let recordingFilesLock = NSLock()
     var activeRecordingFiles = Set<String>()
     init(_ url: URL) { directory = url }

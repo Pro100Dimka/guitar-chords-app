@@ -21,6 +21,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var beatBuffers: [AVAudioPCMBuffer] = []
     private var lastTake: URL?
     private var processing = Set<String>()
+    private let control = DispatchQueue(label: "audio.control", qos: .userInteractive)
     private let worker = DispatchQueue(label: "guitar.prepare", qos: .userInitiated)
     private let filesWorker = DispatchQueue(label: "recording.files", qos: .utility)
     private let recordingFilesLock = NSLock()
@@ -28,27 +29,38 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var observers: [NSObjectProtocol] = []
     private var observing = false
     private var instrumentInterrupted = false
-    private var canPlayInstrument: Bool { !instrumentInterrupted && UIApplication.shared.applicationState == .active }
+    private var applicationActive = false
+    private var canPlayInstrument: Bool { !instrumentInterrupted && applicationActive }
     private var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("performances", isDirectory: true)
     }
     override init() {
         super.init()
+        applicationActive = UIApplication.shared.applicationState == .active
         filesWorker.async { [weak self] in try? self?.reconcileRecordings() }
+        observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.control.async { [weak self] in self?.applicationActive = false }
+        })
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.finishTake()
-            self?.stopPlayback()
-            self?.emit("playbackInterrupted")
+            self?.control.async { [weak self] in
+                self?.applicationActive = false
+                self?.finishTake()
+                self?.stopPlayback()
+                self?.emit("playbackInterrupted")
+            }
         })
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.handleForeground()
+            self?.control.async { [weak self] in
+                self?.applicationActive = true
+                self?.handleForeground()
+            }
         })
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
-            self?.handleInterruption(notification)
+            self?.control.async { [weak self] in self?.handleInterruption(notification) }
         })
     }
     private func handleForeground() {
-        guard UIApplication.shared.applicationState == .active else { return }
+        guard applicationActive else { return }
         // An interruption need not deliver .ended. Permit the next explicit
         // Play to reactivate the session, without starting audio on foreground.
         instrumentInterrupted = false
@@ -60,7 +72,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             // Suspension notifications can arrive after didBecomeActive.
             // They describe an inactive session, not an ongoing interruption.
             let suspended = notification.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? Bool == true
-            instrumentInterrupted = !(suspended && UIApplication.shared.applicationState == .active)
+            instrumentInterrupted = !(suspended && applicationActive)
             finishTake()
             stopPlayback()
             emit("playbackInterrupted")
@@ -71,7 +83,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     deinit { recorder?.finish(interrupted: true) { _ in }; clearMetronomeBeats(); observers.forEach(NotificationCenter.default.removeObserver) }
     @objc override static func requiresMainQueueSetup() -> Bool { true }
-    override var methodQueue: DispatchQueue! { DispatchQueue.main }
+    override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio"] }
     override func startObserving() { observing = true }
     override func stopObserving() { observing = false }
@@ -99,8 +111,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             let recording = try StreamingTake(url: url)
             capture = recording
             recording.onStop = { [weak self, weak recording] in
-                guard let self = self, let recording = recording, self.recorder === recording else { return }
-                self.finishTake()
+                self?.control.async { [weak self, weak recording] in
+                    guard let self = self, let recording = recording, self.recorder === recording else { return }
+                    self.finishTake()
+                }
             }
             recorder = recording
             try recording.start()
@@ -121,16 +135,18 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         lastTake = capture.currentTime >= 0.2 ? url : nil
         processing.insert(url.path)
         emit("processing", uri: url.path)
-        capture.finish(interrupted: instrumentInterrupted || UIApplication.shared.applicationState != .active) { [weak self] result in
-            guard let self = self else { return }
-            self.releaseRecordingURL(url)
-            self.processing.remove(url.path)
-            switch result {
-            case .success(let interrupted):
-                self.emit(interrupted ? "interrupted" : "saved", uri: url.path)
-            case .failure:
-                if self.lastTake == url { self.lastTake = nil }
-                self.emit("error", uri: url.path)
+        capture.finish(interrupted: instrumentInterrupted || !applicationActive) { [weak self] result in
+            self?.control.async { [weak self] in
+                guard let self = self else { return }
+                self.releaseRecordingURL(url)
+                self.processing.remove(url.path)
+                switch result {
+                case .success(let interrupted):
+                    self.emit(interrupted ? "interrupted" : "saved", uri: url.path)
+                case .failure:
+                    if self.lastTake == url { self.lastTake = nil }
+                    self.emit("error", uri: url.path)
+                }
             }
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -267,7 +283,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                         return nil
                     }
                 }.sorted { ($0["date"] as? Double ?? 0) > ($1["date"] as? Double ?? 0) }
-                DispatchQueue.main.async {
+                self.control.async {
                     resolve(rows.filter { $0["path"] as? String != self.recorder?.url.path }.map { row in
                         var current = row
                         current["processing"] = self.processing.contains(row["path"] as? String ?? "")
@@ -275,7 +291,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                     })
                 }
             } catch {
-                DispatchQueue.main.async { reject("FILES_FAILED", "Could not load recordings", error) }
+                self.control.async { reject("FILES_FAILED", "Could not load recordings", error) }
             }
         }
     }
@@ -448,10 +464,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard let data = Data(base64Encoded: wave),
                   let first = try? AVAudioPlayer(data: data), let second = try? AVAudioPlayer(data: data),
                   first.prepareToPlay(), second.prepareToPlay() else {
-                DispatchQueue.main.async { resolve(false) }; return
+                resolve(false); return
             }
-            DispatchQueue.main.async {
-                guard let self = self else { resolve(false); return }
+            guard let self = self else { resolve(false); return }
+            self.control.async {
                 self.cacheGuitar(key, player: first, alternate: second, bytes: data.count * 2)
                 resolve(self.preparedStrings[key] != nil)
             }
@@ -464,7 +480,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         if previous === audio { previous?.stop() }
         else {
             previous?.setVolume(0, fadeDuration: 0.016)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            control.asyncAfter(deadline: .now() + 0.02) { [weak self] in
                 if self?.cue !== previous { previous?.stop() }
             }
         }
@@ -489,7 +505,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     @objc func stopGuitarString(_ index: Int) {
         let voice = guitarStrings.removeValue(forKey: index)
         voice?.setVolume(0, fadeDuration: 0.016)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+        control.asyncAfter(deadline: .now() + 0.02) { [weak self] in
             if self?.guitarStrings[index] !== voice { voice?.stop() }
         }
     }
@@ -510,7 +526,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             audio.stop()
         } else if let previous = previous {
             previous.setVolume(0, fadeDuration: 0.008)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            control.asyncAfter(deadline: .now() + 0.01) { [weak self] in
                 if self?.guitarStrings[index] !== previous { previous.stop() }
             }
         }
@@ -542,10 +558,14 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         playPreparedGuitar(key)
     }
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        if player === self.player { stopPlayback() }
+        control.async { [weak self] in
+            if player === self?.player { self?.stopPlayback() }
+        }
     }
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        if player === self.player { stopPlayback(); emit("error") }
+        control.async { [weak self] in
+            if player === self?.player { self?.stopPlayback(); self?.emit("error") }
+        }
     }
 
 }
