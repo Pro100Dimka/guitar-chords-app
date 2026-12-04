@@ -76,14 +76,17 @@ for start in [0.0, 15.0] {
   let file = try AVAudioFile(forReading: output)
   precondition(file.processingFormat.sampleRate == 16000)
   precondition(file.processingFormat.channelCount == 1)
-  precondition(abs(Int(file.length) - 240000) <= 1, "start=\(start), PCM frames=\(file.length), expected=240000")
+  // AVAssetReader's 44.1-to-16 kHz converter can trim a few priming frames
+  // (239994 observed for this fixture). Bound the difference to one millisecond.
+  precondition((239984...240000).contains(Int(file.length)), "start=\(start), PCM frames=\(file.length), expected about 240000")
   let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
   try file.read(into: buffer)
   let samples = buffer.floatChannelData![0]
   var crossings = 0
   for i in 1..<Int(buffer.frameLength) { if (samples[i] > 0) != (samples[i-1] > 0) { crossings += 1 } }
-  let measured = Double(crossings) / 30
+  let measured = Double(crossings) / (2 * Double(buffer.frameLength) / 16000)
   precondition(abs(measured - (start == 0 ? 440 : 660)) < 2)
+  print("Music clip start=\(start), frames=\(file.length), measured Hz=\(measured)")
   outputs.append(output)
 }
 let stopped = Probe.Request({ _ in }, { _, _, _ in })
