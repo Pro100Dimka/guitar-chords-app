@@ -19,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
-import { localSongChordsSupported } from "../../components/local-song-chords";
+import {
+  localSongChordsSupported,
+  devChordPreviewURL
+} from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -41,6 +44,7 @@ const Library: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const [adding, setAdding] = useState(false);
   const [recognizingChords, setRecognizingChords] = useState(false);
+  const [previewOnPC, setPreviewOnPC] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -227,7 +231,13 @@ const Library: React.FC = () => {
       {adding && (
         <Sheet
           compact={!recognizingChords}
-          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
+          title={t(
+            recognizingChords
+              ? previewOnPC
+                ? "LocalChordsDevTitle"
+                : "LocalChordsTitle"
+              : "AddSongTitle"
+          )}
           onClose={() => {
             setAdding(false);
             setRecognizingChords(false);
@@ -235,6 +245,7 @@ const Library: React.FC = () => {
         >
           {recognizingChords ? (
             <LocalSongChords
+              previewOnPC={previewOnPC}
               onEdit={(draft) => {
                 setAdding(false);
                 setRecognizingChords(false);
@@ -250,6 +261,20 @@ const Library: React.FC = () => {
                 keepOpen: false,
                 onPress: () => navigation.navigate("createSong")
               },
+              ...(devChordPreviewURL()
+                ? [
+                    {
+                      label: "LocalChordsDevTitle",
+                      hint: "LocalChordsDevHint",
+                      icon: "flask-outline",
+                      keepOpen: true,
+                      onPress: () => {
+                        setPreviewOnPC(true);
+                        setRecognizingChords(true);
+                      }
+                    }
+                  ]
+                : []),
               ...(localSongChordsSupported()
                 ? [
                     {
@@ -257,7 +282,10 @@ const Library: React.FC = () => {
                       hint: "LocalChordsAddHint",
                       icon: "music-note-search",
                       keepOpen: true,
-                      onPress: () => setRecognizingChords(true)
+                      onPress: () => {
+                        setPreviewOnPC(false);
+                        setRecognizingChords(true);
+                      }
                     }
                   ]
                 : []),

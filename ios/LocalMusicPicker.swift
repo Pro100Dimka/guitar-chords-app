@@ -17,6 +17,24 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     var timeout: DispatchWorkItem?
     var output: URL?
     var preparing = false
+    var owner: String?
+    private let lock = NSLock()
+    private var stopped = false
+    private var reader: AVAssetReader?
+    func check() throws {
+      lock.lock(); let cancelled = stopped; lock.unlock()
+      if cancelled { throw NSError(domain: "Cancelled", code: 1) }
+    }
+    func attach(_ value: AVAssetReader) throws {
+      lock.lock()
+      if stopped { lock.unlock(); throw NSError(domain: "Cancelled", code: 1) }
+      reader = value
+      lock.unlock()
+    }
+    func stop() {
+      lock.lock(); stopped = true; let value = reader; lock.unlock()
+      value?.cancelReading()
+    }
     init(_ resolve: @escaping RCTPromiseResolveBlock, _ reject: @escaping RCTPromiseRejectBlock) {
       self.resolve = resolve; self.reject = reject
     }
@@ -24,6 +42,8 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
   private var current: Request?
   private weak var picker: MPMediaPickerController?
   private var files: [String: URL] = [:]
+  private var originals: [String: URL] = [:]
+  private var clips: [String: [URL]] = [:]
   private var invalidated = false
   private let preparations: OperationQueue = {
     let queue = OperationQueue()
@@ -98,6 +118,101 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     let artist = item.artist ?? ""
     let token = UUID().uuidString
     let output = FileManager.default.temporaryDirectory.appendingPathComponent("freetune-chords-\(token).m4a")
+    export(request, source: source, output: output) { [weak self] in
+      guard let self = self else { return }
+      self.files[token] = output
+      self.originals[token] = source
+      request.resolve(["token": token, "uri": output.absoluteString, "title": title, "artist": artist])
+    }
+  }
+
+  /// Only the two leading windows of a currently owned selection can be retried.
+  @objc func transcriptionClip(_ token: String, start: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    guard !invalidated, files[token] != nil, let source = originals[token], [0.0, 15.0].contains(start.doubleValue) else {
+      reject("MusicSongUnavailable", "Selection unavailable", nil); return
+    }
+    guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Export already active", nil); return }
+    let request = Request(resolve, reject)
+    request.owner = token
+    current = request
+    let output = FileManager.default.temporaryDirectory.appendingPathComponent("freetune-lyrics-\(UUID().uuidString).wav")
+    request.output = output
+    let timeout = DispatchWorkItem { [weak self, weak request] in
+      guard let self = self, let request = request else { return }
+      self.fail(request, "FileReadTimeout")
+    }
+    request.timeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
+    preparations.addOperation { [weak self, weak request] in
+      guard let request = request else { return }
+      do {
+        try Self.makeTranscriptionClip(source, output: output, start: start.doubleValue, request: request)
+        DispatchQueue.main.async {
+          guard let self = self, self.current === request else {
+            try? FileManager.default.removeItem(at: output); return
+          }
+          request.timeout?.cancel()
+          self.clips[token, default: []].append(output)
+          self.current = nil
+          request.resolve(output.absoluteString)
+        }
+      } catch {
+        try? FileManager.default.removeItem(at: output)
+        DispatchQueue.main.async {
+          guard let self = self else { try? FileManager.default.removeItem(at: output); return }
+          self.fail(request, (error as NSError).domain == "Cancelled" ? "Cancelled" : "AudioDecodeFailed")
+        }
+      }
+    }
+  }
+
+  /// Decode the original selection once to bounded 16 kHz mono PCM, without
+  /// another lossy AAC encoding step or any Music metadata in the upload.
+  private static func makeTranscriptionClip(_ source: URL, output: URL, start: Double, request: Request) throws {
+    try request.check()
+    let asset = AVURLAsset(url: source)
+    let tracks = asset.tracks(withMediaType: .audio)
+    guard !tracks.isEmpty else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    let reader = try AVAssetReader(asset: asset)
+    try request.attach(reader)
+    defer { reader.cancelReading() }
+    reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), duration: CMTime(seconds: 15, preferredTimescale: 600))
+    let audio = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+      AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000,
+      AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+      AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+      AVLinearPCMIsNonInterleaved: false
+    ])
+    guard reader.canAdd(audio) else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    reader.add(audio)
+    guard reader.startReading() else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    var pcm = Data()
+    while let sample = audio.copyNextSampleBuffer() {
+      try request.check()
+      guard let block = CMSampleBufferGetDataBuffer(sample) else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+      let count = min(CMBlockBufferGetDataLength(block), 480000 - pcm.count)
+      if count <= 0 { break }
+      var bytes = Data(count: count)
+      let status = bytes.withUnsafeMutableBytes { storage in
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count, destination: storage.baseAddress!)
+      }
+      guard status == kCMBlockBufferNoErr else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+      pcm.append(bytes)
+    }
+    try request.check()
+    guard reader.status != .failed, !pcm.isEmpty else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    var wave = Data("RIFF".utf8)
+    func append32(_ value: UInt32) { var little = value.littleEndian; withUnsafeBytes(of: &little) { wave.append(contentsOf: $0) } }
+    func append16(_ value: UInt16) { var little = value.littleEndian; withUnsafeBytes(of: &little) { wave.append(contentsOf: $0) } }
+    append32(UInt32(36 + pcm.count)); wave.append(Data("WAVEfmt ".utf8)); append32(16)
+    append16(1); append16(1); append32(16000); append32(32000); append16(2); append16(16)
+    wave.append(Data("data".utf8)); append32(UInt32(pcm.count)); wave.append(pcm)
+    try request.check()
+    try wave.write(to: output, options: .atomic)
+    try request.check()
+  }
+
+  private func export(_ request: Request, source: URL, output: URL, onSuccess: @escaping () -> Void) {
     request.output = output
     let timeout = DispatchWorkItem { [weak self, weak request] in
       guard let self = self, let request = request else { return }
@@ -115,6 +230,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
         request.exporter = exporter
         exporter.outputURL = output
         exporter.outputFileType = .m4a
+        exporter.metadata = []
         exporter.exportAsynchronously { [weak self, weak request] in
           DispatchQueue.main.async {
             guard let self = self, let request = request, self.current === request else {
@@ -122,9 +238,8 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
             }
             guard exporter.status == .completed else { self.fail(request, "AudioDecodeFailed"); return }
             request.timeout?.cancel()
-            self.files[token] = output
             self.current = nil
-            request.resolve(["token": token, "uri": output.absoluteString, "title": title, "artist": artist])
+            onSuccess()
           }
         }
       }
@@ -135,6 +250,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     guard current === request else { return }
     current = nil
     request.timeout?.cancel()
+    request.stop()
     request.exporter?.cancelExport()
     if let output = request.output { try? FileManager.default.removeItem(at: output) }
     request.reject(code, code, nil)
@@ -151,6 +267,9 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
 
   @objc func releaseSong(_ token: String) {
     // Tokens only: callers cannot supply a path to delete or touch the Music library.
+    if let request = current, request.owner == token { fail(request, "Cancelled") }
+    originals.removeValue(forKey: token)
+    for clip in clips.removeValue(forKey: token) ?? [] { try? FileManager.default.removeItem(at: clip) }
     if let output = files.removeValue(forKey: token) { try? FileManager.default.removeItem(at: output) }
   }
 

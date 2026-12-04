@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import tempfile
 
 
 def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = None):
@@ -25,7 +26,9 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
     core.freetune_chords_finish.argtypes = [ctypes.c_void_p]
     core.freetune_chords_finish.restype = ctypes.c_void_p
     core.freetune_chords_free.argtypes = [ctypes.c_void_p]
+    core.freetune_chords_free.restype = None
     core.freetune_fingerprint_free.argtypes = [ctypes.c_void_p]
+    core.freetune_fingerprint_free.restype = None
     handle = core.freetune_chords_new()
     if not handle:
         raise RuntimeError("Chord engine initialization failed")
@@ -52,7 +55,8 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
             with raw_output.open("x", encoding="utf-8") as output:
                 json.dump(raw, output, ensure_ascii=False)
         return {"engine": raw["engine"], "duration": raw["duration"], "key": raw.get("key"),
-                "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"]}
+                "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"],
+                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd") if key in raw}}
     finally:
         core.freetune_chords_free(handle)
 
@@ -65,13 +69,16 @@ def main():
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--raw-output", type=Path)
     parser.add_argument("--theory", action="store_true", help="Apply the same JS theory draft used on iPhone")
+    parser.add_argument("--preview-audio", type=Path, help="Also create an MP3 audition with the shared theory and automatic accompaniment")
     args = parser.parse_args()
     if args.output.exists() or args.output.resolve() == args.audio.resolve():
         parser.error("Output must be a new file; the audio is never overwritten")
     if args.raw_output and args.raw_output.exists():
         parser.error("Raw output must be a new file")
+    if args.preview_audio and (args.preview_audio.exists() or args.preview_audio.resolve() == args.output.resolve()):
+        parser.error("Audio preview must be a separate new file")
     result = analyze(args.audio, args.library, args.ffmpeg, args.raw_output)
-    if args.theory:
+    if args.theory or args.preview_audio:
         process = subprocess.run(["node", "--experimental-strip-types", str(Path(__file__).with_name("apply-chord-theory.cjs"))], input=json.dumps(result), text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
         result = json.loads(process.stdout)
     with args.output.open("x", encoding="utf-8") as output:
@@ -79,6 +86,11 @@ def main():
         output.write("\n")
     print(f"DONE: {len(result['segments'])} intervals, {result['elapsedSeconds']} seconds of analysis", flush=True)
     print(args.output, flush=True)
+    if args.preview_audio:
+        with tempfile.TemporaryDirectory(prefix="freetune-preview-") as directory:
+            plan = Path(directory) / "plan.json"
+            subprocess.run(["node", str(Path(__file__).with_name("create-song-preview-plan.cjs")), str(args.output), str(plan)], check=True, timeout=30)
+            subprocess.run([sys.executable, str(Path(__file__).with_name("render-song-preview.py")), str(plan), "--output", str(args.preview_audio), "--ffmpeg", args.ffmpeg], check=True, timeout=120)
 
 
 if __name__ == "__main__":

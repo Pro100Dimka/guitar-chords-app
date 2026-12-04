@@ -12,6 +12,7 @@ import SearchBar from "../src/screens/library/search";
 import { Action } from "../src/screens/song/tools";
 import { getAllItems } from "../src/components/database/crud";
 import { requestSongDeletion } from "../src/components/library-files";
+import * as lyricsService from "../src/components/song-lyrics-service";
 import {
   defaultSongPreferences,
   usePreferences
@@ -127,27 +128,26 @@ test.each(["ios", "android"] as const)(
 );
 
 test("iOS adds the local Music picker beside manual entry and sends only the reviewed draft to the editor", async () => {
+  const offline = jest
+    .spyOn(lyricsService, "lyricsServiceURL")
+    .mockReturnValue(null);
   jest.replaceProperty(Platform, "OS", "ios");
   NativeModules.LocalMusicPicker = {
-    pickSong: jest
-      .fn()
-      .mockResolvedValue({
-        token: "owned",
-        uri: "file:///cache/music.m4a",
-        title: "Local song",
-        artist: "Player"
-      }),
+    pickSong: jest.fn().mockResolvedValue({
+      token: "owned",
+      uri: "file:///cache/music.m4a",
+      title: "Local song",
+      artist: "Player"
+    }),
     cancelSelection: jest.fn(),
     releaseSong: jest.fn()
   };
   NativeModules.OfflineChordAnalysis = {
-    analyzeFile: jest
-      .fn()
-      .mockResolvedValue({
-        engine: "chroma-v2",
-        duration: 2,
-        segments: [{ start: 0, end: 2, chord: "Am", confidence: 0.8 }]
-      }),
+    analyzeFile: jest.fn().mockResolvedValue({
+      engine: "chroma-v2",
+      duration: 2,
+      segments: [{ start: 0, end: 2, chord: "Am", confidence: 0.8 }]
+    }),
     cancel: jest.fn().mockResolvedValue(undefined)
   };
   mockNavigate.mockClear();
@@ -180,6 +180,7 @@ test("iOS adds the local Music picker beside manual entry and sends only the rev
       })
     });
   } finally {
+    offline.mockRestore();
     delete NativeModules.LocalMusicPicker;
     delete NativeModules.OfflineChordAnalysis;
   }

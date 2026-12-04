@@ -3,6 +3,8 @@ import Renderer, { act } from "react-test-renderer";
 import { NativeModules, Platform } from "react-native";
 import {
   cancelLocalSong,
+  devChordPreviewURL,
+  recognizeDevSong,
   decodeLocalChords,
   localChordDraft,
   localSongChordsSupported,
@@ -10,6 +12,8 @@ import {
 } from "../src/components/local-song-chords";
 import LocalSongChords from "../src/screens/library/local-song-chords";
 import { Action } from "../src/screens/song/tools";
+import * as lyricsService from "../src/components/song-lyrics-service";
+import { usePreferences } from "../src/components/preferences";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -38,9 +42,55 @@ const picker = {
   cancelSelection: jest.fn()
 };
 const analyzer = { analyzeFile: jest.fn(), cancel: jest.fn() };
+test("timed lyrics are imported with chords and keep section rhythm settings", () => {
+  const draft = localChordDraft(
+    {
+      title: "Test",
+      artist: "",
+      duration: 4,
+      segments: result.segments,
+      lyricWords: [
+        { word: "First", start: 1, end: 1.5 },
+        { word: "Second", start: 2, end: 2.5 }
+      ],
+      accompaniment: {
+        tempo: 120,
+        sections: [
+          {
+            start: 0,
+            end: 2,
+            preset: "six",
+            kind: "strum",
+            fit: 0.8,
+            phase: 0
+          },
+          {
+            start: 2,
+            end: 4,
+            preset: "pick-eight",
+            kind: "picking",
+            fit: 0.8,
+            phase: 0
+          }
+        ]
+      }
+    },
+    "Untitled",
+    "Unknown"
+  );
+  expect(draft.content).toContain("[Am]First");
+  expect(draft.content).toContain("{start_of_verse:Part 2}\nSecond");
+  expect(draft.content!.match(/Second/g)).toHaveLength(1);
+  expect(draft.rhythm!.rhythmSections["part 2"].strumPreset).toBe("pick-eight");
+});
 let screen: Renderer.ReactTestRenderer | undefined;
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue(null);
+  usePreferences.setState({ lyricsCloudConsent: 0 });
+  jest
+    .spyOn(usePreferences.getState(), "update")
+    .mockImplementation((patch) => usePreferences.setState(patch));
   jest.replaceProperty(Platform, "OS", "ios");
   NativeModules.LocalMusicPicker = picker;
   NativeModules.OfflineChordAnalysis = analyzer;
@@ -55,6 +105,57 @@ afterEach(async () => {
   delete NativeModules.LocalMusicPicker;
   delete NativeModules.OfflineChordAnalysis;
   jest.restoreAllMocks();
+});
+
+test("cloud transcription is opt-in and retains chords when the service fails", async () => {
+  const upload = jest
+    .spyOn(lyricsService, "transcribeSelectedSong")
+    .mockRejectedValue(new Error("LyricsQuota"));
+  const local = await recognizeLocalSong(jest.fn());
+  expect(upload).not.toHaveBeenCalled();
+  expect(local.lyricWords).toBeUndefined();
+  const cloud = await recognizeLocalSong(jest.fn(), true);
+  expect(cloud.lyricsError).toBe("LyricsQuota");
+  expect(cloud.segments).toHaveLength(2);
+  expect(picker.releaseSong).toHaveBeenCalledTimes(2);
+});
+
+test("import waits for audio-upload consent instead of opening the picker", async () => {
+  jest
+    .spyOn(lyricsService, "lyricsServiceURL")
+    .mockReturnValue("http://localhost/transcribe");
+  const upload = jest
+    .spyOn(lyricsService, "transcribeSelectedSong")
+    .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  expect(picker.pickSong).not.toHaveBeenCalled();
+  const choose = screen!.root
+    .findAllByType(Action)
+    .find((node) => node.props.label === "LocalChordsCloudChoose")!;
+  await act(async () => {
+    await choose.props.onPress();
+  });
+  expect(upload).toHaveBeenCalledWith(
+    selected.uri,
+    4,
+    expect.anything(),
+    undefined
+  );
+  expect(usePreferences.getState().lyricsCloudConsent).toBe(
+    lyricsService.LYRICS_CONSENT_VERSION
+  );
+  await act(async () => screen!.unmount());
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  expect(picker.pickSong).toHaveBeenCalledTimes(2);
+  expect(
+    screen!.root
+      .findAllByType(Action)
+      .some((node) => node.props.label === "LocalChordsCloudChoose")
+  ).toBe(false);
 });
 test("uses the picked local file, releases its lease and exports chords without tempo, rhythm or tabs", async () => {
   const phases = jest.fn();
@@ -255,4 +356,88 @@ test("the key-aware preview can restore raw estimates before opening the editor"
   expect(edit).toHaveBeenCalledWith(
     expect.objectContaining({ content: expect.stringContaining("[Esus4]") })
   );
+});
+
+test("the Dev preview uses only the desktop endpoint and the normal review screen", async () => {
+  const source = NativeModules.SourceCode;
+  NativeModules.SourceCode = {
+    scriptURL: "http://192.168.0.234:8081/index.bundle?dev=true"
+  };
+  const request = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ...result,
+      key: "Am",
+      title: "Desktop song",
+      artist: "Artist"
+    })
+  } as Response);
+  try {
+    expect(devChordPreviewURL()).toBe(
+      "http://192.168.0.234:8081/__freetune_chords/analyze-local"
+    );
+    await act(async () => {
+      screen = Renderer.create(
+        <LocalSongChords previewOnPC onEdit={jest.fn()} />
+      );
+    });
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("/__freetune_chords/analyze-local"),
+      expect.objectContaining({ method: "POST", credentials: "omit" })
+    );
+    expect(picker.pickSong).not.toHaveBeenCalled();
+    expect(analyzer.analyzeFile).not.toHaveBeenCalled();
+    expect(
+      screen!.root
+        .findAllByType(Action)
+        .some((node) => node.props.label === "LocalChordsEdit")
+    ).toBe(true);
+  } finally {
+    NativeModules.SourceCode = source;
+  }
+});
+
+test("a production bundle cannot contact the desktop preview", async () => {
+  const source = NativeModules.SourceCode;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "__DEV__")!;
+  NativeModules.SourceCode = {
+    scriptURL: "http://192.168.0.234:8081/index.bundle"
+  };
+  Object.defineProperty(globalThis, "__DEV__", { ...descriptor, value: false });
+  const request = jest.spyOn(globalThis, "fetch");
+  try {
+    expect(devChordPreviewURL()).toBeNull();
+    await expect(recognizeDevSong(jest.fn())).rejects.toThrow(
+      "AnalysisUnsupported"
+    );
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(globalThis, "__DEV__", descriptor);
+    NativeModules.SourceCode = source;
+  }
+});
+
+test("cancelling a desktop preview aborts transport and rejects a late result", async () => {
+  const source = NativeModules.SourceCode;
+  NativeModules.SourceCode = {
+    scriptURL: "http://192.168.0.234:8081/index.bundle"
+  };
+  let finish!: (response: Response) => void;
+  const request = jest.spyOn(globalThis, "fetch").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  try {
+    const pending = recognizeDevSong(jest.fn());
+    const rejected = expect(pending).rejects.toThrow("Cancelled");
+    await cancelLocalSong();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    finish({ ok: true, status: 200, json: async () => result } as Response);
+    await rejected;
+  } finally {
+    NativeModules.SourceCode = source;
+  }
 });

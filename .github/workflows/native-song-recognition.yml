@@ -25,6 +25,7 @@ on:
       - test-ios-pitch.py
       - test-ios-capture.py
       - test-ios-recordings.py
+      - test-ios-lyrics-clips.py
       - test-ios-performance.py
       - test-ios-recognition.py
       - .github/workflows/native-song-recognition.yml
@@ -131,6 +132,9 @@ jobs:
         run: cargo test --release --locked --lib --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
       - name: Production Swift local chord analysis with real WAV and AAC
         run: python3 test-ios-offline-chords.py
+      - name: Production Music lyrics clip export with real PCM
+        if: ${{ !cancelled() }}
+        run: python3 test-ios-lyrics-clips.py
       - name: Production Swift pitch methods
         run: python3 test-ios-pitch.py
       - name: Production Swift capture route guards (fixtures)

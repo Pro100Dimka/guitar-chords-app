@@ -1,0 +1,12 @@
+{
+  "name": "freetune-lyrics",
+  "main": "worker.mjs",
+  "account_id": "8628b4587c1d7214f929530a9dfb7dc8",
+  "compatibility_date": "2026-12-04",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "ratelimits": [
+    { "name": "IP_LIMIT", "namespace_id": "68425754661", "simple": { "limit": 8, "period": 60 } },
+    { "name": "SERVICE_LIMIT", "namespace_id": "68425754662", "simple": { "limit": 20, "period": 60 } }
+  ]
+}

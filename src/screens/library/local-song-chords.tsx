@@ -16,13 +16,19 @@ import {
   localChordError,
   localChordTime,
   recognizeLocalSong,
+  recognizeDevSong,
   type LocalSongChords as Result
 } from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import notices from "../../../assets/offline-chords-notices.json";
+import { allRhythms } from "../../components/accompaniment-patterns";
+import { lyricsServiceURL } from "../../components/song-lyrics-service";
+import { LYRICS_CONSENT_VERSION } from "../../components/song-lyrics-service";
+import { usePreferences } from "../../components/preferences";
 
 const knownErrors = new Set([
   "MusicPermissionDenied",
+  "DevBridgeUnavailable",
   "MusicUnavailable",
   "MusicSongUnavailable",
   "ProtectedSong",
@@ -35,29 +41,46 @@ const knownErrors = new Set([
 ]);
 
 export default function LocalSongChords({
-  onEdit
+  onEdit,
+  previewOnPC = false
 }: {
   onEdit: (draft: Partial<FormValues>) => void;
+  previewOnPC?: boolean;
 }) {
   const { t } = useTranslation();
-  const [phase, setPhase] = useState<"selecting" | "analyzing" | null>(null);
+  const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
+  const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
+  const [phase, setPhase] = useState<
+    "selecting" | "analyzing" | "transcribing" | null
+  >(null);
+  const [awaitingChoice, setAwaitingChoice] = useState(
+    cloudAvailable && cloudConsent !== LYRICS_CONSENT_VERSION
+  );
+  const uploadChoice = useRef(
+    cloudAvailable && cloudConsent === LYRICS_CONSENT_VERSION
+  );
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
   const [legal, setLegal] = useState(false);
   const [useObserved, setUseObserved] = useState(false);
   const generation = useRef(0);
   const pending = useRef(false);
-  const start = async () => {
+  const start = async (uploadAudio = uploadChoice.current) => {
     if (pending.current) return;
+    uploadChoice.current = uploadAudio;
+    setAwaitingChoice(false);
     pending.current = true;
     const request = ++generation.current;
     setError("");
     setResult(null);
     setUseObserved(false);
     try {
-      const next = await recognizeLocalSong((nextPhase) => {
-        if (request === generation.current) setPhase(nextPhase);
-      });
+      const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
+        (nextPhase) => {
+          if (request === generation.current) setPhase(nextPhase);
+        },
+        uploadAudio
+      );
       if (request === generation.current) setResult(next);
     } catch (failure) {
       if (request === generation.current) {
@@ -70,8 +93,10 @@ export default function LocalSongChords({
       if (request === generation.current) setPhase(null);
     }
   };
+  const initialPicker = useRef({ awaitingChoice, start });
   useEffect(() => {
-    void start();
+    if (!initialPicker.current.awaitingChoice)
+      void initialPicker.current.start();
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "background" && pending.current)
         void cancelLocalSong().catch(() => {});
@@ -105,7 +130,30 @@ export default function LocalSongChords({
     );
   return (
     <>
-      <Text style={s.detail}>{t("LocalChordsHint")}</Text>
+      <Text style={s.detail}>
+        {t(
+          previewOnPC
+            ? "LocalChordsDevHint"
+            : uploadChoice.current || awaitingChoice
+              ? "LocalChordsCloudHint"
+              : "LocalChordsHint"
+        )}
+      </Text>
+      {awaitingChoice && (
+        <>
+          <Action
+            glass
+            primary
+            label={t("LocalChordsCloudChoose")}
+            onPress={() => {
+              usePreferences
+                .getState()
+                .update({ lyricsCloudConsent: LYRICS_CONSENT_VERSION });
+              void start(true);
+            }}
+          />
+        </>
+      )}
       {phase && (
         <View style={s.progress} accessibilityLiveRegion="polite">
           <ActivityIndicator color={palette.glass.accent} size="large" />
@@ -113,7 +161,9 @@ export default function LocalSongChords({
             {t(
               phase === "selecting"
                 ? "LocalChordsSelecting"
-                : "LocalChordsAnalyzing"
+                : phase === "transcribing"
+                  ? "LocalChordsTranscribing"
+                  : "LocalChordsAnalyzing"
             )}
           </Text>
           <Action
@@ -142,6 +192,42 @@ export default function LocalSongChords({
           </Text>
           {!!result.artist && <Text style={s.detail}>{result.artist}</Text>}
           <Text style={s.detail}>{t("LocalChordsReview")}</Text>
+          {!!result.lyricsError && (
+            <Text accessibilityRole="alert" style={s.detail}>
+              {t(result.lyricsError)}
+            </Text>
+          )}
+          {!!result.lyricWords?.length && (
+            <>
+              <Text style={s.detail}>{t("LocalChordsLyricsDraft")}</Text>
+              <Text style={s.detail}>
+                {result.lyricWords
+                  .slice(0, 60)
+                  .map((word) => word.word.trim())
+                  .join(" ")}
+                {result.lyricWords.length > 60 ? "…" : ""}
+              </Text>
+            </>
+          )}
+          {!!result.accompaniment && (
+            <>
+              <Text style={s.detail}>
+                {t("LocalChordsAccompaniment", {
+                  tempo: result.accompaniment.tempo
+                })}
+              </Text>
+              {result.accompaniment.sections.map((part, index) => (
+                <View key={index} style={s.row}>
+                  <Text style={s.chord}>
+                    {t(allRhythms.find((p) => p.id === part.preset)!.title)}
+                  </Text>
+                  <Text style={s.time}>
+                    {localChordTime(part.start)}–{localChordTime(part.end)}
+                  </Text>
+                </View>
+              ))}
+            </>
+          )}
           {!!result.observedSegments && (
             <>
               <Text style={s.detail}>
@@ -174,7 +260,8 @@ export default function LocalSongChords({
           {visibleSegments.length > 24 && (
             <Text style={s.detail}>{t("LocalChordsPreviewLimit")}</Text>
           )}
-          {!visibleSegments.some((segment) => segment.chord !== "N") ? (
+          {!visibleSegments.some((segment) => segment.chord !== "N") &&
+          !result.lyricWords?.length ? (
             <Text style={s.detail}>{t("LocalChordsNoChords")}</Text>
           ) : (
             <Action
@@ -187,7 +274,8 @@ export default function LocalSongChords({
                     localChordDraft(
                       { ...result, segments: visibleSegments },
                       t("LocalChordsUntitled"),
-                      t("LocalChordsUnknown")
+                      t("LocalChordsUnknown"),
+                      t("LocalChordsPart")
                     )
                   );
                 } catch {
@@ -198,7 +286,7 @@ export default function LocalSongChords({
           )}
         </>
       )}
-      {!phase && (
+      {!phase && !awaitingChoice && (
         <Action
           glass
           label={t("LocalChordsChoose")}
