@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -8,7 +9,7 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Svg, { Ellipse, G, Path, Text as SvgText } from "react-native-svg";
 import { useTranslation } from "react-i18next";
@@ -55,6 +56,18 @@ import {
   TabBarClipboard,
   TabEditResult
 } from "./tablature-editor";
+
+// iOS modals have a separate native root and need their own inset provider.
+function EditorSafeArea({ children }: { children: React.ReactNode }) {
+  const content = (
+    <SafeAreaView style={styles.editorScreen}>{children}</SafeAreaView>
+  );
+  return Platform.OS === "ios" ? (
+    <SafeAreaProvider>{content}</SafeAreaProvider>
+  ) : (
+    content
+  );
+}
 
 type Transport = ReturnType<typeof useTablature>;
 type Selection = Pick<TabNote, "string" | "tick">;
@@ -2751,7 +2764,7 @@ export function TablaturePanel({
             actionsMenuOpen ? setActionsMenuOpen(false) : closeEditor()
           }
         >
-          <SafeAreaView style={styles.editorScreen}>
+          <EditorSafeArea>
             <View
               style={[styles.editorHeader, narrow && styles.narrowHeader]}
               onLayout={(event) =>
@@ -3271,7 +3284,7 @@ export function TablaturePanel({
                 )}
               </Sheet>
             )}
-          </SafeAreaView>
+          </EditorSafeArea>
         </Modal>
       )}
     </View>
