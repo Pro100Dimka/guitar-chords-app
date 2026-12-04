@@ -236,6 +236,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "freetune" */;
 			buildPhases = (
 				E75364A86E89F7ABD1987DBE /* [CP] Check Pods Manifest.lock */,
+                AAC300000000000000000003 /* Build fingerprint */,
 				13B07F871A680F5B00A75B9A /* Sources */,
 				13B07F8C1A680F5B00A75B9A /* Frameworks */,
 				13B07F8E1A680F5B00A75B9A /* Resources */,
@@ -457,10 +458,12 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+                LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
+                    "-lfreetune_song_fingerprint",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;
@@ -493,10 +496,12 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+                LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
+                    "-lfreetune_song_fingerprint",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;

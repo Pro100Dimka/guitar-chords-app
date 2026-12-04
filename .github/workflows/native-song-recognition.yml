@@ -113,6 +113,10 @@ jobs:
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
     runs-on: macos-15-intel
     timeout-minutes: 25
+    env:
+      # Host probes need optimized inference, not expensive whole-program LTO.
+      # Device builds keep the production release profile.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
