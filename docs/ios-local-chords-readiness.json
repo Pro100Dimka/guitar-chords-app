@@ -1,0 +1,44 @@
+{
+  "feature": "iOS local Music-library chord estimates",
+  "sourceBranch": "origin/feature/offline-chord-analysis",
+  "sourceCommit": "78196ff47f1d7614a8e694ebd86a212dcdd12d08",
+  "scope": [
+    "Native Music picker: one local DRM-free song",
+    "Offline Basic Pitch / tract inference and chord decoder",
+    "Chord timeline preview, then existing editable song form",
+    "No rhythm, strumming, picking, lyrics or tablature inference exposed"
+  ],
+  "limits": {
+    "maxDurationSeconds": 900,
+    "appleMusicSubscriptionDRM": false,
+    "streamingDownload": false,
+    "paidRecognitionAPI": false,
+    "audioUpload": false
+  },
+  "licenses": {
+    "model": "Apache-2.0",
+    "runtime": "MIT OR Apache-2.0",
+    "inventory": "assets/offline-chords-notices.json",
+    "documentsVerified": 52,
+    "componentsIncludingModel": 67,
+    "approvalOrPaidAPIKeyNeededByBundledEngine": false,
+    "note": "Redistribution notices included. These licenses do not grant rights to third-party music or guarantee App Review approval."
+  },
+  "verification": {
+    "jestTests": 38,
+    "typecheck": "passed",
+    "eslint": "passed",
+    "modelAndNoticeHashes": "passed",
+    "nativeCompile": "pending user approval",
+    "physicalMusicPickerAndInference": "pending new native Dev build and device test"
+  },
+  "release": "Prepared on feature branch only. Existing App Store submission unchanged.",
+  "deviceChecklist": [
+    "Build updated FreeTune Dev with offline-chords enabled",
+    "Pick an imported/purchased DRM-free local song; confirm title, chords and editable save",
+    "Reject/hide cloud and DRM tracks; deny permission and recover via Settings",
+    "Cancel picker/analysis, background app and retry; confirm no late results",
+    "Check temporary file cleanup and offline operation",
+    "Measure real-song accuracy, duration, memory and cancellation on iPhone before release"
+  ]
+}

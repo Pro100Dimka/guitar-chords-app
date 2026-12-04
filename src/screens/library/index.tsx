@@ -18,6 +18,8 @@ import Text from "../../components/styled-text";
 import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
+import LocalSongChords from "./local-song-chords";
+import { localSongChordsSupported } from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -38,6 +40,7 @@ const Library: React.FC = () => {
   const { height } = useWindowDimensions();
   const navigation = useNavigation<NavigationProp>();
   const [adding, setAdding] = useState(false);
+  const [recognizingChords, setRecognizingChords] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -223,62 +226,88 @@ const Library: React.FC = () => {
       )}
       {adding && (
         <Sheet
-          compact
-          title={t("AddSongTitle")}
-          onClose={() => setAdding(false)}
+          compact={!recognizingChords}
+          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
+          onClose={() => {
+            setAdding(false);
+            setRecognizingChords(false);
+          }}
         >
-          {[
-            {
-              label: "AddSongManual",
-              hint: "AddSongManualHint",
-              icon: "pencil-outline",
-              onPress: () => navigation.navigate("createSong")
-            },
-            ...(Platform.OS === "android"
-              ? [
-                  {
-                    label: "AutofillRecognize",
-                    hint: "AddSongRecognizeHint",
-                    icon: "music-note-search",
-                    onPress: () =>
-                      navigation.navigate("recognizeSong", {
-                        mode: "auto",
-                        autoStart: true,
-                        requestId: String(Date.now())
-                      })
-                  }
-                ]
-              : [])
-          ].map((item) => (
-            <Pressable
-              key={item.label}
-              accessibilityRole="button"
-              accessibilityLabel={t(item.label)}
-              style={({ pressed }) => [
-                styles.addOption,
-                pressed && { opacity: 0.7 }
-              ]}
-              onPress={() => {
+          {recognizingChords ? (
+            <LocalSongChords
+              onEdit={(draft) => {
                 setAdding(false);
-                item.onPress();
+                setRecognizingChords(false);
+                navigation.navigate("createSong", { draft });
               }}
-            >
-              <MaterialCommunityIcons
-                name={item.icon}
-                size={26}
-                color={palette.glass.accent}
-              />
-              <View style={styles.optionWords}>
-                <Text style={styles.optionTitle}>{t(item.label)}</Text>
-                <Text style={styles.optionHint}>{t(item.hint)}</Text>
-              </View>
-              <MaterialCommunityIcons
-                name="chevron-right"
-                size={22}
-                color={palette.glass.muted}
-              />
-            </Pressable>
-          ))}
+            />
+          ) : (
+            [
+              {
+                label: "AddSongManual",
+                hint: "AddSongManualHint",
+                icon: "pencil-outline",
+                keepOpen: false,
+                onPress: () => navigation.navigate("createSong")
+              },
+              ...(localSongChordsSupported()
+                ? [
+                    {
+                      label: "LocalChordsTitle",
+                      hint: "LocalChordsAddHint",
+                      icon: "music-note-search",
+                      keepOpen: true,
+                      onPress: () => setRecognizingChords(true)
+                    }
+                  ]
+                : []),
+              ...(Platform.OS === "android"
+                ? [
+                    {
+                      label: "AutofillRecognize",
+                      hint: "AddSongRecognizeHint",
+                      icon: "music-note-search",
+                      keepOpen: false,
+                      onPress: () =>
+                        navigation.navigate("recognizeSong", {
+                          mode: "auto",
+                          autoStart: true,
+                          requestId: String(Date.now())
+                        })
+                    }
+                  ]
+                : [])
+            ].map((item) => (
+              <Pressable
+                key={item.label}
+                accessibilityRole="button"
+                accessibilityLabel={t(item.label)}
+                style={({ pressed }) => [
+                  styles.addOption,
+                  pressed && { opacity: 0.7 }
+                ]}
+                onPress={() => {
+                  if (!item.keepOpen) setAdding(false);
+                  item.onPress();
+                }}
+              >
+                <MaterialCommunityIcons
+                  name={item.icon}
+                  size={26}
+                  color={palette.glass.accent}
+                />
+                <View style={styles.optionWords}>
+                  <Text style={styles.optionTitle}>{t(item.label)}</Text>
+                  <Text style={styles.optionHint}>{t(item.hint)}</Text>
+                </View>
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={22}
+                  color={palette.glass.muted}
+                />
+              </Pressable>
+            ))
+          )}
         </Sheet>
       )}
       {loading && !songs.length && (

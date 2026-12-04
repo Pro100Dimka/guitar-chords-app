@@ -52,6 +52,8 @@ import { useTablature } from "./use-tablature";
 import { useTablatureSession } from "./use-tablature-session";
 import { GuitarZoom } from "./guitar-zoom";
 import { playControlsLayout } from "./controls-layout";
+import ReorderableChord from "./reorderable-chord";
+import { chordDropIndex, reorderChords } from "./chord-order";
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
@@ -96,7 +98,95 @@ export default function PlayGuitar() {
   const [patternStep, setPatternStep] = useState<number | null>(null);
   const [picker, setPicker] = useState(false);
   const [settings, setSettings] = useState(false);
-  const [edit, setEdit] = useState<number | null>(null);
+  const chordScroll = useRef<ScrollView>(null);
+  const chordFrames = useRef<Array<{ x: number; width: number }>>([]);
+  const chordViewport = useRef({ width: 0, content: 0, offset: 0 });
+  const chordDrag = useRef<{
+    from: number;
+    offset: number;
+    translation: number;
+  } | null>(null);
+  const [draggingChord, setDraggingChord] = useState(false);
+  const chordScrollDelta = useSharedValue(0);
+  const reorderCurrent = useRef({ progression, selected, pattern });
+  reorderCurrent.current = { progression, selected, pattern };
+  const moveChord = useCallback((from: number, to: number) => {
+    const current = reorderCurrent.current;
+    const next = reorderChords(
+      current.progression,
+      current.selected,
+      current.pattern,
+      from,
+      to
+    );
+    setProgression(next.chords);
+    setSelected(next.selected);
+    setPattern(next.pattern);
+    setPlaying(false);
+  }, []);
+  const beginChordDrag = useCallback(
+    (from: number) => {
+      chordScrollDelta.value = 0;
+      chordDrag.current = {
+        from,
+        offset: chordViewport.current.offset,
+        translation: 0
+      };
+      setDraggingChord(true);
+      setPlaying(false);
+    },
+    [chordScrollDelta]
+  );
+  const updateChordDrag = useCallback((translation: number) => {
+    if (chordDrag.current) chordDrag.current.translation = translation;
+  }, []);
+  const finishChordDrag = useCallback(() => {
+    chordDrag.current = null;
+    chordScrollDelta.value = 0;
+    setDraggingChord(false);
+  }, [chordScrollDelta]);
+  const dropChord = useCallback(
+    (translation: number) => {
+      const drag = chordDrag.current;
+      if (!drag) return;
+      const centers = chordFrames.current
+        .slice(0, reorderCurrent.current.progression.length)
+        .map((frame) => frame.x + frame.width / 2);
+      const to = chordDropIndex(
+        centers,
+        drag.from,
+        translation + chordViewport.current.offset - drag.offset
+      );
+      moveChord(drag.from, to);
+    },
+    [moveChord]
+  );
+  useEffect(() => {
+    if (!draggingChord) return;
+    const timer = setInterval(() => {
+      const drag = chordDrag.current;
+      const frame = drag && chordFrames.current[drag.from];
+      if (!drag || !frame) return;
+      const viewport = chordViewport.current;
+      const finger = frame.x + frame.width / 2 + drag.translation - drag.offset;
+      const direction = finger < 36 ? -1 : finger > viewport.width - 36 ? 1 : 0;
+      const offset = Math.max(
+        0,
+        Math.min(
+          Math.max(0, viewport.content - viewport.width),
+          viewport.offset + direction * 8
+        )
+      );
+      if (offset === viewport.offset) return;
+      viewport.offset = offset;
+      chordScrollDelta.value = offset - drag.offset;
+      chordScroll.current?.scrollTo({ x: offset, animated: false });
+    }, 32);
+    return () => clearInterval(timer);
+  }, [draggingChord, chordScrollDelta]);
+  useEffect(() => {
+    if (!focused || !foreground) finishChordDrag();
+  }, [focused, foreground, finishChordDrag]);
   const [tabNotes, setTabNotes] = useState<TabNote[]>([]);
   const [practiceOpen, setPracticeOpen] = useState(false);
   const [audioInterruption, setAudioInterruption] = useState(0);
@@ -165,7 +255,6 @@ export default function PlayGuitar() {
     });
     setSelected(nextSelected);
     setPlaying(false);
-    setEdit(null);
   };
   const pitches = useMemo(
     () =>
@@ -904,22 +993,58 @@ export default function PlayGuitar() {
           />
           <View style={styles.chordRail}>
             <ScrollView
+              ref={chordScroll}
               horizontal
+              scrollEnabled={!draggingChord}
+              scrollEventThrottle={16}
+              onLayout={({ nativeEvent }) => {
+                chordViewport.current.width = nativeEvent.layout.width;
+              }}
+              onContentSizeChange={(width) => {
+                chordViewport.current.content = width;
+              }}
+              onScroll={({ nativeEvent }) => {
+                chordViewport.current.offset = nativeEvent.contentOffset.x;
+              }}
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chords}
             >
               {progression.map((name, index) => (
-                <View
+                <ReorderableChord
                   key={index}
+                  index={index}
+                  scrollDelta={chordScrollDelta}
+                  onStart={beginChordDrag}
+                  onMove={updateChordDrag}
+                  onDrop={dropChord}
+                  onFinish={finishChordDrag}
+                  onLayout={({ nativeEvent }) => {
+                    chordFrames.current[index] = nativeEvent.layout;
+                  }}
                   style={[styles.chip, selected === index && styles.selected]}
                 >
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={name}
                     accessibilityState={{ selected: selected === index }}
-                    onPressIn={() => selectChord(index)}
-                    onPress={() => selectChord(index)}
-                    onLongPress={() => setEdit(index)}
+                    accessibilityHint={t("ChordReorderHint")}
+                    accessibilityActions={[
+                      ...(index > 0
+                        ? [{ name: "moveLeft", label: t("ChordMoveLeft") }]
+                        : []),
+                      ...(index < progression.length - 1
+                        ? [{ name: "moveRight", label: t("ChordMoveRight") }]
+                        : [])
+                    ]}
+                    onAccessibilityAction={({ nativeEvent }) => {
+                      if (nativeEvent.actionName === "moveLeft")
+                        moveChord(index, index - 1);
+                      if (nativeEvent.actionName === "moveRight")
+                        moveChord(index, index + 1);
+                    }}
+                    onPress={() => {
+                      if (!chordDrag.current) selectChord(index);
+                    }}
                     style={styles.chipSelect}
                   >
                     <Text
@@ -935,6 +1060,7 @@ export default function PlayGuitar() {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`${t("Delete")} ${name}`}
+                      disabled={draggingChord}
                       onPress={() => removeChord(index)}
                       style={styles.chipRemove}
                     >
@@ -949,13 +1075,13 @@ export default function PlayGuitar() {
                       />
                     </Pressable>
                   )}
-                </View>
+                </ReorderableChord>
               ))}
             </ScrollView>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("AddChord")}
-              disabled={progression.length >= 24}
+              disabled={draggingChord || progression.length >= 24}
               onPress={() => {
                 setPatternStep(null);
                 setPicker(true);
@@ -1066,15 +1192,6 @@ export default function PlayGuitar() {
         {picker && (
           <Sheet title={t("AddChord")} onClose={() => setPicker(false)}>
             {chordChoices}
-          </Sheet>
-        )}
-        {edit !== null && (
-          <Sheet title={progression[edit]} onClose={() => setEdit(null)}>
-            <Action
-              label={t("Delete")}
-              disabled={progression.length === 1}
-              onPress={() => removeChord(edit)}
-            />
           </Sheet>
         )}
         {fingeringChord && (

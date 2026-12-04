@@ -1,0 +1,5 @@
+# Preserve the exact bytes used by the offline-chord provenance checks.
+android/song-fingerprint/Cargo.lock text eol=lf
+android/song-fingerprint/models/basic-pitch/LICENSE text eol=lf whitespace=-blank-at-eof
+android/song-fingerprint/models/basic-pitch/NOTICE text eol=lf
+android/song-fingerprint/models/basic-pitch/*.tar binary

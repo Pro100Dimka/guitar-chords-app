@@ -10,6 +10,12 @@ import {
   View
 } from "react-native";
 import PlayGuitar from "../src/screens/play";
+import ReorderableChord from "../src/screens/play/reorderable-chord";
+jest.mock("../src/screens/play/reorderable-chord", () => ({
+  __esModule: true,
+  default: (props: any) =>
+    require("react").createElement(require("react-native").View, props)
+}));
 import { GuitarZoom } from "../src/screens/play/guitar-zoom";
 jest.mock("react-native-safe-area-context", () => ({
   ...jest.requireActual("react-native-safe-area-context"),
@@ -1333,4 +1339,52 @@ test("portrait guitar unlocks rotation for tabs and relocks after closing", asyn
   } finally {
     NativeModules.ScreenOrientation = previous;
   }
+});
+
+test("dragging a chord changes the visible order while preserving the selected chord", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  await act(async () => button("G").props.onPress());
+  const chips = screen!.root.findAllByType(ReorderableChord);
+  await act(async () =>
+    chips.forEach((chip, index) =>
+      chip.props.onLayout({
+        nativeEvent: { layout: { x: index * 70, width: 64, height: 44, y: 0 } }
+      })
+    )
+  );
+  await act(async () => chips[0].props.onStart(0));
+  await act(async () => chips[0].props.onDrop(210));
+  await act(async () => chips[0].props.onFinish());
+  const ordered = screen!.root
+    .findAllByType(ReorderableChord)
+    .map(
+      (chip) =>
+        chip.findAll(
+          (node) => typeof node.props.accessibilityHint === "string"
+        )[0].props.accessibilityLabel
+    );
+  expect(ordered).toEqual(["C", "G", "Em", "Am"]);
+  expect(button("G").props.accessibilityState.selected).toBe(true);
+  await act(async () => button("Delete Am").props.onPress());
+  expect(button("G").props.accessibilityState.selected).toBe(true);
+  const remaining = screen!.root.findAllByType(ReorderableChord);
+  await act(async () => remaining[0].props.onStart(0));
+  await act(async () => remaining[0].props.onDrop(1000));
+  await act(async () => remaining[0].props.onFinish());
+  const afterDeletion = screen!.root
+    .findAllByType(ReorderableChord)
+    .map(
+      (chip) =>
+        chip.findAll(
+          (node) => typeof node.props.accessibilityHint === "string"
+        )[0].props.accessibilityLabel
+    );
+  expect(afterDeletion).toEqual(["G", "Em", "C"]);
+  expect(button("G").props.accessibilityState.selected).toBe(true);
 });

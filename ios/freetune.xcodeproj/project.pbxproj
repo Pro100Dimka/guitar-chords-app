@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000002; };
+        AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000004; };
+        AAD500000000000000000005 /* Chord licenses in Resources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000006; };
         AAB200000000000000000008 /* Notation license in Resources */ = {isa = PBXBuildFile; fileRef = AAB200000000000000000007; };
         AAC300000000000000000001 /* SongRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC300000000000000000002; };
         AAB100000000000000000001 /* PerformanceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB100000000000000000002; };
@@ -46,6 +49,9 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+        AAD500000000000000000002 /* OfflineChordAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineChordAnalysis.swift; sourceTree = "<group>"; };
+        AAD500000000000000000004 /* LocalMusicPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicPicker.swift; sourceTree = "<group>"; };
+        AAD500000000000000000006 /* Chord licenses */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../assets/offline-chords-notices.json"; sourceTree = "<group>"; };
         AAB200000000000000000007 /* Notation license */ = {isa = PBXFileReference; lastKnownFileType = text; name = "notation-symbols.LICENSE.txt"; path = "../assets/notation-symbols.LICENSE.txt"; sourceTree = "<group>"; };
         AAC300000000000000000002 /* SongRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongRecognition.swift; sourceTree = "<group>"; };
         AAB100000000000000000002 /* PerformanceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceAudio.swift; sourceTree = "<group>"; };
@@ -120,6 +126,9 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5BD81FA92F61EF4D00227B71 /* freetune-Bridging-Header.h */,
 				5BD81FA32F61EB5E00227B71 /* MicrophoneStreamModule.swift */,
                 AAB100000000000000000002 /* PerformanceAudio.swift */,
+                AAD500000000000000000002 /* OfflineChordAnalysis.swift */,
+                AAD500000000000000000004 /* LocalMusicPicker.swift */,
+                AAD500000000000000000006 /* Chord licenses */,
                 AAC300000000000000000002 /* SongRecognition.swift */,
 				AAC400000000000000000001,
 				AAC400000000000000000002,
@@ -227,6 +236,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "freetune" */;
 			buildPhases = (
 				E75364A86E89F7ABD1987DBE /* [CP] Check Pods Manifest.lock */,
+                AAC300000000000000000003 /* Build fingerprint */,
 				13B07F871A680F5B00A75B9A /* Sources */,
 				13B07F8C1A680F5B00A75B9A /* Frameworks */,
 				13B07F8E1A680F5B00A75B9A /* Resources */,
@@ -291,6 +301,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                 AAB200000000000000000004 /* Manrope-SemiBold.ttf in Resources */,
                 AAB200000000000000000006 /* Manrope license in Resources */,
                 AAB200000000000000000008 /* Notation license in Resources */,
+                AAD500000000000000000005 /* Chord licenses in Resources */,
                 13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				1175EDDC4BD4E922B2B48DC1 /* PrivacyInfo.xcprivacy in Resources */,
 			);
@@ -414,6 +425,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5BD81FAB2F61EFBB00227B71 /* MicrophoneStreamModule.m in Sources */,
 				5BD81FA42F61EB5E00227B71 /* MicrophoneStreamModule.swift in Sources */,
                 AAB100000000000000000001 /* PerformanceAudio.swift in Sources */,
+                AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */,
+                AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -445,10 +458,12 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+                LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
+                    "-lfreetune_song_fingerprint",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;
@@ -481,10 +496,12 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+                LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
+                    "-lfreetune_song_fingerprint",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;

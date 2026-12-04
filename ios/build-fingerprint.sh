@@ -2,6 +2,11 @@
 set -euo pipefail
 export PATH="${HOME}/.cargo/bin:${PATH}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${BUILD_DIR}/fingerprint}"
+# Dev/simulator builds keep optimized DSP without slow whole-program linking.
+# Release distribution retains Cargo's production LTO setting.
+if [ "${CONFIGURATION:-Release}" = Debug ]; then
+  export CARGO_PROFILE_RELEASE_LTO=false
+fi
 libraries=()
 for arch in ${ARCHS}; do
   case "${PLATFORM_NAME}:${arch}" in
@@ -10,7 +15,7 @@ for arch in ${ARCHS}; do
     iphonesimulator:x86_64) target=x86_64-apple-ios ;;
     *) echo "Unsupported fingerprint platform: ${PLATFORM_NAME}:${arch}" >&2; exit 1 ;;
   esac
-  cargo build --locked --release --lib --target "$target" --manifest-path "${PROJECT_DIR}/../android/song-fingerprint/Cargo.toml"
+  cargo build --locked --release --lib --features offline-chords --target "$target" --manifest-path "${PROJECT_DIR}/../android/song-fingerprint/Cargo.toml"
   libraries+=("${CARGO_TARGET_DIR}/${target}/release/libfreetune_song_fingerprint.a")
 done
 fingerprint_directory="${FINGERPRINT_OUTPUT_DIR:-${BUILT_PRODUCTS_DIR}/fingerprint}"

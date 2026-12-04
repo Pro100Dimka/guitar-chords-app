@@ -8,11 +8,15 @@ publish = false
 [lib]
 crate-type = ["cdylib", "staticlib"]
 
+[features]
+offline-chords = ["dep:tract-nnef"]
+
 [dependencies]
 jni = "0.21.1"
 chfft = "0.3.4"
 crc32fast = "1.5.0"
 base64 = "0.23.1"
+tract-nnef = { version = "=0.23.9", default-features = false, optional = true }
 
 [profile.release]
 strip = "symbols"
