@@ -14,6 +14,25 @@ const energy = (pcm: number[], from = 0.05, to = 0.5) => {
   return Math.sqrt(segment.reduce((sum, value) => sum + value * value, 0) / segment.length);
 };
 
+test.each([40, 45, 50, 55, 59, 64])(
+  "tuner reference %i matches the audible level of the same played string",
+  (midi) => {
+    const pcm = (wave: string) => {
+      const bytes = toByteArray(wave);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return Array.from({ length: (bytes.length - 44) / 2 }, (_, i) =>
+        view.getInt16(44 + i * 2, true) / 32768
+      );
+    };
+    const string = [40, 45, 50, 55, 59, 64].indexOf(midi);
+    const reference = energy(pcm(prepareGuitar([midi])));
+    // Both native string players reserve headroom for six simultaneous voices.
+    const played = energy(pcm(prepareGuitar([midi], 440, string))) * 0.22;
+    expect(20 * Math.log10(reference / played)).toBeGreaterThan(-0.1);
+    expect(20 * Math.log10(reference / played)).toBeLessThan(0.1);
+  }
+);
+
 test("note dynamics and palm muting change the audible signal without changing its rate", () => {
   const soft = renderedNote({ velocity: 16 });
   const loud = renderedNote({ velocity: 104 });
