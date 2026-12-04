@@ -259,6 +259,29 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+test("removing a chord directly preserves the selected chord when an earlier chip is deleted", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  await act(async () => button("G").props.onPress());
+  await act(async () => button("Delete Am").props.onPress());
+  expect(button("G").props.accessibilityState.selected).toBe(true);
+  expect(
+    screen!.root.findAllByProps({ accessibilityLabel: "Am" })
+  ).toHaveLength(0);
+  await act(async () => button("Delete G").props.onPress());
+  expect(button("Em").props.accessibilityState.selected).toBe(true);
+  await act(async () => button("Delete C").props.onPress());
+  expect(button("Em").props.accessibilityState.selected).toBe(true);
+  expect(
+    screen!.root.findAllByProps({ accessibilityLabel: "Delete Em" })
+  ).toHaveLength(0);
+});
+
 test("zoom changes artwork, strings and touch coordinates together and persists only a settled edit", async () => {
   await render();
   await act(async () =>

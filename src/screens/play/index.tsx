@@ -146,6 +146,27 @@ export default function PlayGuitar() {
     if (!tabRecording) tablature.pause();
     setSelected(index);
   };
+  const removeChord = (removed: number) => {
+    if (progression.length <= 1) return;
+    const remaining = progression.filter((_, index) => index !== removed);
+    const nextSelected =
+      selected > removed
+        ? selected - 1
+        : Math.min(selected, remaining.length - 1);
+    setProgression(remaining);
+    setPattern((previous) => {
+      if (!previous) return null;
+      const markers = Object.fromEntries(
+        Object.entries(previous)
+          .filter(([, index]) => index !== removed)
+          .map(([step, index]) => [step, index > removed ? index - 1 : index])
+      );
+      return { 0: nextSelected, ...markers };
+    });
+    setSelected(nextSelected);
+    setPlaying(false);
+    setEdit(null);
+  };
   const pitches = useMemo(
     () =>
       frets.map((fret, index) =>
@@ -888,25 +909,47 @@ export default function PlayGuitar() {
               contentContainerStyle={styles.chords}
             >
               {progression.map((name, index) => (
-                <Pressable
+                <View
                   key={index}
-                  accessibilityRole="button"
-                  accessibilityLabel={name}
-                  accessibilityState={{ selected: selected === index }}
-                  onPressIn={() => selectChord(index)}
-                  onPress={() => selectChord(index)}
-                  onLongPress={() => setEdit(index)}
                   style={[styles.chip, selected === index && styles.selected]}
                 >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      selected === index && styles.selectedInk
-                    ]}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={name}
+                    accessibilityState={{ selected: selected === index }}
+                    onPressIn={() => selectChord(index)}
+                    onPress={() => selectChord(index)}
+                    onLongPress={() => setEdit(index)}
+                    style={styles.chipSelect}
                   >
-                    {name}
-                  </Text>
-                </Pressable>
+                    <Text
+                      style={[
+                        styles.chipText,
+                        selected === index && styles.selectedInk
+                      ]}
+                    >
+                      {name}
+                    </Text>
+                  </Pressable>
+                  {progression.length > 1 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${t("Delete")} ${name}`}
+                      onPress={() => removeChord(index)}
+                      style={styles.chipRemove}
+                    >
+                      <MaterialCommunityIcons
+                        name="close"
+                        size={12}
+                        color={
+                          selected === index
+                            ? palette.gold.ink
+                            : palette.finish.highlight
+                        }
+                      />
+                    </Pressable>
+                  )}
+                </View>
               ))}
             </ScrollView>
             <Pressable
@@ -1030,32 +1073,7 @@ export default function PlayGuitar() {
             <Action
               label={t("Delete")}
               disabled={progression.length === 1}
-              onPress={() => {
-                const remaining = progression.filter(
-                  (_, index) => index !== edit
-                );
-                setProgression(remaining);
-                setPattern((previous) => {
-                  if (!previous || !remaining.length) return null;
-                  const markers = Object.fromEntries(
-                    Object.entries(previous)
-                      .filter(([, index]) => index !== edit)
-                      .map(([step, index]) => [
-                        step,
-                        index > edit ? index - 1 : index
-                      ])
-                  );
-                  return {
-                    0: Math.min(selected, remaining.length - 1),
-                    ...markers
-                  };
-                });
-                setSelected(
-                  Math.min(selected, Math.max(0, remaining.length - 1))
-                );
-                setPlaying(false);
-                setEdit(null);
-              }}
+              onPress={() => removeChord(edit)}
             />
           </Sheet>
         )}
@@ -1436,15 +1454,31 @@ const styles = StyleSheet.create({
   chords: { gap: 6, alignItems: "center", flexGrow: 1 },
   chip: {
     flex: 1,
-    minWidth: 56,
+    minWidth: 64,
     height: 44,
-    paddingHorizontal: 10,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: palette.playPanel.divider,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
+  },
+  chipSelect: {
+    alignSelf: "stretch",
+    flex: 1,
+    paddingLeft: 10,
+    paddingRight: 24,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  chipRemove: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center"
   },
   selected: {
     backgroundColor: palette.playPanel.accent,
