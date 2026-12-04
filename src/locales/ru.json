@@ -1049,5 +1049,8 @@
   "TabVelocityValue": "Громкость: {{value}}",
   "TabSelectionStart": "Начало выделения",
   "TabSelectionEnd": "Конец выделения",
-  "TabLastPosition": "Последний такт"
+  "TabLastPosition": "Последний такт",
+  "ChordReorderHint": "Зажмите аккорд и перетащите, чтобы изменить порядок",
+  "ChordMoveLeft": "Переместить влево",
+  "ChordMoveRight": "Переместить вправо"
 }

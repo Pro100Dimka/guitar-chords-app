@@ -1049,5 +1049,8 @@
   "TabVelocityValue": "Dynamics: {{value}}",
   "TabSelectionStart": "Selection start",
   "TabSelectionEnd": "Selection end",
-  "TabLastPosition": "Last bar"
+  "TabLastPosition": "Last bar",
+  "ChordReorderHint": "Hold and drag the chord to change its position",
+  "ChordMoveLeft": "Move left",
+  "ChordMoveRight": "Move right"
 }
