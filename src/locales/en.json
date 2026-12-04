@@ -1052,5 +1052,8 @@
   "TabLastPosition": "Last bar",
   "ChordReorderHint": "Hold and drag the chord to change its position",
   "ChordMoveLeft": "Move left",
-  "ChordMoveRight": "Move right"
+  "ChordMoveRight": "Move right",
+  "LocalChordsTheoryHint": "Key: {{key}}. * marks a simplified or context-inferred chord. This accompaniment draft needs review.",
+  "LocalChordsUseObserved": "Show original estimates",
+  "LocalChordsUseTheory": "Show key-aware draft"
 }

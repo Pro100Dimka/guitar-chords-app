@@ -44,6 +44,7 @@ export default function LocalSongChords({
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
   const [legal, setLegal] = useState(false);
+  const [useObserved, setUseObserved] = useState(false);
   const generation = useRef(0);
   const pending = useRef(false);
   const start = async () => {
@@ -52,6 +53,7 @@ export default function LocalSongChords({
     const request = ++generation.current;
     setError("");
     setResult(null);
+    setUseObserved(false);
     try {
       const next = await recognizeLocalSong((nextPhase) => {
         if (request === generation.current) setPhase(nextPhase);
@@ -81,6 +83,9 @@ export default function LocalSongChords({
     };
     // One picker request per opening; translation updates must not reopen it.
   }, []);
+
+  const visibleSegments =
+    (useObserved ? result?.observedSegments : result?.segments) ?? [];
 
   if (legal)
     return (
@@ -137,22 +142,39 @@ export default function LocalSongChords({
           </Text>
           {!!result.artist && <Text style={s.detail}>{result.artist}</Text>}
           <Text style={s.detail}>{t("LocalChordsReview")}</Text>
-          {result.segments.slice(0, 24).map((segment, index) => (
+          {!!result.observedSegments && (
+            <>
+              <Text style={s.detail}>
+                {t("LocalChordsTheoryHint", { key: result.key })}
+              </Text>
+              <Action
+                glass
+                compact
+                label={t(
+                  useObserved
+                    ? "LocalChordsUseTheory"
+                    : "LocalChordsUseObserved"
+                )}
+                onPress={() => setUseObserved((value) => !value)}
+              />
+            </>
+          )}
+          {visibleSegments.slice(0, 24).map((segment, index) => (
             <View key={index} style={s.row}>
               <Text style={s.chord}>
                 {segment.chord === "N"
                   ? t("LocalChordsUnknown")
-                  : segment.chord}
+                  : segment.chord + (segment.theoryAdjusted ? " *" : "")}
               </Text>
               <Text style={s.time}>
                 {localChordTime(segment.start)}–{localChordTime(segment.end)}
               </Text>
             </View>
           ))}
-          {result.segments.length > 24 && (
+          {visibleSegments.length > 24 && (
             <Text style={s.detail}>{t("LocalChordsPreviewLimit")}</Text>
           )}
-          {!result.segments.some((segment) => segment.chord !== "N") ? (
+          {!visibleSegments.some((segment) => segment.chord !== "N") ? (
             <Text style={s.detail}>{t("LocalChordsNoChords")}</Text>
           ) : (
             <Action
@@ -163,7 +185,7 @@ export default function LocalSongChords({
                 try {
                   onEdit(
                     localChordDraft(
-                      result,
+                      { ...result, segments: visibleSegments },
                       t("LocalChordsUntitled"),
                       t("LocalChordsUnknown")
                     )

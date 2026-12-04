@@ -32,8 +32,8 @@ jobs:
   ios-application:
     if: >-
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    # Standard Apple Silicon runner; public repositories use this free tier.
-    runs-on: macos-15
+    # Intel capacity fallback; the application still targets arm64 iPhones.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
