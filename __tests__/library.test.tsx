@@ -1,6 +1,12 @@
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
-import { FlatList, Platform, TextInput, Text } from "react-native";
+import {
+  FlatList,
+  NativeModules,
+  Platform,
+  TextInput,
+  Text
+} from "react-native";
 import Library from "../src/screens/library";
 import SearchBar from "../src/screens/library/search";
 import { Action } from "../src/screens/song/tools";
@@ -26,12 +32,13 @@ jest.mock("../src/locales", () => ({ t: String }));
 jest.mock("../src/screens/library/library-item", () => () => null);
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: jest.fn() }),
+  useNavigation: () => ({ navigate: mockNavigate }),
   useFocusEffect: (callback: () => void) =>
     require("react").useEffect(callback, [callback])
 }));
 
 let screen: Renderer.ReactTestRenderer;
+const mockNavigate = jest.fn();
 const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
   title: `Song ${id}`
@@ -118,6 +125,65 @@ test.each(["ios", "android"] as const)(
       ).toHaveLength(0);
   }
 );
+
+test("iOS adds the local Music picker beside manual entry and sends only the reviewed draft to the editor", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  NativeModules.LocalMusicPicker = {
+    pickSong: jest
+      .fn()
+      .mockResolvedValue({
+        token: "owned",
+        uri: "file:///cache/music.m4a",
+        title: "Local song",
+        artist: "Player"
+      }),
+    cancelSelection: jest.fn(),
+    releaseSong: jest.fn()
+  };
+  NativeModules.OfflineChordAnalysis = {
+    analyzeFile: jest
+      .fn()
+      .mockResolvedValue({
+        engine: "chroma-v2",
+        duration: 2,
+        segments: [{ start: 0, end: 2, chord: "Am", confidence: 0.8 }]
+      }),
+    cancel: jest.fn().mockResolvedValue(undefined)
+  };
+  mockNavigate.mockClear();
+  try {
+    jest.mocked(getAllItems).mockResolvedValue(songs);
+    await act(async () => {
+      screen = Renderer.create(<Library />);
+    });
+    await act(async () => screen.root.findByType(SearchBar).props.onAdd());
+    const button = (label: string) =>
+      screen.root.findAll(
+        (node) =>
+          node.props.accessibilityLabel === label &&
+          typeof node.props.onPress === "function"
+      )[0];
+    expect(button("AddSongManual")).toBeDefined();
+    await act(async () => button("LocalChordsTitle").props.onPress());
+    expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    await act(async () =>
+      screen.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "LocalChordsEdit")!
+        .props.onPress()
+    );
+    expect(mockNavigate).toHaveBeenCalledWith("createSong", {
+      draft: expect.objectContaining({
+        title: "Local song",
+        content: "[Am] 0:00.00–0:02.00"
+      })
+    });
+  } finally {
+    delete NativeModules.LocalMusicPicker;
+    delete NativeModules.OfflineChordAnalysis;
+  }
+});
 
 test("legacy recent preference aliases retain the first position without duplicate rows", async () => {
   const previous = usePreferences.getState().songs;

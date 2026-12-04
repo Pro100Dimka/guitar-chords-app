@@ -1,6 +1,16 @@
 //! Mobile bridges over shazamio-core 2.1.0's MIT PCM fingerprint algorithm.
 mod algorithm;
 mod signature_format;
+#[cfg(feature = "offline-chords")]
+mod chords;
+#[cfg(feature = "offline-chords")]
+mod chord_notes;
+#[cfg(feature = "offline-chords")]
+mod note_events;
+#[cfg(feature = "offline-chords")]
+mod chord_bridge;
+#[cfg(all(test, feature = "offline-chords"))]
+mod chord_quality_tests;
 
 #[cfg(target_os = "android")]
 use jni::objects::{JClass, JShortArray};

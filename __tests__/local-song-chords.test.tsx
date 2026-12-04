@@ -1,0 +1,232 @@
+import React from "react";
+import Renderer, { act } from "react-test-renderer";
+import { NativeModules, Platform } from "react-native";
+import {
+  cancelLocalSong,
+  decodeLocalChords,
+  localChordDraft,
+  localSongChordsSupported,
+  recognizeLocalSong
+} from "../src/components/local-song-chords";
+import LocalSongChords from "../src/screens/library/local-song-chords";
+import { Action } from "../src/screens/song/tools";
+
+jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+jest.mock("react-native-safe-area-context", () => ({
+  SafeAreaView: require("react-native").View,
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 })
+}));
+const selected = {
+  token: "owned-token",
+  uri: "file:///cache/song.m4a",
+  title: "My song",
+  artist: "Artist"
+};
+const result = {
+  engine: "chroma-v2",
+  duration: 4,
+  segments: [
+    { start: 0, end: 2, chord: "Am", confidence: 0.8 },
+    { start: 2, end: 4, chord: "N", confidence: 0 }
+  ],
+  notes: { ignored: true },
+  tempo: 120
+};
+const picker = {
+  pickSong: jest.fn(),
+  releaseSong: jest.fn(),
+  cancelSelection: jest.fn()
+};
+const analyzer = { analyzeFile: jest.fn(), cancel: jest.fn() };
+let screen: Renderer.ReactTestRenderer | undefined;
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.replaceProperty(Platform, "OS", "ios");
+  NativeModules.LocalMusicPicker = picker;
+  NativeModules.OfflineChordAnalysis = analyzer;
+  picker.pickSong.mockResolvedValue(selected);
+  analyzer.analyzeFile.mockResolvedValue(result);
+  analyzer.cancel.mockResolvedValue(undefined);
+});
+afterEach(async () => {
+  if (screen) await act(async () => screen?.unmount());
+  screen = undefined;
+  await cancelLocalSong();
+  delete NativeModules.LocalMusicPicker;
+  delete NativeModules.OfflineChordAnalysis;
+  jest.restoreAllMocks();
+});
+test("uses the picked local file, releases its lease and exports chords without tempo, rhythm or tabs", async () => {
+  const phases = jest.fn();
+  const found = await recognizeLocalSong(phases);
+  expect(analyzer.analyzeFile).toHaveBeenCalledWith(selected.uri);
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+  expect(phases.mock.calls.map(([phase]) => phase)).toEqual([
+    "selecting",
+    "analyzing"
+  ]);
+  const draft = localChordDraft(found, "Untitled", "Undetermined");
+  expect(draft.title).toBe("My song");
+  expect(draft.fk_band?.name).toBe("Artist");
+  expect(draft.content).toContain("[Am] 0:00.00–0:02.00");
+  expect(draft.content).toContain("Undetermined 0:02.00–0:04.00");
+  expect(draft.content).not.toContain("[N]");
+  expect(draft.tempo).toBeUndefined();
+  expect(draft.rhythm).toBeUndefined();
+  expect(draft.tablature).toBeUndefined();
+});
+test.each(["ProtectedSong", "MusicPermissionDenied", "Cancelled"])(
+  "preserves picker failure %s and never starts analysis",
+  async (code) => {
+    picker.pickSong.mockRejectedValue({ code });
+    await expect(recognizeLocalSong(jest.fn())).rejects.toEqual({ code });
+    expect(analyzer.analyzeFile).not.toHaveBeenCalled();
+    expect(picker.releaseSong).not.toHaveBeenCalled();
+  }
+);
+test("cleans temporary audio after decode failure", async () => {
+  analyzer.analyzeFile.mockRejectedValue(new Error("AudioDecodeFailed"));
+  await expect(recognizeLocalSong(jest.fn())).rejects.toThrow(
+    "AudioDecodeFailed"
+  );
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+});
+test("rejects remote URIs instead of downloading music", async () => {
+  picker.pickSong.mockResolvedValue({
+    ...selected,
+    uri: "https://example.test/audio.m4a"
+  });
+  await expect(recognizeLocalSong(jest.fn())).rejects.toThrow(
+    "MusicSongUnavailable"
+  );
+  expect(analyzer.analyzeFile).not.toHaveBeenCalled();
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+});
+test.each([
+  { ...result, duration: 901 },
+  { ...result, engine: "other" },
+  { ...result, segments: [{ ...result.segments[0], chord: "[Am]\ntext" }] },
+  { ...result, segments: [{ ...result.segments[0], confidence: NaN }] },
+  { ...result, segments: [{ ...result.segments[0], end: 5 }] },
+  {
+    ...result,
+    segments: [result.segments[0], { ...result.segments[1], start: 1 }]
+  }
+])("rejects malformed analyzer output %#", (value) => {
+  expect(() => decodeLocalChords(value)).toThrow("AudioAnalysisFailed");
+});
+test("cancelled analysis cannot publish a late result or allow a concurrent request", async () => {
+  let finish!: (value: unknown) => void;
+  analyzer.analyzeFile.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const request = recognizeLocalSong(jest.fn());
+  const rejected = expect(request).rejects.toThrow("Cancelled");
+  await Promise.resolve();
+  await expect(recognizeLocalSong(jest.fn())).rejects.toThrow("Busy");
+  await cancelLocalSong();
+  finish(result);
+  await rejected;
+  expect(picker.cancelSelection).toHaveBeenCalledTimes(1);
+  expect(analyzer.cancel).toHaveBeenCalledTimes(1);
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+});
+test("iOS feature is unavailable in the old native copy and on Android", () => {
+  delete NativeModules.LocalMusicPicker;
+  expect(localSongChordsSupported()).toBe(false);
+  NativeModules.LocalMusicPicker = picker;
+  jest.replaceProperty(Platform, "OS", "android");
+  expect(localSongChordsSupported()).toBe(false);
+});
+test("preview opens the normal editor only after an explicit tap", async () => {
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  expect(picker.pickSong).toHaveBeenCalledTimes(1);
+  expect(edit).not.toHaveBeenCalled();
+  await act(async () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "LocalChordsEdit")!
+      .props.onPress()
+  );
+  expect(edit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "My song",
+      content: expect.stringContaining("[Am]")
+    })
+  );
+});
+test("closing the preview cancels work and suppresses late navigation", async () => {
+  let finish!: (value: unknown) => void;
+  analyzer.analyzeFile.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  await act(async () => screen!.unmount());
+  screen = undefined;
+  await act(async () => finish(result));
+  expect(analyzer.cancel).toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+});
+
+test("a cancelled picker cannot start another request before native cancellation finishes", async () => {
+  let rejectPick!: (error: Error) => void;
+  let acknowledge!: () => void;
+  picker.pickSong.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectPick = reject;
+      })
+  );
+  picker.cancelSelection.mockImplementationOnce(() =>
+    rejectPick(new Error("Cancelled"))
+  );
+  analyzer.cancel.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        acknowledge = resolve;
+      })
+  );
+  const request = recognizeLocalSong(jest.fn());
+  const rejected = expect(request).rejects.toThrow("Cancelled");
+  const cancellation = cancelLocalSong();
+  await rejected;
+  await expect(recognizeLocalSong(jest.fn())).rejects.toThrow("Busy");
+  acknowledge();
+  await cancellation;
+  await expect(recognizeLocalSong(jest.fn())).resolves.toMatchObject({
+    title: "My song"
+  });
+});
+
+test("an unknown-only chart offers another song instead of saving invented chords", async () => {
+  analyzer.analyzeFile.mockResolvedValueOnce({
+    ...result,
+    segments: [{ start: 0, end: 4, chord: "N", confidence: 0 }]
+  });
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  expect(
+    screen!.root
+      .findAllByType(Action)
+      .some((node) => node.props.label === "LocalChordsEdit")
+  ).toBe(false);
+  expect(
+    screen!.root
+      .findAllByType(Action)
+      .some((node) => node.props.label === "LocalChordsChoose")
+  ).toBe(true);
+});

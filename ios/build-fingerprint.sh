@@ -10,7 +10,7 @@ for arch in ${ARCHS}; do
     iphonesimulator:x86_64) target=x86_64-apple-ios ;;
     *) echo "Unsupported fingerprint platform: ${PLATFORM_NAME}:${arch}" >&2; exit 1 ;;
   esac
-  cargo build --locked --release --lib --target "$target" --manifest-path "${PROJECT_DIR}/../android/song-fingerprint/Cargo.toml"
+  cargo build --locked --release --lib --features offline-chords --target "$target" --manifest-path "${PROJECT_DIR}/../android/song-fingerprint/Cargo.toml"
   libraries+=("${CARGO_TARGET_DIR}/${target}/release/libfreetune_song_fingerprint.a")
 done
 fingerprint_directory="${FINGERPRINT_OUTPUT_DIR:-${BUILT_PRODUCTS_DIR}/fingerprint}"
