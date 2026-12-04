@@ -188,6 +188,8 @@ function* renderGuitar(
     const release = rate * 0.16;
     const gain =
       (0.7 / Math.sqrt(notes.length)) *
+      // References play at unity; match the native string voices' headroom.
+      (stringIndex === undefined && notes.length === 1 ? 0.22 : 1) *
       Math.sqrt((expression?.velocity ?? 64) / 64);
     let phase = 0;
     let filtered = 0;

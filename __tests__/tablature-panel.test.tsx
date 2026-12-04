@@ -14,6 +14,11 @@ import {
 } from "../src/components/tablature";
 import { defaultTabPractice } from "../src/components/tablature-practice";
 
+jest.mock(
+  "react-native-safe-area-context",
+  () => require("react-native-safe-area-context/jest/mock").default
+);
+
 const mockPreview = jest.fn();
 const mockCancelPreview = jest.fn();
 jest.mock("../src/screens/play/use-tablature-preview", () => ({
