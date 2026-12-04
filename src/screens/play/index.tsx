@@ -1164,7 +1164,7 @@ export default function PlayGuitar() {
             ) : (
               <>
                 <View style={styles.controls}>
-                  <Text style={styles.label}>{t("Metronome")}</Text>{" "}
+                  <Text style={styles.label}>{t("Metronome")}</Text>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t("Metronome")}

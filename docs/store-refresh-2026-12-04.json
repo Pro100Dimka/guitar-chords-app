@@ -1,0 +1,27 @@
+{
+  "saved_source_commit": "c8ef65c",
+  "google_play": {
+    "version_live": 23,
+    "locale_updated": "ru-RU",
+    "new_screenshots": 6,
+    "state": "saved as draft; not submitted for publication",
+    "directory": "D:/Releases/FreeTune/Store-refresh-2026-12-04/ru",
+    "remaining": [
+      "Order screenshots with Play first",
+      "Capture English and Ukrainian interfaces",
+      "Replace low-resolution mirrored source with full-resolution captures before final publication",
+      "Publish alongside matching new build"
+    ]
+  },
+  "app_store": {
+    "version": "1.0",
+    "build": 9,
+    "state": "Waiting for Review; screenshots disabled",
+    "remaining": [
+      "Decide whether to withdraw build 9 to replace it",
+      "Build current iOS source and capture actual iPhone UI",
+      "Upload localized iPhone screenshots; do not use Android images"
+    ]
+  },
+  "guide": "Updated images for Guitar, Chromatic, Rhythm and Virtual Guitar; updated button instructions in ru/en/ua"
+}

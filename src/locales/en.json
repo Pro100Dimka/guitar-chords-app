@@ -365,7 +365,7 @@
         "Tap + to add a chord to the sequence. Hold a chord to remove it.",
         "Open Pattern, set BPM and tap a beat or an & cell to assign a chord change. A dot continues the previous chord. Press Play to loop the pattern while playing the strings yourself.",
         "The metronome button works on its own. When enabled, Play starts it with the pattern; Pause stops both and remembers your choice. The fingering button chooses a chord shape. Tapping another chord changes it immediately without resetting the pulse.",
-        "Use the note button to choose a fret for each string in Free play. Close the panel and tap the strings to try a melody."
+        "Tap Tabs to open the tablature editor. Hold a bar to copy, cut or delete it. The three-dot button in Play opens the pattern; the metronome icon toggles the pulse."
       ],
       "tip": "The microphone and internet are not needed. Leaving the screen or locking the phone stops playback.",
       "keywords": "virtual guitar play strings melody strum picking chords bpm"
@@ -385,7 +385,7 @@
       "title": "Tune a guitar string",
       "summary": "The selected tuning determines the target note of each string.",
       "steps": [
-        "Allow microphone access and choose Guitar with the tuner switch.",
+        "At the top, choose Guitar, then Mode for automatic or manual string selection. Tuning changes the string tuning.",
         "Use Auto to detect the string, or tap a string for manual selection and its reference sound.",
         "Play one string, mute the others and adjust it slowly until the indicator is centred and green."
       ],
@@ -398,7 +398,7 @@
       "steps": [
         "Switch to Chromatic, then play or sing one steady note.",
         "Follow the detected note, octave, measured frequency and centred indicator.",
-        "The wave button switches waveform/spectrum; the speaker plays the note selected on the note strip."
+        "Choose Chromatic at the top. Display switches between wave and spectrum; Calibration sets the reference frequency. All 12 notes fit in one row. Select a note and tap Reference to hear it."
       ],
       "tip": "Octave Auto detects the octave. Choose a fixed octave when needed and return to Auto to reset.",
       "keywords": "chromatic note octave spectrum waveform speaker"
@@ -407,7 +407,7 @@
       "title": "Set the reference pitch",
       "summary": "Calibration changes which frequency the chromatic tuner considers correct.",
       "steps": [
-        "In Chromatic, tap the tuning-fork button.",
+        "In chromatic mode, tap Calibration.",
         "Choose 432, 440 or 442 Hz, or enter a value from 400 to 480 Hz and apply.",
         "Use the speaker to hear a selected reference note. With Octave Auto, playback uses octave 4."
       ],

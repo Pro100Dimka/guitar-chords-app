@@ -29,6 +29,7 @@ const sections = [
   { id: "help", icon: "lifebuoy" }
 ] as const;
 const pictures = {
+  play: require("../../../assets/images/guide/play.webp"),
   guitar: require("../../../assets/images/guide/guitar.webp"),
   chromatic: require("../../../assets/images/guide/chromatic.webp"),
   rhythm: require("../../../assets/images/guide/rhythm.webp"),
@@ -43,7 +44,12 @@ const allArticles: {
   icon: string;
   picture?: keyof typeof pictures;
 }[] = [
-  { id: "virtualGuitar", section: "playing", icon: "guitar-acoustic" },
+  {
+    id: "virtualGuitar",
+    section: "playing",
+    icon: "guitar-acoustic",
+    picture: "play"
+  },
   {
     id: "start",
     section: "library",
