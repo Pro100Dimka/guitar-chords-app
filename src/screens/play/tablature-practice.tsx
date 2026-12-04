@@ -142,7 +142,7 @@ export function TablaturePractice({
       visible={active}
       animationType="fade"
       presentationStyle="fullScreen"
-      supportedOrientations={["landscape-right"]}
+      supportedOrientations={["portrait", "landscape"]}
       onRequestClose={() => (settingsOpen ? setSettingsOpen(false) : onClose())}
     >
       <SafeAreaView

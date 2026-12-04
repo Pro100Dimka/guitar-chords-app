@@ -7,7 +7,8 @@ import {
   StyleSheet,
   Linking,
   Platform,
-  AppState
+  AppState,
+  NativeModules
 } from "react-native";
 import Text from "../../components/styled-text";
 import palette from "@/theme/palette";
@@ -20,6 +21,11 @@ import { TunerReadyContext } from "../../components/startup";
 const RequireMicAccess: FC = () => {
   const { t } = useTranslation();
   const isFocused = useIsFocused();
+  useEffect(() => {
+    if (!isFocused) return;
+    NativeModules.ScreenOrientation?.setPortrait(true);
+    return () => NativeModules.ScreenOrientation?.setPortrait(false);
+  }, [isFocused]);
   const reportReady = useContext(TunerReadyContext);
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [canRecord, setCanRecord] = useState(false);

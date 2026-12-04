@@ -24,6 +24,7 @@ import { INote } from "@/@interfaces";
 import fontFamilies from "../../../../assets/fonts";
 import NotePitch from "./note-pitch";
 import { guitarLayout } from "../guitar-layout";
+import palette from "../../../theme/palette";
 
 const arc = Skia.Path.MakeFromSVGString(
   "M194.73 476.19 A454 454 0 0 1 1053.27 476.19"
@@ -150,7 +151,11 @@ const CurrentNote: FC<{
       [5, 25, 50],
       ["#78FC00", "#FFCF42", "#FF3B35"]
     );
-    return interpolateColors(activity.value, [0, 1], ["#778080", color]);
+    return interpolateColors(
+      activity.value,
+      [0, 1],
+      [face ? palette.guitarDial.engraving : "#778080", color]
+    );
   });
   const arcColors = useDerivedValue(() => [
     interpolateColors(0.12, [0, 1], [signalColor.value, "#FFFFFF"]),
@@ -276,13 +281,13 @@ const CurrentNote: FC<{
         <Path
           path={arc}
           style="stroke"
-          strokeWidth={face ? 28 : 33}
+          strokeWidth={face ? 10 : 33}
           color={signalColor}
           opacity={glowOpacity}
         >
           <BlurMask blur={9} />
         </Path>
-        <Path path={arc} style="stroke" strokeWidth={face ? 22 : 29}>
+        <Path path={arc} style="stroke" strokeWidth={face ? 6 : 29}>
           <LinearGradient
             start={vec(0, 170)}
             end={vec(100, 1100)}

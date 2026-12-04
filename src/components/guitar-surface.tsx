@@ -1,0 +1,69 @@
+import React from "react";
+import { ImageBackground, StyleSheet, View, ViewProps } from "react-native";
+import LinearGradient from "react-native-linear-gradient";
+import palette from "../theme/palette";
+import { guitarLayout } from "../screens/tuner/guitar-layout";
+
+// Both modes keep artwork and strings in the same coordinate space. Only
+// their controls and audio behavior belong to the individual screens.
+export default function GuitarSurface({
+  artwork,
+  chromatic = false,
+  topInset = 0,
+  imageKey,
+  onBackgroundLoad,
+  onBackgroundError,
+  children,
+  style,
+  ...props
+}: ViewProps & {
+  artwork: ReturnType<typeof guitarLayout>["artwork"];
+  chromatic?: boolean;
+  topInset?: number;
+  imageKey?: string;
+  onBackgroundLoad?: () => void;
+  onBackgroundError?: () => void;
+}) {
+  return (
+    <View {...props} style={[styles.surface, style]}>
+      <ImageBackground
+        key={imageKey}
+        source={require("../../assets/images/screen-background/tuner-grand-auditorium.webp")}
+        resizeMode="stretch"
+        style={[styles.artwork, artwork]}
+        onLoad={onBackgroundLoad}
+        onError={onBackgroundError}
+      />
+      {chromatic && (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[
+            "rgba(19, 14, 9, 0.74)",
+            "rgba(12, 10, 7, 0.90)",
+            "rgba(19, 14, 9, 0.78)"
+          ]}
+          style={StyleSheet.absoluteFillObject}
+        />
+      )}
+      {children}
+      {topInset > 0 && (
+        <View
+          pointerEvents="none"
+          style={[styles.statusShade, { height: topInset }]}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  surface: { flex: 1, overflow: "hidden" },
+  artwork: { position: "absolute" },
+  statusShade: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: palette.playPanel.navigation
+  }
+});

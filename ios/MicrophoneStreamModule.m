@@ -3,7 +3,7 @@
 #import <React/RCTEventEmitter.h>
 
 @interface RCT_EXTERN_MODULE(ScreenOrientation, NSObject)
-RCT_EXTERN_METHOD(setLandscape:(BOOL)enabled)
+RCT_EXTERN_METHOD(setPortrait:(BOOL)enabled)
 @end
 
 @interface RCT_EXTERN_MODULE(MicrophoneStream, RCTEventEmitter)

@@ -8,7 +8,6 @@ import React, {
 } from "react";
 import {
   AppState,
-  Image,
   NativeModules,
   Platform,
   Pressable,
@@ -25,10 +24,12 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
 import { useIsFocused } from "@react-navigation/native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
 import { Action, Diagram, Sheet } from "../song/tools";
 import Strings from "../tuner/strings";
+import GuitarSurface from "../../components/guitar-surface";
 import guitar from "../tuner/config/guitar-classic";
 import { guitarLayout, guitarStringSpan } from "../tuner/guitar-layout";
 import { noteNames } from "../tuner/tunings";
@@ -50,15 +51,18 @@ import { TablaturePractice } from "./tablature-practice";
 import { useTablature } from "./use-tablature";
 import { useTablatureSession } from "./use-tablature-session";
 import { GuitarZoom } from "./guitar-zoom";
+import { playControlsLayout } from "./controls-layout";
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
   const focused = useIsFocused();
   const screenSize = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const savedZoom = usePreferences((state) => state.playGuitarZoom);
   const savePreferences = usePreferences((state) => state.update);
   const [zoom, setZoom] = useState(savedZoom);
   const [zoomAdjusting, setZoomAdjusting] = useState(false);
+  const [zoomOpen, setZoomOpen] = useState(false);
   useEffect(() => setZoom(savedZoom), [savedZoom]);
   const commitZoom = useCallback(
     (value: number) => {
@@ -71,6 +75,12 @@ export default function PlayGuitar() {
     AppState.currentState === "active"
   );
   const [layout, setLayout] = useState({ width: 0, height: 0 });
+  const [dockHeight, setDockHeight] = useState(168);
+  const controlsLayout = playControlsLayout(
+    layout.height - insets.top,
+    dockHeight
+  );
+  const compactChord = (layout.width || screenSize.width) < 370;
   const [tabToolsOpen, setTabToolsOpen] = useState(false);
   const [progression, setProgression] = useState(["Am", "C", "G", "Em"]);
   const [selected, setSelected] = useState(0);
@@ -167,15 +177,6 @@ export default function PlayGuitar() {
     [layout.width, layout.height, zoom]
   );
   const landscape = screenSize.width > screenSize.height;
-  const badgeTop =
-    zoom < 0.6
-      ? 12
-      : landscape
-        ? 78
-        : Math.max(90, Math.min(layout.height * 0.22, 160));
-  const badgeWidth = landscape
-    ? Math.min(240, layout.width * 0.4)
-    : Math.min(300, Math.max(220, layout.width - 60));
   const active = focused && foreground;
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
@@ -217,9 +218,10 @@ export default function PlayGuitar() {
   );
   const tabWindowOpen = tabToolsOpen || !!tabSession.dialog || practiceOpen;
   useEffect(() => {
-    NativeModules.ScreenOrientation?.setLandscape(tabWindowOpen);
-    return () => NativeModules.ScreenOrientation?.setLandscape(false);
-  }, [tabWindowOpen]);
+    if (!focused) return;
+    NativeModules.ScreenOrientation?.setPortrait(!tabWindowOpen);
+    return () => NativeModules.ScreenOrientation?.setPortrait(false);
+  }, [focused, tabWindowOpen]);
   const touchContext = useMemo(
     () => ({
       active,
@@ -640,9 +642,58 @@ export default function PlayGuitar() {
     [tabPlayback, tabNotes, pitches]
   );
 
+  const chordControl = !tabPlayback && (
+    <View style={styles.chordBadge}>
+      {[-1, 1].map((direction) => (
+        <React.Fragment key={direction}>
+          {direction === 1 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Fingering")}
+              onPress={() => openFingerings(chord)}
+              style={[styles.currentChord, compactChord && styles.stackedChord]}
+            >
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[
+                  styles.currentChordName,
+                  compactChord && styles.compactChordName
+                ]}
+              >
+                {chord}
+              </Text>
+              <Diagram frets={frets} width={compactChord ? 88 : 102} selected />
+            </Pressable>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(
+              direction < 0 ? "PlayPreviousChord" : "PlayNextChord"
+            )}
+            disabled={progression.length < 2}
+            onPress={() =>
+              selectChord(
+                (selected + direction + progression.length) % progression.length
+              )
+            }
+            style={styles.chordArrow}
+          >
+            <MaterialCommunityIcons
+              name={direction < 0 ? "chevron-left" : "chevron-right"}
+              size={22}
+              color={palette.finish.highlight}
+            />
+          </Pressable>
+        </React.Fragment>
+      ))}
+    </View>
+  );
+
   const zoomControl = (
     <GuitarZoom
-      compact={landscape}
+      vertical
+      compact={controlsLayout.compact}
       value={frame.zoom}
       maximum={frame.maximumZoom}
       onChange={setZoom}
@@ -653,33 +704,6 @@ export default function PlayGuitar() {
 
   return (
     <View style={styles.root}>
-      <View style={styles.topBar}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t(tabRecording ? "TabStopRecording" : "TabTitle")}
-          disabled={!tabSession.draftReady}
-          onPress={() => {
-            if (tablature.status === "recording") tablature.stopRecording();
-            else if (tabRecording) tablature.pause();
-            else setTabToolsOpen(true);
-          }}
-          style={[styles.topControl, tabRecording && styles.topControlActive]}
-        >
-          <MaterialCommunityIcons
-            name={
-              tabRecording ? "stop-circle-outline" : "playlist-music-outline"
-            }
-            size={21}
-            color={palette.glass.accent}
-          />
-          <Text style={styles.topLabel}>
-            {t(tabRecording ? "TabStopRecording" : "TabTitle")}
-          </Text>
-          {tabSession.dirty && <View style={styles.unsavedDot} />}
-        </Pressable>
-        {landscape && zoomControl}
-      </View>
-      {!landscape && zoomControl}
       {["readError", "writeError"].includes(tabSession.draftStatus) && (
         <View style={styles.draftStatus}>
           <Text accessibilityLiveRegion="polite" style={styles.draftMessage}>
@@ -710,22 +734,14 @@ export default function PlayGuitar() {
           {t(tablature.error)}
         </Text>
       )}
-      <View
+      <GuitarSurface
         testID="play-guitar-stage"
-        style={styles.stage}
+        artwork={frame.artwork}
+        topInset={insets.top}
         onLayout={({ nativeEvent }) => setLayout(nativeEvent.layout)}
       >
         {layout.width > 0 && (
           <>
-            <Image
-              source={
-                layout.width > layout.height
-                  ? require("../../../assets/images/screen-background/tuner-grand-auditorium-landscape.webp")
-                  : require("../../../assets/images/screen-background/tuner-grand-auditorium.webp")
-              }
-              style={[styles.artwork, frame.artwork]}
-              resizeMode="stretch"
-            />
             <GestureDetector gesture={gesture}>
               <Canvas style={StyleSheet.absoluteFill} accessible={false}>
                 <Strings
@@ -742,6 +758,7 @@ export default function PlayGuitar() {
                   }
                   width={layout.width}
                   height={layout.height}
+                  showNoteLabels={false}
                   zoom={zoom}
                 />
               </Canvas>
@@ -750,12 +767,22 @@ export default function PlayGuitar() {
               {tabNotes.map((entry) => (
                 <View
                   key={entry.string}
+                  testID={`play-tab-fret-${entry.string}`}
                   style={[
                     styles.tabFret,
                     {
+                      top: controlsLayout.tabsTop + insets.top,
                       left:
-                        guitarStringSpan(frame, 88).left +
-                        (guitarStringSpan(frame, 88).width / 5) * entry.string -
+                        guitarStringSpan(
+                          frame,
+                          controlsLayout.tabsTop + insets.top + 16
+                        ).left +
+                        (guitarStringSpan(
+                          frame,
+                          controlsLayout.tabsTop + insets.top + 16
+                        ).width /
+                          5) *
+                          entry.string -
                         16
                     }
                   ]}
@@ -766,72 +793,95 @@ export default function PlayGuitar() {
             </View>
           </>
         )}
-        {!tabPlayback && (
-          <View
-            style={[
-              styles.chordBadge,
-              landscape && styles.landscapeChordBadge,
-              {
-                top: badgeTop,
-                width: badgeWidth
-              }
-            ]}
+        <View
+          style={[
+            styles.sideTabs,
+            { top: controlsLayout.tabsTop + insets.top }
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(
+              tabRecording ? "TabStopRecording" : "TabTitle"
+            )}
+            disabled={!tabSession.draftReady}
+            onPress={() => {
+              if (tablature.status === "recording") tablature.stopRecording();
+              else if (tabRecording) tablature.pause();
+              else setTabToolsOpen(true);
+            }}
+            style={[styles.topControl, tabRecording && styles.topControlActive]}
           >
-            <LinearGradient
-              pointerEvents="none"
-              colors={["#322114", "#120C08", "#21150D"]}
-              style={styles.railFinish}
+            <MaterialCommunityIcons
+              name={
+                tabRecording ? "stop-circle-outline" : "playlist-music-outline"
+              }
+              size={24}
+              color={palette.glass.accent}
             />
-            {[-1, 1].map((direction) => (
-              <React.Fragment key={direction}>
-                {direction === 1 && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("Fingering")}
-                    onPress={() => openFingerings(chord)}
-                    style={styles.currentChord}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      style={styles.currentChordName}
-                    >
-                      {chord}
-                    </Text>
-                    <Diagram frets={frets} width={60} selected />
-                  </Pressable>
-                )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t(
-                    direction < 0 ? "PlayPreviousChord" : "PlayNextChord"
-                  )}
-                  disabled={progression.length < 2}
-                  onPress={() =>
-                    selectChord(
-                      (selected + direction + progression.length) %
-                        progression.length
-                    )
-                  }
-                  style={styles.chordArrow}
-                >
-                  <MaterialCommunityIcons
-                    name={direction < 0 ? "chevron-left" : "chevron-right"}
-                    size={28}
-                    color={palette.finish.highlight}
-                  />
-                </Pressable>
-              </React.Fragment>
-            ))}
-          </View>
-        )}
-        <View style={[styles.playDock, landscape && styles.landscapeDock]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={styles.topLabel}
+            >
+              {t(tabRecording ? "TabStopRecording" : "PlayTabs")}
+            </Text>
+            {tabSession.dirty && <View style={styles.unsavedDot} />}
+          </Pressable>
+        </View>
+        <View
+          style={[
+            styles.zoomTools,
+            { top: controlsLayout.tabsTop + insets.top }
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("GuitarZoom")}
+            accessibilityState={{ expanded: zoomOpen }}
+            onPress={() => setZoomOpen((value) => !value)}
+            style={[styles.topControl, styles.zoomToggle]}
+          >
+            <MaterialCommunityIcons
+              name={zoomOpen ? "close" : "magnify-plus-outline"}
+              size={24}
+              color={palette.playPanel.highlight}
+            />
+            <Text style={styles.topLabel}>{Math.round(frame.zoom * 100)}%</Text>
+          </Pressable>
+          {zoomOpen && (
+            <View
+              style={[
+                styles.zoomRail,
+                {
+                  height: controlsLayout.height,
+                  top: controlsLayout.top
+                }
+              ]}
+            >
+              {zoomControl}
+            </View>
+          )}
+        </View>
+        <View
+          style={[
+            styles.playDock,
+            { top: controlsLayout.dockTop + insets.top }
+          ]}
+          onLayout={({ nativeEvent }) =>
+            setDockHeight(nativeEvent.layout.height)
+          }
+        >
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              palette.playPanel.glassTop,
+              palette.playPanel.glassMiddle,
+              palette.playPanel.glassBottom
+            ]}
+            style={styles.railFinish}
+          />
           <View style={styles.chordRail}>
-            <LinearGradient
-              pointerEvents="none"
-              colors={["#2A1C12", "#120C08"]}
-              style={styles.railFinish}
-            />
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -877,11 +927,6 @@ export default function PlayGuitar() {
             </Pressable>
           </View>
           <View style={styles.transportRail}>
-            <LinearGradient
-              pointerEvents="none"
-              colors={["#2A1C12", "#120C08"]}
-              style={styles.railFinish}
-            />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t(playing ? "Pause" : "AutoChords")}
@@ -898,83 +943,59 @@ export default function PlayGuitar() {
                 } else setMetronome(clock.current.linkedMetronome);
                 setPlaying(!playing);
               }}
-              style={[styles.dockIcon, playing && styles.selected]}
+              style={[styles.playButton, playing && styles.selected]}
             >
               <MaterialCommunityIcons
                 name={playing ? "pause" : "play"}
-                size={28}
-                color={playing ? palette.gold.ink : palette.finish.highlight}
+                size={34}
+                color={palette.gold.ink}
               />
             </Pressable>
-            {[-1, 1].map((direction) => (
-              <React.Fragment key={direction}>
-                {direction === 1 && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${tempo} BPM, ${t("PlayPattern")}`}
-                    onPress={() => {
-                      if (!tabRecording) tablature.pause();
-                      setPlaying(false);
-                      setTempoInput(String(tempo));
-                      setSettings(true);
-                    }}
-                    style={styles.tempoPill}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      style={styles.tempoLabel}
-                    >
-                      {tempo} BPM · {beats}/4
-                    </Text>
-                  </Pressable>
-                )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t(
-                    direction < 0 ? "PlaySlower" : "PlayFaster"
-                  )}
-                  disabled={
-                    tabOwnsAudio || (direction < 0 ? tempo <= 40 : tempo >= 200)
+            {chordControl}
+            <View style={styles.transportActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Metronome")}
+                accessibilityState={{
+                  selected: metronome,
+                  disabled: tabOwnsAudio
+                }}
+                disabled={tabOwnsAudio}
+                onPress={() => {
+                  clock.current.linkedMetronome = !metronome;
+                  setMetronome(!metronome);
+                }}
+                style={[styles.dockIcon, metronome && styles.selected]}
+              >
+                <MaterialCommunityIcons
+                  name="metronome"
+                  size={24}
+                  color={
+                    metronome ? palette.gold.ink : palette.finish.highlight
                   }
-                  onPress={() =>
-                    setTempo((value) =>
-                      Math.max(40, Math.min(200, value + direction * 5))
-                    )
-                  }
-                  style={styles.tempoStep}
-                >
-                  <MaterialCommunityIcons
-                    name={direction < 0 ? "minus" : "plus"}
-                    size={20}
-                    color={palette.finish.highlight}
-                  />
-                </Pressable>
-              </React.Fragment>
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("Metronome")}
-              accessibilityState={{
-                selected: metronome,
-                disabled: tabOwnsAudio
-              }}
-              disabled={tabOwnsAudio}
-              onPress={() => {
-                clock.current.linkedMetronome = !metronome;
-                setMetronome(!metronome);
-              }}
-              style={[styles.dockIcon, metronome && styles.selected]}
-            >
-              <MaterialCommunityIcons
-                name="metronome"
-                size={24}
-                color={metronome ? palette.gold.ink : palette.finish.highlight}
-              />
-            </Pressable>
+                />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${tempo} BPM, ${t("PlayPattern")}`}
+                onPress={() => {
+                  if (!tabRecording) tablature.pause();
+                  setPlaying(false);
+                  setTempoInput(String(tempo));
+                  setSettings(true);
+                }}
+                style={styles.dockIcon}
+              >
+                <MaterialCommunityIcons
+                  name="dots-horizontal"
+                  size={28}
+                  color={palette.finish.highlight}
+                />
+              </Pressable>
+            </View>
           </View>
         </View>
-        {tabToolsOpen && landscape && (
+        {tabToolsOpen && (
           <TablaturePanel
             standalone
             visible={!tabSession.dialog}
@@ -1142,6 +1163,31 @@ export default function PlayGuitar() {
               </>
             ) : (
               <>
+                <View style={styles.controls}>
+                  <Text style={styles.label}>{t("Metronome")}</Text>{" "}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("Metronome")}
+                    accessibilityState={{
+                      selected: metronome,
+                      disabled: tabOwnsAudio
+                    }}
+                    disabled={tabOwnsAudio}
+                    onPress={() => {
+                      clock.current.linkedMetronome = !metronome;
+                      setMetronome(!metronome);
+                    }}
+                    style={[styles.dockIcon, metronome && styles.selected]}
+                  >
+                    <MaterialCommunityIcons
+                      name="metronome"
+                      size={24}
+                      color={
+                        metronome ? palette.gold.ink : palette.finish.highlight
+                      }
+                    />
+                  </Pressable>
+                </View>
                 <Text style={styles.label}>{t("Tempo")}</Text>
 
                 <View style={styles.controls}>
@@ -1233,7 +1279,7 @@ export default function PlayGuitar() {
             )}
           </Sheet>
         )}
-      </View>
+      </GuitarSurface>
       {tabSession.dialog && (
         <TablatureLibrary
           mode={tabSession.dialog}
@@ -1264,25 +1310,40 @@ export default function PlayGuitar() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: palette.paper.background },
-  stage: { flex: 1, overflow: "hidden" },
-  topBar: {
-    minHeight: 44,
-    paddingHorizontal: 12,
-    flexDirection: "row",
+  sideTabs: { position: "absolute", left: 0, width: 54 },
+  zoomTools: {
+    position: "absolute",
+    right: 0,
+    width: 54,
     alignItems: "center",
-    justifyContent: "space-between",
     gap: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: palette.glass.surfaceEdge
+    zIndex: 2
+  },
+  zoomRail: { position: "absolute", right: 3, width: 48 },
+  zoomToggle: {
+    width: 54,
+    borderTopRightRadius: 0,
+    borderBottomRightRadius: 0,
+    borderTopLeftRadius: 18,
+    borderBottomLeftRadius: 18
   },
   topControl: {
-    flexShrink: 1,
-    minHeight: 40,
-    paddingHorizontal: 10,
-    flexDirection: "row",
+    minHeight: 72,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
     alignItems: "center",
-    gap: 7,
-    borderRadius: 12
+    justifyContent: "center",
+    gap: 4,
+    borderTopRightRadius: 18,
+    borderBottomRightRadius: 18,
+    borderWidth: 1,
+    borderColor: palette.playPanel.edge,
+    backgroundColor: palette.playPanel.surface,
+    shadowColor: palette.gold.glow,
+    shadowOpacity: 0.15,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 5
   },
   topControlActive: { backgroundColor: palette.glass.cell },
   topLabel: {
@@ -1306,7 +1367,6 @@ const styles = StyleSheet.create({
     gap: 6
   },
   draftMessage: { flexShrink: 1, fontSize: 12, color: palette.glass.muted },
-  artwork: { position: "absolute" },
   tabFret: {
     position: "absolute",
     top: 72,
@@ -1319,122 +1379,120 @@ const styles = StyleSheet.create({
   },
   tabFretText: { color: palette.gold.ink, fontSize: 16, fontWeight: "700" },
   chordBadge: {
-    position: "absolute",
-    alignSelf: "center",
-    minHeight: 76,
-    borderRadius: 22,
+    flex: 1,
+    minWidth: 0,
+    minHeight: 88,
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: 1,
-    borderColor: palette.guitarDial.rim,
-    overflow: "hidden",
-    shadowColor: palette.colors.black,
-    shadowOpacity: 0.5,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 5
+    overflow: "hidden"
   },
   currentChord: {
     flex: 1,
-    minHeight: 72,
+    minHeight: 64,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-around",
-    gap: 10,
-    paddingHorizontal: 6
+    gap: 2,
+    paddingHorizontal: 0
   },
-  landscapeChordBadge: { left: 12 },
   currentChordName: {
     color: palette.finish.highlight,
-    fontSize: 38,
+    fontSize: 32,
     fontFamily: Platform.OS === "ios" ? "Georgia" : "serif",
     flexShrink: 1
   },
+  stackedChord: { flexDirection: "column", justifyContent: "center", gap: 4 },
+  compactChordName: { fontSize: 24 },
   chordArrow: {
-    width: 36,
-    minHeight: 72,
+    width: 24,
+    minHeight: 64,
     alignItems: "center",
     justifyContent: "center"
   },
-  playDock: { position: "absolute", bottom: 8, left: 10, right: 10, gap: 6 },
-  landscapeDock: { left: "auto", width: 330 },
-  railFinish: { ...StyleSheet.absoluteFillObject, borderRadius: 26 },
+  playDock: {
+    position: "absolute",
+    left: 8,
+    right: 8,
+    gap: 10,
+    padding: 10,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: palette.playPanel.edge,
+    backgroundColor: palette.colors.transparent,
+    shadowColor: palette.colors.black,
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6
+  },
+  railFinish: { ...StyleSheet.absoluteFillObject, borderRadius: 23 },
   chordRail: {
-    minHeight: 56,
-    padding: 6,
+    minHeight: 44,
     flexDirection: "row",
     alignItems: "center",
-    borderRadius: 26,
-    borderWidth: 1,
-    borderColor: palette.guitarDial.rim,
     gap: 6,
     overflow: "hidden"
   },
-  chords: { gap: 6, alignItems: "center" },
+  chords: { gap: 6, alignItems: "center", flexGrow: 1 },
   chip: {
-    minWidth: 58,
-    height: 40,
-    paddingHorizontal: 14,
-    borderRadius: 20,
+    flex: 1,
+    minWidth: 56,
+    height: 44,
+    paddingHorizontal: 10,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: palette.glass.edge,
+    borderColor: palette.playPanel.divider,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
   },
   selected: {
-    backgroundColor: palette.gold.center,
-    borderColor: palette.gold.top
+    backgroundColor: palette.playPanel.accent,
+    borderColor: palette.playPanel.highlight
   },
   selectedInk: { color: palette.gold.ink },
   chipText: {
     color: palette.finish.highlight,
-    fontSize: 19,
+    fontSize: 22,
     fontFamily: Platform.OS === "ios" ? "Georgia" : "serif"
   },
   transportRail: {
-    minHeight: 62,
-    padding: 6,
-    borderRadius: 30,
-    borderWidth: 1,
-    borderColor: palette.guitarDial.rim,
+    minHeight: 92,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.playPanel.divider,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 4,
+    gap: 6,
     overflow: "hidden"
   },
+  transportActions: { gap: 4 },
   dockIcon: {
     width: 44,
     height: 44,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: palette.glass.edge,
+    borderColor: palette.playPanel.divider,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
   },
-  tempoStep: {
-    width: 32,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  tempoPill: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 40,
-    paddingHorizontal: 8,
+  playButton: {
+    width: 52,
+    height: 52,
+    flexShrink: 0,
+    borderRadius: 26,
     borderWidth: 1,
-    borderColor: palette.glass.edge,
-    borderRadius: 20,
+    borderColor: palette.playPanel.highlight,
     alignItems: "center",
-    justifyContent: "center"
-  },
-  tempoLabel: {
-    color: palette.finish.highlight,
-    fontSize: 14,
-    fontVariant: ["tabular-nums"]
+    justifyContent: "center",
+    backgroundColor: palette.playPanel.accent,
+    shadowColor: palette.gold.glow,
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 3
   },
   tempoInput: {
     width: 100,

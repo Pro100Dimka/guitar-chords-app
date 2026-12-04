@@ -17,23 +17,14 @@ export function guitarLayout(
         stringWidth: 267,
         stringBottom: 1592
       }
-    : landscape
-      ? {
-          width: 2100,
-          height: 749,
-          hole: { x: 788, y: 150, width: 486, height: 491 },
-          stringLeft: 916,
-          stringWidth: 268,
-          stringBottom: 900
-        }
-      : {
-          width: 852,
-          height: 1846,
-          hole: { x: 119, y: 846, width: 592, height: 588 },
-          stringLeft: 197,
-          stringWidth: 456,
-          stringBottom: 1748
-        };
+    : {
+        width: 852,
+        height: 1846,
+        hole: { x: 119, y: 846, width: 592, height: 588 },
+        stringLeft: 197,
+        stringWidth: 456,
+        stringBottom: 1748
+      };
   const baseScale = complete
     ? Math.min(
         landscape
@@ -41,14 +32,8 @@ export function guitarLayout(
           : Math.max(width / 650, height / 1250),
         Math.min(width / source.width, height / source.height) / 0.3
       )
-    : landscape
-      ? Math.max(width / source.width, (height * 0.84) / 560)
-      : Math.max(width / source.width, height / source.height);
-  const center = complete
-    ? source.width / 2
-    : landscape
-      ? source.hole.x + source.hole.width / 2
-      : source.width / 2;
+    : Math.max(width / source.width, height / source.height);
+  const center = source.width / 2;
   const outerString = Math.max(
     center - source.stringLeft,
     source.stringLeft + source.stringWidth - center
@@ -64,9 +49,7 @@ export function guitarLayout(
     zoom === undefined && !complete
       ? Math.min(
           Math.max(1, width / 2 - 8) / outerDial,
-          landscape
-            ? Math.max(1, height - 16) / source.hole.height
-            : Math.max(1, height - 8) / (source.height - source.hole.y)
+          Math.max(1, height - 8) / (source.height - source.hole.y)
         )
       : Infinity;
   const fittedScale =
@@ -96,19 +79,13 @@ export function guitarLayout(
   const scale = fittedScale * effectiveZoom;
   const artWidth = source.width * scale;
   const artHeight = source.height * scale;
-  const left = complete
-    ? (width - artWidth) / 2
-    : landscape
-      ? width / 2 - (source.hole.x + source.hole.width / 2) * scale
-      : (width - artWidth) / 2;
+  const left = (width - artWidth) / 2;
   const top = complete
     ? Math.min(
         (height - artHeight) / 2,
         height - (source.stringBottom + 56) * scale
       )
-    : landscape
-      ? height / 2 - (source.hole.y + source.hole.height / 2) * scale
-      : height - artHeight;
+    : height - artHeight;
   return {
     zoom: effectiveZoom,
     maximumZoom,

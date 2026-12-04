@@ -76,7 +76,6 @@ const Settings: React.FC = () => {
     }
   };
   const [privacy, setPrivacy] = useState(false);
-  const [audioCredits, setAudioCredits] = useState(false);
   const [language, setLanguage] = useState(false);
   const [languageQuery, setLanguageQuery] = useState("");
   const [showPlanned, setShowPlanned] = useState(false);
@@ -163,79 +162,129 @@ const Settings: React.FC = () => {
       <Text accessibilityRole="header" style={styles.heading}>
         {t("settings")}
       </Text>
-      <View style={styles.card}>
-        {[
-          {
-            icon: "translate",
-            title: t("language"),
-            value: t(i18n.language),
-            onPress: () => {
-              setLanguageQuery("");
-              setShowPlanned(false);
-              setLanguage(true);
+      <Text style={styles.subtitle}>{t("SettingsSubtitle")}</Text>
+      {[
+        {
+          title: t("SettingsPersonal"),
+          items: [
+            {
+              icon: "translate",
+              title: t("language"),
+              value: t(i18n.language),
+              hint: t("SettingsLanguageHint"),
+              onPress: () => {
+                setLanguageQuery("");
+                setShowPlanned(false);
+                setLanguage(true);
+              }
+            },
+            {
+              icon: "cloud-upload-outline",
+              title: t("LibraryBackup"),
+              hint: t("SettingsBackupHint"),
+              value: "",
+              onPress: () => setBackup(true)
             }
-          },
-          {
-            icon: "cloud-upload-outline",
-            title: t("LibraryBackup"),
-            onPress: () => setBackup(true)
-          },
-          {
-            icon: "heart-outline",
-            title: t("SupportDeveloper"),
-            onPress: () => useSupport.setState({ visible: true })
-          },
-          {
-            icon: "email-outline",
-            title: t("ContactDeveloper"),
-            onPress: () => {
-              Linking.openURL(
-                "mailto:pro100dimka.and@gmail.com?subject=FreeTune"
-              ).catch(() =>
-                Alert.alert(t("ContactDeveloper"), "pro100dimka.and@gmail.com")
-              );
+          ]
+        },
+        {
+          title: t("SettingsHelp"),
+          items: [
+            {
+              icon: "email-outline",
+              title: t("ContactDeveloper"),
+              hint: t("SettingsContactHint"),
+              value: "",
+              onPress: () => {
+                Linking.openURL(
+                  "mailto:pro100dimka.and@gmail.com?subject=FreeTune"
+                ).catch(() =>
+                  Alert.alert(
+                    t("ContactDeveloper"),
+                    "pro100dimka.and@gmail.com"
+                  )
+                );
+              }
+            },
+            {
+              icon: "shield-lock-outline",
+              title: t("PrivacyPolicy"),
+              hint: t("SettingsPrivacyHint"),
+              value: "",
+              onPress: () => setPrivacy(true)
             }
-          },
-          {
-            icon: "music-note-outline",
-            title: t("AudioCredits"),
-            onPress: () => setAudioCredits(true)
-          },
-          {
-            icon: "shield-lock-outline",
-            title: t("PrivacyPolicy"),
-            onPress: () => setPrivacy(true)
-          }
-        ].map((item) => (
-          <Pressable
-            key={item.icon}
-            accessibilityRole="button"
-            onPress={item.onPress}
-            style={({ pressed }) => [
-              styles.settingRow,
-              pressed && styles.pressed
-            ]}
-          >
-            <LinearGradient
-              pointerEvents="none"
-              colors={["rgba(255,255,255,0.06)", "rgba(255,255,255,0)"]}
-              style={styles.rowGradient}
-            />
-            <MaterialCommunityIcons
-              name={item.icon}
-              size={24}
-              color={palette.glass.accent}
-            />
-            <Text style={styles.rowLabel}>{item.title}</Text>
-            {!!item.value && <Text style={styles.value}>{item.value}</Text>}
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={20}
-              color={palette.glass.muted}
-            />
-          </Pressable>
-        ))}
-      </View>
+          ]
+        }
+      ].map((group) => (
+        <View key={group.title} style={styles.section}>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>
+            {group.title}
+          </Text>
+          <View style={styles.card}>
+            {group.items.map((item, index) => (
+              <Pressable
+                key={item.icon}
+                accessibilityRole="button"
+                accessibilityLabel={[item.title, item.value]
+                  .filter(Boolean)
+                  .join(", ")}
+                accessibilityHint={item.hint}
+                onPress={item.onPress}
+                style={({ pressed }) => [
+                  styles.settingRow,
+                  index > 0 && styles.rowDivider,
+                  pressed && styles.pressed
+                ]}
+              >
+                <View style={styles.rowIcon}>
+                  <MaterialCommunityIcons
+                    name={item.icon}
+                    size={22}
+                    color={palette.glass.accent}
+                  />
+                </View>
+                <View style={styles.rowWords}>
+                  <Text style={styles.rowLabel}>{item.title}</Text>
+                  <Text style={styles.rowHint}>{item.hint}</Text>
+                </View>
+                {!!item.value && <Text style={styles.value}>{item.value}</Text>}
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={20}
+                  color={palette.glass.muted}
+                />
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("SupportDeveloper")}
+        accessibilityHint={t("SettingsSupportHint")}
+        onPress={() => useSupport.setState({ visible: true })}
+        style={({ pressed }) => [styles.supportCard, pressed && styles.pressed]}
+      >
+        <LinearGradient
+          pointerEvents="none"
+          colors={[palette.guitarControl.surface, palette.guitarControl.dock]}
+          style={StyleSheet.absoluteFillObject}
+        />
+        <View style={styles.supportHeading}>
+          <MaterialCommunityIcons
+            name="heart-outline"
+            size={26}
+            color={palette.gold.top}
+          />
+          <Text style={styles.supportTitle}>{t("SupportDeveloper")}</Text>
+          <MaterialCommunityIcons
+            name="chevron-right"
+            size={22}
+            color={palette.gold.top}
+          />
+        </View>
+        <Text style={styles.supportHint}>{t("SettingsSupportHint")}</Text>
+      </Pressable>
       {language && (
         <Sheet musical title={t("language")} onClose={() => setLanguage(false)}>
           <View style={styles.languageSearch}>
@@ -396,26 +445,6 @@ const Settings: React.FC = () => {
           )}
         </Sheet>
       )}
-      {audioCredits && (
-        <Sheet
-          musical
-          title={t("AudioCredits")}
-          onClose={() => setAudioCredits(false)}
-        >
-          <Text selectable style={styles.privacyText}>
-            {t("ChordRecordingCredits")}
-          </Text>
-          <Action
-            glass
-            label={t("RecordedGuitar")}
-            onPress={() => {
-              void Linking.openURL(
-                "https://github.com/Pro100Dimka/guitar-chords-app#sound-bank"
-              ).catch(() => {});
-            }}
-          />
-        </Sheet>
-      )}
       {privacy && (
         <Sheet
           musical
@@ -498,13 +527,52 @@ const styles = StyleSheet.create({
   },
   privacyText: { color: palette.glass.ink, fontSize: 16, lineHeight: 27 },
   footer: {
-    padding: 14,
-    borderRadius: 14,
-    backgroundColor: palette.glass.surface,
-    fontSize: 13,
-    textAlign: "center"
+    paddingVertical: 12,
+    fontSize: 12,
+    textAlign: "center",
+    color: palette.glass.muted
   },
-  rowGradient: { ...StyleSheet.absoluteFillObject, borderRadius: 14 },
+  subtitle: {
+    color: palette.glass.muted,
+    fontSize: 15,
+    lineHeight: 23,
+    marginTop: -12
+  },
+  section: { gap: 9 },
+  sectionTitle: {
+    color: palette.glass.muted,
+    fontSize: 12,
+    fontWeight: "600",
+    letterSpacing: 1,
+    paddingHorizontal: 4
+  },
+  rowIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: palette.glass.cell,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  rowWords: { flex: 1, minWidth: 0, gap: 4 },
+  rowHint: { color: palette.glass.muted, fontSize: 12, lineHeight: 18 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: palette.glass.surfaceEdge },
+  supportCard: {
+    padding: 18,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: palette.gold.rimShade,
+    overflow: "hidden",
+    gap: 10
+  },
+  supportHeading: { flexDirection: "row", alignItems: "center", gap: 12 },
+  supportTitle: {
+    flex: 1,
+    color: palette.gold.top,
+    fontSize: 17,
+    fontWeight: "600"
+  },
+  supportHint: { color: palette.glass.muted, fontSize: 13, lineHeight: 21 },
   heroBody: {
     color: palette.glass.ink,
     fontSize: 17,
@@ -523,15 +591,19 @@ const styles = StyleSheet.create({
   settingRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    padding: 16,
-    minHeight: 60,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: palette.glass.surfaceEdge
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 17,
+    minHeight: 80
   },
-  rowLabel: { flex: 1, color: palette.glass.ink, fontSize: 16, lineHeight: 23 },
-  value: { color: palette.glass.accent, fontSize: 14, maxWidth: "30%" },
+  rowLabel: { color: palette.glass.ink, fontSize: 16, lineHeight: 23 },
+  value: {
+    color: palette.glass.accent,
+    fontSize: 13,
+    maxWidth: "25%",
+    flexShrink: 1,
+    textAlign: "right"
+  },
   container: {
     padding: 20,
     paddingBottom: 40,
@@ -543,7 +615,11 @@ const styles = StyleSheet.create({
   heading: { color: palette.glass.ink, fontSize: 28, fontWeight: "600" },
   pressed: { opacity: 0.78 },
   card: {
-    gap: 12
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: palette.glass.surfaceEdge,
+    backgroundColor: palette.glass.surface,
+    overflow: "hidden"
   },
   title: { color: palette.glass.ink, fontSize: 21, fontWeight: "600" },
   body: { color: palette.glass.muted, fontSize: 15, lineHeight: 24 }

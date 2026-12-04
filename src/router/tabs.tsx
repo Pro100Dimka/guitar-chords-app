@@ -25,10 +25,19 @@ const TabLayout = () => {
   const { fontScale } = useWindowDimensions();
   const labelLines = fontScale > 1.3 ? 2 : 1;
   const activeTab = usePreferences((state) => state.tab);
+  const usesGuitarSurface = (route: string) =>
+    route === "play" || route === "tuner";
   return (
     <SafeAreaView
-      edges={["top", "left", "right"]}
-      style={[layout.container, activeTab === "play" && layout.playSurface]}
+      edges={
+        usesGuitarSurface(activeTab)
+          ? ["left", "right"]
+          : ["top", "left", "right"]
+      }
+      style={[
+        layout.container,
+        usesGuitarSurface(activeTab) && layout.guitarSurface
+      ]}
     >
       <Tab.Navigator
         detachInactiveScreens
@@ -63,6 +72,12 @@ const TabLayout = () => {
             ...styles,
             tabBarStyle: {
               ...styles.tabBarStyle,
+              ...(usesGuitarSurface(route.name)
+                ? {
+                    position: "absolute" as const,
+                    backgroundColor: palette.playPanel.navigation
+                  }
+                : {}),
               height:
                 64 +
                 16 * (labelLines * Math.min(fontScale, 1.3) - 1) +
@@ -110,7 +125,7 @@ const styles = {
 };
 const layout = StyleSheet.create({
   container: { flex: 1 },
-  playSurface: { backgroundColor: palette.paper.background },
+  guitarSurface: { backgroundColor: palette.paper.background },
   tabButton: {
     borderRadius: 14,
     paddingHorizontal: 0,

@@ -6,10 +6,10 @@ import ReactAppDependencyProvider
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
   var window: UIWindow?
-  var tablatureLandscape = false
+  var guitarPortrait = false
 
   func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-    tablatureLandscape ? .landscapeRight : .allButUpsideDown
+    guitarPortrait ? .portrait : .allButUpsideDown
   }
 
   var reactNativeDelegate: ReactNativeDelegate?
@@ -40,30 +40,23 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
 @objc(ScreenOrientation)
 class ScreenOrientation: NSObject, RCTInvalidating {
-  private var previousOrientation: UIInterfaceOrientationMask = .portrait
-  private var locked = false
   @objc static func requiresMainQueueSetup() -> Bool { true }
 
-  @objc func setLandscape(_ enabled: Bool) {
+  @objc func setPortrait(_ enabled: Bool) {
     DispatchQueue.main.async {
-      if !enabled && !self.locked { return }
       guard let delegate = UIApplication.shared.delegate as? AppDelegate,
             let window = delegate.window,
             let scene = window.windowScene else { return }
-      if enabled && !self.locked {
-        self.previousOrientation = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
-      }
-      self.locked = enabled
-      delegate.tablatureLandscape = enabled
+      delegate.guitarPortrait = enabled
       if #available(iOS 16.0, *) {
         window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         window.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: enabled ? .landscapeRight : self.previousOrientation))
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: enabled ? .portrait : .allButUpsideDown))
       }
     }
   }
 
-  @objc func invalidate() { setLandscape(false) }
+  @objc func invalidate() { setPortrait(false) }
 }
 
 class ReactNativeDelegate: RCTDefaultReactNativeFactoryDelegate {

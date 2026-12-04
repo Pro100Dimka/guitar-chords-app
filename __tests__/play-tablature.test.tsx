@@ -3,13 +3,18 @@ import Renderer, { act } from "react-test-renderer";
 import {
   Alert,
   AppState,
-  Image,
+  ImageBackground,
+  NativeModules,
   StyleSheet,
   TextInput,
   View
 } from "react-native";
 import PlayGuitar from "../src/screens/play";
 import { GuitarZoom } from "../src/screens/play/guitar-zoom";
+jest.mock("react-native-safe-area-context", () => ({
+  ...jest.requireActual("react-native-safe-area-context"),
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 })
+}));
 import Strings from "../src/screens/tuner/strings";
 import { TablaturePanel } from "../src/screens/play/tablature-panel";
 import { TablatureLibrary } from "../src/screens/play/tablature-library";
@@ -256,13 +261,22 @@ afterEach(async () => {
 
 test("zoom changes artwork, strings and touch coordinates together and persists only a settled edit", async () => {
   await render();
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "GuitarZoom" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
   const zoom = () => screen!.root.findByType(GuitarZoom);
   await act(async () => zoom().props.onInteractionChange(true));
   await act(async () => zoom().props.onChange(1.4));
   const frame = guitarLayout(dimensions.width, dimensions.height, 1.4);
   expect(screen!.root.findByType(Strings).props.zoom).toBe(1.4);
   expect(
-    StyleSheet.flatten(screen!.root.findByType(Image).props.style)
+    StyleSheet.flatten(screen!.root.findByType(ImageBackground).props.style)
   ).toMatchObject(frame.artwork);
   expect(usePreferences.getState().playGuitarZoom).toBe(1);
   jest.mocked(performanceAudio.guitarString).mockClear();
@@ -280,12 +294,30 @@ test("zoom changes artwork, strings and touch coordinates together and persists 
   await act(async () => screen!.unmount());
   screen = undefined;
   await render();
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "GuitarZoom" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
   expect(zoom().props.value).toBe(1.4);
   expect(screen!.root.findByType(Strings).props.zoom).toBe(1.4);
 });
 
 test("a queued touch from the previous zoom cannot sound after resizing the guitar", async () => {
   await render();
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "GuitarZoom" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
   const queued: Array<() => void> = [];
   mockQueuedTouches = queued;
   await pluck(2);
@@ -317,16 +349,13 @@ test("fret overlays follow the zoomed string columns", async () => {
     await jest.advanceTimersByTimeAsync(30);
   });
   const frame = guitarLayout(dimensions.width, dimensions.height, 1.35);
-  const overlay = screen!.root.findAllByType(View).find((node) => {
-    const style = StyleSheet.flatten(node.props.style);
-    return (
-      style?.position === "absolute" && style?.top === 72 && style?.width === 32
-    );
-  });
+  const overlay = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.testID === "play-tab-fret-1");
   expect(overlay).toBeDefined();
   expect(StyleSheet.flatten(overlay!.props.style).left).toBeCloseTo(
-    guitarStringSpan(frame, 88).left +
-      guitarStringSpan(frame, 88).width / 5 -
+    guitarStringSpan(frame, 204).left +
+      guitarStringSpan(frame, 204).width / 5 -
       16
   );
 });
@@ -770,6 +799,15 @@ test("recording count-in permits fingering changes but preserves the old tab whe
   await pluck(0);
   expect(transport().status).toBe("countingIn");
   expect(transport().tab).toEqual(saved);
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "80 BPM, PlayPattern" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
   expect(
     screen!.root.findAll(
       (node) =>
@@ -1203,13 +1241,24 @@ test("changing chords keeps unchanged strings ready while new notes prepare", as
   await render();
   jest.mocked(warmGuitar).mockClear();
   jest.mocked(warmGuitar).mockImplementation(() => new Promise(() => {}));
-  await act(async () => screen!.root.findAll((node) =>
-    node.props.accessibilityLabel === "C" && typeof node.props.onPress === "function"
-  )[0].props.onPress());
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "C" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
   await pluck(2);
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
-  expect(performanceAudio.guitarString).toHaveBeenCalledWith("440:52:string2", 2);
-  expect(jest.mocked(warmGuitar).mock.calls.some((call) => call[3] === 2)).toBe(false);
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    "440:52:string2",
+    2
+  );
+  expect(jest.mocked(warmGuitar).mock.calls.some((call) => call[3] === 2)).toBe(
+    false
+  );
 });
 
 test.each(["blur", "record", "unmount"] as const)(
@@ -1239,3 +1288,26 @@ test.each(["blur", "record", "unmount"] as const)(
     expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   }
 );
+
+test("portrait guitar unlocks rotation for tabs and relocks after closing", async () => {
+  const setPortrait = jest.fn();
+  const previous = NativeModules.ScreenOrientation;
+  NativeModules.ScreenOrientation = { setPortrait };
+  jest
+    .mocked(require("react-native").useWindowDimensions)
+    .mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+  try {
+    await render();
+    expect(setPortrait).toHaveBeenLastCalledWith(true);
+    const editor = await panel();
+    expect(editor.props.standalone).toBe(true);
+    expect(setPortrait).toHaveBeenLastCalledWith(false);
+    await act(async () => editor.props.onClose());
+    expect(setPortrait).toHaveBeenLastCalledWith(true);
+    mockFocused = false;
+    await act(async () => screen!.update(<PlayGuitar />));
+    expect(setPortrait).toHaveBeenLastCalledWith(false);
+  } finally {
+    NativeModules.ScreenOrientation = previous;
+  }
+});

@@ -19,6 +19,8 @@ import {
 } from "@shopify/react-native-skia";
 import { useSharedValue, withTiming } from "react-native-reanimated";
 import Strings from "./strings";
+import GuitarSurface from "../../components/guitar-surface";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { guitarLayout } from "./guitar-layout";
 import NoteIndicator from "./note-indicator";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -26,11 +28,13 @@ import { runOnJS } from "react-native-worklets";
 import { INote, ITunerConfig } from "@/@interfaces";
 import {
   Dimensions,
+  Platform,
   View,
   StyleSheet,
-  ImageBackground,
   Pressable,
-  TextInput
+  ScrollView,
+  TextInput,
+  useWindowDimensions
 } from "react-native";
 import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
@@ -51,6 +55,9 @@ import { TunerReadyContext } from "../../components/startup";
 
 const Tuner: FC<{ active: boolean }> = ({ active }) => {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
+  const { fontScale } = useWindowDimensions();
+  const [controlsHeight, setControlsHeight] = useState(126);
   const reportReady = useContext(TunerReadyContext);
   const canvas = useRef<CanvasRef>(null);
   const [loadedBackground, setLoadedBackground] = useState("");
@@ -138,9 +145,17 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
     });
   };
   const isChromatic = config.selectedInstrument === "chromatic";
-  const landscape = layout.width > layout.height;
-  const backgroundKey = landscape ? "guitar-landscape" : "guitar";
-  const backgroundReady = isChromatic || loadedBackground === backgroundKey;
+  const backgroundKey = "guitar";
+  const backgroundReady = loadedBackground === backgroundKey;
+  const contentTop = insets.top + controlsHeight + 16;
+  const labelInset = insets.top + controlsHeight + 8;
+  const labelLines = fontScale > 1.3 ? 2 : 1;
+  const navigationHeight =
+    64 + 16 * (labelLines * Math.min(fontScale, 1.3) - 1) + insets.bottom;
+  const chromaticHeight = Math.max(
+    420,
+    layout.height - contentTop - navigationHeight - 8
+  );
   const graphicsReady =
     controlsReady && (isChromatic ? chromaticReady : stringsReady && dialReady);
   useEffect(() => {
@@ -174,14 +189,15 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
         try {
           const hole = (
             isChromatic
-              ? chromaticLayout(layout.width, layout.height)
+              ? chromaticLayout(layout.width, chromaticHeight)
               : guitarLayout(layout.width, layout.height)
           ).hole;
           const x = Math.floor(
             ((hole.x + hole.width / 2) * image.width()) / layout.width
           );
           const y = Math.floor(
-            ((hole.y + hole.height / 2) * image.height()) / layout.height
+            ((hole.y + hole.height / 2) * image.height()) /
+              (isChromatic ? chromaticHeight : layout.height)
           );
           const pixels = image.readPixels(x, y, {
             width: 1,
@@ -220,6 +236,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
     isChromatic,
     layout.width,
     layout.height,
+    chromaticHeight,
     renderAttempt
   ]);
   useEffect(() => {
@@ -545,7 +562,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   });
 
   const currString = stringNotes?.length === 1 ? stringNotes[0] : null;
-  const octaveLayout = chromaticLayout(stageWidth, layout.height);
+  const octaveLayout = chromaticLayout(stageWidth, chromaticHeight);
   const readingFrame = isChromatic ? octaveLayout.hole : guitar.hole;
   const selectOctave = (value: number | null) => {
     stopReference();
@@ -624,7 +641,13 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
         );
       }}
     >
-      <View
+      <GuitarSurface
+        artwork={guitar.artwork}
+        chromatic={isChromatic}
+        topInset={insets.top}
+        imageKey={`${backgroundKey}:${renderAttempt}`}
+        onBackgroundLoad={() => setLoadedBackground(backgroundKey)}
+        onBackgroundError={() => setRenderError(true)}
         pointerEvents={painted && backgroundReady ? "auto" : "none"}
         accessibilityElementsHidden={!painted || !backgroundReady}
         importantForAccessibility={
@@ -636,210 +659,238 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
           (!painted || !backgroundReady) && styles.hidden
         ]}
       >
-        {isChromatic ? (
-          <LinearGradient
-            colors={palette.chromatic.wash}
-            style={StyleSheet.absoluteFillObject}
-          />
-        ) : (
-          <ImageBackground
-            key={`${backgroundKey}:${renderAttempt}`}
-            onLoad={() => setLoadedBackground(backgroundKey)}
-            onError={() => setRenderError(true)}
-            source={
-              landscape
-                ? require("../../../assets/images/screen-background/tuner-grand-auditorium-landscape.webp")
-                : require("../../../assets/images/screen-background/tuner-grand-auditorium.webp")
-            }
-            style={[styles.artwork, guitar.artwork]}
-            resizeMode="stretch"
-          />
-        )}
-        <GestureDetector gesture={tapGesture}>
-          <Canvas
-            key={renderAttempt}
-            ref={canvas}
-            style={styles.flex}
-            accessible={false}
-          >
-            {config.selectedInstrument === "guitar" ? (
-              <>
-                <NoteIndicator
-                  onReady={markDialReady}
-                  note={note}
-                  fill={fill}
-                  rms={rms}
-                  currString={currString}
-                  width={stageWidth}
-                  height={layout.height}
-                  availableHeight={
-                    landscape ? Math.max(40, layout.height - 130) : undefined
-                  }
-                />
-                <Strings
-                  onReady={markStringsReady}
-                  width={stageWidth}
-                  height={layout.height}
-                  rms={rms}
-                  plucks={plucks}
-                  fill={fill}
-                  fillKey={fillKey}
-                  note={note}
-                  stringNotes={strings}
-                  currString={currString}
-                />
-              </>
-            ) : (
-              <ChromaticWheel
-                onReady={markChromaticReady}
-                note={note}
-                fill={fill}
-                rms={rms}
-                signal={signal}
-                width={stageWidth}
-                height={layout.height}
-              />
-            )}
-          </Canvas>
-        </GestureDetector>
-        <View
-          accessible
-          accessibilityRole="text"
-          accessibilityLabel={t("TunerMeasurement")}
-          accessibilityLiveRegion={active ? "polite" : "none"}
-          accessibilityValue={{
-            text: accessibleReading
-              ? t("TunerReading", {
-                  note: `${accessibleReading.name}${accessibleReading.octave}`,
-                  frequency: accessibleReading.pitch.toFixed(1),
-                  status: t(
-                    (
-                      {
-                        "=": "TunerInTune",
-                        "<": "TunerLow",
-                        ">": "TunerHigh"
-                      } as Record<string, string>
-                    )[accessibleReading.direction] ?? "TunerListening"
-                  )
-                })
-              : t("TunerListening")
+        <ScrollView
+          scrollEnabled={isChromatic}
+          bounces={false}
+          contentContainerStyle={{
+            height: isChromatic ? chromaticHeight : layout.height
           }}
-          pointerEvents="none"
           style={[
-            styles.accessibleReading,
-            {
-              left: readingFrame.x,
-              top: readingFrame.y,
-              width: readingFrame.width,
-              height: readingFrame.height
-            }
+            StyleSheet.absoluteFillObject,
+            isChromatic && { top: contentTop, bottom: navigationHeight + 8 }
           ]}
-        />
-        {!isChromatic && strings && (
-          <View pointerEvents="box-none" style={StyleSheet.absoluteFillObject}>
-            {strings.map((string, index) => {
-              const spacing =
-                guitar.stringWidth / Math.max(1, strings.length - 1);
-              return (
-                <Pressable
-                  key={index}
-                  accessibilityRole="radio"
-                  accessibilityLabel={t("TunerStringLabel", {
-                    number: strings.length - index,
-                    note: `${string.name}${string.octave}`
-                  })}
-                  accessibilityState={{
-                    selected: !autoDetect && selectedString === index
-                  }}
-                  onPress={() => selectString(index)}
-                  style={[
-                    styles.accessibleString,
-                    {
-                      left: guitar.stringLeft + spacing * index - spacing / 2,
-                      width: spacing
-                    }
-                  ]}
+        >
+          <GestureDetector gesture={tapGesture}>
+            <Canvas
+              key={renderAttempt}
+              ref={canvas}
+              style={styles.flex}
+              accessible={false}
+            >
+              {config.selectedInstrument === "guitar" ? (
+                <>
+                  <NoteIndicator
+                    onReady={markDialReady}
+                    note={note}
+                    fill={fill}
+                    rms={rms}
+                    currString={currString}
+                    width={stageWidth}
+                    height={layout.height}
+                  />
+                  <Strings
+                    labelTopInset={labelInset}
+                    onReady={markStringsReady}
+                    width={stageWidth}
+                    height={layout.height}
+                    rms={rms}
+                    plucks={plucks}
+                    fill={fill}
+                    fillKey={fillKey}
+                    note={note}
+                    stringNotes={strings}
+                    currString={currString}
+                  />
+                </>
+              ) : (
+                <ChromaticWheel
+                  onReady={markChromaticReady}
+                  note={note}
+                  fill={fill}
+                  rms={rms}
+                  signal={signal}
+                  width={stageWidth}
+                  height={chromaticHeight}
                 />
-              );
-            })}
-          </View>
-        )}
-        {isChromatic && (
-          <View pointerEvents="box-none" style={StyleSheet.absoluteFillObject}>
+              )}
+            </Canvas>
+          </GestureDetector>
+          <View
+            accessible={Platform.OS !== "android"}
+            screenReaderFocusable
+            importantForAccessibility="yes"
+            accessibilityRole="text"
+            accessibilityLabel={t("TunerMeasurement")}
+            accessibilityLiveRegion={active ? "polite" : "none"}
+            accessibilityValue={{
+              text: accessibleReading
+                ? t("TunerReading", {
+                    note: `${accessibleReading.name}${accessibleReading.octave}`,
+                    frequency: accessibleReading.pitch.toFixed(1),
+                    status: t(
+                      (
+                        {
+                          "=": "TunerInTune",
+                          "<": "TunerLow",
+                          ">": "TunerHigh"
+                        } as Record<string, string>
+                      )[accessibleReading.direction] ?? "TunerListening"
+                    )
+                  })
+                : t("TunerListening")
+            }}
+            pointerEvents="none"
+            style={[
+              styles.accessibleReading,
+              {
+                left: readingFrame.x,
+                top: readingFrame.y,
+                width: readingFrame.width,
+                height: readingFrame.height
+              }
+            ]}
+          />
+          {!isChromatic && strings && (
             <View
-              style={[
-                styles.referenceOptions,
-                {
-                  top: octaveLayout.panelTop,
-                  left: octaveLayout.panelLeft,
-                  width: octaveLayout.panelWidth,
-                  height: octaveLayout.panelHeight
-                }
-              ]}
+              pointerEvents="box-none"
+              style={StyleSheet.absoluteFillObject}
             >
-              {noteNames.map((name) => (
-                <Pressable
-                  key={name}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("ReferenceNote", { note: name })}
-                  accessibilityState={{ selected: referenceNote === name }}
-                  onPress={() => {
-                    stopReference();
-                    setReferenceNote(name);
-                  }}
-                  style={[
-                    styles.referenceNote,
-                    {
-                      width: `${100 / octaveLayout.columns}%`,
-                      height: octaveLayout.rowHeight
-                    },
-                    referenceNote === name && styles.selectedReference
-                  ]}
-                />
-              ))}
+              {strings.map((string, index) => {
+                const spacing =
+                  guitar.stringWidth / Math.max(1, strings.length - 1);
+                return (
+                  <Pressable
+                    key={index}
+                    accessibilityRole="radio"
+                    accessibilityLabel={t("TunerStringLabel", {
+                      number: strings.length - index,
+                      note: `${string.name}${string.octave}`
+                    })}
+                    accessibilityState={{
+                      selected: !autoDetect && selectedString === index
+                    }}
+                    onPress={() => selectString(index)}
+                    style={[
+                      styles.accessibleString,
+                      {
+                        left: guitar.stringLeft + spacing * index - spacing / 2,
+                        top: 15 + labelInset,
+                        width: spacing
+                      }
+                    ]}
+                  />
+                );
+              })}
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("ChooseOctave")}
-              onPress={() => setChooseOctave(true)}
-              style={[
-                styles.octaveButton,
-                {
-                  top: octaveLayout.octaveTop,
-                  width: octaveLayout.octaveWidth,
-                  left: octaveLayout.octaveLeft
-                }
-              ]}
+          )}
+          {isChromatic && (
+            <View
+              pointerEvents="box-none"
+              style={StyleSheet.absoluteFillObject}
             >
-              <LinearGradient
-                colors={[
-                  palette.gold.rimLight,
-                  palette.gold.rimShade,
-                  palette.glass.control,
-                  palette.gold.center
+              <View
+                style={[
+                  styles.referenceOptions,
+                  {
+                    top: octaveLayout.panelTop,
+                    left: octaveLayout.panelLeft,
+                    width: octaveLayout.panelWidth,
+                    height: octaveLayout.panelHeight
+                  }
                 ]}
-                locations={[0, 0.12, 0.5, 1]}
-                style={StyleSheet.absoluteFillObject}
-              />
-              <View pointerEvents="none" style={styles.octaveInset} />
-              <Text style={styles.octaveLabel}>
-                {t("OctaveButton", { value: chromaticOctave ?? t("Auto") })}
-              </Text>
-              <MaterialCommunityIcons
-                name="chevron-down"
-                size={18}
-                color={palette.gold.top}
-              />
-            </Pressable>
-          </View>
-        )}
-      </View>
+              >
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={palette.chromatic.controlFace}
+                  style={StyleSheet.absoluteFillObject}
+                />
+                <View style={styles.referenceContent}>
+                  {noteNames.map((name) => (
+                    <Pressable
+                      key={name}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("ReferenceNote", { note: name })}
+                      accessibilityState={{ selected: referenceNote === name }}
+                      onPress={() => {
+                        stopReference();
+                        setReferenceNote(name);
+                      }}
+                      style={[
+                        styles.referenceNote,
+                        {
+                          height: octaveLayout.rowHeight
+                        },
+                        accessibleReading?.name === name &&
+                          styles.detectedReference,
+                        referenceNote === name && styles.selectedReference
+                      ]}
+                    >
+                      <Text
+                        maxFontSizeMultiplier={1.3}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.65}
+                        style={[
+                          styles.referenceLabel,
+                          {
+                            fontSize: Math.min(
+                              13,
+                              Math.max(8, octaveLayout.cellWidth * 0.5)
+                            )
+                          },
+                          accessibleReading?.name === name &&
+                            styles.detectedReferenceLabel
+                        ]}
+                      >
+                        {name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("ChooseOctave")}
+                onPress={() => setChooseOctave(true)}
+                style={[
+                  styles.octaveButton,
+                  {
+                    top: octaveLayout.octaveTop,
+                    width: octaveLayout.octaveWidth,
+                    left: octaveLayout.octaveLeft
+                  }
+                ]}
+              >
+                <LinearGradient
+                  colors={[
+                    palette.gold.rimLight,
+                    palette.gold.rimShade,
+                    palette.glass.control,
+                    palette.gold.center
+                  ]}
+                  locations={[0, 0.12, 0.5, 1]}
+                  style={StyleSheet.absoluteFillObject}
+                />
+                <View pointerEvents="none" style={styles.octaveInset} />
+                <Text style={styles.octaveLabel}>
+                  {t("OctaveButton", { value: chromaticOctave ?? t("Auto") })}
+                </Text>
+                <MaterialCommunityIcons
+                  name="chevron-down"
+                  size={18}
+                  color={palette.gold.top}
+                />
+              </Pressable>
+            </View>
+          )}
+        </ScrollView>
+      </GuitarSurface>
       <View
         pointerEvents={painted && backgroundReady ? "box-none" : "none"}
         style={[
           styles.controls,
           (!painted || !backgroundReady) && styles.hidden,
-          !isChromatic && layout.height < 420 && styles.sideControls
+          { top: insets.top }
         ]}
       >
         <TunerButtons
@@ -848,10 +899,12 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
           setConfig={setConfig}
           tuning={tuning}
           onReady={markControlsReady}
-          onError={() => setRenderError(true)}
           onOpenTuning={() => setChooseTuning(true)}
           compact={layout.height < 420}
-          compactControls={octaveLayout.compactControls}
+          reference={tunerReference}
+          onLayout={({ nativeEvent }) =>
+            setControlsHeight(nativeEvent.layout.height)
+          }
           spectrum={tunerSpectrum}
           referencePlaying={referencePlaying}
           onVisualization={() =>
@@ -969,17 +1022,29 @@ const styles = StyleSheet.create({
   accessibleString: { position: "absolute", top: 15, height: 50 },
   referenceOptions: {
     position: "absolute",
-    flexDirection: "row",
-    flexWrap: "wrap",
-    paddingHorizontal: 8,
-    paddingVertical: 8
+    borderRadius: 24,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: palette.playPanel.edge
   },
+  referenceContent: { padding: 7, flexDirection: "row" },
   referenceNote: {
-    borderRadius: 8,
-    borderWidth: 0,
-    borderColor: palette.gold.top
+    flex: 1,
+    minWidth: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: palette.colors.transparent
   },
-  selectedReference: { borderWidth: 1 },
+  referenceLabel: {
+    fontSize: 13,
+    color: palette.playPanel.highlight,
+    fontWeight: "600"
+  },
+  selectedReference: { borderColor: palette.playPanel.highlight },
+  detectedReference: { backgroundColor: palette.playPanel.accent },
+  detectedReferenceLabel: { color: palette.gold.ink },
   calibrationRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   frequencyInput: {
     minHeight: 52,
@@ -1027,9 +1092,7 @@ const styles = StyleSheet.create({
   octaveChoices: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   octaveChoice: { width: "47%" },
   flex: { flex: 1 },
-  artwork: { position: "absolute" },
   controls: { ...StyleSheet.absoluteFillObject },
-  sideControls: { left: undefined, right: 12, top: 12, width: 180 },
   container: {
     flex: 1,
     justifyContent: "center",

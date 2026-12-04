@@ -1380,3 +1380,56 @@ test("entering a fret into a rest keeps its silent remainder and never overlaps 
   });
   expect(updates.at(-1)?.rests).toEqual([{ tick: 24, duration: 24 }]);
 });
+
+test("holding a bar header copies that bar and paste replaces only the chosen bar", async () => {
+  const { updates } = await editable(example);
+  const second = button(screen!, 'TabBarActions:{"bar":2}');
+  expect(second.props.onLongPress).toBeDefined();
+  await act(async () => second.props.onLongPress());
+  await press(screen!, "TabCopyBar");
+  expect(updates).toHaveLength(0);
+  await act(async () =>
+    button(screen!, 'TabBarActions:{"bar":1}').props.onLongPress()
+  );
+  await press(screen!, "TabPasteBar");
+  expect(updates.at(-1)?.notes).toEqual([
+    { ...example.notes[2], tick: 0 },
+    example.notes[2]
+  ]);
+});
+
+test("holding an empty cell cuts its whole bar and preserves the clipboard for pasting", async () => {
+  const initial = normalizeTablature({
+    ...example,
+    version: 3,
+    rests: [{ tick: 120, duration: 24 }]
+  })!;
+  const { updates } = await editable(initial);
+  const empty = button(screen!, 'TabEmptyCell:{"string":1,"bar":2,"beat":1}');
+  await act(async () => empty.props.onLongPress());
+  await press(screen!, "TabCutBar");
+  expect(updates.at(-1)?.barCount).toBe(1);
+  expect(updates.at(-1)?.notes).toEqual(initial.notes.slice(0, 2));
+  await act(async () =>
+    button(screen!, 'TabBarActions:{"bar":1}').props.onLongPress()
+  );
+  await press(screen!, "TabPasteBar");
+  expect(updates.at(-1)?.notes).toEqual([{ ...initial.notes[2], tick: 0 }]);
+  expect(updates.at(-1)?.rests).toEqual([{ tick: 24, duration: 24 }]);
+});
+
+test("bar delete shifts later music and the final bar remains editable", async () => {
+  const { updates } = await editable(example);
+  await act(async () =>
+    button(screen!, 'TabBarActions:{"bar":1}').props.onLongPress()
+  );
+  await press(screen!, "TabDeleteBar");
+  expect(updates.at(-1)?.notes).toEqual([{ ...example.notes[2], tick: 0 }]);
+  await act(async () =>
+    button(screen!, 'TabBarActions:{"bar":1}').props.onLongPress()
+  );
+  await press(screen!, "TabDeleteBar");
+  expect(updates.at(-1)?.barCount).toBe(1);
+  expect(updates.at(-1)?.notes).toEqual([]);
+  expect(button(screen!, 'TabBarActions:{"bar":1}')).toBeDefined();
+});

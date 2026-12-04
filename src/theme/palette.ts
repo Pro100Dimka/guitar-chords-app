@@ -43,6 +43,21 @@ const TUNER = {
   centerTuple: [120, 255, 0]
 };
 const palette = {
+  guitarControl: { surface: "#241408", dock: "#180D05", play: "#3C2407" },
+  playPanel: {
+    modeTrack: "rgba(9, 8, 6, 0.45)",
+    control: "rgba(12, 10, 7, 0.52)",
+    glassTop: "rgba(41, 34, 23, 0.72)",
+    glassMiddle: "rgba(21, 18, 13, 0.56)",
+    glassBottom: "rgba(29, 24, 16, 0.68)",
+    navigation: "rgba(12, 16, 16, 0.72)",
+    surface: "#1D1810",
+    background: "#15120D",
+    edge: "#8F7444",
+    divider: "#57462B",
+    accent: "#D5B466",
+    highlight: "#EED59A"
+  },
   notation: {
     goldColors: ["#ffe79a", "#e9c05d", "#d7a83e"],
     locations: [0, 0.5, 1],
@@ -128,7 +143,7 @@ const palette = {
   },
   chromatic: {
     wash: ["rgba(5,9,12,0.08)", "rgba(5,9,12,0.20)", "rgba(5,9,12,0.08)"],
-    controlFace: ["#283033", "#0B1012", "#141A1D"],
+    controlFace: ["#292217", "#15120D", "#1D1810"],
     ink: "#F4F3E9",
     muted: "#C0C3BE",
     brass: "#FFC52E",
