@@ -2,6 +2,11 @@
 set -euo pipefail
 export PATH="${HOME}/.cargo/bin:${PATH}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${BUILD_DIR}/fingerprint}"
+# Dev/simulator builds keep optimized DSP without slow whole-program linking.
+# Release distribution retains Cargo's production LTO setting.
+if [ "${CONFIGURATION:-Release}" = Debug ]; then
+  export CARGO_PROFILE_RELEASE_LTO=false
+fi
 libraries=()
 for arch in ${ARCHS}; do
   case "${PLATFORM_NAME}:${arch}" in
