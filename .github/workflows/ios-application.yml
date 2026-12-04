@@ -32,9 +32,9 @@ jobs:
   ios-application:
     if: >-
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    # Intel capacity fallback; the application still targets arm64 iPhones.
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+    # Build natively on Apple Silicon; allow cold builds to finish caching.
+    runs-on: macos-15
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
@@ -169,7 +169,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
+            build 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|BUILD FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
@@ -195,7 +195,7 @@ jobs:
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             "${extra_settings[@]}" \
-            archive > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
+            archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
