@@ -1,19 +1,39 @@
-import { NativeModules, Platform } from "react-native";
+/* global __DEV__ */
+import { NativeModules, Platform, TurboModuleRegistry } from "react-native";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
+import { theoryChordDraft } from "./chord-theory";
+import {
+  inferSongAccompanimentAsync,
+  type SongAccompaniment
+} from "./song-accompaniment";
+import { allRhythms } from "./accompaniment-patterns";
+import { transcribeSelectedSong } from "./song-lyrics-service";
+import {
+  decodeLyricWords,
+  lyricChordContent,
+  type LyricWord
+} from "./song-lyrics";
 
 export interface ChordSegment {
   start: number;
   end: number;
   chord: string;
   confidence: number;
+  observedChord?: string;
+  theoryAdjusted?: boolean;
 }
 export interface LocalSongChords {
   title: string;
   artist: string;
   duration: number;
   segments: ChordSegment[];
+  key?: string | null;
+  observedSegments?: ChordSegment[];
+  accompaniment?: SongAccompaniment;
+  lyricWords?: LyricWord[];
+  lyricsError?: string;
 }
 interface SelectedSong {
   token: string;
@@ -23,6 +43,7 @@ interface SelectedSong {
 }
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
+  transcriptionClip?(token: string, start: number): Promise<string>;
   cancelSelection(): void;
   releaseSong(token: string): void;
 }
@@ -47,7 +68,7 @@ const chordPattern =
 
 export function decodeLocalChords(
   value: unknown
-): Pick<LocalSongChords, "duration" | "segments"> {
+): Pick<LocalSongChords, "duration" | "segments" | "key"> {
   if (
     !record(value) ||
     value.engine !== "chroma-v2" ||
@@ -84,10 +105,14 @@ export function decodeLocalChords(
       confidence: segment.confidence
     };
   });
-  return { duration, segments };
+  const key =
+    typeof value.key === "string" && /^[A-G]#?m?$/.test(value.key)
+      ? value.key
+      : null;
+  return { duration, segments, key };
 }
 
-let active: { cancelled: boolean } | undefined;
+let active: { cancelled: boolean; controller?: AbortController } | undefined;
 let cancelling: Promise<void> | undefined;
 export const localChordError = (error: unknown): string =>
   record(error) && typeof error.code === "string"
@@ -97,11 +122,12 @@ export const localChordError = (error: unknown): string =>
       : "AudioAnalysisFailed";
 
 export async function recognizeLocalSong(
-  onPhase: (phase: "selecting" | "analyzing") => void
+  onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
+  uploadAudio = false
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
-  const job = { cancelled: false };
+  const job = { cancelled: false, controller: new AbortController() };
   const source = picker()!;
   const engine = analyzer()!;
   active = job;
@@ -121,10 +147,45 @@ export async function recognizeLocalSong(
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
-    const result = decodeLocalChords(await engine.analyzeFile(selected.uri));
+    const raw = await engine.analyzeFile(selected.uri);
+    const result = decodeLocalChords(raw);
+    if (job.cancelled) throw new Error("Cancelled");
+    const segments = theoryChordDraft(result.segments, result.key ?? null);
+    let lyricWords: LyricWord[] | undefined;
+    let lyricsError: string | undefined;
+    if (uploadAudio) {
+      onPhase("transcribing");
+      try {
+        lyricWords = await transcribeSelectedSong(
+          selected.uri,
+          result.duration,
+          job.controller.signal,
+          source.transcriptionClip
+            ? (start) => source.transcriptionClip!(selected!.token, start)
+            : undefined
+        );
+      } catch (error) {
+        if (job.cancelled) throw new Error("Cancelled");
+        const code = localChordError(error);
+        lyricsError = ["LyricsQuota", "LyricsFileTooLarge"].includes(code)
+          ? code
+          : "LyricsUnavailable";
+      }
+    }
     if (job.cancelled) throw new Error("Cancelled");
     return {
       ...result,
+      lyricWords,
+      lyricsError,
+      accompaniment: await inferSongAccompanimentAsync(
+        { ...(record(raw) ? raw : {}), segments },
+        result.duration,
+        () => job.cancelled
+      ),
+      segments,
+      observedSegments: segments.some((segment) => segment.theoryAdjusted)
+        ? result.segments
+        : undefined,
       title: selected.title.slice(0, songFieldLimits.title),
       artist: selected.artist.slice(0, songFieldLimits.band_name)
     };
@@ -142,6 +203,7 @@ export function cancelLocalSong(): Promise<void> {
   if (cancelling) return cancelling;
   if (!active) return Promise.resolve();
   active.cancelled = true;
+  active.controller?.abort();
   const operation = Promise.resolve()
     .then(async () => {
       try {
@@ -165,24 +227,154 @@ export function localChordTime(seconds: number): string {
 export function localChordDraft(
   result: LocalSongChords,
   fallbackTitle: string,
-  unknown: string
+  unknown: string,
+  partLabel = "Part"
 ): Partial<FormValues> {
-  const content = result.segments
+  const row = (segment: ChordSegment) =>
+    `${segment.chord === "N" ? unknown : `[${segment.chord}]`} ${localChordTime(segment.start)}–${localChordTime(segment.end)}`;
+  let content = result.segments
     .map(
       (segment) =>
         `${segment.chord === "N" ? unknown : `[${segment.chord}]`} ${localChordTime(segment.start)}–${localChordTime(segment.end)}`
     )
     .join("\n");
+  let rhythm: FormValues["rhythm"];
+  if (result.lyricWords?.length)
+    content = lyricChordContent(
+      result.segments,
+      result.lyricWords,
+      0,
+      result.duration
+    );
+  if (result.accompaniment?.sections.length) {
+    rhythm = {
+      strum: "",
+      strumMeter: 4,
+      strumDivision: 2,
+      strumPreset: "",
+      rhythmSections: {}
+    };
+    const boundaries = [
+      ...new Set([
+        0,
+        result.duration,
+        ...result.accompaniment.sections.flatMap((s) => [s.start, s.end])
+      ])
+    ].sort((a, b) => a - b);
+    content = boundaries
+      .slice(0, -1)
+      .map((start, index) => {
+        const end = boundaries[index + 1];
+        const section = result.accompaniment!.sections.find(
+          (s) => start >= s.start && start < s.end
+        );
+        const preset = allRhythms.find((p) => p.id === section?.preset);
+        const title = `${partLabel} ${index + 1}`;
+        if (preset)
+          rhythm!.rhythmSections[
+            title.normalize("NFKC").toLowerCase().replace(/\s+/g, " ")
+          ] = {
+            strum: preset.pattern,
+            strumMeter: preset.meter,
+            strumDivision: preset.division,
+            strumPreset: preset.id
+          };
+        return (
+          `{start_of_verse:${title}}\n` +
+          (result.lyricWords?.length
+            ? lyricChordContent(result.segments, result.lyricWords, start, end)
+            : result.segments
+                .filter((s) => s.start < end && s.end > start)
+                .map((s) =>
+                  row({
+                    ...s,
+                    start: Math.max(start, s.start),
+                    end: Math.min(end, s.end)
+                  })
+                )
+                .join("\n"))
+        );
+      })
+      .join("\n\n");
+  }
   if (content.length > songFieldLimits.content)
     throw new Error("ChordChartTooLarge");
   return {
     ...initialValues,
     title: result.title.trim() || fallbackTitle,
     content,
+    ...(rhythm ? { rhythm, tempo: result.accompaniment!.tempo } : {}),
     fk_band: {
       id: "",
       name: result.artist,
       search_text_lower: result.artist.toLowerCase()
     }
   };
+}
+
+/** Dev-only preview of the file explicitly configured on the local Metro PC. */
+export function devChordPreviewURL(): string | null {
+  if (!__DEV__ || Platform.OS !== "ios") return null;
+  const source =
+    NativeModules.SourceCode ?? TurboModuleRegistry.get("SourceCode");
+  const script = source?.getConstants?.()?.scriptURL ?? source?.scriptURL;
+  const origin =
+    typeof script === "string"
+      ? /^(https?:\/\/[^/]+)/.exec(script)?.[1]
+      : undefined;
+  return origin ? origin + "/__freetune_chords/analyze-local" : null;
+}
+
+export async function recognizeDevSong(
+  onPhase: (phase: "selecting" | "analyzing") => void
+): Promise<LocalSongChords> {
+  const url = devChordPreviewURL();
+  if (!url) throw new Error("AnalysisUnsupported");
+  if (active || cancelling) throw new Error("Busy");
+  const job = { cancelled: false, controller: new AbortController() };
+  active = job;
+  try {
+    onPhase("analyzing");
+    const response = await fetch(url, {
+      method: "POST",
+      credentials: "omit",
+      signal: job.controller.signal
+    });
+    if (!response.ok)
+      throw new Error(
+        response.status === 429 ? "Busy" : "DevBridgeUnavailable"
+      );
+    const raw: unknown = await response.json();
+    const result = decodeLocalChords(raw);
+    if (job.cancelled) throw new Error("Cancelled");
+    const segments = theoryChordDraft(result.segments, result.key ?? null);
+    return {
+      ...result,
+      ...(record(raw) && raw.lyricWords !== undefined
+        ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
+        : {}),
+      accompaniment: await inferSongAccompanimentAsync(
+        { ...(record(raw) ? raw : {}), segments },
+        result.duration,
+        () => job.cancelled
+      ),
+      segments,
+      observedSegments: segments.some((s) => s.theoryAdjusted)
+        ? result.segments
+        : undefined,
+      title:
+        record(raw) && typeof raw.title === "string"
+          ? raw.title.slice(0, songFieldLimits.title)
+          : "",
+      artist:
+        record(raw) && typeof raw.artist === "string"
+          ? raw.artist.slice(0, songFieldLimits.band_name)
+          : ""
+    };
+  } catch (error) {
+    if (job.cancelled) throw new Error("Cancelled");
+    throw error;
+  } finally {
+    if (active === job) active = undefined;
+  }
 }

@@ -245,3 +245,72 @@ fn early_nested_seventh_arpeggio_is_completion_of_one_chord() {
         "early seventh arpeggio",
     );
 }
+
+
+#[test]
+fn weak_minor_thirds_need_local_onset_support_without_renaming_power_chords() {
+    for root in 0..12 {
+        for (interval, aligned, expected_minor) in [(3, true, true), (3, false, false), (4, true, false)] {
+            let mut data = Activations::new(4.0);
+            for midi in [48 + root, 55 + root] {
+                data.hold(midi, 0.0, 4.0, 0.8);
+                data.attack(midi, 0.0);
+            }
+            let third = 48 + root + interval;
+            data.hold(third, 0.5, 2.5, 0.30);
+            data.attack(third, if aligned { 0.5 } else { 3.0 });
+            let mut storage = NoteStorage::default();
+            storage.extend(data.frames);
+            let result = infer_quality(&storage, &[RootSpan {
+                start: 0.0, end: 4.0, root: Some(root), confidence: 1.0, frame_segments: Vec::new()
+            }]);
+            let expected = format!("{}{}", NAMES[root], if expected_minor { "m" } else { "5" });
+            assert_eq!(result.len(), 1, "{expected}: {result:?}");
+            assert_eq!(result[0].chord, expected, "root={root} interval={interval} aligned={aligned}");
+        }
+    }
+}
+
+
+#[test]
+fn omitted_fifths_preserve_shell_roots_but_complete_inversions_still_resolve() {
+    for root in 0..12 {
+        for color in [9, 10] {
+            let mut data = Activations::new(3.0);
+            for midi in [36 + root, 51 + root, 48 + root + color] {
+                data.hold(midi, 0.0, 3.0, 0.85);
+                data.attack(midi, 0.0);
+            }
+            let mut storage = NoteStorage::default();
+            storage.extend(data.frames);
+            let (peaks, onsets, support) = note_evidence(&storage, 0, storage.len);
+            let reliable = std::array::from_fn(|n| credible_note(peaks[n], onsets[n], support[n]));
+            assert_eq!(supported_root(&storage, 0, storage.len, root, &reliable), root);
+        }
+        let mut data = Activations::new(3.0);
+        for midi in [40 + root, 48 + root, 52 + root, 55 + root] {
+            data.hold(midi, 0.0, 3.0, 0.85);
+            data.attack(midi, 0.0);
+        }
+        let mut storage = NoteStorage::default();
+        storage.extend(data.frames);
+        let (peaks, onsets, support) = note_evidence(&storage, 0, storage.len);
+        let reliable = std::array::from_fn(|n| credible_note(peaks[n], onsets[n], support[n]));
+        assert_eq!(supported_root(&storage, 0, storage.len, (root + 4) % 12, &reliable), root);
+    }
+}
+
+
+#[test]
+fn a_melody_shell_must_not_override_an_incompatible_bass_root() {
+    let mut data = Activations::new(3.0);
+    for midi in [38, 57, 60] {
+        data.hold(midi, 0.0, 3.0, 0.85);
+        data.attack(midi, 0.0);
+    }
+    let mut storage = NoteStorage::default();
+    storage.extend(data.frames);
+    let (peaks, onsets, support) = note_evidence(&storage, 0, storage.len);
+    let reliable = std::array::from_fn(|n| credible_note(peaks[n], onsets[n], support[n]));
+    assert_eq!(supported_root(&storage, 0, storage.len, 9, &reliable), 2);
+}

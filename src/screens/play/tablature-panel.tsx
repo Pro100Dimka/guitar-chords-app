@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  FlatList,
+  type GestureResponderEvent,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StatusBar,
   StyleSheet,
   useWindowDimensions,
@@ -322,7 +323,9 @@ const RhythmNotation = React.memo(function RhythmNotation({
   barTicks,
   eighthGroupTicks = beatTicks,
   tuning,
-  rests = []
+  rests = [],
+  selectedTick = null,
+  selectedRange = null
 }: {
   events: RhythmEvent[];
   columns: number[];
@@ -336,6 +339,8 @@ const RhythmNotation = React.memo(function RhythmNotation({
   eighthGroupTicks?: number;
   tuning?: readonly number[];
   rests?: TabRest[];
+  selectedTick?: number | null;
+  selectedRange?: { start: number; end: number } | null;
 }) {
   const staffHeight = notation
     ? notation.notationHeight - 32 * scale
@@ -514,7 +519,12 @@ const RhythmNotation = React.memo(function RhythmNotation({
           />
         ))}
       {items.map((item) => {
-        const color = palette.glass.accent;
+        const chosen =
+          item.tick === selectedTick ||
+          (!!selectedRange &&
+            item.tick >= selectedRange.start &&
+            item.tick < selectedRange.end);
+        const color = chosen ? palette.glass.ink : palette.glass.accent;
         const x = item.x;
         const { valueY } = item;
         const tuplet =
@@ -541,6 +551,17 @@ const RhythmNotation = React.memo(function RhythmNotation({
             key={`${item.tick}:${item.voice}:${item.duration}`}
             testID={`tab-rhythm-event-${item.tick}-${item.voice}-${item.duration}`}
           >
+            {chosen && (
+              <Ellipse
+                testID={`tab-notation-selected-${item.tick}`}
+                cx={x}
+                cy={item.valueY}
+                rx={8 * scale}
+                ry={7 * scale}
+                fill={palette.glass.activeLine}
+                stroke={palette.glass.accent}
+              />
+            )}
             {notation &&
               item.pitches.map((pitch, index) => (
                 <G key={index}>
@@ -712,10 +733,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
   readOnly = false,
   notation = false,
   readingScale = 1,
-  followPlayback = true,
   availableHeight = 0,
   multiBar = false,
-  onManualScroll,
   onNote,
   onCell,
   onRest,
@@ -723,6 +742,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
   onRange,
   onMeter,
   onBarLongPress,
+  onNoteLongPress,
+  onCursorMove,
+  fromTick,
+  toTick,
   onSeek
 }: {
   tab: Tablature;
@@ -747,7 +770,11 @@ const TablatureStaff = React.memo(function TablatureStaff({
   selectedRange?: { start: number; end: number } | null;
   onRange?: (range: { start: number; end: number }) => void;
   onMeter?: () => void;
-  onBarLongPress?: (bar: number) => void;
+  onBarLongPress?: (bar: number, point?: { x: number; y: number }) => void;
+  onNoteLongPress?: (note: TabNote, point?: { x: number; y: number }) => void;
+  onCursorMove?: (cell: Selection) => void;
+  fromTick?: number;
+  toTick?: number;
   onSeek?: (tick: number) => void;
 }) {
   const { t } = useTranslation();
@@ -755,20 +782,16 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const dense = compact && (height < 700 || width > height);
   const reading = readOnly || notation;
   const textScale = Math.max(1, fontScale);
-  const scroll = useRef<ScrollView>(null);
   const [staffWidth, setStaffWidth] = useState(0);
   const staffElement = useRef<View>(null);
   const staffOrigin = useRef(0);
-  const scrollOffset = useRef(0);
   const rangeAnchor = useRef<number | null>(null);
-  const lastTap = useRef<{ tick: number; string: number; time: number } | null>(
-    null
-  );
-  const [draggingRange, setDraggingRange] = useState(false);
+  const cursorDrag = useRef<{ cell: Selection; y: number } | null>(null);
+  const [, setDraggingRange] = useState(false);
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
-  const start = bar * barTicks;
-  const staffEnd = start + barCount * barTicks;
+  const start = fromTick ?? bar * barTicks;
+  const staffEnd = toTick ?? (bar + barCount) * barTicks;
   const editable = !!onCell && !readOnly;
   const NoteTarget = readOnly && !onSeek ? View : Pressable;
   const selectedTick = selected?.tick ?? selectedRest;
@@ -817,12 +840,14 @@ const TablatureStaff = React.memo(function TablatureStaff({
   }, [tab.notes, tab.rests, start, barTicks, staffEnd]);
   const columns = useMemo(() => {
     const step = editable ? grid : beatTicks;
-    const times = new Set(
-      Array.from(
-        { length: Math.ceil((staffEnd - start) / step) },
-        (_, position) => start + position * step
+    const first = Math.ceil(start / step) * step;
+    const times = new Set([
+      start,
+      ...Array.from(
+        { length: Math.max(0, Math.ceil((staffEnd - first) / step)) },
+        (_, position) => first + position * step
       )
-    );
+    ]);
     eventTimes.forEach((tick) => times.add(tick));
     for (let at = start; at < staffEnd; at += barTicks) times.add(at);
     // Insertion advances by note duration, which need not match the grid.
@@ -847,9 +872,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const prefixWidth = bar === 0 && !compact && !reading ? 64 : 0;
   const labelWidth = reading ? Math.max(32, 28 * readingScale) : 32 * textScale;
   const cellWidth = Math.max(
-    reading
-      ? (notation ? 18 : 44) * readingScale
-      : (multiBar ? 28 : compact ? 34 : 44) * textScale,
+    1,
     (staffWidth - labelWidth - prefixWidth) / Math.max(1, columns.length)
   );
   const editingRowHeight =
@@ -874,18 +897,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
       ((tick - currentTick) / (nextTick - currentTick)) *
         (active === columns.length - 1 ? 0.5 : 1)) *
     cellWidth;
-  useEffect(() => {
-    if (!followPlayback) return;
-    const target =
-      selectedTick === null ? active : columns.indexOf(selectedTick);
-    if (target >= 0)
-      scroll.current?.scrollTo({
-        x: Math.max(0, target - 2) * cellWidth,
-        animated: readOnly
-      });
-  }, [active, cellWidth, columns, selectedTick, followPlayback, readOnly]);
   const rowHeight = reading
-    ? (notation ? 20 : 32) * readingScale
+    ? (notation ? 14 : 32) * readingScale
     : dense
       ? 18 * textScale
       : compact
@@ -986,32 +999,32 @@ const TablatureStaff = React.memo(function TablatureStaff({
       )
     });
   };
-  const pressNote = (note: TabNote) => {
-    const previous = lastTap.current;
-    const time = Date.now();
-    lastTap.current = { tick: note.tick, string: note.string, time };
-    if (
-      previous?.tick === note.tick &&
-      previous.string === note.string &&
-      time - previous.time < 350
-    ) {
-      beginRange(note.tick, tabNoteDuration(note));
-      lastTap.current = null;
-    } else if (selectedRange && onRange) {
-      onRange({
-        start: Math.min(selectedRange.start, note.tick),
-        end: Math.max(selectedRange.end, note.tick + tabNoteDuration(note))
-      });
-    } else onNote?.(note);
+  const pressNote = (note: TabNote) => onNote?.(note);
+  const touchPoint = (event?: GestureResponderEvent) =>
+    event?.nativeEvent
+      ? { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }
+      : undefined;
+  const moveCursor = (pageX: number, pageY: number) => {
+    const drag = cursorDrag.current;
+    if (!drag || !onCursorMove || disabled) return;
+    const index = Math.max(
+      0,
+      Math.min(
+        columns.length - 1,
+        Math.floor(
+          (pageX - staffOrigin.current - labelWidth - prefixWidth) / cellWidth
+        )
+      )
+    );
+    const string = Math.max(
+      0,
+      Math.min(5, drag.cell.string - Math.round((pageY - drag.y) / rowHeight))
+    );
+    onCursorMove({ string, tick: columns[index] });
   };
   const moveRange = (pageX: number) => {
     if (rangeAnchor.current === null || !onRange || disabled) return;
-    const local =
-      pageX -
-      staffOrigin.current -
-      labelWidth -
-      prefixWidth +
-      scrollOffset.current;
+    const local = pageX - staffOrigin.current - labelWidth - prefixWidth;
     const index = Math.max(
       0,
       Math.min(columns.length - 1, Math.floor(local / cellWidth))
@@ -1097,8 +1110,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
               style={[
                 styles.stringName,
                 reading && {
-                  fontSize: 13 * readingScale,
-                  lineHeight: 16 * readingScale
+                  fontSize: 10 * readingScale,
+                  lineHeight: 12 * readingScale
                 }
               ]}
             >
@@ -1147,23 +1160,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
           </Pressable>
         </View>
       )}
-      <ScrollView
-        horizontal
-        ref={scroll}
-        onScroll={(event) => {
-          scrollOffset.current = event.nativeEvent.contentOffset.x;
-        }}
-        scrollEventThrottle={32}
-        scrollEnabled={!draggingRange}
-        showsHorizontalScrollIndicator={!compact}
-        onScrollBeginDrag={onManualScroll}
-        contentContainerStyle={styles.staffContent}
-      >
+      <View style={styles.staffContent}>
         <View>
           {selectedRange && (
             <View
               pointerEvents="box-none"
-              style={[StyleSheet.absoluteFillObject, { top: stringsTop }]}
+              style={[
+                StyleSheet.absoluteFillObject,
+                { top: notation ? barLineTop : stringsTop }
+              ]}
             >
               {columns.map((position, index) =>
                 position >= selectedRange.start &&
@@ -1177,7 +1182,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                       {
                         left: index * cellWidth,
                         width: cellWidth,
-                        height: barLineHeight
+                        height: barLineHeight + (notation ? notationHeight : 0)
                       }
                     ]}
                   />
@@ -1217,14 +1222,22 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     !disabled &&
                     onBarLongPress &&
                     (position - start) % barTicks === 0
-                      ? () => onBarLongPress(Math.floor(position / barTicks))
+                      ? (event) =>
+                          onBarLongPress(
+                            Math.floor(position / barTicks),
+                            touchPoint(event)
+                          )
                       : onSeek && (position - start) % barTicks === 0
                         ? () => onSeek(position)
                         : undefined
                   }
                   onLongPress={
                     !disabled && onBarLongPress
-                      ? () => onBarLongPress(Math.floor(position / barTicks))
+                      ? (event) =>
+                          onBarLongPress(
+                            Math.floor(position / barTicks),
+                            touchPoint(event)
+                          )
                       : undefined
                   }
                   numberOfLines={1}
@@ -1266,6 +1279,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 }
                 tuning={tab.tuning}
                 rests={[...rests.values()]}
+                selectedTick={selectedTick}
+                selectedRange={selectedRange}
               />
             </View>
           )}
@@ -1392,16 +1407,25 @@ const TablatureStaff = React.memo(function TablatureStaff({
                             : () => pressNote(note)
                         }
                         onLongPress={
-                          readOnly || !onRange
+                          readOnly
                             ? undefined
-                            : () =>
-                                beginRange(
-                                  position,
-                                  tabNoteDuration(note),
-                                  true
-                                )
+                            : (event) =>
+                                onNoteLongPress
+                                  ? onNoteLongPress(note, touchPoint(event))
+                                  : beginRange(
+                                      position,
+                                      tabNoteDuration(note),
+                                      true
+                                    )
+                        }
+                        onTouchMove={(event) =>
+                          moveCursor(
+                            event.nativeEvent.pageX,
+                            event.nativeEvent.pageY
+                          )
                         }
                         onPressOut={() => {
+                          cursorDrag.current = null;
                           rangeAnchor.current = null;
                           setDraggingRange(false);
                         }}
@@ -1516,13 +1540,30 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         onPress={() => onCell?.(cell)}
                         onLongPress={
                           onBarLongPress
-                            ? () =>
-                                onBarLongPress(Math.floor(position / barTicks))
+                            ? (event) => {
+                                if (chosen && onCursorMove)
+                                  cursorDrag.current = {
+                                    cell,
+                                    y: event?.nativeEvent.pageY ?? 0
+                                  };
+                                else
+                                  onBarLongPress(
+                                    Math.floor(position / barTicks),
+                                    touchPoint(event)
+                                  );
+                              }
                             : !onRange
                               ? undefined
                               : () => beginRange(position, grid, true)
                         }
+                        onTouchMove={(event) =>
+                          moveCursor(
+                            event.nativeEvent.pageX,
+                            event.nativeEvent.pageY
+                          )
+                        }
                         onPressOut={() => {
+                          cursorDrag.current = null;
                           rangeAnchor.current = null;
                           setDraggingRange(false);
                         }}
@@ -1679,8 +1720,24 @@ const TablatureStaff = React.memo(function TablatureStaff({
             </View>
           )}
           {active >= 0 && (
-            <View
-              pointerEvents="none"
+            <Pressable
+              pointerEvents={onCursorMove && !disabled ? "auto" : "none"}
+              accessibilityRole={onCursorMove ? "button" : undefined}
+              accessibilityLabel={onCursorMove ? t("TabMoveCursor") : undefined}
+              hitSlop={12}
+              onLongPress={(event) => {
+                if (onCursorMove)
+                  cursorDrag.current = {
+                    cell: selected ?? { string: 5, tick },
+                    y: event.nativeEvent.pageY
+                  };
+              }}
+              onTouchMove={(event) =>
+                moveCursor(event.nativeEvent.pageX, event.nativeEvent.pageY)
+              }
+              onPressOut={() => {
+                cursorDrag.current = null;
+              }}
               testID={`tab-playhead-${bar}`}
               style={[
                 styles.playhead,
@@ -1700,7 +1757,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               ]}
             >
               <View style={styles.playheadCap} />
-            </View>
+            </Pressable>
           )}
           {invalidDuration && (
             <View
@@ -1719,10 +1776,45 @@ const TablatureStaff = React.memo(function TablatureStaff({
             </View>
           )}
         </View>
-      </ScrollView>
+      </View>
     </View>
   );
 });
+
+export function tablatureRows(
+  tab: Tablature,
+  width: number,
+  grid = tabBeatTicks(tab)
+) {
+  const barTicks = tabBarTicks(tab);
+  const bars = tablatureLength(tab) / barTicks;
+  const maxColumns = Math.max(6, Math.floor((width - 64) / 22));
+  return Array.from({ length: bars }, (_, bar) => {
+    const start = bar * barTicks,
+      end = start + barTicks;
+    const times = new Set(
+      Array.from(
+        { length: Math.ceil(barTicks / grid) },
+        (_, i) => start + i * grid
+      )
+    );
+    tab.notes
+      .filter((n) => n.tick >= start && n.tick < end)
+      .forEach((n) => times.add(n.tick));
+    tab.rests
+      ?.filter((r) => r.tick >= start && r.tick < end)
+      .forEach((r) => times.add(r.tick));
+    const columns = [...times].sort((a, b) => a - b);
+    return Array.from(
+      { length: Math.ceil(columns.length / maxColumns) },
+      (_, i) => ({
+        bar,
+        start: columns[i * maxColumns],
+        end: columns[(i + 1) * maxColumns] ?? end
+      })
+    );
+  }).flat();
+}
 
 export function TablatureBar(
   props: React.ComponentProps<typeof TablatureStaff>
@@ -1792,7 +1884,14 @@ export function TablaturePanel({
     start: number;
     end: number;
   } | null>(null);
-  const [contextVisible, setContextVisible] = useState(true);
+  const [contextVisible, setContextVisible] = useState(false);
+  const [contextPosition, setContextPosition] = useState({
+    top: 120,
+    left: 12
+  });
+  const editorList =
+    useRef<FlatList<{ bar: number; start: number; end: number }>>(null);
+  const [recentFrets, setRecentFrets] = useState<number[]>([]);
   const [meterChoice, setMeterChoice] = useState<[number, 2 | 4 | 8]>([
     tab.beatsPerBar,
     tab.beatUnit ?? 4
@@ -1883,12 +1982,14 @@ export function TablaturePanel({
     setSelectedBar(null);
     setNoteRange(null);
     transport.setRange(null);
-    setContextVisible(true);
+    setContextVisible(false);
     setInsertDuration(tabNoteDuration(note));
     fretInput.current = null;
     if (readOnly) return;
     transport.pause();
     setSelection(note);
+    transport.seek(note.tick);
+    setKeypadExpanded(true);
     setRestSelection(null);
     setPage(Math.floor(note.tick / barTicks));
     setEditError(null);
@@ -1898,13 +1999,15 @@ export function TablaturePanel({
     setSelectedBar(null);
     setNoteRange(null);
     transport.setRange(null);
-    setContextVisible(true);
+    setContextVisible(false);
     fretInput.current = null;
     if (readOnly) return;
     cancelPreview();
     transport.pause();
     const at = roundTabTick(cell.tick);
     setSelection({ ...cell, tick: at });
+    transport.seek(at);
+    setKeypadExpanded(true);
     setPage(Math.floor(at / barTicks));
     setRestSelection(null);
     setEditError(null);
@@ -1924,6 +2027,8 @@ export function TablaturePanel({
     setEditError(null);
   };
   const closeEditor = () => {
+    setKeypadExpanded(false);
+    setContextVisible(false);
     setSelectedBar(null);
     setActionsMenuOpen(false);
     cancelPreview();
@@ -2031,6 +2136,9 @@ export function TablaturePanel({
     setSelection(next);
     setRestSelection(null);
     fretInput.current = { ...cursor, fret, time };
+    setRecentFrets((values) =>
+      [fret, ...values.filter((value) => value !== fret)].slice(0, 6)
+    );
   };
   const movePosition = (direction: number) => {
     if (readOnly) return;
@@ -2188,7 +2296,21 @@ export function TablaturePanel({
     setRestSelection(null);
     setEditError(null);
   };
-  const openBarActions = (target: number) => {
+  const placeContext = (point?: { x: number; y: number }) => {
+    setKeypadExpanded(false);
+    setContextPosition({
+      top: Math.max(96, Math.min(height - 240, (point?.y ?? 220) - 150)),
+      left: Math.max(
+        12,
+        Math.min(
+          width - Math.min(336, width - 24) - 12,
+          (point?.x ?? width / 2) - 168
+        )
+      )
+    });
+    setContextVisible(true);
+  };
+  const openBarActions = (target: number, point?: { x: number; y: number }) => {
     if (readOnly || target < 0 || target >= bars) return;
     choosePage(target);
     setSelection(null);
@@ -2197,8 +2319,11 @@ export function TablaturePanel({
     transport.setRange(null);
     setContextVisible(false);
     setSelectedBar(target);
+    placeContext(point);
   };
-  const editBar = (action: "copy" | "cut" | "delete" | "paste") => {
+  const editBar = (
+    action: "copy" | "cut" | "delete" | "paste" | "insert" | "duplicate"
+  ) => {
     if (readOnly || selectedBar === null || selectedBar >= bars) return;
     const target = selectedBar;
     const copied =
@@ -2209,42 +2334,34 @@ export function TablaturePanel({
     }
     if (action === "paste" && !barClipboard) return;
     const result =
-      action === "paste"
-        ? pasteTabBar(tab, target, barClipboard!)
-        : deleteTabBar(tab, target);
+      action === "insert"
+        ? insertTabBar(tab, target)
+        : action === "duplicate"
+          ? insertTabBar(tab, target + 1, copyTabBar(tab, target))
+          : action === "paste"
+            ? pasteTabBar(tab, target, barClipboard!)
+            : deleteTabBar(tab, target);
     if (!apply(result)) return;
     if (copied) setBarClipboard(copied);
     setSelectedBar(null);
     choosePage(Math.min(target, tablatureLength(result.tab!) / barTicks - 1));
   };
-  const barWidth = useMemo(
-    () =>
-      Math.max(
-        ...Array.from(
-          { length: bars },
-          (_, index) => tablatureSystemLayout(tab, index, 1, 1).minimumWidth
-        )
-      ),
-    [tab, bars]
+  const editorRows = useMemo(
+    () => tablatureRows(tab, width, grid),
+    [tab, width, grid]
   );
-  const barsPerRow = Math.max(
-    1,
-    Math.min(
-      4,
-      Math.floor((width - (keypadExpanded ? 218 : 44) - 24) / barWidth)
-    )
-  );
-  const barsPerPage = barsPerRow * 2;
-  const windowStart = Math.floor(bar / barsPerPage) * barsPerPage;
-  const visibleBars = Array.from(
-    { length: Math.min(barsPerPage, bars - windowStart) },
-    (_, index) => windowStart + index
-  );
-  const staffRows = Array.from(
-    { length: Math.ceil(visibleBars.length / barsPerRow) },
-    (_, index) =>
-      visibleBars.slice(index * barsPerRow, (index + 1) * barsPerRow)
-  );
+  useEffect(() => {
+    const at = moving ? tick : position;
+    const index = editorRows.findIndex(
+      (row) => at >= row.start && at < row.end
+    );
+    if (full && index >= 0)
+      editorList.current?.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0.25
+      });
+  }, [full, moving, tick, position, editorRows]);
   const playback = (
     <Action
       glass
@@ -2526,39 +2643,10 @@ export function TablaturePanel({
       }))
     ]
   ];
-  const pager = (
-    <View style={styles.pager}>
-      <Action
-        glass
-        compact
-        icon="chevron-left"
-        style={styles.roundControl}
-        label={t("TabPreviousBar")}
-        disabled={bar === 0 || readOnly}
-        onPress={() => choosePage(bar - 1)}
-      />
-      <Text
-        accessibilityLabel={t("TabBarOf", { current: bar + 1, total: bars })}
-        style={[styles.caption, styles.pageCaption]}
-      >
-        {bar + 1} / {bars}
-      </Text>
-      <Action
-        glass
-        compact
-        icon="chevron-right"
-        style={styles.roundControl}
-        label={t("TabNextBar")}
-        disabled={bar + 1 >= bars || readOnly}
-        onPress={() => choosePage(bar + 1)}
-      />
-    </View>
-  );
   const headerControls = (
     <View
       style={[styles.headerControls, narrow && styles.narrowHeaderControls]}
     >
-      {pager}
       <View style={styles.headerTempo}>
         <Action
           glass
@@ -2846,179 +2934,209 @@ export function TablaturePanel({
                 onPress={() => setActionsMenuOpen(false)}
               />
             )}
-            {selectedBar !== null && !readOnly && (
-              <View
-                style={styles.barContext}
-                accessibilityLabel={t("TabBarActions", {
-                  bar: selectedBar + 1
-                })}
-              >
-                <Text style={styles.barContextTitle}>
-                  {t("TabBarActions", { bar: selectedBar + 1 })}
-                </Text>
-                <View style={styles.contextBar}>
-                  {[
-                    {
-                      action: "copy",
-                      label: "TabCopyBar",
-                      icon: "content-copy"
-                    },
-                    { action: "cut", label: "TabCutBar", icon: "content-cut" },
-                    {
-                      action: "paste",
-                      label: "TabPasteBar",
-                      icon: "content-paste"
-                    },
-                    {
-                      action: "delete",
-                      label: "TabDeleteBar",
-                      icon: "trash-can-outline"
-                    }
-                  ].map((item) => (
+            {contextVisible && !readOnly && (
+              <>
+                <Pressable
+                  style={styles.contextDismiss}
+                  accessibilityLabel={t("TabCancelSelection")}
+                  onPress={() => {
+                    setContextVisible(false);
+                    setSelectedBar(null);
+                  }}
+                />
+                <View
+                  accessibilityRole="menu"
+                  style={[
+                    styles.floatingContext,
+                    contextPosition,
+                    { width: Math.min(336, width - 24) }
+                  ]}
+                >
+                  {(selectedBar !== null
+                    ? [
+                        {
+                          icon: "content-copy",
+                          label: "TabCopyBar",
+                          disabled: false,
+                          action: () => editBar("copy")
+                        },
+                        {
+                          icon: "content-cut",
+                          label: "TabCutBar",
+                          disabled: false,
+                          action: () => editBar("cut")
+                        },
+                        {
+                          icon: "content-paste",
+                          label: "TabPasteBar",
+                          disabled: !barClipboard,
+                          action: () => editBar("paste")
+                        },
+                        {
+                          icon: "content-duplicate",
+                          label: "TabDuplicateBar",
+                          disabled: false,
+                          action: () => editBar("duplicate")
+                        },
+                        {
+                          icon: "table-column-plus-before",
+                          label: "TabInsertBeforeBar",
+                          disabled: false,
+                          action: () => editBar("insert")
+                        },
+                        {
+                          icon: "trash-can-outline",
+                          label: "TabDeleteBar",
+                          disabled: false,
+                          action: () => editBar("delete")
+                        }
+                      ]
+                    : [
+                        {
+                          icon: "content-copy",
+                          label: "TabCopyNotes",
+                          disabled:
+                            !scopedNotes.length && !selectedRest && !noteRange,
+                          action: () => saveNotesToClipboard()
+                        },
+                        {
+                          icon: "content-cut",
+                          label: "TabCutNotes",
+                          disabled: !scopedNotes.length && !noteRange,
+                          action: () => saveNotesToClipboard(true)
+                        },
+                        {
+                          icon: "content-paste",
+                          label: "TabPasteNotes",
+                          disabled: !noteClipboard,
+                          action: () => pasteNotes()
+                        },
+                        {
+                          icon: "content-duplicate",
+                          label: "TabDuplicateNotes",
+                          disabled:
+                            !scopedNotes.length && !selectedRest && !noteRange,
+                          action: () => pasteNotes(true)
+                        },
+                        {
+                          icon: "trash-can-outline",
+                          label: "TabDeleteNote",
+                          disabled:
+                            !scopedNotes.length && !selectedRest && !noteRange,
+                          action: removeSelection
+                        }
+                      ]
+                  ).map((item) => (
                     <Action
-                      key={item.action}
+                      key={item.label}
                       glass
                       compact
                       showLabel
                       icon={item.icon}
                       label={t(item.label)}
-                      disabled={item.action === "paste" && !barClipboard}
-                      onPress={() =>
-                        editBar(
-                          item.action as "copy" | "cut" | "paste" | "delete"
-                        )
-                      }
+                      disabled={item.disabled}
+                      onPress={() => {
+                        item.action();
+                        setContextVisible(false);
+                        setSelectedBar(null);
+                      }}
                     />
                   ))}
                   <Action
                     glass
                     compact
+                    showLabel
                     icon="close"
-                    label={t("Close")}
-                    onPress={() => setSelectedBar(null)}
+                    label={t("TabCancelSelection")}
+                    onPress={() => {
+                      setContextVisible(false);
+                      setSelectedBar(null);
+                    }}
                   />
                 </View>
-              </View>
+              </>
             )}
-            {selectedBar === null &&
-              contextVisible &&
-              !readOnly &&
-              (!!selected ||
-                !!selectedRest ||
-                !!noteRange ||
-                !!noteClipboard) && (
-                <View
-                  style={styles.contextBar}
-                  accessibilityLabel={t("TabSelectionActions")}
-                >
-                  {[
-                    {
-                      icon: "content-copy",
-                      label: "TabCopyNotes",
-                      disabled:
-                        !scopedNotes.length && !selectedRest && !noteRange,
-                      action: () => saveNotesToClipboard()
-                    },
-                    {
-                      icon: "content-cut",
-                      label: "TabCutNotes",
-                      disabled: !scopedNotes.length && !noteRange,
-                      action: () => saveNotesToClipboard(true)
-                    },
-                    {
-                      icon: "content-paste",
-                      label: "TabPasteNotes",
-                      disabled: !noteClipboard,
-                      action: () => pasteNotes()
-                    },
-                    {
-                      icon: "content-duplicate",
-                      label: "TabDuplicateNotes",
-                      disabled:
-                        !scopedNotes.length && !selectedRest && !noteRange,
-                      action: () => pasteNotes(true)
-                    },
-                    {
-                      icon: "trash-can-outline",
-                      label: "TabDeleteNote",
-                      disabled:
-                        !scopedNotes.length && !noteRange && !selectedRest,
-                      action: removeSelection
-                    },
-                    {
-                      icon: "close",
-                      label: "TabCancelSelection",
-                      disabled: false,
-                      action: () => {
-                        setNoteRange(null);
-                        transport.setRange(null);
-                        setContextVisible(false);
-                      }
-                    }
-                  ].map((item) => (
-                    <Action
-                      key={item.label}
-                      glass
-                      compact
-                      style={styles.roundControl}
-                      icon={item.icon}
-                      label={t(item.label)}
-                      disabled={item.disabled}
-                      onPress={item.action}
-                    />
-                  ))}
-                </View>
-              )}
             <View style={styles.entryWorkspace}>
-              <ScrollView
+              <FlatList
+                ref={editorList}
                 style={styles.workspace}
-                contentContainerStyle={styles.workspaceContent}
-              >
-                {transport.error && (
-                  <Text accessibilityLiveRegion="polite" style={styles.error}>
-                    {t(transport.error)}
-                  </Text>
-                )}
-                <>
-                  <View>
-                    {staffRows.map((row) => (
-                      <TablatureBar
-                        key={row[0]}
-                        tab={tab}
-                        bar={row[0]}
-                        barCount={row.length}
-                        tick={tick}
-                        compact
-                        notation
-                        selected={moving ? null : selection}
-                        selectedRest={moving ? null : restSelection}
-                        grid={grid}
-                        disabled={readOnly}
-                        onNote={selectNote}
-                        onCell={selectCell}
-                        onRest={selectRest}
-                        selectedRange={
-                          selectedBar === null
-                            ? noteRange
-                            : {
-                                start: selectedBar * barTicks,
-                                end: (selectedBar + 1) * barTicks
-                              }
-                        }
-                        onRange={selectRange}
-                        onBarLongPress={openBarActions}
-                        onMeter={openMeter}
-                      />
-                    ))}
-                  </View>
-                  {editError && (
+                contentContainerStyle={[
+                  styles.workspaceContent,
+                  keypadExpanded ? styles.keypadSpace : styles.closedKeypadSpace
+                ]}
+                data={editorRows}
+                keyExtractor={(row) => `${row.bar}:${row.start}`}
+                initialNumToRender={4}
+                windowSize={5}
+                maxToRenderPerBatch={4}
+                onScrollToIndexFailed={({ index, averageItemLength }) =>
+                  editorList.current?.scrollToOffset({
+                    offset: index * averageItemLength,
+                    animated: false
+                  })
+                }
+                ListHeaderComponent={() =>
+                  transport.error ? (
+                    <Text style={styles.error}>{t(transport.error)}</Text>
+                  ) : null
+                }
+                ListFooterComponent={() =>
+                  editError ? (
                     <Text accessibilityLiveRegion="polite" style={styles.error}>
                       {t(editError)}
                     </Text>
-                  )}
-                </>
-              </ScrollView>
+                  ) : null
+                }
+                renderItem={({ item }) => (
+                  <TablatureBar
+                    tab={tab}
+                    bar={item.bar}
+                    barCount={1}
+                    fromTick={item.start}
+                    toTick={item.end}
+                    tick={tick}
+                    compact
+                    notation
+                    selected={moving ? null : selection}
+                    selectedRest={moving ? null : restSelection}
+                    grid={grid}
+                    disabled={readOnly}
+                    onNote={selectNote}
+                    onCell={selectCell}
+                    onRest={selectRest}
+                    selectedRange={
+                      selectedBar === null
+                        ? noteRange
+                        : {
+                            start: selectedBar * barTicks,
+                            end: (selectedBar + 1) * barTicks
+                          }
+                    }
+                    onRange={selectRange}
+                    onBarLongPress={openBarActions}
+                    onMeter={openMeter}
+                    onNoteLongPress={(note, point) => {
+                      selectNote(note);
+                      placeContext(point);
+                    }}
+                    onCursorMove={(cell) => {
+                      setKeypadExpanded(false);
+                      setSelection(cell);
+                      setRestSelection(null);
+                      transport.seek(cell.tick);
+                    }}
+                  />
+                )}
+              />
               <TablatureKeypad
+                onPaste={
+                  noteClipboard && !readOnly ? () => pasteNotes() : undefined
+                }
+                recentFrets={recentFrets}
+                onRecent={(fret) => {
+                  fretInput.current = null;
+                  enterFret(fret);
+                }}
                 expanded={keypadExpanded}
                 onToggle={() => {
                   fretInput.current = null;
@@ -3292,13 +3410,6 @@ export function TablaturePanel({
 }
 
 const styles = StyleSheet.create({
-  barContext: { paddingTop: 8, backgroundColor: palette.notation.raised },
-  barContextTitle: {
-    paddingHorizontal: 12,
-    color: palette.notation.goldColors[1],
-    fontSize: 13,
-    fontWeight: "600"
-  },
   rangeHandle: {
     position: "absolute",
     width: 36,
@@ -3417,19 +3528,6 @@ const styles = StyleSheet.create({
     padding: 4,
     borderRadius: 24
   },
-  contextBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    alignSelf: "center",
-    padding: 4,
-    gap: 5,
-    borderWidth: 1,
-    borderColor: palette.glass.edge,
-    borderRadius: 24,
-    backgroundColor: palette.glass.card,
-    marginVertical: 4
-  },
 
   editorScreen: { flex: 1, backgroundColor: palette.paper.background },
   editorHeader: {
@@ -3451,6 +3549,9 @@ const styles = StyleSheet.create({
   editorIdentity: { flex: 1, minWidth: 40, gap: 2 },
   editorTitle: { fontSize: 19, fontWeight: "600" },
   headerMenu: { position: "relative", alignSelf: "center" },
+  contextDismiss: { ...StyleSheet.absoluteFillObject, zIndex: 20 },
+  keypadSpace: { paddingBottom: 260 },
+  closedKeypadSpace: { paddingBottom: 12 },
   menuBackdrop: { zIndex: 10 },
   actionsMenu: {
     position: "absolute",
@@ -3477,7 +3578,20 @@ const styles = StyleSheet.create({
   actionsMenuDisabled: { opacity: 0.4 },
   workspace: { flex: 1 },
   noteSymbol: { color: palette.glass.accent, fontSize: 9, lineHeight: 11 },
-  entryWorkspace: { flex: 1, flexDirection: "row" },
+  entryWorkspace: { flex: 1 },
+  floatingContext: {
+    position: "absolute",
+    zIndex: 30,
+    elevation: 24,
+    padding: 8,
+    gap: 6,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: palette.glass.edge,
+    backgroundColor: palette.glass.header
+  },
   workspaceContent: { padding: 8, gap: 8 },
   sectionSelector: {
     minWidth: 44,
@@ -3513,7 +3627,7 @@ const styles = StyleSheet.create({
   title: { flexShrink: 1, fontSize: 15, fontWeight: "600" },
   dirty: { color: palette.glass.accent, fontSize: 20 },
   staff: { flexDirection: "row", marginVertical: 4 },
-  staffContent: { flexGrow: 1 },
+  staffContent: { flex: 1, minWidth: 0 },
   rhythmSvg: { position: "absolute" },
   notationSvg: { top: 0 },
   notationNote: {
@@ -3640,15 +3754,5 @@ const styles = StyleSheet.create({
   caption: { color: palette.glass.muted, fontSize: 12 },
   details: { paddingVertical: 5 },
   empty: { color: palette.glass.muted, fontSize: 13, paddingVertical: 12 },
-  error: { color: palette.gold.rimLight, fontSize: 13, marginVertical: 6 },
-  pager: {
-    flex: 0,
-    width: 126,
-    minWidth: 126,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 4
-  },
-  pageCaption: { flexShrink: 1, textAlign: "center" }
+  error: { color: palette.gold.rimLight, fontSize: 13, marginVertical: 6 }
 });

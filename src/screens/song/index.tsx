@@ -18,6 +18,7 @@ import {
   type ViewToken,
   type TextProps,
   StyleSheet,
+  useWindowDimensions,
   Text,
   View
 } from "react-native";
@@ -67,7 +68,13 @@ import {
   matchedSongArrangement
 } from "../../components/song-autofill/lyrics";
 import { db } from "../../components/database";
-import { tabBarTicks, tablatureLength } from "../../components/tablature";
+import {
+  tabBarTicks,
+  tablatureLength,
+  isTablaturePreview
+} from "../../components/tablature";
+import { TablatureBar, tablatureRows } from "../play/tablature-panel";
+import { wrapSongLines } from "../../components/wrap-song-lines";
 
 const SongDetail: React.FC = () => {
   const route = useRoute<RouteProp<RootStackParamList, "Song">>();
@@ -76,6 +83,7 @@ const SongDetail: React.FC = () => {
   const { t } = useTranslation();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const { width: screenWidth, fontScale } = useWindowDimensions();
   const readingStyle = [
     styles.scroll,
     { paddingLeft: insets.left + 20, paddingRight: insets.right + 20 }
@@ -102,6 +110,25 @@ const SongDetail: React.FC = () => {
     (state) => state.songs[songId] ?? defaultSongPreferences
   );
   const updateSong = usePreferences((state) => state.updateSong);
+  const savedTabPreview = useMemo(
+    () =>
+      preferences.tablature &&
+      song &&
+      isTablaturePreview(song.content, preferences.tablature)
+        ? preferences.tablature
+        : null,
+    [preferences.tablature, song]
+  );
+  const savedTabRows = useMemo(
+    () =>
+      savedTabPreview
+        ? tablatureRows(
+            savedTabPreview,
+            screenWidth - insets.left - insets.right - 24
+          )
+        : [],
+    [savedTabPreview, screenWidth, insets.left, insets.right]
+  );
   const scroll = useRef<ScrollView>(null);
   const list = useRef<FlatList>(null);
   const scrollTo = useCallback((position: number) => {
@@ -547,6 +574,7 @@ const SongDetail: React.FC = () => {
         : line.split(/(\[[^\[\]]+\])/);
       const start = playbackLines.indexOf(index);
       const props: TextProps = {
+        testID: onlyChords ? "song-chord-row" : "song-lyric-row",
         ...(start >= 0
           ? {
               accessibilityRole: "button" as const,
@@ -562,7 +590,6 @@ const SongDetail: React.FC = () => {
           ? undefined
           : ({ nativeEvent }) =>
               blockPositions.current.set(index, nativeEvent.layout.y),
-        numberOfLines: paired ? 1 : undefined,
         style: [
           styles.content,
           {
@@ -646,18 +673,9 @@ const SongDetail: React.FC = () => {
       const row = block[0];
       if (!row.onlyChords) return renderLine(row.line, row.index, false);
       return (
-        <ScrollView
+        <View
           key={row.index}
-          ref={(node) =>
-            block.forEach((item) => {
-              if (node) horizontalLines.current.set(item.index, node);
-              else horizontalLines.current.delete(item.index);
-            })
-          }
-          horizontal
-          nestedScrollEnabled
-          directionalLockEnabled
-          showsHorizontalScrollIndicator={false}
+          testID="song-line-pair"
           style={[
             styles.pairedLines,
             block.some((item) => item.index === activeLine) &&
@@ -666,14 +684,21 @@ const SongDetail: React.FC = () => {
           onLayout={({ nativeEvent }) =>
             blockPositions.current.set(row.index, nativeEvent.layout.y)
           }
-          onScrollBeginDrag={() => setPlaying(false)}
         >
-          <View>
-            {block.map((item) =>
-              renderLine(item.line, item.index, item.onlyChords, true)
-            )}
-          </View>
-        </ScrollView>
+          {wrapSongLines(
+            block.map((item) => item.line),
+            Math.floor(
+              (screenWidth - insets.left - insets.right - 40) /
+                (preferences.fontSize * fontScale * 0.62)
+            )
+          ).map((lines, chunk) => (
+            <View key={chunk}>
+              {block.map((item, index) =>
+                renderLine(lines[index], item.index, item.onlyChords, true)
+              )}
+            </View>
+          ))}
+        </View>
       );
     };
     return {
@@ -689,7 +714,11 @@ const SongDetail: React.FC = () => {
     playhead,
     playbackLines,
     preferences.playOnLineSelect,
-    selectPlaybackLine
+    selectPlaybackLine,
+    screenWidth,
+    fontScale,
+    insets.left,
+    insets.right
   ]);
   useEffect(() => {
     if (activeLine === null) return;
@@ -866,7 +895,35 @@ const SongDetail: React.FC = () => {
         </>
       ) : (
         <>
-          {content.virtualized ? (
+          {savedTabPreview ? (
+            <FlatList
+              {...scrollEvents}
+              contentContainerStyle={readingStyle}
+              data={savedTabRows}
+              keyExtractor={(row) => `${row.bar}:${row.start}`}
+              initialNumToRender={4}
+              maxToRenderPerBatch={4}
+              windowSize={5}
+              ListHeaderComponent={metadata}
+              ListFooterComponent={videoContent}
+              renderItem={({ item }) => (
+                <TablatureBar
+                  tab={savedTabPreview}
+                  bar={item.bar}
+                  fromTick={item.start}
+                  toTick={item.end}
+                  readOnly
+                  notation
+                  tick={-1}
+                  onSeek={(at) =>
+                    selectPlaybackLine(
+                      Math.floor(at / tabBarTicks(savedTabPreview))
+                    )
+                  }
+                />
+              )}
+            />
+          ) : content.virtualized ? (
             <FlatList
               ref={list}
               {...scrollEvents}
@@ -1110,7 +1167,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     backgroundColor: palette.colors.transparent
   },
-  pairedLines: { flexGrow: 0, flexShrink: 0 },
+  pairedLines: { width: "100%" },
   activeLines: { backgroundColor: palette.glass.activeLine },
   playbackLine: { position: "relative" },
   playbackCursor: {

@@ -665,6 +665,7 @@ fn credible_note(note_peak: f32, onset_peak: f32, supported_frames: usize) -> bo
 #[derive(Default)]
 struct AttackEvidence {
     paired: f32,
+    soft_paired: f32,
     fresh_onset: f32,
     fresh_paired: f32,
 }
@@ -688,7 +689,11 @@ fn note_attack_evidence(
     for frame in lo..hi {
         let onset = storage.get(frame).onsets[note];
         if onset >= 0.15 {
-            evidence.paired = evidence.paired.max(onset * local_note_peak(frame));
+            let nearby_note = local_note_peak(frame);
+            evidence.paired = evidence.paired.max(onset * nearby_note);
+            if onset >= 0.5 && nearby_note >= 0.25 {
+                evidence.soft_paired = evidence.soft_paired.max(onset * nearby_note);
+            }
         }
     }
     // Include one adjacent frame to distinguish a new attack at a boundary
@@ -739,6 +744,7 @@ fn supported_root(
     reliable: &[bool; NOTE_COUNT],
 ) -> usize {
     let mut chroma = [0.0f32; 12];
+    let mut bass = [0.0f32; 12];
     for note in 0..NOTE_COUNT {
         if !reliable[note] {
             continue;
@@ -749,6 +755,7 @@ fn supported_root(
             / (end - begin) as f64;
         let midi = FIRST_MIDI_NOTE + note;
         chroma[midi % 12] += mass as f32 * treble_weight(midi);
+        bass[midi % 12] += mass as f32 * (-0.5 * ((midi as f32 - 40.0) / 10.0).powi(2)).exp();
     }
     for value in &mut chroma {
         *value = value.sqrt();
@@ -761,6 +768,23 @@ fn supported_root(
             .all(|&tone| chroma[(root + tone) % 12] > largest * 0.15)
     };
     if QUALITIES.iter().any(|(_, tones)| complete(anchored, tones)) {
+        return anchored;
+    }
+    // Root + third is a valid major/minor shell when the fifth is omitted
+    // or masked. Do not replace that anchored harmony with a diminished
+    // interpretation of a passing melody note. A complete competing triad
+    // still wins (for example C/E must not become an Em shell).
+    let bass_root = (0..12)
+        .max_by(|&a, &b| bass[a].total_cmp(&bass[b]))
+        .unwrap_or(anchored);
+    let shell = [3, 4].iter().any(|&third| {
+        complete(anchored, &[0, third])
+            && [0, third, 7].iter().any(|tone| (anchored + tone) % 12 == bass_root)
+    });
+    let competing_triad = (0..12)
+        .filter(|&root| root != anchored)
+        .any(|root| complete(root, &[0, 3, 7]) || complete(root, &[0, 4, 7]));
+    if shell && !competing_triad {
         return anchored;
     }
     let scores = chord_scores(&chroma, &[0.0; 12]);
@@ -1142,7 +1166,12 @@ fn infer_quality(storage: &NoteStorage, spans: &[RootSpan]) -> Vec<Segment> {
                 for note in 0..NOTE_COUNT {
                     let value = storage.get(frame).notes[note];
                     masses[note] += (value as f64 - 0.1).max(0.0);
-                    support[note] += usize::from(value >= 0.35);
+                    let threshold = if (FIRST_MIDI_NOTE + note) % 12 == (root + 3) % 12 {
+                        0.25
+                    } else {
+                        0.35
+                    };
+                    support[note] += usize::from(value >= threshold);
                     continuation[note] += usize::from(value >= 0.20);
                 }
             }
@@ -1178,7 +1207,15 @@ fn infer_quality(storage: &NoteStorage, spans: &[RootSpan]) -> Vec<Segment> {
                 // Moderate evidence can contribute to the final formula, but
                 // cannot establish a root or quality-change boundary. Those
                 // decisions retain the stronger independent-note threshold.
-                let pooled_note = reliable[note] || (seconds >= 0.10 && attack.paired >= 0.15);
+                // Quiet minor thirds in a full mix can stay below 0.35 even
+                // with a clear aligned attack. Keep that local evidence while
+                // retaining the stronger major-third guard against harmonics.
+                let soft_minor = pc == (root + 3) % 12
+                    && seconds >= 0.10
+                    && attack.soft_paired >= 0.12;
+                let pooled_note = reliable[note]
+                    || (seconds >= 0.10 && attack.paired >= 0.15)
+                    || soft_minor;
                 if third && pooled_note && seconds >= 0.06 {
                     fresh_third |= attack.fresh_onset >= 0.5
                         || (seconds >= 0.10 && attack.fresh_paired >= 0.15);

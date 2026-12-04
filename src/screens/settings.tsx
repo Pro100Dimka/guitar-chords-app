@@ -19,6 +19,7 @@ import { changeLanguage, langs, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
+import { usePreferences } from "../components/preferences";
 import {
   exportLibrary,
   fileCanceled,
@@ -29,6 +30,7 @@ import {
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { height } = useWindowDimensions();
+  const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
@@ -464,6 +466,15 @@ const Settings: React.FC = () => {
                 </Text>
               ))}
           </View>
+          {lyricsConsent !== 0 && (
+            <Action
+              glass
+              label={t("LyricsRevokeConsent")}
+              onPress={() =>
+                usePreferences.getState().update({ lyricsCloudConsent: 0 })
+              }
+            />
+          )}
         </Sheet>
       )}
     </ScrollView>

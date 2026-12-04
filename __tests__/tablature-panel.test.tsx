@@ -4,6 +4,7 @@ import { StyleSheet, useWindowDimensions, View } from "react-native";
 import { G, Path } from "react-native-svg";
 import {
   TablatureBar,
+  tablatureRows,
   TablaturePanel
 } from "../src/screens/play/tablature-panel";
 import {
@@ -140,8 +141,29 @@ const press = async (screen: Renderer.ReactTestRenderer, label: string) => {
   if (!button(screen, label)) {
     if (button(screen, "TabFullView"))
       await act(async () => button(screen, "TabFullView").props.onPress());
-    if (/^TabFret: \d+$/.test(label) && button(screen, "TabShowKeypad"))
-      await act(async () => button(screen, "TabShowKeypad").props.onPress());
+    if (/^TabFret: \d+$/.test(label) && !button(screen, label)) {
+      const cell = screen.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.startsWith("TabEmptyCell:") &&
+          node.props.accessibilityState?.selected
+      )[0];
+      if (cell) await act(async () => cell.props.onPress());
+    }
+    if (
+      /^Tab(CopyNotes|CutNotes|PasteNotes|DuplicateNotes|DeleteNote)$/.test(
+        label
+      ) &&
+      !button(screen, label)
+    ) {
+      const note = screen.root.findAll(
+        (node) =>
+          typeof node.props.onLongPress === "function" &&
+          node.props.accessibilityLabel?.startsWith("TabNoteDescription") &&
+          node.props.accessibilityState?.selected
+      )[0];
+      if (note) await act(async () => note.props.onLongPress());
+    }
     if (!button(screen, label)) {
       if (/^Tab(MeterValue|Meter)$/.test(label.split(":")[0])) {
         if (!button(screen, "TabMeter"))
@@ -631,7 +653,7 @@ test("pausing after playback changes bar keeps insertion on the displayed bar", 
 
 test("rewinding the editor moves its insertion cursor back with the displayed bar", async () => {
   const { updates } = await editable(example);
-  await press(screen!, "TabNextBar");
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":2,"beat":2}');
   await press(screen!, "TabRewind");
   const bar = screen!.root
     .findAllByType(TablatureBar)
@@ -662,7 +684,10 @@ test("pausing just after a bar boundary follows the final transport position", a
   await press(screen!, "TabFullView");
   const bar = screen!.root
     .findAllByType(TablatureBar)
-    .find((entry) => typeof entry.props.onRange === "function")!;
+    .find(
+      (entry) =>
+        typeof entry.props.onRange === "function" && entry.props.bar === 1
+    )!;
   expect(
     screen!.root
       .findAllByType(TablatureBar)
@@ -1327,7 +1352,7 @@ test("range context actions copy, cut and paste all selected pitches with pauses
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
 });
 
-test("a long press exposes exact note selection, handles, and the contextual loop range", async () => {
+test("a long press opens note actions next to the finger without changing loop range", async () => {
   const { base } = await editable(example);
   const target = screen!.root
     .findAll(
@@ -1335,15 +1360,14 @@ test("a long press exposes exact note selection, handles, and the contextual loo
         node.props.accessibilityRole === "button" &&
         typeof node.props.onLongPress === "function"
     )
-    .find((node) =>
+    .filter((node) =>
       node.props.accessibilityLabel?.includes('"string":1,"fret":7')
-    )!;
+    )
+    .at(-1)!;
   await act(async () => target.props.onLongPress());
-  expect(base.setRange).toHaveBeenLastCalledWith({ start: 24, end: 48 });
-  for (const label of ["TabSelectionStart", "TabSelectionEnd"])
-    expect(
-      screen!.root.findAll((node) => node.props.accessibilityLabel === label)
-    ).not.toHaveLength(0);
+  expect(base.setRange).toHaveBeenLastCalledWith(null);
+  expect(button(screen!, "TabCopyNotes")).toBeDefined();
+  expect(button(screen!, "TabDuplicateNotes")).toBeDefined();
   await press(screen!, "TabCancelSelection");
   expect(base.setRange).toHaveBeenLastCalledWith(null);
   expect(button(screen!, "TabCopyNotes")).toBeUndefined();
@@ -1437,4 +1461,54 @@ test("bar delete shifts later music and the final bar remains editable", async (
   expect(updates.at(-1)?.barCount).toBe(1);
   expect(updates.at(-1)?.notes).toEqual([]);
   expect(button(screen!, 'TabBarActions:{"bar":1}')).toBeDefined();
+});
+
+test("the editor exposes all bars vertically without a pager or horizontal scrolling", async () => {
+  const tab = { ...example, barCount: 40 };
+  await editable(tab);
+  const { FlatList, ScrollView } = require("react-native");
+  const list = screen!.root.findByType(FlatList);
+  expect(list.props.data.at(-1).bar).toBe(39);
+  expect(button(screen!, "TabNextBar")).toBeUndefined();
+  expect(button(screen!, "TabShowKeypad")).toBeUndefined();
+  expect(
+    screen!.root.findAllByType(ScrollView).some((node) => node.props.horizontal)
+  ).toBe(false);
+});
+
+test("dense bars wrap into contiguous rows instead of squeezing off screen", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: Array.from({ length: 32 }, (_, i) => ({
+      string: 5,
+      fret: i % 12,
+      tick: i * 3,
+      duration: 3
+    }))
+  })!;
+  const rows = tablatureRows(tab, 320, 3);
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows[0].start).toBe(0);
+  expect(rows.at(-1)!.end).toBe(96);
+  rows
+    .slice(1)
+    .forEach((row, index) => expect(row.start).toBe(rows[index].end));
+});
+
+test("bar actions insert before and duplicate the selected bar", async () => {
+  const { updates } = await editable(example);
+  const staff = () =>
+    screen!.root
+      .findAllByType(TablatureBar)
+      .find((node) => typeof node.props.onBarLongPress === "function")!;
+  await act(async () => staff().props.onBarLongPress(0, { x: 140, y: 400 }));
+  await press(screen!, "TabDuplicateBar");
+  expect(updates.at(-1)!.barCount).toBe(3);
+  expect(updates.at(-1)!.notes).toContainEqual(
+    expect.objectContaining({ fret: 7, tick: 120 })
+  );
+  await act(async () => staff().props.onBarLongPress(0, { x: 140, y: 400 }));
+  await press(screen!, "TabInsertBeforeBar");
+  expect(updates.at(-1)!.barCount).toBe(4);
+  expect(updates.at(-1)!.notes.every((note) => note.tick >= 96)).toBe(true);
 });

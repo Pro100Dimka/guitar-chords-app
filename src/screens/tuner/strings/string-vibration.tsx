@@ -5,7 +5,9 @@ import {
   cancelAnimation,
   useDerivedValue,
   useAnimatedReaction,
-  Easing
+  Easing,
+  ReduceMotion,
+  useReducedMotion
 } from "react-native-reanimated";
 import {
   Circle,
@@ -71,6 +73,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   plucks,
   index
 }) => {
+  const reducedMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const pluckAmplitude = useSharedValue(0);
   const lastPluck = useSharedValue(0);
@@ -93,8 +96,11 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       }
       pluckAmplitude.value = 1;
       pluckAmplitude.value = withTiming(0, {
-        duration: 3000,
-        easing: Easing.out(Easing.exp)
+        duration: reducedMotion ? 450 : 3000,
+        easing: Easing.out(Easing.exp),
+        // Functional touch feedback must not disappear when Android disables
+        // decorative animations. Reduced motion gets one small settling bend.
+        reduceMotion: ReduceMotion.Never
       });
     }
   );
@@ -104,13 +110,20 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       if (sounding === oscillating.value) return;
       oscillating.value = sounding;
       if (sounding) {
+        if (reducedMotion) {
+          progress.value = 0.8;
+          return;
+        }
         progress.value = withRepeat(
           withTiming(1, {
             duration: Math.max(35, 70 - index * 6),
-            easing: Easing.inOut(Easing.sin)
+            easing: Easing.inOut(Easing.sin),
+            reduceMotion: ReduceMotion.Never
           }),
           -1,
-          true
+          true,
+          undefined,
+          ReduceMotion.Never
         );
       } else {
         cancelAnimation(progress);
@@ -127,13 +140,16 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   );
   const amplitude = useDerivedValue(() =>
     withTiming(active ? Math.min(Math.max(volume.value, 0) / 0.15, 1) : 0, {
-      duration: 100
+      duration: 100,
+      reduceMotion: ReduceMotion.Never
     })
   );
   const vibration = useDerivedValue(
     () =>
       0.5 +
-      (progress.value - 0.5) * Math.max(amplitude.value, pluckAmplitude.value)
+      (progress.value - 0.5) *
+        Math.max(amplitude.value, pluckAmplitude.value) *
+        (reducedMotion ? 0.3 : 1)
   );
   // The metal highlight follows the same displaced centerline as the vibrating path.
   const uniforms = useDerivedValue(() => ({
@@ -149,8 +165,13 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   const animatedPath = usePathInterpolation(vibration, [0, 1], [path1, path2]);
   return (
     <>
-      <Path path={animatedPath} style="stroke" strokeWidth={thickness}>
-        <Shader source={effect!} uniforms={uniforms} />
+      <Path
+        path={animatedPath}
+        style="stroke"
+        strokeWidth={thickness}
+        color={`rgb(${baseColor.map((value) => Math.round(value * 255)).join(",")})`}
+      >
+        {effect && <Shader source={effect} uniforms={uniforms} />}
       </Path>
       <Circle cx={x} cy={bottom} r={1.5} color="#514033" />
     </>

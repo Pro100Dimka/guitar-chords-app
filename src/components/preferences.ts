@@ -65,6 +65,7 @@ interface Preferences {
   tuning: string;
   customTuning: number[];
   tunerSound: boolean;
+  lyricsCloudConsent: number;
   tunerReference: number;
   tunerSpectrum: boolean;
   playGuitarZoom: number;
@@ -91,6 +92,7 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   tuning: "standard",
   customTuning: standardTuning,
   tunerSound: true,
+  lyricsCloudConsent: 0,
   tunerReference: 440,
   tunerSpectrum: false,
   playGuitarZoom: 1,
@@ -466,6 +468,7 @@ export async function loadPreferences() {
           )
         : standardTuning,
     tunerSound: data.tunerSound !== false,
+    lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,
     playGuitarZoom: number(
