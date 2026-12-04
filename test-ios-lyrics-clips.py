@@ -76,7 +76,7 @@ for start in [0.0, 15.0] {
   let file = try AVAudioFile(forReading: output)
   precondition(file.processingFormat.sampleRate == 16000)
   precondition(file.processingFormat.channelCount == 1)
-  precondition(abs(Int(file.length) - 240000) <= 1)
+  precondition(abs(Int(file.length) - 240000) <= 1, "start=\(start), PCM frames=\(file.length), expected=240000")
   let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
   try file.read(into: buffer)
   let samples = buffer.floatChannelData![0]
