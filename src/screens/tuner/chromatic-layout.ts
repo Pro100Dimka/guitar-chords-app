@@ -10,25 +10,11 @@ export function chromaticLayout(width: number, height: number) {
     ? (width * 0.58 + landscapeDiameter) / 2 + 20
     : 16;
   const panelWidth = Math.max(16, width - panelLeft - (landscape ? 68 : 16));
-  const availableRows = height - (landscape ? 86 : 252);
-  // Prefer 44-point touch targets in both dimensions; when the viewport is
-  // constrained, choose the grid that maximizes the smaller target dimension.
-  let columns = 12;
-  let rowHeight = 24;
-  let bestTarget = 0;
-  for (const count of [12, 6, 4, 3]) {
-    const candidateHeight = Math.max(
-      24,
-      Math.min(44, Math.floor(availableRows / (12 / count)))
-    );
-    const target = Math.min(44, (panelWidth - 16) / count, candidateHeight);
-    if (target > bestTarget) {
-      bestTarget = target;
-      columns = count;
-      rowHeight = candidateHeight;
-    }
-  }
-  const panelHeight = (12 / columns) * rowHeight + 16;
+  // Keep all twelve pitch classes visible in one row.
+  const columns = 12;
+  const rowHeight = 44;
+  const cellWidth = (panelWidth - 16) / columns;
+  const panelHeight = rowHeight + 16;
   const diameter = landscape
     ? landscapeDiameter
     : compactControls
@@ -60,6 +46,7 @@ export function chromaticLayout(width: number, height: number) {
     panelLeft,
     panelTop,
     columns,
+    cellWidth,
     rowHeight,
     compactControls,
     octaveTop: panelTop + panelHeight + (compactControls ? 6 : 18),

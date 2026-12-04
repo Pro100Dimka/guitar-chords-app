@@ -1,8 +1,13 @@
 <resources>
     <!-- Base application theme. -->
-    <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
-        <!-- Customize your theme here. -->
-        <!--设置透明背景-->
+    <style name="AppTheme" parent="Theme.EdgeToEdge">
+        <item name="enforceNavigationBarContrast">false</item>
+    </style>
+    <!-- Only the launch window is translucent: show our full-screen splash
+         directly instead of Android's additional launcher-icon preview. -->
+    <style name="LaunchTheme" parent="AppTheme">
         <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>

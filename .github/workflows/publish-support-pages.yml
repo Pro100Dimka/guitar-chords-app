@@ -30,6 +30,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/support-pages"
           cp docs/privacy.html docs/support.html "$RUNNER_TEMP/support-pages/"
           cp docs/support.html "$RUNNER_TEMP/support-pages/index.html"
+          cp -R docs/store-assets "$RUNNER_TEMP/support-pages/"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ${{ runner.temp }}/support-pages

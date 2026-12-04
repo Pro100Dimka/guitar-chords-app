@@ -15,6 +15,7 @@ import org.devio.rn.splashscreen.SplashScreen
 
 class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
+    setTheme(R.style.AppTheme)
     supportFragmentManager.fragmentFactory = RNScreensFragmentFactory()
     SplashScreen.show(this) // 👈 обязательно
     super.onCreate(savedInstanceState)
@@ -25,25 +26,19 @@ class MainActivity : ReactActivity() {
 }
 
 class ScreenOrientation(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
-  private var previousOrientation: Int? = null
   override fun getName() = "ScreenOrientation"
 
   @ReactMethod
-  fun setLandscape(enabled: Boolean) {
+  fun setPortrait(enabled: Boolean) {
     reactApplicationContext.currentActivity?.runOnUiThread {
       val activity = reactApplicationContext.currentActivity ?: return@runOnUiThread
-      if (enabled) {
-        if (previousOrientation == null) previousOrientation = activity.requestedOrientation
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-      } else {
-        previousOrientation?.let { activity.requestedOrientation = it }
-        previousOrientation = null
-      }
+      activity.requestedOrientation = if (enabled) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
   }
 
   override fun invalidate() {
-    setLandscape(false)
+    setPortrait(false)
     super.invalidate()
   }
 }

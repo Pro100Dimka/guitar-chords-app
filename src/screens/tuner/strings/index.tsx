@@ -36,6 +36,8 @@ const Strings: FC<{
   currString: IString | null;
   width: number;
   height: number;
+  showNoteLabels?: boolean;
+  labelTopInset?: number;
   zoom?: number;
   complete?: boolean;
   onReady?: () => void;
@@ -50,6 +52,8 @@ const Strings: FC<{
     currString,
     width,
     height,
+    showNoteLabels = true,
+    labelTopInset = 0,
     zoom,
     complete = false,
     onReady
@@ -103,9 +107,11 @@ const Strings: FC<{
   } = frame;
   const spacing = stringWidth / Math.max(1, stringNotes.length - 1);
   const top = 0;
-  const boxTop = complete ? Math.max(15, nutY + 8) : 15;
+  const boxTop = complete
+    ? Math.max(15 + labelTopInset, nutY + 8)
+    : 15 + labelTopInset;
   const labelSpan = guitarStringSpan(frame, boxTop);
-  const showLabels = !complete || labelSpan.width >= 150;
+  const showLabels = showNoteLabels && (!complete || labelSpan.width >= 150);
   const boxWidth = Math.min(NOTE_BOX_WIDTH, labelSpan.width / 5 - 4);
   const stringClip = Skia.Path.Make();
   stringClip.addRect({

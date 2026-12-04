@@ -38,6 +38,9 @@ import { useTablaturePosition } from "./use-tablature";
 import type { useTablature } from "./use-tablature";
 import {
   changeTabMeter,
+  copyTabBar,
+  deleteTabBar,
+  pasteTabBar,
   copyTabSelection,
   deleteTabSelection,
   tabBarCoverage,
@@ -706,6 +709,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   selectedRange = null,
   onRange,
   onMeter,
+  onBarLongPress,
   onSeek
 }: {
   tab: Tablature;
@@ -730,6 +734,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   selectedRange?: { start: number; end: number } | null;
   onRange?: (range: { start: number; end: number }) => void;
   onMeter?: () => void;
+  onBarLongPress?: (bar: number) => void;
   onSeek?: (tick: number) => void;
 }) {
   const { t } = useTranslation();
@@ -827,7 +832,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     staffEnd
   ]);
   const prefixWidth = bar === 0 && !compact && !reading ? 64 : 0;
-  const labelWidth = reading ? Math.max(24, 20 * readingScale) : 24 * textScale;
+  const labelWidth = reading ? Math.max(32, 28 * readingScale) : 32 * textScale;
   const cellWidth = Math.max(
     reading
       ? (notation ? 18 : 44) * readingScale
@@ -867,9 +872,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
       });
   }, [active, cellWidth, columns, selectedTick, followPlayback, readOnly]);
   const rowHeight = reading
-    ? (notation ? 14 : 32) * readingScale
+    ? (notation ? 20 : 32) * readingScale
     : dense
-      ? 12 * textScale
+      ? 18 * textScale
       : compact
         ? 18 * textScale
         : editingRowHeight;
@@ -1074,10 +1079,14 @@ const TablatureStaff = React.memo(function TablatureStaff({
         {stringOrder.map((string) => (
           <View key={string} style={[styles.stringLabel, rowStyle]}>
             <Text
+              numberOfLines={1}
               allowFontScaling={!reading}
               style={[
                 styles.stringName,
-                reading && { fontSize: 13 * readingScale }
+                reading && {
+                  fontSize: 13 * readingScale,
+                  lineHeight: 16 * readingScale
+                }
               ]}
             >
               {tab.tuning
@@ -1175,20 +1184,34 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 <Text
                   allowFontScaling={!reading}
                   accessibilityRole={
-                    onSeek && (position - start) % barTicks === 0
+                    (onSeek || onBarLongPress) &&
+                    (position - start) % barTicks === 0
                       ? "button"
                       : undefined
                   }
                   accessibilityLabel={
-                    onSeek && (position - start) % barTicks === 0
-                      ? t("TabPracticeSeekBar", {
+                    onBarLongPress && (position - start) % barTicks === 0
+                      ? t("TabBarActions", {
                           bar: Math.floor(position / barTicks) + 1
                         })
-                      : undefined
+                      : onSeek && (position - start) % barTicks === 0
+                        ? t("TabPracticeSeekBar", {
+                            bar: Math.floor(position / barTicks) + 1
+                          })
+                        : undefined
                   }
                   onPress={
-                    onSeek && (position - start) % barTicks === 0
-                      ? () => onSeek(position)
+                    !disabled &&
+                    onBarLongPress &&
+                    (position - start) % barTicks === 0
+                      ? () => onBarLongPress(Math.floor(position / barTicks))
+                      : onSeek && (position - start) % barTicks === 0
+                        ? () => onSeek(position)
+                        : undefined
+                  }
+                  onLongPress={
+                    !disabled && onBarLongPress
+                      ? () => onBarLongPress(Math.floor(position / barTicks))
                       : undefined
                   }
                   numberOfLines={1}
@@ -1479,9 +1502,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         disabled={disabled}
                         onPress={() => onCell?.(cell)}
                         onLongPress={
-                          !onRange
-                            ? undefined
-                            : () => beginRange(position, grid, true)
+                          onBarLongPress
+                            ? () =>
+                                onBarLongPress(Math.floor(position / barTicks))
+                            : !onRange
+                              ? undefined
+                              : () => beginRange(position, grid, true)
                         }
                         onPressOut={() => {
                           rangeAnchor.current = null;
@@ -1722,6 +1748,7 @@ export function TablaturePanel({
 }) {
   const { t } = useTranslation();
   const { width, height } = useWindowDimensions();
+  const narrow = width < 600;
   const dense = height < 700 || width > height;
   const { tab, status, range } = transport;
   const tick = useTablaturePosition(transport);
@@ -1732,6 +1759,10 @@ export function TablaturePanel({
     "score" | "note" | "bars" | "meter"
   >("score");
   const [page, setPage] = useState(0);
+  const [selectedBar, setSelectedBar] = useState<number | null>(null);
+  const [barClipboard, setBarClipboard] = useState<TabBarClipboard | null>(
+    null
+  );
   const [selection, setSelection] = useState<Selection | null>({
     string: 5,
     tick: 0
@@ -1774,6 +1805,10 @@ export function TablaturePanel({
   const controlsLocked =
     disabled || recording || countingIn || status === "preparing";
   const readOnly = controlsLocked || status === "playing";
+  useEffect(() => {
+    if (readOnly || (selectedBar !== null && selectedBar >= bars))
+      setSelectedBar(null);
+  }, [readOnly, selectedBar, bars]);
   const { preview, cancelPreview } = useTablaturePreview(
     visible && !readOnly && (full || expanded),
     tab.tempo,
@@ -1832,6 +1867,7 @@ export function TablaturePanel({
       setRestSelection(null);
   }, [tab, selection, restSelection, grid]);
   const selectNote = (note: TabNote) => {
+    setSelectedBar(null);
     setNoteRange(null);
     transport.setRange(null);
     setContextVisible(true);
@@ -1846,6 +1882,7 @@ export function TablaturePanel({
     preview(chordAt(tab.notes, note.tick));
   };
   const selectCell = (cell: Selection) => {
+    setSelectedBar(null);
     setNoteRange(null);
     transport.setRange(null);
     setContextVisible(true);
@@ -1860,6 +1897,7 @@ export function TablaturePanel({
     setEditError(null);
   };
   const selectRest = (rest: TabRest) => {
+    setSelectedBar(null);
     setNoteRange(null);
     transport.setRange(null);
     setContextVisible(true);
@@ -1873,6 +1911,7 @@ export function TablaturePanel({
     setEditError(null);
   };
   const closeEditor = () => {
+    setSelectedBar(null);
     setActionsMenuOpen(false);
     cancelPreview();
     setFull(false);
@@ -2007,6 +2046,7 @@ export function TablaturePanel({
   };
   const nextPosition = () => movePosition(1);
   const selectRange = (next: { start: number; end: number }) => {
+    setSelectedBar(null);
     if (readOnly) return;
     cancelPreview();
     transport.pause();
@@ -2134,6 +2174,35 @@ export function TablaturePanel({
     setSelection({ ...cursor, tick: next * barTicks });
     setRestSelection(null);
     setEditError(null);
+  };
+  const openBarActions = (target: number) => {
+    if (readOnly || target < 0 || target >= bars) return;
+    choosePage(target);
+    setSelection(null);
+    setRestSelection(null);
+    setNoteRange(null);
+    transport.setRange(null);
+    setContextVisible(false);
+    setSelectedBar(target);
+  };
+  const editBar = (action: "copy" | "cut" | "delete" | "paste") => {
+    if (readOnly || selectedBar === null || selectedBar >= bars) return;
+    const target = selectedBar;
+    const copied =
+      action === "copy" || action === "cut" ? copyTabBar(tab, target) : null;
+    if (action === "copy") {
+      setBarClipboard(copied);
+      return;
+    }
+    if (action === "paste" && !barClipboard) return;
+    const result =
+      action === "paste"
+        ? pasteTabBar(tab, target, barClipboard!)
+        : deleteTabBar(tab, target);
+    if (!apply(result)) return;
+    if (copied) setBarClipboard(copied);
+    setSelectedBar(null);
+    choosePage(Math.min(target, tablatureLength(result.tab!) / barTicks - 1));
   };
   const barWidth = useMemo(
     () =>
@@ -2472,6 +2541,75 @@ export function TablaturePanel({
       />
     </View>
   );
+  const headerControls = (
+    <View
+      style={[styles.headerControls, narrow && styles.narrowHeaderControls]}
+    >
+      {pager}
+      <View style={styles.headerTempo}>
+        <Action
+          glass
+          compact
+          style={styles.roundControl}
+          icon="minus"
+          label="−"
+          accessibilityLabel={`${t("TabQuarterTempo")}: −`}
+          disabled={readOnly || tab.tempo <= 40}
+          onPress={() =>
+            apply({
+              tab: { ...tab, tempo: Math.max(40, tab.tempo - 1) }
+            })
+          }
+        />
+        <Text style={styles.headerBpm}>{tab.tempo} BPM</Text>
+        <Action
+          glass
+          compact
+          style={styles.roundControl}
+          icon="plus"
+          label="+"
+          accessibilityLabel={`${t("TabQuarterTempo")}: +`}
+          disabled={readOnly || tab.tempo >= 200}
+          onPress={() =>
+            apply({
+              tab: { ...tab, tempo: Math.min(200, tab.tempo + 1) }
+            })
+          }
+        />
+      </View>
+      {[
+        {
+          icon: "undo",
+          label: "TabUndo",
+          enabled: transport.canUndo,
+          action: transport.undo
+        },
+        {
+          icon: "redo",
+          label: "TabRedo",
+          enabled: transport.canRedo,
+          action: transport.redo
+        }
+      ].map((item) => (
+        <Action
+          key={item.label}
+          glass
+          compact
+          style={styles.roundControl}
+          icon={item.icon}
+          label={t(item.label)}
+          disabled={readOnly || !item.enabled}
+          onPress={() => {
+            cancelPreview();
+            fretInput.current = null;
+            item.action();
+            setEditError(null);
+          }}
+        />
+      ))}
+    </View>
+  );
+
   return (
     <View style={standalone ? undefined : styles.panel}>
       {!standalone && (
@@ -2608,14 +2746,14 @@ export function TablaturePanel({
         <Modal
           visible={visible}
           animationType="fade"
-          supportedOrientations={["landscape-right"]}
+          supportedOrientations={["portrait", "landscape"]}
           onRequestClose={() =>
             actionsMenuOpen ? setActionsMenuOpen(false) : closeEditor()
           }
         >
           <SafeAreaView style={styles.editorScreen}>
             <View
-              style={styles.editorHeader}
+              style={[styles.editorHeader, narrow && styles.narrowHeader]}
               onLayout={(event) =>
                 setMenuPosition({
                   top:
@@ -2644,70 +2782,7 @@ export function TablaturePanel({
                   {title || t("TabTitle")}
                 </Text>
               </View>
-              <View style={styles.headerControls}>
-                {pager}
-                <View style={styles.headerTempo}>
-                  <Action
-                    glass
-                    compact
-                    style={styles.roundControl}
-                    icon="minus"
-                    label="−"
-                    accessibilityLabel={`${t("TabQuarterTempo")}: −`}
-                    disabled={readOnly || tab.tempo <= 40}
-                    onPress={() =>
-                      apply({
-                        tab: { ...tab, tempo: Math.max(40, tab.tempo - 1) }
-                      })
-                    }
-                  />
-                  <Text style={styles.headerBpm}>{tab.tempo} BPM</Text>
-                  <Action
-                    glass
-                    compact
-                    style={styles.roundControl}
-                    icon="plus"
-                    label="+"
-                    accessibilityLabel={`${t("TabQuarterTempo")}: +`}
-                    disabled={readOnly || tab.tempo >= 200}
-                    onPress={() =>
-                      apply({
-                        tab: { ...tab, tempo: Math.min(200, tab.tempo + 1) }
-                      })
-                    }
-                  />
-                </View>
-                {[
-                  {
-                    icon: "undo",
-                    label: "TabUndo",
-                    enabled: transport.canUndo,
-                    action: transport.undo
-                  },
-                  {
-                    icon: "redo",
-                    label: "TabRedo",
-                    enabled: transport.canRedo,
-                    action: transport.redo
-                  }
-                ].map((item) => (
-                  <Action
-                    key={item.label}
-                    glass
-                    compact
-                    style={styles.roundControl}
-                    icon={item.icon}
-                    label={t(item.label)}
-                    disabled={readOnly || !item.enabled}
-                    onPress={() => {
-                      cancelPreview();
-                      fretInput.current = null;
-                      item.action();
-                      setEditError(null);
-                    }}
-                  />
-                ))}
-              </View>
+              {!narrow && headerControls}
               <View style={styles.headerMenu}>
                 <Action
                   glass
@@ -2719,6 +2794,7 @@ export function TablaturePanel({
                   onPress={() => setActionsMenuOpen(!actionsMenuOpen)}
                 />
               </View>
+              {narrow && headerControls}
             </View>
             {actionsMenuOpen && (
               <View
@@ -2757,7 +2833,62 @@ export function TablaturePanel({
                 onPress={() => setActionsMenuOpen(false)}
               />
             )}
-            {contextVisible &&
+            {selectedBar !== null && !readOnly && (
+              <View
+                style={styles.barContext}
+                accessibilityLabel={t("TabBarActions", {
+                  bar: selectedBar + 1
+                })}
+              >
+                <Text style={styles.barContextTitle}>
+                  {t("TabBarActions", { bar: selectedBar + 1 })}
+                </Text>
+                <View style={styles.contextBar}>
+                  {[
+                    {
+                      action: "copy",
+                      label: "TabCopyBar",
+                      icon: "content-copy"
+                    },
+                    { action: "cut", label: "TabCutBar", icon: "content-cut" },
+                    {
+                      action: "paste",
+                      label: "TabPasteBar",
+                      icon: "content-paste"
+                    },
+                    {
+                      action: "delete",
+                      label: "TabDeleteBar",
+                      icon: "trash-can-outline"
+                    }
+                  ].map((item) => (
+                    <Action
+                      key={item.action}
+                      glass
+                      compact
+                      showLabel
+                      icon={item.icon}
+                      label={t(item.label)}
+                      disabled={item.action === "paste" && !barClipboard}
+                      onPress={() =>
+                        editBar(
+                          item.action as "copy" | "cut" | "paste" | "delete"
+                        )
+                      }
+                    />
+                  ))}
+                  <Action
+                    glass
+                    compact
+                    icon="close"
+                    label={t("Close")}
+                    onPress={() => setSelectedBar(null)}
+                  />
+                </View>
+              </View>
+            )}
+            {selectedBar === null &&
+              contextVisible &&
               !readOnly &&
               (!!selected ||
                 !!selectedRest ||
@@ -2853,8 +2984,16 @@ export function TablaturePanel({
                         onNote={selectNote}
                         onCell={selectCell}
                         onRest={selectRest}
-                        selectedRange={noteRange}
+                        selectedRange={
+                          selectedBar === null
+                            ? noteRange
+                            : {
+                                start: selectedBar * barTicks,
+                                end: (selectedBar + 1) * barTicks
+                              }
+                        }
                         onRange={selectRange}
+                        onBarLongPress={openBarActions}
                         onMeter={openMeter}
                       />
                     ))}
@@ -2885,7 +3024,7 @@ export function TablaturePanel({
                 }
               />
             </View>
-            <View style={styles.compactFooter}>
+            <View style={[styles.compactFooter, narrow && styles.narrowFooter]}>
               <View style={styles.footerSections}>
                 {sections.map((section) => (
                   <Pressable
@@ -2996,7 +3135,6 @@ export function TablaturePanel({
               <Sheet
                 compact
                 dense
-                landscapeOnly
                 maxWidth={width - 24}
                 title={t(
                   editorSection === "meter"
@@ -3141,6 +3279,13 @@ export function TablaturePanel({
 }
 
 const styles = StyleSheet.create({
+  barContext: { paddingTop: 8, backgroundColor: palette.notation.raised },
+  barContextTitle: {
+    paddingHorizontal: 12,
+    color: palette.notation.goldColors[1],
+    fontSize: 13,
+    fontWeight: "600"
+  },
   rangeHandle: {
     position: "absolute",
     width: 36,
@@ -3237,6 +3382,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: palette.glass.edge
   },
+  narrowFooter: { flexWrap: "wrap", justifyContent: "center" },
   loopControl: {
     flex: 0,
     width: 84,
@@ -3282,6 +3428,12 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: palette.glass.edge,
     zIndex: 20
+  },
+  narrowHeader: { flexWrap: "wrap", gap: 6 },
+  narrowHeaderControls: {
+    width: "100%",
+    flexWrap: "wrap",
+    justifyContent: "center"
   },
   editorIdentity: { flex: 1, minWidth: 40, gap: 2 },
   editorTitle: { fontSize: 19, fontWeight: "600" },
@@ -3358,9 +3510,14 @@ const styles = StyleSheet.create({
     backgroundColor: palette.paper.background,
     borderRadius: 0
   },
-  stringLabels: { width: 24 },
+  stringLabels: { width: 32, flexShrink: 0 },
   stringLabel: { alignItems: "center", justifyContent: "center" },
-  stringName: { color: palette.glass.muted, fontSize: 12 },
+  stringName: {
+    color: palette.glass.muted,
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false
+  },
   row: { flexDirection: "row", alignItems: "center" },
   barLines: {
     position: "absolute",

@@ -214,7 +214,6 @@ export function TablatureLibrary({
 
   return (
     <Sheet
-      landscapeOnly
       compact
       title={t(mode === "open" ? "TabOpen" : "TabSave")}
       onClose={() => {

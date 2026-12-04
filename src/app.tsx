@@ -10,11 +10,15 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 import Text from "./components/styled-text";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets
+} from "react-native-safe-area-context";
 import { SystemBars } from "react-native-edge-to-edge";
 import Router from "./router";
 import backgroundImage from "../assets/images/gold-background.webp";
@@ -37,6 +41,94 @@ import {
 
 const linking =
   Platform.OS === "android" ? createRecognitionLinking() : undefined;
+
+function LaunchBrand({
+  onLoad
+}: {
+  onLoad: (key: "mark" | "wordmark") => void;
+}) {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const scale = Math.max(
+    0.1,
+    Math.min(
+      1,
+      (width - insets.left - insets.right - 48) / 224,
+      (height - insets.top - insets.bottom - 48) / 224
+    )
+  );
+  // Match the native splash using visible pixel bounds, excluding alpha padding.
+  const images = [
+    {
+      key: "mark" as const,
+      source: require("../assets/images/splash-pick.webp"),
+      sourceWidth: 1254,
+      sourceHeight: 1254,
+      x: 0,
+      y: 12,
+      cropWidth: 1230,
+      height: 148.3,
+      gap: 0
+    },
+    {
+      key: "wordmark" as const,
+      source: require("../assets/images/splash-wordmark.webp"),
+      sourceWidth: 840,
+      sourceHeight: 240,
+      x: 137,
+      y: 59,
+      cropWidth: 565,
+      height: 31.2,
+      gap: 24
+    }
+  ];
+  return (
+    <View
+      style={[
+        styles.launchBrand,
+        {
+          transform: [
+            {
+              translateX: (510 - 941 / 2) * Math.max(width / 941, height / 1672)
+            }
+          ]
+        }
+      ]}
+    >
+      {images.map((item) => {
+        const imageScale = (152 * scale) / item.cropWidth;
+        return (
+          <View
+            key={item.key}
+            style={[
+              styles.brandCrop,
+              {
+                width: 152 * scale,
+                height: item.height * scale,
+                marginTop: item.gap * scale
+              }
+            ]}
+          >
+            <Image
+              source={item.source}
+              style={[
+                styles.brandImage,
+                {
+                  width: item.sourceWidth * imageScale,
+                  height: item.sourceHeight * imageScale,
+                  left: -item.x * imageScale,
+                  top: -item.y * imageScale
+                }
+              ]}
+              resizeMode="stretch"
+              onLoadEnd={() => onLoad(item.key)}
+            />
+          </View>
+        );
+      })}
+    </View>
+  );
+}
 
 const App: FC = () => {
   const saveError = usePreferences((state) => state.saveError);
@@ -129,7 +221,8 @@ const App: FC = () => {
         <TunerReadyContext.Provider value={markTunerReady}>
           <ImageBackground
             source={backgroundImage}
-            style={styles.flex}
+            style={[styles.flex, styles.background]}
+            imageStyle={styles.backgroundImage}
             resizeMode="stretch"
             onLoadEnd={() =>
               setLoadedArt((value) => ({ ...value, background: true }))
@@ -189,20 +282,9 @@ const App: FC = () => {
                 }
               >
                 <View style={styles.launchShade} />
-                <Image
-                  source={require("../assets/images/splash-pick.webp")}
-                  style={styles.launchMark}
-                  resizeMode="contain"
-                  onLoadEnd={() =>
-                    setLoadedArt((value) => ({ ...value, mark: true }))
-                  }
-                />
-                <Image
-                  source={require("../assets/images/splash-wordmark.webp")}
-                  style={styles.launchWordmark}
-                  resizeMode="contain"
-                  onLoadEnd={() =>
-                    setLoadedArt((value) => ({ ...value, wordmark: true }))
+                <LaunchBrand
+                  onLoad={(key) =>
+                    setLoadedArt((value) => ({ ...value, [key]: true }))
                   }
                 />
               </ImageBackground>
@@ -215,6 +297,11 @@ const App: FC = () => {
 };
 
 const styles = StyleSheet.create({
+  brandCrop: { overflow: "hidden" },
+  brandImage: { position: "absolute" },
+  background: { overflow: "hidden" },
+  // Crop the decorative frame baked into the shared background artwork.
+  backgroundImage: { transform: [{ scale: 1.04 }] },
   launch: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: palette.splash.background
@@ -224,8 +311,12 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: palette.splash.shade
   },
-  launchMark: { width: 152, height: 152 },
-  launchWordmark: { width: 224, height: 64, marginTop: 8 },
+  launchBrand: {
+    flex: 1,
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "center"
+  },
   saveError: { backgroundColor: palette.chromatic.panel },
   status: { flex: 1, alignItems: "center", justifyContent: "center", gap: 16 },
   statusText: { color: palette.colors.white, textAlign: "center", padding: 16 },

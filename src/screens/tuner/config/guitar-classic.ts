@@ -8,37 +8,37 @@ const guitsClassic: IInstrument = {
     {
       name: "E",
       thickness: 4,
-      baseColor: [0.78, 0.58, 0.2],
+      baseColor: [0.78, 0.69, 0.48],
       octave: 2
     },
     {
       name: "A",
       thickness: 3.5,
-      baseColor: [0.82, 0.62, 0.22],
+      baseColor: [0.78, 0.69, 0.48],
       octave: 2
     },
     {
       name: "D",
       thickness: 3,
-      baseColor: [0.86, 0.66, 0.24],
+      baseColor: [0.78, 0.69, 0.48],
       octave: 3
     },
     {
       name: "G",
       thickness: 2.5,
-      baseColor: [0.9, 0.7, 0.26],
+      baseColor: [0.78, 0.69, 0.48],
       octave: 3
     },
     {
       name: "B",
       thickness: 2,
-      baseColor: [0.93, 0.75, 0.28],
+      baseColor: [0.76, 0.79, 0.82],
       octave: 3
     },
     {
       name: "E",
       thickness: 1.5,
-      baseColor: [0.95, 0.9, 0.7],
+      baseColor: [0.8, 0.83, 0.86],
       octave: 4
     }
   ]

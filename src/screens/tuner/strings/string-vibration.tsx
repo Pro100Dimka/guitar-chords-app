@@ -19,26 +19,24 @@ import { StringWithVibrationProps } from "@/@interfaces";
 const effect = Skia.RuntimeEffect.Make(`
   uniform float thickness;
   uniform vec3 baseColor;
-  float hash(vec2 p) {
-   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
- }
- half4 main(vec2 xy) {
-  float scale = 12.0 / thickness;
-  float coilWave = sin((xy.y * scale) + (xy.x * 1.5));
-  float coil = coilWave * 0.5 + 0.5;
-  float groove = smoothstep(0.35, 0.65, coil);
-  float depth = mix(0.5, 1.3, groove);
-  vec3 color = baseColor * depth;
-  float anisotropic = pow(abs(cos(xy.y * scale)), 8.0);
-  color += vec3(1.0) * anisotropic * 0.3;
-  float centerHighlight = exp(-pow(xy.x * (0.15 / thickness), 2.0));
-  color += vec3(1.0) * centerHighlight * 0.4;
-  float scratch = hash(xy * vec2(0.2, 0.05)) * 0.08;
-  color -= scratch * 0.1;
-  float edgeShade = smoothstep(0.0, thickness * 0.5, abs(xy.x));
-  color *= mix(1.0, 0.85, edgeShade);
-  return half4(color, 1.0);
-}
+  uniform float wound;
+  uniform float stringX;
+  uniform float topX;
+  uniform float top;
+  uniform float bottom;
+  uniform float amplitude;
+  half4 main(vec2 xy) {
+    float along = clamp((xy.y - top) / max(1.0, bottom - top), 0.0, 1.0);
+    float center = mix(topX, stringX, along) + amplitude * sin(along * 3.14159265);
+    float across = clamp((xy.x - center) / max(0.5, thickness * 0.5), -1.0, 1.0);
+    float cylinder = sqrt(max(0.0, 1.0 - across * across));
+    float coil = 0.5 + 0.5 * sin((xy.y / max(1.2, thickness * 0.65) + across * 0.12) * 6.2831853);
+    float groove = pow(coil, 10.0) * wound;
+    vec3 color = baseColor * (0.78 + cylinder * 0.28) * (1.0 - groove * 0.22);
+    float specular = exp(-pow((across + 0.24) / 0.3, 2.0));
+    color += vec3(0.98, 0.97, 0.93) * specular * mix(0.22, 0.16, wound);
+    return half4(clamp(color, 0.0, 1.0), 1.0);
+  }
 `);
 
 const getStringPath = (
@@ -137,11 +135,22 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       0.5 +
       (progress.value - 0.5) * Math.max(amplitude.value, pluckAmplitude.value)
   );
+  // The metal highlight follows the same displaced centerline as the vibrating path.
+  const uniforms = useDerivedValue(() => ({
+    thickness,
+    baseColor,
+    wound: index < 4 ? 1 : 0,
+    stringX: x,
+    topX,
+    top,
+    bottom,
+    amplitude: (vibration.value * 2 - 1) * Math.min(9, 4 + thickness)
+  }));
   const animatedPath = usePathInterpolation(vibration, [0, 1], [path1, path2]);
   return (
     <>
       <Path path={animatedPath} style="stroke" strokeWidth={thickness}>
-        <Shader source={effect!} uniforms={{ thickness, baseColor }} />
+        <Shader source={effect!} uniforms={uniforms} />
       </Path>
       <Circle cx={x} cy={bottom} r={1.5} color="#514033" />
     </>

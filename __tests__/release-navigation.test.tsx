@@ -118,6 +118,47 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+test.each([
+  ["play", "guitar", true],
+  ["tuner", "guitar", true],
+  ["tuner", "chromatic", true],
+  ["library", "guitar", false]
+] as const)(
+  "%s / %s keeps controls safe with the intended background",
+  async (tab, instrument, fullBleed) => {
+    const previous = usePreferences.getState();
+    jest
+      .mocked(useSafeAreaInsets)
+      .mockReturnValue({ top: 47, bottom: 34, left: 0, right: 0 });
+    let screen!: Renderer.ReactTestRenderer;
+    try {
+      await act(() => {
+        usePreferences.getState().update({ tab, instrument });
+        screen = Renderer.create(<Tabs />);
+      });
+      const safeArea = screen.root.findAllByType(View)[0];
+      expect(safeArea.props.edges.includes("top")).toBe(!fullBleed);
+      const options = screen.root
+        .findByType(createBottomTabNavigator().Navigator)
+        .props.screenOptions({ route: { name: tab } });
+      expect(options.tabBarStyle.position).toBe(
+        fullBleed ? "absolute" : undefined
+      );
+      expect(options.tabBarStyle.height).toBeGreaterThanOrEqual(64 + 34);
+    } finally {
+      await act(() => {
+        screen?.unmount();
+        usePreferences
+          .getState()
+          .update({ tab: previous.tab, instrument: previous.instrument });
+      });
+      jest
+        .mocked(useSafeAreaInsets)
+        .mockReturnValue({ top: 0, bottom: 0, left: 0, right: 0 });
+    }
+  }
+);
+
 test.each([1, 2])(
   "tab labels retain room at font scale %s",
   async (fontScale) => {

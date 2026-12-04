@@ -95,9 +95,8 @@ jest.mock("../src/screens/tuner/note-indicator", () => () => null);
 jest.mock("../src/screens/tuner/chormatic-wheel", () => ({
   __esModule: true,
   default: () => null,
-  chromaticLayout: jest.requireActual(
-    "../src/screens/tuner/chromatic-layout"
-  ).chromaticLayout
+  chromaticLayout: jest.requireActual("../src/screens/tuner/chromatic-layout")
+    .chromaticLayout
 }));
 jest.mock("../src/screens/tuner/chormatic", () => () => null);
 jest.mock("../src/screens/tuner/buttons", () => () => null);
@@ -121,102 +120,120 @@ test.each([
   [844, 300],
   [900, 255],
   [768, 900]
-])("chromatic notes have aligned 44-point targets on %s × %s", (width, height) => {
-  const layout = chromaticLayout(width, height);
-  expect((layout.panelWidth - 16) / layout.columns).toBeGreaterThanOrEqual(44);
-  expect(layout.rowHeight).toBe(44);
-  expect(layout.panelHeight).toBe((12 / layout.columns) * layout.rowHeight + 16);
-  expect(layout.octaveTop + 44).toBeLessThanOrEqual(height);
-  if (width > height) {
-    expect(layout.panelLeft).toBeGreaterThanOrEqual(
-      layout.hole.x + layout.hole.width + 19.99
+])(
+  "all chromatic notes fit in one row with 44-point height on %s × %s",
+  (width, height) => {
+    const layout = chromaticLayout(width, height);
+    expect(layout.columns).toBe(12);
+    expect(layout.cellWidth * layout.columns + 16).toBeCloseTo(
+      layout.panelWidth
     );
-    expect(layout.panelLeft + layout.panelWidth).toBeLessThanOrEqual(width - 67.99);
+    expect(layout.rowHeight).toBe(44);
+    expect(layout.panelHeight).toBe(
+      (12 / layout.columns) * layout.rowHeight + 16
+    );
+    expect(layout.octaveTop + 44).toBeLessThanOrEqual(height);
+    if (width > height) {
+      expect(layout.panelLeft).toBeGreaterThanOrEqual(
+        layout.hole.x + layout.hole.width + 19.99
+      );
+      expect(layout.panelLeft + layout.panelWidth).toBeLessThanOrEqual(
+        width - 67.99
+      );
+    }
   }
-});
+);
 
 test.each([
   { delay: 0, emptyFrames: 0 },
   { delay: 12000, emptyFrames: 0 },
   { delay: 90000, emptyFrames: 0 },
   { delay: 0, emptyFrames: 4 }
-])("first-frame validation waits for a real painted pixel: %j", async ({ delay, emptyFrames }) => {
-  jest.useFakeTimers();
-  const previous = usePreferences.getState().instrument;
-  usePreferences.setState({ instrument: "guitar" });
-  const readPixels = jest.fn(() => new Uint8Array([2, 3, 3, 255]));
-  for (let i = 0; i < emptyFrames; i++) {
-    readPixels.mockReturnValueOnce(new Uint8Array([0, 0, 0, 0]));
-  }
-  const dispose = jest.fn();
-  try {
-    await act(async () => {
-      screen = Renderer.create(<Tuner active />, {
-        createNodeMock: (element) =>
-          element.type === "Canvas"
-            ? {
-                makeImageSnapshotAsync: async () => {
-                  if (delay)
-                    await new Promise<void>((resolve) =>
-                      setTimeout(resolve, delay)
-                    );
-                  return {
-                    width: () => 1000,
-                    height: () => 2000,
-                    readPixels,
-                    dispose
-                  };
+])(
+  "first-frame validation waits for a real painted pixel: %j",
+  async ({ delay, emptyFrames }) => {
+    jest.useFakeTimers();
+    const previous = usePreferences.getState().instrument;
+    usePreferences.setState({ instrument: "guitar" });
+    const readPixels = jest.fn(() => new Uint8Array([2, 3, 3, 255]));
+    for (let i = 0; i < emptyFrames; i++) {
+      readPixels.mockReturnValueOnce(new Uint8Array([0, 0, 0, 0]));
+    }
+    const dispose = jest.fn();
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Tuner active />, {
+          createNodeMock: (element) =>
+            element.type === "Canvas"
+              ? {
+                  makeImageSnapshotAsync: async () => {
+                    if (delay)
+                      await new Promise<void>((resolve) =>
+                        setTimeout(resolve, delay)
+                      );
+                    return {
+                      width: () => 1000,
+                      height: () => 2000,
+                      readPixels,
+                      dispose
+                    };
+                  }
                 }
-              }
-            : null
-      });
-    });
-    await act(async () => {
-      screen.root
-        .findAll((node) => typeof node.props.onLayout === "function")[0]
-        .props.onLayout({
-          nativeEvent: { layout: { width: 400, height: 800 } }
+              : null
         });
-      screen.root.findByType(ImageBackground).props.onLoad();
-      screen.root.findByType(NoteIndicator).props.onReady();
-      screen.root
-        .findByType(require("../src/screens/tuner/strings").default)
-        .props.onReady();
-      screen.root.findByType(Buttons).props.onReady();
-    });
-    await act(async () =>
-      jest.advanceTimersByTimeAsync(delay + emptyFrames * 250 + 100)
-    );
-    expect(readPixels).toHaveBeenCalledTimes(emptyFrames + 1);
-    expect(jest.mocked(readPixels).mock.calls[0]).toEqual([
-      expect.any(Number),
-      expect.any(Number),
-      { width: 1, height: 1, colorType: 4, alphaType: 3 }
-    ]);
-    expect(dispose).toHaveBeenCalledTimes(emptyFrames + 1);
-    expect(
-      screen.root.findAll((node) => node.props.children === "ErrorStartingApp")
-    ).toHaveLength(0);
-    if (delay < 30000)
-      expect(
+      });
+      await act(async () => {
         screen.root
-          .findAllByType(Action)
-          .find((node) => node.props.label === "Retry")
-      ).toBeUndefined();
-    else
+          .findAll((node) => typeof node.props.onLayout === "function")[0]
+          .props.onLayout({
+            nativeEvent: { layout: { width: 400, height: 800 } }
+          });
+        screen.root.findByType(ImageBackground).props.onLoad();
+        screen.root.findByType(NoteIndicator).props.onReady();
+        screen.root
+          .findByType(require("../src/screens/tuner/strings").default)
+          .props.onReady();
+        screen.root.findByType(Buttons).props.onReady();
+      });
+      await act(async () =>
+        jest.advanceTimersByTimeAsync(delay + emptyFrames * 250 + 100)
+      );
+      expect(readPixels).toHaveBeenCalledTimes(emptyFrames + 1);
+      expect(jest.mocked(readPixels).mock.calls[0]).toEqual([
+        expect.any(Number),
+        expect.any(Number),
+        { width: 1, height: 1, colorType: 4, alphaType: 3 }
+      ]);
+      expect(dispose).toHaveBeenCalledTimes(emptyFrames + 1);
       expect(
         screen.root.findAll(
-          (node) => node.props.children === "TunerCaptureUnavailable"
+          (node) => node.props.children === "ErrorStartingApp"
         )
-      ).not.toHaveLength(0);
-    expect(screen.root.findAll((node) =>
-      node.props.accessibilityElementsHidden === false &&
-      node.props.pointerEvents === "auto"
-    ).length).toBeGreaterThan(0);
-  } finally {
-    await act(async () => usePreferences.setState({ instrument: previous }));
+      ).toHaveLength(0);
+      if (delay < 30000)
+        expect(
+          screen.root
+            .findAllByType(Action)
+            .find((node) => node.props.label === "Retry")
+        ).toBeUndefined();
+      else
+        expect(
+          screen.root.findAll(
+            (node) => node.props.children === "TunerCaptureUnavailable"
+          )
+        ).not.toHaveLength(0);
+      expect(
+        screen.root.findAll(
+          (node) =>
+            node.props.accessibilityElementsHidden === false &&
+            node.props.pointerEvents === "auto"
+        ).length
+      ).toBeGreaterThan(0);
+    } finally {
+      await act(async () => usePreferences.setState({ instrument: previous }));
+    }
   }
-});
+);
 
 test("guitar strings expose accessible selection and throttled pitch readings", async () => {
   jest.useFakeTimers();
@@ -492,11 +509,18 @@ test("late microphone buffers revive bounded recovery after an exhausted attempt
   for (let i = 0; i < 30; i++)
     await act(async () => jest.advanceTimersByTimeAsync(1500));
   expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(3);
-  const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+  const receive = jest
+    .mocked(MicrophoneStream.addListener)
+    .mock.calls.at(-1)![0];
   await act(async () =>
     receive({
-      note: "Silence", rms: 0, pitch: 0, refFreq: 0, octave: 0,
-      direction: "=", diff: 0
+      note: "Silence",
+      rms: 0,
+      pitch: 0,
+      refFreq: 0,
+      octave: 0,
+      direction: "=",
+      diff: 0
     })
   );
   await act(async () => jest.advanceTimersByTimeAsync(3000));
@@ -510,7 +534,9 @@ test("missing graphics readiness presents a retry instead of an invisible tuner"
   });
   await act(async () => jest.advanceTimersByTimeAsync(29999));
   const retry = () =>
-    screen.root.findAllByType(Action).find((node) => node.props.label === "Retry");
+    screen.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "Retry");
   expect(retry()).toBeUndefined();
   await act(async () => jest.advanceTimersByTimeAsync(1));
   expect(retry()).toBeDefined();
@@ -525,9 +551,10 @@ test.each(["android", "ios"] as const)(
   async (os) => {
     jest.replaceProperty(Platform, "OS", os);
     jest.mocked(checkMicPermission).mockResolvedValue(false);
-    const open = os === "ios"
-      ? jest.spyOn(Linking, "openURL")
-      : jest.spyOn(Linking, "openSettings");
+    const open =
+      os === "ios"
+        ? jest.spyOn(Linking, "openURL")
+        : jest.spyOn(Linking, "openSettings");
     open.mockRejectedValue(new Error("Settings unavailable"));
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     await act(async () => {
@@ -642,7 +669,11 @@ test("foreground permission refresh cannot be lost behind a pending request", as
   let finish!: (granted: boolean) => void;
   jest
     .mocked(checkMicPermission)
-    .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    )
     .mockResolvedValue(false);
   const listener = jest.spyOn(AppState, "addEventListener");
   await act(async () => {

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
 import { View } from "react-native";
 import { GuitarZoom } from "../src/screens/play/guitar-zoom";
+import { playControlsLayout } from "../src/screens/play/controls-layout";
 import {
   guitarLayout,
   guitarStringSpan
@@ -58,6 +59,94 @@ test("omitting zoom retains the tuner frame and the fitted default stays at 100%
 });
 
 let screen: Renderer.ReactTestRenderer | undefined;
+test.each([400, 440, 484, 568, 640, 900])(
+  "top controls stay bounded on a %s-point stage",
+  (height) => {
+    for (const dockHeight of [156, 168, 196, 220]) {
+      const controls = playControlsLayout(height, dockHeight);
+      expect(controls.tabsTop + controls.top).toBeGreaterThanOrEqual(8);
+      expect(controls.height).toBeGreaterThanOrEqual(
+        controls.compact ? 152 : 196
+      );
+      expect(
+        controls.tabsTop + controls.top + controls.height
+      ).toBeLessThanOrEqual(height - 8);
+      expect(controls.tabsTop).toBeGreaterThanOrEqual(
+        controls.dockTop + dockHeight + 8
+      );
+      expect(controls.tabsTop + 72).toBeLessThanOrEqual(height - 8);
+    }
+  }
+);
+
+test("short-screen zoom keeps bounded buttons and settles a removed drag", async () => {
+  const committed = jest.fn();
+  const interaction = jest.fn();
+  function Harness({ compact }: { compact: boolean }) {
+    const [value, setValue] = useState(1);
+    return (
+      <GuitarZoom
+        vertical
+        compact={compact}
+        value={value}
+        maximum={1.5}
+        onChange={setValue}
+        onCommit={committed}
+        onInteractionChange={interaction}
+      />
+    );
+  }
+  await act(async () => {
+    screen = Renderer.create(<Harness compact={false} />);
+  });
+  const slider = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.accessibilityRole === "adjustable")!;
+  await act(async () =>
+    slider.props.onLayout({ nativeEvent: { layout: { height: 200 } } })
+  );
+  await act(async () =>
+    slider.props.onResponderGrant({
+      nativeEvent: { pageY: 180, locationY: 100 }
+    })
+  );
+  await act(async () => screen!.update(<Harness compact />));
+  expect(committed).toHaveBeenCalledTimes(1);
+  expect(committed).toHaveBeenLastCalledWith(1.25);
+  expect(interaction).toHaveBeenLastCalledWith(false);
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  for (let index = 0; index < 5; index++)
+    await act(async () => button("GuitarZoomIn").props.onPress());
+  expect(committed).toHaveBeenLastCalledWith(1.5);
+  expect(button("GuitarZoomIn").props.disabled).toBe(true);
+  await act(async () => button("GuitarZoomReset").props.onPress());
+  expect(committed).toHaveBeenLastCalledWith(1);
+  expect(button("GuitarZoomOut").props.disabled).toBe(true);
+});
+
+test.each([
+  [390, 640],
+  [844, 300],
+  [1024, 768]
+])(
+  "guitar keeps the portrait artwork and matching string geometry at %s × %s",
+  (width, height) => {
+    for (const zoom of [undefined, 1, 1.5]) {
+      const frame = guitarLayout(width, height, zoom);
+      const scale = frame.artwork.width / 852;
+      expect(frame.artwork.height).toBeCloseTo(1846 * scale);
+      expect(frame.stringLeft).toBeCloseTo(frame.artwork.left + 197 * scale);
+      expect(frame.stringWidth).toBeCloseTo(456 * scale);
+      expect(frame.hole.y).toBeCloseTo(frame.artwork.top + 846 * scale);
+    }
+  }
+);
+
 afterEach(async () => {
   if (screen) await act(async () => screen!.unmount());
   screen = undefined;
@@ -88,7 +177,9 @@ test("drag previews quantized values and commits once on release; accessibility 
   await act(async () =>
     slider().props.onLayout({ nativeEvent: { layout: { width: 200 } } })
   );
-  const event = (x: number) => ({ nativeEvent: { locationX: x } });
+  const event = (x: number) => ({
+    nativeEvent: { locationX: x, pageX: x + 80 }
+  });
   await act(async () => slider().props.onResponderGrant(event(14)));
   await act(async () => slider().props.onResponderMove(event(100)));
   await act(async () => slider().props.onResponderMove(event(186)));
@@ -119,6 +210,57 @@ test("drag previews quantized values and commits once on release; accessibility 
   expect(committed).toHaveBeenLastCalledWith(1);
 });
 
+test.each([
+  [false, 60, 60, 1],
+  [false, 310, 10, 1.5],
+  [true, 60, 60, 1.5],
+  [true, 310, 10, 1]
+])(
+  "dragging outside the track (vertical: %s) at page %s clamps despite retargeted local coordinates",
+  async (vertical, pageX, locationX, expected) => {
+    const committed = jest.fn();
+    function Harness() {
+      const [value, setValue] = useState(1);
+      return (
+        <GuitarZoom
+          vertical={vertical}
+          value={value}
+          maximum={1.5}
+          onChange={setValue}
+          onCommit={committed}
+          onInteractionChange={() => {}}
+        />
+      );
+    }
+    await act(async () => {
+      screen = Renderer.create(<Harness />);
+    });
+    const slider = () =>
+      screen!.root
+        .findAllByType(View)
+        .find((node) => node.props.accessibilityRole === "adjustable")!;
+    await act(async () =>
+      slider().props.onLayout({
+        nativeEvent: { layout: { width: 200, height: 200 } }
+      })
+    );
+    const middle = {
+      nativeEvent: { pageX: 180, locationX: 100, pageY: 180, locationY: 100 }
+    };
+    const outside = {
+      nativeEvent: { pageX, locationX, pageY: pageX, locationY: locationX }
+    };
+    await act(async () => slider().props.onResponderGrant(middle));
+    await act(async () => slider().props.onResponderMove(outside));
+    expect(slider().props.accessibilityValue.now).toBe(expected * 100);
+    await act(async () => slider().props.onResponderMove(middle));
+    expect(slider().props.accessibilityValue.now).toBe(125);
+    await act(async () => slider().props.onResponderRelease(outside));
+    expect(committed).toHaveBeenCalledTimes(1);
+    expect(committed).toHaveBeenLastCalledWith(expected);
+  }
+);
+
 test("an interrupted slider gesture settles once and ignores later move events", async () => {
   const changed = jest.fn();
   const committed = jest.fn();
@@ -142,7 +284,9 @@ test("an interrupted slider gesture settles once and ignores later move events",
     slider().props.onLayout({ nativeEvent: { layout: { width: 200 } } })
   );
   await act(async () =>
-    slider().props.onResponderGrant({ nativeEvent: { locationX: 200 } })
+    slider().props.onResponderGrant({
+      nativeEvent: { locationX: 200, pageX: 280 }
+    })
   );
   expect(changed).toHaveBeenLastCalledWith(1.2);
   await act(async () => slider().props.onResponderTerminate());
@@ -151,10 +295,12 @@ test("an interrupted slider gesture settles once and ignores later move events",
   expect(interaction).toHaveBeenLastCalledWith(false);
   changed.mockClear();
   await act(async () =>
-    slider().props.onResponderMove({ nativeEvent: { locationX: 0 } })
+    slider().props.onResponderMove({ nativeEvent: { locationX: 0, pageX: 80 } })
   );
   await act(async () =>
-    slider().props.onResponderRelease({ nativeEvent: { locationX: 0 } })
+    slider().props.onResponderRelease({
+      nativeEvent: { locationX: 0, pageX: 80 }
+    })
   );
   await act(async () => slider().props.onResponderTerminate());
   expect(changed).not.toHaveBeenCalled();
@@ -183,7 +329,9 @@ test("unmounting a dragging control during rotation releases the play input lock
     slider().props.onLayout({ nativeEvent: { layout: { width: 200 } } })
   );
   await act(async () =>
-    slider().props.onResponderGrant({ nativeEvent: { locationX: 186 } })
+    slider().props.onResponderGrant({
+      nativeEvent: { locationX: 186, pageX: 266 }
+    })
   );
   expect(interaction).toHaveBeenLastCalledWith(true);
   expect(committed).not.toHaveBeenCalled();
