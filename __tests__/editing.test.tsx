@@ -153,15 +153,13 @@ test.each([1, 160])(
       .mocked(useSafeAreaInsets)
       .mockReturnValue({ top: 0, bottom: 21, left: 44, right: 44 });
     mockSongSave(1);
-    jest
-      .mocked(crud.getAllItems)
-      .mockResolvedValue([
-        {
-          id: 1,
-          title: "Landscape",
-          content: "[Am]Original words\n".repeat(rows)
-        }
-      ]);
+    jest.mocked(crud.getAllItems).mockResolvedValue([
+      {
+        id: 1,
+        title: "Landscape",
+        content: "[Am]Original words\n".repeat(rows)
+      }
+    ]);
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
@@ -1445,7 +1443,9 @@ test("the song screen transposes chord and lyric rows together", async () => {
   });
   const rows = screen!.root
     .findAllByType(Text)
-    .filter((node) => node.props.numberOfLines === 1)
+    .filter((node) =>
+      ["song-chord-row", "song-lyric-row"].includes(node.props.testID)
+    )
     .map((node) => textContent(node.props.children));
   expect(rows).toEqual(["C# G#", "a  b"]);
 });
@@ -2011,7 +2011,7 @@ test.each([
 );
 
 test.each([16, 32])(
-  "long chord and lyric rows share horizontal scrolling at font size %s",
+  "long chord and lyric rows wrap together without horizontal scrolling at font size %s",
   async (fontSize) => {
     jest.useFakeTimers();
     const { usePreferences } = require("../src/components/preferences");
@@ -2029,14 +2029,16 @@ test.each([16, 32])(
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
-    const pairs = screen!.root
+    const horizontal = screen!.root
       .findAllByType(ScrollView)
       .filter((node) => node.props.horizontal);
-    expect(pairs).toHaveLength(1);
-    const rows = pairs[0]
+    expect(horizontal).toHaveLength(0);
+    const rows = screen!.root
       .findAllByType(Text)
-      .filter((node) => node.props.numberOfLines === 1);
-    expect(rows).toHaveLength(2);
+      .filter((node) =>
+        ["song-chord-row", "song-lyric-row"].includes(node.props.testID)
+      );
+    expect(rows.length).toBeGreaterThan(2);
     expect(
       rows.every(
         (row) =>
@@ -2045,8 +2047,17 @@ test.each([16, 32])(
       )
     ).toBe(true);
     const text = rows.map((row) => textContent(row.props.children));
-    expect(text[0].indexOf("G")).toBe(text[1].indexOf("услышать"));
-    expect(text[1]).toContain("аккорд именно над этим словом в конце песни");
+    const g = text.findIndex(
+      (line, index) => index % 2 === 0 && line.includes("G")
+    );
+    expect(g).toBeGreaterThanOrEqual(0);
+    expect(text[g].indexOf("G")).toBe(text[g + 1].indexOf("услышать"));
+    expect(
+      rows
+        .filter((row) => row.props.testID === "song-lyric-row")
+        .map((row) => textContent(row.props.children).trim())
+        .join(" ")
+    ).toContain("аккорд именно над этим словом в конце песни");
   }
 );
 
@@ -2073,7 +2084,7 @@ test("known editor-origin lyric Am remains text in song view", async () => {
       .findAllByType(Text)
       .some(
         (node) =>
-          node.props.numberOfLines === 1 &&
+          node.props.testID === "song-lyric-row" &&
           textContent(node.props.children) === "Am"
       )
   ).toBe(true);

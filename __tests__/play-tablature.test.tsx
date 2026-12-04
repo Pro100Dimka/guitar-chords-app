@@ -10,6 +10,21 @@ import {
   View
 } from "react-native";
 import PlayGuitar from "../src/screens/play";
+import SongRecorder from "../src/screens/song/recorder";
+import { playRecordingsSong } from "../src/components/play-recordings";
+jest.mock("../src/components/play-recordings", () => ({
+  playRecordingsSong: jest.fn().mockResolvedValue(70)
+}));
+jest.mock("../src/screens/song/recorder", () => ({
+  __esModule: true,
+  default: (props: any) =>
+    props.renderTrigger({
+      recording: false,
+      busy: false,
+      time: "0:00",
+      onPress: jest.fn()
+    })
+}));
 import ReorderableChord from "../src/screens/play/reorderable-chord";
 jest.mock("../src/screens/play/reorderable-chord", () => ({
   __esModule: true,
@@ -38,6 +53,8 @@ import {
 } from "../src/screens/tuner/guitar-layout";
 import { performanceAudio } from "../src/components/performance-audio";
 import { warmGuitar } from "../src/components/guitar-audio";
+import { selectedChordShape } from "../src/components/acoustic-player";
+import { guitarMidi } from "../src/screens/song/chords";
 import {
   emptyTablature,
   normalizeTablature,
@@ -264,6 +281,54 @@ afterEach(async () => {
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
+
+const chordName = (label: string, family: string) =>
+  /^[A-G]#?/.test(label) && label.replace(/^[A-G]#?/, "") === family;
+
+test.each([
+  ["7", [0, 4, 7, 10]],
+  ["m7", [0, 3, 7, 10]],
+  ["maj7", [0, 4, 7, 11]],
+  ["sus2", [0, 2, 7]],
+  ["sus4", [0, 5, 7]],
+  ["5", [0, 7]]
+] as const)(
+  "adding E%s selects a playable fingering with the right intervals",
+  async (family, intervals) => {
+    await render();
+    const press = async (label: string) => {
+      await act(async () => {
+        screen!.root
+          .findAll(
+            (node) =>
+              node.props.accessibilityLabel === label &&
+              typeof node.props.onPress === "function"
+          )[0]
+          .props.onPress();
+      });
+    };
+    await press("AddChord");
+    await press(family);
+    expect(
+      screen!.root
+        .findAllByType(Action)
+        .filter((node) => chordName(node.props.label, family))
+    ).toHaveLength(12);
+    await press(`E${family}`);
+    expect(
+      screen!.root.findAll(
+        (node) =>
+          node.props.accessibilityLabel === `E${family}` &&
+          node.props.accessibilityState?.selected
+      )
+    ).not.toHaveLength(0);
+    const pitches = selectedChordShape(`E${family}`).frets.flatMap(
+      (fret, string) =>
+        fret === null ? [] : [(guitarMidi[string] + fret - 4) % 12]
+    );
+    expect([...new Set(pitches)].sort((a, b) => a - b)).toEqual([...intervals]);
+  }
+);
 
 test("removing a chord directly preserves the selected chord when an earlier chip is deleted", async () => {
   await render();
@@ -1387,4 +1452,73 @@ test("dragging a chord changes the visible order while preserving the selected c
     );
   expect(afterDeletion).toEqual(["G", "Em", "C"]);
   expect(button("G").props.accessibilityState.selected).toBe(true);
+});
+
+test("the Play recording control offers audio and note recording", async () => {
+  await render();
+  for (const label of [
+    "AutoChords",
+    "PlayRecord",
+    "Metronome",
+    "80 BPM, PlayPattern"
+  ]) {
+    const control = screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+    expect(StyleSheet.flatten(control.props.style)).toEqual(
+      expect.objectContaining({ width: 44, height: 44, borderRadius: 22 })
+    );
+  }
+  const button = screen!.root.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "PlayRecord" &&
+      typeof node.props.onPress === "function"
+  )[0];
+  expect(button).toBeDefined();
+  await act(async () => button.props.onPress());
+  const actions = screen!.root.findAllByType(Action);
+  expect(actions.some((node) => node.props.label === "PlayRecordAudio")).toBe(
+    true
+  );
+  expect(actions.some((node) => node.props.label === "PlayRecordTabs")).toBe(
+    true
+  );
+  await act(async () =>
+    actions
+      .find((node) => node.props.label === "PlayRecordAudio")!
+      .props.onPress()
+  );
+  expect(playRecordingsSong).toHaveBeenCalledWith("PlayRecordingsTitle");
+  expect(screen!.root.findByType(SongRecorder).props).toMatchObject({
+    songId: 70,
+    open: true
+  });
+});
+
+test("microphone recording explicitly locks virtual string playback and restores it after stopping", async () => {
+  await render();
+  const button = screen!.root.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "PlayRecord" &&
+      typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => button.props.onPress());
+  await act(async () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "PlayRecordAudio")!
+      .props.onPress()
+  );
+  await act(async () =>
+    screen!.root.findByType(SongRecorder).props.onRecordingChange(true)
+  );
+  await pluck(1);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  await act(async () =>
+    screen!.root.findByType(SongRecorder).props.onRecordingChange(false)
+  );
+  await pluck(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalled();
 });

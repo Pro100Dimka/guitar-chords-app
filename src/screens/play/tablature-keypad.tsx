@@ -1,11 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React from "react";
 import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -17,7 +15,6 @@ export const TABLATURE_KEYPAD_WIDTH = 174;
 export const TABLATURE_KEYPAD_TAB_WIDTH = 44;
 export const TABLATURE_KEYPAD_EXPANDED_WIDTH =
   TABLATURE_KEYPAD_WIDTH + TABLATURE_KEYPAD_TAB_WIDTH;
-
 export type TablatureKeypadKey = number | "delete" | "next";
 interface Props {
   expanded: boolean;
@@ -27,10 +24,13 @@ interface Props {
   canDelete: boolean;
   canAdvance: boolean;
   onKey: (key: TablatureKeypadKey) => void;
+  recentFrets?: number[];
+  onRecent?: (fret: number) => void;
+  onPaste?: () => void;
 }
 const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, "next"] as const;
 
-/** Reserve score space once per toggle; animate only the native drawer track. */
+/** Overlay keyboard: opening it never narrows or reflows the score. */
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
   onToggle,
@@ -38,274 +38,158 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
   disabled,
   canDelete,
   canAdvance,
-  onKey
+  onKey,
+  recentFrets = [],
+  onRecent,
+  onPaste
 }: Props) {
   const { t } = useTranslation();
-  const [progress] = useState(() => new Animated.Value(expanded ? 1 : 0));
-  const [reduceMotion, setReduceMotion] = useState(true);
-  const [retained, setRetained] = useState(expanded);
-  const [panelHeight, setPanelHeight] = useState(0);
-  const transition = useRef(0);
-  const fullExtent = expanded || retained;
-  const slide = useMemo(
-    () =>
-      progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [TABLATURE_KEYPAD_WIDTH, 0]
-      }),
-    [progress]
-  );
-
-  useEffect(() => {
-    let mounted = true;
-    let changed = false;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .catch(() => true)
-      .then((value) => {
-        if (mounted && !changed) setReduceMotion(value);
-      });
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      (value) => {
-        changed = true;
-        if (mounted) setReduceMotion(value);
-      }
-    );
-    return () => {
-      mounted = false;
-      subscription.remove();
-    };
-  }, []);
-
-  useEffect(() => {
-    const sequence = ++transition.current;
-    if (expanded) setRetained(true);
-    progress.stopAnimation();
-    const finish = () => {
-      if (sequence === transition.current && !expanded) setRetained(false);
-    };
-    if (reduceMotion) {
-      progress.setValue(expanded ? 1 : 0);
-      finish();
-      return () => {
-        transition.current = sequence + 1;
-      };
-    }
-    const animation = Animated.timing(progress, {
-      toValue: expanded ? 1 : 0,
-      duration: 180,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true
-    });
-    animation.start(({ finished }) => {
-      if (finished) finish();
-    });
-    return () => {
-      transition.current = sequence + 1;
-      animation.stop();
-    };
-  }, [expanded, progress, reduceMotion]);
-
+  const { height } = useWindowDimensions();
+  if (!expanded) return null;
   return (
-    <View
-      pointerEvents="box-none"
-      style={[
-        styles.dock,
-        {
-          width: fullExtent
-            ? TABLATURE_KEYPAD_EXPANDED_WIDTH
-            : TABLATURE_KEYPAD_TAB_WIDTH
-        }
-      ]}
-    >
-      <Animated.View
-        pointerEvents="box-none"
-        style={[
-          styles.track,
-          {
-            // Retain layout space through the exit, then release it once.
-            transform: [{ translateX: slide }]
-          }
-        ]}
-      >
-        <View pointerEvents="box-none" style={styles.rail}>
+    <View style={[styles.dock, { maxHeight: Math.min(330, height * 0.48) }]}>
+      <View style={styles.heading}>
+        <Text style={styles.caption}>{caption}</Text>
+        {onPaste && (
           <Pressable
-            accessible
             accessibilityRole="button"
-            accessibilityLabel={t(expanded ? "TabHideKeypad" : "TabShowKeypad")}
-            accessibilityState={{ expanded }}
-            onPress={onToggle}
-            style={({ pressed }) => [styles.tab, pressed && styles.pressed]}
+            accessibilityLabel={t("TabPasteNotes")}
+            onPress={onPaste}
+            style={styles.close}
           >
             <MaterialCommunityIcons
-              accessible={false}
-              name={expanded ? "chevron-right" : "chevron-left"}
-              size={20}
+              name="content-paste"
+              size={22}
               color={palette.glass.accent}
             />
-            <View pointerEvents="none" style={styles.verticalLabel}>
-              <Text
-                accessible={false}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.7}
-                style={styles.tabText}
-              >
-                {t("TabFret")}
-              </Text>
-            </View>
           </Pressable>
-        </View>
-        <Animated.View
-          pointerEvents={expanded ? "auto" : "none"}
-          accessibilityElementsHidden={!expanded}
-          importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
-          style={[styles.panel, { opacity: progress }]}
-          onLayout={(event) => setPanelHeight(event.nativeEvent.layout.height)}
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("TabHideKeypad")}
+          onPress={onToggle}
+          style={styles.close}
         >
-          {fullExtent && (
-            <ScrollView
-              bounces={false}
-              contentContainerStyle={styles.content}
-              showsVerticalScrollIndicator={false}
-            >
-              <Text numberOfLines={1} style={styles.caption}>
-                {caption}
-              </Text>
-              <View style={styles.grid}>
-                {keys.map((key) => {
-                  const unavailable =
-                    !expanded ||
-                    disabled ||
-                    (key === "delete" && !canDelete) ||
-                    (key === "next" && !canAdvance);
-                  return (
-                    <Pressable
-                      key={key}
-                      accessible
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        typeof key === "number"
-                          ? `${t("TabFret")}: ${key}`
-                          : t(
-                              key === "delete"
-                                ? "TabDeleteNote"
-                                : "TabNextPosition"
-                            )
-                      }
-                      accessibilityState={{ disabled: unavailable }}
-                      disabled={unavailable}
-                      onPress={() => {
-                        if (!unavailable) onKey(key);
-                      }}
-                      style={({ pressed }) => [
-                        styles.key,
-                        panelHeight > 0 && {
-                          minHeight: Math.max(
-                            28,
-                            Math.min(44, (panelHeight - 50) / 4)
-                          )
-                        },
-                        pressed && styles.pressed,
-                        unavailable && styles.disabled
-                      ]}
-                    >
-                      {typeof key === "number" ? (
-                        <Text accessible={false} style={styles.digit}>
-                          {key}
-                        </Text>
-                      ) : (
-                        <MaterialCommunityIcons
-                          accessible={false}
-                          name={
-                            key === "delete"
-                              ? "backspace-outline"
-                              : "arrow-right"
-                          }
-                          size={22}
-                          color={palette.glass.accent}
-                        />
-                      )}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </ScrollView>
-          )}
-        </Animated.View>
-      </Animated.View>
+          <MaterialCommunityIcons
+            name="keyboard-close"
+            size={23}
+            color={palette.glass.accent}
+          />
+        </Pressable>
+      </View>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        {!!recentFrets.length && (
+          <View style={styles.recent}>
+            <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
+            {recentFrets.map((fret) => (
+              <Pressable
+                key={fret}
+                disabled={disabled}
+                accessibilityRole="button"
+                accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
+                onPress={() => onRecent?.(fret)}
+                style={styles.recentKey}
+              >
+                <Text style={styles.digit}>{fret}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        <View style={styles.grid}>
+          {keys.map((key) => {
+            const unavailable =
+              disabled ||
+              (key === "delete" && !canDelete) ||
+              (key === "next" && !canAdvance);
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  typeof key === "number"
+                    ? `${t("TabFret")}: ${key}`
+                    : t(key === "delete" ? "TabDeleteNote" : "TabNextPosition")
+                }
+                accessibilityState={{ disabled: unavailable }}
+                disabled={unavailable}
+                onPress={() => onKey(key)}
+                style={({ pressed }) => [
+                  styles.key,
+                  pressed && styles.pressed,
+                  unavailable && styles.disabled
+                ]}
+              >
+                {typeof key === "number" ? (
+                  <Text style={styles.digit}>{key}</Text>
+                ) : (
+                  <MaterialCommunityIcons
+                    name={
+                      key === "delete" ? "backspace-outline" : "arrow-right"
+                    }
+                    size={22}
+                    color={palette.glass.accent}
+                  />
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      </ScrollView>
     </View>
   );
 });
-
 const styles = StyleSheet.create({
-  dock: { alignSelf: "stretch", flexShrink: 0, overflow: "hidden" },
-  track: {
+  dock: {
     position: "absolute",
-    right: 0,
-    top: 0,
-    bottom: 0,
-    width: TABLATURE_KEYPAD_EXPANDED_WIDTH,
-    flexDirection: "row"
-  },
-  rail: {
-    width: TABLATURE_KEYPAD_TAB_WIDTH,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  tab: {
-    width: TABLATURE_KEYPAD_TAB_WIDTH,
-    minHeight: 120,
-    paddingVertical: 8,
-    gap: 4,
-    alignItems: "center",
-    justifyContent: "center",
-    borderTopLeftRadius: 12,
-    borderBottomLeftRadius: 12,
+    bottom: 4,
+    left: 8,
+    right: 8,
+    zIndex: 10,
+    elevation: 16,
+    borderRadius: 18,
     borderWidth: 1,
-    borderRightWidth: 0,
     borderColor: palette.glass.edge,
-    backgroundColor: palette.glass.control
+    backgroundColor: palette.glass.header,
+    overflow: "hidden"
   },
-  verticalLabel: {
-    width: 24,
-    height: 76,
+  heading: {
+    minHeight: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: 12,
+    justifyContent: "space-between"
+  },
+  caption: { fontSize: 11, color: palette.glass.muted, flexShrink: 1 },
+  close: {
+    width: 44,
+    height: 40,
     alignItems: "center",
     justifyContent: "center"
   },
-  tabText: {
-    width: 80,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "600",
-    color: palette.glass.accent,
-    textAlign: "center",
-    transform: [{ rotate: "-90deg" }]
-  },
-  panel: {
-    width: TABLATURE_KEYPAD_WIDTH,
-    borderLeftWidth: 1,
-    borderLeftColor: palette.glass.edge,
-    backgroundColor: palette.glass.control
-  },
-  content: { flexGrow: 1, padding: 8, gap: 6 },
-  caption: {
-    fontSize: 11,
-    color: palette.glass.muted,
-    textAlign: "center"
-  },
-  grid: {
-    flexGrow: 1,
+  content: { padding: 8, paddingTop: 0, gap: 8 },
+  recent: {
     flexDirection: "row",
     flexWrap: "wrap",
-    alignContent: "stretch",
-    gap: 4
+    alignItems: "center",
+    gap: 6
   },
+  recentKey: {
+    minWidth: 38,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+    backgroundColor: palette.glass.cell
+  },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
   key: {
     width: "31%",
     minHeight: 44,
     flexGrow: 1,
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: palette.glass.edge,
     backgroundColor: palette.paper.background,
