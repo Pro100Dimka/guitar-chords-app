@@ -11,6 +11,7 @@ import {
 import type { Purchase, PurchaseIOS } from "react-native-iap";
 import Support, {
   SUPPORT_PRODUCT,
+  SUPPORT_PRODUCTS,
   useSupport
 } from "../src/components/support";
 import { Action } from "../src/screens/song/tools";
@@ -20,9 +21,7 @@ jest.mock("react-native-iap", () => ({
     mockCallbacks = options;
     return {
       connected: true,
-      products: mockAvailable
-        ? [{ id: "freetune_support", displayPrice: "€1.99" }]
-        : [],
+      products: mockAvailable ? mockProducts : [],
       requestPurchase: mockRequestPurchase,
       fetchProducts: mockFetchProducts,
       reconnect: mockReconnect
@@ -47,6 +46,7 @@ jest.mock("react-native-safe-area-context", () => ({
 
 let mockCallbacks: NonNullable<Parameters<typeof useIAP>[0]>;
 let mockAvailable = true;
+let mockProducts = [{ id: "freetune_support", displayPrice: "€1.99" }];
 let mockTranslate: (key: string) => string = String;
 let screen: Renderer.ReactTestRenderer;
 const mockRequestPurchase = jest.fn();
@@ -73,6 +73,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.replaceProperty(Platform, "OS", "android");
   mockAvailable = true;
+  mockProducts = [{ id: "freetune_support", displayPrice: "€1.99" }];
   mockTranslate = String;
   useSupport.setState({ visible: true });
   jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -93,6 +94,62 @@ const payButton = () =>
   screen.root
     .findAllByType(Action)
     .find((node) => node.props.label.includes("€1.99"))!;
+
+test.each(SUPPORT_PRODUCTS)(
+  "iOS purchases the chosen support amount: %s",
+  async (id) => {
+    jest.replaceProperty(Platform, "OS", "ios");
+    mockProducts = SUPPORT_PRODUCTS.map((productId, index) => ({
+      id: productId,
+      displayPrice: `localized-price-${index}`
+    })).reverse();
+    await open();
+    expect(mockFetchProducts).toHaveBeenCalledWith({
+      skus: SUPPORT_PRODUCTS,
+      type: "in-app"
+    });
+    const choices = () =>
+      screen.root
+        .findAllByType(Action)
+        .filter((node) => node.props.label.startsWith("localized-price-"));
+    expect(choices().map((node) => node.props.label)).toEqual(
+      SUPPORT_PRODUCTS.map((_, index) => `localized-price-${index}`)
+    );
+    await act(async () =>
+      choices()[SUPPORT_PRODUCTS.indexOf(id)].props.onPress()
+    );
+    expect(mockRequestPurchase).toHaveBeenCalledWith({
+      type: "in-app",
+      request: { apple: { sku: id }, google: { skus: [id] } }
+    });
+    expect(choices().every((node) => node.props.disabled)).toBe(true);
+    await act(async () =>
+      mockCallbacks.onPurchaseSuccess!({ ...iosPurchase, productId: id })
+    );
+    expect(finishTransaction).toHaveBeenCalledWith({
+      purchase: { ...iosPurchase, productId: id },
+      isConsumable: true
+    });
+    expect(choices().every((node) => !node.props.disabled)).toBe(true);
+  }
+);
+
+test("iOS shows only available store amounts and ignores unrelated pending purchases", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  jest
+    .mocked(getPendingTransactionsIOS)
+    .mockResolvedValue([
+      { ...iosPurchase, productId: "another_product", purchaseState: "pending" }
+    ]);
+  await open();
+  expect(
+    screen.root
+      .findAllByType(Action)
+      .filter((node) => node.props.label === "€1.99")
+  ).toHaveLength(1);
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+});
 
 test("Android pending token and purchased order ID share one transaction lifecycle", async () => {
   await open();
@@ -384,13 +441,17 @@ test("Android explicit retry unlocks a deferred request only after the store con
   await act(async () => payButton().props.onPress());
   expect(payButton().props.disabled).toBe(true);
   const retry = () =>
-    screen.root.findAllByType(Action).find((node) => node.props.label === "Retry")!;
-  jest.mocked(getAvailablePurchases).mockRejectedValueOnce(new Error("offline"));
+    screen.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "Retry")!;
+  jest
+    .mocked(getAvailablePurchases)
+    .mockRejectedValueOnce(new Error("offline"));
   await act(async () => retry().props.onPress());
   expect(payButton().props.disabled).toBe(true);
-  jest.mocked(getAvailablePurchases).mockResolvedValueOnce([
-    { ...purchase, purchaseState: "pending" }
-  ]);
+  jest
+    .mocked(getAvailablePurchases)
+    .mockResolvedValueOnce([{ ...purchase, purchaseState: "pending" }]);
   await act(async () => retry().props.onPress());
   expect(payButton().props.disabled).toBe(true);
   await act(async () => retry().props.onPress());

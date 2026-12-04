@@ -6,7 +6,8 @@ import {
   Image,
   Platform,
   StyleSheet,
-  useWindowDimensions
+  useWindowDimensions,
+  View
 } from "react-native";
 import Text from "./styled-text";
 import { useTranslation } from "react-i18next";
@@ -22,6 +23,16 @@ import {
 import { Action, Sheet, styles } from "../screens/song/tools";
 
 export const SUPPORT_PRODUCT = "freetune_support";
+export const SUPPORT_PRODUCTS = [
+  SUPPORT_PRODUCT,
+  "freetune_support_499",
+  "freetune_support_999",
+  "freetune_support_2499",
+  "freetune_support_4999",
+  "freetune_support_9999"
+];
+const supportProducts = () =>
+  Platform.OS === "ios" ? SUPPORT_PRODUCTS : [SUPPORT_PRODUCT];
 export const useSupport = create(() => ({ visible: false }));
 const purchaseErrors: Record<string, string> = {
   [ErrorCode.UserCancelled]: "",
@@ -61,7 +72,7 @@ export default function Support() {
   }, []);
   const complete = useCallback(
     async (purchase: Purchase) => {
-      if (purchase.productId !== SUPPORT_PRODUCT) return;
+      if (!supportProducts().includes(purchase.productId)) return;
       const id = purchaseKey(purchase);
       if (completed.current.has(id)) return;
       const current = processing.current.get(id);
@@ -105,7 +116,10 @@ export default function Support() {
       onPurchaseError: (error) => showPurchaseError(error.code),
       onError: () => setStatus("SupportUnavailable")
     });
-  const product = products.find((item) => item.id === SUPPORT_PRODUCT);
+  const availableProducts = supportProducts().flatMap((id) => {
+    const product = products.find((item) => item.id === id);
+    return product ? [product] : [];
+  });
   const refresh = useCallback(() => {
     if (refreshOperation.current) return refreshOperation.current;
     const task = (async () => {
@@ -117,7 +131,7 @@ export default function Support() {
           setStatus("SupportUnavailable");
           return false;
         }
-        await fetchProducts({ skus: [SUPPORT_PRODUCT], type: "in-app" });
+        await fetchProducts({ skus: supportProducts(), type: "in-app" });
         const storePurchases = await (Platform.OS === "ios"
           ? getPendingTransactionsIOS()
           : getAvailablePurchases());
@@ -133,7 +147,7 @@ export default function Support() {
           storePurchases
             .filter(
               (item) =>
-                item.productId === SUPPORT_PRODUCT &&
+                supportProducts().includes(item.productId) &&
                 item.purchaseState !== "purchased" &&
                 !completed.current.has(purchaseKey(item)) &&
                 !processing.current.has(purchaseKey(item))
@@ -189,7 +203,7 @@ export default function Support() {
       updateState(Platform.OS === "ios" ? "SupportRetryPermission" : "");
     }
   };
-  const purchase = async () => {
+  const purchase = async (productId: string) => {
     if (
       busy ||
       pending ||
@@ -199,7 +213,7 @@ export default function Support() {
       unfinished.current.size ||
       deferred.current ||
       pendingPurchases.current.size ||
-      !product ||
+      !availableProducts.some((item) => item.id === productId) ||
       !connected
     )
       return;
@@ -210,8 +224,8 @@ export default function Support() {
       await requestPurchase({
         type: "in-app",
         request: {
-          apple: { sku: SUPPORT_PRODUCT },
-          google: { skus: [SUPPORT_PRODUCT] }
+          apple: { sku: productId },
+          google: { skus: [productId] }
         }
       });
     } catch (error) {
@@ -226,7 +240,8 @@ export default function Support() {
     }
   };
   const { height } = useWindowDimensions();
-  const feedback = product && status === "SupportUnavailable" ? "" : status;
+  const feedback =
+    availableProducts.length && status === "SupportUnavailable" ? "" : status;
   const message = feedback || (busy || pending ? "SupportPending" : "");
   if (!visible) return null;
   return (
@@ -243,18 +258,22 @@ export default function Support() {
         ]}
       />
       <Text style={supportStyles.intro}>{t("SupportHint")}</Text>
-      {product && (
-        <Action
-          glass
-          primary
-          label={`${t("SupportDeveloper")} · ${product.displayPrice}`}
-          disabled={busy || pending || !connected}
-          onPress={() => void purchase()}
-        />
-      )}
+      <View style={supportStyles.amounts}>
+        {availableProducts.map((product) => (
+          <Action
+            key={product.id}
+            glass
+            label={product.displayPrice}
+            accessibilityLabel={`${t("SupportDeveloper")} · ${product.displayPrice}`}
+            style={supportStyles.amount}
+            disabled={busy || pending || !connected}
+            onPress={() => void purchase(product.id)}
+          />
+        ))}
+      </View>
       {!!message && <Text style={styles.glassText}>{t(message)}</Text>}
       {!busy &&
-        (!product ||
+        (!availableProducts.length ||
           !connected ||
           pending ||
           ["SupportError", "SupportFinishError"].includes(status)) && (
@@ -265,6 +284,13 @@ export default function Support() {
 }
 
 const supportStyles = StyleSheet.create({
+  amounts: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    justifyContent: "center"
+  },
+  amount: { minWidth: "30%", flexGrow: 1, flexBasis: "30%" },
   intro: {
     color: palette.glass.ink,
     fontSize: 17,
