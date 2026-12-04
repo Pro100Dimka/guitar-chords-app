@@ -1373,4 +1373,18 @@ test("dragging a chord changes the visible order while preserving the selected c
   expect(button("G").props.accessibilityState.selected).toBe(true);
   await act(async () => button("Delete Am").props.onPress());
   expect(button("G").props.accessibilityState.selected).toBe(true);
+  const remaining = screen!.root.findAllByType(ReorderableChord);
+  await act(async () => remaining[0].props.onStart(0));
+  await act(async () => remaining[0].props.onDrop(1000));
+  await act(async () => remaining[0].props.onFinish());
+  const afterDeletion = screen!.root
+    .findAllByType(ReorderableChord)
+    .map(
+      (chip) =>
+        chip.findAll(
+          (node) => typeof node.props.accessibilityHint === "string"
+        )[0].props.accessibilityLabel
+    );
+  expect(afterDeletion).toEqual(["G", "Em", "C"]);
+  expect(button("G").props.accessibilityState.selected).toBe(true);
 });

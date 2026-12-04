@@ -149,9 +149,9 @@ export default function PlayGuitar() {
     (translation: number) => {
       const drag = chordDrag.current;
       if (!drag) return;
-      const centers = chordFrames.current.map(
-        (frame) => frame.x + frame.width / 2
-      );
+      const centers = chordFrames.current
+        .slice(0, reorderCurrent.current.progression.length)
+        .map((frame) => frame.x + frame.width / 2);
       const to = chordDropIndex(
         centers,
         drag.from,
