@@ -14,6 +14,14 @@ on:
         description: Build an unsigned iPhone archive and IPA for signing
         type: boolean
         default: false
+      device_debug:
+        description: Build a separate FreeTune Dev iPhone app for Metro (requires device_ipa)
+        type: boolean
+        default: false
+      metro_host:
+        description: Local Metro address for FreeTune Dev (host:port)
+        type: string
+        default: ''
       refresh_lock:
         description: Resolve native dependencies and upload updated lockfiles
         type: boolean
@@ -47,11 +55,13 @@ jobs:
         id: native-context
         env:
           DEVICE_IPA: ${{ inputs.device_ipa }}
+          DEVICE_DEBUG: ${{ inputs.device_debug }}
           NATIVE_INPUT_HASH: ${{ hashFiles('package.json', 'package-lock.json', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock', '.github/workflows/ios-application.yml') }}
         run: |
           set -euo pipefail
           if [ "$DEVICE_IPA" = 'true' ]; then
             mode=iphoneos-Release
+            if [ "$DEVICE_DEBUG" = 'true' ]; then mode=iphoneos-Debug; fi
             sdk=iphoneos
           else
             mode=iphonesimulator-Debug
@@ -167,15 +177,24 @@ jobs:
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
+        env:
+          METRO_HOST: ${{ inputs.metro_host }}
         run: |
           set -euo pipefail
+          configuration=Release
+          extra_settings=()
+          if [ '${{ inputs.device_debug }}' = 'true' ]; then
+            configuration=Debug
+            extra_settings+=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
+          fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
-            -configuration Release -sdk iphoneos \
+            -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            "${extra_settings[@]}" \
             archive > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
@@ -183,11 +202,29 @@ jobs:
             }
           app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           test -d "$app"
-          test -s "$app/main.jsbundle"
+          if [ '${{ inputs.device_debug }}' != 'true' ]; then test -s "$app/main.jsbundle"; fi
           test -s "$app/PrivacyInfo.xcprivacy"
           test -s "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM/Contents/Resources/DWARF/freetune"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.freetune
+          expected_bundle=com.freetune
+          if [ '${{ inputs.device_debug }}' = 'true' ]; then expected_bundle=com.freetune.dev; fi
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "$expected_bundle"
+          if [ '${{ inputs.device_debug }}' = 'true' ]; then
+            python3 - "$app/Info.plist" <<'PY'
+          import os, plistlib, re, sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          host = os.environ['METRO_HOST']
+          assert re.fullmatch(r'[A-Za-z0-9.-]+:[0-9]{1,5}', host), 'Supply Metro host:port'
+          assert 1 <= int(host.rsplit(':', 1)[1]) <= 65535
+          info = plistlib.loads(path.read_bytes())
+          info['CFBundleDisplayName'] = 'FreeTune Dev'
+          info['FreeTuneMetroHost'] = host
+          info['NSLocalNetworkUsageDescription'] = 'Connect to your computer to preview FreeTune changes during development.'
+          info['NSAppTransportSecurity']['NSAllowsArbitraryLoads'] = True
+          path.write_bytes(plistlib.dumps(info))
+          PY
+          fi
           xcrun lipo "$app/freetune" -verify_arch arm64
           xcrun vtool -show-build "$app/freetune" | tee "$RUNNER_TEMP/ios-device-platform.txt"
           grep -Eq 'platform IOS$' "$RUNNER_TEMP/ios-device-platform.txt"
