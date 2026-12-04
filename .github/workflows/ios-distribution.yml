@@ -10,6 +10,10 @@ on:
         description: Validate and upload the signed IPA to App Store Connect
         type: boolean
         default: false
+      device_preview:
+        description: Sign a FreeTune Dev Debug archive for the registered iPhone; never upload
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -57,9 +61,17 @@ jobs:
           APPSTORE_CERTIFICATE_BASE64: ${{ secrets.APPSTORE_CERTIFICATE_BASE64 }}
           APPSTORE_CERTIFICATE_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATE_PASSWORD }}
           APPSTORE_APP_PROFILE_BASE64: ${{ secrets.APPSTORE_APP_PROFILE_BASE64 }}
+          PREVIEW_APP_PROFILE_BASE64: ${{ secrets.PREVIEW_APP_PROFILE_BASE64 }}
+          DEVICE_PREVIEW: ${{ inputs.device_preview }}
+          UPLOAD_TO_APP_STORE: ${{ inputs.upload_to_app_store }}
         run: |
           set -euo pipefail
           umask 077
+          if [ "$DEVICE_PREVIEW" = 'true' ]; then
+            test "$UPLOAD_TO_APP_STORE" != 'true'
+            APPSTORE_APP_PROFILE_BASE64="$PREVIEW_APP_PROFILE_BASE64"
+            export APPSTORE_APP_PROFILE_BASE64
+          fi
           for secret in APPSTORE_CERTIFICATE_BASE64 APPSTORE_CERTIFICATE_PASSWORD APPSTORE_APP_PROFILE_BASE64; do
             test -n "${!secret}" || { echo "Missing signing secret: $secret" >&2; exit 1; }
           done
@@ -77,7 +89,7 @@ jobs:
           grep -Fx "source=$SOURCE_COMMIT" "$RUNNER_TEMP/source-archive/ios-release-manifest.txt"
           ditto -x -k "$RUNNER_TEMP/source-archive/FreeTune-unsigned-archive.zip" "$RUNNER_TEMP"
           archive="$RUNNER_TEMP/FreeTune.xcarchive"
-          test -s "$archive/Products/Applications/freetune.app/main.jsbundle"
+          if [ "$DEVICE_PREVIEW" != 'true' ]; then test -s "$archive/Products/Applications/freetune.app/main.jsbundle"; fi
           printf '%s' "$APPSTORE_CERTIFICATE_BASE64" | base64 --decode > "$signing/distribution.p12"
           keychain_password=$(openssl rand -hex 32)
           security create-keychain -p "$keychain_password" "$keychain"
@@ -92,9 +104,14 @@ jobs:
           root = Path(os.environ['RUNNER_TEMP'])
           signing = root / 'freetune-signing'
           team = 'UDM787462L'
+          preview = os.environ['DEVICE_PREVIEW'] == 'true'
+          bundle_id = 'com.freetune.dev' if preview else 'com.freetune'
+          app_info = plistlib.loads((root / 'FreeTune.xcarchive/Products/Applications/freetune.app/Info.plist').read_bytes())
+          assert app_info['CFBundleIdentifier'] == bundle_id
+          assert bool(app_info.get('FreeTuneMetroHost')) == preview
           profiles = {}
           for bundle, secret in {
-              'com.freetune': 'APPSTORE_APP_PROFILE_BASE64',
+              bundle_id: 'APPSTORE_APP_PROFILE_BASE64',
           }.items():
               data = base64.b64decode(os.environ[secret], validate=True)
               source = signing / (bundle + '.mobileprovision')
@@ -104,7 +121,11 @@ jobs:
               assert profile['TeamIdentifier'] == [team]
               assert entitlements['application-identifier'] == team + '.' + bundle
               assert not entitlements.get('get-task-allow')
-              assert not profile.get('ProvisionedDevices') and not profile.get('ProvisionsAllDevices')
+              assert not profile.get('ProvisionsAllDevices')
+              if preview:
+                  assert '00008120-000265883A98201E' in profile.get('ProvisionedDevices', [])
+              else:
+                  assert not profile.get('ProvisionedDevices')
               assert profile['ExpirationDate'] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
               identifier = profile['UUID']
               assert str(uuid.UUID(identifier)) == identifier.lower()
@@ -115,7 +136,7 @@ jobs:
                   with (signing / 'installed-profiles.txt').open('a') as installed:
                       installed.write(str(target) + '\n')
                   target.write_bytes(data)
-          options = dict(method='app-store-connect', destination='export', signingStyle='manual',
+          options = dict(method='release-testing' if preview else 'app-store-connect', destination='export', signingStyle='manual',
                          teamID=team, signingCertificate='Apple Distribution', provisioningProfiles=profiles,
                          manageAppVersionAndBuildNumber=False, stripSwiftSymbols=True, uploadSymbols=True)
           (signing / 'ExportOptions.plist').write_bytes(plistlib.dumps(options))
@@ -132,13 +153,18 @@ jobs:
           codesign --verify --deep --strict "$app"
           codesign -dv "$app" 2>&1 | grep -Fx 'TeamIdentifier=UDM787462L'
           mkdir -p "$RUNNER_TEMP/distribution"
-          cp "${ipas[0]}" "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa"
+          if [ "$DEVICE_PREVIEW" = 'true' ]; then
+            ipa_name=FreeTune-Dev.ipa
+          else
+            ipa_name=FreeTune-AppStore.ipa
+          fi
+          cp "${ipas[0]}" "$RUNNER_TEMP/distribution/$ipa_name"
           cp "$RUNNER_TEMP/source-archive/ios-release-manifest.txt" "$RUNNER_TEMP/distribution/source-manifest.txt"
           {
             echo "source=$SOURCE_COMMIT"
             echo "archive_run=$ARCHIVE_RUN_ID"
-            echo 'signing=Apple Distribution; store upload and processing not performed'
-            shasum -a 256 "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa"
+            echo "signing=Apple Distribution; preview=$DEVICE_PREVIEW; store upload and processing not performed"
+            shasum -a 256 "$RUNNER_TEMP/distribution/$ipa_name"
           } > "$RUNNER_TEMP/distribution/distribution-manifest.txt"
       - uses: actions/upload-artifact@v4
         with:
@@ -146,7 +172,7 @@ jobs:
           path: ${{ runner.temp }}/distribution
           retention-days: 7
       - name: Validate and upload to App Store Connect
-        if: ${{ inputs.upload_to_app_store }}
+        if: ${{ inputs.upload_to_app_store && !inputs.device_preview }}
         env:
           APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
           APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
