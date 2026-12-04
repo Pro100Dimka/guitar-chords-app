@@ -182,10 +182,10 @@ jobs:
         run: |
           set -euo pipefail
           configuration=Release
-          extra_settings=()
+          extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune)
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
-            extra_settings+=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
+            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
           fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
