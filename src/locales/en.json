@@ -690,6 +690,17 @@
       ],
       "tip": "Bluetooth can add audible delay. Compare with the phone speaker or wired headphones; startup preparation can also take time.",
       "keywords": "sound delay latency quiet volume bluetooth string chord"
+    },
+    "localImport": {
+      "title": "Import your own song from Music",
+      "summary": "Estimate chords and accompaniment, then add an editable lyric draft.",
+      "steps": [
+        "In Library, tap + and choose Recognize.",
+        "On first use, allow online lyrics and choose a local, unprotected song from Music. Allow Music library access when requested.",
+        "Wait for chord, rhythm and lyric analysis. Review the result, open the editor and save your changes."
+      ],
+      "tip": "Apple Music subscription tracks are protected and cannot be analyzed. Audio for optional lyrics is processed online without retention. Revoke permission in Settings > Privacy. Chord and rhythm estimates stay on the device; if lyrics fail, the chord draft remains available.",
+      "keywords": "Music import recognition local audio lyrics chords rhythm consent DRM"
     }
   },
   "GuideTitle": "User guide",

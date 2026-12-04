@@ -82,6 +82,7 @@ const allArticles: {
     icon: "microphone",
     picture: "recognize"
   },
+  { id: "localImport", section: "library", icon: "music-note-plus" },
   {
     id: "editing",
     section: "library",
@@ -118,9 +119,11 @@ const allArticles: {
   { id: "noMic", section: "help", icon: "microphone-off" },
   { id: "noSound", section: "help", icon: "volume-off" }
 ];
-const articles = allArticles.filter(
-  (article) =>
-    Platform.OS === "android" || !["recognize", "noLyrics"].includes(article.id)
+const articles = allArticles.filter((article) =>
+  article.id === "localImport"
+    ? Platform.OS === "ios"
+    : Platform.OS === "android" ||
+      !["recognize", "noLyrics"].includes(article.id)
 );
 const normalize = (value: string) =>
   value
@@ -324,7 +327,13 @@ export default function Guide() {
           </Text>
           {articles
             .filter((article) =>
-              ["recognize", "chords", "takes", "noLyrics"].includes(article.id)
+              [
+                "recognize",
+                "localImport",
+                "chords",
+                "takes",
+                "noLyrics"
+              ].includes(article.id)
             )
             .map(row)}
         </>
