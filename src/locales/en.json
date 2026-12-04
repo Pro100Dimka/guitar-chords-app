@@ -475,7 +475,7 @@
         "Use the filter button to choose All, Recent or Favourites.",
         "Hold a song card to open its menu: add/remove favourite or delete. Tap normally to open it."
       ],
-      "tip": "The library search looks through saved songs. Use + and recognition to identify a new recording.",
+      "tip": "Library search finds saved songs. Use + to add your own lyrics and chords.",
       "keywords": "library search filters recent favourites hold delete"
     },
     "reading": {
@@ -652,7 +652,7 @@
   "GuideEnlarge": "Enlarge screen illustration",
   "GuideScreenshot": "On screen · enlarge",
   "GuideScreenshotHint": "Interface illustration. The language and content on your screen may differ.",
-  "GuideAndroidOnly": "Microphone recognition is available on iPhone and Android.",
+  "GuideAndroidOnly": "Microphone song recognition is available on Android.",
   "GuideBackHint": "To return to the guide, tap Guide in the bottom menu.",
   "GuideRelated": "You might also need",
   "GuideSections": {
@@ -666,11 +666,11 @@
   },
   "GuideSectionHints": {
     "tuner": "Strings, chromatic mode and tunings.",
-    "library": "Add manually or identify with the microphone.",
+    "library": "Add your songs and find them in your library.",
     "playing": "Chords, scrolling, strumming and changes.",
     "recording": "Record, listen and export.",
     "data": "Backups and privacy.",
-    "help": "Microphone, sound and lyric searches."
+    "help": "Microphone and sound troubleshooting."
   },
   "GuideOpen": {
     "tuner": "Open tuner",
