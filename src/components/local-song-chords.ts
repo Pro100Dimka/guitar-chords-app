@@ -2,18 +2,23 @@ import { NativeModules, Platform } from "react-native";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
+import { theoryChordDraft } from "./chord-theory";
 
 export interface ChordSegment {
   start: number;
   end: number;
   chord: string;
   confidence: number;
+  observedChord?: string;
+  theoryAdjusted?: boolean;
 }
 export interface LocalSongChords {
   title: string;
   artist: string;
   duration: number;
   segments: ChordSegment[];
+  key?: string | null;
+  observedSegments?: ChordSegment[];
 }
 interface SelectedSong {
   token: string;
@@ -47,7 +52,7 @@ const chordPattern =
 
 export function decodeLocalChords(
   value: unknown
-): Pick<LocalSongChords, "duration" | "segments"> {
+): Pick<LocalSongChords, "duration" | "segments" | "key"> {
   if (
     !record(value) ||
     value.engine !== "chroma-v2" ||
@@ -84,7 +89,11 @@ export function decodeLocalChords(
       confidence: segment.confidence
     };
   });
-  return { duration, segments };
+  const key =
+    typeof value.key === "string" && /^[A-G]#?m?$/.test(value.key)
+      ? value.key
+      : null;
+  return { duration, segments, key };
 }
 
 let active: { cancelled: boolean } | undefined;
@@ -123,8 +132,13 @@ export async function recognizeLocalSong(
     onPhase("analyzing");
     const result = decodeLocalChords(await engine.analyzeFile(selected.uri));
     if (job.cancelled) throw new Error("Cancelled");
+    const segments = theoryChordDraft(result.segments, result.key ?? null);
     return {
       ...result,
+      segments,
+      observedSegments: segments.some((segment) => segment.theoryAdjusted)
+        ? result.segments
+        : undefined,
       title: selected.title.slice(0, songFieldLimits.title),
       artist: selected.artist.slice(0, songFieldLimits.band_name)
     };

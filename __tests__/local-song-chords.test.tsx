@@ -230,3 +230,29 @@ test("an unknown-only chart offers another song instead of saving invented chord
       .some((node) => node.props.label === "LocalChordsChoose")
   ).toBe(true);
 });
+
+test("the key-aware preview can restore raw estimates before opening the editor", async () => {
+  analyzer.analyzeFile.mockResolvedValueOnce({
+    ...result,
+    key: "Am",
+    segments: [
+      { start: 0, end: 1.5, chord: "Em7", confidence: 0.45 },
+      { start: 1.5, end: 3, chord: "Em7", confidence: 0.45 },
+      { start: 3, end: 4, chord: "Esus4", confidence: 0.45 }
+    ]
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  const action = (label: string) =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === label)!;
+  expect(action("LocalChordsUseObserved")).toBeDefined();
+  await act(async () => action("LocalChordsUseObserved").props.onPress());
+  await act(async () => action("LocalChordsEdit").props.onPress());
+  expect(edit).toHaveBeenCalledWith(
+    expect.objectContaining({ content: expect.stringContaining("[Esus4]") })
+  );
+});
