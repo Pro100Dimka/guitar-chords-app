@@ -112,7 +112,7 @@ jobs:
     if: >-
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -123,6 +123,10 @@ jobs:
           cache-bin: false
       - name: Production iOS recognition and cancellation
         run: python3 test-ios-recognition.py
+      - name: Offline chord decoder and model tests
+        run: cargo test --release --locked --lib --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
+      - name: Production Swift local chord analysis with real WAV and AAC
+        run: python3 test-ios-offline-chords.py
       - name: Production Swift pitch methods
         run: python3 test-ios-pitch.py
       - name: Production Swift capture route guards (fixtures)
