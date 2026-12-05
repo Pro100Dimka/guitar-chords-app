@@ -46,7 +46,7 @@ android {
         applicationId "com.freetune"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 26
+        versionCode 27
         versionName "1.0.1"
     }
     signingConfigs {
