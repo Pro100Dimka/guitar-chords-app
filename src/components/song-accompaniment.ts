@@ -1,5 +1,7 @@
 import { allRhythms } from "./accompaniment-patterns.ts";
 import { selectedChordShape } from "./acoustic-player";
+import type { ChordSegment } from "./local-song-chords";
+import type { LyricWord } from "./song-lyrics";
 
 /** A best-effort accompaniment, not a transcription of the original guitar. */
 export interface AccompanimentSection {
@@ -20,13 +22,18 @@ interface Attack {
   notes: number;
   pitches: number[];
   strings?: { string: number; midi: number }[];
+  root?: number;
 }
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-function attacksFrom(value: unknown, duration: number): Attack[] {
+function attacksFrom(
+  value: unknown,
+  duration: number,
+  maxAttackSpan = 0.045
+): Attack[] {
   if (
     !object(value) ||
     value.noteEventsVersion !== 1 ||
@@ -67,7 +74,7 @@ function attacksFrom(value: unknown, duration: number): Attack[] {
   let pitches = new Set<number>();
   for (const note of notes) {
     const last = attacks[attacks.length - 1];
-    if (last && note.time - last.time <= 0.045) {
+    if (last && note.time - last.time <= maxAttackSpan) {
       pitches.add(note.midi);
       last.notes = pitches.size;
       last.pitches = [...pitches];
@@ -118,9 +125,188 @@ function attacksFrom(value: unknown, duration: number): Attack[] {
         );
       }
       attack.strings = voicings.get(segment.chord);
+      attack.root = chordRoot(segment.chord);
     }
   }
   return attacks;
+}
+
+const rootPitchClasses = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B"
+];
+function chordRoot(chord: string) {
+  return rootPitchClasses.indexOf(chord.match(/^[A-G]#?/)?.[0] ?? "");
+}
+
+/** Confirm skipped harmony against repeated transitions and pitched audio. */
+export function recoverRecurringChordChanges(
+  raw: unknown,
+  segments: ChordSegment[],
+  duration: number
+): ChordSegment[] {
+  const attacks = attacksFrom(raw, duration);
+  if (!attacks.length) return segments;
+  const recurring = new Map<string, Map<number, string[]>>();
+  for (let i = 1; i + 1 < segments.length; i++) {
+    const [before, middle, after] = segments.slice(i - 1, i + 2);
+    const root = chordRoot(middle.chord);
+    if (
+      root < 0 ||
+      root === chordRoot(before.chord) ||
+      root === chordRoot(after.chord) ||
+      middle.end - middle.start < 0.35 ||
+      middle.end - middle.start > 2 ||
+      middle.confidence < 0.45 ||
+      Math.abs(before.end - middle.start) > 0.001 ||
+      Math.abs(middle.end - after.start) > 0.001
+    )
+      continue;
+    const key = `${before.chord}|${after.chord}`;
+    const choices = recurring.get(key) ?? new Map<number, string[]>();
+    choices.set(root, [...(choices.get(root) ?? []), middle.chord]);
+    recurring.set(key, choices);
+  }
+  const result: ChordSegment[] = [];
+  for (const after of segments) {
+    const before = result.at(-1);
+    if (
+      !before ||
+      after.confidence >= 0.55 ||
+      Math.abs(before.end - after.start) > 0.001 ||
+      after.end - after.start < 0.65
+    ) {
+      result.push({ ...after });
+      continue;
+    }
+    const options = recurring.get(`${before.chord}|${after.chord}`);
+    const confirmed = [...(options ?? [])].filter(
+      ([, labels]) => labels.length >= 3
+    );
+    const [root, labels] = confirmed[0] ?? [-1, []];
+    const label = labels.find((chord) => /^[A-G]#?m?$/.test(chord));
+    if (confirmed.length !== 1 || !label) {
+      result.push({ ...after });
+      continue;
+    }
+    const incoming = chordRoot(after.chord);
+    const lowRoot = (attack: Attack, pitchClass: number) =>
+      attack.pitches.some((pitch) => pitch <= 55 && pitch % 12 === pitchClass);
+    const fifth = (root + 7) % 12;
+    const start = attacks.find(
+      ({ time, weight, pitches }) =>
+        time > before.start + 0.1 &&
+        time >= after.start - 0.1 &&
+        time <= after.start + 0.35 &&
+        weight >= 0.65 &&
+        pitches.some((pitch) => pitch <= 55 && pitch % 12 === root)
+    );
+    const end =
+      start &&
+      attacks.find(
+        (attack) =>
+          attack.time >= start.time + 0.45 &&
+          attack.time <= Math.min(after.end + 0.02, start.time + 1.5) &&
+          lowRoot(attack, incoming) &&
+          attack.pitches.some((pitch) =>
+            [3, 4, 7].includes((pitch - incoming + 120) % 12)
+          )
+      );
+    if (
+      !start ||
+      !end ||
+      !attacks.some(
+        ({ time, pitches }) =>
+          time >= start.time &&
+          time < end.time &&
+          pitches.some((pitch) => pitch % 12 === fifth)
+      )
+    ) {
+      result.push({ ...after });
+      continue;
+    }
+    const boundary = Math.min(end.time, after.end);
+    before.end = start.time;
+    result.push({
+      start: start.time,
+      end: boundary,
+      chord: label,
+      confidence: Math.min(after.confidence, 0.45),
+      observedChord: after.chord,
+      theoryAdjusted: true
+    });
+    if (boundary < after.end - 0.001)
+      result.push({ ...after, start: boundary });
+  }
+  return result;
+}
+
+/** Resolve precise harmonic attacks separately from the lyric timestamps. */
+export function refineChordChangesNearEstimatedWords(
+  raw: unknown,
+  segments: ChordSegment[],
+  words: readonly LyricWord[],
+  duration: number
+): ChordSegment[] {
+  const estimated = words.filter((word) => word.timingEstimated);
+  if (!estimated.length) return segments;
+  const attacks = attacksFrom(raw, duration);
+  if (!attacks.length) return segments;
+  const result = segments.map((segment) => ({ ...segment }));
+  for (let index = 1; index < result.length; index++) {
+    const before = result[index - 1];
+    const after = result[index];
+    const incoming = chordRoot(after.chord);
+    const outgoing = chordRoot(before.chord);
+    const boundary = after.start;
+    if (
+      incoming < 0 ||
+      outgoing < 0 ||
+      incoming === outgoing ||
+      Math.abs(before.end - boundary) > 0.001 ||
+      !estimated.some(
+        (word) => word.start - 0.35 <= boundary && word.end + 0.35 >= boundary
+      )
+    )
+      continue;
+    const third = after.chord.includes("sus2")
+      ? 2
+      : after.chord.includes("sus4")
+        ? 5
+        : /[A-G]#?(?:m(?!aj)|dim)/.test(after.chord)
+          ? 3
+          : 4;
+    const fifth = after.chord.includes("aug")
+      ? 8
+      : after.chord.includes("dim")
+        ? 6
+        : 7;
+    const candidates = attacks.filter(
+      ({ time, weight, pitches }) =>
+        Math.abs(time - boundary) <= 0.33 &&
+        time - before.start >= 0.16 &&
+        after.end - time >= 0.16 &&
+        weight >= 0.65 &&
+        Math.min(...pitches) <= 55 &&
+        Math.min(...pitches) % 12 === incoming &&
+        pitches.some((midi) => [third, fifth].includes((midi - incoming) % 12))
+    );
+    if (candidates.length !== 1) continue;
+    const [{ time }] = candidates;
+    before.end = time;
+    after.start = time;
+  }
+  return result;
 }
 
 function expectedPitch(attack: Attack, symbol: string): number | undefined {
@@ -139,7 +325,7 @@ function expectedPitch(attack: Attack, symbol: string): number | undefined {
 }
 
 function pitchMatch(attack: Attack, midi: number | undefined): number {
-  if (midi === undefined) return 0;
+  if (midi === undefined || attack.pitches.length > 2) return 0;
   return Math.max(
     0,
     ...attack.pitches.map((pitch) =>
@@ -148,31 +334,52 @@ function pitchMatch(attack: Attack, midi: number | undefined): number {
   );
 }
 
-type Candidate = AccompanimentSection & { score: number };
+type Candidate = AccompanimentSection & { score: number; chordFit: number };
 
 function choose(
   attacks: Attack[],
   start: number,
   end: number,
-  tempo: number
+  tempo: number,
+  partialStrum?: string | true
 ): Candidate[] {
   const local = attacks.filter((a) => a.time >= start && a.time < end);
   if (local.length < 4) return [];
   // Missing model notes are NOT evidence of fingerpicking. Only positive
   // harmonic clusters support strumming; picking needs a repeating pitch order.
-  const stacked =
-    local.filter(
-      (a) =>
-        a.pitches.filter((pitch) =>
-          a.strings?.some(
-            (note) => note.midi === pitch || Math.abs(note.midi - pitch) === 12
-          )
-        ).length >= 3
-    ).length / local.length;
+  const chordAttacks = local.map((attack) => {
+    const classes = new Set(
+      attack.pitches
+        .filter((pitch) =>
+          attack.strings?.some((note) => note.midi % 12 === pitch % 12)
+        )
+        .map((pitch) => pitch % 12)
+    );
+    // Distorted guitar often plays a root/fifth power chord. Repeated
+    // octaves of a single bass note still count as only one pitch class.
+    const root = attack.root ?? -1;
+    return (
+      classes.size >= (partialStrum ? 2 : 3) ||
+      (root >= 0 && classes.has(root) && classes.has((root + 7) % 12))
+    );
+  });
+  const stacked = chordAttacks.filter(Boolean).length / local.length;
+  const chordWeight = local.reduce(
+    (sum, attack, index) => sum + (chordAttacks[index] ? attack.weight : 0),
+    0
+  );
   const candidates: Candidate[] = [];
   for (const preset of allRhythms) {
     let winner: Candidate | undefined;
     const kind = preset.id.startsWith("pick-") ? "picking" : "strum";
+    if (
+      partialStrum &&
+      (kind !== "strum" ||
+        (typeof partialStrum === "string" && preset.id !== partialStrum))
+    )
+      continue;
+    if (kind === "strum" && (stacked < 0.12 || local.length * stacked < 5))
+      continue;
     const step = 60 / tempo / preset.division;
     const cycle = step * preset.pattern.length;
     const mask = [...preset.pattern].map((symbol) => symbol !== "-");
@@ -197,6 +404,7 @@ function choose(
     for (let offset = 0; offset < preset.pattern.length * 4; offset++) {
       const phase = (offset * step) / 4;
       const observed = new Float32Array(bins + preset.pattern.length + 2);
+      const observedChords = new Float32Array(observed.length);
       const pitched = new Float32Array(observed.length);
       const baseline = new Float32Array(observed.length);
       let matched = 0,
@@ -208,6 +416,8 @@ function choose(
         total += attack.weight;
         if (index < 0 || error > tolerance) continue;
         const support = attack.weight * (1 - (0.5 * error) / tolerance);
+        if (chordAttacks[attackIndex])
+          observedChords[index] = Math.max(observedChords[index], support);
         if (support > observed[index]) {
           observed[index] = support;
           pitched[index] =
@@ -222,7 +432,15 @@ function choose(
         matchedPitch = 0,
         chancePitch = 0,
         restSlots = 0,
-        restSupport = 0;
+        restSupport = 0,
+        chordSupport = 0;
+      const subdivisions = new Float32Array(
+        kind === "strum" && preset.division > 2
+          ? preset.division === 4
+            ? 2
+            : 3
+          : 1
+      );
       for (
         let i = 0;
         i < observed.length && phase + i * step < end - start;
@@ -231,14 +449,24 @@ function choose(
         if (mask[i % mask.length]) {
           expected++;
           supported += observed[i];
+          subdivisions[i % subdivisions.length] += observed[i];
           matched += observed[i];
           matchedPitch += pitched[i];
           chancePitch += baseline[i];
+          chordSupport += observedChords[i];
         } else {
           restSlots++;
           restSupport += observed[i];
         }
       }
+      // A finer preset needs attacks on more than one subdivision lane.
+      // Otherwise an eighth-note pulse can appear to support a gallop just
+      // because both put attacks on the same eighths.
+      if (
+        subdivisions.length > 1 &&
+        matched - Math.max(...subdivisions) < Math.max(1.1, matched * 0.12)
+      )
+        continue;
       const precision = matched / Math.max(0.001, total);
       const recall = supported / Math.max(1, expected);
       const fit =
@@ -248,19 +476,29 @@ function choose(
       // bass/string order must beat the same pitches in an unrelated order.
       const sequenceLift =
         (matchedPitch - chancePitch) / Math.max(0.001, matched);
+      if (
+        kind === "picking" &&
+        (sequenceLift < 0.045 || matchedPitch / Math.max(0.001, matched) < 0.4)
+      )
+        continue;
       // A preset with rests should benefit when the recorded attacks
       // actually avoid those slots, especially in syncopated passages.
       const contrast = restSlots
         ? Math.max(0, recall - restSupport / restSlots)
         : 0;
+      // Judge chord attacks against both the strokes and rests. A sparse
+      // preset should not win merely by putting several attacks on a beat.
+      const chordFit =
+        (2 * chordSupport) / Math.max(0.001, chordWeight + expected);
       const score =
         fit +
-        (kind === "strum" ? 0.1 * contrast : 0) -
+        (kind === "strum" ? 0.1 * contrast + 0.25 * chordFit : 0) -
         0.06 * density +
         (kind === "picking" ? 0.5 * (sequenceLift - 0.1) : 0.12 * stacked);
       if (!winner || score > winner.score + 1e-9) {
         winner = {
           score,
+          chordFit,
           start,
           end,
           preset: preset.id,
@@ -310,23 +548,22 @@ function stablePassage(rows: Candidate[][]): AccompanimentSection[] {
   let index = scores.indexOf(Math.max(...scores));
   const path: AccompanimentSection[] = [];
   for (let row = rows.length - 1; row >= 0; row--) {
-    const { score: _, ...section } = rows[row][index];
-    path.push(section);
+    const { start, end, preset, kind, fit, phase } = rows[row][index];
+    path.push({ start, end, preset, kind, fit, phase });
     index = parents[row][index];
   }
   return path.reverse();
 }
 
-/** A stock pattern must match several independent passages before it can
- * accompany windows where vocals and percussion obscure individual strokes. */
+/** Require repeatable support among windows with chord attacks. Picking
+ * windows do not count against a strum heard elsewhere in the song. */
 function approximateStrum(rows: Candidate[][]): string | undefined {
-  const usable = rows.filter((row) =>
-    row.some((candidate) => candidate.fit >= 0.34)
-  );
+  const usable = rows
+    .map((row) => row.filter((candidate) => candidate.kind === "strum"))
+    .filter((row) => row.some((candidate) => candidate.fit >= 0.34));
   if (usable.length < 3) return;
   const scores = new Map<string, { sum: number; support: number }>();
-  for (const candidates of usable) {
-    const strums = candidates.filter((candidate) => candidate.kind === "strum");
+  for (const strums of usable) {
     const best = Math.max(...strums.map((candidate) => candidate.score));
     for (const candidate of strums) {
       const score = scores.get(candidate.preset) ?? { sum: 0, support: 0 };
@@ -376,16 +613,162 @@ function* accompanimentWork(
     rows.push(choose(attacks, start, end, tempo));
     yield;
   }
-  const fallback = approximateStrum(rows);
-  for (const row of rows) {
-    const reliable = row.filter((candidate) => candidate.fit >= 0.56);
+  const stereo = value.stereoNoteEvidence;
+  const stereoAttacks =
+    object(stereo) && stereo.noteEventsTruncated !== true
+      ? attacksFrom({ ...stereo, segments: value.segments }, duration)
+      : [];
+  const stereoRows: (Candidate | undefined)[] = [];
+  const stereoSupport = new Map<string, number>();
+  if (stereoAttacks.length >= 8) {
+    const fineStrums = new Set(
+      allRhythms.filter((preset) => preset.division === 4).map(({ id }) => id)
+    );
+    for (const [index, row] of rows.entries()) {
+      const start = index * window;
+      const best = choose(
+        stereoAttacks,
+        start,
+        Math.min(duration, start + window),
+        tempo,
+        true
+      ).sort((a, b) => b.score - a.score)[0];
+      if (
+        best &&
+        fineStrums.has(best.preset) &&
+        best.fit >= 0.4 &&
+        best.chordFit >= 0.2 &&
+        row.some(
+          (candidate) =>
+            candidate.preset === best.preset && candidate.chordFit >= 0.15
+        )
+      ) {
+        stereoRows[index] = best;
+        stereoSupport.set(
+          best.preset,
+          (stereoSupport.get(best.preset) ?? 0) + 1
+        );
+      }
+      yield;
+    }
+  }
+  let fallback = approximateStrum(rows);
+  if (!fallback) {
+    // The same chord shape can be partly masked in several sections. Assess
+    // those sections together before accepting any recurring strum.
+    const partialRows: Candidate[][] = [];
+    for (let start = 0; start < duration; start += window) {
+      const end = Math.min(duration, start + window);
+      partialRows.push(
+        choose(attacks, start, end, tempo, true).filter(
+          (candidate) => candidate.chordFit >= 0.15
+        )
+      );
+      yield;
+    }
+    fallback = approximateStrum(partialRows);
+  }
+  const reliableRows = rows.map((row) => {
+    const harmonic = row
+      .filter(
+        (candidate) =>
+          candidate.kind === "strum" &&
+          candidate.fit >= 0.45 &&
+          candidate.chordFit >= 0.24 &&
+          candidate.score >= 0.63
+      )
+      .sort((a, b) => b.score - a.score);
+    const preferred = harmonic[0];
+    // A chord-based pattern with consistent rests can be more faithful than
+    // a denser preset whose raw fit includes percussion or sung note onsets.
+    return preferred
+      ? harmonic.filter(
+          (candidate) => preferred.score - candidate.score <= 0.045
+        )
+      : row.filter((candidate) => candidate.fit >= 0.56);
+  });
+  let wideAttacks: Attack[] | undefined;
+  for (const [index, row] of rows.entries()) {
+    const reliable = reliableRows[index];
+    const neighbors = [
+      ...(reliableRows[index - 1] ?? []),
+      ...(reliableRows[index + 1] ?? [])
+    ].filter((candidate) => candidate.kind === "picking");
+    const bestNeighborPicking = Math.max(
+      ...neighbors.map((candidate) => candidate.score)
+    );
+    const picking = row.filter((candidate) => candidate.kind === "picking");
+    const bestPicking = Math.max(
+      ...picking.map((candidate) => candidate.score)
+    );
+    const continuedPicking = picking.filter(
+      (candidate) =>
+        candidate.fit >= 0.45 &&
+        bestPicking - candidate.score <= 0.08 &&
+        neighbors.some(
+          (neighbor) =>
+            neighbor.score === bestNeighborPicking &&
+            neighbor.preset === candidate.preset
+        )
+    );
     const approximate = row.find((candidate) => candidate.preset === fallback);
-    if (reliable.length) passage.push(reliable);
-    else if (approximate && approximate.fit >= 0.27)
+    const stereoStrum = stereoRows[index];
+    if (
+      stereoStrum &&
+      (stereoSupport.get(stereoStrum.preset) ?? 0) >= 3 &&
+      !reliable.some((candidate) => candidate.kind === "picking") &&
+      !continuedPicking.length
+    )
+      passage.push([stereoStrum]);
+    else if (reliable.length) passage.push(reliable);
+    else if (continuedPicking.length) passage.push(continuedPicking);
+    else if (
+      approximate &&
+      approximate.fit >= 0.27 &&
+      approximate.chordFit >= 0.15
+    )
       passage.push([approximate]);
     else {
-      windows.push(...stablePassage(passage));
-      passage = [];
+      // A separated or masked guitar can leave just two notes of a stroke.
+      // Use dyads only to corroborate a strum already established elsewhere;
+      // they cannot establish a new pattern or replace a picking passage.
+      const start = index * window;
+      const end = Math.min(duration, start + window);
+      const recover = (from: number, to: number) =>
+        choose(attacks, from, to, tempo, fallback).find(
+          (candidate) => candidate.fit >= 0.34 && candidate.chordFit >= 0.18
+        );
+      let partial = fallback && !approximate ? recover(start, end) : undefined;
+      if (
+        !partial &&
+        fallback &&
+        !picking.some((candidate) => candidate.fit >= 0.45)
+      ) {
+        // A slower sweep can span more time than the grouping used for
+        // picking. Only use that evidence to fill gaps in an established strum.
+        wideAttacks ??= attacksFrom(value, duration, 0.065);
+        partial = choose(wideAttacks, start, end, tempo, fallback).find(
+          (candidate) => candidate.fit >= 0.4 && candidate.chordFit >= 0.19
+        );
+      }
+      if (partial) passage.push([partial]);
+      else if (fallback && end - start >= window * 0.95) {
+        // A break or transition can dilute an otherwise clear half-window.
+        const middle = (start + end) / 2;
+        for (const candidate of [
+          recover(start, middle),
+          recover(middle, end)
+        ]) {
+          if (candidate) passage.push([candidate]);
+          else {
+            windows.push(...stablePassage(passage));
+            passage = [];
+          }
+        }
+      } else {
+        windows.push(...stablePassage(passage));
+        passage = [];
+      }
     }
     yield;
   }
@@ -415,6 +798,38 @@ export function inferSongAccompaniment(
   let step = work.next();
   while (!step.done) step = work.next();
   return step.value;
+}
+
+/** A second harmonic analysis can confirm a known pattern where the mix
+ * describes the bass or vocals better than the instrument playing the rhythm. */
+export function supplementSongAccompaniment(
+  primary: SongAccompaniment,
+  secondary: SongAccompaniment | undefined
+): SongAccompaniment {
+  if (!secondary || secondary.tempo !== primary.tempo) return primary;
+  const known = new Set(primary.sections.map((section) => section.preset));
+  const minimum = 240 / primary.tempo;
+  const additions: AccompanimentSection[] = [];
+  for (const candidate of secondary.sections) {
+    if (!known.has(candidate.preset)) continue;
+    let start = candidate.start;
+    for (const section of primary.sections) {
+      if (section.end <= start) continue;
+      if (section.start >= candidate.end) break;
+      if (section.start - start >= minimum - 0.001)
+        additions.push({ ...candidate, start, end: section.start });
+      start = section.end;
+    }
+    if (candidate.end - start >= minimum - 0.001)
+      additions.push({ ...candidate, start });
+  }
+  if (!additions.length) return primary;
+  return {
+    ...primary,
+    sections: [...primary.sections, ...additions].sort(
+      (a, b) => a.start - b.start
+    )
+  };
 }
 
 /** Yield between local windows so cancel/back/navigation remain responsive. */

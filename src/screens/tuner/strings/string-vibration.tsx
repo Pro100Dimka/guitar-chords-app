@@ -16,7 +16,7 @@ import {
   Skia,
   usePathInterpolation
 } from "@shopify/react-native-skia";
-import { FC, useEffect, useMemo } from "react";
+import { FC, memo, useEffect, useMemo } from "react";
 import { StringWithVibrationProps } from "@/@interfaces";
 const effect = Skia.RuntimeEffect.Make(`
   uniform float thickness;
@@ -40,6 +40,7 @@ const effect = Skia.RuntimeEffect.Make(`
     return half4(clamp(color, 0.0, 1.0), 1.0);
   }
 `);
+const vibrationRange = [0, 1];
 
 const getStringPath = (
   x: number,
@@ -78,7 +79,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   const pluckAmplitude = useSharedValue(0);
   const lastPluck = useSharedValue(0);
   const oscillating = useSharedValue(false);
-  const [path1, path2] = useMemo(
+  const paths = useMemo(
     () => [
       getStringPath(x, top, bottom, -Math.min(9, 4 + thickness), topX),
       getStringPath(x, top, bottom, Math.min(9, 4 + thickness), topX)
@@ -116,7 +117,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
         }
         progress.value = withRepeat(
           withTiming(1, {
-            duration: Math.max(35, 70 - index * 6),
+            duration: 112 - index * 8,
             easing: Easing.inOut(Easing.sin),
             reduceMotion: ReduceMotion.Never
           }),
@@ -162,7 +163,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
     bottom,
     amplitude: (vibration.value * 2 - 1) * Math.min(9, 4 + thickness)
   }));
-  const animatedPath = usePathInterpolation(vibration, [0, 1], [path1, path2]);
+  const animatedPath = usePathInterpolation(vibration, vibrationRange, paths);
   return (
     <>
       <Path
@@ -178,4 +179,4 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   );
 };
 
-export default StringWithVibration;
+export default memo(StringWithVibration);

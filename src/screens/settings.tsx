@@ -15,7 +15,7 @@ import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { changeLanguage, langs, languages } from "../locales";
+import { changeLanguage, langs, languageName, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
@@ -172,7 +172,9 @@ const Settings: React.FC = () => {
             {
               icon: "translate",
               title: t("language"),
-              value: t(i18n.language),
+              value: t(i18n.language, {
+                defaultValue: languageName(i18n.language)
+              }),
               hint: t("SettingsLanguageHint"),
               onPress: () => {
                 setLanguageQuery("");

@@ -36,7 +36,6 @@ import {
   TextInput,
   useWindowDimensions
 } from "react-native";
-import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { calibratedNote, signalLevels } from "./chromatic-signal";
 import Text from "../../components/styled-text";
@@ -53,7 +52,10 @@ import { useTranslation } from "react-i18next";
 import palette from "../../theme/palette";
 import { TunerReadyContext } from "../../components/startup";
 
-const Tuner: FC<{ active: boolean }> = ({ active }) => {
+const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
+  active,
+  visible = true
+}) => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
@@ -88,6 +90,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   const [referenceNote, setReferenceNote] = useState("A");
   const [referencePlaying, setReferencePlaying] = useState(false);
   const pendingPreview = useRef<AbortController | null>(null);
+  const referenceWarmup = useRef<AbortController | null>(null);
   const referenceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined
   );
@@ -280,11 +283,17 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   useEffect(() => {
     if (!active || !painted) return;
     const controller = new AbortController();
+    referenceWarmup.current = controller;
     const notes = isChromatic
       ? [((chromaticOctave ?? 4) + 1) * 12 + noteNames.indexOf(referenceNote)]
       : (strings ?? []).map(
           (string) => (string.octave + 1) * 12 + noteNames.indexOf(string.name)
         );
+    const selectedIndex = usePreferences.getState().stringIndex ?? 0;
+    if (!isChromatic && selectedIndex > 0 && selectedIndex < notes.length) {
+      const [selectedMidi] = notes.splice(selectedIndex, 1);
+      notes.unshift(selectedMidi);
+    }
     const timer = setTimeout(async () => {
       try {
         for (const midi of notes) {
@@ -299,10 +308,12 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
         if (!controller.signal.aborted)
           console.warn("Tuner reference preparation failed", error);
       }
-    }, 80);
+    }, 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (referenceWarmup.current === controller)
+        referenceWarmup.current = null;
     };
   }, [
     strings,
@@ -544,6 +555,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       440,
       preview.signal
     );
+    referenceWarmup.current?.abort();
     usePreferences.getState().update({ stringIndex: index, autoDetect: false });
   };
   const tapGesture = Gesture.Tap().onBegin((e) => {
@@ -595,7 +607,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   }, []);
   useEffect(() => {
     stopReference();
-  }, [chromaticOctave, stopReference]);
+  }, [chromaticOctave, tuning, customTuning, stopReference]);
   const playReference = () => {
     if (referencePlaying) {
       stopReference();
@@ -613,6 +625,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       tunerReference,
       preview.signal
     );
+    referenceWarmup.current?.abort();
     setReferencePlaying(true);
     referenceTimer.current = setTimeout(stopReference, 3100);
   };
@@ -642,6 +655,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       }}
     >
       <GuitarSurface
+        hidden={!visible}
         artwork={guitar.artwork}
         chromatic={isChromatic}
         topInset={insets.top}
@@ -799,11 +813,6 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
                   }
                 ]}
               >
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={palette.chromatic.controlFace}
-                  style={StyleSheet.absoluteFillObject}
-                />
                 <View style={styles.referenceContent}>
                   {noteNames.map((name) => (
                     <Pressable
@@ -861,24 +870,13 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
                   }
                 ]}
               >
-                <LinearGradient
-                  colors={[
-                    palette.gold.rimLight,
-                    palette.gold.rimShade,
-                    palette.glass.control,
-                    palette.gold.center
-                  ]}
-                  locations={[0, 0.12, 0.5, 1]}
-                  style={StyleSheet.absoluteFillObject}
-                />
-                <View pointerEvents="none" style={styles.octaveInset} />
                 <Text style={styles.octaveLabel}>
                   {t("OctaveButton", { value: chromaticOctave ?? t("Auto") })}
                 </Text>
                 <MaterialCommunityIcons
                   name="chevron-down"
                   size={18}
-                  color={palette.gold.top}
+                  color={palette.playPanel.highlight}
                 />
               </Pressable>
             </View>
@@ -919,7 +917,8 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       </View>
       {chooseOctave && (
         <Sheet
-          musical
+          compact
+          maxWidth={380}
           title={t("ChooseOctave")}
           onClose={() => setChooseOctave(false)}
         >
@@ -944,7 +943,8 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       )}
       {chooseCalibration && (
         <Sheet
-          musical
+          compact
+          maxWidth={380}
           title={t("TunerCalibration")}
           onClose={() => setChooseCalibration(false)}
         >
@@ -1022,10 +1022,9 @@ const styles = StyleSheet.create({
   accessibleString: { position: "absolute", top: 15, height: 50 },
   referenceOptions: {
     position: "absolute",
-    borderRadius: 24,
+    borderRadius: 20,
     overflow: "hidden",
-    borderWidth: 1,
-    borderColor: palette.playPanel.edge
+    backgroundColor: palette.playPanel.background
   },
   referenceContent: { padding: 7, flexDirection: "row" },
   referenceNote: {
@@ -1074,20 +1073,15 @@ const styles = StyleSheet.create({
     gap: 6,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: palette.glass.control,
+    backgroundColor: palette.playPanel.background,
     borderWidth: 1,
-    borderColor: palette.glass.edge
+    borderColor: palette.playPanel.edge
   },
-  octaveInset: {
-    position: "absolute",
-    top: 1,
-    bottom: 1,
-    left: 1,
-    right: 1,
-    borderRadius: 27,
-    backgroundColor: palette.glass.control
+  octaveLabel: {
+    color: palette.playPanel.highlight,
+    fontSize: 15,
+    fontWeight: "600"
   },
-  octaveLabel: { color: palette.gold.top, fontSize: 15, fontWeight: "600" },
   octaveHint: { color: palette.glass.muted, fontSize: 16, lineHeight: 24 },
   octaveChoices: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   octaveChoice: { width: "47%" },

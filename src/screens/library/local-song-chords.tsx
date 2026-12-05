@@ -87,7 +87,12 @@ export default function LocalSongChords({
         return;
       }
       onEdit(
-        localChordDraft(next, t("LocalChordsUntitled"), t("LocalChordsPart")),
+        localChordDraft(
+          next,
+          t("LocalChordsUntitled"),
+          t("LocalChordsPart"),
+          t("LocalChordsIntro")
+        ),
         next.lyricsError
       );
     } catch (failure) {
@@ -199,7 +204,7 @@ export default function LocalSongChords({
       {error === "MusicPermissionDenied" && (
         <Action
           glass
-          label={t("Settings")}
+          label={t("settings")}
           onPress={() => void Linking.openSettings().catch(() => {})}
         />
       )}

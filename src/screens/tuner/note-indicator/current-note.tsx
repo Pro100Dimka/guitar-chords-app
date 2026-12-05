@@ -1,4 +1,4 @@
-import React, { FC, useEffect } from "react";
+import React, { FC, useEffect, useMemo } from "react";
 import {
   BlurMask,
   Circle,
@@ -13,6 +13,7 @@ import {
   Text,
   useFont,
   interpolateColors,
+  usePathValue,
   vec
 } from "@shopify/react-native-skia";
 import {
@@ -189,31 +190,37 @@ const CurrentNote: FC<{
   const waveTransform = useDerivedValue(() => [
     { scaleY: 0.1 + 0.9 * level.value }
   ]);
-  const liveWave = useDerivedValue(() => {
-    if (!signal) return waveform;
-    const path = Skia.Path.Make();
-    const values = signal.value;
-    values.forEach((value, index) => {
-      const x = 296.92 + (index * 654) / Math.max(1, values.length - 1);
-      if (values.length === 32) {
-        path.moveTo(x, 900);
-        path.lineTo(x, 900 - value * 130);
-      } else {
-        if (index === 0) path.moveTo(x, 855 - value * 84);
-        else path.lineTo(x, 855 - value * 84);
-      }
-    });
-    return path;
-  });
+  const liveWave = usePathValue(
+    (path) => {
+      "worklet";
+      if (!signal) return;
+      const values = signal.value;
+      values.forEach((value, index) => {
+        const x = 296.92 + (index * 654) / Math.max(1, values.length - 1);
+        if (values.length === 32) {
+          path.moveTo(x, 900);
+          path.lineTo(x, 900 - value * 130);
+        } else {
+          if (index === 0) path.moveTo(x, 855 - value * 84);
+          else path.lineTo(x, 855 - value * 84);
+        }
+      });
+    },
+    signal ? undefined : waveform
+  );
   const fillClip = useDerivedValue(() => ({
     x: 148,
     y: 148 + 952 * (1 - fill.value),
     width: 952,
     height: 952 * fill.value
   }));
+  const { x: holeX, y: holeY, width: holeWidth, height: holeHeight } = hole;
+  const holeClip = useMemo(() => {
+    const path = Skia.Path.Make();
+    path.addOval({ x: holeX, y: holeY, width: holeWidth, height: holeHeight });
+    return path;
+  }, [holeX, holeY, holeWidth, holeHeight]);
   if (!noteFont || !octaveFont || !frequencyFont) return null;
-  const holeClip = Skia.Path.Make();
-  holeClip.addOval(hole);
   return (
     <Group clip={holeClip}>
       <Oval {...hole} color="#020303" />

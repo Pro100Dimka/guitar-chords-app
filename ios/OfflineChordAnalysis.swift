@@ -102,13 +102,30 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
     guard duration <= 900 else { throw error("AudioTooLong") }
     guard duration >= 1 else { throw error("AudioTooShort") }
     guard let analyzer = freetune_chords_new() else { throw error("AudioAnalysisFailed") }
-    defer { freetune_chords_free(analyzer) }
+    let sideAnalyzer = format.channelCount == 2 ? freetune_chords_new() : nil
+    defer {
+      freetune_chords_free(analyzer)
+      if let sideAnalyzer = sideAnalyzer { freetune_chords_free(sideAnalyzer) }
+    }
     let stream = ChordPCMStream(rate: format.sampleRate) { samples, count in
       try session.check()
       let status = samples.withUnsafeBufferPointer { freetune_chords_push(analyzer, $0.baseAddress, UInt(count)) }
       if status == 1 { throw error("AudioTooLong") }
       guard status == 0 else { throw error("AudioAnalysisFailed") }
     }
+    let sideStream = sideAnalyzer.map { side in
+      ChordPCMStream(rate: format.sampleRate) { samples, count in
+        try session.check()
+        let status = samples.withUnsafeBufferPointer {
+          freetune_chords_push(side, $0.baseAddress, UInt(count))
+        }
+        guard status == 0 else { throw error("AudioAnalysisFailed") }
+      }
+    }
+    var sideFailed = false
+    var sidePeak = 0.0
+    var lowSide = 0.0
+    let sideFilter = 1 - exp(-2 * Double.pi * 140 / format.sampleRate)
     while audio.framePosition < audio.length {
       try session.check()
       try audio.read(into: buffer, frameCount: 4096)
@@ -123,18 +140,49 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
           mono += value
         }
         try stream.append(mono / Double(format.channelCount) * 32768)
+        if let sideStream = sideStream, !sideFailed {
+          let side = (Double(samples[0][frame]) - Double(samples[1][frame])) * 0.5
+          lowSide += sideFilter * (side - lowSide)
+          let highSide = side - lowSide
+          sidePeak = max(sidePeak, abs(highSide))
+          do { try sideStream.append(highSide * 32768) }
+          catch { sideFailed = true }
+        }
       }
     }
     try stream.finish()
     try session.check()
     guard stream.outputFrames >= 16000 else { throw error("AudioTooShort") }
+    var result = try analysisJSON(analyzer)
+    if let sideAnalyzer = sideAnalyzer, let sideStream = sideStream,
+       !sideFailed, sidePeak >= 0.005 {
+      if let evidence = try? finishSide(sideStream, analyzer: sideAnalyzer, session: session),
+         let noteEvents = evidence["noteEvents"], let version = evidence["noteEventsVersion"],
+         let truncated = evidence["noteEventsTruncated"] {
+        result["stereoNoteEvidence"] = [
+          "noteEvents": noteEvents, "noteEventsVersion": version, "noteEventsTruncated": truncated
+        ]
+      }
+    }
+    try session.check()
+    return result
+  }
+
+  private static func finishSide(
+    _ stream: ChordPCMStream, analyzer: UnsafeMutableRawPointer, session: ChordAnalysisSession
+  ) throws -> [String: Any] {
+    try stream.finish()
+    try session.check()
+    return try analysisJSON(analyzer)
+  }
+
+  private static func analysisJSON(_ analyzer: UnsafeMutableRawPointer) throws -> [String: Any] {
     guard let pointer = freetune_chords_finish(analyzer) else { throw error("AudioAnalysisFailed") }
     defer { freetune_fingerprint_free(pointer) }
     guard let json = String(validatingUTF8: pointer), let data = json.data(using: .utf8),
           let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
       throw error("AudioAnalysisFailed")
     }
-    try session.check()
     return result
   }
 }

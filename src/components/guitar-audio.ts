@@ -111,7 +111,11 @@ const previews = new Map<string, string>();
 export const preparedGuitarWave = (key: string) => previews.get(key);
 const warming = new Map<
   string,
-  { signals: Set<AbortSignal>; promise: Promise<string | undefined> }
+  {
+    signals: Set<AbortSignal>;
+    promote: () => void;
+    promise: Promise<string | undefined>;
+  }
 >();
 function* renderGuitar(
   notes: number[],
@@ -350,7 +354,8 @@ async function warmGuitarWave(
   reference: number,
   signal: AbortSignal,
   stringIndex?: number,
-  expression?: GuitarExpression
+  expression?: GuitarExpression,
+  immediate = false
 ) {
   if (signal.aborted) return;
   const key = guitarKey(notes, reference, stringIndex, expression);
@@ -359,6 +364,7 @@ async function warmGuitarWave(
   if (cached && !task) return cached;
   if (!task) {
     const signals = new Set([signal]);
+    let highPriority = immediate;
     const promise = (async () => {
       // Only uncached samples need to yield before decoding.
       if (!previews.has(key))
@@ -367,7 +373,7 @@ async function warmGuitarWave(
       const active = () => [...signals].some((consumer) => !consumer.aborted);
       try {
         while (active()) {
-          const deadline = clock.performance.now() + 4;
+          const deadline = clock.performance.now() + (highPriority ? 8 : 4);
           do {
             const step = render.next();
             if (step.done) {
@@ -382,10 +388,17 @@ async function warmGuitarWave(
         warming.delete(key);
       }
     })();
-    task = { signals, promise };
+    task = {
+      signals,
+      promise,
+      promote: () => {
+        highPriority = true;
+      }
+    };
     warming.set(key, task);
   }
   task.signals.add(signal);
+  if (immediate) task.promote();
   try {
     const wave = await task.promise;
     return signal.aborted ? undefined : wave;
@@ -411,7 +424,15 @@ export async function playGuitar(
   const key = `${reference}:${notes.join(",")}`;
   try {
     let wave = previews.get(key);
-    if (!wave) wave = await warmGuitarWave(notes, reference, signal);
+    if (!wave)
+      wave = await warmGuitarWave(
+        notes,
+        reference,
+        signal,
+        undefined,
+        undefined,
+        true
+      );
     else if (performanceAudio.preparedFingeringSupported)
       await prepareNativeGuitar(key, wave);
     else performanceAudio.prepareGuitar(key, wave);

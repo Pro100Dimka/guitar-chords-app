@@ -935,6 +935,7 @@ const SongDetail: React.FC = () => {
         <>
           {savedTabPreview ? (
             <FlatList
+              ref={list}
               {...scrollEvents}
               contentContainerStyle={readingStyle}
               data={savedTabRows}
@@ -948,6 +949,10 @@ const SongDetail: React.FC = () => {
                 <TablatureBar
                   tab={savedTabPreview}
                   bar={item.bar}
+                  barCount={
+                    Math.ceil(item.end / tabBarTicks(savedTabPreview)) -
+                    item.bar
+                  }
                   fromTick={item.start}
                   toTick={item.end}
                   readOnly

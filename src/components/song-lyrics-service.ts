@@ -1,5 +1,5 @@
 import { FileSystem } from "react-native-file-access";
-import { decodeLyricWords } from "./song-lyrics";
+import { decodeLyricWords, type LyricWord } from "./song-lyrics";
 
 // The provider credential is a Worker secret, never part of the mobile bundle.
 const productionEndpoint =
@@ -26,13 +26,16 @@ export function songLyricsLanguageHint(title: string, artist: string) {
 /** Called only after explicit audio-upload consent in the import screen. */
 export async function transcribeSelectedSong(
   uri: string,
-  duration: number,
+  duration: number | Promise<number>,
   signal: AbortSignal,
   leadingClip?: (start: number) => Promise<string>,
   fileName?: string,
   languageHint?: "ru" | "uk"
 ) {
-  if (!Number.isFinite(duration) || duration < 1 || duration > 900)
+  if (
+    typeof duration === "number" &&
+    (!Number.isFinite(duration) || duration < 1 || duration > 900)
+  )
     throw new Error("InvalidLyrics");
   const full = await transcribeFile(
     uri,
@@ -41,6 +44,7 @@ export async function transcribeSelectedSong(
     languageHint,
     fileName
   );
+  duration = await duration;
   if (!leadingClip || duration < 30) return full.words;
   const windows: { start: number; from: number; to: number }[] = [];
   if (full.words.filter((word) => word.start < 15).length < 7)
@@ -68,18 +72,59 @@ export async function transcribeSelectedSong(
       windows.push({ start: Math.min(start, 885), ...gap });
   }
   let words = full.words.slice();
-  for (const { start, from, to } of windows) {
-    try {
-      if (signal.aborted) throw new Error("Cancelled");
-      const clip = await leadingClip(start);
-      // Whisper's last word can extend slightly past the PCM window.
-      const retry = await transcribeFile(
-        clip,
-        15.5,
-        signal,
-        languageHint ?? full.language
+  type Retry = Awaited<ReturnType<typeof transcribeFile>>;
+  let pending: Promise<PromiseSettledResult<Retry>[]> | undefined;
+  let quotaReached = false;
+  for (let index = 0; index < windows.length; index++) {
+    const { start, from, to } = windows[index];
+    const offset = index % 2;
+    if (offset === 0) {
+      if (quotaReached) break;
+      // The native picker exports one clip at a time. Upload the first clip
+      // during the second export, then apply both results in timeline order.
+      let exported = Promise.resolve();
+      pending = Promise.allSettled(
+        windows.slice(index, index + 2).map((window) => {
+          const clip = exported.then(() => {
+            if (signal.aborted) throw new Error("Cancelled");
+            return leadingClip(window.start);
+          });
+          exported = clip.then(
+            () => {},
+            () => {}
+          );
+          // Whisper's last word can extend slightly past the PCM window.
+          return clip.then((uri) =>
+            transcribeFile(uri, 15.5, signal, languageHint ?? full.language)
+          );
+        })
       );
+    }
+    try {
+      const settled = (await pending!)[offset];
+      if (settled.status === "rejected") throw settled.reason;
+      const retry = settled.value;
       if (!retry.reliable) continue;
+      if (
+        to <= 30 &&
+        retry.words.length === 1 &&
+        /^(?:music|музыка|музика)[.!]?$/iu.test(retry.words[0].word.trim())
+      ) {
+        const isolated = words.filter(
+          (word) => word.start >= from && word.end <= to
+        );
+        const [word] = isolated;
+        const position = word ? words.indexOf(word) : -1;
+        if (
+          isolated.length === 1 &&
+          word.end - word.start <= 2.5 &&
+          (position === 0 || word.start - words[position - 1].end >= 3) &&
+          (position + 1 === words.length ||
+            words[position + 1].start - word.end >= 3)
+        )
+          words = words.filter((item) => item !== word);
+        continue;
+      }
       const candidates = retry.words
         .map((word) => ({
           ...word,
@@ -115,18 +160,45 @@ export async function transcribeSelectedSong(
       );
     } catch (error) {
       if (signal.aborted) throw new Error("Cancelled");
-      if (error instanceof Error && error.message === "LyricsQuota") break;
+      if (error instanceof Error && error.message === "LyricsQuota")
+        quotaReached = true;
     }
   }
   return words.sort((a, b) => a.start - b.start);
 }
 
-async function transcribeFile(
+export async function transcribeTimingClip(
   uri: string,
+  start: number,
   duration: number,
   signal: AbortSignal,
+  language?: "ru" | "uk"
+): Promise<LyricWord[]> {
+  const result = await transcribeFile(
+    uri,
+    15.5,
+    signal,
+    language,
+    undefined,
+    20000
+  );
+  if (!result.reliable) return [];
+  return result.words
+    .filter((word) => word.start < 15 && start + word.start < duration)
+    .map((word) => ({
+      word: word.word,
+      start: start + word.start,
+      end: Math.min(duration, start + 15, start + word.end)
+    }));
+}
+
+async function transcribeFile(
+  uri: string,
+  duration: number | Promise<number>,
+  signal: AbortSignal,
   language?: string,
-  fileName?: string
+  fileName?: string,
+  timeoutMs = 125000
 ) {
   const endpoint = lyricsServiceURL();
   if (!endpoint || !/^(file|content):\/\//.test(uri))
@@ -158,7 +230,7 @@ async function transcribeFile(
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel);
-  const timeout = setTimeout(cancel, 125000);
+  const timeout = setTimeout(cancel, timeoutMs);
   try {
     const response = await fetch(endpoint, {
       method: "POST",
@@ -192,7 +264,7 @@ async function transcribeFile(
           s.avg_logprob >= -0.6
       );
     return {
-      words: decodeLyricWords(value.words, duration),
+      words: decodeLyricWords(value.words, await duration),
       language,
       reliable
     };

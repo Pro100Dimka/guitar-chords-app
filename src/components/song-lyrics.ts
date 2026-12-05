@@ -4,6 +4,8 @@ export interface LyricWord {
   word: string;
   start: number;
   end: number;
+  timingEstimated?: true;
+  lineStart?: true;
 }
 
 const cyrillic = /[\u0400-\u052f]/u;
@@ -114,11 +116,16 @@ export function lyricChordContent(
   const sectionWords = words.filter(
     (word) => word.start >= start && word.start < end
   );
+  const lineStarts = sectionWords
+    .filter((word) => word.lineStart)
+    .map((word) => word.start);
+  const wordChords = new Map<number, { time: number; chord: string }[]>();
+  const onsetTolerance = 0.04;
   let wordIndex = 0;
   const events = [
     ...segments
       .filter((s) => s.start < end && s.end > start && s.chord !== "N")
-      .map((s) => {
+      .flatMap((s, chordIndex) => {
         const time = Math.max(start, s.start);
         while (
           wordIndex < sectionWords.length &&
@@ -126,46 +133,143 @@ export function lyricChordContent(
         )
           wordIndex++;
         const previous = sectionWords[wordIndex - 1];
+        const elapsed = previous ? time - previous.start : 0;
+        // The recognizer can pin a long first word to the file boundary.
+        // Avoid splitting that word for the chord already sounding at launch.
+        if (
+          chordIndex === 0 &&
+          start === 0 &&
+          wordIndex === 1 &&
+          previous.start === 0 &&
+          previous.end >= 1 &&
+          time <= 0.2
+        )
+          return [{ time: 0, text: `[${s.chord}]`, wordEnd: null }];
+        const length = previous
+          ? Array.from(literalWord(previous.word)).length
+          : 0;
+        if (
+          previous &&
+          !previous.timingEstimated &&
+          time < previous.end &&
+          elapsed > onsetTolerance &&
+          length > 1
+        ) {
+          const index = wordIndex - 1;
+          const chords = wordChords.get(index) ?? [];
+          chords.push({ time, chord: s.chord });
+          wordChords.set(index, chords);
+          return [];
+        }
         // A small detection lag should leave the chord on the syllable
         // already beginning rather than moving it to the next word.
         const anchor =
-          previous && time <= previous.end && time - previous.start <= 0.13
+          previous &&
+          !previous.timingEstimated &&
+          time <= previous.end &&
+          elapsed <= onsetTolerance
             ? previous.start
             : time;
-        return {
-          time: anchor,
-          text: `[${s.chord}]`,
-          wordEnd: null as number | null
-        };
+        return [
+          {
+            time: anchor,
+            text: `[${s.chord}]`,
+            wordEnd: null as number | null
+          }
+        ];
       }),
-    ...sectionWords.map((w) => ({
-      time: w.start,
-      text: literalWord(w.word),
-      wordEnd: w.end
-    }))
+    ...sectionWords.map((w, index) => {
+      const text = literalWord(w.word);
+      const chords = wordChords.get(index);
+      if (!chords) return { time: w.start, text, wordEnd: w.end };
+      const letters = Array.from(text);
+      let position = 0;
+      let annotated = "";
+      for (const { time, chord } of chords) {
+        // Keep an original word together and render the change at the
+        // nearest character position within its measured vocal interval.
+        const offset = Math.min(
+          letters.length - 1,
+          Math.max(
+            1,
+            Math.round(((time - w.start) / (w.end - w.start)) * letters.length)
+          )
+        );
+        annotated += letters.slice(position, offset).join("") + `[${chord}]`;
+        position = offset;
+      }
+      return {
+        time: w.start,
+        text: annotated + letters.slice(position).join(""),
+        wordEnd: w.end
+      };
+    })
   ].sort(
     (a, b) =>
       a.time - b.time || Number(a.wordEnd !== null) - Number(b.wordEnd !== null)
   );
   const lines: string[] = [];
   let line = "";
+  let lyricLength = 0;
   let lastWordEnd: number | undefined;
+  let trailingChordTime: number | undefined;
   const flush = () => {
     if (line) lines.push(line);
     line = "";
+    lyricLength = 0;
+    trailingChordTime = undefined;
   };
+  let nextLine = 0;
   for (const event of events) {
     if (!event.text) continue;
+    const beginsLine = lineStarts[nextLine] <= event.time;
+    while (lineStarts[nextLine] <= event.time) nextLine++;
+    const wordLength =
+      event.wordEnd === null ? 0 : event.text.replace(/\[[^\]]*\]/g, "").length;
+    const spaceLength = line.endsWith("]") ? 0 : 1;
+    const wrapsWord =
+      wordLength > 0 &&
+      lyricLength > 0 &&
+      lyricLength + spaceLength + wordLength > 80;
     if (
       line &&
-      (line.length + event.text.length > 80 ||
-        (lastWordEnd !== undefined && event.time - lastWordEnd > 1.2))
+      (beginsLine ||
+        (lineStarts.length === 0 &&
+          ((sectionWords.length === 0 &&
+            line.length + event.text.length > 80) ||
+            wrapsWord ||
+            (lastWordEnd !== undefined && event.time - lastWordEnd > 1.2))))
     ) {
+      // A chord in the short breath before a reference line belongs with
+      // the incoming phrase. Leave instrumental changes before longer gaps.
+      const leadsReferenceLine =
+        beginsLine &&
+        event.wordEnd !== null &&
+        lastWordEnd !== undefined &&
+        trailingChordTime !== undefined &&
+        trailingChordTime >= lastWordEnd &&
+        event.time - trailingChordTime <= 0.5;
+      const leadingChords =
+        wrapsWord || leadsReferenceLine
+          ? line.match(/(?:\[[^\]]+\])+$/)?.[0]
+          : "";
+      if (leadingChords) line = line.slice(0, -leadingChords.length).trimEnd();
       flush();
+      line = leadingChords ?? "";
       lastWordEnd = undefined;
     }
-    line += (line && !line.endsWith("]") ? " " : "") + event.text;
-    if (event.wordEnd !== null) lastWordEnd = event.wordEnd;
+    if (line) {
+      const space = line.endsWith("]") ? "" : " ";
+      line += space;
+      lyricLength += space.length;
+    }
+    line += event.text;
+    lyricLength += wordLength;
+    if (event.wordEnd === null) trailingChordTime ??= event.time;
+    else {
+      lastWordEnd = event.wordEnd;
+      trailingChordTime = undefined;
+    }
   }
   flush();
   return lines.join("\n");
