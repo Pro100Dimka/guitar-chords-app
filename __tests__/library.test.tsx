@@ -127,7 +127,7 @@ test.each(["ios", "android"] as const)(
   }
 );
 
-test("iOS adds the local Music picker beside manual entry and sends only the reviewed draft to the editor", async () => {
+test("iOS adds the local Music picker beside manual entry and opens the filled editor directly", async () => {
   const offline = jest
     .spyOn(lyricsService, "lyricsServiceURL")
     .mockReturnValue(null);
@@ -166,18 +166,12 @@ test("iOS adds the local Music picker beside manual entry and sends only the rev
     expect(button("AddSongManual")).toBeDefined();
     await act(async () => button("LocalChordsTitle").props.onPress());
     expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).not.toHaveBeenCalled();
-    await act(async () =>
-      screen.root
-        .findAllByType(Action)
-        .find((node) => node.props.label === "LocalChordsEdit")!
-        .props.onPress()
-    );
     expect(mockNavigate).toHaveBeenCalledWith("createSong", {
       draft: expect.objectContaining({
         title: "Local song",
-        content: "[Am] 0:00.00–0:02.00"
-      })
+        content: "[Am]"
+      }),
+      notice: undefined
     });
   } finally {
     offline.mockRestore();

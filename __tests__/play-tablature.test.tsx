@@ -112,8 +112,10 @@ jest.mock("react-native-worklets", () => ({
     }
 }));
 jest.mock("react-native-gesture-handler", () => ({
+  ...jest.requireActual("react-native-gesture-handler"),
   GestureDetector: ({ children }: any) => children,
   Gesture: {
+    Pan: () => jest.requireActual("react-native-gesture-handler").Gesture.Pan(),
     Manual: () => {
       const gesture = {
         onTouchesDown: (fn: any) => {

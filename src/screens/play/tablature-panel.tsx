@@ -14,6 +14,11 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Svg, { Ellipse, G, Path, Text as SvgText } from "react-native-svg";
 import { useTranslation } from "react-i18next";
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView
+} from "react-native-gesture-handler";
 import Text from "../../components/styled-text";
 import {
   TAB_MAX_BARS,
@@ -61,7 +66,9 @@ import {
 // iOS modals have a separate native root and need their own inset provider.
 function EditorSafeArea({ children }: { children: React.ReactNode }) {
   const content = (
-    <SafeAreaView style={styles.editorScreen}>{children}</SafeAreaView>
+    <GestureHandlerRootView style={styles.editorScreen}>
+      <SafeAreaView style={styles.editorScreen}>{children}</SafeAreaView>
+    </GestureHandlerRootView>
   );
   return Platform.OS === "ios" ? (
     <SafeAreaProvider>{content}</SafeAreaProvider>
@@ -768,7 +775,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
   onCell?: (cell: Selection) => void;
   onRest?: (rest: TabRest) => void;
   selectedRange?: { start: number; end: number } | null;
-  onRange?: (range: { start: number; end: number }) => void;
+  onRange?: (
+    range: { start: number; end: number },
+    selecting?: boolean
+  ) => void;
   onMeter?: () => void;
   onBarLongPress?: (bar: number, point?: { x: number; y: number }) => void;
   onNoteLongPress?: (note: TabNote, point?: { x: number; y: number }) => void;
@@ -786,8 +796,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const staffElement = useRef<View>(null);
   const staffOrigin = useRef(0);
   const rangeAnchor = useRef<number | null>(null);
+  const dragRange = useRef<{ start: number; end: number } | null>(null);
   const cursorDrag = useRef<{ cell: Selection; y: number } | null>(null);
-  const rangeTouch = useRef<{ x: number; y: number } | null>(null);
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
   const start = fromTick ?? bar * barTicks;
@@ -1021,25 +1031,31 @@ const TablatureStaff = React.memo(function TablatureStaff({
     );
     onCursorMove({ string, tick: columns[index] });
   };
-  const moveRange = (pageX: number) => {
+  const moveRange = (x: number, selecting = false) => {
     if (rangeAnchor.current === null || !onRange || disabled) return;
-    const index = columnAt(pageX);
-    const position = columns[index];
+    const position = columns[columnAt(x)];
     if (position === undefined) return;
-    const eventDuration = durationAt(position);
-    onRange({
+    const next = {
       start: Math.min(rangeAnchor.current, position),
       end: Math.min(
         staffEnd,
         Math.max(
           rangeAnchor.current + durationAt(rangeAnchor.current),
-          position + eventDuration
+          position + durationAt(position)
         )
       )
-    });
+    };
+    if (
+      !selecting ||
+      next.start !== dragRange.current?.start ||
+      next.end !== dragRange.current?.end
+    ) {
+      if (selecting) dragRange.current = next;
+      onRange(next, selecting);
+    }
   };
-  const columnAt = (pageX: number) => {
-    const local = pageX - staffOrigin.current - labelWidth - prefixWidth;
+  const columnAt = (x: number) => {
+    const local = x - labelWidth - prefixWidth;
     return Math.max(
       0,
       Math.min(columns.length - 1, Math.floor(local / cellWidth))
@@ -1055,7 +1071,44 @@ const TablatureStaff = React.memo(function TablatureStaff({
     );
   const beatPosition = (position: number) =>
     Number((1 + ((position - start) % barTicks) / beatTicks).toFixed(2));
-  return (
+  const rangeCallbacks = {
+    begin: (startX: number, x: number) => {
+      const gridStart = labelWidth + prefixWidth;
+      if (
+        startX < gridStart ||
+        startX >= gridStart + columns.length * cellWidth
+      )
+        return;
+      rangeAnchor.current ??= columns[columnAt(startX)] ?? null;
+      moveRange(x, true);
+    },
+    move: (x: number) => moveRange(x, true),
+    finish: () => {
+      if (dragRange.current) onRange?.(dragRange.current);
+      dragRange.current = null;
+      rangeAnchor.current = null;
+    }
+  };
+  const rangeCallbacksRef = useRef(rangeCallbacks);
+  rangeCallbacksRef.current = rangeCallbacks;
+  const rangeEnabled = editable && !!onRange && !disabled;
+  const rangeGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(rangeEnabled)
+        .runOnJS(true)
+        .activeOffsetX([-8, 8])
+        .failOffsetY([-12, 12])
+        .maxPointers(1)
+        .onStart(({ x, translationX }) =>
+          rangeCallbacksRef.current.begin(x - translationX, x)
+        )
+        .onUpdate(({ x }) => rangeCallbacksRef.current.move(x))
+        .onEnd(({ x }) => rangeCallbacksRef.current.move(x))
+        .onFinalize(() => rangeCallbacksRef.current.finish()),
+    [rangeEnabled]
+  );
+  const staff = (
     <View
       ref={staffElement}
       style={styles.staff}
@@ -1064,40 +1117,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
         staffElement.current?.measureInWindow?.((x) => {
           staffOrigin.current = x;
         });
-      }}
-      onTouchStart={(event) => {
-        if (!editable || !onRange || disabled) return;
-        const { pageX: x, pageY: y } = event.nativeEvent;
-        const gridStart = staffOrigin.current + labelWidth + prefixWidth;
-        rangeTouch.current =
-          x >= gridStart && x < gridStart + columns.length * cellWidth
-            ? { x, y }
-            : null;
-      }}
-      onMoveShouldSetResponderCapture={(event) => {
-        if (rangeAnchor.current !== null || disabled) return false;
-        const touch = rangeTouch.current;
-        if (!touch || cursorDrag.current) return false;
-        const { pageX, pageY } = event.nativeEvent;
-        const dx = Math.abs(pageX - touch.x);
-        const dy = Math.abs(pageY - touch.y);
-        if (dx < 8 || dx <= dy) return false;
-        rangeAnchor.current = columns[columnAt(touch.x)] ?? null;
-        return rangeAnchor.current !== null;
-      }}
-      onResponderGrant={(event) => moveRange(event.nativeEvent.pageX)}
-      onResponderMove={(event) => moveRange(event.nativeEvent.pageX)}
-      onTouchEnd={() => {
-        rangeTouch.current = null;
-      }}
-      onTouchCancel={() => {
-        rangeTouch.current = null;
-      }}
-      onResponderRelease={() => {
-        rangeAnchor.current = null;
-      }}
-      onResponderTerminate={() => {
-        rangeAnchor.current = null;
       }}
     >
       <View style={[styles.stringLabels, { width: labelWidth }]}>
@@ -1726,7 +1745,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         rangeAnchor.current = handle.anchor;
                       }}
                       onTouchMove={(event) =>
-                        moveRange(event.nativeEvent.pageX)
+                        moveRange(event.nativeEvent.pageX - staffOrigin.current)
                       }
                       onPressOut={() => {
                         rangeAnchor.current = null;
@@ -1805,6 +1824,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       </View>
     </View>
   );
+  return <GestureDetector gesture={rangeGesture}>{staff}</GestureDetector>;
 });
 
 export function tablatureRows(
@@ -2192,7 +2212,10 @@ export function TablaturePanel({
     setPage(Math.floor(target / barTicks));
   };
   const nextPosition = () => movePosition(1);
-  const selectRange = (next: { start: number; end: number }) => {
+  const selectRange = (
+    next: { start: number; end: number },
+    selecting = false
+  ) => {
     setSelectedBar(null);
     if (readOnly) return;
     cancelPreview();
@@ -2203,7 +2226,7 @@ export function TablaturePanel({
     };
     if (bounded.start >= bounded.end) return;
     setNoteRange(bounded);
-    setContextVisible(true);
+    setContextVisible(!selecting);
     transport.setRange(bounded);
   };
   const noteSettings = selected ?? insertSettings;

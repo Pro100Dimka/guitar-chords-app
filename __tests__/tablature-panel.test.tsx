@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
 import { FlatList, StyleSheet, useWindowDimensions, View } from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
 import { G, Path } from "react-native-svg";
 import {
   TablatureBar,
@@ -1393,27 +1394,21 @@ test("drag selects from the initial touch and can reverse after extending", asyn
       />
     );
   });
-  const staff = screen!.root
+  const detector = screen!.root.findByType(GestureDetector);
+  const staff = detector
     .findAllByType(View)
-    .find((node) => node.props.onMoveShouldSetResponderCapture)!;
+    .find((node) => node.props.onLayout)!;
   await act(async () =>
     staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
   );
-  const touch = (pageX: number, pageY = 80) => ({
-    nativeEvent: { pageX, pageY }
-  });
-
   await act(async () => {
-    staff.props.onTouchStart(touch(145));
-    expect(staff.props.onMoveShouldSetResponderCapture(touch(148, 110))).toBe(
-      false
-    );
-    expect(staff.props.onMoveShouldSetResponderCapture(touch(240))).toBe(true);
-    staff.props.onResponderGrant(touch(240));
-    expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 });
-    staff.props.onResponderMove(touch(60));
+    const { handlers } = detector.props.gesture;
+    handlers.onStart({ x: 240, translationX: 95 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 }, true);
+    handlers.onUpdate({ x: 60 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 }, true);
+    handlers.onFinalize();
     expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 });
-    staff.props.onResponderRelease();
   });
 });
 
