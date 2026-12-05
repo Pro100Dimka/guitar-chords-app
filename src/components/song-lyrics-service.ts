@@ -52,8 +52,9 @@ export async function transcribeSelectedSong(
   let coveredUntil = 0;
   const gaps: { from: number; to: number }[] = [];
   for (const word of full.words) {
-    if (coveredUntil >= 25 && word.start - coveredUntil >= 9)
-      gaps.push({ from: coveredUntil, to: word.start });
+    const from = Math.max(30, coveredUntil);
+    if (coveredUntil >= 15 && word.start - from >= 9)
+      gaps.push({ from, to: word.start });
     coveredUntil = Math.max(coveredUntil, word.end);
   }
   if (coveredUntil >= 30 && duration - coveredUntil >= 16)

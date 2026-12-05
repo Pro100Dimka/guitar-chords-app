@@ -148,6 +148,32 @@ test.each([
   expect(inferSongAccompaniment(value, 32)).toBeUndefined();
 });
 
+test("extends a repeatable stock strum across moderate-evidence passages", () => {
+  const tempo = 120;
+  const duration = 32;
+  const value = evidence();
+  value.segments = [{ start: 0, end: duration, chord: "Am", confidence: 0.8 }];
+  value.noteEvents = Array.from({ length: 128 }, (_, index) => {
+    const start = 0.02 + index * 0.25;
+    return [45, 52, 57, 60, 64].map((midi) => ({
+      start,
+      end: start + 0.08,
+      midi,
+      noteEvidence: 0.85,
+      onsetEvidence: 0.38
+    }));
+  }).flat();
+  const result = inferSongAccompaniment({ ...value, tempo }, duration);
+  expect(result?.sections).toEqual([
+    expect.objectContaining({
+      start: 0,
+      end: duration,
+      preset: "eighth",
+      kind: "strum"
+    })
+  ]);
+});
+
 test("sustained activity without confirmed attacks does not create a rhythm", () => {
   const value = evidence();
   value.noteEvents = value.noteEvents.map((note) => ({

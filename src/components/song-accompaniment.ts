@@ -220,7 +220,9 @@ function choose(
       let expected = 0,
         supported = 0,
         matchedPitch = 0,
-        chancePitch = 0;
+        chancePitch = 0,
+        restSlots = 0,
+        restSupport = 0;
       for (
         let i = 0;
         i < observed.length && phase + i * step < end - start;
@@ -232,6 +234,9 @@ function choose(
           matched += observed[i];
           matchedPitch += pitched[i];
           chancePitch += baseline[i];
+        } else {
+          restSlots++;
+          restSupport += observed[i];
         }
       }
       const precision = matched / Math.max(0.001, total);
@@ -243,9 +248,15 @@ function choose(
       // bass/string order must beat the same pitches in an unrelated order.
       const sequenceLift =
         (matchedPitch - chancePitch) / Math.max(0.001, matched);
+      // A preset with rests should benefit when the recorded attacks
+      // actually avoid those slots, especially in syncopated passages.
+      const contrast = restSlots
+        ? Math.max(0, recall - restSupport / restSlots)
+        : 0;
       const score =
-        fit -
-        0.035 * density +
+        fit +
+        (kind === "strum" ? 0.1 * contrast : 0) -
+        0.06 * density +
         (kind === "picking" ? 0.5 * (sequenceLift - 0.1) : 0.12 * stacked);
       if (!winner || score > winner.score + 1e-9) {
         winner = {
@@ -259,9 +270,7 @@ function choose(
         };
       }
     }
-    // Full mixes contain vocals, drums and bass. Leave weak timing fits
-    // editable rather than assigning a winner on relative score alone.
-    if (winner && winner.fit >= 0.56) candidates.push(winner);
+    if (winner) candidates.push(winner);
   }
   return candidates.sort((a, b) =>
     a.preset < b.preset ? -1 : a.preset > b.preset ? 1 : 0
@@ -308,6 +317,35 @@ function stablePassage(rows: Candidate[][]): AccompanimentSection[] {
   return path.reverse();
 }
 
+/** A stock pattern must match several independent passages before it can
+ * accompany windows where vocals and percussion obscure individual strokes. */
+function approximateStrum(rows: Candidate[][]): string | undefined {
+  const usable = rows.filter((row) =>
+    row.some((candidate) => candidate.fit >= 0.34)
+  );
+  if (usable.length < 3) return;
+  const scores = new Map<string, { sum: number; support: number }>();
+  for (const candidates of usable) {
+    const strums = candidates.filter((candidate) => candidate.kind === "strum");
+    const best = Math.max(...strums.map((candidate) => candidate.score));
+    for (const candidate of strums) {
+      const score = scores.get(candidate.preset) ?? { sum: 0, support: 0 };
+      score.sum += candidate.score;
+      if (candidate.fit >= 0.34 && best - candidate.score <= 0.045)
+        score.support++;
+      scores.set(candidate.preset, score);
+    }
+  }
+  return [...scores]
+    .filter(
+      ([, score]) =>
+        score.support >= Math.max(3, Math.ceil(usable.length * 0.5))
+    )
+    .sort(
+      ([a, left], [b, right]) => right.sum - left.sum || (a < b ? -1 : 1)
+    )[0]?.[0];
+}
+
 function* accompanimentWork(
   value: unknown,
   duration: number
@@ -330,12 +368,21 @@ function* accompanimentWork(
   // and bounds a 15-minute result to 113 editable sections.
   const window = Math.max(8, (16 * 60) / tempo);
   const sections: AccompanimentSection[] = [];
+  const rows: Candidate[][] = [];
   let passage: Candidate[][] = [];
   const windows: AccompanimentSection[] = [];
   for (let start = 0; start < duration; start += window) {
     const end = Math.min(duration, start + window);
-    const selected = choose(attacks, start, end, tempo);
-    if (selected.length) passage.push(selected);
+    rows.push(choose(attacks, start, end, tempo));
+    yield;
+  }
+  const fallback = approximateStrum(rows);
+  for (const row of rows) {
+    const reliable = row.filter((candidate) => candidate.fit >= 0.56);
+    const approximate = row.find((candidate) => candidate.preset === fallback);
+    if (reliable.length) passage.push(reliable);
+    else if (approximate && approximate.fit >= 0.27)
+      passage.push([approximate]);
     else {
       windows.push(...stablePassage(passage));
       passage = [];
