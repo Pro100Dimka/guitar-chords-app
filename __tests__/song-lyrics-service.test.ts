@@ -180,3 +180,41 @@ test("a quota error during a leading retry preserves the usable full pass", asyn
   ).toEqual(original);
   expect(upload).toHaveBeenCalledTimes(2);
 });
+
+test("fills a missed middle passage without replacing nearby verified words", async () => {
+  const original = Array.from({ length: 31 }, (_, index) => ({
+    word: `known${index}`,
+    start: index,
+    end: index + 0.5
+  }));
+  original.push({ word: "after", start: 48, end: 48.5 });
+  const recovered = Array.from({ length: 10 }, (_, index) => ({
+    word: `recovered${index}`,
+    start: index + 0.1,
+    end: index + 0.4
+  }));
+  const response = (value: unknown) =>
+    ({ ok: true, json: async () => value }) as Response;
+  jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(response({ words: original, language: "ru" }))
+    .mockResolvedValueOnce(
+      response({
+        words: recovered,
+        segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }]
+      })
+    );
+  const clip = jest.fn(async () => "file:///cache/middle.wav");
+  const words = await transcribeSelectedSong(
+    "file:///cache/song.m4a",
+    55,
+    new AbortController().signal,
+    clip
+  );
+  expect(clip).toHaveBeenCalledWith(30);
+  expect(words).toEqual(expect.arrayContaining(original));
+  expect(words).toContainEqual({ word: "recovered1", start: 31.1, end: 31.4 });
+  expect(words).not.toContainEqual(
+    expect.objectContaining({ word: "recovered0" })
+  );
+});

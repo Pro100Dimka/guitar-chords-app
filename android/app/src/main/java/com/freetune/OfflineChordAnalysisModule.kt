@@ -11,6 +11,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.Closeable
+import java.io.File
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CancellationException
@@ -39,7 +41,18 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
     override fun getName() = "OfflineChordAnalysis"
 
     @ReactMethod
-    fun analyzeFile(uri: String, promise: Promise) {
+    fun analyzeFile(uri: String, promise: Promise) = submit(uri, null, promise)
+
+    @ReactMethod
+    fun transcriptionClip(uri: String, start: Double, promise: Promise) {
+        if (!start.isFinite() || start !in 0.0..885.0) {
+            promise.reject("FileUnavailable", "Invalid audio window")
+            return
+        }
+        submit(uri, start, promise)
+    }
+
+    private fun submit(uri: String, clipStart: Double?, promise: Promise) {
         if (!uri.startsWith("file://") && !uri.startsWith("content://")) {
             promise.reject("FileUnavailable", "Choose a local audio file")
             return
@@ -57,7 +70,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                 var failure: Throwable? = null
                 try {
                     job.check()
-                    result = readFile(Uri.parse(uri), job)
+                    result = readFile(Uri.parse(uri), job, clipStart)
                     job.check()
                 } catch (error: Exception) {
                     failure = error
@@ -76,8 +89,13 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     failure is SecurityException || failure is java.io.FileNotFoundException -> "FileUnavailable"
                     else -> "AudioDecodeFailed"
                 }
-                if (code != null) promise.reject(code, code, failure)
-                else promise.resolve(result)
+                if (code != null) {
+                    job.clip.getAndSet(null)?.delete()
+                    promise.reject(code, code, failure)
+                } else {
+                    job.clip.set(null)
+                    promise.resolve(result)
+                }
                 waiters.forEach { it.resolve(null) }
             }
         } catch (_: RejectedExecutionException) {
@@ -110,13 +128,13 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         } }
     }
 
-    private fun readFile(uri: Uri, job: ChordAnalysisJob): String {
+    private fun readFile(uri: Uri, job: ChordAnalysisJob, clipStart: Double?): String {
         val task = FutureTask {
             job.started.countDown()
             job.check()
             // This worker owns the core and every descriptor until its finally block runs,
             // even when a document provider ignores cancellation and returns much later.
-            decodeFile(uri, job).also { job.check() }
+            decodeFile(uri, job, clipStart).also { job.check() }
         }
         job.task = task
         job.check()
@@ -135,7 +153,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         catch (error: ExecutionException) { throw error.cause ?: error }
     }
 
-    private fun decodeFile(uri: Uri, job: ChordAnalysisJob): String {
+    private fun decodeFile(uri: Uri, job: ChordAnalysisJob, clipStart: Double?): String {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var asset: android.content.res.AssetFileDescriptor? = null
@@ -153,6 +171,10 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: throw IllegalStateException("NoAudioTrack")
             extractor.selectTrack(track)
+            val clipStartUs = clipStart?.let { (it * 1_000_000).toLong() }
+            val clipEndUs = clipStartUs?.plus(15_000_000)
+            if (clipStartUs != null && clipStartUs > 0)
+                extractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val format = extractor.getTrackFormat(track)
             if (format.containsKey(MediaFormat.KEY_DURATION) && format.getLong(MediaFormat.KEY_DURATION) > 900_000_000L)
                 throw IllegalStateException("AudioTooLong")
@@ -164,11 +186,16 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(format, null, null, 0)
             decoder.start()
-            analyzer = OfflineChordAnalyzer.create()
-            if (analyzer == 0L) throw IllegalStateException("AudioAnalysisFailed")
+            val clipPcm = clipStart?.let { ByteBuffer.allocate(15 * 16000 * 2).order(ByteOrder.LITTLE_ENDIAN) }
+            if (clipPcm == null) {
+                analyzer = OfflineChordAnalyzer.create()
+                if (analyzer == 0L) throw IllegalStateException("AudioAnalysisFailed")
+            }
             val resampler = ChordPcmStream(rate) { samples, count ->
                 job.check()
-                when (OfflineChordAnalyzer.push(analyzer, samples, count)) {
+                if (clipPcm != null) {
+                    repeat(minOf(count, clipPcm.remaining() / 2)) { clipPcm.putShort(samples[it]) }
+                } else when (OfflineChordAnalyzer.push(analyzer, samples, count)) {
                     0 -> Unit
                     1 -> throw IllegalStateException("AudioTooLong")
                     else -> throw IllegalStateException("AudioAnalysisFailed")
@@ -177,7 +204,8 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            while (!outputDone) {
+            var clipDone = false
+            while (!outputDone && !clipDone) {
                 job.check()
                 if (!inputDone) {
                     val index = decoder.dequeueInputBuffer(10_000)
@@ -227,6 +255,11 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                                     if (!sample.isFinite()) throw IllegalStateException("UnsupportedPcmFormat")
                                     mono += sample
                                 }
+                                if (clipStartUs != null && clipEndUs != null) {
+                                    val timeUs = info.presentationTimeUs + frame * 1_000_000L / rate
+                                    if (timeUs >= clipEndUs) { clipDone = true; break }
+                                    if (timeUs < clipStartUs) continue
+                                }
                                 resampler.append(mono / channels)
                             }
                         }
@@ -238,6 +271,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             }
             resampler.finish()
             job.check()
+            if (clipPcm != null) return writeClip(clipPcm, job)
             if (resampler.outputFrames < 16000L) throw IllegalStateException("AudioTooShort")
             val json = OfflineChordAnalyzer.finish(analyzer) ?: throw IllegalStateException("AudioAnalysisFailed")
             job.check()
@@ -248,6 +282,29 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             runCatching { decoder?.release() }
             runCatching { extractor.release() }
             if (job.asset.compareAndSet(asset, null)) runCatching { asset?.close() }
+        }
+    }
+
+    private fun writeClip(pcm: ByteBuffer, job: ChordAnalysisJob): String {
+        val bytes = pcm.position()
+        if (bytes < 32000) throw IllegalStateException("AudioTooShort")
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII)).putInt(bytes + 36)
+        header.put("WAVEfmt ".toByteArray(Charsets.US_ASCII)).putInt(16)
+        header.putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+        header.put("data".toByteArray(Charsets.US_ASCII)).putInt(bytes)
+        val output = File.createTempFile("freetune-lyrics-", ".wav", context.cacheDir)
+        job.clip.set(output)
+        try {
+            output.outputStream().use {
+                it.write(header.array())
+                it.write(pcm.array(), 0, bytes)
+            }
+            job.check()
+            return Uri.fromFile(output).toString()
+        } catch (error: Exception) {
+            output.delete()
+            throw error
         }
     }
 
@@ -278,6 +335,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
 private class ChordAnalysisJob {
     val signal = CancellationSignal()
     val asset = AtomicReference<Closeable?>()
+    val clip = AtomicReference<File?>()
     val cancelled = AtomicBoolean(false)
     val expired = AtomicBoolean(false)
     val started = CountDownLatch(1)

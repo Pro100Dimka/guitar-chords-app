@@ -162,7 +162,7 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
       .some((node) => node.props.label === "LocalChordsCloudChoose")
   ).toBe(false);
 });
-test("uses the picked local file, releases its lease and exports chords without tempo, rhythm or tabs", async () => {
+test("uses the picked local file and keeps detected timing without inventing rhythm or tabs", async () => {
   const phases = jest.fn();
   const found = await recognizeLocalSong(phases);
   expect(analyzer.analyzeFile).toHaveBeenCalledWith(selected.uri);
@@ -176,7 +176,8 @@ test("uses the picked local file, releases its lease and exports chords without 
   expect(draft.fk_band?.name).toBe("Artist");
   expect(draft.content).toBe("[Am]");
   expect(draft.content).not.toContain("[N]");
-  expect(draft.tempo).toBeUndefined();
+  expect(draft.tempo).toBe(120);
+  expect(draft.chordTiming?.cues).toEqual([{ chord: "Am", beats: 4 }]);
   expect(draft.rhythm).toBeUndefined();
   expect(draft.tablature).toBeUndefined();
 });
