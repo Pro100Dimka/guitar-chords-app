@@ -196,6 +196,8 @@ jobs:
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
             CARGO_TARGET_DIR="$IOS_DERIVED_DATA/cargo-fingerprint" \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$IOS_DERIVED_DATA/CompilationCache.noindex" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             "${extra_settings[@]}" \
