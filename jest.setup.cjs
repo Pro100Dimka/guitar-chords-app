@@ -16,7 +16,7 @@ jest.mock("@react-native-documents/picker", () => ({
   pick: jest.fn(),
   keepLocalCopy: jest.fn(),
   saveDocuments: jest.fn(),
-  types: { images: "image/*" },
+  types: { images: "image/*", audio: "audio/*" },
   errorCodes: { OPERATION_CANCELED: "cancelled" },
   isErrorWithCode: (error) => typeof error?.code === "string"
 }));

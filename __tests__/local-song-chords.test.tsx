@@ -141,6 +141,7 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
     selected.uri,
     4,
     expect.anything(),
+    undefined,
     undefined
   );
   expect(edit).toHaveBeenCalledWith(
@@ -238,11 +239,13 @@ test("cancelled analysis cannot publish a late result or allow a concurrent requ
   expect(analyzer.cancel).toHaveBeenCalledTimes(1);
   expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
 });
-test("iOS feature is unavailable in the old native copy and on Android", () => {
+test("local recognition requires the platform native analyzer and the iOS Music picker", () => {
   delete NativeModules.LocalMusicPicker;
   expect(localSongChordsSupported()).toBe(false);
   NativeModules.LocalMusicPicker = picker;
   jest.replaceProperty(Platform, "OS", "android");
+  expect(localSongChordsSupported()).toBe(true);
+  delete NativeModules.OfflineChordAnalysis;
   expect(localSongChordsSupported()).toBe(false);
 });
 test("recognition opens the normal editor with the filled draft", async () => {

@@ -1,5 +1,11 @@
 /* global __DEV__ */
 import { NativeModules, Platform, TurboModuleRegistry } from "react-native";
+import {
+  errorCodes,
+  isErrorWithCode,
+  pick,
+  types
+} from "@react-native-documents/picker";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
@@ -45,6 +51,7 @@ interface SelectedSong {
   uri: string;
   title: string;
   artist: string;
+  fileName?: string;
 }
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
@@ -60,9 +67,30 @@ const picker = () => NativeModules.LocalMusicPicker as MusicPicker | undefined;
 const analyzer = () =>
   NativeModules.OfflineChordAnalysis as Analyzer | undefined;
 export const localSongChordsSupported = () =>
-  Platform.OS === "ios" &&
-  typeof picker()?.pickSong === "function" &&
+  (Platform.OS === "android" ||
+    (Platform.OS === "ios" && typeof picker()?.pickSong === "function")) &&
   typeof analyzer()?.analyzeFile === "function";
+
+async function pickAndroidSong(): Promise<SelectedSong> {
+  try {
+    const [file] = await pick({
+      type: [types.audio],
+      allowMultiSelection: false
+    });
+    if (!file) throw new Error("MusicSongUnavailable");
+    return {
+      token: file.uri,
+      uri: file.uri,
+      title: (file.name ?? "").replace(/\.[^.]+$/, ""),
+      artist: "",
+      fileName: file.name ?? undefined
+    };
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED)
+      throw new Error("Cancelled");
+    throw error;
+  }
+}
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133,26 +161,33 @@ export async function recognizeLocalSong(
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
   const job = { cancelled: false, controller: new AbortController() };
-  const source = picker()!;
+  const source = Platform.OS === "ios" ? picker() : undefined;
   const engine = analyzer()!;
   active = job;
   let selected: SelectedSong | undefined;
   try {
     onPhase("selecting");
-    selected = await source.pickSong();
+    selected = await (source ? source.pickSong() : pickAndroidSong());
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
       typeof selected.token !== "string" ||
       !selected.token ||
       typeof selected.uri !== "string" ||
-      !selected.uri.startsWith("file://") ||
+      (!selected.uri.startsWith("file://") &&
+        !(
+          Platform.OS === "android" && selected.uri.startsWith("content://")
+        )) ||
       typeof selected.title !== "string" ||
       typeof selected.artist !== "string"
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
-    const raw = await engine.analyzeFile(selected.uri);
+    const nativeResult = await engine.analyzeFile(selected.uri);
+    const raw: unknown =
+      typeof nativeResult === "string"
+        ? JSON.parse(nativeResult)
+        : nativeResult;
     const result = decodeLocalChords(raw);
     if (job.cancelled) throw new Error("Cancelled");
     const segments = theoryChordDraft(result.segments, result.key ?? null);
@@ -165,9 +200,10 @@ export async function recognizeLocalSong(
           selected.uri,
           result.duration,
           job.controller.signal,
-          source.transcriptionClip
+          source?.transcriptionClip
             ? (start) => source.transcriptionClip!(selected!.token, start)
-            : undefined
+            : undefined,
+          selected.fileName
         );
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
       } catch (error) {
@@ -199,7 +235,7 @@ export async function recognizeLocalSong(
   } finally {
     try {
       if (typeof selected?.token === "string")
-        source.releaseSong(selected.token);
+        source?.releaseSong(selected.token);
     } finally {
       if (active === job) active = undefined;
     }

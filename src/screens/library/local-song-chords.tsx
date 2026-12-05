@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   Linking,
+  Platform,
   StyleSheet,
   View
 } from "react-native";
@@ -61,6 +62,7 @@ export default function LocalSongChords({
   const [legal, setLegal] = useState(false);
   const generation = useRef(0);
   const pending = useRef(false);
+  const selecting = useRef(false);
   const start = async (uploadAudio = uploadChoice.current) => {
     if (pending.current) return;
     uploadChoice.current = uploadAudio;
@@ -71,6 +73,7 @@ export default function LocalSongChords({
     try {
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
         (nextPhase) => {
+          selecting.current = nextPhase === "selecting";
           if (request === generation.current) setPhase(nextPhase);
         },
         uploadAudio
@@ -95,6 +98,7 @@ export default function LocalSongChords({
       }
     } finally {
       pending.current = false;
+      selecting.current = false;
       if (request === generation.current) setPhase(null);
     }
   };
@@ -103,7 +107,11 @@ export default function LocalSongChords({
     if (!initialPicker.current.awaitingChoice)
       void initialPicker.current.start();
     const listener = AppState.addEventListener("change", (state) => {
-      if (state === "background" && pending.current)
+      if (
+        state === "background" &&
+        pending.current &&
+        !(Platform.OS === "android" && selecting.current)
+      )
         void cancelLocalSong().catch(() => {});
     });
     return () => {
@@ -138,7 +146,9 @@ export default function LocalSongChords({
             ? "LocalChordsDevHint"
             : uploadChoice.current || awaitingChoice
               ? "LocalChordsCloudHint"
-              : "LocalChordsHint"
+              : Platform.OS === "android"
+                ? "LocalChordsAndroidHint"
+                : "LocalChordsHint"
         )}
       </Text>
       {awaitingChoice && (
@@ -162,7 +172,9 @@ export default function LocalSongChords({
           <Text style={s.detail}>
             {t(
               phase === "selecting"
-                ? "LocalChordsSelecting"
+                ? Platform.OS === "android"
+                  ? "LocalChordsAndroidSelecting"
+                  : "LocalChordsSelecting"
                 : phase === "transcribing"
                   ? "LocalChordsTranscribing"
                   : "LocalChordsAnalyzing"
@@ -194,7 +206,11 @@ export default function LocalSongChords({
       {!phase && !awaitingChoice && (
         <Action
           glass
-          label={t("LocalChordsChoose")}
+          label={t(
+            Platform.OS === "android"
+              ? "LocalChordsAndroidChoose"
+              : "LocalChordsChoose"
+          )}
           onPress={() => void start()}
         />
       )}

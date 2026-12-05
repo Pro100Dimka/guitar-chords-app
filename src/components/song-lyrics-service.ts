@@ -15,11 +15,12 @@ export async function transcribeSelectedSong(
   uri: string,
   duration: number,
   signal: AbortSignal,
-  leadingClip?: (start: number) => Promise<string>
+  leadingClip?: (start: number) => Promise<string>,
+  fileName?: string
 ) {
   if (!Number.isFinite(duration) || duration < 1 || duration > 900)
     throw new Error("InvalidLyrics");
-  const full = await transcribeFile(uri, duration, signal);
+  const full = await transcribeFile(uri, duration, signal, undefined, fileName);
   if (
     !leadingClip ||
     duration < 30 ||
@@ -53,22 +54,35 @@ async function transcribeFile(
   uri: string,
   duration: number,
   signal: AbortSignal,
-  language?: string
+  language?: string,
+  fileName?: string
 ) {
   const endpoint = lyricsServiceURL();
-  if (!endpoint || !uri.startsWith("file://"))
+  if (!endpoint || !/^(file|content):\/\//.test(uri))
     throw new Error("LyricsUnavailable");
   const stat = await FileSystem.stat(uri);
   if (!Number.isFinite(stat.size) || stat.size < 1 || stat.size > 25_000_000)
     throw new Error("LyricsFileTooLarge");
   if (signal.aborted) throw new Error("Cancelled");
   const form = new FormData();
-  const wav = uri.toLowerCase().endsWith(".wav");
-  form.append("audio", {
-    uri,
-    type: wav ? "audio/wav" : "audio/mp4",
-    name: wav ? "audio.wav" : "audio.m4a"
-  });
+  const formats = {
+    wav: "audio/wav",
+    m4a: "audio/mp4",
+    mp4: "audio/mp4",
+    mp3: "audio/mpeg",
+    flac: "audio/flac",
+    ogg: "audio/ogg",
+    opus: "audio/ogg"
+  };
+  const extension = (fileName ?? uri).split(".").pop()?.toLowerCase();
+  const format =
+    extension && Object.prototype.hasOwnProperty.call(formats, extension)
+      ? (extension as keyof typeof formats)
+      : uri.startsWith("file://") && !fileName
+        ? "m4a"
+        : undefined;
+  if (!format) throw new Error("LyricsUnavailable");
+  form.append("audio", { uri, type: formats[format], name: "audio." + format });
   if (language) form.append("language", language);
   const controller = new AbortController();
   const cancel = () => controller.abort();
