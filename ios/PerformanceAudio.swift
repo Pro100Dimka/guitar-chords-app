@@ -21,8 +21,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     @objc func prepareGuitarHaptics() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.bassImpact == nil { self.bassImpact = UIImpactFeedbackGenerator(style: .soft) }
-            if self.trebleImpact == nil { self.trebleImpact = UIImpactFeedbackGenerator(style: .rigid) }
+            if self.bassImpact == nil { self.bassImpact = UIImpactFeedbackGenerator(style: .heavy) }
+            if self.trebleImpact == nil { self.trebleImpact = UIImpactFeedbackGenerator(style: .medium) }
             self.bassImpact?.prepare()
             self.trebleImpact?.prepare()
         }
@@ -39,7 +39,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                   ProcessInfo.processInfo.systemUptime - attack < 0.04 else { return }
             let bass = index < 3
             let generator = bass ? self.bassImpact : self.trebleImpact
-            generator?.impactOccurred(intensity: bass ? 0.62 : 0.34)
+            generator?.impactOccurred()
             generator?.prepare()
         }
     }

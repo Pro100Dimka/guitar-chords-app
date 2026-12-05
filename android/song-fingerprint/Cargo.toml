@@ -9,11 +9,12 @@ publish = false
 crate-type = ["cdylib", "staticlib"]
 
 [features]
-offline-chords = ["dep:tract-nnef"]
+offline-chords = ["dep:tract-nnef", "dep:num-complex"]
 
 [dependencies]
 jni = "0.21.1"
 chfft = "0.3.4"
+num-complex = { version = "0.4", optional = true }
 crc32fast = "1.5.0"
 base64 = "0.23.1"
 tract-nnef = { version = "=0.23.9", default-features = false, optional = true }

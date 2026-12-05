@@ -15,6 +15,7 @@ import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
   refineChordChangesNearEstimatedWords,
+  supplementFilteredStereoAccompaniment,
   supplementSongAccompaniment,
   type SongAccompaniment
 } from "./song-accompaniment";
@@ -196,11 +197,35 @@ async function recognizeAccompaniment(
         noteEventsTruncated: guitar.noteEventsTruncated
       }
     : raw;
-  const primary = await inferSongAccompanimentAsync(
+  let primary = await inferSongAccompanimentAsync(
     { ...evidence, segments },
     result.duration,
     cancelled
   );
+  const panned = record(raw.pannedChannelNoteEvidence)
+    ? raw.pannedChannelNoteEvidence
+    : undefined;
+  const filtered = panned ?? raw.filteredStereoNoteEvidence;
+  if (primary && !guitar && record(filtered)) {
+    primary = supplementFilteredStereoAccompaniment(
+      primary,
+      await inferSongAccompanimentAsync(
+        {
+          tempo: raw.tempo,
+          noteEvents: filtered.noteEvents,
+          noteEventsVersion: filtered.noteEventsVersion,
+          noteEventsTruncated: filtered.noteEventsTruncated,
+          segments
+        },
+        result.duration,
+        cancelled
+      ),
+      raw.stereoNoteEvidence,
+      segments,
+      result.duration,
+      Boolean(panned)
+    );
+  }
   if (
     !primary ||
     (!guitar &&
@@ -293,6 +318,14 @@ export async function recognizeLocalSong(
         )
       : undefined;
     void transcription?.catch(() => {});
+    const identity = lyricSearchIdentity(selected.title, selected.artist);
+    const referenceLookup = transcription
+      ? lookupRecordingLyrics(
+          identity.title,
+          identity.artist,
+          job.controller.signal
+        ).catch(() => [])
+      : undefined;
     const { raw, result } = await analysis;
     if (job.cancelled) throw new Error("Cancelled");
     let segments = recoverRecurringChordChanges(
@@ -308,13 +341,8 @@ export async function recognizeLocalSong(
         lyricWords = await transcription;
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
         else if (lyricWords.length >= 16) {
-          const identity = lyricSearchIdentity(selected.title, selected.artist);
           const recordingWords = lyricWords;
-          const references = await lookupRecordingLyrics(
-            identity.title,
-            identity.artist,
-            job.controller.signal
-          );
+          const references = (await referenceLookup) ?? [];
           lyricWords = completeLyricsFromReferences(
             lyricWords,
             references,
@@ -336,12 +364,21 @@ export async function recognizeLocalSong(
             const openingClip = openingTimingClipStart(lyricWords);
             if (openingClip !== undefined)
               priority.set(openingClip, Number.POSITIVE_INFINITY);
+            const sparseOpening =
+              lyricWords.filter(
+                (word) =>
+                  word.start >= 15 && word.start < 30 && word.timingEstimated
+              ).length >= 8 &&
+              recordingWords.filter(
+                (word) => word.start >= 15 && word.start < 30
+              ).length < 7;
             if (
               lyricWords.filter(
                 (word) => word.start < 15 && word.timingEstimated
               ).length >= 3
             )
               priority.set(0, Number.POSITIVE_INFINITY);
+            if (sparseOpening) priority.set(15, Number.POSITIVE_INFINITY);
             const compressedClip = compressedLyricClipStart(lyricWords);
             if (compressedClip !== undefined)
               priority.set(compressedClip, Number.POSITIVE_INFINITY);
@@ -414,7 +451,10 @@ export async function recognizeLocalSong(
                   );
                 if (batch[offset][0] === openingClip)
                   lyricWords = refineOpeningBoundaryWord(lyricWords, evidence);
-                if (batch[offset][0] === 0)
+                if (
+                  batch[offset][0] === 0 ||
+                  (sparseOpening && batch[offset][0] === 15)
+                )
                   lyricWords = reanchorEstimatedLyricPrefix(
                     lyricWords,
                     evidence
@@ -514,6 +554,16 @@ export function localChordDraft(
     } else segments.push({ ...segment });
   }
   const accompaniment = result.accompaniment;
+  const rhythmSections: SongAccompaniment["sections"] = [];
+  for (const section of accompaniment?.sections ?? []) {
+    const previous = rhythmSections.at(-1);
+    if (
+      previous?.preset === section.preset &&
+      Math.abs(previous.end - section.start) < 0.001
+    )
+      previous.end = section.end;
+    else rhythmSections.push({ ...section });
+  }
   const tempo = accompaniment?.tempo ?? result.tempo;
   const transcript = result.lyricWords ?? [];
   const [leadingWord, followingWord] = transcript;
@@ -550,8 +600,8 @@ export function localChordDraft(
   };
   let content: string;
   let rhythm: FormValues["rhythm"];
-  if (accompaniment?.sections.length || introEnd !== undefined) {
-    if (accompaniment?.sections.length)
+  if (rhythmSections.length || introEnd !== undefined) {
+    if (rhythmSections.length)
       rhythm = {
         strum: "",
         strumMeter: 4,
@@ -564,10 +614,7 @@ export function localChordDraft(
         0,
         result.duration,
         ...(introEnd === undefined ? [] : [introEnd]),
-        ...(accompaniment?.sections ?? []).flatMap((section) => [
-          section.start,
-          section.end
-        ])
+        ...rhythmSections.flatMap((section) => [section.start, section.end])
       ])
     ].sort((a, b) => a - b);
     let introPart = 0;
@@ -576,7 +623,7 @@ export function localChordDraft(
       .slice(0, -1)
       .map((start, index) => {
         const end = boundaries[index + 1];
-        const section = accompaniment?.sections.find(
+        const section = rhythmSections.find(
           (s) => start >= s.start && start < s.end
         );
         const preset = allRhythms.find((p) => p.id === section?.preset);

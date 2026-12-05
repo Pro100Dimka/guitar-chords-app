@@ -807,7 +807,8 @@ export default function PlayGuitar() {
             )
               return;
             prepared.current.add(key);
-            performanceAudio.guitarString(key, index);
+            if (guitarHaptics) performanceAudio.pluckGuitarString(key, index);
+            else performanceAudio.guitarString(key, index);
             const wave = guitarTake.current && preparedGuitarWave(key);
             if (wave) guitarTake.current?.pluck(index, wave);
           })

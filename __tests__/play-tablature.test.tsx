@@ -561,6 +561,10 @@ test("a manual pluck uses haptics only when enabled", async () => {
   await act(async () => usePreferences.setState({ guitarHaptics: true }));
   await render();
   await pluck(2);
+  expect(performanceAudio.pluckGuitarString).toHaveBeenCalledWith(
+    "440:52:string2",
+    2
+  );
   jest.mocked(performanceAudio.pluckGuitarString).mockClear();
   await pluck(2);
   expect(performanceAudio.pluckGuitarString).toHaveBeenCalledWith(

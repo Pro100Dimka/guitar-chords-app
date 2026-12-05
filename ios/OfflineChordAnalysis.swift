@@ -101,11 +101,18 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
     let duration = Double(audio.length) / format.sampleRate
     guard duration <= 900 else { throw error("AudioTooLong") }
     guard duration >= 1 else { throw error("AudioTooShort") }
+    let pannedChannel: Int? = format.channelCount == 2
+      ? (try? preferredRhythmChannel(audio, buffer: buffer, session: session))
+      : nil
+    try session.check()
     guard let analyzer = freetune_chords_new() else { throw error("AudioAnalysisFailed") }
     let sideAnalyzer = format.channelCount == 2 ? freetune_chords_new() : nil
+    let filteredAnalyzer = sideAnalyzer == nil ? nil
+      : pannedChannel == nil ? freetune_chords_new_filtered_side() : freetune_chords_new()
     defer {
       freetune_chords_free(analyzer)
       if let sideAnalyzer = sideAnalyzer { freetune_chords_free(sideAnalyzer) }
+      if let filteredAnalyzer = filteredAnalyzer { freetune_chords_free(filteredAnalyzer) }
     }
     let stream = ChordPCMStream(rate: format.sampleRate) { samples, count in
       try session.check()
@@ -113,6 +120,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       if status == 1 { throw error("AudioTooLong") }
       guard status == 0 else { throw error("AudioAnalysisFailed") }
     }
+    var filteredFailed = false
     let sideStream = sideAnalyzer.map { side in
       ChordPCMStream(rate: format.sampleRate) { samples, count in
         try session.check()
@@ -120,8 +128,28 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
           freetune_chords_push(side, $0.baseAddress, UInt(count))
         }
         guard status == 0 else { throw error("AudioAnalysisFailed") }
+        if pannedChannel == nil, let filteredAnalyzer = filteredAnalyzer, !filteredFailed {
+          filteredFailed = samples.withUnsafeBufferPointer {
+            freetune_chords_push(filteredAnalyzer, $0.baseAddress, UInt(count))
+          } != 0
+        }
       }
     }
+    let pannedStream = pannedChannel.flatMap { _ in
+      filteredAnalyzer.map { filtered in
+        ChordPCMStream(rate: format.sampleRate) { samples, count in
+          try session.check()
+          let status = samples.withUnsafeBufferPointer {
+            freetune_chords_push(filtered, $0.baseAddress, UInt(count))
+          }
+          guard status == 0 else { throw error("AudioAnalysisFailed") }
+        }
+      }
+    }
+    var pannedLow = 0.0
+    var pannedBand = 0.0
+    let pannedHighPass = 1 - exp(-2 * Double.pi * 125 / format.sampleRate)
+    let pannedLowPass = 1 - exp(-2 * Double.pi * 4300 / format.sampleRate)
     var sideFailed = false
     var sidePeak = 0.0
     var lowSide = 0.0
@@ -148,9 +176,20 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
           do { try sideStream.append(highSide * 32768) }
           catch { sideFailed = true }
         }
+        if let pannedChannel = pannedChannel, let pannedStream = pannedStream, !filteredFailed {
+          let sample = Double(samples[pannedChannel][frame])
+          pannedLow += pannedHighPass * (sample - pannedLow)
+          pannedBand += pannedLowPass * (sample - pannedLow - pannedBand)
+          do { try pannedStream.append(pannedBand * 32768) }
+          catch { filteredFailed = true }
+        }
       }
     }
     try stream.finish()
+    if let pannedStream = pannedStream, !filteredFailed {
+      do { try pannedStream.finish() }
+      catch { filteredFailed = true }
+    }
     try session.check()
     guard stream.outputFrames >= 16000 else { throw error("AudioTooShort") }
     var result = try analysisJSON(analyzer)
@@ -162,10 +201,71 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         result["stereoNoteEvidence"] = [
           "noteEvents": noteEvents, "noteEventsVersion": version, "noteEventsTruncated": truncated
         ]
+        if let filteredAnalyzer = filteredAnalyzer, !filteredFailed,
+           let filtered = try? analysisJSON(filteredAnalyzer),
+           let filteredEvents = filtered["noteEvents"],
+           let filteredVersion = filtered["noteEventsVersion"],
+           let filteredTruncated = filtered["noteEventsTruncated"] {
+          let key = pannedChannel == nil ? "filteredStereoNoteEvidence" : "pannedChannelNoteEvidence"
+          result[key] = [
+            "noteEvents": filteredEvents, "noteEventsVersion": filteredVersion,
+            "noteEventsTruncated": filteredTruncated
+          ]
+        }
       }
     }
     try session.check()
     return result
+  }
+
+  private static func preferredRhythmChannel(
+    _ audio: AVAudioFile, buffer: AVAudioPCMBuffer, session: ChordAnalysisSession
+  ) throws -> Int? {
+    let rate = audio.processingFormat.sampleRate
+    guard audio.length >= AVAudioFramePosition(rate * 25) else { return nil }
+    defer { audio.framePosition = 0 }
+    let high = 1 - exp(-2 * Double.pi * 125 / rate)
+    let low = 1 - exp(-2 * Double.pi * 500 / rate)
+    var selected: Int?
+    var agreements = 0
+    for probe in 0..<5 {
+      try session.check()
+      audio.framePosition = audio.length * AVAudioFramePosition(probe) / 5
+      var left = 0.0
+      var right = 0.0
+      var lowLeft = 0.0
+      var lowRight = 0.0
+      var bandLeft = 0.0
+      var bandRight = 0.0
+      var remaining = Int(rate * 4)
+      while remaining > 0 {
+        try session.check()
+        try audio.read(into: buffer, frameCount: AVAudioFrameCount(min(remaining, 4096)))
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, let samples = buffer.floatChannelData else { break }
+        for frame in 0..<frames {
+          let l = Double(samples[0][frame])
+          let r = Double(samples[1][frame])
+          lowLeft += high * (l - lowLeft)
+          lowRight += high * (r - lowRight)
+          bandLeft += low * (l - lowLeft - bandLeft)
+          bandRight += low * (r - lowRight - bandRight)
+          left += bandLeft * bandLeft
+          right += bandRight * bandRight
+        }
+        remaining -= frames
+      }
+      let ratio = (right + 1e-6) / (left + 1e-6)
+      if probe == 0 {
+        if ratio >= 1.7 { selected = 1 }
+        else if ratio <= 1 / 1.7 { selected = 0 }
+        else { return nil }
+      }
+      if (selected == 1 && ratio >= 1.32) || (selected == 0 && ratio <= 1 / 1.32) {
+        agreements += 1
+      }
+    }
+    return agreements >= 3 ? selected : nil
   }
 
   private static func finishSide(
