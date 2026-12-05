@@ -121,6 +121,25 @@ test("keeps a slightly late chord on the syllable that has already started", () 
   ).toBe("[Am]Onset next");
 });
 
+test("preserves lyric and chord order when recognition windows overlap", () => {
+  const content = lyricChordContent(
+    [
+      { start: 0, end: 1.11, chord: "Am", confidence: 0.9 },
+      { start: 1.11, end: 3, chord: "G", confidence: 0.9 }
+    ],
+    [
+      { word: "до", start: 0.7, end: 0.9 },
+      { word: "кінця", start: 1, end: 1.1 },
+      { word: "Далі", start: 0.96, end: 1.35, lineStart: true },
+      { word: "співаю", start: 1.5, end: 2 }
+    ],
+    0,
+    3
+  );
+  expect(content.replace(/\[[^\]]+\]/g, "")).toBe("до кінця\nДалі співаю");
+  expect(songChordSequence(content)).toEqual(["Am", "G"]);
+});
+
 test("does not split a long boundary-stamped first word for the initial chord", () => {
   const words = [
     { word: "Пришла", start: 0, end: 1.54 },

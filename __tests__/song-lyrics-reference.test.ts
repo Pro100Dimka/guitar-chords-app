@@ -7,6 +7,25 @@ import {
   refineEstimatedLyricTiming
 } from "../src/components/song-lyrics-reference";
 
+test("realigns a phrase late in the song without moving adjacent measured words", () => {
+  const words = [
+    { word: "раньше", start: 45, end: 45.4 },
+    { word: "новая", start: 46, end: 46.3, timingEstimated: true as const },
+    { word: "строка", start: 46.3, end: 46.6, timingEstimated: true as const },
+    { word: "звучит", start: 46.6, end: 46.9, timingEstimated: true as const },
+    { word: "снова", start: 51, end: 51.4 }
+  ];
+  const evidence = words.slice(1, 4).map(({ word }, index) => ({
+    word,
+    start: 48 + index * 0.3,
+    end: 48.25 + index * 0.3
+  }));
+  const fixed = reanchorEstimatedLyricPrefix(words, evidence, 47);
+  expect(fixed.map(({ start }) => start)).toEqual([45, 48, 48.3, 48.6, 51]);
+  expect(fixed[0]).toBe(words[0]);
+  expect(fixed[4]).toBe(words[4]);
+});
+
 test("repairs a long word pinned to the transcription window with a matching short clip", () => {
   const words = [
     { word: "Вже", start: 30, end: 34.7 },

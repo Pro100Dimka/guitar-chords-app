@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreHaptics
 import Foundation
 import React
 import UIKit
@@ -16,6 +17,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
     private var trebleImpact: UIImpactFeedbackGenerator?
+    private var guitarHapticEngine: CHHapticEngine?
+    private var guitarHapticPlayers: [CHHapticPatternPlayer] = []
     private var lastGuitarImpact: TimeInterval = -.infinity
 
     @objc func prepareGuitarHaptics() {
@@ -25,6 +28,48 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             if self.trebleImpact == nil { self.trebleImpact = UIImpactFeedbackGenerator(style: .medium) }
             self.bassImpact?.prepare()
             self.trebleImpact?.prepare()
+            self.prepareGuitarHapticEngine()
+        }
+    }
+
+    // Engine state and players are owned by the main queue.
+    private func prepareGuitarHapticEngine() {
+        guard guitarHapticEngine == nil, CHHapticEngine.capabilitiesForHardware().supportsHaptics,
+              let engine = try? CHHapticEngine() else { return }
+        guitarHapticEngine = engine
+        engine.playsHapticsOnly = true
+        engine.isAutoShutdownEnabled = true
+        let clearEngine = { [weak self, weak engine] in
+            DispatchQueue.main.async {
+                guard let self, let engine, self.guitarHapticEngine === engine else { return }
+                self.guitarHapticPlayers.removeAll()
+                self.guitarHapticEngine = nil
+            }
+        }
+        engine.stoppedHandler = { _ in clearEngine() }
+        engine.resetHandler = clearEngine
+        engine.start { [weak self, weak engine] error in
+            DispatchQueue.main.async {
+                guard let self, let engine, self.guitarHapticEngine === engine else { return }
+                guard error == nil else {
+                    clearEngine()
+                    return
+                }
+                do {
+                    let profiles: [(intensity: Float, sharpness: Float)] = [(0.96, 0.38), (0.82, 0.82)]
+                    self.guitarHapticPlayers = try profiles.map { profile in
+                        let parameters = [
+                            CHHapticEventParameter(parameterID: .hapticIntensity, value: profile.intensity),
+                            CHHapticEventParameter(parameterID: .hapticSharpness, value: profile.sharpness)
+                        ]
+                        let attack = CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: 0)
+                        let pattern = try CHHapticPattern(events: [attack], parameters: [])
+                        return try engine.makePlayer(with: pattern)
+                    }
+                } catch {
+                    clearEngine()
+                }
+            }
         }
     }
 
@@ -38,9 +83,19 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard let self, UIApplication.shared.applicationState == .active,
                   ProcessInfo.processInfo.systemUptime - attack < 0.04 else { return }
             let bass = index < 3
+            if self.guitarHapticPlayers.count == 2 {
+                do {
+                    try self.guitarHapticPlayers[bass ? 0 : 1].start(atTime: CHHapticTimeImmediate)
+                    return
+                } catch {
+                    self.guitarHapticPlayers.removeAll()
+                    self.guitarHapticEngine = nil
+                }
+            }
             let generator = bass ? self.bassImpact : self.trebleImpact
             generator?.impactOccurred()
             generator?.prepare()
+            self.prepareGuitarHapticEngine()
         }
     }
     private var metronomeEngine: AVAudioEngine?

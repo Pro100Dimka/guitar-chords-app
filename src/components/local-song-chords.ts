@@ -253,6 +253,18 @@ export const localChordError = (error: unknown): string =>
       ? error.message
       : "AudioAnalysisFailed";
 
+function withoutOpeningMusicCue(words: LyricWord[]): LyricWord[] {
+  const [first, second] = words;
+  return first &&
+    second &&
+    first.start < 0.5 &&
+    first.end < 1 &&
+    second.start - first.end >= 2 &&
+    /^(?:music|музыка|музика)[.!]?$/iu.test(first.word.trim())
+    ? words.slice(1)
+    : words;
+}
+
 export async function recognizeLocalSong(
   onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
   uploadAudio = false
@@ -338,7 +350,7 @@ export async function recognizeLocalSong(
     if (transcription) {
       onPhase("transcribing");
       try {
-        lyricWords = await transcription;
+        lyricWords = withoutOpeningMusicCue(await transcription);
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
         else if (lyricWords.length >= 16) {
           const recordingWords = lyricWords;
@@ -451,14 +463,11 @@ export async function recognizeLocalSong(
                   );
                 if (batch[offset][0] === openingClip)
                   lyricWords = refineOpeningBoundaryWord(lyricWords, evidence);
-                if (
-                  batch[offset][0] === 0 ||
-                  (sparseOpening && batch[offset][0] === 15)
-                )
-                  lyricWords = reanchorEstimatedLyricPrefix(
-                    lyricWords,
-                    evidence
-                  );
+                lyricWords = reanchorEstimatedLyricPrefix(
+                  lyricWords,
+                  evidence,
+                  batch[offset][0]
+                );
                 lyricWords = refineEstimatedLyricTiming(
                   lyricWords,
                   evidence,
@@ -565,18 +574,7 @@ export function localChordDraft(
     else rhythmSections.push({ ...section });
   }
   const tempo = accompaniment?.tempo ?? result.tempo;
-  const transcript = result.lyricWords ?? [];
-  const [leadingWord, followingWord] = transcript;
-  // The full-song transcription can emit an isolated "music" cue at zero.
-  const words =
-    leadingWord &&
-    followingWord &&
-    leadingWord.start < 0.5 &&
-    leadingWord.end < 1 &&
-    followingWord.start - leadingWord.end >= 2 &&
-    /^(?:music|музыка|музика)[.!]?$/iu.test(leadingWord.word.trim())
-      ? transcript.slice(1)
-      : transcript;
+  const words = withoutOpeningMusicCue(result.lyricWords ?? []);
   const firstChord = segments.find(({ chord }) => chord !== "N");
   const firstWord = words[0];
   const introEnd =

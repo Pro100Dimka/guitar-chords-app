@@ -113,9 +113,20 @@ export function lyricChordContent(
   start: number,
   end: number
 ): string {
-  const sectionWords = words.filter(
-    (word) => word.start >= start && word.start < end
-  );
+  let previousStart = -Infinity;
+  const sectionWords = words.flatMap((word) => {
+    // Recognition windows can overlap and stamp the next printed word
+    // before the previous one. Keep the lyric's order when placing chords.
+    const onset =
+      word.start < previousStart ? previousStart + 0.001 : word.start;
+    previousStart = onset;
+    if (onset < start || onset >= end) return [];
+    return [
+      onset === word.start
+        ? word
+        : { ...word, start: onset, end: Math.max(onset, word.end) }
+    ];
+  });
   const lineStarts = sectionWords
     .filter((word) => word.lineStart)
     .map((word) => word.start);
@@ -150,9 +161,11 @@ export function lyricChordContent(
           : 0;
         if (
           previous &&
-          !previous.timingEstimated &&
           time < previous.end &&
-          elapsed > onsetTolerance &&
+          (elapsed > onsetTolerance || previous.timingEstimated) &&
+          (!previous.timingEstimated ||
+            (sectionWords[wordIndex]?.lineStart &&
+              previous.end - previous.start <= 1.2)) &&
           length > 1
         ) {
           const index = wordIndex - 1;
@@ -188,13 +201,17 @@ export function lyricChordContent(
       for (const { time, chord } of chords) {
         // Keep an original word together and render the change at the
         // nearest character position within its measured vocal interval.
-        const offset = Math.min(
-          letters.length - 1,
-          Math.max(
-            1,
-            Math.round(((time - w.start) / (w.end - w.start)) * letters.length)
-          )
-        );
+        const offset = w.timingEstimated
+          ? 0
+          : Math.min(
+              letters.length - 1,
+              Math.max(
+                1,
+                Math.round(
+                  ((time - w.start) / (w.end - w.start)) * letters.length
+                )
+              )
+            );
         annotated += letters.slice(position, offset).join("") + `[${chord}]`;
         position = offset;
       }

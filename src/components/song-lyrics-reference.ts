@@ -141,28 +141,36 @@ export function realignCompressedLyrics(
 /** Restore a misplaced opening only when a recorded phrase has one match. */
 export function reanchorEstimatedLyricPrefix(
   words: LyricWord[],
-  evidence: readonly LyricWord[]
+  evidence: readonly LyricWord[],
+  windowStart = 0
 ): LyricWord[] {
   if (evidence.length < 3) return words;
-  const opening = words.filter((word) => word.start < 30);
-  const expected = opening.map(({ word }) => key(word));
+  const from = Math.max(0, windowStart - 3);
+  const to = windowStart <= 15 ? 30 : windowStart + 18;
+  const first = words.findIndex((word) => word.end >= from);
+  if (first < 0) return words;
+  const expected = words
+    .slice(first)
+    .map(({ word, start }) => (start < to ? key(word) : ""));
   const heard = evidence.map(({ word }) => key(word));
   const fixed = words.slice();
-  let nextIndex = 0;
-  let earliest = 0;
+  let nextIndex = first;
+  let earliest = from;
   for (let audio = 0; audio + 2 < heard.length; audio++) {
-    const match = expected.findIndex(
+    const localMatch = expected.findIndex(
       (word, index) =>
         word !== "" &&
         word === heard[audio] &&
         expected[index + 1] === heard[audio + 1] &&
         expected[index + 2] === heard[audio + 2]
     );
+    const match = localMatch + first;
     if (
+      localMatch < 0 ||
       match < nextIndex ||
       expected.some(
         (word, index) =>
-          index > match &&
+          index > localMatch &&
           word === heard[audio] &&
           expected[index + 1] === heard[audio + 1] &&
           expected[index + 2] === heard[audio + 2]
@@ -206,13 +214,14 @@ export function reanchorEstimatedLyricPrefix(
     earliest = end;
     audio += 2;
   }
-  if (!nextIndex) return words;
-  let left = -1;
+  if (nextIndex === first) return words;
+  let left = first - 1;
+  while (left >= 0 && fixed[left].timingEstimated) left--;
   const closingAnchor = fixed.findIndex(
     (word, index) => index >= nextIndex && !word.timingEstimated
   );
   const last = closingAnchor < 0 ? nextIndex - 1 : closingAnchor;
-  for (let right = 0; right <= last; right++) {
+  for (let right = left + 1; right <= last; right++) {
     if (fixed[right].timingEstimated) continue;
     const end = fixed[right].start;
     const missing = right - left - 1;
