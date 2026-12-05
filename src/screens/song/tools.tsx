@@ -295,6 +295,7 @@ export function Sheet({
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const plainCompact = compact && !musical && !dense;
   return (
     <Modal
       visible={visible}
@@ -325,6 +326,7 @@ export function Sheet({
           style={[
             styles.sheet,
             !compact && styles.fullSheet,
+            plainCompact && styles.compactPanel,
             { width: Math.min(width - 16, maxWidth) }
           ]}
         >
@@ -336,16 +338,24 @@ export function Sheet({
               style={StyleSheet.absoluteFillObject}
             />
           )}
-          <LinearGradient
-            pointerEvents="none"
-            colors={[
-              "rgba(5,9,12,0.04)",
-              "rgba(5,9,12,0.18)",
-              "rgba(5,9,12,0.55)"
+          {!plainCompact && (
+            <LinearGradient
+              pointerEvents="none"
+              colors={[
+                "rgba(5,9,12,0.04)",
+                "rgba(5,9,12,0.18)",
+                "rgba(5,9,12,0.55)"
+              ]}
+              style={StyleSheet.absoluteFillObject}
+            />
+          )}
+          <View
+            style={[
+              styles.sheetHeader,
+              plainCompact && styles.compactPanelHeader,
+              dense && styles.denseSheetHeader
             ]}
-            style={StyleSheet.absoluteFillObject}
-          />
-          <View style={[styles.sheetHeader, dense && styles.denseSheetHeader]}>
+          >
             <Text
               accessibilityRole="header"
               style={[styles.sheetTitle, dense && styles.notationTitle]}
@@ -380,6 +390,7 @@ export function Sheet({
               style={compact ? styles.compactScroll : styles.musicScroll}
               contentContainerStyle={[
                 styles.sheetContent,
+                plainCompact && styles.compactPanelContent,
                 dense && styles.denseSheetContent
               ]}
             >
@@ -400,11 +411,15 @@ export function Sheet({
 export function Diagram({
   frets,
   width = 104,
-  selected = false
+  selected = false,
+  compact = false,
+  maxHeight
 }: {
   frets: Frets;
   width?: number;
   selected?: boolean;
+  compact?: boolean;
+  maxHeight?: number;
 }) {
   const ink = selected ? palette.glass.accent : palette.glass.ink;
   const positive = frets.filter(
@@ -413,11 +428,19 @@ export function Diagram({
   const start = Math.max(...positive) > 4 ? Math.min(...positive) : 1;
   const fretCount = Math.max(4, Math.max(...positive) - start + 1);
   const bottom = 30 + fretCount * 24;
+  const viewLeft = compact && start <= 1 ? 17 : 0;
+  const viewTop = compact ? 8 : 0;
+  const viewWidth = compact ? 139 - viewLeft : 150;
+  const viewHeight = bottom + (compact ? 25 : 28) - viewTop;
+  const height = Math.min(
+    (viewHeight * width) / viewWidth,
+    maxHeight ?? Infinity
+  );
   return (
     <Svg
-      width={width}
-      height={((bottom + 28) * width) / 150}
-      viewBox={`0 0 150 ${bottom + 28}`}
+      width={(viewWidth * height) / viewHeight}
+      height={height}
+      viewBox={`${viewLeft} ${viewTop} ${viewWidth} ${viewHeight}`}
       accessible={false}
     >
       {Array.from({ length: fretCount + 1 }, (_, i) => (
@@ -2395,6 +2418,15 @@ export const styles = StyleSheet.create({
   shapeGradient: { ...StyleSheet.absoluteFillObject, borderRadius: 14 },
   glassText: { color: palette.glass.ink },
   fullSheet: { height: "100%" },
+  compactPanel: {
+    backgroundColor: palette.playPanel.background,
+    borderColor: palette.playPanel.divider
+  },
+  compactPanelHeader: {
+    backgroundColor: palette.playPanel.background,
+    borderColor: palette.playPanel.divider
+  },
+  compactPanelContent: { padding: 12, paddingBottom: 12 },
   compactScroll: { flexGrow: 0, flexShrink: 1 },
   musicScroll: {
     flex: 1,

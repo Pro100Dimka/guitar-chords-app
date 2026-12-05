@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Pressable,
+  type LayoutChangeEvent,
   ScrollView,
   StyleSheet,
   useWindowDimensions,
@@ -15,75 +16,247 @@ export const TABLATURE_KEYPAD_WIDTH = 174;
 export const TABLATURE_KEYPAD_TAB_WIDTH = 44;
 export const TABLATURE_KEYPAD_EXPANDED_WIDTH =
   TABLATURE_KEYPAD_WIDTH + TABLATURE_KEYPAD_TAB_WIDTH;
-export type TablatureKeypadKey = number | "delete" | "next";
+type TablatureKeypadKey = number | "delete";
+export type TablatureKeypadMode = "frets" | "marks" | "library";
+export type TablatureDirection = "left" | "right" | "up" | "down";
 interface Props {
   expanded: boolean;
+  mode: TablatureKeypadMode;
+  onMode: (mode: TablatureKeypadMode) => void;
   onToggle: () => void;
-  caption: string;
+  onLayout: (event: LayoutChangeEvent) => void;
   disabled: boolean;
   canDelete: boolean;
-  canAdvance: boolean;
   onKey: (key: TablatureKeypadKey) => void;
+  onNavigate: (direction: TablatureDirection) => void;
+  navigationDisabled: Record<TablatureDirection, boolean>;
   recentFrets?: number[];
   recentFretLabel?: (fret: number) => string;
   onRecent?: (fret: number) => void;
   onPaste?: () => void;
+  rhythm: React.ReactElement[];
+  library: React.ReactNode;
+  markRows: ReadonlyArray<
+    ReadonlyArray<React.ReactElement | TablatureDirection>
+  >;
 }
-const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, "next"] as const;
+const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, null] as const;
+const MARK_KEY_WIDTH = 54;
+const MARK_KEY_GAP = 4;
+const directionControls = {
+  left: { icon: "chevron-left", label: "TabPreviousPosition" },
+  right: { icon: "chevron-right", label: "TabNextPosition" },
+  up: { icon: "chevron-up", label: "TabString", suffix: " ↑" },
+  down: { icon: "chevron-down", label: "TabString", suffix: " ↓" }
+} as const;
 
 /** Overlay keyboard: opening it never narrows or reflows the score. */
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
+  mode,
+  onMode,
   onToggle,
-  caption,
+  onLayout,
   disabled,
   canDelete,
-  canAdvance,
   onKey,
+  onNavigate,
+  navigationDisabled,
   recentFrets = [],
   recentFretLabel,
   onRecent,
-  onPaste
+  onPaste,
+  rhythm,
+  library,
+  markRows
 }: Props) {
   const { t } = useTranslation();
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
   if (!expanded) return null;
-  return (
-    <View style={[styles.dock, { maxHeight: Math.min(330, height * 0.48) }]}>
-      <View style={styles.heading}>
-        <Text style={styles.caption}>{caption}</Text>
-        {onPaste && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("TabPasteNotes")}
-            onPress={onPaste}
-            style={styles.close}
-          >
-            <MaterialCommunityIcons
-              name="content-paste"
-              size={22}
-              color={palette.glass.accent}
-            />
-          </Pressable>
-        )}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("TabHideKeypad")}
-          onPress={onToggle}
-          style={styles.close}
+  const modes = [
+    { key: "frets", label: "TabKeypadFrets", icon: "dialpad" },
+    { key: "marks", label: "TabKeypadMarks", icon: "music-note-eighth-dotted" },
+    {
+      key: "library",
+      label: "TabScoreLibrary",
+      icon: "music-box-multiple-outline"
+    }
+  ] as const;
+  const panelHeight =
+    mode !== "frets"
+      ? Math.min(520, height * 0.68)
+      : Math.min(372, height * 0.55);
+  const marksWidth = Math.max(0, width - 34);
+  const arrowWidth = Math.max(0, (marksWidth - 4 * MARK_KEY_GAP) / 5);
+  const marksPerRow = Math.max(
+    1,
+    Math.floor((marksWidth + MARK_KEY_GAP) / (MARK_KEY_WIDTH + MARK_KEY_GAP))
+  );
+  const packMarks = (rows: Props["markRows"]) => {
+    const cells = rows.flat();
+    return Array.from(
+      { length: Math.ceil(cells.length / marksPerRow) },
+      (_, index) => cells.slice(index * marksPerRow, (index + 1) * marksPerRow)
+    );
+  };
+  const packedMarks = packMarks([
+    rhythm,
+    ...markRows.slice(0, 2),
+    ...markRows.slice(5)
+  ]);
+  const centerRow = Math.floor(packedMarks.length / 2);
+  const markWidth = Math.min(MARK_KEY_WIDTH, arrowWidth);
+  const rowWidth = Math.max(
+    marksPerRow * (MARK_KEY_WIDTH + MARK_KEY_GAP) - MARK_KEY_GAP,
+    3 * markWidth + 2 * arrowWidth + 4 * MARK_KEY_GAP
+  );
+  const denseColumns = mode === "frets" ? rhythm.length : 8;
+  const denseMarkWidth = Math.min(
+    MARK_KEY_WIDTH,
+    (marksWidth - (denseColumns - 1) * MARK_KEY_GAP) / denseColumns
+  );
+  const [upRow, acrossRow, downRow] = markRows.slice(2, 5);
+  const looseMarks = [...markRows.slice(0, 2), ...markRows.slice(5)].flat();
+  const outerMarks = [...rhythm, ...looseMarks.slice(7)];
+  const denseRows = [
+    outerMarks.slice(0, 8),
+    [looseMarks[0], ...upRow, looseMarks[1]],
+    [
+      acrossRow[0],
+      looseMarks[2],
+      acrossRow[1],
+      acrossRow[2],
+      looseMarks[3],
+      acrossRow[3],
+      acrossRow[4],
+      looseMarks[4]
+    ],
+    [looseMarks[5], ...downRow, looseMarks[6]],
+    outerMarks.slice(8, 16),
+    ...packMarks([outerMarks.slice(16)])
+  ];
+  const renderMarkRows = (rows: Props["markRows"], dense = false) => (
+    <View style={styles.markGrid}>
+      {rows.map((row, rowIndex) => (
+        <View
+          key={rowIndex}
+          style={[
+            styles.markRow,
+            dense ? styles.denseMarkRow : { width: rowWidth },
+            !dense &&
+              (row.length === marksPerRow ||
+                row.some((cell) => typeof cell === "string")) &&
+              styles.fullMarkRow
+          ]}
         >
-          <MaterialCommunityIcons
-            name="keyboard-close"
-            size={23}
-            color={palette.glass.accent}
-          />
-        </Pressable>
-      </View>
+          {row.map((cell, index) => {
+            if (typeof cell !== "string") {
+              return (
+                <View
+                  key={index}
+                  style={{ width: dense ? denseMarkWidth : markWidth }}
+                >
+                  {cell}
+                </View>
+              );
+            }
+            const direction = cell;
+            const control = directionControls[direction];
+            const unavailable = disabled || navigationDisabled[direction];
+            return (
+              <Pressable
+                key={direction}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  t(control.label) + ("suffix" in control ? control.suffix : "")
+                }
+                accessibilityState={{ disabled: unavailable }}
+                disabled={unavailable}
+                onPress={() => onNavigate(direction)}
+                style={({ pressed }) => [
+                  styles.arrowKey,
+                  { width: dense ? denseMarkWidth : arrowWidth },
+                  pressed && styles.arrowPressed,
+                  unavailable && styles.disabled
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={control.icon}
+                  size={26}
+                  color={palette.gold.ink}
+                />
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+  return (
+    <View onLayout={onLayout} style={[styles.dock, { maxHeight: panelHeight }]}>
       <ScrollView
+        key={mode}
         contentContainerStyle={styles.content}
+        stickyHeaderIndices={
+          mode !== "frets" && panelHeight >= 340 ? [0] : undefined
+        }
         keyboardShouldPersistTaps="handled"
       >
-        {!!recentFrets.length && (
+        <View style={styles.keypadHeader}>
+          <View style={styles.modeTabs}>
+            {mode === "frets" && onPaste && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("TabPasteNotes")}
+                onPress={onPaste}
+                style={styles.close}
+              >
+                <MaterialCommunityIcons
+                  name="content-paste"
+                  size={22}
+                  color={palette.glass.accent}
+                />
+              </Pressable>
+            )}
+            {modes.map(({ key, label, icon }) => {
+              const active = mode === key;
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="tab"
+                  accessibilityLabel={t(label)}
+                  accessibilityState={{ selected: active, disabled }}
+                  disabled={disabled}
+                  onPress={() => onMode(key)}
+                  style={[styles.close, active && styles.activeModeTab]}
+                >
+                  <MaterialCommunityIcons
+                    name={icon}
+                    size={23}
+                    color={active ? palette.gold.ink : palette.glass.accent}
+                  />
+                </Pressable>
+              );
+            })}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("TabHideKeypad")}
+              onPress={onToggle}
+              style={styles.close}
+            >
+              <MaterialCommunityIcons
+                name="keyboard-close"
+                size={23}
+                color={palette.glass.accent}
+              />
+            </Pressable>
+          </View>
+          {mode === "frets" &&
+            (denseMarkWidth >= 40
+              ? renderMarkRows([rhythm], true)
+              : renderMarkRows(packMarks([rhythm])))}
+        </View>
+        {mode === "frets" && !!recentFrets.length && (
           <View style={styles.recent}>
             <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
             {recentFrets.map((fret) => (
@@ -102,45 +275,54 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
             ))}
           </View>
         )}
-        <View style={styles.grid}>
-          {keys.map((key) => {
-            const unavailable =
-              disabled ||
-              (key === "delete" && !canDelete) ||
-              (key === "next" && !canAdvance);
-            return (
-              <Pressable
-                key={key}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  typeof key === "number"
-                    ? `${t("TabFret")}: ${key}`
-                    : t(key === "delete" ? "TabDeleteNote" : "TabNextPosition")
-                }
-                accessibilityState={{ disabled: unavailable }}
-                disabled={unavailable}
-                onPress={() => onKey(key)}
-                style={({ pressed }) => [
-                  styles.key,
-                  pressed && styles.pressed,
-                  unavailable && styles.disabled
-                ]}
-              >
-                {typeof key === "number" ? (
-                  <Text style={styles.digit}>{key}</Text>
-                ) : (
-                  <MaterialCommunityIcons
-                    name={
-                      key === "delete" ? "backspace-outline" : "arrow-right"
-                    }
-                    size={22}
-                    color={palette.glass.accent}
-                  />
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
+        {mode === "frets" ? (
+          <View style={styles.grid}>
+            {keys.map((key) => {
+              if (key === null)
+                return <View key="spacer" style={styles.keySlot} />;
+              const unavailable = disabled || (key === "delete" && !canDelete);
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    typeof key === "number"
+                      ? `${t("TabFret")}: ${key}`
+                      : t("TabDeleteNote")
+                  }
+                  accessibilityState={{ disabled: unavailable }}
+                  disabled={unavailable}
+                  onPress={() => onKey(key)}
+                  style={({ pressed }) => [
+                    styles.key,
+                    pressed && styles.pressed,
+                    unavailable && styles.disabled
+                  ]}
+                >
+                  {typeof key === "number" ? (
+                    <Text style={styles.digit}>{key}</Text>
+                  ) : (
+                    <MaterialCommunityIcons
+                      name="backspace-outline"
+                      size={22}
+                      color={palette.glass.accent}
+                    />
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : mode === "library" ? (
+          library
+        ) : denseMarkWidth >= 40 ? (
+          renderMarkRows(denseRows, true)
+        ) : (
+          renderMarkRows([
+            ...packedMarks.slice(0, centerRow),
+            ...markRows.slice(2, 5),
+            ...packedMarks.slice(centerRow)
+          ])
+        )}
       </ScrollView>
     </View>
   );
@@ -156,24 +338,32 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1,
     borderColor: palette.glass.edge,
-    backgroundColor: palette.glass.header,
+    backgroundColor: palette.playPanel.background,
     overflow: "hidden"
-  },
-  heading: {
-    minHeight: 40,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingLeft: 12,
-    justifyContent: "space-between"
   },
   caption: { fontSize: 11, color: palette.glass.muted, flexShrink: 1 },
   close: {
     width: 44,
-    height: 40,
+    height: 44,
     alignItems: "center",
     justifyContent: "center"
   },
-  content: { padding: 8, paddingTop: 0, gap: 8 },
+  modeTabs: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+    paddingVertical: 2
+  },
+  activeModeTab: {
+    borderRadius: 10,
+    backgroundColor: palette.playPanel.accent
+  },
+  content: { padding: 8, paddingTop: 0, gap: 4 },
+  keypadHeader: {
+    gap: 4,
+    paddingBottom: 4,
+    backgroundColor: palette.playPanel.background
+  },
   recent: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -186,20 +376,38 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 8,
-    backgroundColor: palette.glass.cell
+    backgroundColor: palette.playPanel.surface
   },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  keySlot: { width: "31%", minHeight: 44, flexGrow: 1 },
   key: {
     width: "31%",
     minHeight: 44,
     flexGrow: 1,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: palette.glass.edge,
-    backgroundColor: palette.paper.background,
+    borderColor: palette.playPanel.divider,
+    backgroundColor: palette.playPanel.surface,
     alignItems: "center",
     justifyContent: "center"
   },
+  markGrid: { gap: 4 },
+  markRow: {
+    flexDirection: "row",
+    alignSelf: "center",
+    gap: MARK_KEY_GAP
+  },
+  fullMarkRow: { justifyContent: "space-between" },
+  denseMarkRow: { justifyContent: "center" },
+  arrowKey: {
+    minWidth: 0,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: palette.playPanel.accent,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  arrowPressed: { backgroundColor: palette.playPanel.highlight },
   pressed: {
     backgroundColor: palette.glass.cell,
     borderColor: palette.glass.accent

@@ -456,6 +456,21 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
+test("the tuner releases its Canvas while another tab is in front", async () => {
+  await act(async () => {
+    screen = Renderer.create(<Tuner active />);
+  });
+  const canvasCount = () =>
+    screen.root.findAll((node) => String(node.type) === "Canvas").length;
+  expect(canvasCount()).toBeGreaterThan(0);
+  await act(async () =>
+    screen.update(<Tuner active={false} visible={false} />)
+  );
+  expect(canvasCount()).toBe(0);
+  await act(async () => screen.update(<Tuner active />));
+  expect(canvasCount()).toBeGreaterThan(0);
+});
+
 test.each([false, true])(
   "audio preparation does not delay the first complete tuner frame (active=%s)",
   async (active) => {

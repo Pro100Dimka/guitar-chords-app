@@ -87,6 +87,26 @@ test("a tied note continues without a second string attack", async () => {
   expect(performanceAudio.stopGuitarString).not.toHaveBeenCalled();
 });
 
+test("a written repeat plays twice before advancing to the following bar", async () => {
+  transport.setTab({
+    ...emptyTablature(),
+    beatsPerBar: 1,
+    repeats: [{ startBar: 0, endBar: 0 }],
+    notes: [
+      { string: 0, fret: 0, tick: 0, duration: 24 },
+      { string: 0, fret: 3, tick: 24, duration: 24 }
+    ]
+  });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(2400);
+  expect(
+    onNotes.mock.calls.flatMap(([notes]) =>
+      notes.map(({ fret }: { fret: number }) => fret)
+    )
+  ).toEqual([0, 0, 3]);
+  expect(transport.getSnapshot().status).toBe("idle");
+});
+
 test("fractional attacks are not skipped when playback pauses between them", async () => {
   transport.replaceTab({
     ...emptyTablature(),
@@ -385,7 +405,15 @@ test("a stalled frame skips obsolete notes instead of playing a catch-up burst",
   ]);
 });
 
-test("warmup is bounded for scores containing more samples than native caches", async () => {
+test("warmup starts the first attack while later samples prepare in the background", async () => {
+  let finishLaterSample!: () => void;
+  jest.mocked(warmGuitar).mockImplementationOnce(async () => undefined);
+  jest.mocked(warmGuitar).mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLaterSample = resolve;
+      })
+  );
   transport.setTab(
     score(
       Array.from({ length: 50 }, (_, index) => ({
@@ -400,6 +428,8 @@ test("warmup is bounded for scores containing more samples than native caches", 
   expect(jest.mocked(warmGuitar).mock.calls.length).toBeLessThanOrEqual(13);
   expect(jest.mocked(warmGuitar).mock.calls.length).toBeGreaterThan(1);
   expect(transport.getSnapshot().status).toBe("playing");
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  finishLaterSample();
 });
 
 test("an end-of-bar callback stops without emitting a note whose duration already ended", async () => {
@@ -595,6 +625,27 @@ test("an explicit rest and empty ending bars remain silent while time advances",
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   await jest.advanceTimersByTimeAsync(1500);
   expect(transport.getSnapshot()).toMatchObject({ status: "idle", tick: 144 });
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test("playback at the end of a long score releases the last note and clears timers", async () => {
+  const end = 128 * 96;
+  transport.replaceTab({
+    ...emptyTablature(),
+    barCount: 128,
+    notes: Array.from({ length: 4096 }, (_, index) => ({
+      string: 0,
+      fret: index % 12,
+      tick: index * 3,
+      duration: 3
+    }))
+  });
+  transport.seek(end - 3);
+  await transport.play();
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(250);
+  expect(transport.getSnapshot()).toMatchObject({ status: "idle", tick: end });
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
   expect(jest.getTimerCount()).toBe(0);
 });
 

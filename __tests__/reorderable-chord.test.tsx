@@ -13,7 +13,13 @@ jest.mock("react-native-gesture-handler", () => ({
         return gesture;
       };
       gesture.maxPointers = () => gesture;
-      for (const name of ["onStart", "onUpdate", "onEnd", "onFinalize"])
+      for (const name of [
+        "onTouchesDown",
+        "onStart",
+        "onUpdate",
+        "onEnd",
+        "onFinalize"
+      ])
         gesture[name] = (fn: any) => {
           mockCallbacks[name] = fn;
           return gesture;
@@ -32,7 +38,6 @@ jest.mock("react-native-reanimated", () => ({
 jest.mock("react-native-worklets", () => ({ runOnJS: (fn: any) => fn }));
 test("hold starts dragging; successful release commits, interrupted gestures only clean up", async () => {
   const onStart = jest.fn(),
-    onMove = jest.fn(),
     onDrop = jest.fn(),
     onFinish = jest.fn();
   let screen!: Renderer.ReactTestRenderer;
@@ -43,7 +48,6 @@ test("hold starts dragging; successful release commits, interrupted gestures onl
         style={{}}
         onLayout={jest.fn()}
         onStart={onStart}
-        onMove={onMove}
         onDrop={onDrop}
         onFinish={onFinish}
         scrollDelta={{ value: 0 } as any}
@@ -54,17 +58,22 @@ test("hold starts dragging; successful release commits, interrupted gestures onl
   });
   expect(mockHold).toHaveBeenCalledWith(350);
   expect(onStart).not.toHaveBeenCalled();
+  mockCallbacks.onTouchesDown({
+    changedTouches: [{ absoluteX: 100, absoluteY: 100 }]
+  });
   mockCallbacks.onStart();
-  mockCallbacks.onUpdate({ translationX: 80 });
+  mockCallbacks.onUpdate({ absoluteX: 180, absoluteY: 150 });
   expect(onStart).toHaveBeenCalledWith(2);
-  expect(onMove).toHaveBeenCalledWith(80);
-  mockCallbacks.onEnd({ translationX: 80 }, false);
+  mockCallbacks.onEnd({ absoluteX: 180, absoluteY: 150 }, false);
   mockCallbacks.onFinalize();
   expect(onDrop).not.toHaveBeenCalled();
   expect(onFinish).toHaveBeenCalledTimes(1);
+  mockCallbacks.onTouchesDown({
+    changedTouches: [{ absoluteX: 100, absoluteY: 100 }]
+  });
   mockCallbacks.onStart();
-  mockCallbacks.onEnd({ translationX: -80 }, true);
+  mockCallbacks.onEnd({ absoluteX: 20, absoluteY: 150 }, true);
   mockCallbacks.onFinalize();
-  expect(onDrop).toHaveBeenCalledWith(-80);
+  expect(onDrop).toHaveBeenCalledWith(-80, 50);
   await act(async () => screen.unmount());
 });

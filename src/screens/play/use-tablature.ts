@@ -57,6 +57,7 @@ const clock = globalThis as typeof globalThis & {
 const now = () => clock.performance.now();
 // Native sample caches hold 32 keys. Leave space for the six live strings.
 const WINDOW_KEYS = 12;
+const STARTUP_LOOKAHEAD_MS = 120;
 const HISTORY_LIMIT = 50;
 const MAX_LATENESS_MS = 100;
 const atOrAfter = (indices: number[], position: number) => {
@@ -138,6 +139,7 @@ export class TablatureTransport {
   private lastBeat = -1;
   private trainerBpm = 60;
   private completeLoop = true;
+  private playedRepeats = new Set<number>();
 
   constructor(private onNotes: (notes: TabNote[]) => void) {}
   private keyFor(note: TabNote) {
@@ -284,6 +286,7 @@ export class TablatureTransport {
   };
   private applyTab(tab: Tablature) {
     this.cancel();
+    this.playedRepeats.clear();
     this.position = 0;
     this.consumedTick = -1;
     this.recordStart = undefined;
@@ -378,6 +381,7 @@ export class TablatureTransport {
     this.seek(this.bounds().start);
   };
   seek = (tick: number) => {
+    this.playedRepeats.clear();
     if (!Number.isFinite(tick)) return;
     this.pause();
     const bounds = this.bounds();
@@ -563,7 +567,7 @@ export class TablatureTransport {
     }
     return true;
   }
-  private window() {
+  private window(latestAttack?: number) {
     const { notes } = this.state.tab;
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();
@@ -578,7 +582,11 @@ export class TablatureTransport {
       for (const [key, indices] of this.notesByKey) {
         if (desired.has(key)) continue;
         const index = indices[atOrAfter(indices, offset)];
-        if (index !== undefined && notes[index].tick < bounds.end)
+        if (
+          index !== undefined &&
+          notes[index].tick < bounds.end &&
+          (latestAttack === undefined || notes[index].tick <= latestAttack)
+        )
           upcoming.push({ key, index });
       }
       upcoming.sort((a, b) => a.index - b.index);
@@ -588,7 +596,11 @@ export class TablatureTransport {
       }
     };
     add(this.cursor);
-    if (this.state.loop && desired.size < WINDOW_KEYS) {
+    if (
+      latestAttack === undefined &&
+      this.state.loop &&
+      desired.size < WINDOW_KEYS
+    ) {
       for (const note of this.heldNotes(bounds.start)) {
         if (desired.size >= WINDOW_KEYS) break;
         desired.set(this.keyFor(note), note);
@@ -597,7 +609,7 @@ export class TablatureTransport {
     }
     return desired;
   }
-  private prepare(signal: AbortSignal, generation: number) {
+  private prepare(signal: AbortSignal, generation: number, startup = false) {
     if (this.warming) return this.warming;
     const bounds = this.bounds();
     const requested = {
@@ -619,7 +631,9 @@ export class TablatureTransport {
       return Promise.resolve();
     // With no new attacks, expiring held notes only free cache entries. They
     // cannot require a new sample. Refill once the score cursor advances.
-    const desired = this.window();
+    const desired = this.window(
+      startup ? this.position + STARTUP_LOOKAHEAD_MS * this.rate() : undefined
+    );
     this.ready.forEach((key) => {
       if (!desired.has(key)) this.ready.delete(key);
     });
@@ -637,7 +651,7 @@ export class TablatureTransport {
         if (signal.aborted || generation !== this.generation) return;
         this.ready.add(key);
       }
-      if (!signal.aborted && generation === this.generation)
+      if (!startup && !signal.aborted && generation === this.generation)
         this.preparedWindow = requested;
     })();
     this.warming = work;
@@ -771,7 +785,7 @@ export class TablatureTransport {
       countIn: null
     });
     try {
-      await this.prepare(controller.signal, generation);
+      await this.prepare(controller.signal, generation, true);
       if (
         !this.active ||
         controller.signal.aborted ||
@@ -780,9 +794,13 @@ export class TablatureTransport {
         return;
       for (let string = 0; string < 6; string++)
         performanceAudio.stopGuitarString(string);
-      if (countIn && this.state.practice.countInBars > 0)
+      if (countIn && this.state.practice.countInBars > 0) {
         this.startCountIn("play", position);
-      else this.startPlayback(position);
+        void this.prepare(controller.signal, generation).catch(() => {
+          if (generation === this.generation && !controller.signal.aborted)
+            this.fail();
+        });
+      } else this.startPlayback(position);
     } catch {
       if (generation === this.generation && !controller.signal.aborted)
         this.fail();
@@ -801,6 +819,7 @@ export class TablatureTransport {
     }
     const bounds = this.bounds();
     if (this.position < bounds.start || this.position >= bounds.end) {
+      this.playedRepeats.clear();
       this.position = bounds.start;
       this.consumedTick = bounds.start - 1;
       this.lastBeat =
@@ -813,6 +832,14 @@ export class TablatureTransport {
     const { notes } = this.state.tab;
     // Discard missed events after a stalled JS frame instead of sounding a burst.
     const cutoff = position - MAX_LATENESS_MS * this.rate();
+    if (this.cursor < notes.length && notes[this.cursor].tick < cutoff) {
+      const next = this.noteOffset(Math.min(cutoff, end));
+      if (next > this.cursor) {
+        this.cursor = next;
+        this.consumedTick = notes[next - 1].tick;
+        this.completeLoop = false;
+      }
+    }
     const latestDue = new Map<number, number>();
     for (let index = this.cursor; index < notes.length; index++) {
       const note = notes[index];
@@ -829,11 +856,6 @@ export class TablatureTransport {
         notes[this.cursor].tick === first.tick
       )
         group.push(notes[this.cursor++]);
-      if (first.tick < cutoff) {
-        this.completeLoop = false;
-        this.consumedTick = first.tick;
-        continue;
-      }
       // Several overdue attacks cannot be performed at once on one physical
       // string. A note whose release has passed must also stay silent in a rest.
       const current = group.filter(
@@ -867,7 +889,24 @@ export class TablatureTransport {
     if (!this.active || this.state.status !== "playing") return;
     const bounds = this.bounds();
     let position = this.currentPosition();
-    if (!this.soundUntil(position, bounds.end)) return;
+    const barTicks = tabBarTicks(this.state.tab);
+    const repeat = this.state.tab.repeats?.find(
+      ({ startBar, endBar }) =>
+        !this.playedRepeats.has(startBar) &&
+        startBar * barTicks >= bounds.start &&
+        (endBar + 1) * barTicks <= bounds.end &&
+        this.clock.tick < (endBar + 1) * barTicks
+    );
+    const boundary = repeat ? (repeat.endBar + 1) * barTicks : bounds.end;
+    if (!this.soundUntil(position, boundary)) return;
+    if (repeat && position >= boundary) {
+      this.playedRepeats.add(repeat.startBar);
+      const start = repeat.startBar * barTicks;
+      this.consumedTick = start - 1;
+      this.lastBeat = Math.ceil(start / tabBeatTicks(this.state.tab)) - 1;
+      void this.begin(start);
+      return;
+    }
     // At a loop boundary only the new downbeat may sound. A late old beat
     // would otherwise land beside it in fast eighth-note meters.
     if (position < bounds.end && !this.clickUntil(position, bounds.end)) return;
@@ -886,6 +925,7 @@ export class TablatureTransport {
       const completedLoops =
         this.state.completedLoops + (this.completeLoop ? 1 : 0);
       this.completeLoop = true;
+      this.playedRepeats.clear();
       const trainer = this.state.practice.trainer;
       if (trainer.enabled)
         this.trainerBpm = Math.min(
@@ -1120,7 +1160,7 @@ export class TablatureTransport {
   };
 }
 
-interface PositionSource {
+export interface PositionSource {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => number;
 }
@@ -1128,11 +1168,14 @@ interface PositionSource {
 const noPositionSubscription = () => () => {};
 
 /** Only mounted score surfaces subscribe to the high-frequency playhead. */
-export function useTablaturePosition(transport: {
-  tick: number;
-  positionSource?: PositionSource;
-}) {
-  const read = transport.positionSource?.getSnapshot ?? (() => transport.tick);
+export function useTablaturePosition(
+  transport: { tick: number; positionSource?: PositionSource },
+  select?: (tick: number) => number
+) {
+  const read = () => {
+    const tick = transport.positionSource?.getSnapshot() ?? transport.tick;
+    return select ? select(tick) : tick;
+  };
   return useSyncExternalStore(
     transport.positionSource?.subscribe ?? noPositionSubscription,
     read,
