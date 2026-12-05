@@ -128,7 +128,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
 
   /// Export a bounded window of a currently owned selection.
   @objc func transcriptionClip(_ token: String, start: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    guard !invalidated, files[token] != nil, let source = originals[token], start.doubleValue.isFinite, (0.0...885.0).contains(start.doubleValue) else {
+    guard !invalidated, let prepared = files[token], let source = originals[token], start.doubleValue.isFinite, (0.0...885.0).contains(start.doubleValue) else {
       reject("MusicSongUnavailable", "Selection unavailable", nil); return
     }
     guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Export already active", nil); return }
@@ -146,7 +146,16 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     preparations.addOperation { [weak self, weak request] in
       guard let request = request else { return }
       do {
-        try Self.makeTranscriptionClip(source, output: output, start: start.doubleValue, request: request)
+        // Media-library URLs can export successfully while rejecting direct
+        // AVAssetReader access. The existing local copy still has the same timeline.
+        do {
+          try Self.makeTranscriptionClip(source, output: output, start: start.doubleValue, request: request)
+        } catch {
+          try request.check()
+          guard source != prepared else { throw error }
+          try? FileManager.default.removeItem(at: output)
+          try Self.makeTranscriptionClip(prepared, output: output, start: start.doubleValue, request: request)
+        }
         DispatchQueue.main.async {
           guard let self = self, self.current === request else {
             try? FileManager.default.removeItem(at: output); return
