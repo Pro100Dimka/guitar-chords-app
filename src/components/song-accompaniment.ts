@@ -1141,9 +1141,45 @@ function* accompanimentWork(
       else if (fallback && end - start >= window * 0.95) {
         // A break or transition can dilute an otherwise clear half-window.
         const middle = (start + end) / 2;
+        const adjacent = (offset: number) =>
+          stereoRows[index + offset]?.preset === fallback ||
+          reliableRows[index + offset]?.some(
+            (candidate) => candidate.preset === fallback
+          ) ||
+          rows[index + offset]?.some(
+            (candidate) =>
+              candidate.preset === fallback &&
+              candidate.fit >= 0.37 &&
+              candidate.chordFit >= 0.15
+          ) ||
+          stereoAlternates[index + offset]?.some(
+            (candidate) =>
+              candidate.preset === fallback &&
+              candidate.fit >= 0.39 &&
+              candidate.chordFit >= 0.17
+          );
+        const recoverSide = (from: number, to: number, offset: number) => {
+          if (
+            stereoAttacks.length < 8 ||
+            !adjacent(offset) ||
+            picking.some((candidate) => candidate.fit >= 0.45)
+          )
+            return;
+          const candidates = choose(stereoAttacks, from, to, tempo, true);
+          const best = Math.max(
+            ...candidates.map((candidate) => candidate.score)
+          );
+          return candidates.find(
+            (candidate) =>
+              candidate.preset === fallback &&
+              candidate.fit >= 0.38 &&
+              candidate.chordFit >= 0.23 &&
+              best - candidate.score <= 0.045
+          );
+        };
         for (const candidate of [
-          recover(start, middle),
-          recover(middle, end)
+          recover(start, middle) ?? recoverSide(start, middle, -1),
+          recover(middle, end) ?? recoverSide(middle, end, 1)
         ]) {
           if (candidate) passage.push([candidate]);
           else {
@@ -1216,6 +1252,60 @@ export function supplementSongAccompaniment(
       (a, b) => a.start - b.start
     )
   };
+}
+
+export function supplementFilteredStereoAccompaniment(
+  primary: SongAccompaniment,
+  secondary: SongAccompaniment | undefined,
+  stereoEvidence: unknown,
+  segments: ChordSegment[],
+  duration: number,
+  pannedChannel = false
+): SongAccompaniment {
+  if (!secondary || secondary.tempo !== primary.tempo) return primary;
+  if (pannedChannel) {
+    const covered = primary.sections.reduce(
+      (total, section) => total + section.end - section.start,
+      0
+    );
+    const agreement = primary.sections.reduce(
+      (total, section) =>
+        total +
+        secondary.sections.reduce(
+          (matching, other) =>
+            section.preset === other.preset
+              ? matching +
+                Math.max(
+                  0,
+                  Math.min(section.end, other.end) -
+                    Math.max(section.start, other.start)
+                )
+              : matching,
+          0
+        ),
+      0
+    );
+    if (agreement < covered * 0.9) return primary;
+  }
+  const stereo =
+    object(stereoEvidence) && stereoEvidence.noteEventsTruncated !== true
+      ? attacksFrom({ ...stereoEvidence, segments }, duration)
+      : [];
+  const sections = secondary.sections.filter(
+    (section) =>
+      section.fit >= (pannedChannel ? 0.38 : 0.4) ||
+      (section.kind === "strum" &&
+        choose(
+          stereo,
+          section.start,
+          section.end,
+          primary.tempo,
+          section.preset
+        ).some(
+          (candidate) => candidate.fit >= 0.37 && candidate.chordFit >= 0.22
+        ))
+  );
+  return supplementSongAccompaniment(primary, { ...secondary, sections });
 }
 
 /** Yield between local windows so cancel/back/navigation remain responsive. */

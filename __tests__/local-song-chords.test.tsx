@@ -95,6 +95,14 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
         sections: [
           {
             start: 0,
+            end: 1,
+            preset: "six",
+            kind: "strum",
+            fit: 0.8,
+            phase: 0
+          },
+          {
+            start: 1,
             end: 2,
             preset: "six",
             kind: "strum",
@@ -117,6 +125,7 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
   expect(draft.content).toContain("[Am]First");
   expect(draft.content).toContain("{start_of_verse:Part 2}\nSecond");
   expect(draft.content!.match(/Second/g)).toHaveLength(1);
+  expect(Object.keys(draft.rhythm!.rhythmSections)).toEqual(["part 1", "part 2"]);
   expect(draft.rhythm!.rhythmSections["part 2"].strumPreset).toBe("pick-eight");
 });
 

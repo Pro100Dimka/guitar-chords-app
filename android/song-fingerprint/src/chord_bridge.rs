@@ -1,12 +1,33 @@
 //! Worker-owned streaming analyzer. Handles never cross the React Native bridge.
 use crate::chords::ChordAnalyzer;
+use crate::side_filter::SideFilter;
 use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+struct Analyzer {
+    chords: ChordAnalyzer,
+    filter: Option<Box<SideFilter>>,
+}
+
+fn new_analyzer(filtered: bool) -> *mut c_void {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(Analyzer {
+            chords: ChordAnalyzer::new(),
+            filter: filtered.then(|| Box::new(SideFilter::new())),
+        }))
+        .cast()
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[no_mangle]
 pub extern "C" fn freetune_chords_new() -> *mut c_void {
-    catch_unwind(|| Box::into_raw(Box::new(ChordAnalyzer::new())).cast())
-        .unwrap_or(std::ptr::null_mut())
+    new_analyzer(false)
+}
+
+#[no_mangle]
+pub extern "C" fn freetune_chords_new_filtered_side() -> *mut c_void {
+    new_analyzer(true)
 }
 
 /// Caller must own a live handle returned by new, exclusively on one worker.
@@ -21,8 +42,16 @@ pub unsafe extern "C" fn freetune_chords_push(
         return 2;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let analyzer = &mut *handle.cast::<ChordAnalyzer>();
-        match analyzer.push(std::slice::from_raw_parts(samples, count)) {
+        let analyzer = &mut *handle.cast::<Analyzer>();
+        let samples = std::slice::from_raw_parts(samples, count);
+        let result = if let Some(filter) = &mut analyzer.filter {
+            filter
+                .push(samples)
+                .and_then(|filtered| analyzer.chords.push(&filtered))
+        } else {
+            analyzer.chords.push(samples)
+        };
+        match result {
             Ok(()) => 0,
             Err("AudioTooLong") => 1,
             Err(_) => 2,
@@ -38,8 +67,15 @@ pub unsafe extern "C" fn freetune_chords_finish(handle: *mut c_void) -> *mut c_c
         return std::ptr::null_mut();
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let analyzer = &mut *handle.cast::<ChordAnalyzer>();
+        let analyzer = &mut *handle.cast::<Analyzer>();
+        if let Some(filter) = &mut analyzer.filter {
+            let tail = filter.finish();
+            if !tail.is_empty() && analyzer.chords.push(&tail).is_err() {
+                return std::ptr::null_mut();
+            }
+        }
         analyzer
+            .chords
             .finish()
             .ok()
             .and_then(|result| CString::new(result.json()).ok())
@@ -52,7 +88,7 @@ pub unsafe extern "C" fn freetune_chords_finish(handle: *mut c_void) -> *mut c_c
 #[no_mangle]
 pub unsafe extern "C" fn freetune_chords_free(handle: *mut c_void) {
     if !handle.is_null() {
-        drop(Box::from_raw(handle.cast::<ChordAnalyzer>()));
+        drop(Box::from_raw(handle.cast::<Analyzer>()));
     }
 }
 

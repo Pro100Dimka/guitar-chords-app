@@ -484,10 +484,53 @@ function reconcileShortVariant(
   if (
     !expected.length ||
     !spoken.length ||
-    expected.length > 3 ||
+    expected.length > 4 ||
     spoken.length > 4
   )
     return;
+  if (
+    expected.length > spoken.length &&
+    spoken.every(Boolean) &&
+    expected.every(Boolean) &&
+    expected.join("") === spoken.join("") &&
+    transcript[last - 1].end - transcript[first].start <= 2.8 &&
+    transcript
+      .slice(first, last)
+      .every(
+        (token, index) =>
+          index === 0 || token.start - transcript[first + index - 1].end <= 0.12
+      )
+  ) {
+    // Recover word boundaries even if recognition grouped the same sounds
+    // differently. Only original token onsets count as measured.
+    let token = 0;
+    let offset = 0;
+    const at = () => {
+      const { start, end } = transcript[first + token];
+      return start + ((end - start) * offset) / spoken[token].length;
+    };
+    expected.forEach((word, index) => {
+      if (offset === spoken[token].length) {
+        token++;
+        offset = 0;
+      }
+      const start = at();
+      const timingEstimated = offset !== 0;
+      offset += word.length;
+      while (offset > spoken[token].length) {
+        offset -= spoken[token].length;
+        token++;
+      }
+      anchors.set(left + index, {
+        word: words[left + index],
+        start,
+        end: at(),
+        ...(timingEstimated && { timingEstimated: true })
+      });
+    });
+    return;
+  }
+  if (expected.length > 3) return;
   const lineWord = expected.at(-1)!;
   if (startsLine && lineWord.length >= 4) {
     const phraseStart = Math.max(first, last - 2);
@@ -554,25 +597,6 @@ function reconcileShortVariant(
     const candidate = transcript[first];
     const previous = transcript[first - 1];
     const next = transcript[last];
-    if (
-      expected.join("") === spoken[0] &&
-      candidate.end > candidate.start &&
-      candidate.end - candidate.start <= 1.8
-    ) {
-      // Recognition can return two sung words as one token. Its onset is
-      // observed, while the boundary inside the token remains estimated.
-      const split =
-        candidate.start +
-        ((candidate.end - candidate.start) * expected[0].length) /
-          spoken[0].length;
-      anchors.set(left, { ...candidate, end: split });
-      anchors.set(left + 1, {
-        ...candidate,
-        start: split,
-        timingEstimated: true
-      });
-      return;
-    }
     const overlap = new Set(
       Array.from(expected[0]).filter((letter) => spoken[0].includes(letter))
     ).size;
@@ -788,6 +812,67 @@ export function completeLyricsFromReferences(
   return best;
 }
 
+function restoreRepeatedLineOnset(
+  timed: LyricWord[],
+  lines: number[],
+  keys: string[]
+) {
+  for (let index = 1; index + 2 < timed.length; index++) {
+    const [word, second, anchor] = timed.slice(index, index + 3);
+    const previous = timed[index - 1];
+    if (
+      lines[index] === lines[index - 1] ||
+      lines[index] !== lines[index + 2] ||
+      previous.timingEstimated ||
+      !word.timingEstimated ||
+      !second.timingEstimated ||
+      anchor.timingEstimated ||
+      word.start - previous.end < 0.6
+    )
+      continue;
+    const examples = timed.flatMap((sample, position) => {
+      const prior = timed[position - 1];
+      const next = timed[position + 1];
+      const right = timed[position + 2];
+      if (
+        !prior ||
+        !next ||
+        !right ||
+        lines[position] === lines[position - 1] ||
+        lines[position] !== lines[position + 2] ||
+        sample.timingEstimated ||
+        prior.timingEstimated ||
+        Math.abs(sample.start - prior.end) > 0.1 ||
+        (keys[index - 1] !== keys[position - 1] &&
+          !sameWordWithOneSubstitution(keys[index - 1], keys[position - 1])) ||
+        keys[position] !== keys[index] ||
+        keys[position + 1] !== keys[index + 1] ||
+        keys[position + 2] !== keys[index + 2]
+      )
+        return [];
+      return [
+        { span: right.start - sample.start, split: next.start - sample.start }
+      ];
+    });
+    const span = anchor.start - previous.end;
+    if (
+      examples.length < 2 ||
+      !examples.some((example) => Math.abs(example.span - span) <= 0.18) ||
+      examples.some((example) => Math.abs(example.span - span) > 0.65)
+    )
+      continue;
+    const closest = examples.reduce((best, example) =>
+      Math.abs(example.span - span) < Math.abs(best.span - span)
+        ? example
+        : best
+    );
+    const split = previous.end + closest.split;
+    if (split <= previous.end || split >= anchor.start) continue;
+    timed[index] = { ...word, start: previous.end, end: split };
+    timed[index + 1] = { ...second, start: split, end: anchor.start };
+  }
+}
+
 function timeReference(
   words: string[],
   lines: number[],
@@ -820,7 +905,7 @@ function timeReference(
       const first = between[0];
       if (
         between.length >= 2 &&
-        first.start - start >= 0.45 &&
+        first.start - start >= (missing === 2 ? 0.35 : 0.45) &&
         end - first.start >= missing * 0.13 &&
         end - first.start <= missing * 0.55 &&
         between.at(-1)!.end >= end - 0.09 &&
@@ -873,9 +958,58 @@ function timeReference(
     previous = next;
     previousIndex = nextIndex;
   }
-  return timed.map<LyricWord>((word, index) =>
-    index > 0 && lines[index] !== lines[index - 1]
-      ? { ...word, lineStart: true }
-      : word
-  );
+  const keys = words.map(key);
+  restoreRepeatedLineOnset(timed, lines, keys);
+  return timed.map<LyricWord>((word, index) => {
+    const startsLine = index > 0 && lines[index] !== lines[index - 1];
+    const phrase = timed.slice(index + 1, index + 4);
+    if (
+      startsLine &&
+      word.timingEstimated &&
+      phrase.length === 3 &&
+      phrase.every((next) => !next.timingEstimated) &&
+      phrase[0].start - word.start >= 0.78
+    ) {
+      const durations = timed
+        .flatMap((candidate, position) => {
+          const next = timed[position + 1];
+          if (
+            candidate.timingEstimated ||
+            !next ||
+            Math.abs(next.start - candidate.end) > 0.1 ||
+            keys[position] !== keys[index] ||
+            !phrase.every((anchor, offset) => {
+              const other = timed[position + offset + 1];
+              return (
+                other &&
+                keys[position + offset + 1] === keys[index + offset + 1] &&
+                Math.abs(
+                  other.start - next.start - (anchor.start - phrase[0].start)
+                ) <= 0.24
+              );
+            })
+          )
+            return [];
+          return [candidate.end - candidate.start];
+        })
+        .sort((a, b) => a - b);
+      const measured = durations[0];
+      if (
+        durations.length >= 2 &&
+        measured >= 0.14 &&
+        durations.at(-1)! - measured <= 0.12 &&
+        phrase[0].start - word.start - measured >= 0.3
+      ) {
+        const start =
+          phrase[0].start - durations[Math.floor(durations.length / 2)];
+        return {
+          ...word,
+          start,
+          end: Math.max(start, word.end),
+          lineStart: true
+        };
+      }
+    }
+    return startsLine ? { ...word, lineStart: true } : word;
+  });
 }
