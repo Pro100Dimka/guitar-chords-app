@@ -22,6 +22,7 @@ const native = NativeModules.PerformanceAudio;
 const emitter = new NativeEventEmitter(native);
 export const performanceAudio = {
   sampleRate: native.sampleRate,
+  hasMetronomeVoice: native.hasMetronomeVoice === true,
   start: (songId: number): Promise<string> => native.startTake(String(songId)),
   stop: (): Promise<string | null> => native.stopTake(),
   list: async (songId: number): Promise<Take[]> => {

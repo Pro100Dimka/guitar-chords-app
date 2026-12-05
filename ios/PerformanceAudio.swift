@@ -77,9 +77,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             if self.guitarHapticReady, let engine = self.guitarHapticEngine {
                 do {
                     let treble = Float(index) / 5
-                    // Device calibration: give the motor time to produce a clearly perceptible pulse.
                     let peak = min(1, intensity * 1.5)
-                    let duration = 0.045 + 0.035 * Double(intensity) - 0.010 * Double(treble)
+                    let duration = 0.040 + 0.024 * Double(intensity) - 0.008 * Double(treble)
                     let parameters = [
                         CHHapticEventParameter(parameterID: .hapticIntensity, value: peak),
                         CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55 + 0.4 * treble)
@@ -170,6 +169,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     deinit { recorder?.finish(interrupted: true) { _ in }; clearMetronomeBeats(); observers.forEach(NotificationCenter.default.removeObserver) }
     @objc override static func requiresMainQueueSetup() -> Bool { true }
+    @objc func constantsToExport() -> [AnyHashable: Any] { ["hasMetronomeVoice": true] }
     override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio"] }
     override func startObserving() { observing = true }
@@ -608,7 +608,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                            intensity: Float(max(0, min(1, haptics))))
     }
     private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float) {
-        guard canPlayInstrument, recorder == nil, (0..<6).contains(index), let audio = preparedStrings[key] else { return }
+        let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
+        guard canPlayInstrument, recorder == nil, (0..<6).contains(index) || metronomeVoice,
+              let audio = preparedStrings[key] else { return }
         if !stringSessionActive {
             let session = AVAudioSession.sharedInstance()
             do {
@@ -634,7 +636,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         audio.currentTime = 0
         audio.setVolume(volume, fadeDuration: 0)
         if audio.play() {
-            if intensity > 0 { guitarImpact(index, intensity: intensity) }
+            if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
         } else {
             do {
                 let session = AVAudioSession.sharedInstance()
@@ -644,7 +646,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 try session.setActive(true)
                 stringSessionActive = true
                 if audio.play() {
-                    if intensity > 0 { guitarImpact(index, intensity: intensity) }
+                    if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
                 } else { stringSessionActive = false }
             } catch { stringSessionActive = false }
         }

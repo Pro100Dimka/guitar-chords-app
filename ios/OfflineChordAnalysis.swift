@@ -198,19 +198,23 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       if let evidence = try? finishSide(sideStream, analyzer: sideAnalyzer, session: session),
          let noteEvents = evidence["noteEvents"], let version = evidence["noteEventsVersion"],
          let truncated = evidence["noteEventsTruncated"] {
-        result["stereoNoteEvidence"] = [
+        var sideMetrics: [String: Any] = [
           "noteEvents": noteEvents, "noteEventsVersion": version, "noteEventsTruncated": truncated
         ]
+        sideMetrics["transients"] = evidence["transients"]
+        result["stereoNoteEvidence"] = sideMetrics
         if let filteredAnalyzer = filteredAnalyzer, !filteredFailed,
            let filtered = try? analysisJSON(filteredAnalyzer),
            let filteredEvents = filtered["noteEvents"],
            let filteredVersion = filtered["noteEventsVersion"],
            let filteredTruncated = filtered["noteEventsTruncated"] {
           let key = pannedChannel == nil ? "filteredStereoNoteEvidence" : "pannedChannelNoteEvidence"
-          result[key] = [
+          var metrics: [String: Any] = [
             "noteEvents": filteredEvents, "noteEventsVersion": filteredVersion,
             "noteEventsTruncated": filteredTruncated
           ]
+          metrics["transients"] = filtered["transients"]
+          result[key] = metrics
         }
       }
     }

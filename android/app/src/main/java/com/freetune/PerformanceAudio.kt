@@ -90,7 +90,10 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         filesWorker.execute { try { reconcileRecordings() } catch (_: Exception) { emit("error") } }
     }
     override fun getName() = "PerformanceAudio"
-    override fun getConstants(): Map<String, Any> = mapOf("sampleRate" to instrumentSampleRate)
+    override fun getConstants(): Map<String, Any> = mapOf(
+        "sampleRate" to instrumentSampleRate,
+        "hasMetronomeVoice" to true
+    )
     private fun emit(state: String, uri: String? = null) {
         val body = Arguments.createMap().apply { putString("state", state); putString("uri", uri) }
         context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit("onPerformanceAudio", body)
@@ -460,7 +463,8 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         attackGuitarString(key, index, volume.coerceIn(0.0, 1.0).toFloat(), haptics.coerceIn(0.0, 1.0).toFloat())
     }
     private fun attackGuitarString(key: String, index: Int, volume: Float, intensity: Float) {
-        if (!instrumentPlaybackActive || recorder != null || index !in 0..5) return
+        val metronomeVoice = index == 6 && key.startsWith("metronome:wood:")
+        if (!instrumentPlaybackActive || recorder != null || (index !in 0..5 && !metronomeVoice)) return
         val bytes = guitarPcm[key] ?: return
         val voice = try { preparedGuitars.remove(key) ?: guitarTrack(bytes) } catch (_: Exception) { return }
         fadeGuitar(guitarStrings.remove(index))
@@ -469,7 +473,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             guitarStrings[index] = voice
             voice.play()
         } catch (_: Exception) { guitarStrings.remove(index); voice.release(); return }
-        if (intensity > 0f) guitarImpact(index, intensity)
+        if (intensity > 0f) guitarImpact(if (metronomeVoice) 0 else index, intensity)
         replenishGuitar(key, bytes)
     }
     private fun guitarImpact(index: Int, intensity: Float) {

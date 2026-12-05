@@ -6,9 +6,9 @@ import {
 } from "../src/components/metronome-settings";
 import { useMetronome } from "../src/screens/metronome/use-metronome";
 import {
-  playMetronomeSound,
+  playMetronomePulse,
   stopMetronomeSounds
-} from "../src/screens/metronome/sound";
+} from "../src/components/metronome-audio";
 
 let mockFocused = true;
 jest.mock("@react-navigation/native", () => ({
@@ -17,9 +17,9 @@ jest.mock("@react-navigation/native", () => ({
 jest.mock("../src/components/performance-audio", () => ({
   performanceAudio: { listen: () => ({ remove: jest.fn() }) }
 }));
-jest.mock("../src/screens/metronome/sound", () => ({
+jest.mock("../src/components/metronome-audio", () => ({
   prepareMetronomeSounds: jest.fn(),
-  playMetronomeSound: jest.fn(),
+  playMetronomePulse: jest.fn(),
   stopMetronomeSounds: jest.fn()
 }));
 
@@ -43,23 +43,29 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
       renderer = Renderer.create(<Harness />);
     });
     act(() => transport.setRunning(true));
-    expect(playMetronomeSound).toHaveBeenLastCalledWith(2, 0.69, false, true);
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 0, 3, {
+      standalone: true
+    });
     act(() => jest.advanceTimersByTime(249));
-    expect(playMetronomeSound).toHaveBeenCalledTimes(1);
+    expect(playMetronomePulse).toHaveBeenCalledTimes(1);
     act(() => jest.advanceTimersByTime(1));
     expect(transport.pulse).toBe(1);
-    expect(playMetronomeSound).toHaveBeenLastCalledWith(0, 0.69, false, false);
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 1, 3, {
+      standalone: true
+    });
     act(() => jest.advanceTimersByTime(250));
     expect(transport.pulse).toBe(2);
-    expect(playMetronomeSound).toHaveBeenLastCalledWith(1, 0.69, false, true);
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 2, 3, {
+      standalone: true
+    });
     act(() => jest.advanceTimersByTime(1000));
     expect(transport.pulse).toBe(0);
-    expect(playMetronomeSound).toHaveBeenCalledTimes(7);
+    expect(playMetronomePulse).toHaveBeenCalledTimes(7);
     mockFocused = false;
     act(() => renderer.update(<Harness />));
     expect(stopMetronomeSounds).toHaveBeenCalledTimes(1);
     act(() => jest.advanceTimersByTime(1500));
-    expect(playMetronomeSound).toHaveBeenCalledTimes(7);
+    expect(playMetronomePulse).toHaveBeenCalledTimes(7);
     expect(transport.running).toBe(false);
   } finally {
     if (renderer) act(() => renderer.unmount());

@@ -125,6 +125,7 @@
   "MetronomeMeter": "Time signature",
   "MetronomeDivision": "Subdivision",
   "MetronomeAccent": "Accent first beat",
+  "MetronomeAccentShort": "Accent",
   "MetronomeSound": "Sound",
   "MetronomeClick": "Click",
   "MetronomeWood": "Wood",

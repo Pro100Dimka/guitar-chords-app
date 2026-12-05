@@ -6,6 +6,14 @@ import {
 } from "../../components/guitar-audio";
 import { performanceAudio } from "../../components/performance-audio";
 import {
+  playMetronomePulse,
+  prepareMetronomeSounds,
+  stopMetronomeSounds,
+  type MetronomeVoice
+} from "../../components/metronome-audio";
+import { usePreferences } from "../../components/preferences";
+import type { MetronomeSettings } from "../../components/metronome-settings";
+import {
   emptyTablature,
   normalizeTablature,
   tabBarTicks,
@@ -82,6 +90,7 @@ type CountInClock = {
   bars: number;
   target: "play" | "record";
   lastBeat: number;
+  lastClick: number;
 };
 
 export class TablatureTransport {
@@ -136,7 +145,8 @@ export class TablatureTransport {
   private redoStack: Tablature[] = [];
   private recordOriginal: Tablature | undefined;
   private countInClock: CountInClock | undefined;
-  private lastBeat = -1;
+  private lastClickTick = -1;
+  private readonly metronomeVoice: MetronomeVoice = {};
   private trainerBpm = 60;
   private completeLoop = true;
   private playedRepeats = new Set<number>();
@@ -177,6 +187,14 @@ export class TablatureTransport {
   }
   private rate() {
     return (this.state.practiceBpm * TAB_TICKS_PER_BEAT) / 60000;
+  }
+  private pulsePollMs() {
+    if (!this.state.practice.metronome) return 25;
+    const { division } = usePreferences.getState().metronome;
+    return Math.min(
+      25,
+      tabBeatTicks(this.state.tab) / (this.rate() * division)
+    );
   }
   private currentPosition() {
     return this.state.status === "playing"
@@ -230,7 +248,7 @@ export class TablatureTransport {
     this.warming = undefined;
     this.preparedWindow = undefined;
     this.countInClock = undefined;
-    performanceAudio.stopMetronomeBeats();
+    stopMetronomeSounds(this.metronomeVoice);
     this.clearGates();
     if (["playing", "preparing", "countingIn"].includes(this.state.status)) {
       for (let string = 0; string < 6; string++)
@@ -291,7 +309,7 @@ export class TablatureTransport {
     this.consumedTick = -1;
     this.recordStart = undefined;
     this.recordOriginal = undefined;
-    this.lastBeat = -1;
+    this.lastClickTick = -1;
     this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = true;
     this.update({
@@ -365,8 +383,7 @@ export class TablatureTransport {
         : Math.min(bounds.end, position);
     if (this.state.loop && position >= bounds.end) {
       this.consumedTick = bounds.start - 1;
-      this.lastBeat =
-        Math.ceil(this.position / tabBeatTicks(this.state.tab)) - 1;
+      this.lastClickTick = this.position - 1 / 960;
       // No completed iteration is credited for an interruption before advance.
       this.completeLoop = this.position === bounds.start;
     }
@@ -390,7 +407,7 @@ export class TablatureTransport {
       Math.min(bounds.end, roundTabTick(tick))
     );
     this.consumedTick = this.position - 1;
-    this.lastBeat = Math.ceil(this.position / tabBeatTicks(this.state.tab)) - 1;
+    this.lastClickTick = this.position - 1 / 960;
     this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = this.position === bounds.start;
     this.update({ tick: this.position, completedLoops: 0 });
@@ -444,6 +461,7 @@ export class TablatureTransport {
     });
   };
   setPractice = (settings: TabPracticeSettings) => {
+    const wasEnabled = this.state.practice.metronome;
     const practice = normalizeTabPractice(settings);
     if (JSON.stringify(practice) === JSON.stringify(this.state.practice))
       return;
@@ -459,7 +477,8 @@ export class TablatureTransport {
       ...(trainerChanged ? { completedLoops: 0 } : {}),
       loop: practice.trainer.enabled || this.state.loop
     });
-    if (!practice.metronome) performanceAudio.stopMetronomeBeats();
+    if (!practice.metronome) stopMetronomeSounds(this.metronomeVoice);
+    else if (!wasEnabled) prepareMetronomeSounds();
     if (
       this.state.status === "recording" &&
       practice.metronome &&
@@ -495,7 +514,7 @@ export class TablatureTransport {
     const bounds = this.bounds();
     this.position = bounds.start;
     this.consumedTick = bounds.start - 1;
-    this.lastBeat = Math.ceil(bounds.start / tabBeatTicks(this.state.tab)) - 1;
+    this.lastClickTick = bounds.start - 1 / 960;
     this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = true;
     this.update({ tick: this.position, completedLoops: 0 });
@@ -666,17 +685,14 @@ export class TablatureTransport {
     this.pause();
     this.update({ error });
   };
-  private click(beat: number): boolean {
-    const { beatsPerBar, beatUnit } = this.state.tab;
-    const inBar = beat % beatsPerBar;
-    const accent =
-      inBar === 0
-        ? 2
-        : beatsPerBar === 6 && beatUnit === 8 && inBar === 3
-          ? 1
-          : 0;
+  private click(settings: MetronomeSettings, pulse: number): boolean {
     try {
-      performanceAudio.metronomeBeat(accent, this.state.practice.volume);
+      playMetronomePulse(
+        settings,
+        pulse,
+        this.state.tab.beatsPerBar,
+        this.metronomeVoice
+      );
       return true;
     } catch {
       this.fail();
@@ -684,33 +700,37 @@ export class TablatureTransport {
     }
   }
   private clickUntil(position: number, end: number): boolean {
-    const beatTicks = tabBeatTicks(this.state.tab);
-    const beat = Math.min(
-      Math.floor(position / beatTicks),
-      Math.ceil(end / beatTicks) - 1
+    const settings = usePreferences.getState().metronome;
+    const pulseTicks = tabBeatTicks(this.state.tab) / settings.division;
+    const pulse = Math.min(
+      Math.floor(position / pulseTicks + 1e-8),
+      Math.ceil(end / pulseTicks) - 1
     );
-    if (beat <= this.lastBeat) return true;
-    this.lastBeat = beat;
-    // Only the newest, still-timely beat can sound after a stalled JS frame.
+    const tick = pulse * pulseTicks;
+    if (tick <= this.lastClickTick + 0.00001) return true;
+    this.lastClickTick = tick;
+    // Only the newest, still-timely pulse can sound after a stalled JS frame.
     if (
       !this.state.practice.metronome ||
-      position - beat * beatTicks > MAX_LATENESS_MS * this.rate()
+      position - tick > MAX_LATENESS_MS * this.rate()
     )
       return true;
-    return this.click(beat);
+    return this.click(settings, pulse);
   }
   private startCountIn(
     target: CountIn["target"],
     position: number,
     time = now()
   ) {
+    prepareMetronomeSounds();
     this.countInClock = {
       time,
       position,
       target,
       bars: this.state.practice.countInBars,
       bpm: target === "record" ? this.state.tab.tempo : this.state.practiceBpm,
-      lastBeat: -1
+      lastBeat: -1,
+      lastClick: -1
     };
     this.update({
       status: "countingIn",
@@ -754,12 +774,23 @@ export class TablatureTransport {
           beat: (beat % this.state.tab.beatsPerBar) + 1
         }
       });
-      if (elapsed - beat * beatMs <= MAX_LATENESS_MS && !this.click(beat))
+    }
+    const settings = usePreferences.getState().metronome;
+    const pulseMs = beatMs / settings.division;
+    const pulse = Math.floor(elapsed / pulseMs);
+    const at = pulse * pulseMs;
+    if (at > count.lastClick + 0.001) {
+      count.lastClick = at;
+      if (elapsed - at <= MAX_LATENESS_MS && !this.click(settings, pulse))
         return;
     }
-    this.timer = setTimeout(this.advanceCountIn, 25);
+    this.timer = setTimeout(
+      this.advanceCountIn,
+      Math.min(25, Math.max(1, count.time + at + pulseMs - now()))
+    );
   };
   private startPlayback(position: number, time = now()) {
+    if (this.state.practice.metronome) prepareMetronomeSounds();
     this.position = position;
     this.clock = { time, tick: position };
     this.update({ status: "playing", countIn: null });
@@ -822,8 +853,7 @@ export class TablatureTransport {
       this.playedRepeats.clear();
       this.position = bounds.start;
       this.consumedTick = bounds.start - 1;
-      this.lastBeat =
-        Math.ceil(bounds.start / tabBeatTicks(this.state.tab)) - 1;
+      this.lastClickTick = bounds.start - 1 / 960;
       this.completeLoop = true;
     }
     await this.begin(this.position, true);
@@ -903,7 +933,7 @@ export class TablatureTransport {
       this.playedRepeats.add(repeat.startBar);
       const start = repeat.startBar * barTicks;
       this.consumedTick = start - 1;
-      this.lastBeat = Math.ceil(start / tabBeatTicks(this.state.tab)) - 1;
+      this.lastClickTick = start - 1 / 960;
       void this.begin(start);
       return;
     }
@@ -936,8 +966,7 @@ export class TablatureTransport {
       this.update({ completedLoops });
       this.cursor = this.noteOffset(bounds.start);
       this.consumedTick = bounds.start - 1;
-      this.lastBeat =
-        Math.ceil(bounds.start / tabBeatTicks(this.state.tab)) - 1;
+      this.lastClickTick = bounds.start - 1 / 960;
       this.clearGates();
       for (let string = 0; string < 6; string++)
         performanceAudio.stopGuitarString(string);
@@ -974,7 +1003,7 @@ export class TablatureTransport {
         if (generation === this.generation && !controller.signal.aborted)
           this.fail();
       });
-    this.timer = setTimeout(this.advance, 25);
+    this.timer = setTimeout(this.advance, this.pulsePollMs());
   };
 
   startRecording = () => {
@@ -994,12 +1023,13 @@ export class TablatureTransport {
     this.beginRecording();
   };
   private beginRecording(start?: number) {
+    if (this.state.practice.metronome) prepareMetronomeSounds();
     this.recordOriginal = this.state.tab;
     this.recordStart =
       start ?? (this.state.practice.metronome ? now() : undefined);
     this.position = 0;
     this.consumedTick = -1;
-    this.lastBeat = -1;
+    this.lastClickTick = -1;
     this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = true;
     this.update({
@@ -1048,7 +1078,7 @@ export class TablatureTransport {
         : {}),
       tick: Math.floor(this.position)
     });
-    this.timer = setTimeout(this.recordProgress, 25);
+    this.timer = setTimeout(this.recordProgress, this.pulsePollMs());
   };
   capture = (notes: Array<{ string: number; fret: number }>) => {
     if (!this.active || this.state.status !== "recording") return;
@@ -1146,7 +1176,7 @@ export class TablatureTransport {
     this.recordStart = undefined;
     this.position = 0;
     this.consumedTick = -1;
-    this.lastBeat = -1;
+    this.lastClickTick = -1;
     this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = true;
     this.update({

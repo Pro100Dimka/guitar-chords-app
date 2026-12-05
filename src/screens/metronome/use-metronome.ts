@@ -4,10 +4,11 @@ import { useIsFocused } from "@react-navigation/native";
 import { performanceAudio } from "../../components/performance-audio";
 import type { MetronomeSettings } from "../../components/metronome-settings";
 import {
-  playMetronomeSound,
+  playMetronomePulse,
   prepareMetronomeSounds,
-  stopMetronomeSounds
-} from "./sound";
+  stopMetronomeSounds,
+  type MetronomeVoice
+} from "../../components/metronome-audio";
 
 const clock = globalThis as unknown as { performance: { now: () => number } };
 export const metronomeNow = () => clock.performance.now();
@@ -17,6 +18,7 @@ export function useMetronome(settings: MetronomeSettings) {
   const [running, setRunning] = useState(false);
   const [pulse, setPulse] = useState(0);
   const swing = useRef(new Animated.Value(0)).current;
+  const voice = useRef<MetronomeVoice>({ standalone: true }).current;
   const current = useRef(settings);
   const { bpm, meter, division } = settings;
   const beats = Number(meter.split("/")[0]);
@@ -26,9 +28,9 @@ export function useMetronome(settings: MetronomeSettings) {
   }, [settings]);
 
   useEffect(() => {
-    if (focused) prepareMetronomeSounds();
+    if (focused) prepareMetronomeSounds(voice);
     else setRunning(false);
-  }, [focused]);
+  }, [focused, voice]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -55,11 +57,8 @@ export function useMetronome(settings: MetronomeSettings) {
       const elapsed = metronomeNow() - origin;
       const index = Math.max(0, Math.floor(elapsed / pulseMs));
       if (index > last) {
-        const { sound, accent, volume, vibration } = current.current;
         const beat = Math.floor(index / division);
-        const main = index % division === 0;
-        const kind = main ? (accent && beat % beats === 0 ? 2 : 1) : 0;
-        playMetronomeSound(kind, volume, sound === "wood", vibration && main);
+        playMetronomePulse(current.current, index, beats, voice);
         setPulse(index % (beats * division));
         if (Math.floor(last / division) !== beat) {
           const position = beat % 2;
@@ -84,9 +83,9 @@ export function useMetronome(settings: MetronomeSettings) {
       clearTimeout(timer);
       swing.stopAnimation();
       swing.setValue(0);
-      stopMetronomeSounds();
+      stopMetronomeSounds(voice);
     };
-  }, [beats, bpm, division, focused, meter, running, swing]);
+  }, [beats, bpm, division, focused, meter, running, swing, voice]);
 
   return { running, setRunning, pulse, beats, swing };
 }

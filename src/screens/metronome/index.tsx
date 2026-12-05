@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Animated,
   BackHandler,
@@ -10,6 +10,7 @@ import {
   useWindowDimensions
 } from "react-native";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import Icon from "react-native-vector-icons/MaterialCommunityIcons";
@@ -28,72 +29,26 @@ import {
 import { metronomeNow, useMetronome } from "./use-metronome";
 
 const ink = "#F3E1AC";
-const gold = "#E7CA78";
+const gold = "#FFC35A";
 const colors = {
   background: "#240D08",
-  brand: "#E7C466",
   dark: "#181408",
-  divider: "#6E5B3C",
   menu: "#241A11",
   menuEdge: "#846A3B",
   outline: "#5A472E",
   panel: "#12110C",
   shadow: "#00000045",
   subdivision: "#866E3B",
-  switchOff: "#62533C",
-  switchThumb: "#FFF0BB",
   volumeThumb: "#F7E8B3",
-  volumeTrack: "#716047",
-  wave: "#DDB75A"
+  volumeTrack: "#716047"
 };
-type Menu = "meter" | "division" | "sound";
+type Menu = "meter" | "sound";
 const soundLabel = { click: "MetronomeClick", wood: "MetronomeWood" } as const;
-
-function Setting({
-  label,
-  children,
-  last
-}: {
-  label: string;
-  children: ReactNode;
-  last?: boolean;
-}) {
-  return (
-    <View style={[styles.setting, last && styles.lastSetting]}>
-      <Text style={styles.settingLabel} numberOfLines={1} adjustsFontSizeToFit>
-        {label}
-      </Text>
-      {children}
-    </View>
-  );
-}
-
-function Toggle({
-  label,
-  value,
-  onPress
-}: {
-  label: string;
-  value: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="switch"
-      accessibilityLabel={label}
-      accessibilityState={{ checked: value }}
-      onPress={onPress}
-      hitSlop={6}
-      style={[styles.toggle, value && styles.toggleOn]}
-    >
-      <View style={styles.thumb} />
-    </Pressable>
-  );
-}
 
 export default function Metronome() {
   const { t } = useTranslation();
-  const navigation = useNavigation();
+  const navigation =
+    useNavigation<BottomTabNavigationProp<{ play: undefined }>>();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -109,21 +64,27 @@ export default function Metronome() {
   const [dragging, setDragging] = useState(false);
   const volumeTrack = useRef({ width: 0, origin: 0 });
   const taps = useRef<number[]>([]);
-  const contentWidth = Math.min(445, width - insets.left - insets.right);
-  const artHeight = Math.max(
-    152,
-    Math.min(contentWidth * 0.695, height - insets.top - insets.bottom - 495)
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [artSize, setArtSize] = useState({ width: 0, height: 0 });
+  const contentWidth = Math.min(
+    445,
+    viewport.width || width - insets.left - insets.right
   );
-  const artScale = artHeight / 625;
+  const artScale = Math.min(artSize.width / 529, artSize.height / 625);
+  const artHeight = 625 * artScale;
 
   useEffect(() => {
-    if (!focused || menu === null) return;
+    if (!focused) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
-      setMenu(null);
+      if (menu) setMenu(null);
+      else {
+        setRunning(false);
+        navigation.navigate("play");
+      }
       return true;
     });
     return () => back.remove();
-  }, [focused, menu]);
+  }, [focused, menu, navigation, setRunning]);
   useEffect(() => setMenu(null), [width, height, focused]);
 
   function change(patch: Partial<MetronomeSettings>) {
@@ -157,14 +118,12 @@ export default function Metronome() {
 
   function dropdown<K extends Menu>(
     key: K,
-    options: readonly MetronomeSettings[K][],
     caption: string,
-    label: (option: MetronomeSettings[K]) => string,
-    segmented = false
+    label: (option: MetronomeSettings[K]) => string
   ) {
     const open = menu?.key === key;
     return (
-      <View style={[styles.dropdownAnchor, segmented && styles.segmentsAnchor]}>
+      <View style={key === "meter" ? styles.meterAnchor : styles.soundAnchor}>
         <Pressable
           ref={(view) => {
             anchors.current[key] = view;
@@ -178,11 +137,16 @@ export default function Metronome() {
             if (open) setMenu(null);
             else if (container)
               anchors.current[key]?.measureLayout(container, (x, y, w, h) => {
-                const roomBelow = height - insets.bottom - y - h;
+                const roomBelow = viewport.height - y - h;
                 const menuHeight = (key === "sound" ? 2 : 4) * 36 + 10;
                 setMenu({
                   key,
-                  right: Math.max(8, width - x - w),
+                  right: Math.max(
+                    8,
+                    viewport.width -
+                      x -
+                      Math.max(w, key === "meter" ? 172 : 125)
+                  ),
                   top:
                     roomBelow >= menuHeight + 3
                       ? y + h + 3
@@ -190,44 +154,24 @@ export default function Metronome() {
                 });
               });
           }}
-          hitSlop={5}
-          style={segmented ? styles.segments : styles.dropdownButton}
+          style={[styles.outlined, styles.dropdownButton]}
         >
-          {segmented ? (
-            options.map((option, index) => (
-              <View
-                key={option}
-                style={[
-                  styles.segment,
-                  index > 0 && styles.segmentBorder,
-                  settings[key] === option && styles.activeSegment
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.settingText,
-                    settings[key] === option && styles.dark
-                  ]}
-                >
-                  {label(option)}
-                </Text>
-              </View>
-            ))
-          ) : (
-            <>
-              <Text style={styles.settingText}>{label(settings[key])}</Text>
-              <Icon
-                name={open ? "chevron-up" : "chevron-down"}
-                size={21}
-                color={ink}
-              />
-            </>
-          )}
+          <Text
+            style={styles.settingText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            {label(settings[key])}
+          </Text>
+          <Icon
+            name={open ? "chevron-up" : "chevron-down"}
+            size={17}
+            color={ink}
+          />
         </Pressable>
       </View>
     );
   }
-
   function options<K extends Menu>(
     key: K,
     values: readonly MetronomeSettings[K][],
@@ -257,7 +201,14 @@ export default function Metronome() {
   }
 
   return (
-    <View ref={root} collapsable={false} style={styles.root}>
+    <View
+      ref={root}
+      collapsable={false}
+      style={styles.root}
+      onLayout={({ nativeEvent: { layout } }) =>
+        setViewport({ width: layout.width, height: layout.height })
+      }
+    >
       <Svg
         style={StyleSheet.absoluteFill}
         width="100%"
@@ -277,10 +228,7 @@ export default function Metronome() {
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + 4,
-            paddingBottom: insets.bottom + 8,
-            paddingLeft: insets.left,
-            paddingRight: insets.right
+            paddingTop: insets.top + 4
           }
         ]}
         scrollEnabled={!dragging}
@@ -293,7 +241,7 @@ export default function Metronome() {
             accessibilityLabel={t("guitar")}
             onPress={() => {
               setRunning(false);
-              navigation.goBack();
+              navigation.navigate("play");
             }}
             style={[styles.panel, styles.header]}
           >
@@ -303,7 +251,14 @@ export default function Metronome() {
           <View
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.art, { height: artHeight }]}
+            style={styles.art}
+            onLayout={({ nativeEvent: { layout } }) => {
+              setArtSize((size) =>
+                size.width === layout.width && size.height === layout.height
+                  ? size
+                  : { width: layout.width, height: layout.height }
+              );
+            }}
           >
             <View style={{ width: 529 * artScale, height: artHeight }}>
               <View
@@ -346,214 +301,260 @@ export default function Metronome() {
           </View>
           <View style={[styles.panel, styles.controls]}>
             <View style={styles.tempoRow}>
-              {([-1, 1] as const).map((direction) => {
-                const disabled =
-                  direction < 0
-                    ? settings.bpm <= MIN_METRONOME_BPM
-                    : settings.bpm >= MAX_METRONOME_BPM;
-                return (
-                  <Pressable
-                    key={direction}
-                    accessibilityRole="button"
-                    disabled={disabled}
-                    accessibilityLabel={t(
-                      direction < 0 ? "MetronomeSlower" : "MetronomeFaster"
-                    )}
-                    onPress={() => {
-                      taps.current = [];
-                      const bpm = usePreferences.getState().metronome.bpm;
-                      change({ bpm: clampBpm(bpm + direction) });
-                    }}
-                    style={[
-                      styles.tempoButton,
-                      direction < 0 ? styles.minus : styles.plus,
-                      disabled && styles.disabled
-                    ]}
-                  >
-                    <Icon
-                      name={direction < 0 ? "minus" : "plus"}
-                      color={ink}
-                      size={26}
-                    />
-                  </Pressable>
-                );
-              })}
-              <Text style={styles.bpm} testID="metronome-bpm">
-                {settings.bpm}
-              </Text>
-              <Text style={styles.unit}>BPM</Text>
-            </View>
-            <View
-              style={[
-                styles.beats,
-                beats <= 4 && styles.wideBeats,
-                beats > 7 && styles.denseBeats
-              ]}
-              accessibilityLabel={settings.meter}
-            >
-              {Array.from({ length: beats }, (_, beat) => {
-                const selected = Math.floor(pulse / settings.division) === beat;
-                const subdivision = pulse % settings.division;
-                return (
-                  <View
-                    key={beat}
-                    style={[
-                      styles.beat,
-                      beats > 7 && styles.denseBeat,
-                      selected && styles.selectedBeat,
-                      selected && subdivision !== 0 && styles.subBeat
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.beatLabel,
-                        beats > 7 && styles.denseBeatLabel,
-                        selected && subdivision === 0 && styles.dark
-                      ]}
-                    >
-                      {beat + 1}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-            <View style={styles.actions}>
+              <View style={[styles.outlined, styles.tempoGroup]}>
+                {([-1, 1] as const).map((direction) => {
+                  const disabled =
+                    direction < 0
+                      ? settings.bpm <= MIN_METRONOME_BPM
+                      : settings.bpm >= MAX_METRONOME_BPM;
+                  return (
+                    <React.Fragment key={direction}>
+                      {direction === 1 && (
+                        <View style={styles.tempoValue}>
+                          <Text
+                            style={styles.bpm}
+                            testID="metronome-bpm"
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                          >
+                            {settings.bpm}
+                          </Text>
+                          <Text style={styles.unit}>BPM</Text>
+                        </View>
+                      )}
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={disabled}
+                        accessibilityLabel={t(
+                          direction < 0 ? "MetronomeSlower" : "MetronomeFaster"
+                        )}
+                        onPress={() => {
+                          taps.current = [];
+                          const bpm = usePreferences.getState().metronome.bpm;
+                          change({ bpm: clampBpm(bpm + direction) });
+                        }}
+                        style={[
+                          styles.tempoButton,
+                          disabled && styles.disabled
+                        ]}
+                      >
+                        <Icon
+                          name={direction < 0 ? "minus" : "plus"}
+                          color={ink}
+                          size={23}
+                        />
+                      </Pressable>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
               <Pressable
-                style={[styles.action, styles.tap]}
+                style={[styles.outlined, styles.transportButton]}
                 accessibilityRole="button"
+                accessibilityLabel={t("MetronomeTap")}
                 onPress={tapTempo}
               >
-                <Icon name="gesture-tap" size={19} color={ink} />
-                <Text
-                  style={styles.tapLabel}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                >
-                  {t("MetronomeTap")}
-                </Text>
+                <Icon name="gesture-tap" size={30} color={ink} />
               </Pressable>
               <Pressable
-                style={[styles.action, styles.start]}
+                style={[styles.transportButton, styles.start]}
                 accessibilityRole="button"
+                accessibilityLabel={t(
+                  running ? "MetronomeStop" : "MetronomeStart"
+                )}
                 testID="metronome-start"
                 onPress={() => setRunning((value) => !value)}
               >
                 <Icon
                   name={running ? "stop" : "play"}
-                  size={22}
-                  color="#181408"
+                  size={34}
+                  color={colors.dark}
                 />
+              </Pressable>
+            </View>
+
+            <View style={styles.controlRow}>
+              {dropdown("meter", t("MetronomeMeter"), String)}
+              <View
+                style={[styles.beats, beats > 4 && styles.denseBeats]}
+                accessibilityLabel={settings.meter}
+              >
+                {Array.from({ length: beats }, (_, beat) => {
+                  const selected =
+                    Math.floor(pulse / settings.division) === beat;
+                  const subdivision = pulse % settings.division;
+                  return (
+                    <View
+                      key={beat}
+                      style={[
+                        styles.beat,
+                        beats > 4 && styles.denseBeat,
+                        beats <= 4 && contentWidth < 365 && styles.compactBeat,
+                        selected && styles.selectedBeat,
+                        selected && subdivision !== 0 && styles.subBeat
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.beatLabel,
+                          beats > 4 && styles.denseBeatLabel,
+                          selected && subdivision === 0 && styles.dark
+                        ]}
+                      >
+                        {beat + 1}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityLabel={t("MetronomeAccent")}
+                accessibilityState={{ checked: settings.accent }}
+                style={[styles.outlined, styles.accent]}
+                onPress={() => change({ accent: !settings.accent })}
+              >
                 <Text
-                  style={styles.startLabel}
+                  style={styles.settingText}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                 >
-                  {t(running ? "MetronomeStop" : "MetronomeStart")}
+                  {t("MetronomeAccentShort")}
                 </Text>
+                <Icon
+                  name={settings.accent ? "check" : "minus"}
+                  size={19}
+                  color={settings.accent ? ink : colors.outline}
+                />
               </Pressable>
             </View>
-          </View>
-          <View style={[styles.panel, styles.settings]}>
-            <Setting label={t("MetronomeMeter")}>
-              {dropdown("meter", meters, t("MetronomeMeter"), String)}
-            </Setting>
-            <Setting label={t("MetronomeDivision")}>
-              {dropdown(
-                "division",
-                divisions,
-                t("MetronomeDivision"),
-                String,
-                true
-              )}
-            </Setting>
-            <Setting label={t("MetronomeAccent")}>
-              <Toggle
-                label={t("MetronomeAccent")}
-                value={settings.accent}
-                onPress={() => change({ accent: !settings.accent })}
-              />
-            </Setting>
-            <Setting label={t("MetronomeSound")}>
-              {dropdown("sound", sounds, t("MetronomeSound"), (sound) =>
+
+            <View style={styles.controlRow}>
+              <Text
+                style={[styles.settingText, styles.divisionLabel]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              >
+                {t("MetronomeDivision")}
+              </Text>
+              <View
+                style={[styles.outlined, styles.segments]}
+                accessibilityRole="radiogroup"
+                accessibilityLabel={t("MetronomeDivision")}
+              >
+                {divisions.map((division, index) => {
+                  const selected = settings.division === division;
+                  return (
+                    <Pressable
+                      key={division}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected }}
+                      accessibilityLabel={`${t("MetronomeDivision")}, ${division}`}
+                      style={[
+                        styles.segment,
+                        index > 0 && styles.segmentBorder,
+                        selected && styles.activeSegment
+                      ]}
+                      onPress={() => change({ division })}
+                    >
+                      <Text
+                        style={[styles.segmentText, selected && styles.dark]}
+                      >
+                        {division}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.controlRow}>
+              {dropdown("sound", t("MetronomeSound"), (sound) =>
                 t(soundLabel[sound])
               )}
-            </Setting>
-            <Setting label={t("MetronomeVolume")}>
-              <View
-                style={styles.volume}
-                accessible
-                accessibilityRole="adjustable"
-                accessibilityLabel={t("MetronomeVolume")}
-                accessibilityValue={{
-                  min: 0,
-                  max: 100,
-                  now: Math.round(settings.volume * 100)
-                }}
-                accessibilityActions={[
-                  { name: "increment" },
-                  { name: "decrement" }
-                ]}
-                onAccessibilityAction={({ nativeEvent }) =>
-                  change({
-                    volume: Math.min(
-                      1,
-                      Math.max(
-                        0,
-                        settings.volume +
-                          (nativeEvent.actionName === "increment"
-                            ? 0.05
-                            : -0.05)
+              <View style={styles.volumeGroup}>
+                <Icon
+                  name={settings.volume ? "volume-high" : "volume-off"}
+                  size={24}
+                  color={ink}
+                />
+                <View
+                  style={styles.volume}
+                  accessible
+                  accessibilityRole="adjustable"
+                  accessibilityLabel={t("MetronomeVolume")}
+                  accessibilityValue={{
+                    min: 0,
+                    max: 100,
+                    now: Math.round(settings.volume * 100)
+                  }}
+                  accessibilityActions={[
+                    { name: "increment" },
+                    { name: "decrement" }
+                  ]}
+                  onAccessibilityAction={({ nativeEvent }) =>
+                    change({
+                      volume: Math.min(
+                        1,
+                        Math.max(
+                          0,
+                          settings.volume +
+                            (nativeEvent.actionName === "increment"
+                              ? 0.05
+                              : -0.05)
+                        )
                       )
-                    )
-                  })
-                }
-                onLayout={({ nativeEvent }) => {
-                  volumeTrack.current.width = nativeEvent.layout.width;
-                }}
-                onStartShouldSetResponder={() => true}
-                onResponderGrant={({ nativeEvent }) => {
-                  volumeTrack.current.origin =
-                    nativeEvent.pageX - nativeEvent.locationX;
-                  setDragging(true);
-                  changeVolume(nativeEvent.pageX);
-                }}
-                onResponderMove={({ nativeEvent }) =>
-                  changeVolume(nativeEvent.pageX)
-                }
-                onResponderRelease={() => setDragging(false)}
-                onResponderTerminate={() => setDragging(false)}
-              >
-                <View style={styles.rail} pointerEvents="none">
-                  <View
-                    style={[
-                      styles.fill,
-                      { width: `${settings.volume * 100}%` }
-                    ]}
-                  />
-                  <View
-                    style={[styles.knob, { left: `${settings.volume * 100}%` }]}
-                  />
+                    })
+                  }
+                  onLayout={({ nativeEvent }) => {
+                    volumeTrack.current.width = nativeEvent.layout.width;
+                  }}
+                  onStartShouldSetResponder={() => true}
+                  onResponderGrant={({ nativeEvent }) => {
+                    volumeTrack.current.origin =
+                      nativeEvent.pageX - nativeEvent.locationX;
+                    setDragging(true);
+                    changeVolume(nativeEvent.pageX);
+                  }}
+                  onResponderMove={({ nativeEvent }) =>
+                    changeVolume(nativeEvent.pageX)
+                  }
+                  onResponderRelease={() => setDragging(false)}
+                  onResponderTerminate={() => setDragging(false)}
+                >
+                  <View style={styles.rail} pointerEvents="none">
+                    <View
+                      style={[
+                        styles.fill,
+                        { width: `${settings.volume * 100}%` }
+                      ]}
+                    />
+                    <View
+                      style={[
+                        styles.knob,
+                        { left: `${settings.volume * 100}%` }
+                      ]}
+                    />
+                  </View>
                 </View>
               </View>
-            </Setting>
-            <Setting label={t("MetronomeVibration")} last>
-              <Toggle
-                label={t("MetronomeVibration")}
-                value={settings.vibration}
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityLabel={t("MetronomeVibration")}
+                accessibilityState={{ checked: settings.vibration }}
                 onPress={() => change({ vibration: !settings.vibration })}
-              />
-            </Setting>
-          </View>
-          <View style={styles.brand} accessible accessibilityLabel="FreeTune">
-            <Text style={styles.wordmark}>FreeTune</Text>
-            <View style={styles.wave}>
-              <View style={styles.waveLine} />
-              {[3, 6, 4, 10, 7, 13, 20, 26, 18, 11, 16, 7, 10, 4, 6].map(
-                (height, index) => (
-                  <View key={index} style={[styles.waveBar, { height }]} />
-                )
-              )}
-              <View style={styles.waveLine} />
+                style={[
+                  styles.outlined,
+                  styles.vibration,
+                  settings.vibration && styles.activeVibration
+                ]}
+              >
+                <Icon
+                  name={settings.vibration ? "vibrate" : "vibrate-off"}
+                  size={27}
+                  color={settings.vibration ? colors.dark : ink}
+                />
+              </Pressable>
             </View>
           </View>
         </View>
@@ -573,7 +574,6 @@ export default function Metronome() {
             ]}
           >
             {menu.key === "meter" && options("meter", meters, String)}
-            {menu.key === "division" && options("division", divisions, String)}
             {menu.key === "sound" &&
               options("sound", sounds, (sound) => t(soundLabel[sound]))}
           </View>
@@ -584,8 +584,8 @@ export default function Metronome() {
 }
 
 const styles = StyleSheet.create({
-  scrollContent: { alignItems: "center" },
-  content: { paddingHorizontal: 14 },
+  scrollContent: { alignItems: "center", flexGrow: 1, paddingBottom: 8 },
+  content: { paddingHorizontal: 14, flexGrow: 1 },
   pendulum: { position: "absolute" },
   root: { flex: 1, backgroundColor: colors.background },
   panel: {
@@ -602,127 +602,125 @@ const styles = StyleSheet.create({
     gap: 5
   },
   headerLabel: { color: ink, fontSize: 19, fontWeight: "600" },
-  art: { alignItems: "center", justifyContent: "center", marginVertical: 3 },
+  art: {
+    flexGrow: 1,
+    flexBasis: 114,
+    alignItems: "center",
+    justifyContent: "center",
+    marginVertical: 4
+  },
   cabinet: { width: "100%", height: "100%" },
   shadow: {
     position: "absolute",
     borderRadius: 20,
     backgroundColor: colors.shadow
   },
-  controls: {
-    height: 178,
-    borderRadius: 25,
-    paddingHorizontal: 13,
-    paddingTop: 6,
-    paddingBottom: 9
+  controls: { borderRadius: 20, padding: 9, gap: 10 },
+  outlined: { borderWidth: 1.15, borderColor: ink, borderRadius: 12 },
+  tempoRow: { flexDirection: "row", gap: 8, height: 53 },
+  tempoGroup: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 8,
+    gap: 4
   },
-  tempoRow: { height: 68, justifyContent: "center", alignItems: "center" },
   tempoButton: {
-    position: "absolute",
-    zIndex: 1,
-    top: 6,
-    width: 47,
-    height: 47,
-    borderRadius: 24,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderColor: ink,
-    borderWidth: 1.25,
+    borderWidth: 1.15,
     alignItems: "center",
     justifyContent: "center"
   },
-  minus: { left: "14%" },
-  plus: { right: "14%" },
-  disabled: { opacity: 0.4 },
-  bpm: {
-    color: ink,
-    fontSize: 55,
-    lineHeight: 60,
-    fontWeight: "800",
-    includeFontPadding: false
-  },
-  unit: {
-    color: ink,
-    fontSize: 15,
-    lineHeight: 16,
-    fontWeight: "700",
-    includeFontPadding: false
-  },
-  beats: {
-    height: 50,
+  tempoValue: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 12
+    gap: 4
   },
-  wideBeats: { gap: 25 },
-  denseBeats: { gap: 4, flexWrap: "wrap", alignContent: "center" },
-  beat: {
-    width: 35,
-    height: 35,
-    borderRadius: 18,
+  disabled: { opacity: 0.4 },
+  bpm: {
+    color: ink,
+    fontSize: 33,
+    fontWeight: "800",
+    includeFontPadding: false,
+    flexShrink: 1
+  },
+  unit: {
+    color: ink,
+    fontSize: 13,
+    fontWeight: "600",
+    includeFontPadding: false
+  },
+  transportButton: {
+    width: "16%",
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1.1,
+    minWidth: 44
+  },
+  start: { backgroundColor: gold },
+  controlRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    minHeight: 38
+  },
+  meterAnchor: { width: "25%", minWidth: 61 },
+  soundAnchor: { width: "30%", minWidth: 77 },
+  dropdownButton: {
+    minHeight: 38,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 9,
+    gap: 3
+  },
+  accent: {
+    width: "27%",
+    minHeight: 38,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    paddingHorizontal: 5
+  },
+  beats: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 5
+  },
+  denseBeats: { gap: 3 },
+  beat: {
+    width: 28,
+    height: 28,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1.15,
     borderColor: gold
   },
-  denseBeat: { width: 22, height: 24 },
+  denseBeat: { width: 19, height: 19 },
+  compactBeat: { width: 23, height: 23 },
   selectedBeat: { backgroundColor: gold },
   subBeat: { backgroundColor: colors.subdivision },
   beatLabel: {
     color: ink,
-    fontSize: 19,
+    fontSize: 15,
     fontWeight: "700",
     includeFontPadding: false
   },
-  denseBeatLabel: { fontSize: 12 },
+  denseBeatLabel: { fontSize: 10 },
+  settingText: { color: ink, fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  divisionLabel: { flex: 1.35, paddingLeft: 3 },
   dark: { color: colors.dark },
-  actions: { flexDirection: "row", gap: 12, marginTop: 2 },
-  action: {
-    height: 41,
-    borderRadius: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 8
-  },
-  tap: { flex: 17, borderColor: ink, borderWidth: 1.1 },
-  start: { flex: 15.5, backgroundColor: gold },
-  tapLabel: { color: ink, fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  startLabel: {
-    color: colors.dark,
-    fontSize: 17,
-    fontWeight: "700",
-    flexShrink: 1
-  },
-  settings: {
-    zIndex: 2,
-    marginTop: 6,
-    borderRadius: 22,
-    paddingHorizontal: 17,
-    paddingVertical: 3
-  },
-  setting: {
-    height: 34.5,
-    borderBottomWidth: 0.6,
-    borderBottomColor: colors.divider,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 7
-  },
-  lastSetting: { borderBottomWidth: 0 },
-  settingLabel: { color: ink, fontSize: 14, flexShrink: 1 },
-  settingText: { color: ink, fontSize: 14, fontWeight: "600" },
-  dropdownAnchor: { position: "relative", alignItems: "flex-end" },
-  segmentsAnchor: { width: "46%", maxWidth: 150 },
-  dropdownButton: {
-    flexDirection: "row",
-    gap: 10,
-    height: 32,
-    alignItems: "center",
-    justifyContent: "flex-end",
-    minWidth: 72
-  },
   dropdown: {
     position: "absolute",
     minWidth: 125,
@@ -746,57 +744,38 @@ const styles = StyleSheet.create({
   },
   selectedOption: { backgroundColor: gold },
   segments: {
+    width: "63%",
     flexDirection: "row",
-    height: 24,
-    borderWidth: 0.85,
-    borderColor: gold,
-    borderRadius: 12,
+    height: 38,
     overflow: "hidden"
   },
   segment: { flex: 1, alignItems: "center", justifyContent: "center" },
-  segmentBorder: { borderLeftWidth: 0.6, borderLeftColor: gold },
+  segmentText: { color: ink, fontSize: 18, fontWeight: "700" },
+  segmentBorder: { borderLeftWidth: 0.85, borderLeftColor: gold },
   activeSegment: { backgroundColor: gold },
-  toggle: {
-    width: 44,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: colors.switchOff,
+  volumeGroup: { flex: 1, flexDirection: "row", alignItems: "center", gap: 9 },
+  volume: {
+    flex: 1,
+    height: 38,
     justifyContent: "center",
-    padding: 2
+    marginHorizontal: 6
   },
-  toggleOn: { backgroundColor: gold, alignItems: "flex-end" },
-  thumb: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.switchThumb
-  },
-  volume: { width: "51%", maxWidth: 168, height: 32, justifyContent: "center" },
-  rail: { height: 4.5, borderRadius: 3, backgroundColor: colors.volumeTrack },
+  rail: { height: 5, borderRadius: 3, backgroundColor: colors.volumeTrack },
   fill: { height: "100%", backgroundColor: gold, borderRadius: 3 },
   knob: {
     position: "absolute",
     marginLeft: -7.5,
-    top: -5.25,
+    top: -5,
     width: 15,
     height: 15,
     borderRadius: 8,
     backgroundColor: colors.volumeThumb
   },
-  brand: { alignItems: "center", marginTop: 9 },
-  wordmark: {
-    color: colors.brand,
-    fontSize: 28,
-    fontWeight: "700",
-    includeFontPadding: false
-  },
-  wave: {
-    flexDirection: "row",
+  vibration: {
+    width: 46,
+    height: 42,
     alignItems: "center",
-    height: 24,
-    gap: 1.55,
-    marginTop: -2
+    justifyContent: "center"
   },
-  waveLine: { width: 15, height: 0.85, backgroundColor: colors.wave },
-  waveBar: { width: 1, borderRadius: 0.5, backgroundColor: colors.wave }
+  activeVibration: { backgroundColor: gold, borderColor: gold }
 });

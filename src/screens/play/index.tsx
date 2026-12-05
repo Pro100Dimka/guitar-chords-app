@@ -25,6 +25,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
@@ -53,6 +54,12 @@ import {
   saveGuitarTake
 } from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
+import {
+  playMetronomePulse,
+  prepareMetronomeSounds,
+  stopMetronomeSounds,
+  type MetronomeVoice
+} from "../../components/metronome-audio";
 import { usePreferences } from "../../components/preferences";
 import type { INote } from "../../@interfaces";
 import palette from "../../theme/palette";
@@ -108,7 +115,8 @@ const fingeringMaxHeight = 102;
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
-  const navigation = useNavigation();
+  const navigation =
+    useNavigation<BottomTabNavigationProp<{ Metronome: undefined }>>();
   const focused = useIsFocused();
   const screenSize = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -162,6 +170,7 @@ export default function PlayGuitar() {
   const [selected, setSelected] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [metronome, setMetronome] = useState(false);
+  const metronomeVoice = useRef<MetronomeVoice>({}).current;
   const [shapes, setShapes] = useState<Record<string, number>>({});
   const [fingeringChord, setFingeringChord] = useState<string | null>(null);
   const [shapePage, setShapePage] = useState(0);
@@ -682,42 +691,49 @@ export default function PlayGuitar() {
     transport.tempo = pulseTempo;
     transport.beats = beats;
     transport.metronome = enabled;
-    const nativePulse = pulseTempo >= 40 && pulseTempo <= 200;
-    if (!update && (nativePulse || !enabled)) return;
-    let phase = 0;
+    if (!update && !enabled) return;
     if (enabled) {
-      if (transport.running && !starting) {
-        phase =
-          ((Date.now() - transport.origin) / (60000 / pulseTempo)) % beats;
-      } else {
+      if (update && (!transport.running || starting)) {
         transport.origin = Date.now();
         transport.step = -1;
       }
       transport.pulseOrigin = transport.origin;
     }
-    performanceAudio.metronome(
-      pulseTempo,
-      enabled && nativePulse,
-      phase,
-      beats
-    );
-    if (!enabled || nativePulse) return;
+    if (!enabled) return;
+    prepareMetronomeSounds();
     const beatMs = 60000 / pulseTempo;
-    let lastBeat = -1;
+    let lastClick = -1;
+    let timer: ReturnType<typeof setTimeout>;
     const click = () => {
-      const beat = Math.floor((Date.now() - transport.pulseOrigin) / beatMs);
-      if (beat >= 0 && beat !== lastBeat) {
-        lastBeat = beat;
-        performanceAudio.metronomeBeat(beat % beats === 0 ? 2 : 1, 1);
+      const settings = usePreferences.getState().metronome;
+      const pulseMs = beatMs / settings.division;
+      const elapsed = Date.now() - transport.pulseOrigin;
+      const pulse = Math.floor(elapsed / pulseMs);
+      const at = pulse * pulseMs;
+      if (pulse >= 0 && at > lastClick + 0.001) {
+        lastClick = at;
+        if (elapsed - at <= 100)
+          playMetronomePulse(settings, pulse, beats, metronomeVoice);
       }
+      timer = setTimeout(
+        click,
+        Math.max(1, transport.pulseOrigin + at + pulseMs - Date.now())
+      );
     };
     click();
-    const timer = setInterval(click, 20);
     return () => {
-      clearInterval(timer);
-      performanceAudio.stopMetronomeBeats();
+      clearTimeout(timer);
+      stopMetronomeSounds(metronomeVoice);
     };
-  }, [active, metronome, pulseTempo, beats, playing, tabOwnsAudio]);
+  }, [
+    active,
+    metronome,
+    metronomeVoice,
+    pulseTempo,
+    beats,
+    playing,
+    tabOwnsAudio
+  ]);
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       prepared.current.clear();

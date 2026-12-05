@@ -338,6 +338,99 @@ test("reuses a recurring strum fingering only when the suspension lacks an attac
   expect(pitchClasses(heardSuspension)).not.toContain(11);
 });
 
+test("drops a non-repeating broadband transient with no pitched guitar onset", () => {
+  const tempo = 120;
+  const played = Array.from({ length: 13 }, (_, index) => 1 + index / 4);
+  const input = {
+    tempo,
+    transients: [...played, 2.125],
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start: 1, end: 1.2, midi: 40, noteEvidence: 0.8, onsetEvidence: 0.8 }
+    ]
+  };
+  const segments = [{ start: 0, end: 5, chord: "E", confidence: 0.8 }];
+  const accompaniment = {
+    tempo,
+    sections: [
+      {
+        start: 1,
+        end: 5,
+        kind: "strum" as const,
+        preset: "eighth",
+        fit: 0.8,
+        phase: 1
+      }
+    ]
+  };
+  const mono = recordedGuitarTablature(input, 5, segments, accompaniment);
+  expect(mono?.notes.some(({ tick }) => tick === 102)).toBe(true);
+  const stereo = recordedGuitarTablature(
+    {
+      ...input,
+      pannedChannelNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [],
+        transients: [...played, 2.125]
+      }
+    },
+    5,
+    segments,
+    accompaniment
+  );
+  expect(stereo?.notes.some(({ tick }) => tick === 102)).toBe(false);
+  expect(stereo?.notes).toHaveLength(played.length * 6);
+});
+
+test("preserves a two-string attack when both channels show the bass is already ringing", () => {
+  const tempo = 120;
+  const bass = {
+    start: 2.05,
+    end: 2.42,
+    midi: 40,
+    noteEvidence: 0.85,
+    onsetEvidence: 0.8
+  };
+  const upper = { ...bass, start: 2.25, end: 2.5, midi: 59 };
+  const other = { ...upper, midi: 52 };
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients: [2, 2.125, 2.25, 2.375, 2.5],
+      noteEventsVersion: 1,
+      noteEvents: [bass, upper],
+      pannedChannelNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [bass, other]
+      }
+    },
+    5,
+    [{ start: 0, end: 5, chord: "Em", confidence: 0.8 }],
+    {
+      tempo,
+      sections: [
+        {
+          start: 2,
+          end: 5,
+          phase: 2,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.8
+        }
+      ]
+    }
+  );
+  expect(
+    tab?.notes
+      .filter((note) => note.tick === 108)
+      .map(({ string, fret }) => [string, fret])
+  ).toEqual([
+    [2, 2],
+    [4, 0]
+  ]);
+  expect(tab?.notes.filter((note) => note.tick === 114)).toHaveLength(6);
+});
+
 test("timed lyrics are imported with chords and keep section rhythm settings", () => {
   const draft = localChordDraft(
     {

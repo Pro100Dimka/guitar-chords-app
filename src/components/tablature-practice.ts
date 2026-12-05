@@ -1,6 +1,7 @@
 /** Practice preferences are separate from the musical document and its history. */
 export interface TabPracticeSettings {
   metronome: boolean;
+  /** Retained for older saved practice settings. Playback uses the app-wide volume. */
   volume: number;
   countInBars: 0 | 1 | 2;
   countInBetweenLoops: boolean;
