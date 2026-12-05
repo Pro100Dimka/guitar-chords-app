@@ -1,0 +1,106 @@
+{
+  "reviewedOn": "2026-12-04",
+  "requestedUse": "FreeTune: broad modern repertoire, full lyrics displayed in an iOS/Android app, editable local songbook and offline persistence",
+  "finding": "No reviewed source establishes a free licence for the requested broad modern catalogue and all requested uses. This is a record of checked evidence, not a claim that no such agreement could ever be negotiated.",
+  "integrationStatus": "No new internet lyric source enabled. Existing iOS restrictions retained. No accounts, paid plans or publishing changes made during this review.",
+  "sources": [
+    {
+      "name": "LRCLIB",
+      "api": "https://lrclib.net/docs.txt",
+      "terms": "https://lrclib.net/developers/terms",
+      "finding": "Free API access is documented. The prior owner-approved FreeTune registration authorizes API use, not the underlying song lyrics. A free full-catalogue copyright/display/offline grant is not established.",
+      "priorEvidence": "D:/Releases/FreeTune/AppStore-1.0/content-rights-review.json",
+      "eligibleForRequestedIntegration": false
+    },
+    {
+      "name": "Musixmatch",
+      "officialSdk": "https://github.com/musixmatch/musixmatch-sdk/blob/master/README.md",
+      "apiDocumentation": "https://developer.musixmatch.com/documentation/api-reference/track-lyrics-get",
+      "terms": "https://www.musixmatch.com/apiterms/",
+      "finding": "Official licensed-lyrics API exists and requires an API key. Published API terms limit use to non-commercial purposes unless otherwise agreed in writing. A written grant covering FreeTune commercial use, full-text editing and offline storage is not established. Current pricing URLs returned 404, so no price or free-plan assertion is made.",
+      "eligibleForRequestedIntegration": false,
+      "nextRequirement": "A provider agreement confirming repertoire, territories, full-text display, attribution/tracking, offline storage and text modification rights; appropriate credentials and key handling."
+    },
+    {
+      "name": "LyricFind",
+      "product": "https://www.lyricfind.com/products/lyric-display",
+      "finding": "Official lyric licensing and display product exists. Terms for the requested integration, price and a free entitlement are not established.",
+      "eligibleForRequestedIntegration": false,
+      "nextRequirement": "A provider agreement and credentials covering the requested uses and territories."
+    },
+    {
+      "name": "Wikisource",
+      "copyrightPolicy": "https://en.wikisource.org/wiki/Wikisource:Copyright_policy",
+      "reuseTerms": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content",
+      "finding": "Freely licensed and public-domain works are available, with work/version-specific rights and attribution requirements. US public-domain status alone does not establish worldwide clearance. This is not a broad catalogue of modern commercial lyrics and the owner declined a limited old-song substitute.",
+      "eligibleForRequestedIntegration": false
+    },
+    {
+      "name": "Jamendo",
+      "apiDocumentation": "https://developer.jamendo.com/v3.0/tracks",
+      "terms": "https://devportal.jamendo.com/api_terms_of_use",
+      "finding": "Track API can include lyrics, but published API terms limit the standard grant to private/personal use and direct commercial use to a licensing quote. Individual music licences do not by themselves override API terms or establish the requested broad repertoire.",
+      "eligibleForRequestedIntegration": false
+    },
+    {
+      "name": "ccMixter",
+      "terms": "https://ccmixter.org/terms",
+      "finding": "Per-track Creative Commons licences vary. Site text has a BY-NC notice. No blanket commercial lyric-text/offline grant or broad modern repertoire matching the request was established.",
+      "eligibleForRequestedIntegration": false
+    },
+    {
+      "name": "PubDomainOnly",
+      "source": "https://github.com/kennethyork/PubDomainOnly",
+      "finding": "US public-domain collection plus original CC0/template-generated songs. These do not provide the requested modern artist catalogue; generated substitute lyrics must not be presented as lyrics of a recognized song.",
+      "eligibleForRequestedIntegration": false
+    },
+    {
+      "name": "lyrics.ovh",
+      "source": "https://lyrics.ovh/",
+      "finding": "Public technical access does not establish a grant from underlying lyric rightsholders for FreeTune. No sufficient commercial display/offline licence was verified.",
+      "eligibleForRequestedIntegration": false
+    }
+  ],
+  "appReview": {
+    "source": "https://developer.apple.com/app-store/review/guidelines/#intellectual-property",
+    "sections": [
+      "5.2.1",
+      "5.2.2"
+    ],
+    "finding": "A rights checkbox, attribution or a working API is not a replacement for applicable content and service permissions. No source or implementation can guarantee App Review approval."
+  },
+  "alternatives": [
+    {
+      "approach": "Local transcription of user-selected unprotected audio",
+      "status": "Technically viable, not yet implemented or quality-validated for singing in FreeTune",
+      "implementationEvidence": [
+        "https://github.com/ggml-org/whisper.cpp",
+        "https://github.com/openai/whisper/blob/main/LICENSE"
+      ],
+      "advantage": "No lyric website access, scraping or lyric-provider catalogue dependency; local-only processing is possible.",
+      "limits": "MIT covers the engine, not underlying music/lyric copyright. Possession of an audio file does not establish all processing rights. Singing, language accuracy and mobile performance require evaluation before integration."
+    },
+    {
+      "approach": "External browser link to an authorized source",
+      "status": "Viable reduced-scope product design; not an automatic in-app lyric import",
+      "advantage": "Users read text at the source without FreeTune copying it into its catalogue.",
+      "limits": "Does not provide offline lyrics, in-app text editing or automatic chord/lyric alignment. No hidden extraction or framing assumed."
+    },
+    {
+      "approach": "User-supplied TXT/LRC or pasted text",
+      "status": "General-purpose local editor workflow, not a provider licence substitute",
+      "advantage": "Supports the user’s own or separately authorized text without selecting a universal lyric provider.",
+      "limits": "User rights must still exist; confirmation is not a transfer of copyright and does not guarantee App Review approval."
+    },
+    {
+      "approach": "Official Genius embeds",
+      "status": "Not established as permitted for this commercial mobile integration",
+      "sources": [
+        "https://genius.com/Genius-how-to-embed-text-and-annotations-annotated",
+        "https://genius.com/static/terms",
+        "https://docs.genius.com/"
+      ],
+      "finding": "Official guide describes full-song embedding on websites. Current terms require express written consent for commercial use and restrict framing/scraping; API documentation separately says commercial API use requires a licence. A website embed feature does not establish an unrestricted commercial iOS lyric-import grant."
+    }
+  ]
+}
