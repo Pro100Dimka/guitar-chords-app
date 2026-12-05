@@ -142,6 +142,7 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
     4,
     expect.anything(),
     undefined,
+    undefined,
     undefined
   );
   expect(edit).toHaveBeenCalledWith(

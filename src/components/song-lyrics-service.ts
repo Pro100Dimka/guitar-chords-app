@@ -10,17 +10,37 @@ export function lyricsServiceURL(): string | null {
   return productionEndpoint;
 }
 
+export function songLyricsLanguageHint(title: string, artist: string) {
+  const ukrainian = /[іїєґ]/iu;
+  const russian = /[ыэъё]/iu;
+  const hints = new Set<"ru" | "uk">();
+  for (const label of [title, artist]) {
+    const uk = ukrainian.test(label.normalize("NFC"));
+    const ru = russian.test(label.normalize("NFC"));
+    if (uk && ru) return undefined;
+    if (uk || ru) hints.add(uk ? "uk" : "ru");
+  }
+  return hints.size === 1 ? [...hints][0] : undefined;
+}
+
 /** Called only after explicit audio-upload consent in the import screen. */
 export async function transcribeSelectedSong(
   uri: string,
   duration: number,
   signal: AbortSignal,
   leadingClip?: (start: number) => Promise<string>,
-  fileName?: string
+  fileName?: string,
+  languageHint?: "ru" | "uk"
 ) {
   if (!Number.isFinite(duration) || duration < 1 || duration > 900)
     throw new Error("InvalidLyrics");
-  const full = await transcribeFile(uri, duration, signal, undefined, fileName);
+  const full = await transcribeFile(
+    uri,
+    duration,
+    signal,
+    languageHint,
+    fileName
+  );
   if (!leadingClip || duration < 30) return full.words;
   const windows: { start: number; from: number; to: number }[] = [];
   if (full.words.filter((word) => word.start < 15).length < 7)
@@ -52,7 +72,12 @@ export async function transcribeSelectedSong(
       if (signal.aborted) throw new Error("Cancelled");
       const clip = await leadingClip(start);
       // Whisper's last word can extend slightly past the PCM window.
-      const retry = await transcribeFile(clip, 15.5, signal, full.language);
+      const retry = await transcribeFile(
+        clip,
+        15.5,
+        signal,
+        languageHint ?? full.language
+      );
       if (!retry.reliable) continue;
       const candidates = retry.words
         .map((word) => ({

@@ -74,3 +74,63 @@ test("keeps a slightly late chord on the syllable that has already started", () 
     )
   ).toBe("[Am]Onset next");
 });
+
+test.each(["windows-1251", "windows-1252", "latin1-bytes"])(
+  "restores Russian and Ukrainian text misread as %s without moving timestamps",
+  (encoding) => {
+    const { TextDecoder, TextEncoder } = require("@sinonjs/text-encoding");
+    const original = [
+      "Привіт",
+      "Україна",
+      "ґанок",
+      "поёт",
+      "съешь",
+      "rock-н-ролл"
+    ];
+    const broken = original.map((word) => {
+      const bytes: Uint8Array = new TextEncoder().encode(word);
+      return encoding === "latin1-bytes"
+        ? String.fromCharCode(...bytes)
+        : new TextDecoder(encoding).decode(bytes);
+    });
+    expect(
+      decodeLyricWords(
+        broken.map((word, index) => ({
+          word,
+          start: index,
+          end: index + 0.5
+        })),
+        8
+      )
+    ).toEqual(
+      original.map((word, index) => ({
+        word,
+        start: index,
+        end: index + 0.5
+      }))
+    );
+  }
+);
+
+test("preserves genuine mixed-language lyrics and retains words around corrupt bytes", () => {
+  const words = [
+    "Росла",
+    "сосна",
+    "Сонце",
+    "її",
+    "rock-н-ролл",
+    "možná",
+    "�",
+    "після"
+  ];
+  expect(
+    decodeLyricWords(
+      words.map((word, index) => ({
+        word,
+        start: index,
+        end: index + 0.5
+      })),
+      9
+    ).map((word) => word.word)
+  ).toEqual(words.filter((word) => word !== "�"));
+});

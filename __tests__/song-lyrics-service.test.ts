@@ -2,6 +2,7 @@ import { NativeModules } from "react-native";
 import { FileSystem } from "react-native-file-access";
 import {
   lyricsServiceURL,
+  songLyricsLanguageHint,
   transcribeSelectedSong
 } from "../src/components/song-lyrics-service";
 
@@ -223,4 +224,33 @@ test("fills a missed middle passage without replacing nearby verified words", as
   expect(words).not.toContainEqual(
     expect.objectContaining({ word: "recovered0" })
   );
+});
+
+test.each([
+  ["Моя Леди", "Нервы", "ru"],
+  ["Твій на 100%", "Бумбокс", "uk"],
+  ["Моя песня", "Band", undefined],
+  ["Її весна", "Нервы", undefined]
+])(
+  "derives a language hint only from unambiguous track metadata",
+  (title, artist, language) => {
+    expect(songLyricsLanguageHint(title, artist)).toBe(language);
+  }
+);
+
+test("passes an inferred Ukrainian hint on the first transcription request", async () => {
+  const append = jest.spyOn(FormData.prototype, "append");
+  jest.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => ({ words: [{ word: "Привіт", start: 0, end: 1 }] })
+  } as Response);
+  await transcribeSelectedSong(
+    "file:///cache/song.m4a",
+    4,
+    new AbortController().signal,
+    undefined,
+    undefined,
+    "uk"
+  );
+  expect(append).toHaveBeenCalledWith("language", "uk");
 });

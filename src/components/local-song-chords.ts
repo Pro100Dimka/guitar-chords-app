@@ -16,7 +16,10 @@ import {
   type SongAccompaniment
 } from "./song-accompaniment";
 import { allRhythms } from "./accompaniment-patterns";
-import { transcribeSelectedSong } from "./song-lyrics-service";
+import {
+  songLyricsLanguageHint,
+  transcribeSelectedSong
+} from "./song-lyrics-service";
 import {
   decodeLyricWords,
   lyricChordContent,
@@ -216,7 +219,8 @@ export async function recognizeLocalSong(
                   return clip;
                 }
               : undefined,
-          selected.fileName
+          selected.fileName,
+          songLyricsLanguageHint(selected.title, selected.artist)
         );
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
       } catch (error) {
