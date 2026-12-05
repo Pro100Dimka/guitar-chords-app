@@ -189,11 +189,13 @@ jobs:
             configuration=Debug
             extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
           fi
+          # Keep Cargo outputs outside the intermediate tree recreated by archive.
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
+            CARGO_TARGET_DIR="$IOS_DERIVED_DATA/cargo-fingerprint" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             "${extra_settings[@]}" \
