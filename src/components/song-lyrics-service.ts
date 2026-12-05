@@ -51,17 +51,20 @@ export async function transcribeSelectedSong(
     try {
       if (signal.aborted) throw new Error("Cancelled");
       const clip = await leadingClip(start);
-      const retry = await transcribeFile(clip, 15, signal, full.language);
+      // Whisper's last word can extend slightly past the PCM window.
+      const retry = await transcribeFile(clip, 15.5, signal, full.language);
       if (!retry.reliable) continue;
       const candidates = retry.words
         .map((word) => ({
           ...word,
           start: start + word.start,
-          end: Math.min(duration, start + word.end)
+          end: Math.min(duration, start + 15, start + word.end)
         }))
         .filter(
           (word) =>
-            word.start >= from && word.start < to && word.start < duration
+            word.start >= from &&
+            word.start < to &&
+            word.start < Math.min(duration, start + 15)
         );
       const original = words.filter(
         (word) =>
@@ -84,9 +87,9 @@ export async function transcribeSelectedSong(
             )
         )
       );
-    } catch {
+    } catch (error) {
       if (signal.aborted) throw new Error("Cancelled");
-      break;
+      if (error instanceof Error && error.message === "LyricsQuota") break;
     }
   }
   return words.sort((a, b) => a.start - b.start);

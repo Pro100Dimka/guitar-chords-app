@@ -107,7 +107,12 @@ test("automatically repairs a sparse beginning from original PCM clips using the
       })
     )
     .mockResolvedValueOnce(response({ words: seven, segments: quality }))
-    .mockResolvedValueOnce(response({ words: seven, segments: quality }));
+    .mockResolvedValueOnce(
+      response({
+        words: [...seven, { word: "edge", start: 14.9, end: 15.24 }],
+        segments: quality
+      })
+    );
   const clip = jest.fn(
     async (start: number) => `file:///cache/prefix-${start}.wav`
   );
@@ -118,7 +123,8 @@ test("automatically repairs a sparse beginning from original PCM clips using the
     clip
   );
   expect(clip.mock.calls.map(([start]) => start)).toEqual([0, 15]);
-  expect(words).toHaveLength(15);
+  expect(words).toHaveLength(16);
+  expect(words).toContainEqual({ word: "edge", start: 29.9, end: 30 });
   expect(words[7]).toMatchObject({ start: 15, end: 15.5 });
   expect(append.mock.calls).toEqual(
     expect.arrayContaining([
