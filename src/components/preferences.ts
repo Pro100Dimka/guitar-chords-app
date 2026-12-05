@@ -16,6 +16,7 @@ import {
 } from "./tablature-practice";
 
 export interface SongPreferences {
+  chordTiming?: { tempo: number; cues: { chord: string; beats: number }[] };
   accompaniment?: "tabs" | "pattern";
   playOnLineSelect?: boolean;
   tablature?: Tablature;
@@ -233,6 +234,30 @@ const number = (value: unknown, fallback: number, min: number, max: number) =>
   typeof value === "number" && Number.isFinite(value)
     ? Math.max(min, Math.min(max, value))
     : fallback;
+function normalizeChordTiming(value: unknown): SongPreferences["chordTiming"] {
+  if (
+    !record(value) ||
+    typeof value.tempo !== "number" ||
+    !Number.isFinite(value.tempo) ||
+    value.tempo < 40 ||
+    value.tempo > 200 ||
+    !Array.isArray(value.cues) ||
+    value.cues.length > 15000 ||
+    !value.cues.every(
+      (cue: unknown) =>
+        record(cue) &&
+        typeof cue.chord === "string" &&
+        /^[A-G][#b]?[a-z0-9]{0,8}$/.test(cue.chord) &&
+        typeof cue.beats === "number" &&
+        Number.isFinite(cue.beats) &&
+        cue.beats > 0 &&
+        cue.beats <= 3000
+    )
+  )
+    return;
+  return { tempo: value.tempo, cues: value.cues };
+}
+
 export function normalizeSongPreferences(value: unknown): SongPreferences {
   const song = record(value) ? value : {};
   const source = record(song.contentSource) ? song.contentSource : {};
@@ -249,6 +274,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
     });
   return {
     tablature: normalizeTablature(song.tablature),
+    chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
     accompaniment: (["tabs", "pattern"] as const).find(
       (mode) => mode === song.accompaniment

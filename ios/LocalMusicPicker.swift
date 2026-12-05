@@ -126,9 +126,9 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     }
   }
 
-  /// Only the two leading windows of a currently owned selection can be retried.
+  /// Export a bounded window of a currently owned selection.
   @objc func transcriptionClip(_ token: String, start: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    guard !invalidated, files[token] != nil, let source = originals[token], [0.0, 15.0].contains(start.doubleValue) else {
+    guard !invalidated, files[token] != nil, let source = originals[token], start.doubleValue.isFinite, (0.0...885.0).contains(start.doubleValue) else {
       reject("MusicSongUnavailable", "Selection unavailable", nil); return
     }
     guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Export already active", nil); return }

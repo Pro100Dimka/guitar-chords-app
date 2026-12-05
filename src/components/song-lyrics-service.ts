@@ -21,26 +21,68 @@ export async function transcribeSelectedSong(
   if (!Number.isFinite(duration) || duration < 1 || duration > 900)
     throw new Error("InvalidLyrics");
   const full = await transcribeFile(uri, duration, signal, undefined, fileName);
+  if (!leadingClip || duration < 30) return full.words;
+  const windows: { start: number; from: number; to: number }[] = [];
+  if (full.words.filter((word) => word.start < 15).length < 7)
+    windows.push({ start: 0, from: 0, to: 15 });
   if (
-    !leadingClip ||
-    duration < 30 ||
-    full.words.filter((w) => w.start < 30).length >= 3
+    full.words.filter((word) => word.start >= 15 && word.start < 30).length < 7
   )
-    return full.words;
-  let words = full.words;
-  for (const start of [0, 15]) {
+    windows.push({ start: 15, from: 15, to: 30 });
+  let coveredUntil = 0;
+  const gaps: { from: number; to: number }[] = [];
+  for (const word of full.words) {
+    if (coveredUntil >= 25 && word.start - coveredUntil >= 9)
+      gaps.push({ from: coveredUntil, to: word.start });
+    coveredUntil = Math.max(coveredUntil, word.end);
+  }
+  if (coveredUntil >= 30 && duration - coveredUntil >= 16)
+    gaps.push({ from: coveredUntil, to: duration });
+  for (const gap of gaps.sort((a, b) => b.to - b.from - (a.to - a.from))) {
+    for (
+      let start = Math.floor(gap.from);
+      start + 4 < gap.to && windows.length < 5;
+      start += 15
+    )
+      windows.push({ start: Math.min(start, 885), ...gap });
+  }
+  let words = full.words.slice();
+  for (const { start, from, to } of windows) {
     try {
       if (signal.aborted) throw new Error("Cancelled");
       const clip = await leadingClip(start);
       const retry = await transcribeFile(clip, 15, signal, full.language);
-      if (retry.words.length < 7 || !retry.reliable) continue;
-      words = words.filter((w) => w.start < start || w.start >= start + 15);
-      words.push(
-        ...retry.words.map((w) => ({
-          ...w,
-          start: start + w.start,
-          end: Math.min(start + 15, start + w.end)
+      if (!retry.reliable) continue;
+      const candidates = retry.words
+        .map((word) => ({
+          ...word,
+          start: start + word.start,
+          end: Math.min(duration, start + word.end)
         }))
+        .filter(
+          (word) =>
+            word.start >= from && word.start < to && word.start < duration
+        );
+      const original = words.filter(
+        (word) =>
+          word.start >= start &&
+          word.start < start + 15 &&
+          word.start >= from &&
+          word.start < to
+      );
+      if (candidates.length < Math.max(7, original.length + 4)) continue;
+      // A sparse prefix may contain a single erroneous full-pass timestamp.
+      // Inside the song only fill uncovered time and retain established words.
+      if (to <= 30)
+        words = words.filter((word) => word.start < from || word.start >= to);
+      words.push(
+        ...candidates.filter(
+          (word) =>
+            !words.some(
+              (existing) =>
+                existing.start < word.end && word.start < existing.end
+            )
+        )
       );
     } catch {
       if (signal.aborted) throw new Error("Cancelled");

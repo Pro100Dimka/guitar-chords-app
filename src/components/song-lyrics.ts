@@ -63,21 +63,38 @@ export function lyricChordContent(
   start: number,
   end: number
 ): string {
+  const sectionWords = words.filter(
+    (word) => word.start >= start && word.start < end
+  );
+  let wordIndex = 0;
   const events = [
     ...segments
       .filter((s) => s.start < end && s.end > start && s.chord !== "N")
-      .map((s) => ({
-        time: Math.max(start, s.start),
-        text: `[${s.chord}]`,
-        wordEnd: null as number | null
-      })),
-    ...words
-      .filter((w) => w.start >= start && w.start < end)
-      .map((w) => ({
-        time: w.start,
-        text: literalWord(w.word),
-        wordEnd: w.end
-      }))
+      .map((s) => {
+        const time = Math.max(start, s.start);
+        while (
+          wordIndex < sectionWords.length &&
+          sectionWords[wordIndex].start < time
+        )
+          wordIndex++;
+        const previous = sectionWords[wordIndex - 1];
+        // A small detection lag should leave the chord on the syllable
+        // already beginning rather than moving it to the next word.
+        const anchor =
+          previous && time <= previous.end && time - previous.start <= 0.13
+            ? previous.start
+            : time;
+        return {
+          time: anchor,
+          text: `[${s.chord}]`,
+          wordEnd: null as number | null
+        };
+      }),
+    ...sectionWords.map((w) => ({
+      time: w.start,
+      text: literalWord(w.word),
+      wordEnd: w.end
+    }))
   ].sort(
     (a, b) =>
       a.time - b.time || Number(a.wordEnd !== null) - Number(b.wordEnd !== null)

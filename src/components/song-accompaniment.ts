@@ -259,7 +259,9 @@ function choose(
         };
       }
     }
-    if (winner) candidates.push(winner);
+    // Full mixes contain vocals, drums and bass. Leave weak timing fits
+    // editable rather than assigning a winner on relative score alone.
+    if (winner && winner.fit >= 0.56) candidates.push(winner);
   }
   return candidates.sort((a, b) =>
     a.preset < b.preset ? -1 : a.preset > b.preset ? 1 : 0

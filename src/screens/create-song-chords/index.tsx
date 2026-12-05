@@ -61,6 +61,7 @@ export interface FormValues {
   capo?: number;
   tempo?: number;
   tablature?: SongPreferences["tablature"];
+  chordTiming?: SongPreferences["chordTiming"];
   rhythm?: Pick<
     SongPreferences,
     "strum" | "strumMeter" | "strumDivision" | "strumPreset" | "rhythmSections"

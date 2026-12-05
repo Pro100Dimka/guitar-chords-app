@@ -58,6 +58,7 @@ import {
   isChordLine,
   songChords,
   songPlaybackLines,
+  songChordSequence,
   timedSongContent,
   transposeSong
 } from "./chords";
@@ -99,6 +100,7 @@ const SongDetail: React.FC = () => {
   const [accompaniment, setAccompaniment] = useState(false);
   const [playbackStart, setPlaybackStart] = useState({ index: 0, request: 0 });
   const [activeLine, setActiveLine] = useState<number | null>(null);
+  const [activeChord, setActiveChord] = useState(0);
   const playhead = useRef(new Animated.Value(0)).current;
   const horizontalLines = useRef(new Map<number, ScrollView>());
   const blockPositions = useRef(new Map<number, number>());
@@ -477,6 +479,7 @@ const SongDetail: React.FC = () => {
         setActiveLine(null);
         return;
       }
+      setActiveChord(Math.floor(position));
       const first = playbackLines.indexOf(line);
       const last = playbackLines.lastIndexOf(line);
       playhead.setValue(
@@ -567,7 +570,9 @@ const SongDetail: React.FC = () => {
       line: string,
       index: number,
       onlyChords: boolean,
-      paired = false
+      paired = false,
+      showCursor = true,
+      progressRange?: { start: number; end: number }
     ) => {
       const parts = onlyChords
         ? chordLineParts(line)
@@ -612,11 +617,12 @@ const SongDetail: React.FC = () => {
           {line ? "" : " "}
         </>
       );
-      return index === activeLine ? (
+      return index === activeLine && showCursor ? (
         <PlaybackLyricLine
           key={index}
           {...props}
           progress={playhead}
+          progressRange={progressRange}
           background={!paired}
           onCursor={(x) =>
             horizontalLines.current.get(index)?.scrollTo({
@@ -685,19 +691,50 @@ const SongDetail: React.FC = () => {
             blockPositions.current.set(row.index, nativeEvent.layout.y)
           }
         >
-          {wrapSongLines(
-            block.map((item) => item.line),
-            Math.floor(
-              (screenWidth - insets.left - insets.right - 40) /
-                (preferences.fontSize * fontScale * 0.62)
-            )
-          ).map((lines, chunk) => (
-            <View key={chunk}>
-              {block.map((item, index) =>
-                renderLine(lines[index], item.index, item.onlyChords, true)
-              )}
-            </View>
-          ))}
+          {(() => {
+            const chunks = wrapSongLines(
+              block.map((item) => item.line),
+              Math.floor(
+                (screenWidth - insets.left - insets.right - 40) /
+                  (preferences.fontSize * fontScale * 0.62)
+              )
+            );
+            const chordChunks = !block.some((item) => item.index === activeLine)
+              ? []
+              : block.flatMap((_, row) =>
+                  chunks.flatMap((lines, chunk) =>
+                    songChordSequence(lines[row]).map(() => chunk)
+                  )
+                );
+            const first =
+              activeLine === null ? -1 : playbackLines.indexOf(activeLine);
+            const activeChunk = chordChunks[activeChord - first] ?? 0;
+            return chunks.map((lines, chunk) => {
+              const from = chordChunks.indexOf(chunk);
+              const to = chordChunks.lastIndexOf(chunk) + 1;
+              const progressRange =
+                from < 0
+                  ? undefined
+                  : {
+                      start: from / chordChunks.length,
+                      end: to / chordChunks.length
+                    };
+              return (
+                <View key={chunk}>
+                  {block.map((item, index) =>
+                    renderLine(
+                      lines[index],
+                      item.index,
+                      item.onlyChords,
+                      true,
+                      chunk === activeChunk,
+                      progressRange
+                    )
+                  )}
+                </View>
+              );
+            });
+          })()}
         </View>
       );
     };
@@ -711,6 +748,7 @@ const SongDetail: React.FC = () => {
     preferences.fontSize,
     t,
     activeLine,
+    activeChord,
     playhead,
     playbackLines,
     preferences.playOnLineSelect,
@@ -1081,11 +1119,13 @@ const SongDetail: React.FC = () => {
 function PlaybackLyricLine({
   progress,
   background = true,
+  progressRange,
   onCursor,
   onLayout,
   ...props
 }: TextProps & {
   progress: Animated.Value;
+  progressRange?: { start: number; end: number };
   background?: boolean;
   onCursor: (x: number) => void;
 }) {
@@ -1099,9 +1139,13 @@ function PlaybackLyricLine({
   const place = useCallback(
     ({ value }: { value: number }) => {
       current.current = value;
+      const localProgress = progressRange
+        ? (value - progressRange.start) /
+          (progressRange.end - progressRange.start)
+        : value;
       let remaining =
         lines.current.reduce((sum, line) => sum + line.text.length, 0) *
-        Math.min(0.99999, value);
+        Math.max(0, Math.min(0.99999, localProgress));
       for (const line of lines.current) {
         if (remaining >= line.text.length) {
           remaining -= line.text.length;
@@ -1115,7 +1159,7 @@ function PlaybackLyricLine({
         return;
       }
     },
-    [x, y, onCursor]
+    [x, y, onCursor, progressRange]
   );
   useEffect(() => {
     const id = progress.addListener(place);
@@ -1136,6 +1180,7 @@ function PlaybackLyricLine({
       />
       <Animated.View
         pointerEvents="none"
+        testID="song-playback-cursor"
         style={[
           styles.playbackCursor,
           {

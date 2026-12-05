@@ -6,6 +6,7 @@ import {
   pick,
   types
 } from "@react-native-documents/picker";
+import { FileSystem } from "react-native-file-access";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
@@ -41,6 +42,7 @@ export interface LocalSongChords {
   duration: number;
   segments: ChordSegment[];
   key?: string | null;
+  tempo?: number;
   observedSegments?: ChordSegment[];
   accompaniment?: SongAccompaniment;
   lyricWords?: LyricWord[];
@@ -61,6 +63,7 @@ interface MusicPicker {
 }
 interface Analyzer {
   analyzeFile(uri: string): Promise<unknown>;
+  transcriptionClip?(uri: string, start: number): Promise<string>;
   cancel(): Promise<void>;
 }
 const picker = () => NativeModules.LocalMusicPicker as MusicPicker | undefined;
@@ -165,6 +168,7 @@ export async function recognizeLocalSong(
   const engine = analyzer()!;
   active = job;
   let selected: SelectedSong | undefined;
+  const temporaryClips: string[] = [];
   try {
     onPhase("selecting");
     selected = await (source ? source.pickSong() : pickAndroidSong());
@@ -202,7 +206,16 @@ export async function recognizeLocalSong(
           job.controller.signal,
           source?.transcriptionClip
             ? (start) => source.transcriptionClip!(selected!.token, start)
-            : undefined,
+            : engine.transcriptionClip
+              ? async (start) => {
+                  const clip = await engine.transcriptionClip!(
+                    selected!.uri,
+                    start
+                  );
+                  temporaryClips.push(clip);
+                  return clip;
+                }
+              : undefined,
           selected.fileName
         );
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
@@ -218,6 +231,7 @@ export async function recognizeLocalSong(
     if (job.cancelled) throw new Error("Cancelled");
     return {
       ...result,
+      tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
       accompaniment: await inferSongAccompanimentAsync(
@@ -234,6 +248,9 @@ export async function recognizeLocalSong(
     };
   } finally {
     try {
+      await Promise.all(
+        temporaryClips.map((uri) => FileSystem.unlink(uri).catch(() => {}))
+      );
       if (typeof selected?.token === "string")
         source?.releaseSong(selected.token);
     } finally {
@@ -267,9 +284,31 @@ export function localChordDraft(
   fallbackTitle: string,
   partLabel = "Part"
 ): Partial<FormValues> {
-  const contentFor = (start: number, end: number) =>
-    lyricChordContent(result.segments, result.lyricWords ?? [], start, end);
-  let content = contentFor(0, result.duration);
+  const segments: ChordSegment[] = [];
+  for (const segment of result.segments) {
+    const previous = segments.at(-1);
+    if (
+      previous &&
+      previous.chord === segment.chord &&
+      Math.abs(previous.end - segment.start) < 0.001
+    ) {
+      previous.end = segment.end;
+    } else segments.push({ ...segment });
+  }
+  const tempo = result.accompaniment?.tempo ?? result.tempo;
+  const cues: { chord: string; start: number; end: number }[] = [];
+  const contentFor = (start: number, end: number) => {
+    for (const segment of segments) {
+      if (segment.start < end && segment.end > start && segment.chord !== "N")
+        cues.push({
+          chord: segment.chord,
+          start: Math.max(start, segment.start),
+          end: Math.min(end, segment.end)
+        });
+    }
+    return lyricChordContent(segments, result.lyricWords ?? [], start, end);
+  };
+  let content: string;
   let rhythm: FormValues["rhythm"];
   if (result.accompaniment?.sections.length) {
     rhythm = {
@@ -283,7 +322,10 @@ export function localChordDraft(
       ...new Set([
         0,
         result.duration,
-        ...result.accompaniment.sections.flatMap((s) => [s.start, s.end])
+        ...result.accompaniment.sections.flatMap((section) => [
+          section.start,
+          section.end
+        ])
       ])
     ].sort((a, b) => a - b);
     content = boundaries
@@ -307,14 +349,26 @@ export function localChordDraft(
         return `{start_of_verse:${title}}\n` + contentFor(start, end);
       })
       .join("\n\n");
-  }
+  } else content = contentFor(0, result.duration);
+  const chordTiming =
+    tempo && tempo >= 40 && tempo <= 200 && cues.length
+      ? {
+          tempo,
+          cues: cues.map((cue, index) => ({
+            chord: cue.chord,
+            beats:
+              (((cues[index + 1]?.start ?? cue.end) - cue.start) * tempo) / 60
+          }))
+        }
+      : undefined;
   if (content.length > songFieldLimits.content)
     throw new Error("ChordChartTooLarge");
   return {
     ...initialValues,
     title: result.title.trim() || fallbackTitle,
     content,
-    ...(rhythm ? { rhythm, tempo: result.accompaniment!.tempo } : {}),
+    ...(rhythm ? { rhythm } : {}),
+    ...(chordTiming ? { chordTiming, tempo } : {}),
     fk_band: {
       id: "",
       name: result.artist,
@@ -361,6 +415,7 @@ export async function recognizeDevSong(
     const segments = theoryChordDraft(result.segments, result.key ?? null);
     return {
       ...result,
+      tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),

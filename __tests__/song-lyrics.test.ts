@@ -60,3 +60,17 @@ test("orders overlapping decoder windows without modifying caller data", () => {
   ]);
   expect(raw[0].word).toBe("later");
 });
+
+test("keeps a slightly late chord on the syllable that has already started", () => {
+  expect(
+    lyricChordContent(
+      [{ start: 1.09, end: 3, chord: "Am", confidence: 0.8 }],
+      [
+        { word: "Onset", start: 1, end: 1.4 },
+        { word: "next", start: 2, end: 2.3 }
+      ],
+      0,
+      3
+    )
+  ).toBe("[Am]Onset next");
+});
