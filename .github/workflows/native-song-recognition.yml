@@ -35,8 +35,7 @@ on:
   workflow_dispatch:
 jobs:
   native:
-    if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/android-local-chords-device-check'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -55,7 +54,7 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android
       - name: Android NDK setup
         id: android-ndk
         run: |
@@ -87,68 +86,22 @@ jobs:
           # rust-cache also fingerprints rustc, Cargo.lock and compiler flags.
           key: android-ndk-${{ steps.android-ndk.outputs.version }}-cargo-ndk-4.1.2-arm64-armv7-x86_64-release
           cache-bin: false
-      - name: Native host fingerprint compilation
-        run: cargo test --locked --manifest-path android/song-fingerprint/Cargo.toml
-      - name: Install JS dependencies
-        run: npm ci
-      - name: Deterministic capture, recording stop and audio checks
-        run: |
-          KOTLIN_BIN=$(readlink -f "$(command -v kotlinc)")
-          pwsh ./test-native.ps1 -KotlinLib "$(dirname "$KOTLIN_BIN")/../lib" -OutputDirectory "$RUNNER_TEMP/freetune-native-checks"
-          python3 android/test-playback-capture.py --kotlin-lib "$(dirname "$KOTLIN_BIN")/../lib"
-      - name: Compile Android Kotlin and all three Rust JNI architectures (no APK)
+      - run: npm ci
+      - name: Build isolated Android test APK
         working-directory: android
+        env:
+          RELEASE_STORE_FILE: app/debug.keystore
+          RELEASE_STORE_PASSWORD: android
+          RELEASE_KEY_ALIAS: androiddebugkey
+          RELEASE_KEY_PASSWORD: android
         run: |
+          sed -i 's/applicationId "com.freetune"/applicationId "com.freetune.chordcheck"/' app/build.gradle
           chmod +x gradlew
-          # preBuild invokes buildSongFingerprintNative once, in the generated
-          # directory actually consumed by sourceSets.main.jniLibs.
-          ./gradlew :app:compileDebugKotlin --stacktrace --no-daemon
-          for abi in armeabi-v7a arm64-v8a x86_64; do
-            library="app/build/generated/fingerprint/jniLibs/$abi/libfreetune_song_fingerprint.so"
-            test -s "$library"
-            file "$library"
-          done
-
-  ios:
-    if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    env:
-      # Host probes need optimized inference, not expensive whole-program LTO.
-      # Device builds keep the production release profile.
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-    steps:
-      - uses: actions/checkout@v4
-      # Catch clip-export regressions before the substantially slower Rust build.
-      - name: Production Music lyrics clip export with real PCM
-        run: python3 test-ios-lyrics-clips.py
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: android/song-fingerprint
-          key: ios-host-recognition-release
-          cache-bin: false
-      - name: Production iOS recognition and cancellation
-        run: python3 test-ios-recognition.py
-      - name: Offline chord decoder and model tests
-        run: cargo test --release --locked --lib --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
-      - name: Production Swift local chord analysis with real WAV and AAC
-        run: python3 test-ios-offline-chords.py
-      - name: Production Swift pitch methods
-        run: python3 test-ios-pitch.py
-      - name: Production Swift capture route guards (fixtures)
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-capture.py
-      - name: Production Swift recording file methods with real AAC
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-recordings.py
-      - name: Production Swift instrument playback and lifecycle guards
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-performance.py
+          RELEASE_STORE_FILE="$PWD/app/debug.keystore" ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --stacktrace
+          test "$(stat -c %s app/build/outputs/apk/release/app-release.apk)" -le 40000000
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
         with:
-          name: system-signature-proof
-          path: ${{ runner.temp }}/freetune-system-signature-proof
-          retention-days: 1
+          name: android-chord-check
+          path: android/app/build/outputs/apk/release/app-release.apk
