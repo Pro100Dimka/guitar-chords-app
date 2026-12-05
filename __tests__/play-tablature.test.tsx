@@ -17,13 +17,16 @@ jest.mock("../src/components/play-recordings", () => ({
 }));
 jest.mock("../src/screens/song/recorder", () => ({
   __esModule: true,
-  default: (props: any) =>
-    props.renderTrigger({
-      recording: false,
-      busy: false,
-      time: "0:00",
-      onPress: jest.fn()
-    })
+  default: () => null
+}));
+jest.mock("../src/components/guitar-take", () => ({
+  GUITAR_TAKE_LIMIT_MS: 120_000,
+  GuitarTake: jest.fn().mockImplementation(() => ({
+    pluck: jest.fn(),
+    release: jest.fn(),
+    render: jest.fn().mockResolvedValue("wav")
+  })),
+  saveGuitarTake: jest.fn().mockResolvedValue(undefined)
 }));
 import ReorderableChord from "../src/screens/play/reorderable-chord";
 jest.mock("../src/screens/play/reorderable-chord", () => ({
@@ -1490,35 +1493,19 @@ test("the Play recording control offers audio and note recording", async () => {
       .find((node) => node.props.label === "PlayRecordAudio")!
       .props.onPress()
   );
+  await pluck(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalled();
+  expect(playRecordingsSong).not.toHaveBeenCalled();
+  const stop = screen!.root.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "StopRecording" &&
+      typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => stop.props.onPress());
   expect(playRecordingsSong).toHaveBeenCalledWith("PlayRecordingsTitle");
   expect(screen!.root.findByType(SongRecorder).props).toMatchObject({
     songId: 70,
+    browseOnly: true,
     open: true
   });
-});
-
-test("microphone recording explicitly locks virtual string playback and restores it after stopping", async () => {
-  await render();
-  const button = screen!.root.findAll(
-    (node) =>
-      node.props.accessibilityLabel === "PlayRecord" &&
-      typeof node.props.onPress === "function"
-  )[0];
-  await act(async () => button.props.onPress());
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => node.props.label === "PlayRecordAudio")!
-      .props.onPress()
-  );
-  await act(async () =>
-    screen!.root.findByType(SongRecorder).props.onRecordingChange(true)
-  );
-  await pluck(1);
-  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
-  await act(async () =>
-    screen!.root.findByType(SongRecorder).props.onRecordingChange(false)
-  );
-  await pluck(1);
-  expect(performanceAudio.guitarString).toHaveBeenCalled();
 });

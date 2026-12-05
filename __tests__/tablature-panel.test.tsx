@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
-import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { FlatList, StyleSheet, useWindowDimensions, View } from "react-native";
 import { G, Path } from "react-native-svg";
 import {
   TablatureBar,
@@ -1350,6 +1350,71 @@ test("range context actions copy, cut and paste all selected pitches with pauses
     ])
   );
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
+});
+
+test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
+  const scroll = jest
+    .spyOn(FlatList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const transport = { ...mockTransport(), status: "playing" as const };
+    const panel = (tick: number) => (
+      <TablaturePanel {...props({ ...transport, tick })} standalone />
+    );
+    await act(async () => {
+      screen = Renderer.create(panel(0));
+    });
+    expect(scroll).toHaveBeenCalledTimes(1);
+    for (const tick of [1, 12, 49])
+      await act(async () => screen!.update(panel(tick)));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await act(async () => screen!.update(panel(96)));
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(scroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ index: 1 })
+    );
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("drag selects from the initial touch and can reverse after extending", async () => {
+  const onRange = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        compact
+        grid={24}
+        onCell={jest.fn()}
+        onRange={onRange}
+      />
+    );
+  });
+  const staff = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.onMoveShouldSetResponderCapture)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
+  );
+  const touch = (pageX: number, pageY = 80) => ({
+    nativeEvent: { pageX, pageY }
+  });
+
+  await act(async () => {
+    staff.props.onTouchStart(touch(145));
+    expect(staff.props.onMoveShouldSetResponderCapture(touch(148, 110))).toBe(
+      false
+    );
+    expect(staff.props.onMoveShouldSetResponderCapture(touch(240))).toBe(true);
+    staff.props.onResponderGrant(touch(240));
+    expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 });
+    staff.props.onResponderMove(touch(60));
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 });
+    staff.props.onResponderRelease();
+  });
 });
 
 test("a long press opens note actions next to the finger without changing loop range", async () => {

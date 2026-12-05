@@ -787,7 +787,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const staffOrigin = useRef(0);
   const rangeAnchor = useRef<number | null>(null);
   const cursorDrag = useRef<{ cell: Selection; y: number } | null>(null);
-  const [, setDraggingRange] = useState(false);
+  const rangeTouch = useRef<{ x: number; y: number } | null>(null);
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
   const start = fromTick ?? bar * barTicks;
@@ -986,7 +986,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
     if (!onRange || disabled) return;
     const anchor = selectedRange?.start ?? position;
     rangeAnchor.current = dragging ? anchor : null;
-    setDraggingRange(dragging);
     onRange({
       start: Math.min(anchor, position),
       end: Math.min(
@@ -1024,27 +1023,36 @@ const TablatureStaff = React.memo(function TablatureStaff({
   };
   const moveRange = (pageX: number) => {
     if (rangeAnchor.current === null || !onRange || disabled) return;
+    const index = columnAt(pageX);
+    const position = columns[index];
+    if (position === undefined) return;
+    const eventDuration = durationAt(position);
+    onRange({
+      start: Math.min(rangeAnchor.current, position),
+      end: Math.min(
+        staffEnd,
+        Math.max(
+          rangeAnchor.current + durationAt(rangeAnchor.current),
+          position + eventDuration
+        )
+      )
+    });
+  };
+  const columnAt = (pageX: number) => {
     const local = pageX - staffOrigin.current - labelWidth - prefixWidth;
-    const index = Math.max(
+    return Math.max(
       0,
       Math.min(columns.length - 1, Math.floor(local / cellWidth))
     );
-    const position = columns[index];
-    const eventDuration = Math.max(
+  };
+  const durationAt = (position: number) =>
+    Math.max(
       grid,
       ...[...notes.values()]
         .filter((entry) => entry.note.tick === position)
         .map((entry) => tabNoteDuration(entry.note)),
       rests.get(position)?.duration ?? 0
     );
-    onRange({
-      start: Math.min(rangeAnchor.current, position),
-      end: Math.min(
-        staffEnd,
-        Math.max(rangeAnchor.current + grid, position + eventDuration)
-      )
-    });
-  };
   const beatPosition = (position: number) =>
     Number((1 + ((position - start) % barTicks) / beatTicks).toFixed(2));
   return (
@@ -1057,15 +1065,39 @@ const TablatureStaff = React.memo(function TablatureStaff({
           staffOrigin.current = x;
         });
       }}
-      onMoveShouldSetResponder={() => rangeAnchor.current !== null && !disabled}
+      onTouchStart={(event) => {
+        if (!editable || !onRange || disabled) return;
+        const { pageX: x, pageY: y } = event.nativeEvent;
+        const gridStart = staffOrigin.current + labelWidth + prefixWidth;
+        rangeTouch.current =
+          x >= gridStart && x < gridStart + columns.length * cellWidth
+            ? { x, y }
+            : null;
+      }}
+      onMoveShouldSetResponderCapture={(event) => {
+        if (rangeAnchor.current !== null || disabled) return false;
+        const touch = rangeTouch.current;
+        if (!touch || cursorDrag.current) return false;
+        const { pageX, pageY } = event.nativeEvent;
+        const dx = Math.abs(pageX - touch.x);
+        const dy = Math.abs(pageY - touch.y);
+        if (dx < 8 || dx <= dy) return false;
+        rangeAnchor.current = columns[columnAt(touch.x)] ?? null;
+        return rangeAnchor.current !== null;
+      }}
+      onResponderGrant={(event) => moveRange(event.nativeEvent.pageX)}
       onResponderMove={(event) => moveRange(event.nativeEvent.pageX)}
+      onTouchEnd={() => {
+        rangeTouch.current = null;
+      }}
+      onTouchCancel={() => {
+        rangeTouch.current = null;
+      }}
       onResponderRelease={() => {
         rangeAnchor.current = null;
-        setDraggingRange(false);
       }}
       onResponderTerminate={() => {
         rangeAnchor.current = null;
-        setDraggingRange(false);
       }}
     >
       <View style={[styles.stringLabels, { width: labelWidth }]}>
@@ -1426,8 +1458,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         }
                         onPressOut={() => {
                           cursorDrag.current = null;
-                          rangeAnchor.current = null;
-                          setDraggingRange(false);
                         }}
                         style={[
                           styles.note,
@@ -1564,8 +1594,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         }
                         onPressOut={() => {
                           cursorDrag.current = null;
-                          rangeAnchor.current = null;
-                          setDraggingRange(false);
                         }}
                         style={[
                           styles.emptyCell,
@@ -1696,14 +1724,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
                       accessibilityLabel={t(handle.label)}
                       onPressIn={() => {
                         rangeAnchor.current = handle.anchor;
-                        setDraggingRange(true);
                       }}
                       onTouchMove={(event) =>
                         moveRange(event.nativeEvent.pageX)
                       }
                       onPressOut={() => {
                         rangeAnchor.current = null;
-                        setDraggingRange(false);
                       }}
                       style={[
                         styles.rangeHandle,
@@ -2350,18 +2376,20 @@ export function TablaturePanel({
     () => tablatureRows(tab, width, grid),
     [tab, width, grid]
   );
+  const followTick = moving ? tick : position;
+  const followRow = editorRows.findIndex(
+    (row) => followTick >= row.start && followTick < row.end
+  );
   useEffect(() => {
-    const at = moving ? tick : position;
-    const index = editorRows.findIndex(
-      (row) => at >= row.start && at < row.end
-    );
-    if (full && index >= 0)
+    // Scrolling every playback frame keeps the virtualized list rescheduling
+    // cell updates even while the playhead remains on the same staff.
+    if (full && followRow >= 0)
       editorList.current?.scrollToIndex({
-        index,
+        index: followRow,
         animated: false,
         viewPosition: 0.25
       });
-  }, [full, moving, tick, position, editorRows]);
+  }, [full, followRow, editorRows]);
   const playback = (
     <Action
       glass
@@ -3133,6 +3161,11 @@ export function TablaturePanel({
                   noteClipboard && !readOnly ? () => pasteNotes() : undefined
                 }
                 recentFrets={recentFrets}
+                recentFretLabel={(fret) =>
+                  noteNames[
+                    ((tab.tuning ?? TAB_TUNING)[cursor.string] + fret) % 12
+                  ]
+                }
                 onRecent={(fret) => {
                   fretInput.current = null;
                   enterFret(fret);

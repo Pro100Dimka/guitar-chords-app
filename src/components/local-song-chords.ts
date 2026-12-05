@@ -24,6 +24,11 @@ export interface ChordSegment {
   observedChord?: string;
   theoryAdjusted?: boolean;
 }
+export type LocalLyricsError =
+  | "LyricsQuota"
+  | "LyricsFileTooLarge"
+  | "LyricsUnavailable";
+
 export interface LocalSongChords {
   title: string;
   artist: string;
@@ -33,7 +38,7 @@ export interface LocalSongChords {
   observedSegments?: ChordSegment[];
   accompaniment?: SongAccompaniment;
   lyricWords?: LyricWord[];
-  lyricsError?: string;
+  lyricsError?: LocalLyricsError;
 }
 interface SelectedSong {
   token: string;
@@ -152,7 +157,7 @@ export async function recognizeLocalSong(
     if (job.cancelled) throw new Error("Cancelled");
     const segments = theoryChordDraft(result.segments, result.key ?? null);
     let lyricWords: LyricWord[] | undefined;
-    let lyricsError: string | undefined;
+    let lyricsError: LocalLyricsError | undefined;
     if (uploadAudio) {
       onPhase("transcribing");
       try {
@@ -164,12 +169,14 @@ export async function recognizeLocalSong(
             ? (start) => source.transcriptionClip!(selected!.token, start)
             : undefined
         );
+        if (!lyricWords.length) lyricsError = "LyricsUnavailable";
       } catch (error) {
         if (job.cancelled) throw new Error("Cancelled");
         const code = localChordError(error);
-        lyricsError = ["LyricsQuota", "LyricsFileTooLarge"].includes(code)
-          ? code
-          : "LyricsUnavailable";
+        lyricsError =
+          code === "LyricsQuota" || code === "LyricsFileTooLarge"
+            ? code
+            : "LyricsUnavailable";
       }
     }
     if (job.cancelled) throw new Error("Cancelled");
@@ -219,33 +226,15 @@ export function cancelLocalSong(): Promise<void> {
   return operation;
 }
 
-export function localChordTime(seconds: number): string {
-  const hundredths = Math.round(seconds * 100);
-  return `${Math.floor(hundredths / 6000)}:${String(Math.floor(hundredths / 100) % 60).padStart(2, "0")}.${String(hundredths % 100).padStart(2, "0")}`;
-}
-
 export function localChordDraft(
   result: LocalSongChords,
   fallbackTitle: string,
-  unknown: string,
   partLabel = "Part"
 ): Partial<FormValues> {
-  const row = (segment: ChordSegment) =>
-    `${segment.chord === "N" ? unknown : `[${segment.chord}]`} ${localChordTime(segment.start)}–${localChordTime(segment.end)}`;
-  let content = result.segments
-    .map(
-      (segment) =>
-        `${segment.chord === "N" ? unknown : `[${segment.chord}]`} ${localChordTime(segment.start)}–${localChordTime(segment.end)}`
-    )
-    .join("\n");
+  const contentFor = (start: number, end: number) =>
+    lyricChordContent(result.segments, result.lyricWords ?? [], start, end);
+  let content = contentFor(0, result.duration);
   let rhythm: FormValues["rhythm"];
-  if (result.lyricWords?.length)
-    content = lyricChordContent(
-      result.segments,
-      result.lyricWords,
-      0,
-      result.duration
-    );
   if (result.accompaniment?.sections.length) {
     rhythm = {
       strum: "",
@@ -279,21 +268,7 @@ export function localChordDraft(
             strumDivision: preset.division,
             strumPreset: preset.id
           };
-        return (
-          `{start_of_verse:${title}}\n` +
-          (result.lyricWords?.length
-            ? lyricChordContent(result.segments, result.lyricWords, start, end)
-            : result.segments
-                .filter((s) => s.start < end && s.end > start)
-                .map((s) =>
-                  row({
-                    ...s,
-                    start: Math.max(start, s.start),
-                    end: Math.min(end, s.end)
-                  })
-                )
-                .join("\n"))
-        );
+        return `{start_of_verse:${title}}\n` + contentFor(start, end);
       })
       .join("\n\n");
   }

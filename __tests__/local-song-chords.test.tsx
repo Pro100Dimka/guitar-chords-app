@@ -75,8 +75,7 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
         ]
       }
     },
-    "Untitled",
-    "Unknown"
+    "Untitled"
   );
   expect(draft.content).toContain("[Am]First");
   expect(draft.content).toContain("{start_of_verse:Part 2}\nSecond");
@@ -127,8 +126,9 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
   const upload = jest
     .spyOn(lyricsService, "transcribeSelectedSong")
     .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
+  const edit = jest.fn();
   await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
   });
   expect(picker.pickSong).not.toHaveBeenCalled();
   const choose = screen!.root
@@ -141,6 +141,10 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
     selected.uri,
     4,
     expect.anything(),
+    undefined
+  );
+  expect(edit).toHaveBeenCalledWith(
+    expect.objectContaining({ content: "[Am]Hello" }),
     undefined
   );
   expect(usePreferences.getState().lyricsCloudConsent).toBe(
@@ -166,11 +170,10 @@ test("uses the picked local file, releases its lease and exports chords without 
     "selecting",
     "analyzing"
   ]);
-  const draft = localChordDraft(found, "Untitled", "Undetermined");
+  const draft = localChordDraft(found, "Untitled");
   expect(draft.title).toBe("My song");
   expect(draft.fk_band?.name).toBe("Artist");
-  expect(draft.content).toContain("[Am] 0:00.00–0:02.00");
-  expect(draft.content).toContain("Undetermined 0:02.00–0:04.00");
+  expect(draft.content).toBe("[Am]");
   expect(draft.content).not.toContain("[N]");
   expect(draft.tempo).toBeUndefined();
   expect(draft.rhythm).toBeUndefined();
@@ -242,24 +245,18 @@ test("iOS feature is unavailable in the old native copy and on Android", () => {
   jest.replaceProperty(Platform, "OS", "android");
   expect(localSongChordsSupported()).toBe(false);
 });
-test("preview opens the normal editor only after an explicit tap", async () => {
+test("recognition opens the normal editor with the filled draft", async () => {
   const edit = jest.fn();
   await act(async () => {
     screen = Renderer.create(<LocalSongChords onEdit={edit} />);
   });
   expect(picker.pickSong).toHaveBeenCalledTimes(1);
-  expect(edit).not.toHaveBeenCalled();
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => node.props.label === "LocalChordsEdit")!
-      .props.onPress()
-  );
   expect(edit).toHaveBeenCalledWith(
     expect.objectContaining({
       title: "My song",
       content: expect.stringContaining("[Am]")
-    })
+    }),
+    undefined
   );
 });
 test("closing the preview cancels work and suppresses late navigation", async () => {
@@ -332,33 +329,7 @@ test("an unknown-only chart offers another song instead of saving invented chord
   ).toBe(true);
 });
 
-test("the key-aware preview can restore raw estimates before opening the editor", async () => {
-  analyzer.analyzeFile.mockResolvedValueOnce({
-    ...result,
-    key: "Am",
-    segments: [
-      { start: 0, end: 1.5, chord: "Em7", confidence: 0.45 },
-      { start: 1.5, end: 3, chord: "Em7", confidence: 0.45 },
-      { start: 3, end: 4, chord: "Esus4", confidence: 0.45 }
-    ]
-  });
-  const edit = jest.fn();
-  await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
-  });
-  const action = (label: string) =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => node.props.label === label)!;
-  expect(action("LocalChordsUseObserved")).toBeDefined();
-  await act(async () => action("LocalChordsUseObserved").props.onPress());
-  await act(async () => action("LocalChordsEdit").props.onPress());
-  expect(edit).toHaveBeenCalledWith(
-    expect.objectContaining({ content: expect.stringContaining("[Esus4]") })
-  );
-});
-
-test("the Dev preview uses only the desktop endpoint and the normal review screen", async () => {
+test("the Dev preview uses only the desktop endpoint and opens the editor directly", async () => {
   const source = NativeModules.SourceCode;
   NativeModules.SourceCode = {
     scriptURL: "http://192.168.0.234:8081/index.bundle?dev=true"
@@ -377,10 +348,9 @@ test("the Dev preview uses only the desktop endpoint and the normal review scree
     expect(devChordPreviewURL()).toBe(
       "http://192.168.0.234:8081/__freetune_chords/analyze-local"
     );
+    const edit = jest.fn();
     await act(async () => {
-      screen = Renderer.create(
-        <LocalSongChords previewOnPC onEdit={jest.fn()} />
-      );
+      screen = Renderer.create(<LocalSongChords previewOnPC onEdit={edit} />);
     });
     expect(request).toHaveBeenCalledWith(
       expect.stringContaining("/__freetune_chords/analyze-local"),
@@ -388,11 +358,10 @@ test("the Dev preview uses only the desktop endpoint and the normal review scree
     );
     expect(picker.pickSong).not.toHaveBeenCalled();
     expect(analyzer.analyzeFile).not.toHaveBeenCalled();
-    expect(
-      screen!.root
-        .findAllByType(Action)
-        .some((node) => node.props.label === "LocalChordsEdit")
-    ).toBe(true);
+    expect(edit).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Desktop song" }),
+      undefined
+    );
   } finally {
     NativeModules.SourceCode = source;
   }

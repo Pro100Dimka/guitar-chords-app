@@ -713,7 +713,7 @@ export async function restoreLibrary(songs: BackupSong[]) {
 let recordingCleanup: Promise<void> | undefined;
 function recordingFileName(path: string, songId: number) {
   const name = path.split(/[\\/]/).pop() ?? "";
-  if (!new RegExp(`^song-${songId}-[0-9]+\\.m4a$`).test(name))
+  if (!new RegExp(`^song-${songId}-[0-9]+\\.(?:m4a|wav)$`).test(name))
     throw new Error("RecordingDeleteFailed");
   return name;
 }

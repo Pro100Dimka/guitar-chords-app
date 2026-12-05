@@ -160,7 +160,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     @ReactMethod fun stopTake(promise: Promise) { promise.resolve(finishTake()) }
     private fun localFile(path: String): File {
         val file = File(path).canonicalFile
-        require(file.parentFile == directory.canonicalFile && file.name.matches(Regex("song-[0-9]+-[0-9]+\\.m4a")))
+        require(file.parentFile == directory.canonicalFile && file.name.matches(Regex("song-[0-9]+-[0-9]+\\.(m4a|wav)")))
         return file
     }
     private fun reserveActiveRecordingFile(songId: String): File = synchronized(recordingFilesLock) {
@@ -200,7 +200,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                 } else check(partial.delete())
             }
         }
-        entries.filter { it.name.matches(Regex("song-[0-9]+-[0-9]+\\.m4a")) }.forEach { file ->
+        entries.filter { it.name.matches(Regex("song-[0-9]+-[0-9]+\\.(m4a|wav)")) }.forEach { file ->
             synchronized(recordingFilesLock) {
                 if (file.absolutePath !in activeRecordingFiles && file.exists() && file.length() == 0L) check(file.delete())
             }
@@ -218,7 +218,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                 try {
                     reconcileRecordings()
                     val folder = directory
-                    val files = folder.listFiles()?.filter { it.name.startsWith("song-${songId}-") && it.name.matches(Regex("song-[0-9]+-[0-9]+\\.m4a")) }
+                    val files = folder.listFiles()?.filter { it.name.startsWith("song-${songId}-") && it.name.matches(Regex("song-[0-9]+-[0-9]+\\.(m4a|wav)")) }
                         ?.map { file -> Triple(file, file.lastModified(), file.length()) }
                         ?.sortedByDescending { it.second }
                     val currentTake = synchronized(this) { take }

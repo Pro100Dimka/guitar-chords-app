@@ -1,3 +1,4 @@
+import type { LocalLyricsError } from "../components/local-song-chords";
 import { GuideArticle } from "@/screens/guide";
 import { Platform } from "react-native";
 // src/router/index.tsx
@@ -28,7 +29,8 @@ export type RootStackParamList = {
           | "AddSongLyricsNotice"
           | "AddSongChordsNotice"
           | "AddSongNoLyrics"
-          | "AddSongLyricsUnavailable";
+          | "AddSongLyricsUnavailable"
+          | LocalLyricsError;
       }
     | undefined;
   recognizeSong: {

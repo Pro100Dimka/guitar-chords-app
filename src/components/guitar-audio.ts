@@ -108,6 +108,7 @@ function* decode(sample: {
 const decoded = new Map<Parameters<typeof decode>[0], GuitarSample>();
 
 const previews = new Map<string, string>();
+export const preparedGuitarWave = (key: string) => previews.get(key);
 const warming = new Map<
   string,
   { signals: Set<AbortSignal>; promise: Promise<string | undefined> }

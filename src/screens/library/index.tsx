@@ -246,10 +246,10 @@ const Library: React.FC = () => {
           {recognizingChords ? (
             <LocalSongChords
               previewOnPC={previewOnPC}
-              onEdit={(draft) => {
+              onEdit={(draft, notice) => {
                 setAdding(false);
                 setRecognizingChords(false);
-                navigation.navigate("createSong", { draft });
+                navigation.navigate("createSong", { draft, notice });
               }}
             />
           ) : (
