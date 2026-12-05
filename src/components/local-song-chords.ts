@@ -11,6 +11,7 @@ import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
 import { theoryChordDraft } from "./chord-theory";
+import { recordedGuitarTablature } from "./recorded-guitar-tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
@@ -66,6 +67,7 @@ export interface LocalSongChords {
   tempo?: number;
   observedSegments?: ChordSegment[];
   accompaniment?: SongAccompaniment;
+  tablature?: FormValues["tablature"];
   lyricWords?: LyricWord[];
   lyricsError?: LocalLyricsError;
 }
@@ -493,17 +495,24 @@ export async function recognizeLocalSong(
       }
     }
     if (job.cancelled) throw new Error("Cancelled");
+    const accompaniment = await recognizeAccompaniment(
+      raw,
+      result,
+      segments,
+      () => job.cancelled
+    );
     return {
       ...result,
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
-      accompaniment: await recognizeAccompaniment(
+      tablature: recordedGuitarTablature(
         raw,
-        result,
+        result.duration,
         segments,
-        () => job.cancelled
+        accompaniment
       ),
+      accompaniment,
       segments,
       observedSegments: segments.some((segment) => segment.theoryAdjusted)
         ? result.segments
@@ -545,11 +554,70 @@ export function cancelLocalSong(): Promise<void> {
   return operation;
 }
 
+type MusicalSection = "intro" | "verse" | "chorus" | "interlude" | "outro";
+
+function musicalSections(
+  words: readonly LyricWord[],
+  duration: number,
+  tempo: number
+) {
+  const lines: LyricWord[][] = [];
+  for (const word of words) {
+    if (!lines.length || word.lineStart) lines.push([]);
+    lines[lines.length - 1].push(word);
+  }
+  if (lines.length < 4) return [];
+  const text = lines.map((line) =>
+    line
+      .map(({ word }) => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))
+      .join(" ")
+  );
+  const chorus = new Set<number>();
+  const pairs = new Map<string, number[]>();
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (lines[i].length + lines[i + 1].length < 7) continue;
+    const key = text[i] + "\n" + text[i + 1];
+    const matches = pairs.get(key) ?? [];
+    matches.push(i);
+    pairs.set(key, matches);
+  }
+  for (const matches of pairs.values()) {
+    if (matches.length < 2 || matches.at(-1)! - matches[0] < 3) continue;
+    for (const index of matches) {
+      chorus.add(index);
+      chorus.add(index + 1);
+    }
+  }
+  const gap = Math.max(5, 480 / tempo);
+  const sections: { start: number; kind: MusicalSection }[] = [];
+  if (!words[0].timingEstimated && words[0].start >= 2)
+    sections.push({ start: 0, kind: "intro" });
+  for (const [index, line] of lines.entries()) {
+    const kind = chorus.has(index) ? "chorus" : "verse";
+    const previous = lines[index - 1]?.at(-1);
+    const first = line[0];
+    if (
+      previous &&
+      !previous.timingEstimated &&
+      !first.timingEstimated &&
+      first.start - previous.end >= gap
+    )
+      sections.push({ start: previous.end, kind: "interlude" });
+    if (sections.at(-1)?.kind !== kind)
+      sections.push({ start: sections.length ? first.start : 0, kind });
+  }
+  const last = words.at(-1)!;
+  if (!last.timingEstimated && duration - last.end >= gap)
+    sections.push({ start: last.end, kind: "outro" });
+  return sections;
+}
+
 export function localChordDraft(
   result: LocalSongChords,
   fallbackTitle: string,
   partLabel = "Part",
-  introLabel = "Intro"
+  introLabel = "Intro",
+  labels?: Record<Exclude<MusicalSection, "intro">, string>
 ): Partial<FormValues> {
   const segments: ChordSegment[] = [];
   for (const segment of result.segments) {
@@ -598,7 +666,11 @@ export function localChordDraft(
   };
   let content: string;
   let rhythm: FormValues["rhythm"];
-  if (rhythmSections.length || introEnd !== undefined) {
+  const structure = labels
+    ? musicalSections(words, result.duration, tempo ?? 90)
+    : [];
+  const latestSectionFirst = [...structure].reverse();
+  if (structure.length || rhythmSections.length || introEnd !== undefined) {
     if (rhythmSections.length)
       rhythm = {
         strum: "",
@@ -607,7 +679,7 @@ export function localChordDraft(
         strumPreset: "",
         rhythmSections: {}
       };
-    const boundaries = [
+    const rhythmBoundaries = [
       ...new Set([
         0,
         result.duration,
@@ -615,22 +687,67 @@ export function localChordDraft(
         ...rhythmSections.flatMap((section) => [section.start, section.end])
       ])
     ].sort((a, b) => a - b);
+    const boundaries = structure.length
+      ? [
+          ...new Set([
+            ...structure.map(({ start }) => start),
+            ...rhythmBoundaries.filter(
+              (time) =>
+                latestSectionFirst.find(({ start }) => start <= time)?.kind ===
+                "intro"
+            ),
+            result.duration
+          ])
+        ].sort((a, b) => a - b)
+      : rhythmBoundaries;
     let introPart = 0;
     let vocalPart = 0;
+    const counts = new Map<string, number>();
     content = boundaries
       .slice(0, -1)
       .map((start, index) => {
         const end = boundaries[index + 1];
-        const section = rhythmSections.find(
-          (s) => start >= s.start && start < s.end
+        const kind = latestSectionFirst.find(
+          (section) => section.start <= start
+        )?.kind;
+        const overlaps = new Map<string, number>();
+        for (const section of rhythmSections) {
+          const overlap =
+            Math.min(end, section.end) - Math.max(start, section.start);
+          if (overlap > 0)
+            overlaps.set(
+              section.preset,
+              (overlaps.get(section.preset) ?? 0) + overlap
+            );
+        }
+        const best = [...overlaps].sort((a, b) => b[1] - a[1])[0];
+        const preset = allRhythms.find(
+          (p) => best && best[1] >= (end - start) * 0.25 && p.id === best[0]
         );
-        const preset = allRhythms.find((p) => p.id === section?.preset);
-        const title =
+        const phaseSource =
+          preset &&
+          rhythmSections.find(
+            (section) =>
+              section.preset === preset.id &&
+              section.end > start &&
+              section.start < end
+          );
+        const firstSoundingChord = segments.find(
+          (segment) =>
+            segment.chord !== "N" && segment.end > start && segment.start < end
+        );
+        let title =
           introEnd !== undefined && start < introEnd
             ? ++introPart === 1
               ? introLabel
               : `${introLabel} ${introPart}`
             : `${partLabel} ${++vocalPart}`;
+        if (kind && labels) {
+          const label = kind === "intro" ? introLabel : labels[kind];
+          const count = (counts.get(label) ?? 0) + 1;
+          counts.set(label, count);
+          title = count === 1 ? label : `${label} ${count}`;
+        }
         if (preset && rhythm)
           rhythm.rhythmSections[
             title.normalize("NFKC").toLowerCase().replace(/\s+/g, " ")
@@ -638,9 +755,21 @@ export function localChordDraft(
             strum: preset.pattern,
             strumMeter: preset.meter,
             strumDivision: preset.division,
-            strumPreset: preset.id
+            strumPreset: preset.id,
+            ...(phaseSource &&
+              firstSoundingChord &&
+              tempo && {
+                strumPhaseBeats:
+                  ((phaseSource.phase -
+                    Math.max(start, firstSoundingChord.start)) *
+                    tempo) /
+                  60
+              })
           };
-        return `{start_of_verse:${title}}\n` + contentFor(start, end);
+        return (
+          `{start_of_${kind === "chorus" ? "chorus" : "verse"}:${title}}\n` +
+          contentFor(start, end)
+        );
       })
       .join("\n\n");
   } else content = contentFor(0, result.duration);
@@ -662,6 +791,7 @@ export function localChordDraft(
     title: result.title.trim() || fallbackTitle,
     content,
     ...(rhythm ? { rhythm } : {}),
+    ...(result.tablature ? { tablature: result.tablature } : {}),
     ...(chordTiming ? { chordTiming, tempo } : {}),
     fk_band: {
       id: "",
@@ -711,18 +841,25 @@ export async function recognizeDevSong(
       theoryChordDraft(result.segments, result.key ?? null),
       result.duration
     );
+    const accompaniment = await recognizeAccompaniment(
+      raw,
+      result,
+      segments,
+      () => job.cancelled
+    );
     return {
       ...result,
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),
-      accompaniment: await recognizeAccompaniment(
+      tablature: recordedGuitarTablature(
         raw,
-        result,
+        result.duration,
         segments,
-        () => job.cancelled
+        accompaniment
       ),
+      accompaniment,
       segments,
       observedSegments: segments.some((s) => s.theoryAdjusted)
         ? result.segments

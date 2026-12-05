@@ -8,6 +8,10 @@ import React, {
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import LinearGradient from "react-native-linear-gradient";
 import {
+  timedRhythmSlots,
+  type TimedRhythmPart
+} from "../../components/timed-accompaniment";
+import {
   Alert,
   AppState,
   ImageBackground,
@@ -1533,6 +1537,52 @@ function RhythmPlayer({
     done: t("PracticeDone"),
     seconds: t("SecondsShort")
   });
+  const timedPlayback = useMemo(() => {
+    if (
+      !autoplay ||
+      !chordBeats?.length ||
+      chordBeats.some((beats) => beats <= 0)
+    )
+      return undefined;
+    const starts: number[] = [];
+    const parts: TimedRhythmPart[] = [];
+    let previousRhythm: SongRhythm | undefined;
+    let end = 0;
+    for (const [index, duration] of chordBeats.entries()) {
+      starts.push(end);
+      const rhythm = arrangements?.[index];
+      const part = {
+        start: end,
+        end: end + duration,
+        pattern: rhythm ? rhythm.strum : padded,
+        meter: rhythm?.strumMeter ?? meter,
+        division: rhythm?.strumDivision ?? division,
+        phase:
+          rhythm?.strumPhaseBeats === undefined
+            ? undefined
+            : end + rhythm.strumPhaseBeats
+      };
+      const previous = parts.at(-1);
+      if (
+        previous?.pattern === part.pattern &&
+        previous.meter === part.meter &&
+        previous.division === part.division &&
+        (previousRhythm === rhythm ||
+          (previous.phase === undefined && part.phase === undefined))
+      )
+        previous.end = part.end;
+      else parts.push(part);
+      previousRhythm = rhythm;
+      end = part.end;
+    }
+    return {
+      starts,
+      end,
+      slots: timedRhythmSlots(parts, starts, 1, (0.08 * tempo) / 60).filter(
+        (event) => event.hit !== "-" && event.chordIndex >= 0
+      )
+    };
+  }, [autoplay, chordBeats, arrangements, padded, meter, division, tempo]);
   const playConfig = JSON.stringify({
     pattern: padded,
     meter,
@@ -1543,6 +1593,7 @@ function RhythmPlayer({
     activeFingering,
     arrangements,
     chordBeats,
+    timedPlayback,
     startIndex,
     requested: autoplay ? autoStart : null
   });
@@ -1550,14 +1601,40 @@ function RhythmPlayer({
     () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{background:transparent}body{margin:0;background:transparent;font-family:system-ui;color:${palette.glass.ink}}button{width:100%;height:48px;border:1px solid ${palette.glass.edge};border-radius:14px;background:${palette.glass.play};color:${palette.gold.ink};box-shadow:0 0 12px #ffb00077,inset 0 1px 1px #fff9c9;border-color:#ffe59b;background:linear-gradient(#fff2a6,#ffd65a 16%,#ffbc08 48%,#ffaa00 52%,#ffd34a);font:600 19px system-ui}#count{height:28px;line-height:28px;text-align:center;font-size:13px}${compact ? "button{width:44px;height:44px;border-radius:50%;margin:2px;box-shadow:0 0 2px #ffb00077,inset 0 1px 1px #fff9c9}#count{display:none}" : ""}</style></head><body><button id="play"></button><div id="count"></div><script>
     let context,engine,timer,playing=false,step=0,next=0,start=0,preparing=Promise.resolve(),playToken=0,lastChord=-1,singleStroke=false,activeFingering=0,loading=true,wantsPlay=false,instrumentToken=0,lastPosition=-1;
     let pattern='D-D-D-D-',tempo=80,meter=4,division=2,practice=false,arrangements=[],chordBeats=[],initialBar=0,bar=0,slot=0,patternSlot=0,previousPattern=null,scheduled=[];
-    let chords=[],frequencies=[],incomingToken=0,incomingChunks=[];
+    let chords=[],frequencies=[],incomingToken=0,incomingChunks=[],timedPlayback,timedSlot=0,timedChord=0,beatOffset=0;
     const beatCounts=${JSON.stringify(rhythmCounts)};
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
     function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
     const createAcousticPlayer=${acousticEngine};
+    function tickTimed(now){
+      const secondsPerBeat=60/tempo;
+      const elapsed=Math.max(0,(now-start)/secondsPerBeat)+beatOffset;
+      if(elapsed>=timedPlayback.end){stop();window.ReactNativeWebView?.postMessage('stopped');return;}
+      const events=timedPlayback.slots;
+      while(timedSlot<events.length){
+        const event=events[timedSlot],when=start+(event.time-beatOffset)*secondsPerBeat;
+        if(when>=now+.5)break;
+        timedSlot++;
+        if(when<now-.05)continue;
+        const i=event.chordIndex;
+        engine.stroke(frequencies[i],event.hit,Math.max(now,when),event.position,lastChord!==-1&&chords[lastChord]!==chords[i],event.pattern);
+        lastChord=i;
+      }
+      const starts=timedPlayback.starts;
+      while(timedChord+1<starts.length&&starts[timedChord+1]<=elapsed)timedChord++;
+      const duration=(starts[timedChord+1]??timedPlayback.end)-starts[timedChord];
+      const position=timedChord+Math.min(.9999,(elapsed-starts[timedChord])/duration);
+      if(now>=start&&Math.abs(position-lastPosition)>.01){
+        lastPosition=position;
+        window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step:0}));
+        count.textContent=chords[timedChord];
+      }
+      timer=setTimeout(tick,20);
+    }
     function tick(){
       if(!playing)return;const now=context.currentTime;
+      if(timedPlayback&&!singleStroke){tickTimed(now);return;}
       if(practice&&now-start>=60){stop();count.textContent=labels.done;return;}
       if(${playOnce}&&bar>=chords.length&&now>=next){stop();window.ReactNativeWebView?.postMessage('stopped');return;}
       if(next<now){const delay=now+.025-next;start+=delay;next+=delay;}
@@ -1610,6 +1687,7 @@ function RhythmPlayer({
         const prepared=prepareAudio();await context.resume();await prepared;
         if(token!==playToken||document.hidden)return;
         step=0;bar=Math.min(initialBar,chords.length-1);slot=0;patternSlot=0;previousPattern=null;scheduled=[];lastChord=-1;lastPosition=-1;start=context.currentTime+.015;next=start;playing=true;
+        if(timedPlayback){timedChord=bar;beatOffset=timedPlayback.starts[bar]??0;timedSlot=timedPlayback.slots.findIndex(event=>event.time>=beatOffset);if(timedSlot<0)timedSlot=timedPlayback.slots.length;}
         button.textContent=${compact ? JSON.stringify("❚❚") : "labels.stop"};button.setAttribute('aria-label',labels.stop);tick();window.ReactNativeWebView?.postMessage('started');
       }catch(e){audioError(e);}
       finally{if(token===playToken||!playing)button.disabled=false;}
@@ -1639,7 +1717,7 @@ function RhythmPlayer({
     };
     window.configurePlayer=config=>{
       const resume=config.requested===null?(playing||wantsPlay):config.requested;
-      stop();arrangements=config.arrangements||[];chordBeats=config.chordBeats||[];initialBar=config.startIndex||0;pattern=config.pattern;tempo=config.tempo;meter=config.meter;division=config.division||2;practice=config.practice;singleStroke=config.stroke!==null;activeFingering=config.activeFingering;
+      stop();arrangements=config.arrangements||[];chordBeats=config.chordBeats||[];timedPlayback=config.timedPlayback;initialBar=config.startIndex||0;pattern=config.pattern;tempo=config.tempo;meter=config.meter;division=config.division||2;practice=config.practice;singleStroke=config.stroke!==null;activeFingering=config.activeFingering;
       wantsPlay=resume;if(resume&&!loading)play();
     };
     button.onclick=()=>{

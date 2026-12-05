@@ -72,6 +72,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   active,
   volume,
   plucks,
+  bends,
   index
 }) => {
   const reducedMotion = useReducedMotion();
@@ -145,12 +146,18 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       reduceMotion: ReduceMotion.Never
     })
   );
-  const vibration = useDerivedValue(
-    () =>
-      0.5 +
-      (progress.value - 0.5) *
-        Math.max(amplitude.value, pluckAmplitude.value) *
-        (reducedMotion ? 0.3 : 1)
+  const vibration = useDerivedValue(() =>
+    Math.max(
+      0,
+      Math.min(
+        1,
+        0.5 +
+          (bends?.value[index] ?? 0) / (2 * Math.min(9, 4 + thickness)) +
+          (progress.value - 0.5) *
+            Math.max(amplitude.value, pluckAmplitude.value) *
+            (reducedMotion ? 0.3 : 1)
+      )
+    )
   );
   // The metal highlight follows the same displaced centerline as the vibrating path.
   const uniforms = useDerivedValue(() => ({

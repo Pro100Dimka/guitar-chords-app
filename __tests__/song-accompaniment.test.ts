@@ -7,8 +7,59 @@ import {
 } from "../src/components/song-accompaniment";
 import { allRhythms } from "../src/components/accompaniment-patterns";
 import { localChordDraft } from "../src/components/local-song-chords";
+import { timedRhythmSlots } from "../src/components/timed-accompaniment";
 import { songSections } from "../src/screens/song/chords";
 import { normalizeSongPreferences } from "../src/components/preferences";
+
+test("keeps a fixed pulse while allowing chord changes between separate plucks", () => {
+  const slots = timedRhythmSlots(
+    [
+      { start: 0, end: 8, pattern: "B-3-2-1-", meter: 4, division: 2 },
+      { start: 8, end: 10, pattern: "DUDUDUDU", meter: 4, division: 2 }
+    ],
+    [0, 1.1, 2.35, 3.6, 6.1, 8, 8.72],
+    1
+  ).filter(({ hit }) => hit !== "-");
+  expect(slots.slice(0, 8).map(({ chordIndex }) => chordIndex)).toEqual([
+    0, 1, 1, 2, 3, 3, 4, 4
+  ]);
+  expect(
+    slots.slice(8).map(({ time, chordIndex }) => [time, chordIndex])
+  ).toEqual([
+    [8, 5],
+    [8.5, 6],
+    [9, 6],
+    [9.5, 6]
+  ]);
+});
+
+test("preserves the detected downbeat instead of restarting a syncopated bar at zero", () => {
+  const slots = timedRhythmSlots(
+    [
+      {
+        start: 0,
+        end: 4.6,
+        phase: 0.6,
+        pattern: "D---D--U--D-DU--",
+        meter: 4,
+        division: 4
+      }
+    ],
+    [0, 3.1],
+    1
+  ).filter(({ hit }) => hit !== "-");
+  expect(
+    slots.map(({ position, chordIndex }) => [position, chordIndex])
+  ).toEqual([
+    [0, 0],
+    [4, 0],
+    [7, 0],
+    [10, 1],
+    [12, 1],
+    [13, 1]
+  ]);
+  expect(slots[0].time).toBe(0.6);
+});
 
 test("uses stereo to recover repeated syncopation supported in the full mix", () => {
   const duration = 32;
@@ -40,7 +91,11 @@ test("uses stereo to recover repeated syncopation supported in the full mix", ()
   expect(
     inferSongAccompaniment({ ...mix, stereoNoteEvidence }, duration)?.sections
   ).toEqual([
-    expect.objectContaining({ start: 0, end: duration, preset: "syncopated-sixteenth" })
+    expect.objectContaining({
+      start: 0,
+      end: duration,
+      preset: "syncopated-sixteenth"
+    })
   ]);
   expect(
     inferSongAccompaniment(
@@ -48,7 +103,9 @@ test("uses stereo to recover repeated syncopation supported in the full mix", ()
         ...mix,
         stereoNoteEvidence: {
           ...stereoNoteEvidence,
-          noteEvents: stereoNoteEvidence.noteEvents.filter(({ start }) => start < 16)
+          noteEvents: stereoNoteEvidence.noteEvents.filter(
+            ({ start }) => start < 16
+          )
         }
       },
       duration
@@ -75,38 +132,58 @@ test("a strum can be recovered from repeated partial chords across several windo
   expect(inferSongAccompaniment(value, 24)?.sections).toEqual([
     expect.objectContaining({ start: 0, end: 24, preset: "eighth" })
   ]);
-  expect(inferSongAccompaniment(
-    { ...value, noteEvents: noteEvents.filter((note) => note.start < 8) },
-    24
-  )).toBeUndefined();
+  expect(
+    inferSongAccompaniment(
+      { ...value, noteEvents: noteEvents.filter((note) => note.start < 8) },
+      24
+    )
+  ).toBeUndefined();
 });
 
 test("restores a recurring chord only when audio confirms the skipped transition", () => {
   const chord = (start: number, end: number, name: string) => ({
-    start, end, chord: name, confidence: 0.5
+    start,
+    end,
+    chord: name,
+    confidence: 0.5
   });
   const segments = [
-    chord(0, 1, "Dm"), chord(1, 2.2, "Am"),
+    chord(0, 1, "Dm"),
+    chord(1, 2.2, "Am"),
     ...[3, 6, 9].flatMap((time) => [
-      chord(time, time + 1, "Dm"), chord(time + 1, time + 2, "E"),
+      chord(time, time + 1, "Dm"),
+      chord(time + 1, time + 2, "E"),
       chord(time + 2, time + 3, "Am")
     ])
   ];
   const note = (start: number, midi: number) => ({
-    start, end: start + 0.1, midi, noteEvidence: 0.9, onsetEvidence: 0.9
+    start,
+    end: start + 0.1,
+    midi,
+    noteEvidence: 0.9,
+    onsetEvidence: 0.9
   });
   const evidence = {
     noteEventsVersion: 1,
     noteEvents: [note(1.19, 40), note(1.73, 59), note(2, 45), note(2, 48)]
   };
-  expect(recoverRecurringChordChanges(evidence, segments, 12).slice(0, 3)).toEqual([
+  expect(
+    recoverRecurringChordChanges(evidence, segments, 12).slice(0, 3)
+  ).toEqual([
     chord(0, 1.19, "Dm"),
     expect.objectContaining({ start: 1.19, end: 2, chord: "E" }),
     chord(2, 2.2, "Am")
   ]);
-  expect(recoverRecurringChordChanges({
-    ...evidence, noteEvents: evidence.noteEvents.filter((n) => n.midi !== 59)
-  }, segments, 12)).toEqual(segments);
+  expect(
+    recoverRecurringChordChanges(
+      {
+        ...evidence,
+        noteEvents: evidence.noteEvents.filter((n) => n.midi !== 59)
+      },
+      segments,
+      12
+    )
+  ).toEqual(segments);
 });
 
 test("fills a missing power chord only with repeated roots and a sustained fifth", () => {

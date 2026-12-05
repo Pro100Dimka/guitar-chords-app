@@ -89,6 +89,7 @@ let mockParams: { tablatureSongId?: number; tablatureRequest?: number } = {};
 const mockNavigation = { setParams: jest.fn() };
 let mockDown: (event: any, manager: any) => void;
 let mockUp: (event: any, manager: any) => void;
+let mockMove: (event: any, manager: any) => void;
 let mockQueuedTouches: Array<() => void> | null = null;
 jest.mock("@react-navigation/native", () => ({
   useIsFocused: () => mockFocused,
@@ -127,7 +128,10 @@ jest.mock("react-native-gesture-handler", () => ({
           mockUp = fn;
           return gesture;
         },
-        onTouchesMove: () => gesture,
+        onTouchesMove: (fn: any) => {
+          mockMove = fn;
+          return gesture;
+        },
         onTouchesCancelled: () => gesture,
         onFinalize: () => gesture
       };
@@ -146,6 +150,7 @@ jest.mock("../src/components/performance-audio", () => {
     performanceAudio: {
       guitarString,
       pluckGuitarString: jest.fn((key, index) => guitarString(key, index)),
+      dynamicGuitarString: jest.fn((key, index) => guitarString(key, index)),
       prepareGuitarHaptics: jest.fn(),
       stopGuitarString: jest.fn(),
       metronome: jest.fn(),
@@ -557,29 +562,76 @@ test("zoom changes artwork, strings and touch coordinates together and persists 
   expect(screen!.root.findByType(Strings).props.zoom).toBe(1.4);
 });
 
-test("a manual pluck uses haptics only when enabled", async () => {
-  await act(async () => usePreferences.setState({ guitarHaptics: true }));
+test("a dragged string bends silently until it releases, then sounds once", async () => {
+  await render();
+  const frame = guitarLayout(dimensions.width, dimensions.height, 1);
+  const y = Math.max(220, frame.stringTop + 100);
+  const span = guitarStringSpan(frame, y);
+  const spacing = span.width / 5;
+  const event = (position: number) => ({
+    changedTouches: [{ id: 1, x: span.left + spacing * position, y }]
+  });
+  await act(async () => {
+    mockDown(event(2), manager);
+    mockMove(event(2.08), manager);
+  });
+  expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
+  expect(screen!.root.findByType(Strings).props.bends.value[2]).toBeGreaterThan(
+    0
+  );
+  await act(async () => {
+    mockMove(event(2.24), manager);
+    mockUp(event(2.24), manager);
+  });
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledWith(
+    "440:52:string2",
+    2,
+    expect.any(Number),
+    expect.any(Number)
+  );
+});
+
+test("a fast swipe includes strings crossed in the final touch event", async () => {
+  await render();
+  const frame = guitarLayout(dimensions.width, dimensions.height, 1);
+  const y = Math.max(220, frame.stringTop + 100);
+  const span = guitarStringSpan(frame, y);
+  const event = (position: number) => ({
+    changedTouches: [{ id: 1, x: span.left + (span.width / 5) * position, y }]
+  });
+  await act(async () => {
+    mockDown(event(2), manager);
+    mockMove(event(3.25), manager);
+    mockUp(event(5.25), manager);
+  });
+  expect(
+    jest
+      .mocked(performanceAudio.dynamicGuitarString)
+      .mock.calls.map((call) => call[1])
+  ).toEqual([2, 3, 4, 5]);
+});
+
+test("a manual pluck uses the configured haptic intensity only when enabled", async () => {
+  await act(async () =>
+    usePreferences.setState({ guitarHaptics: true, guitarHapticStrength: 0.85 })
+  );
   await render();
   await pluck(2);
-  expect(performanceAudio.pluckGuitarString).toHaveBeenCalledWith(
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
     "440:52:string2",
-    2
-  );
-  jest.mocked(performanceAudio.pluckGuitarString).mockClear();
-  await pluck(2);
-  expect(performanceAudio.pluckGuitarString).toHaveBeenCalledWith(
-    "440:52:string2",
-    2
+    2,
+    0.11 + 0.65 * 0.16,
+    0.85 * (0.28 + 0.72 * 0.65)
   );
 
   await act(async () => usePreferences.setState({ guitarHaptics: false }));
-  jest.mocked(performanceAudio.pluckGuitarString).mockClear();
-  jest.mocked(performanceAudio.guitarString).mockClear();
   await pluck(2);
-  expect(performanceAudio.pluckGuitarString).not.toHaveBeenCalled();
-  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
     "440:52:string2",
-    2
+    2,
+    0.11 + 0.65 * 0.16,
+    0
   );
   await act(async () => usePreferences.setState({ guitarHaptics: true }));
 });

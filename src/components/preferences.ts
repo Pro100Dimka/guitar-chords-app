@@ -43,7 +43,7 @@ export interface SongPreferences {
 export type SongRhythm = Pick<
   SongPreferences,
   "strum" | "strumMeter" | "strumDivision" | "strumPreset"
->;
+> & { strumPhaseBeats?: number };
 export const defaultSongPreferences: SongPreferences = {
   playOnLineSelect: true,
   fontSize: 20,
@@ -67,6 +67,9 @@ interface Preferences {
   customTuning: number[];
   tunerSound: boolean;
   guitarHaptics: boolean;
+  guitarHapticStrength: number;
+  guitarTension: number;
+  guitarSensitivity: number;
   lyricsCloudConsent: number;
   tunerReference: number;
   tunerSpectrum: boolean;
@@ -95,6 +98,9 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   customTuning: standardTuning,
   tunerSound: true,
   guitarHaptics: true,
+  guitarHapticStrength: 0.85,
+  guitarTension: 0.35,
+  guitarSensitivity: 0.75,
   lyricsCloudConsent: 0,
   tunerReference: 440,
   tunerSpectrum: false,
@@ -400,7 +406,12 @@ export function normalizeRhythm(value: unknown): SongRhythm {
       updatedPreset?.id ??
       (typeof rhythm.strumPreset === "string"
         ? rhythm.strumPreset.slice(0, 32)
-        : "")
+        : ""),
+    ...(typeof rhythm.strumPhaseBeats === "number" &&
+      Number.isFinite(rhythm.strumPhaseBeats) &&
+      Math.abs(rhythm.strumPhaseBeats) <= 3600 && {
+        strumPhaseBeats: rhythm.strumPhaseBeats
+      })
   };
 }
 function readSavedSong(value: unknown): SongPreferences {
@@ -497,6 +508,9 @@ export async function loadPreferences() {
         : standardTuning,
     tunerSound: data.tunerSound !== false,
     guitarHaptics: data.guitarHaptics !== false,
+    guitarHapticStrength: number(data.guitarHapticStrength, 0.85, 0, 1),
+    guitarTension: number(data.guitarTension, 0.35, 0, 1),
+    guitarSensitivity: number(data.guitarSensitivity, 0.75, 0, 1),
     lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,

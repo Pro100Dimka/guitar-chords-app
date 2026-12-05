@@ -163,19 +163,29 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
     const mute=voice.muted?Math.exp(-Math.max(0,age-.006)*90):1;
     return voice.level*Math.pow(10,lift/20)*mute;
   }
-  function damp(voice,when){
-    if(!voice||voice.stoppedAt<=when+.22)return;
-    if(when<voice.when){voice.stoppedAt=when;voice.source.stop();return;}
-    const gain=voice.gain.gain,level=levelAt(voice,when-voice.when);
+  function damp(voice,when,fade=.22){
+    if(!voice||voice.stoppedAt<=when+fade)return;
+    if(when<=voice.when){voice.stoppedAt=when;voice.source.stop(when);return;}
+    const gain=voice.gain.gain;
+    const previousFade=voice.fadeDuration&&Math.max(0,Math.min(1,(when-voice.fadeStart)/voice.fadeDuration));
+    const level=previousFade
+      ? voice.fadeLevel*(.5+.5*Math.cos(Math.PI*previousFade))
+      : levelAt(voice,when-voice.when);
     if(gain.cancelAndHoldAtTime)gain.cancelAndHoldAtTime(when);
     else {gain.cancelScheduledValues(when);gain.setValueAtTime(level,when);}
-    for(let i=1;i<=24;i++)gain.linearRampToValueAtTime(level*(.5+.5*Math.cos(Math.PI*i/24)),when+.22*i/24);
-    voice.source.stop(when+.22);voice.stoppedAt=when+.22;
+    for(let i=1;i<=24;i++)gain.linearRampToValueAtTime(level*(.5+.5*Math.cos(Math.PI*i/24)),when+fade*i/24);
+    voice.fadeStart=when;voice.fadeLevel=level;voice.fadeDuration=fade;
+    voice.source.stop(when+fade);voice.stoppedAt=when+fade;
   }
   function stop(){sounding.forEach(voice=>damp(voice,audio.currentTime));voices=[];seed=78;cursors.clear();}
   function stroke(notes,hit,when,position,changed,pattern){
     if(!notes.length)return;
-    if(changed||hit==='X')sounding.forEach(voice=>damp(voice,when));
+    if(changed){
+      // Release the whole previous fingering before the new string sweep.
+      const cutoff=Math.max(audio.currentTime+.002,when-.006);
+      const release=Math.max(audio.currentTime,cutoff-.012);
+      sounding.forEach(voice=>damp(voice,release,cutoff-release));
+    }else if(hit==='X')sounding.forEach(voice=>damp(voice,when));
     const up=hit==='U',muted=hit==='X',six=pattern==='D-DU-UDU';
     const index=six?[0,-1,1,2,-1,3,4,5][position%8]:-1;
     const key=notes.map(note=>note.string+':'+Math.round(69+12*Math.log2(note.frequency/440))).join(',');

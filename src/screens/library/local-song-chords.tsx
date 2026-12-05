@@ -91,7 +91,13 @@ export default function LocalSongChords({
           next,
           t("LocalChordsUntitled"),
           t("LocalChordsPart"),
-          t("LocalChordsIntro")
+          t("LocalChordsIntro"),
+          {
+            verse: t("SongSectionVerse"),
+            chorus: t("SongSectionChorus"),
+            interlude: t("SongSectionInterlude"),
+            outro: t("SongSectionOutro")
+          }
         ),
         next.lyricsError
       );

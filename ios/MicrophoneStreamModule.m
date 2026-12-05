@@ -47,6 +47,7 @@ RCT_EXTERN_METHOD(prepareFingering:(NSString *)key wave:(NSString *)wave resolve
 RCT_EXTERN_METHOD(playPreparedGuitar:(NSString *)key)
 RCT_EXTERN_METHOD(playGuitarString:(NSString *)key index:(NSInteger)index)
 RCT_EXTERN_METHOD(pluckGuitarString:(NSString *)key index:(NSInteger)index)
+RCT_EXTERN_METHOD(playDynamicGuitarString:(NSString *)key index:(NSInteger)index volume:(double)volume haptics:(double)haptics)
 RCT_EXTERN_METHOD(prepareGuitarHaptics)
 RCT_EXTERN_METHOD(stopGuitarString:(NSInteger)index)
 RCT_EXTERN_METHOD(setMetronome:(double)tempo enabled:(BOOL)enabled phase:(double)phase)

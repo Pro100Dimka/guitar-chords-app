@@ -26,8 +26,14 @@ test("optional locale dictionaries retain keys and interpolation arguments", () 
   for (const load of Object.values(extraLocales)) {
     const translated = new Map(strings(load()));
     // Newly added settings can use the English fallback until translated.
-    if (!translated.has(".GuitarHaptics")) {
-      translated.set(".GuitarHaptics", en.GuitarHaptics);
+    for (const key of [
+      "GuitarHaptics",
+      "GuitarFeel",
+      "GuitarHapticStrength",
+      "GuitarTension",
+      "GuitarSensitivity"
+    ] as const) {
+      if (!translated.has(`.${key}`)) translated.set(`.${key}`, en[key]);
     }
     expect([...translated.keys()].sort()).toEqual(
       source.map(([key]) => key).sort()

@@ -65,6 +65,7 @@ pub struct Analysis {
     pub key: Option<String>,
     pub tempo: Option<f64>,
     pub note_events: NoteEvents,
+    pub transients: Vec<f64>,
 }
 
 impl Analysis {
@@ -119,6 +120,13 @@ impl Analysis {
                 event.note_evidence,
                 event.onset_evidence
             );
+        }
+        out.push_str("],\"transients\":[");
+        for (index, time) in self.transients.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{time:.6}");
         }
         out.push_str("]}");
         out
@@ -211,6 +219,9 @@ pub struct ChordAnalyzer {
     pending: Vec<f32>,
     frames: Vec<Feature>,
     envelope: Vec<f32>,
+    transient_envelope: Vec<f32>,
+    transient_energy: f32,
+    previous_sample: f32,
     energy: f32,
     energy_count: usize,
     samples: usize,
@@ -258,6 +269,9 @@ impl ChordAnalyzer {
             pending: vec![0.0; WINDOW / 2],
             frames: Vec::new(),
             envelope: Vec::new(),
+            transient_envelope: Vec::new(),
+            transient_energy: 0.0,
+            previous_sample: 0.0,
             energy: 0.0,
             energy_count: 0,
             samples: 0,
@@ -286,11 +300,16 @@ impl ChordAnalyzer {
                 let x = sample as f32 / 32768.0;
                 self.pending.push(x);
                 self.energy += x * x;
+                self.transient_energy += (x - self.previous_sample).powi(2);
+                self.previous_sample = x;
                 self.energy_count += 1;
                 if self.energy_count == ENVELOPE_HOP {
                     self.envelope
                         .push((self.energy / ENVELOPE_HOP as f32).sqrt());
                     self.energy = 0.0;
+                    self.transient_envelope
+                        .push((self.transient_energy / ENVELOPE_HOP as f32).sqrt());
+                    self.transient_energy = 0.0;
                     self.energy_count = 0;
                 }
             }
@@ -408,6 +427,11 @@ impl ChordAnalyzer {
             duration,
             segments,
             note_events,
+            transients: if musical {
+                strum_transients(&self.transient_envelope, &self.envelope)
+            } else {
+                Vec::new()
+            },
             key: if musical {
                 estimate_key(&histogram)
             } else {
@@ -1343,6 +1367,23 @@ fn estimate_key(histogram: &[f32; 12]) -> Option<String> {
     }
 }
 
+fn strum_transients(treble: &[f32], full_band: &[f32]) -> Vec<f64> {
+    let mut rise = vec![0.0; treble.len().min(full_band.len())];
+    for i in 2..rise.len() {
+        let edge = ((1.0 + 300.0 * treble[i]).ln()
+            - (1.0 + 300.0 * treble[i - 2]).ln()).max(0.0);
+        let body = ((1.0 + 100.0 * full_band[i]).ln()
+            - (1.0 + 100.0 * full_band[i - 2]).ln()).max(0.0);
+        // The string noise marks bright attacks; the body also catches softer
+        // attacks where most of the change is on the low strings.
+        rise[i] = 0.7 * edge + 0.3 * body;
+    }
+    peaks(&rise, 0.10, 4, 0.07)
+        .into_iter()
+        .map(|index| (index as f64 + 0.5) * ENVELOPE_HOP as f64 / SAMPLE_RATE as f64)
+        .collect()
+}
+
 fn estimate_tempo(envelope: &[f32]) -> Option<f64> {
     let rate = SAMPLE_RATE as f64 / ENVELOPE_HOP as f64;
     if envelope.len() < (rate * 8.0) as usize {
@@ -1432,6 +1473,7 @@ mod tests {
     #[test]
     fn analysis_json_preserves_chord_fields_and_exposes_note_event_coverage() {
         let result = Analysis {
+            transients: vec![0.25],
             duration: 1.0,
             segments: vec![Segment {
                 start: 0.0,
@@ -1457,7 +1499,7 @@ mod tests {
         assert!(json.starts_with("{\"engine\":\"chroma-v2\",\"duration\":1.000000,\"key\":null,\"tempo\":null,\"segments\":["));
         assert!(json.contains("{\"start\":0.000000,\"end\":1.000000,\"chord\":\"C\",\"confidence\":0.7500}"));
         assert!(json.contains("\"noteEventsVersion\":1,\"noteEventsLimit\":24000,\"noteEventsTruncated\":false,\"noteEventsCoverageEnd\":1.000000"));
-        assert!(json.ends_with("\"noteEvents\":[{\"start\":0.125000,\"end\":0.375000,\"midi\":64,\"noteEvidence\":0.8000,\"onsetEvidence\":0.9000}]}"));
+        assert!(json.ends_with("\"noteEvents\":[{\"start\":0.125000,\"end\":0.375000,\"midi\":64,\"noteEvidence\":0.8000,\"onsetEvidence\":0.9000}],\"transients\":[0.250000]}"));
     }
 
     #[test]

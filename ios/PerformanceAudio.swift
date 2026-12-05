@@ -18,7 +18,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var bassImpact: UIImpactFeedbackGenerator?
     private var trebleImpact: UIImpactFeedbackGenerator?
     private var guitarHapticEngine: CHHapticEngine?
-    private var guitarHapticPlayers: [CHHapticPatternPlayer] = []
+    private var guitarHapticReady = false
     private var lastGuitarImpact: TimeInterval = -.infinity
 
     @objc func prepareGuitarHaptics() {
@@ -42,7 +42,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         let clearEngine = { [weak self, weak engine] in
             DispatchQueue.main.async {
                 guard let self, let engine, self.guitarHapticEngine === engine else { return }
-                self.guitarHapticPlayers.removeAll()
+                self.guitarHapticReady = false
                 self.guitarHapticEngine = nil
             }
         }
@@ -55,25 +55,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                     clearEngine()
                     return
                 }
-                do {
-                    let profiles: [(intensity: Float, sharpness: Float)] = [(0.96, 0.38), (0.82, 0.82)]
-                    self.guitarHapticPlayers = try profiles.map { profile in
-                        let parameters = [
-                            CHHapticEventParameter(parameterID: .hapticIntensity, value: profile.intensity),
-                            CHHapticEventParameter(parameterID: .hapticSharpness, value: profile.sharpness)
-                        ]
-                        let attack = CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: 0)
-                        let pattern = try CHHapticPattern(events: [attack], parameters: [])
-                        return try engine.makePlayer(with: pattern)
-                    }
-                } catch {
-                    clearEngine()
-                }
+                self.guitarHapticReady = true
             }
         }
     }
 
-    private func guitarImpact(_ index: Int) {
+    private func guitarImpact(_ index: Int, intensity: Float) {
         let attack = ProcessInfo.processInfo.systemUptime
         // String attacks are serialized on control. Keep dense strokes out of
         // the main queue before dispatching work to the feedback generator.
@@ -83,17 +70,25 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard let self, UIApplication.shared.applicationState == .active,
                   ProcessInfo.processInfo.systemUptime - attack < 0.04 else { return }
             let bass = index < 3
-            if self.guitarHapticPlayers.count == 2 {
+            if self.guitarHapticReady, let engine = self.guitarHapticEngine {
                 do {
-                    try self.guitarHapticPlayers[bass ? 0 : 1].start(atTime: CHHapticTimeImmediate)
+                    let treble = Float(index) / 5
+                    let parameters = [
+                        CHHapticEventParameter(parameterID: .hapticIntensity, value: (0.98 - 0.18 * treble) * intensity),
+                        CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.36 + 0.48 * treble)
+                    ]
+                    let event = CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: 0)
+                    let pattern = try CHHapticPattern(events: [event], parameters: [])
+                    let player = try engine.makePlayer(with: pattern)
+                    try player.start(atTime: CHHapticTimeImmediate)
                     return
                 } catch {
-                    self.guitarHapticPlayers.removeAll()
+                    self.guitarHapticReady = false
                     self.guitarHapticEngine = nil
                 }
             }
             let generator = bass ? self.bassImpact : self.trebleImpact
-            generator?.impactOccurred()
+            generator?.impactOccurred(intensity: CGFloat(intensity))
             generator?.prepare()
             self.prepareGuitarHapticEngine()
         }
@@ -594,12 +589,17 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
     }
     @objc func playGuitarString(_ key: String, index: Int) {
-        attackGuitarString(key, index: index, haptics: false)
+        attackGuitarString(key, index: index, volume: 0.22, intensity: 0)
     }
     @objc func pluckGuitarString(_ key: String, index: Int) {
-        attackGuitarString(key, index: index, haptics: true)
+        attackGuitarString(key, index: index, volume: 0.22, intensity: 1)
     }
-    private func attackGuitarString(_ key: String, index: Int, haptics: Bool) {
+    @objc func playDynamicGuitarString(_ key: String, index: Int, volume: Double, haptics: Double) {
+        guard volume.isFinite, haptics.isFinite else { return }
+        attackGuitarString(key, index: index, volume: Float(max(0, min(1, volume))),
+                           intensity: Float(max(0, min(1, haptics))))
+    }
+    private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float) {
         guard canPlayInstrument, recorder == nil, (0..<6).contains(index), let audio = preparedStrings[key] else { return }
         if !stringSessionActive {
             let session = AVAudioSession.sharedInstance()
@@ -624,9 +624,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         // Begin on the transport's attack, before even a very short note's gate
         // can release it. Only the old voice's fade cleanup is deferred.
         audio.currentTime = 0
-        audio.setVolume(0.22, fadeDuration: 0)
+        audio.setVolume(volume, fadeDuration: 0)
         if audio.play() {
-            if haptics { guitarImpact(index) }
+            if intensity > 0 { guitarImpact(index, intensity: intensity) }
         } else {
             do {
                 let session = AVAudioSession.sharedInstance()
@@ -636,7 +636,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 try session.setActive(true)
                 stringSessionActive = true
                 if audio.play() {
-                    if haptics { guitarImpact(index) }
+                    if intensity > 0 { guitarImpact(index, intensity: intensity) }
                 } else { stringSessionActive = false }
             } catch { stringSessionActive = false }
         }

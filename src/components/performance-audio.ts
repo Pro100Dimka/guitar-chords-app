@@ -47,6 +47,20 @@ export const performanceAudio = {
     if (native.pluckGuitarString) native.pluckGuitarString(key, index);
     else native.playGuitarString(key, index);
   },
+  dynamicGuitarString: (
+    key: string,
+    index: number,
+    volume: number,
+    haptics: number
+  ) => {
+    if (native.playDynamicGuitarString) {
+      native.playDynamicGuitarString(key, index, volume, haptics);
+    } else if (haptics > 0 && native.pluckGuitarString) {
+      native.pluckGuitarString(key, index);
+    } else {
+      native.playGuitarString(key, index);
+    }
+  },
   stopGuitarString: (index: number) => native.stopGuitarString(index),
   metronome: (tempo: number, enabled: boolean, phase = 0, beats = 4) => {
     if (native.setMetronomePattern)

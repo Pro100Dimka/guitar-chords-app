@@ -56,7 +56,7 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
                 json.dump(raw, output, ensure_ascii=False)
         return {"engine": raw["engine"], "duration": raw["duration"], "key": raw.get("key"),
                 "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"],
-                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd") if key in raw}}
+                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients") if key in raw}}
     finally:
         core.freetune_chords_free(handle)
 
@@ -99,7 +99,7 @@ def main():
         result["guitarEvidence"] = {
             key: guitar[key] for key in (
                 "engine", "duration", "key", "segments", "noteEventsVersion",
-                "noteEvents", "noteEventsTruncated",
+                "noteEvents", "noteEventsTruncated", "transients",
             )
             if key in guitar
         }

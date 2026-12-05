@@ -14,6 +14,7 @@ import LocalSongChords from "../src/screens/library/local-song-chords";
 import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
 import { usePreferences } from "../src/components/preferences";
+import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -74,9 +75,116 @@ test("imports an isolated rhythm while keeping the original chart and tempo", as
     tempo: 120,
     sections: [{ start: 0, end: duration, preset: "eighth" }]
   });
-  expect(localChordDraft(found, "Untitled").rhythm?.rhythmSections).toMatchObject({
+  expect(
+    localChordDraft(found, "Untitled").rhythm?.rhythmSections
+  ).toMatchObject({
     "part 1": { strumPreset: "eighth" }
   });
+  const tab = localChordDraft(found, "Untitled").tablature;
+  expect(tab?.notes).toHaveLength(288);
+  expect(
+    tab?.notes.slice(0, 3).map(({ string, fret }) => [string, fret])
+  ).toEqual([
+    [1, 0],
+    [2, 2],
+    [4, 1]
+  ]);
+  for (const note of tab?.notes.slice(0, 3) ?? [])
+    expect(note.tick).toBeCloseTo(0.96);
+});
+
+test("rearticulates a sustained chord from regular audio attacks", () => {
+  const transients = [2, 2.125, 2.25, 2.375, 2.5];
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      transients: [...transients, 2.56],
+      noteEventsVersion: 1,
+      noteEvents: [
+        {
+          start: 0.5,
+          end: 0.75,
+          midi: 40,
+          noteEvidence: 0.9,
+          onsetEvidence: 0.9
+        },
+        { start: 2, end: 2.6, midi: 40, noteEvidence: 0.9, onsetEvidence: 0.9 }
+      ]
+    },
+    8,
+    [{ start: 0, end: 8, chord: "E", confidence: 0.8 }],
+    {
+      tempo: 120,
+      sections: [
+        {
+          start: 2,
+          end: 8,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.7,
+          phase: 2
+        }
+      ]
+    }
+  );
+  expect(tab?.notes.filter((note) => note.tick < 96)).toHaveLength(1);
+  for (const time of transients) {
+    expect(tab?.notes.filter((note) => note.tick === time * 48)).toHaveLength(
+      6
+    );
+  }
+  expect(tab?.notes).toHaveLength(31);
+});
+
+test("changes a strum voicing on a sustained bass note supported by guitar", () => {
+  const tempo = 120;
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients: [2, 2.125, 2.25, 2.375, 2.5],
+      noteEventsVersion: 1,
+      noteEvents: [
+        {
+          start: 2.26,
+          end: 2.8,
+          midi: 29,
+          noteEvidence: 0.8,
+          onsetEvidence: 0.3
+        },
+        {
+          start: 2.25,
+          end: 2.8,
+          midi: 48,
+          noteEvidence: 0.8,
+          onsetEvidence: 0.8
+        }
+      ]
+    },
+    8,
+    [{ start: 0, end: 8, chord: "Esus4", confidence: 0.48 }],
+    {
+      tempo,
+      sections: [
+        {
+          start: 2,
+          end: 8,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.7,
+          phase: 2
+        }
+      ]
+    }
+  );
+  const tuning = [40, 45, 50, 55, 59, 64];
+  const pitches = (tick: number) =>
+    new Set(
+      tab?.notes
+        .filter((note) => note.tick === tick)
+        .map((note) => (tuning[note.string] + note.fret) % 12)
+    );
+  expect(pitches(96)).toEqual(new Set([4, 9, 11]));
+  expect(pitches(108)).toEqual(new Set([5, 0]));
 });
 
 test("timed lyrics are imported with chords and keep section rhythm settings", () => {
@@ -125,7 +233,10 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
   expect(draft.content).toContain("[Am]First");
   expect(draft.content).toContain("{start_of_verse:Part 2}\nSecond");
   expect(draft.content!.match(/Second/g)).toHaveLength(1);
-  expect(Object.keys(draft.rhythm!.rhythmSections)).toEqual(["part 1", "part 2"]);
+  expect(Object.keys(draft.rhythm!.rhythmSections)).toEqual([
+    "part 1",
+    "part 2"
+  ]);
   expect(draft.rhythm!.rhythmSections["part 2"].strumPreset).toBe("pick-eight");
 });
 
@@ -142,14 +253,94 @@ test("preserves the introductory chord timeline before the first measured vocal"
     ]
   };
   const draft = localChordDraft(song, "Untitled");
-  expect(draft.content).toBe("{start_of_verse:Intro}\n[Am]\n\n{start_of_verse:Part 1}\n[Am]Hello");
+  expect(draft.content).toBe(
+    "{start_of_verse:Intro}\n[Am]\n\n{start_of_verse:Part 1}\n[Am]Hello"
+  );
   expect(draft.chordTiming?.cues).toEqual([
     { chord: "Am", beats: 12 },
     { chord: "Am", beats: 12 }
   ]);
   expect(
-    localChordDraft({ ...song, lyricWords: [{ word: "Hello", start: 0.2, end: 1 }] }, "Untitled").content
+    localChordDraft(
+      { ...song, lyricWords: [{ word: "Hello", start: 0.2, end: 1 }] },
+      "Untitled"
+    ).content
   ).not.toContain("Intro");
+});
+
+test("keeps one accompaniment per verse and recurring chorus", () => {
+  const lines = [
+    "starts the first verse",
+    "a different second line",
+    "the refrain returns again",
+    "we sing it together",
+    "starts the second verse",
+    "yet another different line",
+    "the refrain returns again",
+    "we sing it together"
+  ];
+  const lyricWords = lines.flatMap((line, index) =>
+    line.split(" ").map((word, offset) => ({
+      word,
+      start: 4 + index * 2 + offset * 0.25,
+      end: 4.2 + index * 2 + offset * 0.25,
+      ...(offset === 0 && { lineStart: true as const })
+    }))
+  );
+  const draft = localChordDraft(
+    {
+      title: "Playthrough",
+      artist: "",
+      duration: 20,
+      segments: [{ start: 0, end: 20, chord: "Am", confidence: 1 }],
+      lyricWords,
+      accompaniment: {
+        tempo: 120,
+        sections: [
+          {
+            start: 0,
+            end: 4,
+            preset: "pick-four",
+            kind: "picking",
+            phase: 0,
+            fit: 0.8
+          },
+          {
+            start: 4,
+            end: 9,
+            preset: "six",
+            kind: "strum",
+            phase: 4,
+            fit: 0.8
+          },
+          {
+            start: 9,
+            end: 20,
+            preset: "eighth",
+            kind: "strum",
+            phase: 9,
+            fit: 0.8
+          }
+        ]
+      }
+    },
+    "Untitled",
+    "Part",
+    "Intro",
+    { verse: "Verse", chorus: "Chorus", interlude: "Interlude", outro: "Outro" }
+  );
+  expect(draft.content?.match(/{start_of_(?:verse|chorus):[^}]+}/g)).toEqual([
+    "{start_of_verse:Intro}",
+    "{start_of_verse:Verse}",
+    "{start_of_chorus:Chorus}",
+    "{start_of_verse:Verse 2}",
+    "{start_of_chorus:Chorus 2}"
+  ]);
+  expect(draft.rhythm?.rhythmSections).toMatchObject({
+    intro: { strumPreset: "pick-four" },
+    verse: { strumPreset: "six" },
+    chorus: { strumPreset: "eighth" }
+  });
 });
 let screen: Renderer.ReactTestRenderer | undefined;
 beforeEach(() => {
@@ -191,7 +382,9 @@ test("cloud transcription is opt-in and retains chords when the service fails", 
 test("starts cloud transcription before local chord analysis finishes", async () => {
   let finish!: (value: typeof result) => void;
   analyzer.analyzeFile.mockReturnValue(
-    new Promise<typeof result>((resolve) => { finish = resolve; })
+    new Promise<typeof result>((resolve) => {
+      finish = resolve;
+    })
   );
   const upload = jest
     .spyOn(lyricsService, "transcribeSelectedSong")

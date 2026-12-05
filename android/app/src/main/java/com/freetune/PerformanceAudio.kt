@@ -450,25 +450,29 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } } catch (_: RejectedExecutionException) { promise.resolve(false) }
     }
     @ReactMethod @Synchronized fun playGuitarString(key: String, index: Int) {
-        attackGuitarString(key, index, false)
+        attackGuitarString(key, index, 0.22f, 0f)
     }
     @ReactMethod @Synchronized fun pluckGuitarString(key: String, index: Int) {
-        attackGuitarString(key, index, true)
+        attackGuitarString(key, index, 0.22f, 1f)
     }
-    private fun attackGuitarString(key: String, index: Int, haptics: Boolean) {
+    @ReactMethod @Synchronized fun playDynamicGuitarString(key: String, index: Int, volume: Double, haptics: Double) {
+        if (!volume.isFinite() || !haptics.isFinite()) return
+        attackGuitarString(key, index, volume.coerceIn(0.0, 1.0).toFloat(), haptics.coerceIn(0.0, 1.0).toFloat())
+    }
+    private fun attackGuitarString(key: String, index: Int, volume: Float, intensity: Float) {
         if (!instrumentPlaybackActive || recorder != null || index !in 0..5) return
         val bytes = guitarPcm[key] ?: return
         val voice = try { preparedGuitars.remove(key) ?: guitarTrack(bytes) } catch (_: Exception) { return }
         fadeGuitar(guitarStrings.remove(index))
         try {
-            voice.setVolume(0.22f)
+            voice.setVolume(volume)
             guitarStrings[index] = voice
             voice.play()
         } catch (_: Exception) { guitarStrings.remove(index); voice.release(); return }
-        if (haptics) guitarImpact(index)
+        if (intensity > 0f) guitarImpact(index, intensity)
         replenishGuitar(key, bytes)
     }
-    private fun guitarImpact(index: Int) {
+    private fun guitarImpact(index: Int, intensity: Float) {
         val attack = SystemClock.uptimeMillis()
         if (attack - lastGuitarAttack < 50L) return
         val view = context.currentActivity?.window?.decorView ?: return
@@ -489,16 +493,26 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             }
             val now = SystemClock.uptimeMillis()
             // UI dispatch can bunch together otherwise well-spaced audio events.
-            val minimumSpacing = if (needsPulse) 78L else 50L
+            val minimumSpacing = if (!vibrator.hasAmplitudeControl()) 88L else 50L
             if (now - attack >= 40L || now - lastGuitarImpact < minimumSpacing) return@post
             lastGuitarImpact = now
-            if (!needsPulse && view.performHapticFeedback(effect)) return@post
-            // Coin motors need time to spin up before a pulse can be felt.
-            val duration = if (index < 3) 46L else 34L
+            val amplitudeControl = Build.VERSION.SDK_INT >= 26 && vibrator.hasAmplitudeControl()
+            if (!needsPulse && !amplitudeControl && intensity >= 0.95f && view.performHapticFeedback(effect)) return@post
+            val duration = if (amplitudeControl) {
+                if (index < 3) 18L else 12L
+            } else {
+                // Coin motors need time to spin up before a pulse can be felt.
+                val minimum = if (index < 3) 22L else 18L
+                val range = if (index < 3) 40L else 29L
+                minimum + (range * intensity).toLong()
+            }
+            val amplitude = if (amplitudeControl) {
+                ((240 - index * 11) * intensity).toInt().coerceIn(1, 255)
+            } else VibrationEffect.DEFAULT_AMPLITUDE
             runCatching {
                 if (Build.VERSION.SDK_INT >= 26) {
                     vibrator.vibrate(
-                        VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE),
+                        VibrationEffect.createOneShot(duration, amplitude),
                         guitarTouchAttributes
                     )
                 } else {

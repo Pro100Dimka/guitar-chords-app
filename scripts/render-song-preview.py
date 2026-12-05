@@ -21,6 +21,7 @@ def render(plan, bank, ffmpeg):
     decoded, pitched = {}, {}
     active = {}
     last_chord = None
+    chord_start = 0
 
     def voice(note, soft):
         source = min(bank["samples"], key=lambda s: abs(s["midi"] - note["midi"]) + (0 if s["string"] == note["string"] else 1000))
@@ -58,7 +59,19 @@ def render(plan, bank, ffmpeg):
         notes = event["notes"]
         if not notes:
             continue
-        if event["chord"] != last_chord or hit == "X":
+        if event["chord"] != last_chord:
+            boundary = int(time * RATE)
+            fade_start = max(chord_start, boundary - int(.012 * RATE))
+            fade = boundary - fade_start
+            if fade:
+                envelope = .5 + .5 * np.cos(np.linspace(0, np.pi, fade))
+                mix[fade_start:boundary] *= envelope[:, None]
+            # Includes voices from earlier hits already fading on the same
+            # strings, not only the most recent contribution per string.
+            mix[boundary:] = 0
+            active.clear()
+            chord_start = boundary
+        elif hit == "X":
             for string in list(active):
                 damp(string, int(time * RATE))
         last_chord = event["chord"]
@@ -73,10 +86,15 @@ def render(plan, bank, ffmpeg):
             selected = list(reversed(notes))[:3] if hit == "U" else notes
         soft = hit == "U" or any(c.isdigit() for c in event["pattern"])
         for index, note in enumerate(selected):
-            offset = index / max(1, len(selected) - 1) * (.037 if hit == "U" else .065)
+            sweep = .014 if hit == "S" else .037 if hit == "U" else .065
+            offset = index / max(1, len(selected) - 1) * sweep
             start = int((time + offset) * RATE)
             damp(note["string"], start)
             sample = voice(note, soft).copy()
+            if "duration" in note:
+                sample = sample[:max(1, round(note["duration"] * RATE))]
+                fade = min(len(sample), round(.012 * RATE))
+                sample[-fade:] *= np.linspace(1, 0, fade)
             if hit == "X":
                 sample *= np.exp(-np.arange(len(sample)) / (RATE * .025))
             strength = .9 if event["position"] == 0 else .6 if hit == "U" else .76
