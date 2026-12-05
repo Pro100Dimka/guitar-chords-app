@@ -208,14 +208,14 @@ jobs:
             configuration=Debug
             extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
           fi
-          jobs=()
+          xcode=(xcodebuild)
           limit="${XCODE_TRIAL%-*}"
-          if [ "$limit" != auto ]; then jobs=(-jobs "$limit"); fi
+          if [ "$limit" != auto ]; then xcode+=(-jobs "$limit"); fi
           printf 'BENCHMARK trial=%s cpus=%s ram=%s\n' "$XCODE_TRIAL" "$(sysctl -n hw.logicalcpu)" "$(sysctl -n hw.memsize)"
           archive_start=$(date +%s)
           # Keep Cargo outputs outside the intermediate tree recreated by archive.
-          xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
-            "${jobs[@]}" -configuration "$configuration" -sdk iphoneos \
+          "${xcode[@]}" -workspace ios/freetune.xcworkspace -scheme freetune \
+            -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
