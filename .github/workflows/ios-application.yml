@@ -10,6 +10,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      benchmark_jobs:
+        description: Compare Xcode job limits using an exact prewarmed Release cache
+        type: boolean
+        default: false
       device_ipa:
         description: Build an unsigned iPhone archive and IPA for signing
         type: boolean
@@ -37,6 +41,11 @@ jobs:
     # Build natively on Apple Silicon; allow cold builds to finish caching.
     runs-on: macos-15
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        trial: ${{ fromJSON(inputs.benchmark_jobs && '["auto-1","2-1","4-1","auto-2","2-2","4-2"]' || '["auto-0"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
@@ -114,6 +123,15 @@ jobs:
           key: ios-build-${{ steps.native-context.outputs.key }}-${{ github.sha }}
           restore-keys: |
             ios-build-${{ steps.native-context.outputs.key }}-
+      - name: Require exact prewarmed build products for timing
+        if: ${{ inputs.benchmark_jobs }}
+        env:
+          CACHE_HIT: ${{ steps.native-build-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = 'true'
+          test -d "$IOS_DERIVED_DATA/CompilationCache.noindex"
+          test -s "$IOS_DERIVED_DATA/cargo-fingerprint/aarch64-apple-ios/release/libfreetune_song_fingerprint.a"
       - name: Install native dependencies
         env:
           REFRESH_LOCK: ${{ inputs.refresh_lock }}
@@ -181,6 +199,7 @@ jobs:
         if: ${{ inputs.device_ipa }}
         env:
           METRO_HOST: ${{ inputs.metro_host }}
+          XCODE_TRIAL: ${{ matrix.trial }}
         run: |
           set -euo pipefail
           configuration=Release
@@ -189,9 +208,14 @@ jobs:
             configuration=Debug
             extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
           fi
+          jobs=()
+          limit="${XCODE_TRIAL%-*}"
+          if [ "$limit" != auto ]; then jobs=(-jobs "$limit"); fi
+          printf 'BENCHMARK trial=%s cpus=%s ram=%s\n' "$XCODE_TRIAL" "$(sysctl -n hw.logicalcpu)" "$(sysctl -n hw.memsize)"
+          archive_start=$(date +%s)
           # Keep Cargo outputs outside the intermediate tree recreated by archive.
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
-            -configuration "$configuration" -sdk iphoneos \
+            "${jobs[@]}" -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
@@ -206,6 +230,7 @@ jobs:
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
             }
+          printf 'BENCHMARK xcodebuild_seconds=%s\n' "$(( $(date +%s) - archive_start ))"
           app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           test -d "$app"
           if [ '${{ inputs.device_debug }}' != 'true' ]; then test -s "$app/main.jsbundle"; fi
@@ -299,7 +324,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ success() && inputs.device_ipa }}
         with:
-          name: freetune-unsigned-iphone
+          name: freetune-unsigned-iphone-${{ matrix.trial }}
           path: |
             ${{ runner.temp }}/FreeTune-unsigned-device.ipa
             ${{ runner.temp }}/FreeTune-unsigned-archive.zip
@@ -309,7 +334,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-application-proof
+          name: ios-application-proof-${{ matrix.trial }}
           path: |
             ios/Podfile.lock
             Gemfile.lock
