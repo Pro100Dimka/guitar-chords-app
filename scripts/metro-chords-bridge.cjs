@@ -41,7 +41,10 @@ module.exports = (original) => (req, res, next) => {
       incoming.pipe(res);
     }
   );
-  upstream.setTimeout(190000, () => upstream.destroy());
+  // Long tracks can need several minutes for local guitar separation.
+  upstream.setTimeout(route[1] === "/analyze" ? 910000 : 190000, () =>
+    upstream.destroy()
+  );
   upstream.on("error", () => {
     if (!res.headersSent && !res.destroyed) {
       res.writeHead(503, { "Content-Type": "application/json" });

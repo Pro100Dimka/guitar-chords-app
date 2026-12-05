@@ -1,0 +1,881 @@
+import { isChordLine, isSectionBoundary } from "../screens/song/chords";
+import type { LyricWord } from "./song-lyrics";
+
+export interface LyricReference {
+  content: string;
+  duration: number | null;
+}
+
+export function lyricSearchIdentity(title: string, artist: string) {
+  const combined = title.match(
+    /^(.+?)(?:\s+[-–—]\s*|\s*[-–—]\s+|-(?=\p{Lu}))(.+)$/u
+  );
+  if (!combined) return { title, artist };
+  const [, prefix, track] = combined;
+  const performer = prefix.trim();
+  const tag = artist.trim().toLowerCase();
+  if (
+    tag &&
+    tag !== performer.toLowerCase() &&
+    !tag.startsWith(performer.toLowerCase() + " - ")
+  )
+    return { title, artist };
+  return { title: track.trim(), artist: performer };
+}
+
+const key = (word: string) =>
+  word
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+
+export function openingTimingClipStart(words: readonly LyricWord[]) {
+  const [first, second] = words;
+  if (
+    !first ||
+    !second ||
+    first.start % 30 > 0.04 ||
+    first.end - first.start < 2.5 ||
+    Math.abs(second.start - first.end) > 0.2
+  )
+    return;
+  return Math.min(885, Math.floor(first.end));
+}
+
+/** Confirm that the apparent long boundary word is still present in a
+ * shorter window and that the next two word onsets agree across the passes. */
+export function refineOpeningBoundaryWord(
+  words: LyricWord[],
+  evidence: readonly LyricWord[]
+): LyricWord[] {
+  const start = openingTimingClipStart(words);
+  if (
+    start === undefined ||
+    words.length < 3 ||
+    evidence.length < 3 ||
+    evidence[0].start < start ||
+    evidence[0].start >= words[1].start ||
+    Math.abs(evidence[0].end - words[0].end) > 0.15 ||
+    words
+      .slice(0, 3)
+      .some(
+        (word, index) =>
+          key(word.word) !== key(evidence[index].word) ||
+          (index > 0 && Math.abs(word.start - evidence[index].start) > 0.15)
+      )
+  )
+    return words;
+  return [
+    {
+      ...words[0],
+      start: evidence[0].start,
+      end: Math.min(words[1].start, evidence[0].end)
+    },
+    ...words.slice(1)
+  ];
+}
+
+export function compressedLyricClipStart(words: readonly LyricWord[]) {
+  let start: number | undefined;
+  let longest = 5;
+  for (let index = 0; index < words.length; index++) {
+    if (!words[index].timingEstimated) continue;
+    const first = index;
+    while (words[index + 1]?.timingEstimated) index++;
+    const count = index - first + 1;
+    if (
+      count > longest &&
+      words[index].end - words[first].start < count * 0.17
+    ) {
+      longest = count;
+      // Leave room before the compressed group to hear which repeat it is.
+      start = Math.max(0, Math.min(885, Math.floor(words[index].end) - 10));
+    }
+  }
+  return start;
+}
+
+export function realignCompressedLyrics(
+  words: LyricWord[],
+  recording: readonly LyricWord[],
+  evidence: readonly LyricWord[],
+  references: readonly LyricReference[],
+  duration: number,
+  start: number
+): LyricWord[] {
+  if (evidence.length < 6) return words;
+  const end = start + 15;
+  const inside = (word: LyricWord) => word.start >= start && word.start < end;
+  const updated = completeLyricsFromReferences(
+    [...recording.filter((word) => !inside(word)), ...evidence].sort(
+      (a, b) => a.start - b.start
+    ),
+    references,
+    duration
+  );
+  if (
+    updated.length !== words.length ||
+    words.some(
+      (word, index) =>
+        word.word !== updated[index].word ||
+        (!word.timingEstimated &&
+          !inside(word) &&
+          updated[index].start !== word.start)
+    )
+  )
+    return words;
+  const measured = (list: readonly LyricWord[]) =>
+    list.filter((word) => inside(word) && !word.timingEstimated).length;
+  const cramped = (list: readonly LyricWord[]) =>
+    list.filter(
+      (word) =>
+        inside(word) && word.timingEstimated && word.end - word.start < 0.14
+    ).length;
+  return measured(updated) > measured(words) &&
+    cramped(updated) < cramped(words)
+    ? updated
+    : words;
+}
+
+/** Restore a misplaced opening only when a recorded phrase has one match. */
+export function reanchorEstimatedLyricPrefix(
+  words: LyricWord[],
+  evidence: readonly LyricWord[]
+): LyricWord[] {
+  if (evidence.length < 3) return words;
+  const opening = words.filter((word) => word.start < 30);
+  const expected = opening.map(({ word }) => key(word));
+  const heard = evidence.map(({ word }) => key(word));
+  const fixed = words.slice();
+  let nextIndex = 0;
+  let earliest = 0;
+  for (let audio = 0; audio + 2 < heard.length; audio++) {
+    const match = expected.findIndex(
+      (word, index) =>
+        word !== "" &&
+        word === heard[audio] &&
+        expected[index + 1] === heard[audio + 1] &&
+        expected[index + 2] === heard[audio + 2]
+    );
+    if (
+      match < nextIndex ||
+      expected.some(
+        (word, index) =>
+          index > match &&
+          word === heard[audio] &&
+          expected[index + 1] === heard[audio + 1] &&
+          expected[index + 2] === heard[audio + 2]
+      )
+    )
+      continue;
+    const start = evidence[audio].start;
+    const end = evidence[audio + 2].end;
+    const phrase = fixed.slice(match, match + 3);
+    const aligned = phrase.map((word, offset) => {
+      if (!word.timingEstimated) return word;
+      const { start, end } = evidence[audio + offset];
+      return {
+        word: word.word,
+        start,
+        end,
+        ...(word.lineStart && { lineStart: true as const })
+      };
+    });
+    const before = fixed
+      .slice(0, match)
+      .reverse()
+      .find((word) => !word.timingEstimated);
+    const after = words.slice(match + 3).find((word) => !word.timingEstimated);
+    if (
+      start < Math.max(earliest, before?.start ?? 0) ||
+      end > (after?.start ?? Infinity) ||
+      phrase.some(
+        (word, offset) =>
+          !word.timingEstimated &&
+          Math.abs(word.start - evidence[audio + offset].start) > 0.4
+      ) ||
+      aligned.some(
+        (word, offset) => offset > 0 && word.start < aligned[offset - 1].start
+      ) ||
+      !phrase.some((word) => word.timingEstimated)
+    )
+      continue;
+    fixed.splice(match, 3, ...aligned);
+    nextIndex = match + 3;
+    earliest = end;
+    audio += 2;
+  }
+  if (!nextIndex) return words;
+  let left = -1;
+  const closingAnchor = fixed.findIndex(
+    (word, index) => index >= nextIndex && !word.timingEstimated
+  );
+  const last = closingAnchor < 0 ? nextIndex - 1 : closingAnchor;
+  for (let right = 0; right <= last; right++) {
+    if (fixed[right].timingEstimated) continue;
+    const end = fixed[right].start;
+    const missing = right - left - 1;
+    // A clip can omit the opening words. A later matching phrase gives
+    // them an upper time bound without proving a later vocal onset.
+    if (left < 0 && missing > 0 && fixed[right - 1].end <= end) {
+      left = right;
+      continue;
+    }
+    const start =
+      left < 0
+        ? Math.min(words[0].start, Math.max(0, end - missing * 0.32))
+        : Math.min(fixed[left].end, end);
+    const step = (end - start) / Math.max(1, missing);
+    for (let index = left + 1; index < right; index++) {
+      fixed[index] = {
+        ...fixed[index],
+        start: start + (index - left - 1) * step,
+        end: start + (index - left) * step
+      };
+    }
+    left = right;
+  }
+  return fixed;
+}
+
+/** Retiming requires a unique phrase match in the independent audio window. */
+export function refineEstimatedLyricTiming(
+  words: LyricWord[],
+  evidence: readonly LyricWord[],
+  corroboration: readonly LyricWord[] = [],
+  changeTimes: readonly number[] = []
+): LyricWord[] {
+  if (evidence.length < 3) return words;
+  const expected = words.map((word) => key(word.word));
+  const heard = evidence.map((word) => key(word.word));
+  const corroborated = corroboration.map((word) => key(word.word));
+  const refined = words.slice();
+  const refineWord = (index: number) => {
+    const word = refined[index];
+    if (!word.timingEstimated) return;
+    const earliest = refined[index - 1]?.start ?? 0;
+    const latest = refined[index + 1]?.start ?? Infinity;
+    const candidates = evidence.filter((candidate, audioIndex) => {
+      if (
+        heard[audioIndex] !== expected[index] ||
+        candidate.start < earliest ||
+        candidate.start > latest ||
+        Math.abs(candidate.start - word.start) > 1.5
+      )
+        return false;
+      const same = (offset: number, audioOffset = offset) =>
+        Boolean(expected[index + offset]) &&
+        expected[index + offset] === heard[audioIndex + audioOffset];
+      if (
+        (same(-1) && same(1)) ||
+        (same(-2) && same(-1)) ||
+        (same(1) && same(2))
+      )
+        return true;
+      if (
+        expected[index].length >= 3 &&
+        (same(-1) || same(1)) &&
+        corroboration.some(
+          (other, otherIndex) =>
+            corroborated[otherIndex] === heard[audioIndex] &&
+            Math.abs(other.start - candidate.start) <= 0.18 &&
+            Math.abs(other.end - candidate.end) <= 0.25
+        )
+      )
+        return true;
+      // A substituted or omitted neighbor may interrupt a longer phrase.
+      // Use the surrounding words only for a small timing change.
+      return (
+        expected[index].length >= 4 &&
+        Math.abs(candidate.start - word.start) <= 0.65 &&
+        ((same(-1) && (same(2) || same(-3))) ||
+          (same(1) && (same(-2) || same(3))) ||
+          (same(-1) && same(2, 1)) ||
+          (same(1) && same(-2, -1)) ||
+          (same(2, 1) && same(3, 2)) ||
+          (same(-2, -1) && same(-3, -2)))
+      );
+    });
+    if (candidates.length !== 1) return;
+    const [{ start, end }] = candidates;
+    const competingStarts = corroboration
+      .filter(
+        (other, otherIndex) =>
+          corroborated[otherIndex] === expected[index] &&
+          Math.abs(other.start - start) <= 0.22
+      )
+      .map((other) => other.start);
+    if (
+      changeTimes.some(
+        (time) =>
+          (Math.abs(time - start) <= 0.06 &&
+            !competingStarts.some(
+              (otherStart) => Math.abs(otherStart - start) <= 0.1
+            )) ||
+          competingStarts.some(
+            (otherStart) =>
+              Math.abs(time - otherStart) <= 0.06 ||
+              Math.sign(otherStart - time) !== Math.sign(start - time)
+          )
+      )
+    )
+      return;
+    refined[index] = {
+      word: word.word,
+      start,
+      end,
+      ...(word.lineStart && { lineStart: true as const })
+    };
+  };
+  // An estimated neighbor can hold back a whole phrase that started later
+  // than the interpolation. Resolve the rightmost words first in that case.
+  for (let index = 0; index < words.length; index++) refineWord(index);
+  for (let index = words.length - 1; index >= 0; index--) refineWord(index);
+  return refined;
+}
+
+function referenceWords(content: string, hundredPercent?: string) {
+  return content.split(/\r?\n/).flatMap((line, lineIndex) => {
+    if (isSectionBoundary(line)) return [];
+    const clean = line
+      .replace(/\[[^\]\n]*\]:?|\{[^}\n]*\}/g, "")
+      .replace(
+        /^\s*(?:куплет|припев|приспів|проигрыш|вступление|verse|chorus|bridge|outro|intro)\s*\d*(?:\s+[^:]+)?\s*:\s*/iu,
+        ""
+      )
+      .replace(/\s*[}\])]?\s*[xх×]\s*\d+\s*$/iu, "")
+      .trim();
+    if (isChordLine(clean)) return [];
+    return (
+      hundredPercent ? clean.replace(/(?<!\d)100\s*%/g, hundredPercent) : clean
+    )
+      .split(/\s+/)
+      .filter((word) => word.length <= 200 && key(word))
+      .map((word) => ({ word, lineIndex }));
+  });
+}
+
+function sameWordWithOneSubstitution(expected: string, spoken: string) {
+  if (expected.length < 5 || expected.length !== spoken.length) return false;
+  return (
+    Array.from(expected).filter((letter, i) => letter !== spoken[i]).length ===
+    1
+  );
+}
+
+const cyrillicSounds: Record<string, string> = {
+  б: "b",
+  в: "v",
+  г: "g",
+  ґ: "g",
+  д: "d",
+  ж: "zh",
+  з: "z",
+  к: "k",
+  л: "l",
+  м: "m",
+  н: "n",
+  п: "p",
+  р: "r",
+  с: "s",
+  т: "t",
+  ф: "f",
+  х: "h",
+  ц: "ts",
+  ч: "ch",
+  ш: "sh",
+  щ: "sh",
+  ь: "",
+  ъ: ""
+};
+
+function phoneticSpellingMatch(latin: string, cyrillic: string) {
+  if (
+    !/^[a-z]{3,}$/.test(latin) ||
+    !/^[\p{Script=Cyrillic}]{3,}$/u.test(cyrillic)
+  )
+    return false;
+  const collapse = (word: string) => word.replace(/(.)\1+/g, "$1");
+  const latinSounds = collapse(
+    latin
+      .replace(/ph/g, "f")
+      .replace(/c(?=[aou])/g, "k")
+      .replace(/[aeiouy]+/g, "_")
+  );
+  const heardSounds = collapse(
+    Array.from(
+      cyrillic,
+      (letter) =>
+        cyrillicSounds[letter] ??
+        (/[аеєиіїйоуыэюя]/u.test(letter) ? "_" : letter)
+    ).join("")
+  );
+  return (
+    latinSounds === heardSounds && latinSounds.replace(/_/g, "").length >= 2
+  );
+}
+
+export function stretchedLineTimingClip(words: readonly LyricWord[]) {
+  const index = words.findIndex(
+    (word, index) =>
+      index > 0 &&
+      word.lineStart &&
+      !word.timingEstimated &&
+      word.end - word.start >= 3.2 &&
+      Math.abs((words[index + 1]?.start ?? Infinity) - word.end) <= 0.2
+  );
+  if (index < 0) return;
+  return { index, start: Math.min(885, Math.floor(words[index].end) - 1) };
+}
+
+export function refineStretchedLineTiming(
+  words: LyricWord[],
+  evidence: readonly LyricWord[],
+  index: number
+) {
+  const word = words[index];
+  if (!word?.lineStart || word.end - word.start < 3.2) return words;
+  const next = words[index + 1];
+  if (!next) return words;
+  const matches = evidence.filter(
+    (candidate, position) =>
+      key(candidate.word) === key(word.word) &&
+      candidate.start > word.start &&
+      candidate.start < next.start &&
+      candidate.end - candidate.start <= 1.8 &&
+      Math.abs(candidate.end - word.end) <= 0.2 &&
+      words.slice(index + 1, index + 5).filter((anchor, offset) => {
+        const heard = evidence[position + offset + 1];
+        if (
+          !heard ||
+          anchor.timingEstimated ||
+          Math.abs(heard.start - anchor.start) > 0.18
+        )
+          return false;
+        const expected = key(anchor.word);
+        const recognized = key(heard.word);
+        return (
+          expected === recognized || phoneticSpellingMatch(expected, recognized)
+        );
+      }).length >= 2
+  );
+  if (matches.length !== 1) return words;
+  const [{ start, end }] = matches;
+  const refined = words.slice();
+  refined[index] = { ...word, start, end: Math.min(end, next.start) };
+  return refined;
+}
+
+function reconcileShortVariant(
+  keys: string[],
+  words: string[],
+  transcript: LyricWord[],
+  recognized: string[],
+  anchors: Map<number, LyricWord>,
+  left: number,
+  right: number,
+  first: number,
+  last: number,
+  startsLine: boolean
+) {
+  const expected = keys.slice(left, right);
+  const spoken = recognized.slice(first, last);
+  if (
+    !expected.length ||
+    !spoken.length ||
+    expected.length > 3 ||
+    spoken.length > 4
+  )
+    return;
+  const lineWord = expected.at(-1)!;
+  if (startsLine && lineWord.length >= 4) {
+    const phraseStart = Math.max(first, last - 2);
+    const begin =
+      transcript[last - 1].start - transcript[phraseStart].end > 0.25
+        ? last - 1
+        : phraseStart;
+    const candidate = transcript[begin];
+    const end = transcript[last - 1].end;
+    const previous = transcript[begin - 1];
+    const next = transcript[last];
+    const following = keys.slice(right, right + 3);
+    const phrase = recognized.slice(begin, last);
+    const heard = phrase.join("");
+    const similarPrefix =
+      heard.startsWith(lineWord.slice(0, 4)) &&
+      Math.abs(heard.length - lineWord.length) <= 2;
+    const repeats =
+      phrase.length === 2 &&
+      recognized.some(
+        (_, index) =>
+          index !== begin &&
+          [...phrase, ...following].every(
+            (word, offset) => recognized[index + offset] === word
+          )
+      );
+    if (
+      previous &&
+      next &&
+      candidate.start - previous.end >= 0.3 &&
+      end - candidate.start <= 0.8 &&
+      Math.abs(end - next.start) <= 0.12 &&
+      following.length === 3 &&
+      following.every(
+        (word, index) =>
+          word === recognized[last + index] ||
+          (index === 2 &&
+            sameWordWithOneSubstitution(word, recognized[last + index] ?? ""))
+      ) &&
+      (similarPrefix || repeats)
+    ) {
+      anchors.set(right - 1, { ...candidate, end, timingEstimated: true });
+      return;
+    }
+  }
+  if (spoken.length > 3) return;
+  const foreignSuffix = expected.slice(-2);
+  if (
+    foreignSuffix.length === 2 &&
+    spoken.length >= 2 &&
+    foreignSuffix.every((word, index) =>
+      phoneticSpellingMatch(word, recognized[last - 2 + index])
+    ) &&
+    transcript[last - 1].end - transcript[last - 2].start <= 2
+  ) {
+    // Preserve the reference spelling when the recognizer writes an entire
+    // foreign phrase phonetically between two matched words.
+    foreignSuffix.forEach((_, index) =>
+      anchors.set(right - 2 + index, transcript[last - 2 + index])
+    );
+    return;
+  }
+  if (expected.length === 2 && spoken.length === 1) {
+    const candidate = transcript[first];
+    const previous = transcript[first - 1];
+    const next = transcript[last];
+    if (
+      expected.join("") === spoken[0] &&
+      candidate.end > candidate.start &&
+      candidate.end - candidate.start <= 1.8
+    ) {
+      // Recognition can return two sung words as one token. Its onset is
+      // observed, while the boundary inside the token remains estimated.
+      const split =
+        candidate.start +
+        ((candidate.end - candidate.start) * expected[0].length) /
+          spoken[0].length;
+      anchors.set(left, { ...candidate, end: split });
+      anchors.set(left + 1, {
+        ...candidate,
+        start: split,
+        timingEstimated: true
+      });
+      return;
+    }
+    const overlap = new Set(
+      Array.from(expected[0]).filter((letter) => spoken[0].includes(letter))
+    ).size;
+    if (
+      previous &&
+      next &&
+      candidate.start - previous.end >= 0.45 &&
+      Math.abs(candidate.end - next.start) <= 0.15 &&
+      candidate.end - candidate.start >= 0.4 &&
+      candidate.end - candidate.start <= 1.2 &&
+      expected[0].length >= 3 &&
+      Math.abs(expected[0].length - spoken[0].length) <= 1 &&
+      overlap >= Math.max(2, expected[0].length - 1)
+    ) {
+      // Keep a measured pause when one recognition token covers two words.
+      anchors.set(left, {
+        ...candidate,
+        end: (candidate.start + next.start) / 2,
+        timingEstimated: true
+      });
+    }
+    return;
+  }
+  if (
+    expected.length === spoken.length &&
+    expected.every((word, index) =>
+      sameWordWithOneSubstitution(word, spoken[index])
+    )
+  ) {
+    expected.forEach((_, index) => {
+      const original = transcript[first + index];
+      words[left + index] = words[left + index].replace(
+        /[\p{L}\p{N}]+/u,
+        original.word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+      );
+      anchors.set(left + index, original);
+    });
+  }
+}
+
+/** Keep the audio anchors. Only infer timing for words supplied by a matching reference. */
+export function completeLyricsFromReferences(
+  transcript: LyricWord[],
+  references: readonly LyricReference[],
+  duration: number
+): LyricWord[] {
+  const recognized = transcript.map(({ word }) => key(word));
+  if (recognized.length < 16) return transcript;
+  const percentWord = recognized.find(
+    (word, index) =>
+      recognized[index - 1] === "сто" &&
+      (word === "відсотків" || word === "процентов")
+  );
+  let bestScore = 0;
+  let best: LyricWord[] = transcript;
+  for (const reference of references) {
+    if (
+      reference.duration !== null &&
+      Math.abs(reference.duration - duration) > 8
+    )
+      continue;
+    const referenceTokens = referenceWords(
+      reference.content,
+      percentWord && `сто ${percentWord}`
+    );
+    const words = referenceTokens.map(({ word }) => word);
+    const width = recognized.length + 1;
+    if (words.length < 16 || (words.length + 1) * width > 2_000_000) continue;
+    const keys = words.map(key);
+    // Preserve the longest match as the primary criterion. Break ties with
+    // neighboring words, so a repeated short phrase stays with its context.
+    const unit = 4 * Math.min(words.length, recognized.length) + 1;
+    const lengths = new Uint32Array((words.length + 1) * width);
+    const firstMatch = new Uint32Array(lengths.length);
+    const matchValue = (i: number, j: number) =>
+      unit +
+      Number(i > 0 && keys[i - 1] === recognized[j - 1]) +
+      Number(i > 1 && keys[i - 2] === recognized[j - 2]) +
+      Number(i + 1 < keys.length && keys[i + 1] === recognized[j + 1]) +
+      Number(i + 2 < keys.length && keys[i + 2] === recognized[j + 2]);
+    const canPrecede = (i: number, j: number, suffix: number) => {
+      const next = firstMatch[suffix] - 1;
+      if (next < 0) return true;
+      const nextWord = Math.floor(next / width);
+      const nextAudio = next % width;
+      // Fast syllables can be measured directly. A reconstructed gap needs
+      // enough time for its missing words before the next measured onset.
+      return (
+        transcript[j].start <= 3 ||
+        nextWord <= i + 1 ||
+        transcript[nextAudio].start - transcript[j].start >= (nextWord - i) / 7
+      );
+    };
+    for (let i = words.length - 1; i >= 0; i--) {
+      for (let j = recognized.length - 1; j >= 0; j--) {
+        const cell = i * width + j;
+        const below = cell + width;
+        const right = cell + 1;
+        const suffix = below + 1;
+        const skip = lengths[below] >= lengths[right] ? below : right;
+        const score =
+          keys[i] === recognized[j] && canPrecede(i, j, suffix)
+            ? matchValue(i, j) + lengths[suffix]
+            : 0;
+        if (score > 0 && score >= lengths[skip]) {
+          lengths[cell] = score;
+          firstMatch[cell] = cell + 1;
+        } else {
+          lengths[cell] = lengths[skip];
+          firstMatch[cell] = firstMatch[skip];
+        }
+      }
+    }
+    const matches = Math.floor(lengths[0] / unit);
+    const score = (2 * matches) / (words.length + recognized.length);
+    if (
+      matches < 16 ||
+      matches < words.length * 0.58 ||
+      matches < recognized.length * 0.68 ||
+      score <= bestScore
+    )
+      continue;
+    const anchors = new Map<number, LyricWord>();
+    let previousReference = -1;
+    let previousAudio = -1;
+    for (let i = 0, j = 0; i < words.length && j < recognized.length; ) {
+      if (firstMatch[i * width + j] === i * width + j + 1) {
+        if (previousReference >= 0)
+          reconcileShortVariant(
+            keys,
+            words,
+            transcript,
+            recognized,
+            anchors,
+            previousReference + 1,
+            i,
+            previousAudio + 1,
+            j,
+            referenceTokens[i - 1].lineIndex !==
+              referenceTokens[i - 2]?.lineIndex
+          );
+        // A short sung word can be mistranscribed immediately before a
+        // clearly recognized phrase. Keep the published spelling and borrow
+        // the vocal interval only when the following three words agree.
+        if (
+          i - 1 > previousReference &&
+          j - 1 > previousAudio &&
+          i + 2 < keys.length &&
+          referenceTokens[i - 1].lineIndex === referenceTokens[i].lineIndex &&
+          keys[i + 1] === recognized[j + 1] &&
+          keys[i + 2] === recognized[j + 2] &&
+          !anchors.has(i - 1)
+        ) {
+          const expected = keys[i - 1];
+          const heard = recognized[j - 1];
+          const candidate = transcript[j - 1];
+          const next = transcript[j];
+          const matchingLetters = new Set(
+            Array.from(expected).filter((letter) => heard.includes(letter))
+          );
+          if (
+            expected.length >= 3 &&
+            expected.length <= 5 &&
+            Math.abs(expected.length - heard.length) <= 1 &&
+            matchingLetters.size >= expected.length - 2 &&
+            candidate.end >= next.start - 0.16 &&
+            candidate.end <= next.start + 0.1 &&
+            next.start - candidate.start <= 0.85
+          )
+            anchors.set(i - 1, { ...candidate, timingEstimated: true });
+        }
+        previousReference = i;
+        previousAudio = j;
+        anchors.set(i++, transcript[j++]);
+      } else if (lengths[i * width + j + 1] >= lengths[(i + 1) * width + j])
+        j++;
+      else i++;
+    }
+    // A lone repeated word near the start can align to a much later line.
+    // It cannot anchor the prefix if that would require over 12 words/sec
+    // and the next real anchor is separated by a long gap.
+    let previousAnchor: [number, LyricWord] | undefined;
+    let prefixStart: number | undefined;
+    const recorded = [...anchors];
+    for (const [offset, entry] of recorded.entries()) {
+      const [index, anchor] = entry;
+      if (anchor.start > 3) break;
+      const next = recorded[offset + 1]?.[1];
+      const missing = index - (previousAnchor?.[0] ?? -1) - 1;
+      const span = anchor.start - (previousAnchor?.[1].end ?? 0);
+      if (
+        missing >= 5 &&
+        span < missing / 12 &&
+        next &&
+        next.start - anchor.end >= 2
+      ) {
+        anchors.delete(index);
+        if (!previousAnchor) prefixStart = anchor.start;
+      } else {
+        previousAnchor = entry;
+      }
+    }
+    best = timeReference(
+      words,
+      referenceTokens.map(({ lineIndex }) => lineIndex),
+      anchors,
+      transcript,
+      duration,
+      prefixStart
+    );
+    bestScore = score;
+  }
+  return best;
+}
+
+function timeReference(
+  words: string[],
+  lines: number[],
+  anchors: Map<number, LyricWord>,
+  transcript: readonly LyricWord[],
+  duration: number,
+  prefixStart?: number
+) {
+  const timed: LyricWord[] = [];
+  let previousIndex = -1;
+  let previous: LyricWord | undefined;
+  for (const nextIndex of [...anchors.keys(), words.length]) {
+    const next = anchors.get(nextIndex);
+    const missing = nextIndex - previousIndex - 1;
+    const nominalSpan = missing * 0.32;
+    let start = previous
+      ? Math.min(previous.end, next?.start ?? duration)
+      : (prefixStart ?? Math.max(0, (next?.start ?? duration) - nominalSpan));
+    let end = next?.start ?? Math.min(duration, start + nominalSpan);
+    if (
+      missing >= 2 &&
+      previous &&
+      next &&
+      lines[previousIndex] !== lines[previousIndex + 1] &&
+      lines[previousIndex + 1] === lines[nextIndex]
+    ) {
+      const between = transcript.filter(
+        (word) => word.start >= start + 0.04 && word.end <= end + 0.04
+      );
+      const first = between[0];
+      if (
+        between.length >= 2 &&
+        first.start - start >= 0.45 &&
+        end - first.start >= missing * 0.13 &&
+        end - first.start <= missing * 0.55 &&
+        between.at(-1)!.end >= end - 0.09 &&
+        between.every(
+          (word, index) =>
+            index === 0 || word.start <= between[index - 1].end + 0.12
+        )
+      ) {
+        // Unmatched syllables before an anchor still bound the vocal phrase.
+        start = first.start;
+      }
+    }
+    if (
+      missing &&
+      previous &&
+      next &&
+      end - start > Math.max(2, missing * 0.6)
+    ) {
+      const followsPreviousLine = lines[previousIndex] === lines[nextIndex - 1];
+      const leadsIntoNextLine = lines[previousIndex + 1] === lines[nextIndex];
+      const unmatched = transcript.filter(
+        (word) => word.start >= start - 0.04 && word.end <= end + 0.04
+      );
+      const hasRecordedPhrase =
+        unmatched.length >= missing &&
+        unmatched[0].start <= start + 0.2 &&
+        unmatched[unmatched.length - 1].end >= end - 0.2 &&
+        unmatched.every(
+          (word, index) =>
+            index === 0 || word.start <= unmatched[index - 1].end + 0.35
+        );
+      // A line break can contain an instrumental gap, but unaligned
+      // recognition tokens can also mark continuous singing across it.
+      if (!hasRecordedPhrase) {
+        if (followsPreviousLine && !leadsIntoNextLine)
+          end = Math.min(end, start + nominalSpan);
+        else if (leadsIntoNextLine && !followsPreviousLine)
+          start = Math.max(start, end - nominalSpan);
+      }
+    }
+    const step = missing ? (end - start) / missing : 0;
+    for (let offset = 0; offset < missing; offset++)
+      timed.push({
+        word: words[previousIndex + offset + 1],
+        start: Math.min(duration - 0.0001, start + step * offset),
+        end: start + step * (offset + 1),
+        timingEstimated: true
+      });
+    if (next) timed.push({ ...next, word: words[nextIndex] });
+    previous = next;
+    previousIndex = nextIndex;
+  }
+  return timed.map<LyricWord>((word, index) =>
+    index > 0 && lines[index] !== lines[index - 1]
+      ? { ...word, lineStart: true }
+      : word
+  );
+}

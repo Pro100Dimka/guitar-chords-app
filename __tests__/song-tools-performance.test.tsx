@@ -70,6 +70,29 @@ const settings = { ...defaultSongPreferences, strum: "D-D-D-D-" };
 const onChange = jest.fn();
 const onClose = jest.fn();
 
+test("song playback does not use the repeating strum step as lyric progress", async () => {
+  const onPosition = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Am]First words [C]on one line"
+        value={settings}
+        onPosition={onPosition}
+        onStopped={jest.fn()}
+      />
+    );
+  });
+  const player = screen!.root.findByType(WebView);
+  await act(async () => {
+    for (const [index, step] of [[0.2, 6], [0.5, 7], [0.8, 0]]) {
+      player.props.onMessage({
+        nativeEvent: { data: JSON.stringify({ type: "position", index, step }) }
+      });
+    }
+  });
+  expect(onPosition.mock.calls).toEqual([[0.2], [0.5], [0.8]]);
+});
+
 test("the lyric cursor follows elapsed score time across unequal chord durations", async () => {
   jest.useFakeTimers();
   jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
@@ -301,6 +324,36 @@ test("tempo and rhythm editor controls reuse score parsing and voicing checks", 
       .mocked(acousticInstrument.prepareAcousticInstrument)
       .mock.calls.at(-1)![0].chords
   ).toEqual(["Dm", "G"]);
+});
+
+test("the rhythm editor localizes stored section headings", async () => {
+  await act(async () => {
+    screen = Renderer.create(
+      <SongTools
+        initialTab="rhythm"
+        content={"[Вступление]\nAm\n[Проигрыш]\nA\n[Куплет 2]\nC"}
+        value={settings}
+        onChange={onChange}
+        onClose={onClose}
+      />
+    );
+  });
+  await act(async () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "EditRhythm")!
+      .props.onPress()
+  );
+  const labels = screen!.root
+    .findAllByType(Action)
+    .map((node) => node.props.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "SongSectionIntro",
+      "SongSectionInterlude",
+      "SongSectionVerse 2"
+    ])
+  );
 });
 
 test("practice tempo and start-chord controls reuse parsed section progressions", async () => {

@@ -12,6 +12,38 @@ import {
   tablatureLength,
   tablatureText
 } from "../src/components/tablature";
+import {
+  scorePitch,
+  tablatureMusicXml
+} from "../src/components/tablature-score";
+
+test("notation metadata round-trips and exports pitched MusicXML with cross-bar ties and repeats", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    keySignature: { fifths: -2, mode: "major" },
+    repeats: [{ startBar: 0, endBar: 1 }],
+    notes: [
+      { string: 5, fret: 2, tick: 72, duration: 48, accidental: "flat" },
+      { string: 4, fret: 1, tick: 72, duration: 48, accidental: "natural" }
+    ]
+  })!;
+  expect(normalizeTablature(JSON.parse(JSON.stringify(tab)))).toEqual(tab);
+  expect(scorePitch(66, tab.keySignature, "flat")).toEqual({
+    letter: 4,
+    alter: -1,
+    octave: 4
+  });
+  const xml = tablatureMusicXml(tab, "Sketch & riff");
+  expect(xml).toContain("<work-title>Sketch &amp; riff</work-title>");
+  expect(xml).toContain("<fifths>-2</fifths><mode>major</mode>");
+  expect(xml).toContain("<note><chord/><pitch>");
+  expect(xml).toContain('<tie type="start"/>');
+  expect(xml).toContain('<tie type="stop"/>');
+  expect(xml).toContain('<repeat direction="forward"/>');
+  expect(xml).toContain('<repeat direction="backward" times="2"/>');
+  expect(xml).not.toContain("<fret>");
+});
 
 const example = () => ({
   ...emptyTablature(),
@@ -432,6 +464,12 @@ test("preview recognition migrates hidden tails without treating user edits as g
   expect(old).not.toBe(current);
   expect(isTablaturePreview(old, tab)).toBe(true);
   expect(isTablaturePreview(current, tab)).toBe(true);
+  const compact = old
+    .split("\n")
+    .filter((line) => !/^[eBGDAE]\|[\d-]+\|$/.test(line))
+    .join("\r\n");
+  expect(isTablaturePreview(compact, tab)).toBe(true);
+  expect(isTablaturePreview(`${compact}\r\nMy own lyrics`, tab)).toBe(false);
   expect(isTablaturePreview(legacyTablatureText(tab), tab)).toBe(true);
   for (const custom of [
     `${old}\nMy own lyrics`,

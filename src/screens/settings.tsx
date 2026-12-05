@@ -15,7 +15,7 @@ import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { changeLanguage, langs, languages } from "../locales";
+import { changeLanguage, langs, languageName, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
@@ -31,6 +31,8 @@ const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { height } = useWindowDimensions();
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
+  const guitarHaptics = usePreferences((state) => state.guitarHaptics);
+  const updatePreferences = usePreferences((state) => state.update);
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
@@ -170,9 +172,20 @@ const Settings: React.FC = () => {
           title: t("SettingsPersonal"),
           items: [
             {
+              icon: "vibrate",
+              title: t("GuitarHaptics"),
+              hint: "",
+              value: "",
+              checked: guitarHaptics,
+              onPress: () =>
+                updatePreferences({ guitarHaptics: !guitarHaptics })
+            },
+            {
               icon: "translate",
               title: t("language"),
-              value: t(i18n.language),
+              value: t(i18n.language, {
+                defaultValue: languageName(i18n.language)
+              }),
               hint: t("SettingsLanguageHint"),
               onPress: () => {
                 setLanguageQuery("");
@@ -226,7 +239,14 @@ const Settings: React.FC = () => {
             {group.items.map((item, index) => (
               <Pressable
                 key={item.icon}
-                accessibilityRole="button"
+                accessibilityRole={
+                  item.checked === undefined ? "button" : "switch"
+                }
+                accessibilityState={
+                  item.checked === undefined
+                    ? undefined
+                    : { checked: item.checked }
+                }
                 accessibilityLabel={[item.title, item.value]
                   .filter(Boolean)
                   .join(", ")}
@@ -247,13 +267,23 @@ const Settings: React.FC = () => {
                 </View>
                 <View style={styles.rowWords}>
                   <Text style={styles.rowLabel}>{item.title}</Text>
-                  <Text style={styles.rowHint}>{item.hint}</Text>
+                  {!!item.hint && (
+                    <Text style={styles.rowHint}>{item.hint}</Text>
+                  )}
                 </View>
                 {!!item.value && <Text style={styles.value}>{item.value}</Text>}
                 <MaterialCommunityIcons
-                  name="chevron-right"
+                  name={
+                    item.checked === undefined
+                      ? "chevron-right"
+                      : item.checked
+                        ? "toggle-switch"
+                        : "toggle-switch-off-outline"
+                  }
                   size={20}
-                  color={palette.glass.muted}
+                  color={
+                    item.checked ? palette.glass.accent : palette.glass.muted
+                  }
                 />
               </Pressable>
             ))}

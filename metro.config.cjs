@@ -15,6 +15,10 @@ module.exports = {
   },
   resolver: {
     ...defaultConfig.resolver,
+    blockList: [
+      ...[defaultConfig.resolver.blockList].flat().filter(Boolean),
+      /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
+    ],
     sourceExts: [...defaultConfig.resolver.sourceExts, "ts", "tsx"] // добавляем ts и tsx
   }
 };

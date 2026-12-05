@@ -42,6 +42,11 @@ export const performanceAudio = {
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
+  prepareGuitarHaptics: () => native.prepareGuitarHaptics?.(),
+  pluckGuitarString: (key: string, index: number) => {
+    if (native.pluckGuitarString) native.pluckGuitarString(key, index);
+    else native.playGuitarString(key, index);
+  },
   stopGuitarString: (index: number) => native.stopGuitarString(index),
   metronome: (tempo: number, enabled: boolean, phase = 0, beats = 4) => {
     if (native.setMetronomePattern)

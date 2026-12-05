@@ -9,8 +9,8 @@ import React, {
 import {
   Alert,
   AppState,
+  BackHandler,
   NativeModules,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,7 +18,6 @@ import {
   useWindowDimensions,
   View
 } from "react-native";
-import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { Canvas } from "@shopify/react-native-skia";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -50,7 +49,7 @@ import { performanceAudio } from "../../components/performance-audio";
 import { usePreferences } from "../../components/preferences";
 import type { INote } from "../../@interfaces";
 import palette from "../../theme/palette";
-import type { TabNote } from "../../components/tablature";
+import { TAB_METERS, type TabNote } from "../../components/tablature";
 import { TablaturePanel } from "./tablature-panel";
 import { TablatureLibrary } from "./tablature-library";
 import { TablaturePractice } from "./tablature-practice";
@@ -62,11 +61,43 @@ import ReorderableChord from "./reorderable-chord";
 import { chordDropIndex, reorderChords } from "./chord-order";
 import SongRecorder from "../song/recorder";
 import { playRecordingsSong } from "../../components/play-recordings";
+import {
+  measurePosition,
+  chordRoot,
+  fitMeasuresToScale,
+  playScaleModes,
+  scaleChordChoices,
+  scaleRoots,
+  type PlayScaleMode
+} from "./chord-measures";
 
 const chordFamilies = ["", "7", "m7", "maj7", "sus2", "sus4", "5"];
-const chordRoots = Object.keys(recordedChordFrets).filter(
-  (name) => !name.endsWith("m")
+const chordCatalog = chordFamilies.flatMap((family) =>
+  family
+    ? scaleRoots.map((root) => root + family)
+    : Object.keys(recordedChordFrets)
 );
+const scaleModes = Object.keys(playScaleModes) as PlayScaleMode[];
+const scaleModeLabels: Record<PlayScaleMode, string> = {
+  major: "PlayScaleMajor",
+  naturalMinor: "PlayScaleNaturalMinor",
+  harmonicMinor: "PlayScaleHarmonicMinor",
+  melodicMinor: "PlayScaleMelodicMinor"
+};
+const chordPickerColumnWidth = 112;
+const chordPickerCompactColumnWidth = 88;
+const meterPickerColumnWidth = 64;
+const chordPickerMaxColumns = 4;
+const chordPickerPreferredRows = 8;
+const chordPickerMaxRows = 16;
+const chordPickerRowHeight = 34;
+const scaleHeaderGap = 4;
+const chordPickerPadding = 10;
+const chordPickerMargin = 8;
+const chordRailGap = 6;
+const addChordButtonWidth = 44;
+const transportPanelHeight = 116;
+const fingeringMaxHeight = 102;
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
@@ -74,6 +105,10 @@ export default function PlayGuitar() {
   const screenSize = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const savedZoom = usePreferences((state) => state.playGuitarZoom);
+  const guitarHaptics = usePreferences((state) => state.guitarHaptics);
+  useEffect(() => {
+    if (guitarHaptics) performanceAudio.prepareGuitarHaptics();
+  }, [guitarHaptics]);
   const savePreferences = usePreferences((state) => state.update);
   const [zoom, setZoom] = useState(savedZoom);
   const [zoomAdjusting, setZoomAdjusting] = useState(false);
@@ -95,12 +130,20 @@ export default function PlayGuitar() {
     layout.height - insets.top,
     dockHeight
   );
+  const dockTop = controlsLayout.dockTop + insets.top;
+  const dockBottom = dockTop + dockHeight;
   const [chordControlWidth, setChordControlWidth] = useState(0);
   const chordLayout = playChordLayout(
-    chordControlWidth || Math.max(120, (layout.width || screenSize.width) - 144)
+    chordControlWidth ||
+      Math.max(120, ((layout.width || screenSize.width) - 42) * 0.52)
   );
   const [tabToolsOpen, setTabToolsOpen] = useState(false);
-  const [progression, setProgression] = useState(["Am", "C", "G", "Em"]);
+  const [progression, setProgression] = useState<string[][]>([
+    ["Am"],
+    ["C"],
+    ["G"],
+    ["Em"]
+  ]);
   const [selected, setSelected] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [metronome, setMetronome] = useState(false);
@@ -109,12 +152,101 @@ export default function PlayGuitar() {
   const [shapePage, setShapePage] = useState(0);
   const [tempo, setTempo] = useState(80);
   const [tempoInput, setTempoInput] = useState("80");
-  const [beats, setBeats] = useState(4);
-  const [pattern, setPattern] = useState<Record<number, number> | null>(null);
-  const [patternStep, setPatternStep] = useState<number | null>(null);
+  const stepTempo = (step: number) => {
+    const value = Math.max(40, Math.min(200, tempo + step));
+    setTempo(value);
+    setTempoInput(String(value));
+  };
+  const [[beats, beatUnit], setMeter] = useState<readonly [number, 2 | 4 | 8]>([
+    4, 4
+  ]);
+  const pulseTempo = (tempo * beatUnit) / 4;
+  const [selectedPart, setSelectedPart] = useState(0);
+  const [chordTarget, setChordTarget] = useState<{
+    index: number;
+    part: number;
+  } | null>(null);
+  const selection = useRef({ index: selected, part: selectedPart });
+  selection.current = { index: selected, part: selectedPart };
+  const [scaleMode, setScaleMode] = useState<PlayScaleMode | null>(null);
+  const [choosingScale, setChoosingScale] = useState(false);
+  const firstRoot = chordRoot(progression[0]?.[0] ?? "");
+  const availableChords = useMemo(
+    () =>
+      scaleChordChoices(
+        scaleMode && firstRoot ? { mode: scaleMode, root: firstRoot } : null,
+        chordCatalog
+      ),
+    [firstRoot, scaleMode]
+  );
+  useEffect(() => {
+    if (!scaleMode || !firstRoot) return;
+    setProgression((measures) =>
+      measures.every((measure) =>
+        measure.every((name) => availableChords.includes(name))
+      )
+        ? measures
+        : fitMeasuresToScale(measures, availableChords)
+    );
+  }, [availableChords, firstRoot, scaleMode]);
   const [picker, setPicker] = useState(false);
-  const [chordFamily, setChordFamily] = useState("");
-  const [settings, setSettings] = useState(false);
+  const [meterPicker, setMeterPicker] = useState(false);
+  const pickerRoot = useRef<View>(null);
+  const pickerButtons = useRef<Record<string, View | null>>({});
+  const [pickerAnchor, setPickerAnchor] = useState({
+    right: 132,
+    top: 100,
+    width: screenSize.width,
+    height: screenSize.height
+  });
+  const openPicker = (anchor: string) => {
+    setPlaying(false);
+    const root = pickerRoot.current;
+    const button = pickerButtons.current[anchor];
+    if (!root || !button) {
+      setPicker(true);
+      return;
+    }
+    root.measureInWindow((rootX, rootY, rootWidth, rootHeight) => {
+      button.measureInWindow((x, y, width, height) => {
+        setPickerAnchor({
+          right: x - rootX + width,
+          top: y - rootY + height + 6,
+          width: rootWidth,
+          height: rootHeight
+        });
+        setPicker(true);
+      });
+    });
+  };
+  const openChordPicker = (
+    target: { index: number; part: number } | null,
+    anchor: string
+  ) => {
+    setChordTarget(target);
+    setChoosingScale(false);
+    setMeterPicker(false);
+    openPicker(anchor);
+  };
+  useEffect(() => {
+    setPicker(false);
+  }, [screenSize.width, screenSize.height, focused]);
+  useEffect(() => {
+    if (!picker) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (choosingScale) setChoosingScale(false);
+      else setPicker(false);
+      return true;
+    });
+    return () => listener.remove();
+  }, [picker, choosingScale]);
+  const [tempoSettings, setTempoSettings] = useState(false);
+  const openTempoSettings = () => {
+    if (!tabRecording) tablature.pause();
+    setPlaying(false);
+    setTempoInput(String(tempo));
+    setTempoSettings(true);
+  };
   const [recordMenu, setRecordMenu] = useState(false);
   const [audioSongId, setAudioSongId] = useState<number | null>(null);
   const [audioOpen, setAudioOpen] = useState(false);
@@ -122,92 +254,100 @@ export default function PlayGuitar() {
   const guitarTake = useRef<GuitarTake | null>(null);
   const savingGuitar = useRef(false);
   const [openingAudio, setOpeningAudio] = useState(false);
-  const chordScroll = useRef<ScrollView>(null);
-  const chordFrames = useRef<Array<{ x: number; width: number }>>([]);
-  const chordViewport = useRef({ width: 0, content: 0, offset: 0 });
-  const chordDrag = useRef<{
-    from: number;
-    offset: number;
-    translation: number;
-  } | null>(null);
+  const chordFrames = useRef<
+    Array<{ x: number; y: number; width: number; height: number }>
+  >([]);
+  const [chordRailWidth, setChordRailWidth] = useState(0);
+  const [chordWidths, setChordWidths] = useState<number[]>([]);
+  const [chordsCollapsed, setChordsCollapsed] = useState(false);
+  const chordContentWidth = progression.reduce(
+    (width, _, index) => width + (chordWidths[index] ?? 0) + chordRailGap,
+    0
+  );
+  const canCollapseChords =
+    chordRailWidth > 0 &&
+    progression.length > 0 &&
+    chordContentWidth + addChordButtonWidth > chordRailWidth;
+  const scrollChords = canCollapseChords && chordsCollapsed;
+  const chordStrip = useRef<ScrollView>(null);
+  const stripViewport = useRef({ width: 0, contentWidth: 0, offset: 0 });
+  const dragScroll = useRef({ startOffset: 0, x: 0 });
+  const scrollDelta = useSharedValue(0);
+  const revealSelectedChord = (contentWidth: number) => {
+    stripViewport.current.contentWidth = contentWidth;
+    const frame = chordFrames.current[selected];
+    if (frame) chordStrip.current?.scrollTo({ x: frame.x, animated: false });
+  };
+  const chordDrag = useRef<number | null>(null);
   const [draggingChord, setDraggingChord] = useState(false);
-  const chordScrollDelta = useSharedValue(0);
-  const reorderCurrent = useRef({ progression, selected, pattern });
-  reorderCurrent.current = { progression, selected, pattern };
+  const reorderCurrent = useRef({ progression, selected });
+  reorderCurrent.current = { progression, selected };
   const moveChord = useCallback((from: number, to: number) => {
     const current = reorderCurrent.current;
     const next = reorderChords(
       current.progression,
       current.selected,
-      current.pattern,
+      null,
       from,
       to
     );
     setProgression(next.chords);
     setSelected(next.selected);
-    setPattern(next.pattern);
+
     setPlaying(false);
   }, []);
-  const beginChordDrag = useCallback(
-    (from: number) => {
-      chordScrollDelta.value = 0;
-      chordDrag.current = {
-        from,
-        offset: chordViewport.current.offset,
-        translation: 0
-      };
-      setDraggingChord(true);
-      setPlaying(false);
-    },
-    [chordScrollDelta]
-  );
-  const updateChordDrag = useCallback((translation: number) => {
-    if (chordDrag.current) chordDrag.current.translation = translation;
+  const beginChordDrag = useCallback((from: number) => {
+    chordDrag.current = from;
+    dragScroll.current = { startOffset: stripViewport.current.offset, x: 0 };
+    setDraggingChord(true);
+    setPlaying(false);
   }, []);
   const finishChordDrag = useCallback(() => {
     chordDrag.current = null;
-    chordScrollDelta.value = 0;
+    scrollDelta.value = 0;
     setDraggingChord(false);
-  }, [chordScrollDelta]);
+  }, [scrollDelta]);
+  const updateChordDrag = useCallback((x: number) => {
+    dragScroll.current.x = x;
+  }, []);
   const dropChord = useCallback(
-    (translation: number) => {
-      const drag = chordDrag.current;
-      if (!drag) return;
-      const centers = chordFrames.current
-        .slice(0, reorderCurrent.current.progression.length)
-        .map((frame) => frame.x + frame.width / 2);
+    (x: number, y = 0) => {
+      const from = chordDrag.current;
+      if (from === null) return;
       const to = chordDropIndex(
-        centers,
-        drag.from,
-        translation + chordViewport.current.offset - drag.offset
+        chordFrames.current.slice(0, reorderCurrent.current.progression.length),
+        from,
+        { x: x + (scrollChords ? scrollDelta.value : 0), y }
       );
-      moveChord(drag.from, to);
+      moveChord(from, to);
     },
-    [moveChord]
+    [moveChord, scrollChords, scrollDelta]
   );
   useEffect(() => {
-    if (!draggingChord) return;
+    if (!scrollChords || !draggingChord) return;
     const timer = setInterval(() => {
-      const drag = chordDrag.current;
-      const frame = drag && chordFrames.current[drag.from];
-      if (!drag || !frame) return;
-      const viewport = chordViewport.current;
-      const finger = frame.x + frame.width / 2 + drag.translation - drag.offset;
-      const direction = finger < 36 ? -1 : finger > viewport.width - 36 ? 1 : 0;
+      const from = chordDrag.current;
+      const frame = from === null ? undefined : chordFrames.current[from];
+      if (!frame) return;
+      const viewport = stripViewport.current;
+      const { startOffset, x } = dragScroll.current;
+      const position = frame.x + frame.width / 2 + x - startOffset;
+      const direction =
+        position < 32 ? -1 : position > viewport.width - 32 ? 1 : 0;
       const offset = Math.max(
         0,
         Math.min(
-          Math.max(0, viewport.content - viewport.width),
+          viewport.contentWidth - viewport.width,
           viewport.offset + direction * 8
         )
       );
       if (offset === viewport.offset) return;
       viewport.offset = offset;
-      chordScrollDelta.value = offset - drag.offset;
-      chordScroll.current?.scrollTo({ x: offset, animated: false });
+      scrollDelta.value = offset - startOffset;
+      chordStrip.current?.scrollTo({ x: offset, animated: false });
     }, 32);
     return () => clearInterval(timer);
-  }, [draggingChord, chordScrollDelta]);
+  }, [draggingChord, scrollChords, scrollDelta]);
   useEffect(() => {
     if (!focused || !foreground) finishChordDrag();
   }, [focused, foreground, finishChordDrag]);
@@ -222,10 +362,20 @@ export default function PlayGuitar() {
   const touches = useSharedValue<Record<number, { x: number; first: number }>>(
     {}
   );
-  const chord = progression[selected] ?? "";
+  const chord =
+    progression[selected]?.[selectedPart] ?? progression[selected]?.[0] ?? "";
+  const shapeIndex = shapes[chord];
+  const activeShape = useMemo(
+    () => selectedChordShape(chord, shapeIndex),
+    [chord, shapeIndex]
+  );
   const frets = useMemo(
-    () => selectedChordShape(chord, shapes[chord])?.frets ?? [0, 0, 0, 0, 0, 0],
-    [chord, shapes]
+    () => activeShape?.frets ?? [0, 0, 0, 0, 0, 0],
+    [activeShape]
+  );
+  const activeShapeOptions = useMemo(
+    () => chordShapeOptions(chord, activeShape?.index),
+    [chord, activeShape?.index]
   );
   const fingering = useMemo(
     () =>
@@ -256,27 +406,20 @@ export default function PlayGuitar() {
     );
     setFingeringChord(name);
   };
-  const selectChord = (index: number) => {
+  const selectChord = (index: number, part = 0) => {
     if (!tabRecording) tablature.pause();
+    setPlaying(false);
     setSelected(index);
+    setSelectedPart(part);
   };
   const removeChord = (removed: number) => {
-    if (progression.length <= 1) return;
     const remaining = progression.filter((_, index) => index !== removed);
     const nextSelected =
       selected > removed
         ? selected - 1
-        : Math.min(selected, remaining.length - 1);
+        : Math.max(0, Math.min(selected, remaining.length - 1));
     setProgression(remaining);
-    setPattern((previous) => {
-      if (!previous) return null;
-      const markers = Object.fromEntries(
-        Object.entries(previous)
-          .filter(([, index]) => index !== removed)
-          .map(([step, index]) => [step, index > removed ? index - 1 : index])
-      );
-      return { 0: nextSelected, ...markers };
-    });
+    setSelectedPart(selected === removed ? 0 : selectedPart);
     setSelected(nextSelected);
     setPlaying(false);
   };
@@ -444,7 +587,14 @@ export default function PlayGuitar() {
       requests.forEach((request) => request.controller.abort());
       requests.clear();
     };
-  }, [active, pitchKey, practiceOpen, audioInterruption, frame, zoomAdjusting]);
+  }, [
+    active,
+    pitchKey,
+    tabWindowOpen,
+    audioInterruption,
+    frame,
+    zoomAdjusting
+  ]);
 
   useLayoutEffect(() => {
     touches.value = {};
@@ -499,28 +649,51 @@ export default function PlayGuitar() {
     const starting = playing && !transport.wasPlaying;
     const update =
       enabled !== transport.metronome ||
-      tempo !== transport.tempo ||
+      pulseTempo !== transport.tempo ||
       beats !== transport.beats ||
       (enabled && starting);
     transport.wasPlaying = playing;
-    transport.tempo = tempo;
+    transport.tempo = pulseTempo;
     transport.beats = beats;
     transport.metronome = enabled;
-    if (!update) return;
+    const nativePulse = pulseTempo >= 40 && pulseTempo <= 200;
+    if (!update && (nativePulse || !enabled)) return;
     let phase = 0;
     if (enabled) {
       if (transport.running && !starting) {
-        phase = ((Date.now() - transport.origin) / (60000 / tempo)) % beats;
+        phase =
+          ((Date.now() - transport.origin) / (60000 / pulseTempo)) % beats;
       } else {
         transport.origin = Date.now();
         transport.step = -1;
       }
       transport.pulseOrigin = transport.origin;
     }
-    performanceAudio.metronome(tempo, enabled, phase, beats);
-  }, [active, metronome, tempo, beats, playing, tabOwnsAudio]);
+    performanceAudio.metronome(
+      pulseTempo,
+      enabled && nativePulse,
+      phase,
+      beats
+    );
+    if (!enabled || nativePulse) return;
+    const beatMs = 60000 / pulseTempo;
+    let lastBeat = -1;
+    const click = () => {
+      const beat = Math.floor((Date.now() - transport.pulseOrigin) / beatMs);
+      if (beat >= 0 && beat !== lastBeat) {
+        lastBeat = beat;
+        performanceAudio.metronomeBeat(beat % beats === 0 ? 2 : 1, 1);
+      }
+    };
+    click();
+    const timer = setInterval(click, 20);
+    return () => {
+      clearInterval(timer);
+      performanceAudio.stopMetronomeBeats();
+    };
+  }, [active, metronome, pulseTempo, beats, playing, tabOwnsAudio]);
   useEffect(() => {
-    if (!active || tabPlayback) {
+    if (!active || tabPlayback || tabWindowOpen) {
       prepared.current.clear();
       return;
     }
@@ -553,40 +726,22 @@ export default function PlayGuitar() {
       // Prewarming is optional; a later touch can retry a failed sample.
     });
     return () => controller.abort();
-  }, [active, pitchKey, tabPlayback]);
+  }, [active, pitchKey, tabPlayback, tabWindowOpen]);
   useEffect(() => {
     if (!active || !playing || !progression.length || tabOwnsAudio) return;
-    const duration = 60000 / tempo / 2;
-    const slots = beats * 2;
+    const duration = 60000 / pulseTempo;
     const now = Date.now();
     const transport = clock.current;
     transport.origin = transport.metronome
-      ? now - ((now - transport.pulseOrigin) % (duration * 2))
+      ? now - ((now - transport.pulseOrigin) % duration)
       : now;
-    transport.step = -1;
+    const start = selection.current.index;
     transport.running = true;
     const advance = () => {
-      const { origin, step } = transport;
-      const next = Math.max(0, Math.floor((Date.now() - origin) / duration));
-      if (next !== step) {
-        if (pattern) {
-          let target: number | undefined;
-          for (
-            let slot = Math.max(step + 1, next - slots + 1);
-            slot <= next;
-            slot++
-          ) {
-            const marker = pattern[slot % slots];
-            if (marker !== undefined) target = marker;
-          }
-          if (target !== undefined) setSelected(target);
-        } else if (step >= 0) {
-          const cycles = Math.floor(next / slots) - Math.floor(step / slots);
-          if (cycles)
-            setSelected((index) => (index + cycles) % progression.length);
-        }
-        transport.step = next;
-      }
+      const elapsedBeats = (Date.now() - transport.origin) / duration;
+      const position = measurePosition(progression, start, elapsedBeats, beats);
+      setSelected(position.index);
+      setSelectedPart(position.part);
     };
     advance();
     const timer = setInterval(advance, 30);
@@ -594,15 +749,7 @@ export default function PlayGuitar() {
       transport.running = false;
       clearInterval(timer);
     };
-  }, [
-    active,
-    playing,
-    progression.length,
-    tempo,
-    beats,
-    pattern,
-    tabOwnsAudio
-  ]);
+  }, [active, playing, progression, pulseTempo, beats, tabOwnsAudio]);
 
   const playStrings = useCallback(
     (indices: number[]) => {
@@ -635,7 +782,8 @@ export default function PlayGuitar() {
         const take = guitarTake.current;
         const wave = take && preparedGuitarWave(key);
         if (prepared.current.has(key) && (!take || wave)) {
-          performanceAudio.guitarString(key, index);
+          if (guitarHaptics) performanceAudio.pluckGuitarString(key, index);
+          else performanceAudio.guitarString(key, index);
           if (wave) take?.pluck(index, wave);
           return;
         }
@@ -670,13 +818,30 @@ export default function PlayGuitar() {
           });
       });
     },
-    [captureTabNotes, pauseTabPlayback, tabPlayback, touchContext]
+    [
+      captureTabNotes,
+      guitarHaptics,
+      pauseTabPlayback,
+      tabPlayback,
+      touchContext
+    ]
   );
   const gesture = useMemo(
     () =>
       Gesture.Manual()
+        .enabled(!picker)
         .onTouchesDown((event, manager) => {
           if (!Object.keys(touches.value).length) {
+            // The string canvas also lies under the dock. Leave its touches
+            // available to the chord pan while it waits for the long press.
+            if (
+              event.changedTouches.some(
+                ({ y }) => y >= dockTop && y <= dockBottom
+              )
+            ) {
+              manager.fail();
+              return;
+            }
             manager.begin();
             manager.activate();
           }
@@ -768,58 +933,193 @@ export default function PlayGuitar() {
         .onFinalize(() => {
           touches.value = {};
         }),
-    [active, zoomAdjusting, frame, frets, playStrings, plucks, touches]
+    [
+      active,
+      dockTop,
+      dockBottom,
+      zoomAdjusting,
+      frame,
+      frets,
+      picker,
+      playStrings,
+      plucks,
+      touches
+    ]
   );
-  const chordChoices =
-    picker || patternStep !== null ? (
-      <View style={styles.chordChoices}>
-        <View style={styles.grid}>
-          {chordFamilies.map((family) => (
-            <Action
-              key={family}
-              glass
-              label={family || "C · Cm"}
-              selected={chordFamily === family}
-              onPress={() => setChordFamily(family)}
-            />
-          ))}
-        </View>
-        <View style={styles.grid}>
-          {(chordFamily
-            ? chordRoots.map((root) => root + chordFamily)
-            : Object.keys(recordedChordFrets)
-          ).map((name) => (
-            <Action
-              key={name}
-              glass
-              label={name}
-              onPress={() => {
-                if (!tabRecording) tablature.pause();
-                if (patternStep === null) {
-                  setProgression((list) => [...list, name]);
-                  setSelected(progression.length);
-                } else {
-                  let index = progression.indexOf(name);
-                  if (index < 0) {
-                    index = progression.length;
-                    setProgression((list) => [...list, name]);
-                  }
-                  const target = index;
-                  setPattern((previous) => ({
-                    0: selected,
-                    ...previous,
-                    [patternStep]: target
-                  }));
-                }
-                setPlaying(false);
+  const currentPickerChord =
+    chordTarget && progression[chordTarget.index]?.[chordTarget.part];
+  const pickerChoices = !picker
+    ? []
+    : meterPicker
+      ? TAB_METERS.map((meter) => meter.join("/"))
+      : choosingScale
+        ? scaleModes
+        : currentPickerChord
+          ? [
+              currentPickerChord,
+              ...availableChords.filter((name) => name !== currentPickerChord)
+            ]
+          : availableChords;
+  const selectedChoice = meterPicker
+    ? `${beats}/${beatUnit}`
+    : choosingScale
+      ? scaleMode
+      : currentPickerChord;
+  const showScaleHeader = !meterPicker && chordTarget === null;
+  const scaleHeaderHeight = showScaleHeader
+    ? chordPickerRowHeight + scaleHeaderGap
+    : 0;
+  const pickerRows = Math.max(
+    1,
+    Math.min(
+      chordPickerMaxRows,
+      Math.floor(
+        (pickerAnchor.height -
+          insets.top -
+          insets.bottom -
+          chordPickerMargin -
+          chordPickerPadding -
+          scaleHeaderHeight) /
+          chordPickerRowHeight
+      )
+    )
+  );
+  const preferredPickerRows = meterPicker ? 2 : chordPickerPreferredRows;
+  const compactPickerColumnWidth = meterPicker
+    ? meterPickerColumnWidth
+    : chordPickerCompactColumnWidth;
+  const pickerColumns = choosingScale
+    ? 1
+    : Math.max(
+        1,
+        Math.min(
+          chordPickerMaxColumns,
+          Math.ceil(
+            pickerChoices.length / Math.min(pickerRows, preferredPickerRows)
+          ),
+          Math.floor(
+            (pickerAnchor.width - 2 * chordPickerMargin - chordPickerPadding) /
+              compactPickerColumnWidth
+          )
+        )
+      );
+  const pickerColumnWidth = choosingScale
+    ? Math.min(
+        230,
+        pickerAnchor.width - 2 * chordPickerMargin - chordPickerPadding
+      )
+    : pickerColumns === 1 && !meterPicker
+      ? chordPickerColumnWidth
+      : compactPickerColumnWidth;
+  const pickerWidth = Math.max(
+    showScaleHeader
+      ? Math.min(168, pickerAnchor.width - 2 * chordPickerMargin)
+      : 0,
+    pickerColumns * pickerColumnWidth + chordPickerPadding
+  );
+  const choiceRows = Math.ceil(pickerChoices.length / pickerColumns);
+  const pickerOverflows = choiceRows > pickerRows;
+  const pickerHeight =
+    Math.min(choiceRows, pickerRows) * chordPickerRowHeight +
+    chordPickerPadding +
+    scaleHeaderHeight;
+  const pickerListName = meterPicker
+    ? "meter"
+    : choosingScale
+      ? "scale"
+      : "chord";
+  const dropdownChoices = picker ? (
+    <ScrollView
+      key={pickerListName}
+      testID={`${pickerListName}-dropdown-list`}
+      style={styles.dropdownNotes}
+      contentContainerStyle={styles.dropdownList}
+      scrollEnabled={pickerOverflows}
+      showsVerticalScrollIndicator={pickerOverflows}
+      persistentScrollbar={pickerOverflows}
+    >
+      {pickerChoices.map((name, index) => {
+        const label = choosingScale
+          ? t(scaleModeLabels[name as PlayScaleMode])
+          : name;
+        return (
+          <Pressable
+            key={name}
+            testID={meterPicker ? `meter-option-${name}` : undefined}
+            accessibilityRole="button"
+            accessibilityLabel={
+              meterPicker
+                ? t("TabMeterValue", {
+                    beats: TAB_METERS[index][0],
+                    unit: TAB_METERS[index][1]
+                  })
+                : label
+            }
+            accessibilityState={{
+              selected: selectedChoice === name
+            }}
+            style={({ pressed }) => [
+              styles.dropdownRow,
+              { width: pickerColumnWidth },
+              meterPicker && styles.meterDropdownRow,
+              (pressed || selectedChoice === name) && styles.dropdownRowSelected
+            ]}
+            onPress={() => {
+              if (meterPicker) {
+                setMeter(TAB_METERS[index]);
                 setPicker(false);
-                setPatternStep(null);
-              }}
-            />
-          ))}
-        </View>
-      </View>
-    ) : null;
+                return;
+              }
+              if (choosingScale) {
+                setScaleMode(name as PlayScaleMode);
+                setChoosingScale(false);
+                return;
+              }
+              if (!tabRecording) tablature.pause();
+              if (chordTarget === null) {
+                setProgression((list) => [...list, [name]]);
+                setSelected(progression.length);
+                setSelectedPart(0);
+              } else {
+                const { index, part } = chordTarget;
+                setProgression((list) =>
+                  list.map((measure, i) =>
+                    i === index
+                      ? [
+                          ...measure.slice(0, part),
+                          name,
+                          ...measure.slice(part + 1)
+                        ]
+                      : measure
+                  )
+                );
+                setSelected(index);
+                setSelectedPart(part);
+              }
+              setPlaying(false);
+              setPicker(false);
+              setChordTarget(null);
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={styles.dropdownText}
+            >
+              {label}
+            </Text>
+            {!meterPicker && selectedChoice === name && (
+              <MaterialCommunityIcons
+                name="check"
+                size={16}
+                color={palette.playPanel.highlight}
+              />
+            )}
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  ) : null;
   const strings = useMemo(
     () =>
       guitar.stringNotes!.map((string, index) => {
@@ -836,7 +1136,7 @@ export default function PlayGuitar() {
     [tabPlayback, tabNotes, pitches]
   );
 
-  const chordControl = !tabPlayback && (
+  const chordControl = !tabPlayback && progression.length > 0 && (
     <View
       style={styles.chordBadge}
       onLayout={({ nativeEvent }) =>
@@ -852,35 +1152,31 @@ export default function PlayGuitar() {
               onPress={() => openFingerings(chord)}
               style={styles.currentChord}
             >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.35}
-                style={[
-                  styles.currentChordName,
-                  { width: chordLayout.nameWidth }
-                ]}
-              >
-                {chord}
-              </Text>
               <Diagram
                 frets={frets}
                 width={chordLayout.diagramWidth}
+                maxHeight={fingeringMaxHeight}
                 selected
+                compact
               />
             </Pressable>
           )}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t(
-              direction < 0 ? "PlayPreviousChord" : "PlayNextChord"
+              direction < 0 ? "PlayPreviousShape" : "PlayNextShape"
             )}
-            disabled={progression.length < 2}
-            onPress={() =>
-              selectChord(
-                (selected + direction + progression.length) % progression.length
-              )
-            }
+            disabled={activeShapeOptions.length < 2}
+            onPress={() => {
+              const current = activeShapeOptions.findIndex(
+                (option) => option.index === activeShape?.index
+              );
+              const count = activeShapeOptions.length;
+              if (count < 2) return;
+              const next =
+                activeShapeOptions[(current + direction + count) % count];
+              setShapes((previous) => ({ ...previous, [chord]: next.index }));
+            }}
             style={[styles.chordArrow, { width: chordLayout.arrowWidth }]}
           >
             <MaterialCommunityIcons
@@ -918,7 +1214,11 @@ export default function PlayGuitar() {
       accessibilityState={{ selected: recording, disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.dockIcon, recording && styles.recordingControl]}
+      style={[
+        styles.dockIcon,
+        styles.recordButton,
+        recording && styles.recordingControl
+      ]}
     >
       <MaterialCommunityIcons
         name={recording ? "stop-circle-outline" : "record-circle-outline"}
@@ -940,8 +1240,156 @@ export default function PlayGuitar() {
     }
   );
 
+  const chordCards = progression.map((measure, index) => (
+    <ReorderableChord
+      key={index}
+      index={index}
+      onStart={beginChordDrag}
+      onMove={scrollChords ? updateChordDrag : undefined}
+      onDrop={dropChord}
+      onFinish={finishChordDrag}
+      scrollDelta={scrollDelta}
+      onLayout={({ nativeEvent }) => {
+        const frame = nativeEvent.layout;
+        chordFrames.current[index] = frame;
+        setChordWidths((widths) => {
+          if (widths[index] === frame.width) return widths;
+          const next = [...widths];
+          next[index] = frame.width;
+          return next;
+        });
+      }}
+      style={[styles.chip, selected === index && styles.selected]}
+    >
+      <View style={styles.measureParts}>
+        {measure.map((name, part) => (
+          <View
+            key={part}
+            style={[
+              styles.measurePart,
+              (part < measure.length - 1 ||
+                (selected === index && measure.length < 3)) &&
+                styles.measureDivider
+            ]}
+          >
+            <Pressable
+              ref={(view) => {
+                pickerButtons.current[`${index}:${part}`] = view;
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={name}
+              accessibilityState={{
+                selected: selected === index && selectedPart === part
+              }}
+              accessibilityHint={t("ChordReorderHint")}
+              accessibilityActions={[
+                ...(index > 0
+                  ? [
+                      {
+                        name: "moveLeft",
+                        label: t("ChordMoveLeft")
+                      }
+                    ]
+                  : []),
+                ...(index < progression.length - 1
+                  ? [
+                      {
+                        name: "moveRight",
+                        label: t("ChordMoveRight")
+                      }
+                    ]
+                  : [])
+              ]}
+              onAccessibilityAction={({ nativeEvent }) => {
+                if (nativeEvent.actionName === "moveLeft")
+                  moveChord(index, index - 1);
+                if (nativeEvent.actionName === "moveRight")
+                  moveChord(index, index + 1);
+              }}
+              onPress={() => {
+                if (chordDrag.current !== null) return;
+                if (selected === index && selectedPart === part) {
+                  openChordPicker({ index, part }, `${index}:${part}`);
+                } else selectChord(index, part);
+              }}
+              style={styles.chipSelect}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  selected === index && styles.selectedInk,
+                  selected === index &&
+                    selectedPart === part &&
+                    measure.length > 1 &&
+                    styles.activePart
+                ]}
+              >
+                {name}
+              </Text>
+            </Pressable>
+            {
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${t("Delete")} ${name}`}
+                disabled={draggingChord}
+                onPress={() => {
+                  if (measure.length === 1) removeChord(index);
+                  else {
+                    setPlaying(false);
+                    setProgression((list) =>
+                      list.map((value, i) =>
+                        i === index ? value.filter((_, j) => j !== part) : value
+                      )
+                    );
+                    if (selected === index)
+                      setSelectedPart((current) =>
+                        current > part
+                          ? current - 1
+                          : Math.min(current, measure.length - 2)
+                      );
+                  }
+                }}
+                style={styles.chipRemove}
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={12}
+                  color={
+                    selected === index
+                      ? palette.gold.ink
+                      : palette.finish.highlight
+                  }
+                />
+              </Pressable>
+            }
+          </View>
+        ))}
+        {selected === index && measure.length < 3 && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("SplitChordMeasure")}
+            ref={(view) => {
+              pickerButtons.current[`${index}:add`] = view;
+            }}
+            disabled={draggingChord}
+            onPress={() => {
+              openChordPicker({ index, part: measure.length }, `${index}:add`);
+            }}
+            style={styles.splitChord}
+          >
+            <MaterialCommunityIcons
+              name="plus"
+              size={18}
+              color={palette.gold.ink}
+            />
+          </Pressable>
+        )}
+      </View>
+    </ReorderableChord>
+  ));
+
   return (
-    <View style={styles.root}>
+    <View ref={pickerRoot} style={styles.root}>
       {["readError", "writeError"].includes(tabSession.draftStatus) && (
         <View style={styles.draftStatus}>
           <Text accessibilityLiveRegion="polite" style={styles.draftMessage}>
@@ -973,10 +1421,17 @@ export default function PlayGuitar() {
         </Text>
       )}
       <GuitarSurface
+        hidden={tabWindowOpen || !active}
         testID="play-guitar-stage"
         artwork={frame.artwork}
         topInset={insets.top}
-        onLayout={({ nativeEvent }) => setLayout(nativeEvent.layout)}
+        onLayout={({ nativeEvent: { layout: next } }) =>
+          setLayout((previous) =>
+            previous.width === next.width && previous.height === next.height
+              ? previous
+              : next
+          )
+        }
       >
         {layout.width > 0 && (
           <>
@@ -1102,224 +1557,204 @@ export default function PlayGuitar() {
           )}
         </View>
         <View
-          style={[
-            styles.playDock,
-            { top: controlsLayout.dockTop + insets.top }
-          ]}
+          style={[styles.playDock, { top: dockTop }]}
           onLayout={({ nativeEvent }) =>
             setDockHeight(nativeEvent.layout.height)
           }
         >
-          <LinearGradient
-            pointerEvents="none"
-            colors={[
-              palette.playPanel.glassTop,
-              palette.playPanel.glassMiddle,
-              palette.playPanel.glassBottom
-            ]}
-            style={styles.railFinish}
-          />
-          <View style={styles.chordRail}>
-            <ScrollView
-              ref={chordScroll}
-              horizontal
-              scrollEnabled={!draggingChord}
-              scrollEventThrottle={16}
-              onLayout={({ nativeEvent }) => {
-                chordViewport.current.width = nativeEvent.layout.width;
-              }}
-              onContentSizeChange={(width) => {
-                chordViewport.current.content = width;
-              }}
-              onScroll={({ nativeEvent }) => {
-                chordViewport.current.offset = nativeEvent.contentOffset.x;
-              }}
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chords}
-            >
-              {progression.map((name, index) => (
-                <ReorderableChord
-                  key={index}
-                  index={index}
-                  scrollDelta={chordScrollDelta}
-                  onStart={beginChordDrag}
-                  onMove={updateChordDrag}
-                  onDrop={dropChord}
-                  onFinish={finishChordDrag}
+          <View
+            testID="play-chord-rail"
+            style={styles.chordRail}
+            onLayout={({ nativeEvent }) =>
+              setChordRailWidth(nativeEvent.layout.width)
+            }
+          >
+            <View style={styles.chordList}>
+              {scrollChords ? (
+                <ScrollView
+                  testID="play-chord-strip"
+                  ref={chordStrip}
+                  horizontal
+                  scrollEnabled={!draggingChord}
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chordRow}
+                  onContentSizeChange={revealSelectedChord}
                   onLayout={({ nativeEvent }) => {
-                    chordFrames.current[index] = nativeEvent.layout;
+                    stripViewport.current.width = nativeEvent.layout.width;
                   }}
-                  style={[styles.chip, selected === index && styles.selected]}
+                  onScroll={({ nativeEvent }) => {
+                    stripViewport.current.offset = nativeEvent.contentOffset.x;
+                  }}
+                  scrollEventThrottle={16}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={name}
-                    accessibilityState={{ selected: selected === index }}
-                    accessibilityHint={t("ChordReorderHint")}
-                    accessibilityActions={[
-                      ...(index > 0
-                        ? [{ name: "moveLeft", label: t("ChordMoveLeft") }]
-                        : []),
-                      ...(index < progression.length - 1
-                        ? [{ name: "moveRight", label: t("ChordMoveRight") }]
-                        : [])
-                    ]}
-                    onAccessibilityAction={({ nativeEvent }) => {
-                      if (nativeEvent.actionName === "moveLeft")
-                        moveChord(index, index - 1);
-                      if (nativeEvent.actionName === "moveRight")
-                        moveChord(index, index + 1);
-                    }}
-                    onPress={() => {
-                      if (!chordDrag.current) selectChord(index);
-                    }}
-                    style={styles.chipSelect}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        selected === index && styles.selectedInk
-                      ]}
-                    >
-                      {name}
-                    </Text>
-                  </Pressable>
-                  {progression.length > 1 && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${t("Delete")} ${name}`}
-                      disabled={draggingChord}
-                      onPress={() => removeChord(index)}
-                      style={styles.chipRemove}
-                    >
-                      <MaterialCommunityIcons
-                        name="close"
-                        size={12}
-                        color={
-                          selected === index
-                            ? palette.gold.ink
-                            : palette.finish.highlight
-                        }
-                      />
-                    </Pressable>
-                  )}
-                </ReorderableChord>
-              ))}
-            </ScrollView>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("AddChord")}
-              disabled={draggingChord || progression.length >= 24}
-              onPress={() => {
-                setPatternStep(null);
-                setPicker(true);
-              }}
-              style={styles.dockIcon}
-            >
-              <MaterialCommunityIcons
-                name="plus"
-                size={24}
-                color={palette.finish.highlight}
-              />
-            </Pressable>
-          </View>
-          <View style={styles.transportRail}>
-            <View style={styles.transportColumn}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t(playing ? "Pause" : "AutoChords")}
-                accessibilityState={{
-                  selected: playing,
-                  disabled: !progression.length || tabRecording
-                }}
-                disabled={!progression.length || tabRecording}
-                onPress={() => {
-                  if (!tabRecording) tablature.pause();
-                  if (playing) {
-                    clock.current.linkedMetronome = metronome;
-                    setMetronome(false);
-                  } else setMetronome(clock.current.linkedMetronome);
-                  setPlaying(!playing);
-                }}
-                style={[styles.playButton, playing && styles.selected]}
-              >
-                <MaterialCommunityIcons
-                  name={playing ? "pause" : "play"}
-                  size={26}
-                  color={palette.gold.ink}
-                />
-              </Pressable>
-              {recordingControl}
+                  {chordCards}
+                </ScrollView>
+              ) : (
+                <View style={[styles.chordRow, styles.wrappedChords]}>
+                  {chordCards}
+                </View>
+              )}
             </View>
-            {chordControl}
-            <View style={styles.transportActions}>
+            <View
+              testID="play-chord-actions"
+              style={[
+                styles.chordRailActions,
+                scrollChords && styles.inlineChordRailActions
+              ]}
+            >
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t("Metronome")}
-                accessibilityState={{
-                  selected: metronome,
-                  disabled: tabOwnsAudio
+                accessibilityLabel={t("AddChord")}
+                ref={(view) => {
+                  pickerButtons.current.add = view;
                 }}
-                disabled={tabOwnsAudio}
+                disabled={draggingChord || progression.length >= 24}
                 onPress={() => {
-                  clock.current.linkedMetronome = !metronome;
-                  setMetronome(!metronome);
-                }}
-                style={[styles.dockIcon, metronome && styles.selected]}
-              >
-                <MaterialCommunityIcons
-                  name="metronome"
-                  size={24}
-                  color={
-                    metronome ? palette.gold.ink : palette.finish.highlight
-                  }
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${tempo} BPM, ${t("PlayPattern")}`}
-                onPress={() => {
-                  if (!tabRecording) tablature.pause();
-                  setPlaying(false);
-                  setTempoInput(String(tempo));
-                  setSettings(true);
+                  openChordPicker(null, "add");
                 }}
                 style={styles.dockIcon}
               >
                 <MaterialCommunityIcons
-                  name="dots-horizontal"
-                  size={28}
+                  name="plus"
+                  size={24}
                   color={palette.finish.highlight}
                 />
               </Pressable>
+              {canCollapseChords && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t(
+                    scrollChords ? "PlayExpandChords" : "PlayCollapseChords"
+                  )}
+                  accessibilityState={{ expanded: !scrollChords }}
+                  disabled={draggingChord}
+                  onPress={() => setChordsCollapsed(!scrollChords)}
+                  style={[
+                    styles.chordRowsToggle,
+                    scrollChords && styles.inlineChordRowsToggle
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={scrollChords ? "chevron-down" : "chevron-up"}
+                    size={24}
+                    color={palette.finish.highlight}
+                  />
+                </Pressable>
+              )}
+            </View>
+          </View>
+          <View style={styles.transportRail}>
+            {chordControl}
+            <View style={styles.transportPanel}>
+              <View style={styles.tempoBar}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Metronome")}
+                  accessibilityState={{
+                    selected: metronome,
+                    disabled: tabOwnsAudio
+                  }}
+                  disabled={tabOwnsAudio}
+                  onPress={() => {
+                    clock.current.linkedMetronome = !metronome;
+                    setMetronome(!metronome);
+                  }}
+                  style={[styles.metronomeButton, metronome && styles.selected]}
+                >
+                  <MaterialCommunityIcons
+                    name="metronome"
+                    size={24}
+                    color={
+                      metronome ? palette.gold.ink : palette.finish.highlight
+                    }
+                  />
+                </Pressable>
+                {[-5, 5].map((step) => (
+                  <React.Fragment key={step}>
+                    {step > 0 && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${tempo} BPM, ${t("TabTempoShort")}`}
+                        onPress={openTempoSettings}
+                        style={styles.tempoReadout}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          style={styles.tempoValue}
+                        >
+                          {tempo}
+                        </Text>
+                        <Text style={styles.tempoUnit}>BPM</Text>
+                      </Pressable>
+                    )}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${step < 0 ? "−" : "+"} ${t("Tempo")}`}
+                      disabled={step < 0 ? tempo <= 40 : tempo >= 200}
+                      onPress={() => stepTempo(step)}
+                      style={styles.tempoStep}
+                    >
+                      <MaterialCommunityIcons
+                        name={step < 0 ? "minus" : "plus"}
+                        size={20}
+                        color={palette.playPanel.highlight}
+                      />
+                    </Pressable>
+                  </React.Fragment>
+                ))}
+              </View>
+              <View style={styles.transportActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t(playing ? "Pause" : "AutoChords")}
+                  accessibilityState={{
+                    selected: playing,
+                    disabled: !progression.length || tabRecording
+                  }}
+                  disabled={!progression.length || tabRecording}
+                  onPress={() => {
+                    if (!tabRecording) tablature.pause();
+                    if (playing) {
+                      clock.current.linkedMetronome = metronome;
+                      setMetronome(false);
+                    } else setMetronome(clock.current.linkedMetronome);
+                    setPlaying(!playing);
+                  }}
+                  style={[styles.playButton, playing && styles.selected]}
+                >
+                  <MaterialCommunityIcons
+                    name={playing ? "pause" : "play"}
+                    size={26}
+                    color={palette.gold.ink}
+                  />
+                </Pressable>
+                {recordingControl}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("TabMeterValue", {
+                    beats,
+                    unit: beatUnit
+                  })}
+                  ref={(view) => {
+                    pickerButtons.current.meter = view;
+                  }}
+                  onPress={() => {
+                    if (!tabRecording) tablature.pause();
+                    setChoosingScale(false);
+                    setMeterPicker(true);
+                    openPicker("meter");
+                  }}
+                  style={[styles.dockIcon, styles.transportMenuButton]}
+                >
+                  <Text
+                    style={styles.meterButtonText}
+                  >{`${beats}/${beatUnit}`}</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
         </View>
-        {tabToolsOpen && (
-          <TablaturePanel
-            standalone
-            visible={!tabSession.dialog}
-            onClose={() => setTabToolsOpen(false)}
-            transport={tablature}
-            title={tabSession.song?.title}
-            dirty={tabSession.dirty}
-            expanded={false}
-            onToggle={tabSession.toggle}
-            disabled={!tabSession.draftReady}
-            onOpen={tabSession.open}
-            onSave={tabSession.save}
-            onRecord={() => {
-              setTabToolsOpen(false);
-              tabSession.record();
-            }}
-            onPractice={() => {
-              if (!tabSession.draftReady || tabRecording) return;
-              setTabToolsOpen(false);
-              stopBacking();
-              setPracticeOpen(true);
-            }}
-          />
-        )}
         {audioSongId && (
           <SongRecorder
             songId={audioSongId}
@@ -1331,7 +1766,12 @@ export default function PlayGuitar() {
           />
         )}
         {recordMenu && (
-          <Sheet title={t("PlayRecord")} onClose={() => setRecordMenu(false)}>
+          <Sheet
+            compact
+            maxWidth={380}
+            title={t("PlayRecord")}
+            onClose={() => setRecordMenu(false)}
+          >
             <Text style={styles.recordHint}>{t("PlayRecordAudioHint")}</Text>
             <Action
               glass
@@ -1379,13 +1819,10 @@ export default function PlayGuitar() {
             />
           </Sheet>
         )}
-        {picker && (
-          <Sheet title={t("AddChord")} onClose={() => setPicker(false)}>
-            {chordChoices}
-          </Sheet>
-        )}
         {fingeringChord && (
           <Sheet
+            compact
+            maxWidth={520}
             title={`${fingeringChord} · ${t("Fingering")}`}
             onClose={() => setFingeringChord(null)}
           >
@@ -1451,160 +1888,151 @@ export default function PlayGuitar() {
             )}
           </Sheet>
         )}
-        {settings && (
+        {tempoSettings && (
           <Sheet
-            title={t(patternStep === null ? "PlayPattern" : "ChangeChord")}
-            onClose={() => {
-              setSettings(false);
-              setPatternStep(null);
-            }}
+            compact
+            maxWidth={320}
+            title={t("TabTempoShort")}
+            onClose={() => setTempoSettings(false)}
           >
-            {patternStep !== null ? (
-              <>
-                <Action
-                  glass
-                  icon="chevron-left"
-                  label={t("Back")}
-                  onPress={() => setPatternStep(null)}
-                />
-                {patternStep > 0 && (
-                  <Action
-                    glass
-                    label={t("ContinueChord")}
-                    onPress={() => {
-                      setPattern((previous) => {
-                        const next: Record<number, number> = {
-                          0: selected,
-                          ...previous
-                        };
-                        delete next[patternStep];
-                        return next;
-                      });
-                      setPatternStep(null);
-                    }}
-                  />
-                )}
-                {chordChoices}
-              </>
-            ) : (
-              <>
-                <View style={styles.controls}>
-                  <Text style={styles.label}>{t("Metronome")}</Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("Metronome")}
-                    accessibilityState={{
-                      selected: metronome,
-                      disabled: tabOwnsAudio
-                    }}
-                    disabled={tabOwnsAudio}
-                    onPress={() => {
-                      clock.current.linkedMetronome = !metronome;
-                      setMetronome(!metronome);
-                    }}
-                    style={[styles.dockIcon, metronome && styles.selected]}
-                  >
-                    <MaterialCommunityIcons
-                      name="metronome"
-                      size={24}
-                      color={
-                        metronome ? palette.gold.ink : palette.finish.highlight
-                      }
-                    />
-                  </Pressable>
-                </View>
-                <Text style={styles.label}>{t("Tempo")}</Text>
-
-                <View style={styles.controls}>
-                  <Action
-                    glass
-                    label="−"
-                    disabled={tempo <= 40}
-                    onPress={() => {
-                      const value = Math.max(40, tempo - 5);
-                      setTempo(value);
-                      setTempoInput(String(value));
-                    }}
-                  />
-                  <TextInput
-                    accessibilityLabel={t("Tempo")}
-                    style={styles.tempoInput}
-                    keyboardType="number-pad"
-                    selectTextOnFocus
-                    maxLength={3}
-                    value={tempoInput}
-                    onChangeText={(value) => {
-                      const digits = value.replace(/\D/g, "");
-                      setTempoInput(digits);
-                      const bpm = Number(digits);
-                      if (bpm >= 40 && bpm <= 200) setTempo(bpm);
-                    }}
-                    onEndEditing={() => setTempoInput(String(tempo))}
-                  />
-                  <Action
-                    glass
-                    label="+"
-                    disabled={tempo >= 200}
-                    onPress={() => {
-                      const value = Math.min(200, tempo + 5);
-                      setTempo(value);
-                      setTempoInput(String(value));
-                    }}
-                  />
-                </View>
-                <Text style={styles.label}>{t("PatternBeats")}</Text>
-                <View style={styles.controls}>
-                  {[1, 2, 3, 4, 8].map((value) => (
-                    <Action
-                      key={value}
-                      glass
-                      label={String(value)}
-                      selected={beats === value}
-                      onPress={() => setBeats(value)}
-                    />
-                  ))}
-                </View>
-                <Text style={styles.hint}>{t("PatternChangeHint")}</Text>
-                <View style={styles.grid}>
-                  {Array.from({ length: beats * 2 }, (_, slot) => {
-                    const marker =
-                      pattern?.[slot] ?? (slot === 0 ? selected : undefined);
-                    const label =
-                      marker === undefined ? "·" : (progression[marker] ?? "+");
-                    return (
-                      <Pressable
-                        key={slot}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${Math.floor(slot / 2) + 1}${slot % 2 ? ` ${t("BeatAnd")}` : ""}: ${marker === undefined ? t("ContinueChord") : label}`}
-                        style={[
-                          styles.patternSlot,
-                          marker !== undefined && styles.shapeSelected
-                        ]}
-                        onPress={() => {
-                          setPlaying(false);
-                          setPatternStep(slot);
-                        }}
-                      >
-                        <Text style={styles.position}>
-                          {slot % 2 ? t("BeatAnd") : String(slot / 2 + 1)}
-                        </Text>
-                        <Text style={styles.slotChord}>{label}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-                {pattern && (
-                  <Action
-                    glass
-                    label={t("ClearPatternChanges")}
-                    onPress={() => setPattern(null)}
-                  />
-                )}
-              </>
-            )}
+            <View style={styles.controls}>
+              <Action
+                glass
+                label="−"
+                disabled={tempo <= 40}
+                onPress={() => stepTempo(-5)}
+              />
+              <TextInput
+                accessibilityLabel={t("Tempo")}
+                style={styles.tempoInput}
+                keyboardType="number-pad"
+                selectTextOnFocus
+                maxLength={3}
+                value={tempoInput}
+                onChangeText={(value) => {
+                  const digits = value.replace(/\D/g, "");
+                  setTempoInput(digits);
+                  const bpm = Number(digits);
+                  if (bpm >= 40 && bpm <= 200) setTempo(bpm);
+                }}
+                onEndEditing={() => setTempoInput(String(tempo))}
+              />
+              <Action
+                glass
+                label="+"
+                disabled={tempo >= 200}
+                onPress={() => stepTempo(5)}
+              />
+            </View>
           </Sheet>
         )}
       </GuitarSurface>
+      {tabToolsOpen && (
+        <TablaturePanel
+          standalone
+          visible={!tabSession.dialog}
+          onClose={() => setTabToolsOpen(false)}
+          transport={tablature}
+          title={tabSession.song?.title}
+          dirty={tabSession.dirty}
+          expanded={false}
+          onToggle={tabSession.toggle}
+          disabled={!tabSession.draftReady}
+          onOpen={tabSession.open}
+          onSave={tabSession.save}
+          onRecord={() => {
+            setTabToolsOpen(false);
+            tabSession.record();
+          }}
+          onPractice={() => {
+            if (!tabSession.draftReady || tabRecording) return;
+            setTabToolsOpen(false);
+            stopBacking();
+            setPracticeOpen(true);
+          }}
+        />
+      )}
+      {picker && (
+        <View testID="chord-dropdown-overlay" style={styles.dropdownOverlay}>
+          <Pressable
+            accessibilityLabel={t("Close")}
+            onPress={() => setPicker(false)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            testID="chord-dropdown"
+            style={[
+              styles.dropdown,
+              {
+                width: pickerWidth,
+                height: pickerHeight,
+                left: Math.max(
+                  chordPickerMargin,
+                  Math.min(
+                    pickerAnchor.right - pickerWidth,
+                    pickerAnchor.width - pickerWidth - chordPickerMargin
+                  )
+                ),
+                top: Math.max(
+                  insets.top,
+                  Math.min(
+                    pickerAnchor.top,
+                    pickerAnchor.height -
+                      insets.bottom -
+                      pickerHeight -
+                      chordPickerMargin
+                  )
+                )
+              }
+            ]}
+          >
+            {showScaleHeader && (
+              <View style={styles.scaleHeader}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t(
+                    choosingScale ? "Back" : "PlayChooseScale"
+                  )}
+                  onPress={() => setChoosingScale(!choosingScale)}
+                  style={[styles.dropdownRow, styles.scaleButton]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    style={[styles.dropdownText, styles.scaleButtonText]}
+                  >
+                    {choosingScale || !scaleMode
+                      ? t("PlayChooseScale")
+                      : [firstRoot, t(scaleModeLabels[scaleMode])]
+                          .filter(Boolean)
+                          .join(" · ")}
+                  </Text>
+                  <MaterialCommunityIcons
+                    name={choosingScale ? "chevron-left" : "chevron-right"}
+                    size={18}
+                    color={palette.gold.ink}
+                  />
+                </Pressable>
+                {!choosingScale && scaleMode && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("PlayClearScale")}
+                    onPress={() => setScaleMode(null)}
+                    style={styles.clearScaleButton}
+                  >
+                    <MaterialCommunityIcons
+                      name="close"
+                      size={18}
+                      color={palette.playPanel.highlight}
+                    />
+                  </Pressable>
+                )}
+              </View>
+            )}
+            {dropdownChoices}
+          </View>
+        </View>
+      )}
       {tabSession.dialog && (
         <TablatureLibrary
           mode={tabSession.dialog}
@@ -1652,7 +2080,12 @@ const styles = StyleSheet.create({
     marginVertical: 10
   },
   root: { flex: 1, backgroundColor: palette.paper.background },
-  sideTabs: { position: "absolute", left: 0, width: 54 },
+  sideTabs: {
+    position: "absolute",
+    left: 0,
+    width: 54,
+    gap: 8
+  },
   zoomTools: {
     position: "absolute",
     right: 0,
@@ -1723,9 +2156,11 @@ const styles = StyleSheet.create({
   chordBadge: {
     flex: 1,
     minWidth: 0,
-    minHeight: 88,
+    minHeight: transportPanelHeight,
     flexDirection: "row",
     alignItems: "center",
+    borderRadius: 20,
+    backgroundColor: palette.playPanel.background,
     overflow: "hidden"
   },
   currentChord: {
@@ -1735,14 +2170,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 6,
     paddingHorizontal: 0
-  },
-  currentChordName: {
-    color: palette.finish.highlight,
-    fontSize: 32,
-    fontFamily: Platform.OS === "ios" ? "Georgia" : "serif",
-    flexShrink: 1
   },
   chordArrow: {
     width: 24,
@@ -1756,36 +2184,59 @@ const styles = StyleSheet.create({
     right: 8,
     gap: 10,
     padding: 10,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: palette.playPanel.edge,
-    backgroundColor: palette.colors.transparent,
-    shadowColor: palette.colors.black,
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
     elevation: 6
   },
-  railFinish: { ...StyleSheet.absoluteFillObject, borderRadius: 23 },
   chordRail: {
     minHeight: 44,
     flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    overflow: "hidden"
+    alignItems: "flex-start",
+    borderRadius: 20,
+    backgroundColor: palette.playPanel.background,
+    gap: chordRailGap
   },
-  chords: { gap: 6, alignItems: "center", flexGrow: 1 },
+  chordList: { flex: 1, minWidth: 0 },
+  chordRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: chordRailGap
+  },
+  wrappedChords: { flexWrap: "wrap" },
+  chordRailActions: { alignItems: "center", gap: chordRailGap },
+  inlineChordRailActions: { flexDirection: "row-reverse" },
+  chordRowsToggle: {
+    width: addChordButtonWidth,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  inlineChordRowsToggle: { width: 36 },
   chip: {
-    flex: 1,
+    flexGrow: 0,
+    flexShrink: 0,
     minWidth: 64,
     height: 44,
     borderRadius: 16,
-    borderWidth: 1,
-    borderColor: palette.playPanel.divider,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
   },
+  measureParts: { flexDirection: "row", alignItems: "center", height: "100%" },
+  measurePart: {
+    minWidth: 64,
+    height: "100%",
+    justifyContent: "center"
+  },
+  measureDivider: {
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: palette.playPanel.divider
+  },
+  splitChord: {
+    width: 30,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  activePart: { textDecorationLine: "underline" },
   chipSelect: {
     alignSelf: "stretch",
     flex: 1,
@@ -1811,38 +2262,85 @@ const styles = StyleSheet.create({
   chipText: {
     color: palette.finish.highlight,
     fontSize: 22,
-    fontFamily: Platform.OS === "ios" ? "Georgia" : "serif"
+    fontWeight: "500"
   },
   transportRail: {
-    minHeight: 92,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.playPanel.divider,
+    flexDirection: "row",
+    gap: 8
+  },
+  transportPanel: {
+    width: "47%",
+    minWidth: 150,
+    minHeight: transportPanelHeight,
+    gap: 8
+  },
+  tempoBar: {
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 6,
-    overflow: "hidden"
+    paddingHorizontal: 7,
+    borderRadius: 16,
+    backgroundColor: palette.playPanel.background
   },
-  transportColumn: { gap: 6, alignItems: "center", flexShrink: 0 },
-  transportActions: { gap: 6, alignItems: "center", flexShrink: 0 },
+  metronomeButton: {
+    width: 38,
+    height: 44,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  tempoStep: {
+    width: 28,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  tempoReadout: {
+    flex: 1,
+    alignItems: "center"
+  },
+  tempoValue: {
+    fontSize: 22,
+    fontWeight: "600",
+    color: palette.finish.highlight
+  },
+  tempoUnit: { fontSize: 9, color: palette.finish.highlight },
+  transportActions: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: 20,
+    backgroundColor: palette.playPanel.background
+  },
+  meterButtonText: {
+    color: palette.playPanel.highlight,
+    fontSize: 16,
+    fontWeight: "600"
+  },
+  transportMenuButton: {
+    borderWidth: 1,
+    borderColor: palette.playPanel.edge,
+    backgroundColor: palette.playPanel.surface
+  },
   dockIcon: {
-    width: 44,
+    width: addChordButtonWidth,
     height: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: palette.playPanel.divider,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
+  },
+  recordButton: {
+    borderWidth: 1,
+    borderColor: palette.playPanel.divider
   },
   playButton: {
     width: 44,
     height: 44,
     flexShrink: 0,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: palette.playPanel.highlight,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.playPanel.accent,
@@ -1883,22 +2381,69 @@ const styles = StyleSheet.create({
     borderColor: palette.glass.accent,
     backgroundColor: palette.glass.activeCard
   },
-  patternSlot: {
-    width: "22%",
-    flexGrow: 1,
-    minHeight: 64,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: palette.glass.edge,
-    backgroundColor: palette.glass.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 6
-  },
-  slotChord: { color: palette.glass.ink, fontSize: 19, fontWeight: "600" },
-  hint: { color: palette.glass.muted, fontSize: 13, marginVertical: 10 },
   position: { color: palette.glass.ink, fontSize: 13, marginBottom: 8 },
   label: { color: palette.glass.ink, fontSize: 16 },
-  chordChoices: { gap: 18 },
+  dropdownOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 30,
+    elevation: 30
+  },
+  dropdown: {
+    position: "absolute",
+    borderRadius: 10,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: palette.playPanel.highlight,
+    backgroundColor: palette.playPanel.background,
+    elevation: 12,
+    shadowColor: palette.colors.black,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 }
+  },
+  dropdownRow: {
+    height: chordPickerRowHeight,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: palette.colors.transparent
+  },
+  dropdownRowSelected: {
+    backgroundColor: palette.glass.activeCard,
+    borderColor: palette.playPanel.highlight
+  },
+  meterDropdownRow: { justifyContent: "center" },
+  scaleHeader: {
+    flexDirection: "row",
+    gap: scaleHeaderGap,
+    marginBottom: scaleHeaderGap
+  },
+  scaleButton: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: palette.playPanel.accent,
+    borderRadius: 17
+  },
+  scaleButtonText: {
+    flexShrink: 1,
+    color: palette.gold.ink,
+    fontWeight: "600"
+  },
+  clearScaleButton: {
+    width: chordPickerRowHeight,
+    height: chordPickerRowHeight,
+    borderRadius: chordPickerRowHeight / 2,
+    borderWidth: 1,
+    borderColor: palette.playPanel.edge,
+    backgroundColor: palette.playPanel.surface,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  dropdownText: { color: palette.finish.highlight, fontSize: 16 },
+  dropdownNotes: { flex: 1 },
+  dropdownList: { flexDirection: "row", flexWrap: "wrap" },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 10 }
 });

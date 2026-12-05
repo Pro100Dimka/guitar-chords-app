@@ -10,8 +10,8 @@ export function movedChordIndex(
   return index;
 }
 
-export function reorderChords(
-  chords: string[],
+export function reorderChords<T>(
+  chords: T[],
   selected: number,
   pattern: Record<number, number> | null,
   from: number,
@@ -39,18 +39,27 @@ export function reorderChords(
   };
 }
 
+type ChordFrame = { x: number; y: number; width: number; height: number };
+
 export function chordDropIndex(
-  centers: number[],
+  frames: ChordFrame[],
   from: number,
-  translation: number
+  translation: { x: number; y: number }
 ) {
-  const x = centers[from] + translation;
+  const start = frames[from];
+  if (!start) return from;
+  const x = start.x + start.width / 2 + translation.x;
+  const y = start.y + start.height / 2 + translation.y;
   let target = from;
-  let distance = Math.abs(translation);
-  centers.forEach((center, index) => {
-    if (Math.abs(center - x) < distance) {
+  let rowDistance = Math.abs(translation.y);
+  let columnDistance = Math.abs(translation.x);
+  frames.forEach((frame, index) => {
+    const dy = Math.abs(frame.y + frame.height / 2 - y);
+    const dx = Math.abs(frame.x + frame.width / 2 - x);
+    if (dy < rowDistance || (dy === rowDistance && dx < columnDistance)) {
       target = index;
-      distance = Math.abs(center - x);
+      rowDistance = dy;
+      columnDistance = dx;
     }
   });
   return target;

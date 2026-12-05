@@ -18,6 +18,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
+import { TablatureBar } from "../src/screens/play/tablature-panel";
+import { emptyTablature } from "../src/components/tablature";
 import Editor from "../src/screens/create-song-chords";
 import Menu from "../src/screens/song/header-modal";
 import SongRecorder from "../src/screens/song/recorder";
@@ -1432,6 +1434,34 @@ test("bar-delimited edge chords remain clickable in the displayed key", async ()
   ]);
 });
 
+test("the song screen renders compact saved tab text as notation", async () => {
+  const { usePreferences } = require("../src/components/preferences");
+  const tablature = {
+    ...emptyTablature(),
+    barCount: 2,
+    notes: [{ string: 5, fret: 1, tick: 0, duration: 24 }]
+  };
+  usePreferences.getState().updateSong(1, { tablature });
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    {
+      id: 1,
+      title: "Tabs",
+      content: "TAB · 80 BPM · 4/4\n\n1\n♪ e1@1=1/4\n\n2"
+    }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  expect(screen!.root.findByType(TablatureBar).props).toMatchObject({
+    barCount: 2,
+    notation: true,
+    readOnly: true
+  });
+  expect(
+    screen!.root.findAllByProps({ testID: "song-lyric-row" })
+  ).toHaveLength(0);
+});
+
 test("the song screen transposes chord and lyric rows together", async () => {
   const { usePreferences } = require("../src/components/preferences");
   usePreferences.getState().updateSong(1, { transpose: 1, capo: 0 });
@@ -1987,10 +2017,11 @@ test.each([
         lastPosition: -1,
         window: { ReactNativeWebView: { postMessage: jest.fn() } },
         arrangements: [],
+        chordBeats: [],
         bar: 0,
         slot: 0,
-        patternStep: 0,
-        planKey: "",
+        patternSlot: 0,
+        previousPattern: null,
         scheduled: [],
         count,
         timer: 0,

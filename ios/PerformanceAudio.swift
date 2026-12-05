@@ -14,6 +14,35 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var preparedSizes: [String: Int] = [:]
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
     private var stringSessionActive = false
+    private var bassImpact: UIImpactFeedbackGenerator?
+    private var trebleImpact: UIImpactFeedbackGenerator?
+    private var lastGuitarImpact: TimeInterval = -.infinity
+
+    @objc func prepareGuitarHaptics() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.bassImpact == nil { self.bassImpact = UIImpactFeedbackGenerator(style: .soft) }
+            if self.trebleImpact == nil { self.trebleImpact = UIImpactFeedbackGenerator(style: .rigid) }
+            self.bassImpact?.prepare()
+            self.trebleImpact?.prepare()
+        }
+    }
+
+    private func guitarImpact(_ index: Int) {
+        let attack = ProcessInfo.processInfo.systemUptime
+        // String attacks are serialized on control. Keep dense strokes out of
+        // the main queue before dispatching work to the feedback generator.
+        guard attack - lastGuitarImpact >= 0.045 else { return }
+        lastGuitarImpact = attack
+        DispatchQueue.main.async { [weak self] in
+            guard let self, UIApplication.shared.applicationState == .active,
+                  ProcessInfo.processInfo.systemUptime - attack < 0.04 else { return }
+            let bass = index < 3
+            let generator = bass ? self.bassImpact : self.trebleImpact
+            generator?.impactOccurred(intensity: bass ? 0.62 : 0.34)
+            generator?.prepare()
+        }
+    }
     private var metronomeEngine: AVAudioEngine?
     private var metronomeNode: AVAudioPlayerNode?
     private var beatEngine: AVAudioEngine?
@@ -510,6 +539,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
     }
     @objc func playGuitarString(_ key: String, index: Int) {
+        attackGuitarString(key, index: index, haptics: false)
+    }
+    @objc func pluckGuitarString(_ key: String, index: Int) {
+        attackGuitarString(key, index: index, haptics: true)
+    }
+    private func attackGuitarString(_ key: String, index: Int, haptics: Bool) {
         guard canPlayInstrument, recorder == nil, (0..<6).contains(index), let audio = preparedStrings[key] else { return }
         if !stringSessionActive {
             let session = AVAudioSession.sharedInstance()
@@ -535,7 +570,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         // can release it. Only the old voice's fade cleanup is deferred.
         audio.currentTime = 0
         audio.setVolume(0.22, fadeDuration: 0)
-        if !audio.play() {
+        if audio.play() {
+            if haptics { guitarImpact(index) }
+        } else {
             do {
                 let session = AVAudioSession.sharedInstance()
                 if session.category != .playAndRecord {
@@ -543,7 +580,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 }
                 try session.setActive(true)
                 stringSessionActive = true
-                if !audio.play() { stringSessionActive = false }
+                if audio.play() {
+                    if haptics { guitarImpact(index) }
+                } else { stringSessionActive = false }
             } catch { stringSessionActive = false }
         }
     }

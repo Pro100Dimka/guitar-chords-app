@@ -1,15 +1,42 @@
 /* global __DEV__ */
 import { NativeModules, Platform, TurboModuleRegistry } from "react-native";
+import {
+  errorCodes,
+  isErrorWithCode,
+  pick,
+  types
+} from "@react-native-documents/picker";
+import { FileSystem } from "react-native-file-access";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
 import { theoryChordDraft } from "./chord-theory";
 import {
   inferSongAccompanimentAsync,
+  recoverRecurringChordChanges,
+  refineChordChangesNearEstimatedWords,
+  supplementSongAccompaniment,
   type SongAccompaniment
 } from "./song-accompaniment";
 import { allRhythms } from "./accompaniment-patterns";
-import { transcribeSelectedSong } from "./song-lyrics-service";
+import { lookupRecordingLyrics } from "./song-autofill/lyrics";
+import {
+  completeLyricsFromReferences,
+  compressedLyricClipStart,
+  lyricSearchIdentity,
+  openingTimingClipStart,
+  reanchorEstimatedLyricPrefix,
+  realignCompressedLyrics,
+  refineOpeningBoundaryWord,
+  refineEstimatedLyricTiming,
+  refineStretchedLineTiming,
+  stretchedLineTimingClip
+} from "./song-lyrics-reference";
+import {
+  songLyricsLanguageHint,
+  transcribeSelectedSong,
+  transcribeTimingClip
+} from "./song-lyrics-service";
 import {
   decodeLyricWords,
   lyricChordContent,
@@ -35,6 +62,7 @@ export interface LocalSongChords {
   duration: number;
   segments: ChordSegment[];
   key?: string | null;
+  tempo?: number;
   observedSegments?: ChordSegment[];
   accompaniment?: SongAccompaniment;
   lyricWords?: LyricWord[];
@@ -45,6 +73,7 @@ interface SelectedSong {
   uri: string;
   title: string;
   artist: string;
+  fileName?: string;
 }
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
@@ -54,15 +83,37 @@ interface MusicPicker {
 }
 interface Analyzer {
   analyzeFile(uri: string): Promise<unknown>;
+  transcriptionClip?(uri: string, start: number): Promise<string>;
   cancel(): Promise<void>;
 }
 const picker = () => NativeModules.LocalMusicPicker as MusicPicker | undefined;
 const analyzer = () =>
   NativeModules.OfflineChordAnalysis as Analyzer | undefined;
 export const localSongChordsSupported = () =>
-  Platform.OS === "ios" &&
-  typeof picker()?.pickSong === "function" &&
+  (Platform.OS === "android" ||
+    (Platform.OS === "ios" && typeof picker()?.pickSong === "function")) &&
   typeof analyzer()?.analyzeFile === "function";
+
+async function pickAndroidSong(): Promise<SelectedSong> {
+  try {
+    const [file] = await pick({
+      type: [types.audio],
+      allowMultiSelection: false
+    });
+    if (!file) throw new Error("MusicSongUnavailable");
+    return {
+      token: file.uri,
+      uri: file.uri,
+      title: (file.name ?? "").replace(/\.[^.]+$/, ""),
+      artist: "",
+      fileName: file.name ?? undefined
+    };
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED)
+      throw new Error("Cancelled");
+    throw error;
+  }
+}
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -117,6 +168,57 @@ export function decodeLocalChords(
   return { duration, segments, key };
 }
 
+async function recognizeAccompaniment(
+  raw: unknown,
+  result: ReturnType<typeof decodeLocalChords>,
+  segments: ChordSegment[],
+  cancelled: () => boolean
+): Promise<SongAccompaniment | undefined> {
+  if (!record(raw)) return;
+  let guitar: Record<string, unknown> | undefined;
+  let alternate = result.segments;
+  if (record(raw.guitarEvidence)) {
+    try {
+      const decoded = decodeLocalChords(raw.guitarEvidence);
+      if (Math.abs(decoded.duration - result.duration) <= 0.08) {
+        guitar = raw.guitarEvidence;
+        alternate = theoryChordDraft(decoded.segments, decoded.key ?? null);
+      }
+    } catch {
+      // An optional guitar track must not invalidate the song import.
+    }
+  }
+  const evidence = guitar
+    ? {
+        tempo: raw.tempo,
+        noteEvents: guitar.noteEvents,
+        noteEventsVersion: guitar.noteEventsVersion,
+        noteEventsTruncated: guitar.noteEventsTruncated
+      }
+    : raw;
+  const primary = await inferSongAccompanimentAsync(
+    { ...evidence, segments },
+    result.duration,
+    cancelled
+  );
+  if (
+    !primary ||
+    (!guitar &&
+      !segments.some(
+        (segment, index) => segment.chord !== alternate[index]?.chord
+      ))
+  )
+    return primary;
+  return supplementSongAccompaniment(
+    primary,
+    await inferSongAccompanimentAsync(
+      { ...evidence, segments: alternate },
+      result.duration,
+      cancelled
+    )
+  );
+}
+
 let active: { cancelled: boolean; controller?: AbortController } | undefined;
 let cancelling: Promise<void> | undefined;
 export const localChordError = (error: unknown): string =>
@@ -133,43 +235,205 @@ export async function recognizeLocalSong(
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
   const job = { cancelled: false, controller: new AbortController() };
-  const source = picker()!;
+  const source = Platform.OS === "ios" ? picker() : undefined;
   const engine = analyzer()!;
   active = job;
   let selected: SelectedSong | undefined;
+  const temporaryClips: string[] = [];
   try {
     onPhase("selecting");
-    selected = await source.pickSong();
+    selected = await (source ? source.pickSong() : pickAndroidSong());
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
       typeof selected.token !== "string" ||
       !selected.token ||
       typeof selected.uri !== "string" ||
-      !selected.uri.startsWith("file://") ||
+      (!selected.uri.startsWith("file://") &&
+        !(
+          Platform.OS === "android" && selected.uri.startsWith("content://")
+        )) ||
       typeof selected.title !== "string" ||
       typeof selected.artist !== "string"
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
-    const raw = await engine.analyzeFile(selected.uri);
-    const result = decodeLocalChords(raw);
+    const analysis = engine.analyzeFile(selected.uri).then((nativeResult) => {
+      const raw: unknown =
+        typeof nativeResult === "string"
+          ? JSON.parse(nativeResult)
+          : nativeResult;
+      return { raw, result: decodeLocalChords(raw) };
+    });
+    const duration = uploadAudio
+      ? analysis.then(({ result }) => result.duration)
+      : undefined;
+    // The duration is needed to validate timestamps, after the upload.
+    void duration?.catch(() => {});
+    const language = songLyricsLanguageHint(selected.title, selected.artist);
+    const timingEvidence = new Map<number, LyricWord[]>();
+    const clipFor = source?.transcriptionClip
+      ? (start: number) => source.transcriptionClip!(selected!.token, start)
+      : engine.transcriptionClip
+        ? async (start: number) => {
+            const clip = await engine.transcriptionClip!(selected!.uri, start);
+            temporaryClips.push(clip);
+            return clip;
+          }
+        : undefined;
+    const transcription = duration
+      ? transcribeSelectedSong(
+          selected.uri,
+          duration,
+          job.controller.signal,
+          clipFor,
+          selected.fileName,
+          language,
+          (start, words) => timingEvidence.set(start, words)
+        )
+      : undefined;
+    void transcription?.catch(() => {});
+    const { raw, result } = await analysis;
     if (job.cancelled) throw new Error("Cancelled");
-    const segments = theoryChordDraft(result.segments, result.key ?? null);
+    let segments = recoverRecurringChordChanges(
+      raw,
+      theoryChordDraft(result.segments, result.key ?? null),
+      result.duration
+    );
     let lyricWords: LyricWord[] | undefined;
     let lyricsError: LocalLyricsError | undefined;
-    if (uploadAudio) {
+    if (transcription) {
       onPhase("transcribing");
       try {
-        lyricWords = await transcribeSelectedSong(
-          selected.uri,
-          result.duration,
-          job.controller.signal,
-          source.transcriptionClip
-            ? (start) => source.transcriptionClip!(selected!.token, start)
-            : undefined
-        );
+        lyricWords = await transcription;
         if (!lyricWords.length) lyricsError = "LyricsUnavailable";
+        else if (lyricWords.length >= 16) {
+          const identity = lyricSearchIdentity(selected.title, selected.artist);
+          const recordingWords = lyricWords;
+          const references = await lookupRecordingLyrics(
+            identity.title,
+            identity.artist,
+            job.controller.signal
+          );
+          lyricWords = completeLyricsFromReferences(
+            lyricWords,
+            references,
+            result.duration
+          );
+          segments = refineChordChangesNearEstimatedWords(
+            raw,
+            segments,
+            lyricWords,
+            result.duration
+          );
+          if (clipFor) {
+            const changes = segments.filter(
+              (segment, index) =>
+                segment.chord !== "N" &&
+                segment.chord !== segments[index - 1]?.chord
+            );
+            const priority = new Map<number, number>();
+            const openingClip = openingTimingClipStart(lyricWords);
+            if (openingClip !== undefined)
+              priority.set(openingClip, Number.POSITIVE_INFINITY);
+            if (
+              lyricWords.filter(
+                (word) => word.start < 15 && word.timingEstimated
+              ).length >= 3
+            )
+              priority.set(0, Number.POSITIVE_INFINITY);
+            const compressedClip = compressedLyricClipStart(lyricWords);
+            if (compressedClip !== undefined)
+              priority.set(compressedClip, Number.POSITIVE_INFINITY);
+            const stretchedLine = stretchedLineTimingClip(lyricWords);
+            if (stretchedLine)
+              priority.set(stretchedLine.start, Number.POSITIVE_INFINITY);
+            for (const word of lyricWords) {
+              if (
+                !word.timingEstimated ||
+                !changes.some(
+                  ({ start }) =>
+                    start >= word.start - 0.25 && start <= word.end + 0.25
+                )
+              )
+                continue;
+              const start = Math.max(0, Math.floor(word.start / 12) * 12 - 1);
+              priority.set(start, (priority.get(start) ?? 0) + 1);
+            }
+            const windows = [...priority]
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 4);
+            const changeTimes = changes.map(({ start }) => start);
+            for (let index = 0; index < windows.length; index += 2) {
+              if (job.cancelled) break;
+              const batch = windows.slice(index, index + 2);
+              let exported = Promise.resolve();
+              // Keep native exports serial while two independent uploads run
+              // concurrently. Apply evidence in the original priority order.
+              const results = await Promise.allSettled(
+                batch.map(([start]) => {
+                  const existing = timingEvidence.get(start);
+                  if (existing) return Promise.resolve(existing);
+                  const clip = exported.then(() => {
+                    if (job.cancelled) throw new Error("Cancelled");
+                    return clipFor(start);
+                  });
+                  exported = clip.then(
+                    () => {},
+                    () => {}
+                  );
+                  return clip.then((uri) =>
+                    transcribeTimingClip(
+                      uri,
+                      start,
+                      result.duration,
+                      job.controller.signal,
+                      language
+                    )
+                  );
+                })
+              );
+              if (job.cancelled) break;
+              for (const [offset, item] of results.entries()) {
+                if (item.status !== "fulfilled") continue;
+                const evidence = item.value;
+                if (stretchedLine && batch[offset][0] === stretchedLine.start)
+                  lyricWords = refineStretchedLineTiming(
+                    lyricWords,
+                    evidence,
+                    stretchedLine.index
+                  );
+                if (batch[offset][0] === compressedClip)
+                  lyricWords = realignCompressedLyrics(
+                    lyricWords,
+                    recordingWords,
+                    evidence,
+                    references,
+                    result.duration,
+                    compressedClip
+                  );
+                if (batch[offset][0] === openingClip)
+                  lyricWords = refineOpeningBoundaryWord(lyricWords, evidence);
+                if (batch[offset][0] === 0)
+                  lyricWords = reanchorEstimatedLyricPrefix(
+                    lyricWords,
+                    evidence
+                  );
+                lyricWords = refineEstimatedLyricTiming(
+                  lyricWords,
+                  evidence,
+                  recordingWords,
+                  changeTimes
+                );
+              }
+              // Keep recovered timing and avoid starting another batch when
+              // a request fails or the service runs out of quota.
+              if (results.some((item) => item.status === "rejected")) {
+                break;
+              }
+            }
+          }
+        }
       } catch (error) {
         if (job.cancelled) throw new Error("Cancelled");
         const code = localChordError(error);
@@ -182,11 +446,13 @@ export async function recognizeLocalSong(
     if (job.cancelled) throw new Error("Cancelled");
     return {
       ...result,
+      tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
-      accompaniment: await inferSongAccompanimentAsync(
-        { ...(record(raw) ? raw : {}), segments },
-        result.duration,
+      accompaniment: await recognizeAccompaniment(
+        raw,
+        result,
+        segments,
         () => job.cancelled
       ),
       segments,
@@ -197,9 +463,13 @@ export async function recognizeLocalSong(
       artist: selected.artist.slice(0, songFieldLimits.band_name)
     };
   } finally {
+    job.controller.abort();
     try {
+      await Promise.all(
+        temporaryClips.map((uri) => FileSystem.unlink(uri).catch(() => {}))
+      );
       if (typeof selected?.token === "string")
-        source.releaseSong(selected.token);
+        source?.releaseSong(selected.token);
     } finally {
       if (active === job) active = undefined;
     }
@@ -229,38 +499,95 @@ export function cancelLocalSong(): Promise<void> {
 export function localChordDraft(
   result: LocalSongChords,
   fallbackTitle: string,
-  partLabel = "Part"
+  partLabel = "Part",
+  introLabel = "Intro"
 ): Partial<FormValues> {
-  const contentFor = (start: number, end: number) =>
-    lyricChordContent(result.segments, result.lyricWords ?? [], start, end);
-  let content = contentFor(0, result.duration);
+  const segments: ChordSegment[] = [];
+  for (const segment of result.segments) {
+    const previous = segments.at(-1);
+    if (
+      previous &&
+      previous.chord === segment.chord &&
+      Math.abs(previous.end - segment.start) < 0.001
+    ) {
+      previous.end = segment.end;
+    } else segments.push({ ...segment });
+  }
+  const accompaniment = result.accompaniment;
+  const tempo = accompaniment?.tempo ?? result.tempo;
+  const transcript = result.lyricWords ?? [];
+  const [leadingWord, followingWord] = transcript;
+  // The full-song transcription can emit an isolated "music" cue at zero.
+  const words =
+    leadingWord &&
+    followingWord &&
+    leadingWord.start < 0.5 &&
+    leadingWord.end < 1 &&
+    followingWord.start - leadingWord.end >= 2 &&
+    /^(?:music|музыка|музика)[.!]?$/iu.test(leadingWord.word.trim())
+      ? transcript.slice(1)
+      : transcript;
+  const firstChord = segments.find(({ chord }) => chord !== "N");
+  const firstWord = words[0];
+  const introEnd =
+    firstChord &&
+    firstWord &&
+    !firstWord.timingEstimated &&
+    firstWord.start - firstChord.start >= 2
+      ? firstWord.start
+      : undefined;
+  const cues: { chord: string; start: number; end: number }[] = [];
+  const contentFor = (start: number, end: number) => {
+    for (const segment of segments) {
+      if (segment.start < end && segment.end > start && segment.chord !== "N")
+        cues.push({
+          chord: segment.chord,
+          start: Math.max(start, segment.start),
+          end: Math.min(end, segment.end)
+        });
+    }
+    return lyricChordContent(segments, words, start, end);
+  };
+  let content: string;
   let rhythm: FormValues["rhythm"];
-  if (result.accompaniment?.sections.length) {
-    rhythm = {
-      strum: "",
-      strumMeter: 4,
-      strumDivision: 2,
-      strumPreset: "",
-      rhythmSections: {}
-    };
+  if (accompaniment?.sections.length || introEnd !== undefined) {
+    if (accompaniment?.sections.length)
+      rhythm = {
+        strum: "",
+        strumMeter: 4,
+        strumDivision: 2,
+        strumPreset: "",
+        rhythmSections: {}
+      };
     const boundaries = [
       ...new Set([
         0,
         result.duration,
-        ...result.accompaniment.sections.flatMap((s) => [s.start, s.end])
+        ...(introEnd === undefined ? [] : [introEnd]),
+        ...(accompaniment?.sections ?? []).flatMap((section) => [
+          section.start,
+          section.end
+        ])
       ])
     ].sort((a, b) => a - b);
+    let introPart = 0;
+    let vocalPart = 0;
     content = boundaries
       .slice(0, -1)
       .map((start, index) => {
         const end = boundaries[index + 1];
-        const section = result.accompaniment!.sections.find(
+        const section = accompaniment?.sections.find(
           (s) => start >= s.start && start < s.end
         );
         const preset = allRhythms.find((p) => p.id === section?.preset);
-        const title = `${partLabel} ${index + 1}`;
-        if (preset)
-          rhythm!.rhythmSections[
+        const title =
+          introEnd !== undefined && start < introEnd
+            ? ++introPart === 1
+              ? introLabel
+              : `${introLabel} ${introPart}`
+            : `${partLabel} ${++vocalPart}`;
+        if (preset && rhythm)
+          rhythm.rhythmSections[
             title.normalize("NFKC").toLowerCase().replace(/\s+/g, " ")
           ] = {
             strum: preset.pattern,
@@ -271,14 +598,26 @@ export function localChordDraft(
         return `{start_of_verse:${title}}\n` + contentFor(start, end);
       })
       .join("\n\n");
-  }
+  } else content = contentFor(0, result.duration);
+  const chordTiming =
+    tempo && tempo >= 40 && tempo <= 200 && cues.length
+      ? {
+          tempo,
+          cues: cues.map((cue, index) => ({
+            chord: cue.chord,
+            beats:
+              (((cues[index + 1]?.start ?? cue.end) - cue.start) * tempo) / 60
+          }))
+        }
+      : undefined;
   if (content.length > songFieldLimits.content)
     throw new Error("ChordChartTooLarge");
   return {
     ...initialValues,
     title: result.title.trim() || fallbackTitle,
     content,
-    ...(rhythm ? { rhythm, tempo: result.accompaniment!.tempo } : {}),
+    ...(rhythm ? { rhythm } : {}),
+    ...(chordTiming ? { chordTiming, tempo } : {}),
     fk_band: {
       id: "",
       name: result.artist,
@@ -322,15 +661,21 @@ export async function recognizeDevSong(
     const raw: unknown = await response.json();
     const result = decodeLocalChords(raw);
     if (job.cancelled) throw new Error("Cancelled");
-    const segments = theoryChordDraft(result.segments, result.key ?? null);
+    const segments = recoverRecurringChordChanges(
+      raw,
+      theoryChordDraft(result.segments, result.key ?? null),
+      result.duration
+    );
     return {
       ...result,
+      tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),
-      accompaniment: await inferSongAccompanimentAsync(
-        { ...(record(raw) ? raw : {}), segments },
-        result.duration,
+      accompaniment: await recognizeAccompaniment(
+        raw,
+        result,
+        segments,
         () => job.cancelled
       ),
       segments,

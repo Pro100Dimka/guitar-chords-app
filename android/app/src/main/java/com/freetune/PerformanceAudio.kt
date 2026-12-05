@@ -13,6 +13,13 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import com.facebook.react.bridge.*
 import com.facebook.react.common.LifecycleState
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -38,6 +45,18 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private var metronome: AudioTrack? = null
     private val metronomeBeats = mutableMapOf<Int, AudioTrack>()
     private val guitarStrings = mutableMapOf<Int, GuitarVoice>()
+    private var lastGuitarAttack = -100L
+    private var lastGuitarImpact = -100L
+    private val guitarVibrator: Vibrator? by lazy {
+        if (Build.VERSION.SDK_INT >= 31) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            context.getSystemService(Vibrator::class.java)
+        }
+    }
+    private val guitarTouchAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+        .build()
     private val instrumentSampleRate = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
         .takeIf { it in 8000..192000 } ?: 22050
     private val guitarMixer = GuitarMixer(instrumentSampleRate,
@@ -431,6 +450,12 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } } catch (_: RejectedExecutionException) { promise.resolve(false) }
     }
     @ReactMethod @Synchronized fun playGuitarString(key: String, index: Int) {
+        attackGuitarString(key, index, false)
+    }
+    @ReactMethod @Synchronized fun pluckGuitarString(key: String, index: Int) {
+        attackGuitarString(key, index, true)
+    }
+    private fun attackGuitarString(key: String, index: Int, haptics: Boolean) {
         if (!instrumentPlaybackActive || recorder != null || index !in 0..5) return
         val bytes = guitarPcm[key] ?: return
         val voice = try { preparedGuitars.remove(key) ?: guitarTrack(bytes) } catch (_: Exception) { return }
@@ -440,7 +465,47 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             guitarStrings[index] = voice
             voice.play()
         } catch (_: Exception) { guitarStrings.remove(index); voice.release(); return }
+        if (haptics) guitarImpact(index)
         replenishGuitar(key, bytes)
+    }
+    private fun guitarImpact(index: Int) {
+        val attack = SystemClock.uptimeMillis()
+        if (attack - lastGuitarAttack < 50L) return
+        val view = context.currentActivity?.window?.decorView ?: return
+        lastGuitarAttack = attack
+        view.post {
+            if (!view.hasWindowFocus() || SystemClock.uptimeMillis() - attack >= 40L) return@post
+            if (Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return@post
+            val vibrator = guitarVibrator ?: return@post
+            if (!vibrator.hasVibrator()) return@post
+            val needsPulse = Build.VERSION.SDK_INT >= 30 && !vibrator.hasAmplitudeControl() &&
+                vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_TICK) != Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+            val effect = if (Build.VERSION.SDK_INT >= 34) {
+                if (index < 3) HapticFeedbackConstants.SEGMENT_TICK
+                else HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+            } else {
+                if (index < 3) HapticFeedbackConstants.KEYBOARD_TAP
+                else HapticFeedbackConstants.CLOCK_TICK
+            }
+            val now = SystemClock.uptimeMillis()
+            // UI dispatch can bunch together otherwise well-spaced audio events.
+            val minimumSpacing = if (needsPulse) 78L else 50L
+            if (now - attack >= 40L || now - lastGuitarImpact < minimumSpacing) return@post
+            lastGuitarImpact = now
+            if (!needsPulse && view.performHapticFeedback(effect)) return@post
+            // Coin motors need time to spin up before a pulse can be felt.
+            val duration = if (index < 3) 46L else 34L
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vibrator.vibrate(
+                        VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE),
+                        guitarTouchAttributes
+                    )
+                } else {
+                    vibrator.vibrate(duration, guitarTouchAttributes)
+                }
+            }
+        }
     }
     @Synchronized private fun replenishGuitar(key: String, bytes: ByteArray) {
         if (invalidated || !preparingGuitars.add(key)) return

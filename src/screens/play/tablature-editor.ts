@@ -1,8 +1,11 @@
+import { selectedChordShape } from "../../components/acoustic-player";
+import { scoreRoot } from "../../components/tablature-score";
 import {
   normalizeTablature,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
   TAB_TICKS_PER_BEAT,
+  TAB_TUNING,
   tabBarTicks,
   tabNoteDuration,
   roundTabTick,
@@ -104,6 +107,76 @@ export function putTabNote(
   return result({ ...tab, notes: [...notes, note] });
 }
 
+export function scoreChordFrets(
+  name: string,
+  tuning: readonly number[] = TAB_TUNING
+) {
+  let frets: (number | null)[] | undefined = selectedChordShape(name)?.frets;
+  if (name.endsWith("4") && !name.endsWith("sus4")) {
+    const root = scoreRoot(name.slice(0, -1));
+    const fret = (root - (tuning[0] % 12) + 12) % 12;
+    const fourth = tuning[0] + fret + 5;
+    const nextFret = fourth - tuning[1];
+    frets =
+      nextFret >= 0 ? [fret, nextFret, null, null, null, null] : undefined;
+  } else if (frets && tuning !== TAB_TUNING) {
+    frets = frets.map((fret, string) =>
+      fret === null ? null : fret + TAB_TUNING[string] - tuning[string]
+    );
+  }
+  return frets?.some((fret) => fret !== null && (fret < 0 || fret > 24))
+    ? undefined
+    : frets;
+}
+
+export function putScoreEvents(
+  tab: Tablature,
+  notes: TabNote[],
+  chord?: string
+): TabEditResult {
+  if (!notes.length) return { error: "TabEditLimit" };
+  const collision = notes.some((note) =>
+    tab.notes.some(
+      (entry) =>
+        entry.string === note.string &&
+        entry.tick < tabTickEnd(note.tick, tabNoteDuration(note)) &&
+        note.tick < tabTickEnd(entry.tick, tabNoteDuration(entry))
+    )
+  );
+  if (collision) return { error: "TabNoteCollision" };
+  const rests = notes.reduce((remaining, note) => {
+    const end = tabTickEnd(note.tick, tabNoteDuration(note));
+    return remaining.flatMap((rest) => {
+      const restEnd = tabTickEnd(rest.tick, rest.duration);
+      if (restEnd <= note.tick || rest.tick >= end) return [rest];
+      return [
+        ...(rest.tick < note.tick
+          ? [{ ...rest, duration: roundTabTick(note.tick - rest.tick) }]
+          : []),
+        ...(restEnd > end
+          ? [{ tick: end, duration: roundTabTick(restEnd - end) }]
+          : [])
+      ];
+    });
+  }, tab.rests ?? []);
+  return result({
+    ...tab,
+    version: 3,
+    notes: [...tab.notes, ...notes],
+    ...(tab.rests ? { rests } : {}),
+    ...(chord
+      ? {
+          chords: [
+            ...(tab.chords ?? []).filter(
+              (entry) => entry.tick !== notes[0].tick
+            ),
+            { tick: notes[0].tick, name: chord }
+          ].sort((left, right) => left.tick - right.tick)
+        }
+      : {})
+  });
+}
+
 export function putTabRest(
   tab: Tablature,
   rest: TabRest,
@@ -124,9 +197,23 @@ export function changeTabMeter(
 ): TabEditResult {
   const previousLength = tablatureLength(tab);
   const next = { ...tab, beatsPerBar, beatUnit };
+  const oldTicks = tabBarTicks(tab);
+  const newTicks = tabBarTicks(next);
+  const repeats = tab.repeats?.map(({ startBar, endBar }) => ({
+    startBar: Math.floor((startBar * oldTicks) / newTicks),
+    endBar: Math.ceil(((endBar + 1) * oldTicks) / newTicks) - 1
+  }));
+  if (
+    repeats?.some(
+      (repeat, index) =>
+        index > 0 && repeat.startBar <= repeats[index - 1].endBar
+    )
+  )
+    return { error: "TabRepeatOverlap" };
   return result({
     ...next,
-    barCount: Math.ceil(previousLength / tabBarTicks(next))
+    barCount: Math.ceil(previousLength / newTicks),
+    repeats
   });
 }
 
@@ -184,6 +271,13 @@ export function insertTabBar(
   return result({
     ...tab,
     barCount: count + 1,
+    repeats: tab.repeats?.map(({ startBar, endBar }) => ({
+      startBar: startBar + Number(bar <= startBar),
+      endBar: endBar + Number(bar <= endBar)
+    })),
+    chords: tab.chords?.map((chord) =>
+      chord.tick >= start ? { ...chord, tick: chord.tick + ticks } : chord
+    ),
     notes: [
       ...tab.notes.map((note) =>
         note.tick >= start
@@ -219,6 +313,17 @@ export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
   return result({
     ...tab,
     barCount: Math.max(1, count - 1),
+    repeats: tab.repeats
+      ?.filter(({ startBar, endBar }) => startBar !== bar || endBar !== bar)
+      .map(({ startBar, endBar }) => ({
+        startBar: startBar - Number(bar < startBar),
+        endBar: endBar - Number(bar <= endBar)
+      })),
+    chords: tab.chords
+      ?.filter(({ tick }) => tick < start || tick >= end)
+      .map((chord) =>
+        chord.tick >= end ? { ...chord, tick: chord.tick - ticks } : chord
+      ),
     notes: tab.notes
       .filter((note) => note.tick < start || note.tick >= end)
       .map((note) =>

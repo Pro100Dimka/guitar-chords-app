@@ -51,9 +51,11 @@ export function TablaturePractice({
   const [size, setSize] = useState(1);
   const [laidOut, setLaidOut] = useState(false);
   const { tab, status, practice, countIn, range } = transport;
-  const tick = useTablaturePosition(transport);
   const scale = sizes[size] * (landscape ? 0.8 : 1) * fontScale;
   const barTicks = tabBarTicks(tab);
+  const playbackBar = useTablaturePosition(transport, (tick) =>
+    Math.floor(tick / barTicks)
+  );
   const length = useMemo(() => tablatureLength(tab), [tab]);
   const bars = Math.max(1, Math.ceil(length / barTicks));
   const barWidth = useMemo(
@@ -70,10 +72,7 @@ export function TablaturePractice({
     1,
     Math.min(4, Math.floor((width - (landscape ? 124 : 0) - 20) / barWidth))
   );
-  const currentBar = Math.max(
-    0,
-    Math.min(bars - 1, Math.floor(tick / barTicks))
-  );
+  const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
   const rows = useMemo(
     () =>
       Array.from({ length: Math.ceil(bars / columns) }, (_, row) =>
@@ -279,7 +278,6 @@ export function TablaturePractice({
                 keyExtractor={(row) => String(row[0])}
                 extraData={{
                   currentBar,
-                  tick,
                   following,
                   scale,
                   range,
@@ -301,7 +299,8 @@ export function TablaturePractice({
                       tab={tab}
                       bar={item[0]}
                       barCount={item.length}
-                      tick={tick}
+                      tick={transport.tick}
+                      positionSource={transport.positionSource}
                       readOnly
                       notation
                       readingScale={scale}

@@ -25,42 +25,56 @@ export default function ReorderableChord({
   children: React.ReactNode;
   onLayout: (event: LayoutChangeEvent) => void;
   onStart: (index: number) => void;
-  onMove: (translation: number) => void;
-  onDrop: (translation: number) => void;
+  onMove?: (x: number) => void;
+  onDrop: (x: number, y: number) => void;
   onFinish: () => void;
   scrollDelta: SharedValue<number>;
 }) {
-  const translation = useSharedValue(0);
+  const origin = useSharedValue({ x: 0, y: 0 });
+  const translation = useSharedValue({ x: 0, y: 0 });
   const active = useSharedValue(false);
   const gesture = useMemo(
     () =>
       Gesture.Pan()
         .activateAfterLongPress(350)
         .maxPointers(1)
+        .onTouchesDown(({ changedTouches }) => {
+          const touch = changedTouches[0];
+          if (touch) origin.value = { x: touch.absoluteX, y: touch.absoluteY };
+        })
         .onStart(() => {
           active.value = true;
-          translation.value = 0;
+          translation.value = { x: 0, y: 0 };
           runOnJS(onStart)(index);
         })
         .onUpdate((event) => {
-          translation.value = event.translationX;
-          runOnJS(onMove)(event.translationX);
+          const x = event.absoluteX - origin.value.x;
+          translation.value = { x, y: event.absoluteY - origin.value.y };
+          if (onMove) runOnJS(onMove)(x);
         })
         .onEnd((event, success) => {
-          if (success) runOnJS(onDrop)(event.translationX);
+          if (success)
+            runOnJS(onDrop)(
+              event.absoluteX - origin.value.x,
+              event.absoluteY - origin.value.y
+            );
         })
         .onFinalize(() => {
+          if (!active.value) return;
           active.value = false;
-          translation.value = 0;
+          translation.value = { x: 0, y: 0 };
           runOnJS(onFinish)();
         }),
-    [index, onStart, onMove, onDrop, onFinish, active, translation]
+    [index, onStart, onMove, onDrop, onFinish, active, origin, translation]
   );
   const animated = useAnimatedStyle(() => ({
     zIndex: active.value ? 10 : 0,
     elevation: active.value ? 8 : 0,
     transform: [
-      { translateX: active.value ? translation.value + scrollDelta.value : 0 },
+      {
+        translateX: active.value ? translation.value.x + scrollDelta.value : 0
+      },
+      { translateY: translation.value.y },
       { scale: active.value ? 1.06 : 1 }
     ]
   }));

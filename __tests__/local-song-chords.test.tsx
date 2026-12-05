@@ -42,6 +42,43 @@ const picker = {
   cancelSelection: jest.fn()
 };
 const analyzer = { analyzeFile: jest.fn(), cancel: jest.fn() };
+test("imports an isolated rhythm while keeping the original chart and tempo", async () => {
+  const duration = 24;
+  const segments = [{ start: 0, end: duration, chord: "Am", confidence: 0.8 }];
+  const noteEvents = Array.from({ length: 96 }, (_, index) => {
+    const start = 0.02 + index * 0.25;
+    return [45, 52, 60].map((midi) => ({
+      start,
+      end: start + 0.08,
+      midi,
+      noteEvidence: 0.85,
+      onsetEvidence: 0.9
+    }));
+  }).flat();
+  analyzer.analyzeFile.mockResolvedValue({
+    ...result,
+    duration,
+    segments,
+    guitarEvidence: {
+      ...result,
+      duration,
+      segments,
+      tempo: 80,
+      noteEventsVersion: 1,
+      noteEvents
+    }
+  });
+  const found = await recognizeLocalSong(jest.fn());
+  expect(found.segments).toEqual(segments);
+  expect(found.accompaniment).toMatchObject({
+    tempo: 120,
+    sections: [{ start: 0, end: duration, preset: "eighth" }]
+  });
+  expect(localChordDraft(found, "Untitled").rhythm?.rhythmSections).toMatchObject({
+    "part 1": { strumPreset: "eighth" }
+  });
+});
+
 test("timed lyrics are imported with chords and keep section rhythm settings", () => {
   const draft = localChordDraft(
     {
@@ -82,6 +119,29 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
   expect(draft.content!.match(/Second/g)).toHaveLength(1);
   expect(draft.rhythm!.rhythmSections["part 2"].strumPreset).toBe("pick-eight");
 });
+
+test("preserves the introductory chord timeline before the first measured vocal", () => {
+  const song = {
+    title: "Test",
+    artist: "",
+    duration: 12,
+    tempo: 120,
+    segments: [{ start: 0, end: 12, chord: "Am", confidence: 0.9 }],
+    lyricWords: [
+      { word: "Музика", start: 0.02, end: 0.28 },
+      { word: "Hello", start: 6, end: 7 }
+    ]
+  };
+  const draft = localChordDraft(song, "Untitled");
+  expect(draft.content).toBe("{start_of_verse:Intro}\n[Am]\n\n{start_of_verse:Part 1}\n[Am]Hello");
+  expect(draft.chordTiming?.cues).toEqual([
+    { chord: "Am", beats: 12 },
+    { chord: "Am", beats: 12 }
+  ]);
+  expect(
+    localChordDraft({ ...song, lyricWords: [{ word: "Hello", start: 0.2, end: 1 }] }, "Untitled").content
+  ).not.toContain("Intro");
+});
 let screen: Renderer.ReactTestRenderer | undefined;
 beforeEach(() => {
   jest.clearAllMocks();
@@ -119,6 +179,27 @@ test("cloud transcription is opt-in and retains chords when the service fails", 
   expect(picker.releaseSong).toHaveBeenCalledTimes(2);
 });
 
+test("starts cloud transcription before local chord analysis finishes", async () => {
+  let finish!: (value: typeof result) => void;
+  analyzer.analyzeFile.mockReturnValue(
+    new Promise<typeof result>((resolve) => { finish = resolve; })
+  );
+  const upload = jest
+    .spyOn(lyricsService, "transcribeSelectedSong")
+    .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
+  const importSong = recognizeLocalSong(jest.fn(), true);
+  await Promise.resolve();
+  try {
+    expect(upload).toHaveBeenCalledTimes(1);
+  } finally {
+    finish(result);
+    await importSong;
+  }
+  await expect(importSong).resolves.toMatchObject({
+    lyricWords: [{ word: "Hello", start: 1, end: 1.5 }]
+  });
+});
+
 test("import waits for audio-upload consent instead of opening the picker", async () => {
   jest
     .spyOn(lyricsService, "lyricsServiceURL")
@@ -139,10 +220,14 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
   });
   expect(upload).toHaveBeenCalledWith(
     selected.uri,
-    4,
+    expect.any(Promise),
     expect.anything(),
-    undefined
+    undefined,
+    undefined,
+    undefined,
+    expect.any(Function)
   );
+  await expect(upload.mock.calls[0][1]).resolves.toBe(4);
   expect(edit).toHaveBeenCalledWith(
     expect.objectContaining({ content: "[Am]Hello" }),
     undefined
@@ -161,7 +246,7 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
       .some((node) => node.props.label === "LocalChordsCloudChoose")
   ).toBe(false);
 });
-test("uses the picked local file, releases its lease and exports chords without tempo, rhythm or tabs", async () => {
+test("uses the picked local file and keeps detected timing without inventing rhythm or tabs", async () => {
   const phases = jest.fn();
   const found = await recognizeLocalSong(phases);
   expect(analyzer.analyzeFile).toHaveBeenCalledWith(selected.uri);
@@ -175,7 +260,8 @@ test("uses the picked local file, releases its lease and exports chords without 
   expect(draft.fk_band?.name).toBe("Artist");
   expect(draft.content).toBe("[Am]");
   expect(draft.content).not.toContain("[N]");
-  expect(draft.tempo).toBeUndefined();
+  expect(draft.tempo).toBe(120);
+  expect(draft.chordTiming?.cues).toEqual([{ chord: "Am", beats: 4 }]);
   expect(draft.rhythm).toBeUndefined();
   expect(draft.tablature).toBeUndefined();
 });
@@ -238,11 +324,13 @@ test("cancelled analysis cannot publish a late result or allow a concurrent requ
   expect(analyzer.cancel).toHaveBeenCalledTimes(1);
   expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
 });
-test("iOS feature is unavailable in the old native copy and on Android", () => {
+test("local recognition requires the platform native analyzer and the iOS Music picker", () => {
   delete NativeModules.LocalMusicPicker;
   expect(localSongChordsSupported()).toBe(false);
   NativeModules.LocalMusicPicker = picker;
   jest.replaceProperty(Platform, "OS", "android");
+  expect(localSongChordsSupported()).toBe(true);
+  delete NativeModules.OfflineChordAnalysis;
   expect(localSongChordsSupported()).toBe(false);
 });
 test("recognition opens the normal editor with the filled draft", async () => {

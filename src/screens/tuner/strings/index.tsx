@@ -22,9 +22,8 @@ import { useParagraphBuilder } from "../paragraphs";
 import { INote, IString } from "@/@interfaces";
 import { guitarLayout, guitarStringSpan } from "../guitar-layout";
 
-const primary = palette.guitarDial.note;
-
 export const NOTE_BOX_WIDTH = 50;
+const noteBoxRadius = 16;
 
 const Strings: FC<{
   rms: SharedValue<number>;
@@ -78,11 +77,22 @@ const Strings: FC<{
   const { centered, fonts } = useParagraphBuilder();
   const labels = useMemo(
     () =>
-      stringNotes?.map((string, index) => ({
-        name: centered(string.name, 18, 600, primary),
-        number: centered(String(stringNotes.length - index), 14, 500, primary)
-      })),
-    [centered, stringNotes]
+      showNoteLabels
+        ? stringNotes?.map((string, index) => {
+            const number = String(stringNotes.length - index);
+            return {
+              normal: {
+                name: centered(string.name, 18, 600, palette.finish.highlight),
+                number: centered(number, 14, 500, palette.finish.highlight)
+              },
+              active: {
+                name: centered(string.name, 18, 600, palette.gold.ink),
+                number: centered(number, 14, 500, palette.gold.ink)
+              }
+            };
+          })
+        : undefined,
+    [centered, showNoteLabels, stringNotes]
   );
   useEffect(() => {
     if (fonts && stringNotes?.length) onReady?.();
@@ -95,8 +105,10 @@ const Strings: FC<{
       }
     }
   );
-  if (!stringNotes) return null;
-  const frame = guitarLayout(width, height, zoom, complete);
+  const frame = useMemo(
+    () => guitarLayout(width, height, zoom, complete),
+    [width, height, zoom, complete]
+  );
   const {
     stringLeft,
     stringWidth,
@@ -105,27 +117,25 @@ const Strings: FC<{
     stringTopLeft,
     stringTopWidth
   } = frame;
-  const spacing = stringWidth / Math.max(1, stringNotes.length - 1);
-  const top = 0;
   const boxTop = complete
     ? Math.max(15 + labelTopInset, nutY + 8)
     : 15 + labelTopInset;
   const labelSpan = guitarStringSpan(frame, boxTop);
   const showLabels = showNoteLabels && (!complete || labelSpan.width >= 150);
   const boxWidth = Math.min(NOTE_BOX_WIDTH, labelSpan.width / 5 - 4);
-  const stringClip = Skia.Path.Make();
-  stringClip.addRect({
-    x: 0,
-    y: top,
-    width,
-    height: showLabels ? boxTop - top : height
-  });
-  stringClip.addRect({
-    x: 0,
-    y: boxTop + 50,
-    width,
-    height: Math.max(0, bottom - boxTop - 50 + 12)
-  });
+  const stringClip = useMemo(() => {
+    const path = Skia.Path.Make();
+    path.addRect({ x: 0, y: 0, width, height: showLabels ? boxTop : height });
+    path.addRect({
+      x: 0,
+      y: boxTop + 50,
+      width,
+      height: Math.max(0, bottom - boxTop - 50 + 12)
+    });
+    return path;
+  }, [width, height, showLabels, boxTop, bottom]);
+  if (!stringNotes) return null;
+  const spacing = stringWidth / Math.max(1, stringNotes.length - 1);
   return (
     <Group>
       {stringNotes.map((s, i) => {
@@ -134,6 +144,7 @@ const Strings: FC<{
         const labelX = labelSpan.left + (labelSpan.width / 5) * i;
         const curr = currString || currentNote;
         const active = s.name === curr?.name && s.octave === curr?.octave;
+        const label = labels?.[i][active ? "active" : "normal"];
         return (
           <Group key={i}>
             <Group clip={stringClip}>
@@ -161,25 +172,11 @@ const Strings: FC<{
                   y={boxTop}
                   width={boxWidth}
                   height={50}
-                  r={10}
+                  r={noteBoxRadius}
                   color={
-                    width > height
-                      ? palette.glass.surface
-                      : active
-                        ? palette.colors.grayOpacity
-                        : palette.colors.blackOpacityTiny
-                  }
-                />
-                <RoundedRect
-                  x={labelX - boxWidth / 2}
-                  y={boxTop}
-                  width={boxWidth}
-                  height={50}
-                  r={10}
-                  style="stroke"
-                  strokeWidth={1}
-                  color={
-                    active ? palette.chromatic.brass : palette.chromatic.border
+                    active
+                      ? palette.playPanel.accent
+                      : palette.playPanel.background
                   }
                 />
                 <StringFill
@@ -194,14 +191,14 @@ const Strings: FC<{
                   x={labelX - boxWidth / 2}
                   y={boxTop + 5}
                   width={boxWidth}
-                  paragraph={labels?.[i].name ?? null}
+                  paragraph={label?.name ?? null}
                 />
 
                 <Paragraph
                   x={labelX - boxWidth / 2}
                   y={boxTop + 30}
                   width={boxWidth}
-                  paragraph={labels?.[i].number ?? null}
+                  paragraph={label?.number ?? null}
                 />
               </Group>
             )}
@@ -238,7 +235,7 @@ function StringFill({
         y={y}
         width={width}
         height={50}
-        r={10}
+        r={noteBoxRadius}
         color={palette.guitarDial.tuned}
         opacity={0.78}
       />
