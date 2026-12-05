@@ -1,4 +1,9 @@
 import { cooperativeWork } from "./cooperative-work";
+import {
+  defaultMetronome,
+  normalizeMetronome,
+  type MetronomeSettings
+} from "./metronome-settings";
 import { guitarTunings, standardTuning } from "../screens/tuner/tunings";
 import {
   MAX_GUITAR_ZOOM,
@@ -74,6 +79,7 @@ interface Preferences {
   tunerReference: number;
   tunerSpectrum: boolean;
   playGuitarZoom: number;
+  metronome: MetronomeSettings;
   chromaticOctave: number | null;
   autoDetect: boolean;
   stringIndex: number;
@@ -105,6 +111,7 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   tunerReference: 440,
   tunerSpectrum: false,
   playGuitarZoom: 1,
+  metronome: defaultMetronome,
   chromaticOctave: null,
   autoDetect: true,
   stringIndex: 0,
@@ -514,6 +521,7 @@ export async function loadPreferences() {
     lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,
+    metronome: normalizeMetronome(data.metronome),
     playGuitarZoom: number(
       data.playGuitarZoom,
       1,

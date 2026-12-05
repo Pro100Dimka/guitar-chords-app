@@ -93,13 +93,20 @@ test("imports an isolated rhythm while keeping the original chart and tempo", as
     expect(note.tick).toBeCloseTo(0.96);
 });
 
-test("rearticulates a sustained chord from regular audio attacks", () => {
-  const transients = [2, 2.125, 2.25, 2.375, 2.5];
+test("rearticulates a sustained chord and recovers an on-beat attack from stereo", () => {
+  const transients = [2, 2.125, 2.25, 2.5, 2.625];
   const tab = recordedGuitarTablature(
     {
       tempo: 120,
       transients: [...transients, 2.56],
       noteEventsVersion: 1,
+      filteredStereoNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [
+          { start: 2.375, midi: 52, noteEvidence: 0.8, onsetEvidence: 0.85 },
+          { start: 2.56, midi: 52, noteEvidence: 0.8, onsetEvidence: 0.85 }
+        ]
+      },
       noteEvents: [
         {
           start: 0.5,
@@ -128,12 +135,12 @@ test("rearticulates a sustained chord from regular audio attacks", () => {
     }
   );
   expect(tab?.notes.filter((note) => note.tick < 96)).toHaveLength(1);
-  for (const time of transients) {
+  for (const time of [...transients, 2.375]) {
     expect(tab?.notes.filter((note) => note.tick === time * 48)).toHaveLength(
       6
     );
   }
-  expect(tab?.notes).toHaveLength(31);
+  expect(tab?.notes).toHaveLength(37);
 });
 
 test("changes a strum voicing on a sustained bass note supported by guitar", () => {
@@ -185,6 +192,150 @@ test("changes a strum voicing on a sustained bass note supported by guitar", () 
     );
   expect(pitches(96)).toEqual(new Set([4, 9, 11]));
   expect(pitches(108)).toEqual(new Set([5, 0]));
+});
+
+test("uses a new bass note to recover a gap in an otherwise repeating strum", () => {
+  const tempo = 120;
+  const transients = Array.from(
+    { length: 39 },
+    (_, index) => 1 + index / 8
+  ).filter((time) => time !== 3.5 && time !== 3.875);
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients,
+      noteEventsVersion: 1,
+      noteEvents: [
+        {
+          start: 3.65,
+          end: 3.94,
+          midi: 28,
+          noteEvidence: 0.8,
+          onsetEvidence: 0.3
+        },
+        {
+          start: 3.65,
+          end: 3.94,
+          midi: 47,
+          noteEvidence: 0.8,
+          onsetEvidence: 0.8
+        }
+      ]
+    },
+    8,
+    [{ start: 0, end: 8, chord: "E", confidence: 0.8 }],
+    {
+      tempo,
+      sections: [
+        {
+          start: 1,
+          end: 8,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.7,
+          phase: 1
+        }
+      ]
+    }
+  );
+  expect(tab?.notes.filter((note) => note.tick === 3.5 * 48)).toHaveLength(6);
+  expect(tab?.notes.filter((note) => note.tick === 3.875 * 48)).toHaveLength(0);
+});
+
+test("restores a repeated transition when stereo corroborates the root and fifth", () => {
+  const tempo = 120;
+  const segments = ["C", "G", "A", "C", "G", "A", "C", "G", "A"].map(
+    (chord, index) => ({ start: index, end: index + 1, chord, confidence: 0.8 })
+  );
+  segments.push(
+    { start: 9, end: 11, chord: "C", confidence: 0.5 },
+    { start: 11, end: 12, chord: "A", confidence: 0.8 }
+  );
+  const bass = {
+    start: 10.33,
+    end: 10.57,
+    midi: 43,
+    noteEvidence: 0.9,
+    onsetEvidence: 0.8
+  };
+  const input = {
+    tempo,
+    transients: Array.from({ length: 20 }, (_, index) => 9 + index / 8),
+    noteEventsVersion: 1,
+    noteEvents: [bass],
+    pannedChannelNoteEvidence: {
+      noteEventsVersion: 1,
+      noteEvents: [bass, { ...bass, start: 10.45, end: 10.8, midi: 50 }]
+    }
+  };
+  const accompaniment = {
+    tempo,
+    sections: [
+      {
+        start: 9,
+        end: 12,
+        kind: "strum" as const,
+        preset: "eighth",
+        fit: 0.8,
+        phase: 9
+      }
+    ]
+  };
+  const tab = recordedGuitarTablature(input, 12, segments, accompaniment);
+  expect(
+    tab?.notes.some(
+      (note) => note.tick === 10.5 * 48 && note.string === 1 && note.fret === 2
+    )
+  ).toBe(true);
+});
+
+test("reuses a recurring strum fingering only when the suspension lacks an attack", () => {
+  const tempo = 120;
+  const segments = ["G", "C", "G", "C", "Gsus4"].map((chord, index) => ({
+    start: index,
+    end: index + 1,
+    chord,
+    confidence: index === 4 ? 0.48 : 0.8
+  }));
+  const fifth = {
+    start: 4.03,
+    end: 4.5,
+    midi: 50,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.8
+  };
+  const input = {
+    tempo,
+    transients: Array.from({ length: 8 }, (_, index) => 4 + index / 8),
+    noteEventsVersion: 1,
+    noteEvents: [{ ...fifth, midi: 43 }, fifth]
+  };
+  const accompaniment = {
+    tempo,
+    sections: [
+      {
+        start: 4,
+        end: 5,
+        kind: "strum" as const,
+        preset: "eighth",
+        fit: 0.8,
+        phase: 4
+      }
+    ]
+  };
+  const resolve = (raw: typeof input) =>
+    recordedGuitarTablature(raw, 5, segments, accompaniment);
+  const pitchClasses = (tab: ReturnType<typeof resolve>) =>
+    (tab?.notes.filter(({ tick }) => tick === 198) ?? []).map(
+      ({ string, fret }) => ([40, 45, 50, 55, 59, 64][string] + fret) % 12
+    );
+  expect(pitchClasses(resolve(input))).toContain(11);
+  const heardSuspension = resolve({
+    ...input,
+    noteEvents: [...input.noteEvents, { ...fifth, midi: 60 }]
+  });
+  expect(pitchClasses(heardSuspension)).toContain(0);
+  expect(pitchClasses(heardSuspension)).not.toContain(11);
 });
 
 test("timed lyrics are imported with chords and keep section rhythm settings", () => {

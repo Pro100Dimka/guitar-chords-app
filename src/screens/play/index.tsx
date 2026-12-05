@@ -11,6 +11,7 @@ import {
   AppState,
   BackHandler,
   NativeModules,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,7 +24,7 @@ import { Canvas } from "@shopify/react-native-skia";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
@@ -33,6 +34,7 @@ import GuitarSurface from "../../components/guitar-surface";
 import guitar from "../tuner/config/guitar-classic";
 import { guitarLayout, guitarStringSpan } from "../tuner/guitar-layout";
 import {
+  stringHapticIntensity,
   stringReleaseDistance,
   sweepStrings,
   type StringAttack
@@ -106,6 +108,7 @@ const fingeringMaxHeight = 102;
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
+  const navigation = useNavigation();
   const focused = useIsFocused();
   const screenSize = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -806,7 +809,11 @@ export default function PlayGuitar() {
         const wave = take && preparedGuitarWave(key);
         const volume = 0.11 + strength * 0.16;
         const intensity = guitarHaptics
-          ? hapticStrength * (0.28 + 0.72 * strength)
+          ? stringHapticIntensity(
+              hapticStrength,
+              strength,
+              Platform.OS === "ios"
+            )
           : 0;
         const sound = () =>
           performanceAudio.dynamicGuitarString(key, index, volume, intensity);
@@ -1601,6 +1608,31 @@ export default function PlayGuitar() {
               {t(tabRecording ? "TabStopRecording" : "PlayTabs")}
             </Text>
             {tabSession.dirty && <View style={styles.unsavedDot} />}
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Metronome")}
+            disabled={guitarRecording || tabRecording}
+            onPress={() => {
+              setMetronome(false);
+              clock.current.linkedMetronome = false;
+              performanceAudio.stopPlayback();
+              navigation.navigate("Metronome");
+            }}
+            style={styles.topControl}
+          >
+            <MaterialCommunityIcons
+              name="metronome"
+              size={24}
+              color={palette.glass.accent}
+            />
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={styles.topLabel}
+            >
+              {t("Metronome")}
+            </Text>
           </Pressable>
         </View>
         <View

@@ -1,10 +1,20 @@
 import {
+  stringHapticIntensity,
   stringReleaseDistance,
   sweepStrings
 } from "../src/screens/play/string-touch";
 
 const frets = [0, 2, 2, 1, 0, 0];
 const release = stringReleaseDistance(0.35, 0.75);
+
+test("iPhone uses stronger impulses without losing dynamics or exceeding full scale", () => {
+  const soft = stringHapticIntensity(0.85, 0.3, true);
+  const hard = stringHapticIntensity(0.85, 1, true);
+  expect(soft).toBeGreaterThan(stringHapticIntensity(0.85, 0.3, false));
+  expect(hard).toBeGreaterThan(soft);
+  expect(hard).toBe(1);
+  expect(stringHapticIntensity(0, 1, true)).toBe(0);
+});
 
 test("slow motion away from a string does not pluck before the release distance", () => {
   expect(sweepStrings(2, 2 + release / 2, 40, 20, release, frets)).toEqual([]);

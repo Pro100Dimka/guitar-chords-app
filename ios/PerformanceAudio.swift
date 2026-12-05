@@ -20,6 +20,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var guitarHapticEngine: CHHapticEngine?
     private var guitarHapticReady = false
     private var lastGuitarImpact: TimeInterval = -.infinity
+    private var lastGuitarHapticPlayback: TimeInterval = -.infinity
 
     @objc func prepareGuitarHaptics() {
         DispatchQueue.main.async { [weak self] in
@@ -64,20 +65,27 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         let attack = ProcessInfo.processInfo.systemUptime
         // String attacks are serialized on control. Keep dense strokes out of
         // the main queue before dispatching work to the feedback generator.
-        guard attack - lastGuitarImpact >= 0.045 else { return }
+        guard attack - lastGuitarImpact >= 0.12 else { return }
         lastGuitarImpact = attack
         DispatchQueue.main.async { [weak self] in
+            let now = ProcessInfo.processInfo.systemUptime
             guard let self, UIApplication.shared.applicationState == .active,
-                  ProcessInfo.processInfo.systemUptime - attack < 0.04 else { return }
+                  now - attack < 0.04,
+                  now - self.lastGuitarHapticPlayback >= 0.12 else { return }
+            self.lastGuitarHapticPlayback = now
             let bass = index < 3
             if self.guitarHapticReady, let engine = self.guitarHapticEngine {
                 do {
                     let treble = Float(index) / 5
+                    // Device calibration: give the motor time to produce a clearly perceptible pulse.
+                    let peak = min(1, intensity * 1.5)
+                    let duration = 0.045 + 0.035 * Double(intensity) - 0.010 * Double(treble)
                     let parameters = [
-                        CHHapticEventParameter(parameterID: .hapticIntensity, value: (0.98 - 0.18 * treble) * intensity),
-                        CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.36 + 0.48 * treble)
+                        CHHapticEventParameter(parameterID: .hapticIntensity, value: peak),
+                        CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55 + 0.4 * treble)
                     ]
-                    let event = CHHapticEvent(eventType: .hapticTransient, parameters: parameters, relativeTime: 0)
+                    let event = CHHapticEvent(eventType: .hapticContinuous, parameters: parameters,
+                                              relativeTime: 0, duration: duration)
                     let pattern = try CHHapticPattern(events: [event], parameters: [])
                     let player = try engine.makePlayer(with: pattern)
                     try player.start(atTime: CHHapticTimeImmediate)

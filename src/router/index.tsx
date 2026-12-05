@@ -16,9 +16,11 @@ import RecognizeSong from "@/screens/recognize-song";
 import type { FormValues } from "@/screens/create-song-chords";
 import Header from "@/components/header";
 import type { PlayTabParams } from "../screens/play/use-tablature-session";
+import Metronome from "../screens/metronome";
 
 export type RootStackParamList = {
   Tabs: { screen: string; id?: string; params?: PlayTabParams };
+  Metronome: undefined;
   Song: { id: string; recordings?: boolean } | undefined;
   GuideArticle: { id: string };
   createSong:
@@ -73,6 +75,7 @@ const RootStack = createNativeStackNavigator({
   initialRouteName: "Tabs",
   screenOptions: { animation: "none" },
   screens: {
+    Metronome: { screen: Metronome, options: { headerShown: false } },
     GuideArticle: { screen: GuideArticle, options: guideOptions },
     Tabs: {
       screen: Tabs,

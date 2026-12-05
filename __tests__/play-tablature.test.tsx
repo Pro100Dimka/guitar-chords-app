@@ -622,7 +622,7 @@ test("a manual pluck uses the configured haptic intensity only when enabled", as
     "440:52:string2",
     2,
     0.11 + 0.65 * 0.16,
-    0.85 * (0.28 + 0.72 * 0.65)
+    0.85 * (0.68 + 0.5 * 0.65)
   );
 
   await act(async () => usePreferences.setState({ guitarHaptics: false }));

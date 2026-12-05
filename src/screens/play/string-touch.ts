@@ -1,5 +1,14 @@
 export type StringAttack = { index: number; strength: number };
 
+export function stringHapticIntensity(
+  level: number,
+  strength: number,
+  ios: boolean
+) {
+  const response = ios ? 0.68 + 0.5 * strength : 0.28 + 0.72 * strength;
+  return Math.min(1, level * response);
+}
+
 export function stringReleaseDistance(tension: number, sensitivity: number) {
   "worklet";
   return 0.06 + 0.16 * tension + 0.08 * (1 - sensitivity);
