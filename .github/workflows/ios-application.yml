@@ -31,7 +31,9 @@ permissions:
 jobs:
   ios-application:
     if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) ||
+          (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
     # Build natively on Apple Silicon; allow cold builds to finish caching.
     runs-on: macos-15
     timeout-minutes: 90

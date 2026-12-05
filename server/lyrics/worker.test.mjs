@@ -4,9 +4,9 @@ import worker, { handle, transcriptionResult } from "./worker.mjs";
 
 const limiter = () => ({ limit: async () => ({ success: true }) });
 const environment = () => ({ GROQ_API_KEY: "test-secret", IP_LIMIT: limiter(), SERVICE_LIMIT: limiter() });
-const request = (extra = {}) => {
+const request = (extra = {}, type = "audio/mp4") => {
   const body = new FormData();
-  body.append("audio", new File(["test-audio"], "private artist title.m4a", { type: "audio/mp4" }));
+  body.append("audio", new File(["test-audio"], "private artist title.m4a", { type }));
   for (const [key, value] of Object.entries(extra)) body.append(key, value);
   return new Request("https://example.invalid/transcribe", { method: "POST", headers: { "cf-connecting-ip": "192.0.2.1" }, body });
 };
@@ -29,6 +29,22 @@ test("forwards only audio and supported language to the fixed transcription endp
   assert.equal(value.language, "ru");
   assert.equal(value.text, undefined);
   assert.equal(JSON.stringify(value).includes("test-secret"), false);
+});
+
+test("normalizes iOS multipart media types", async () => {
+  for (const [alias, mime, name] of [
+    ["audio/x-m4a", "audio/mp4", "audio.m4a"],
+    ["audio/x-wav", "audio/wav", "audio.wav"]
+  ]) {
+    const response = await handle(request({}, alias), environment(), async (_, options) => {
+      const audio = options.body.get("file");
+      assert.equal(audio.name, name);
+      assert.equal(audio.type, mime);
+      assert.equal(await audio.text(), "test-audio");
+      return Response.json(result);
+    });
+    assert.equal(response.status, 200);
+  }
 });
 
 test("rejects client URLs, provider/model overrides and invalid languages without forwarding", async () => {

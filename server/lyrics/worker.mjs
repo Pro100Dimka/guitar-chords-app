@@ -69,10 +69,14 @@ export async function handle(request, env, upstream = fetch) {
       return json(400, { code: "InvalidAudio" });
     /** @type {Record<string,string>} */
     const extensions = { "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/wav": "wav", "audio/mpeg": "mp3", "audio/flac": "flac", "audio/ogg": "ogg" };
-    const extension = extensions[audio.type];
+    // React Native's iOS file handler can replace the supplied MIME with
+    // the extension's system MIME when it creates the multipart upload.
+    const mime = audio.type === "audio/x-m4a" ? "audio/mp4"
+      : audio.type === "audio/x-wav" ? "audio/wav" : audio.type;
+    const extension = extensions[mime];
     if (!extension) return json(400, { code: "InvalidAudio" });
     const form = new FormData();
-    form.set("file", audio, "audio." + extension);
+    form.set("file", audio.type === mime ? audio : audio.slice(0, audio.size, mime), "audio." + extension);
     form.set("model", "whisper-large-v3");
     form.set("response_format", "verbose_json");
     form.append("timestamp_granularities[]", "word");

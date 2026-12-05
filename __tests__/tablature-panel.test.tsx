@@ -1403,7 +1403,8 @@ test("drag selects from the initial touch and can reverse after extending", asyn
   );
   await act(async () => {
     const { handlers } = detector.props.gesture;
-    handlers.onStart({ x: 240, translationX: 95 });
+    handlers.onBegin({ x: 145 });
+    handlers.onStart({ x: 240, translationX: 0 });
     expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 }, true);
     handlers.onUpdate({ x: 60 });
     expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 }, true);
