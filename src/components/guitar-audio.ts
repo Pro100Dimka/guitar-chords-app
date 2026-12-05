@@ -83,7 +83,28 @@ export const guitarNoteKey = (
 const clock = globalThis as typeof globalThis & {
   performance: { now: () => number };
 };
-type GuitarSample = { frequency: number; data: Float32Array };
+type GuitarSample = {
+  frequency: number;
+  data: Float32Array;
+  aligned: Float32Array;
+};
+function trimGuitarLeadIn(data: Float32Array) {
+  const window = 44; // 2 ms of the 22.05 kHz source PCM.
+  const limit = Math.min(data.length, Math.round(0.085 * 22050));
+  const energy = new Float32Array(limit);
+  let power = 0;
+  let peak = 0;
+  for (let i = 0; i < limit; i++) {
+    power += data[i] ** 2;
+    if (i >= window) power -= data[i - window] ** 2;
+    energy[i] = power;
+    peak = Math.max(peak, power);
+  }
+  if (!peak) return data;
+  const onset = energy.findIndex((value) => value >= peak * 0.01);
+  return data.subarray(Math.max(0, onset - window * 2));
+}
+
 function* decode(sample: {
   frequency: number;
   pcm: string;
@@ -103,7 +124,7 @@ function* decode(sample: {
     for (let i = 0; i < bytes.length; i += 2)
       data[position++] = view.getInt16(i, true) / 32768;
   }
-  return { frequency: sample.frequency, data };
+  return { frequency: sample.frequency, data, aligned: trimGuitarLeadIn(data) };
 }
 const decoded = new Map<Parameters<typeof decode>[0], GuitarSample>();
 
@@ -168,6 +189,9 @@ function* renderGuitar(
       sample = yield* decode(source);
       decoded.set(source, sample);
     }
+    // Playback and live guitar use the same concert-pitch attacks. Alternate
+    // tuning references keep the original recorded envelope.
+    const data = reference === 440 ? sample.aligned : sample.data;
     const step = (frequency / sample.frequency) * (22050 / rate);
     const brush =
       expression?.pick &&
@@ -181,7 +205,7 @@ function* renderGuitar(
     const offset = Math.round(rate * (string * 0.016 + (brush || 0) * 0.012));
     const length = Math.min(
       mix.length - offset,
-      Math.floor((sample.data.length - 1) / step)
+      Math.floor((data.length - 1) / step)
     );
     const attack =
       rate *
@@ -239,10 +263,9 @@ function* renderGuitar(
       const position = expression ? phase : i * step,
         index = Math.floor(position),
         fraction = position - index;
-      if (index + 1 >= sample.data.length) break;
+      if (index + 1 >= data.length) break;
       if (expression) phase += step * (semitones ? 2 ** (semitones / 12) : 1);
-      let value =
-        sample.data[index] * (1 - fraction) + sample.data[index + 1] * fraction;
+      let value = data[index] * (1 - fraction) + data[index + 1] * fraction;
       if (expression) {
         const muted =
           techniques.has("palmMute") ||

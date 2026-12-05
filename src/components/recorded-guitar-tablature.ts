@@ -223,7 +223,13 @@ function replaceStrumRuns(
     (time) => !picking.some((part) => time >= part.start && time < part.end)
   );
   const strokes: typeof notes = [];
-  const upperPairAt = upperStringPairDetector(notes, stereoNotes);
+  const strokeChords: { time: number; chord: string }[] = [];
+  const narrowVoicingAt = narrowStrumVoicingDetector(
+    notes,
+    stereoNotes,
+    sideNotes,
+    step
+  );
   const ranges: { start: number; end: number }[] = [];
   const shapes = new Map<string, ReturnType<typeof selectedChordShape>>();
   const { recurringTriads, establishedTriads } = recurringStrumVoicings(
@@ -275,6 +281,7 @@ function replaceStrumRuns(
     ) {
       let complete = true;
       const run: typeof notes = [];
+      const runChords: typeof strokeChords = [];
       for (let index = first; index < i; index++) {
         const time = times[index];
         while (
@@ -320,10 +327,13 @@ function replaceStrumRuns(
           complete = false;
           break;
         }
+        runChords.push({ time, chord });
         const stop = index + 1 < i ? times[index + 1] : end;
-        const upperPair = upperPairAt(time, shape.frets);
-        shape.frets.forEach((fret, string) => {
-          if (fret !== null && (!upperPair || upperPair.includes(string)))
+        const frets =
+          narrowVoicingAt(time, chord, shape.frets, index === first) ??
+          shape.frets;
+        frets.forEach((fret, string) => {
+          if (fret !== null)
             run.push({
               start: time,
               end: stop,
@@ -335,6 +345,7 @@ function replaceStrumRuns(
       if (complete) {
         ranges.push({ start, end });
         strokes.push(...run);
+        strokeChords.push(...runChords);
       }
     }
     first = i;
@@ -348,13 +359,137 @@ function replaceStrumRuns(
       while (range < ranges.length && note.start >= ranges[range].end) range++;
       return range === ranges.length || note.start < ranges[range].start;
     });
+  const edits =
+    sideTransients.length >= 8
+      ? unsupportedPhraseEdits(
+          strokeChords,
+          notes,
+          bass,
+          stereoNotes,
+          sideNotes,
+          step
+        )
+      : undefined;
   notes.length = 0;
-  notes.push(...kept, ...strokes);
+  notes.push(
+    ...kept,
+    ...strokes.flatMap((note) => {
+      if (edits?.discarded.has(note.start)) return [];
+      const end = edits?.sustainUntil.get(note.end);
+      return [end === undefined ? note : { ...note, end }];
+    })
+  );
 }
 
-function upperStringPairDetector(
+function unsupportedPhraseEdits(
+  strokes: readonly { time: number; chord: string }[],
+  main: readonly DetectedPitch[],
+  bass: readonly DetectedPitch[],
+  stereo: readonly StereoGuitarNote[],
+  side: readonly StereoGuitarNote[],
+  step: number
+) {
+  const channels = [main, stereo, side].map(indexedGuitarOnsets);
+  const evidence = channels.flatMap(({ times }) => times).sort((a, b) => a - b);
+  const times = strokes.map(({ time }) => time);
+  const discarded = new Set<number>();
+  const sustainUntil = new Map<number, number>();
+  for (let i = 2; i < strokes.length; i++) {
+    const { time, chord } = strokes[i];
+    const previous = strokes[i - 1];
+    if (
+      previous.chord !== chord ||
+      strokes[i - 2].chord === chord ||
+      time - previous.time > 1.35 * step
+    )
+      continue;
+    const [mixed, panned, sideWindow] = channels.map(({ pitches, times }) =>
+      pitches.slice(
+        firstAtOrAfter(times, time - step / 4),
+        firstAtOrAfter(times, time + step / 4)
+      )
+    );
+    // A split in the recorded chord immediately after its first attack is
+    // not enough evidence for a second stroke. Keep any genuinely new note.
+    if (
+      !sideWindow.length &&
+      mixed.length &&
+      panned.length &&
+      [...mixed, ...panned].every(({ continuing }) => continuing)
+    ) {
+      discarded.add(time);
+      const next = strokes[i + 1];
+      if (next?.chord === chord && next.time - previous.time <= 4.25 * step)
+        sustainUntil.set(time, next.time);
+    }
+  }
+  let nextChange = Infinity;
+  let following: string | undefined;
+  let supportedEntry = Infinity;
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    const { time, chord } = strokes[i];
+    if (following && following !== chord) nextChange = strokes[i + 1].time;
+    following = chord;
+    const pitchedEntry = measuredAt(evidence, time, step / 4);
+    // A change in the estimated harmony can appear shortly before the first
+    // pitched guitar attack. Do not turn that anticipation into a stroke.
+    if (
+      !pitchedEntry &&
+      strokes[i - 1]?.chord !== chord &&
+      supportedEntry - time <= 2.15 * step
+    ) {
+      discarded.add(time);
+      continue;
+    }
+    if (pitchedEntry) supportedEntry = time;
+    if (
+      nextChange - time > 2.15 * step ||
+      measuredAt(evidence, time, step / 3) ||
+      strokes[i - 1]?.chord !== chord
+    )
+      continue;
+    const root = pitchClasses.indexOf(/^[A-G]#?/.exec(chord)?.[0] ?? "");
+    if (
+      bass.some(
+        (note) =>
+          note.midi % 12 === root && note.start <= time && note.end >= time
+      )
+    )
+      continue;
+    const repeats = [8, 16, 32].some((offset) => {
+      const expected = time - offset * step;
+      const candidate = firstAtOrAfter(times, expected - step / 4);
+      return (
+        times[candidate] <= expected + step / 4 &&
+        strokes[candidate].chord === chord &&
+        measuredAt(evidence, times[candidate], step / 3)
+      );
+    });
+    if (!repeats) discarded.add(time);
+  }
+  return { discarded, sustainUntil };
+}
+
+function indexedGuitarOnsets(notes: readonly DetectedPitch[]) {
+  const guitarRange = ({ midi }: DetectedPitch) =>
+    midi >= TAB_TUNING[0] && midi <= TAB_TUNING[5] + 12;
+  const priorEnd = new Map<number, number>();
+  const pitches = notes
+    .filter(guitarRange)
+    .sort((a, b) => a.start - b.start)
+    .map((note) => {
+      const previous = priorEnd.get(note.midi) ?? -Infinity;
+      priorEnd.set(note.midi, Math.max(previous, note.end));
+      return { ...note, continuing: previous >= note.start - 0.015 };
+    });
+  return { pitches, times: pitches.map(({ start }) => start) };
+}
+
+function narrowStrumVoicingDetector(
   notes: readonly DetectedPitch[],
-  stereoNotes: readonly StereoGuitarNote[]
+  stereoNotes: readonly StereoGuitarNote[],
+  sideNotes: readonly StereoGuitarNote[],
+  step: number
 ) {
   const channels = [
     notes,
@@ -371,7 +506,7 @@ function upperStringPairDetector(
       bassEnd: -Infinity
     };
   });
-  return (time: number, shape: readonly (number | null)[]) => {
+  const readPair = (time: number, shape: readonly (number | null)[]) => {
     if (!stereoNotes.length) return;
     const pair: number[] = [];
     for (const channel of channels) {
@@ -404,6 +539,89 @@ function upperStringPairDetector(
     // The low strings are already ringing in both views; only two new upper
     // pitches are supported, so preserve that articulation in the score.
     return pair[0] !== pair[1] ? pair : undefined;
+  };
+  const treble = sideNotes.filter(
+    ({ midi, start, end }) =>
+      midi >= TAB_TUNING[5] && midi <= TAB_TUNING[5] + 7 && end - start >= 0.07
+  );
+  let held:
+    | {
+        chord: string;
+        time: number;
+        phase: number;
+        alternating: boolean;
+        pair: number[];
+      }
+    | undefined;
+  let cursor = 0;
+  return (
+    time: number,
+    chord: string,
+    shape: readonly (number | null)[],
+    beginsRun: boolean
+  ) => {
+    if (beginsRun) held = undefined;
+    const pair = readPair(time, shape);
+    if (pair) {
+      held = { chord, time, phase: time, alternating: false, pair };
+      return shape.map((fret, string) => (pair.includes(string) ? fret : null));
+    }
+    if (
+      held?.chord !== chord ||
+      time - held.time > 5 * step ||
+      held.pair.includes(5)
+    ) {
+      held = undefined;
+      return;
+    }
+    while (cursor < treble.length && treble[cursor].end < time - 0.04) cursor++;
+    const note = treble[cursor];
+    if (
+      !note ||
+      note.start > time + 0.055 ||
+      !shape.some(
+        (fret, string) =>
+          fret !== null && (TAB_TUNING[string] + fret) % 12 === note.midi % 12
+      )
+    )
+      return;
+    // A narrow opening gesture can continue on the same held strings. The
+    // side channel supplies the added highest pitch, including its octave.
+    const { pair: heldStrings, phase } = held;
+    const subdivision = Math.round((time - phase) / step);
+    const onPulse = Math.abs(time - phase - subdivision * step) <= step / 4;
+    held.alternating ||=
+      onPulse && Math.abs(time - held.time - step) <= step / 4;
+    held.time = time;
+    const frets = shape.map((fret, string) =>
+      string === 5
+        ? note.midi - TAB_TUNING[5]
+        : heldStrings.includes(string)
+          ? fret
+          : null
+    );
+    if (held.alternating && onPulse && subdivision % 2 === 0) {
+      // On a downstroke through an alternating narrow figure, the
+      // lowest pitch can begin one string lower within the same hand span.
+      const lowest = Math.min(...heldStrings);
+      const lowerFret =
+        TAB_TUNING[lowest] + (frets[lowest] ?? 0) - TAB_TUNING[lowest - 1];
+      const fretted = [
+        ...frets
+          .slice(lowest + 1)
+          .filter((fret): fret is number => fret !== null && fret > 0),
+        lowerFret
+      ];
+      if (
+        frets[lowest - 1] === null &&
+        lowerFret <= 24 &&
+        Math.max(...fretted) - Math.min(...fretted) <= 4
+      ) {
+        frets[lowest - 1] = lowerFret;
+        frets[lowest] = null;
+      }
+    }
+    return frets;
   };
 }
 
@@ -454,18 +672,7 @@ function corroborateStrumAttacks(
   const channels = [
     notes,
     stereoNotes.filter(({ onset }) => onset >= 0.48)
-  ].map((channel) => {
-    const priorEnd = new Map<number, number>();
-    const pitches = channel
-      .filter(guitarRange)
-      .sort((a, b) => a.start - b.start)
-      .map((note) => {
-        const previous = priorEnd.get(note.midi) ?? -Infinity;
-        priorEnd.set(note.midi, Math.max(previous, note.end));
-        return { ...note, continuing: previous >= note.start - 0.015 };
-      });
-    return { pitches, times: pitches.map(({ start }) => start) };
-  });
+  ].map(indexedGuitarOnsets);
   const guitarNotes = channels
     .flatMap(({ times }) => times)
     .sort((a, b) => a - b);

@@ -169,7 +169,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     deinit { recorder?.finish(interrupted: true) { _ in }; clearMetronomeBeats(); observers.forEach(NotificationCenter.default.removeObserver) }
     @objc override static func requiresMainQueueSetup() -> Bool { true }
-    @objc func constantsToExport() -> [AnyHashable: Any] { ["hasMetronomeVoice": true] }
+    @objc override func constantsToExport() -> [AnyHashable: Any] { ["hasMetronomeVoice": true] }
     override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio"] }
     override func startObserving() { observing = true }

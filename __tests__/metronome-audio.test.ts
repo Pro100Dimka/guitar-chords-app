@@ -70,3 +70,28 @@ test("leaving an old transport does not stop the new transport's pulse", () => {
   stopMetronomeSounds(to);
   expect(performanceAudio.stopMetronomeBeats).toHaveBeenCalledTimes(2);
 });
+test("recorded electric sound uses the captured downbeat and regular hit on the shared voice", () => {
+  const voice = {};
+  const settings = {
+    ...defaultMetronome,
+    sound: "electric",
+    division: 2
+  } as const;
+  jest.clearAllMocks();
+  playMetronomePulse(settings, 0, 4, voice);
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+    "metronome:wood:recorded-accent",
+    6,
+    settings.volume,
+    0
+  );
+  playMetronomePulse(settings, 1, 4, voice);
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+    "metronome:wood:recorded-beat",
+    6,
+    settings.volume,
+    0
+  );
+  expect(performanceAudio.metronomeBeat).not.toHaveBeenCalled();
+  stopMetronomeSounds(voice);
+});

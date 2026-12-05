@@ -11,7 +11,7 @@ export const meters = [
   "12/8"
 ] as const;
 export const divisions = [1, 2, 3, 4] as const;
-export const sounds = ["click", "wood"] as const;
+export const sounds = ["click", "wood", "electric"] as const;
 
 export interface MetronomeSettings {
   bpm: number;
@@ -42,6 +42,7 @@ export function clampBpm(value: number) {
 
 export function normalizeMetronome(value: unknown): MetronomeSettings {
   const settings = (value ?? {}) as Partial<MetronomeSettings>;
+  const sound = (value as { sound?: unknown } | null)?.sound;
   return {
     bpm: Number.isFinite(settings.bpm)
       ? clampBpm(settings.bpm!)
@@ -55,9 +56,11 @@ export function normalizeMetronome(value: unknown): MetronomeSettings {
         ? settings.division
         : defaultMetronome.division,
     sound:
-      settings.sound && sounds.includes(settings.sound)
-        ? settings.sound
-        : defaultMetronome.sound,
+      sound === "kick"
+        ? "electric"
+        : settings.sound && sounds.includes(settings.sound)
+          ? settings.sound
+          : defaultMetronome.sound,
     accent: settings.accent !== false,
     volume: Number.isFinite(settings.volume)
       ? Math.max(0, Math.min(1, settings.volume!))

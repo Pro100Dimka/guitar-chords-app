@@ -1,6 +1,7 @@
 import { fromByteArray } from "base64-js";
 import { performanceAudio } from "./performance-audio";
 import type { MetronomeSettings } from "./metronome-settings";
+import recordedElectric from "../../assets/metronome/recorded-electric.json";
 
 const woodKeys = [
   "metronome:wood:sub",
@@ -48,9 +49,19 @@ function prepareWood(kind: number) {
   performanceAudio.prepareGuitar(key, wave);
 }
 
+function prepareElectric(kind: number) {
+  // Installed native builds reserve this prefix for the metronome voice.
+  const sample = kind === 2 ? "accent" : "beat";
+  const key = `metronome:wood:recorded-${sample}`;
+  performanceAudio.prepareGuitar(key, recordedElectric[sample]);
+  return key;
+}
+
 export function prepareMetronomeSounds(voice?: MetronomeVoice) {
   if (voice?.standalone || performanceAudio.hasMetronomeVoice) {
     woodKeys.forEach((_, kind) => prepareWood(kind));
+    prepareElectric(1);
+    prepareElectric(2);
     performanceAudio.prepareGuitarHaptics();
   }
 }
@@ -58,18 +69,28 @@ export function prepareMetronomeSounds(voice?: MetronomeVoice) {
 function playMetronomeSound(
   kind: number,
   volume: number,
-  wood: boolean,
+  sound: MetronomeSettings["sound"],
   vibration: boolean,
   standalone = false
 ) {
   const voice = performanceAudio.hasMetronomeVoice ? 6 : standalone ? 0 : null;
-  if (!wood || voice === null) performanceAudio.metronomeBeat(kind, volume);
-  if (voice !== null && ((wood && volume > 0) || vibration)) {
-    prepareWood(kind);
+  if (sound === "click" || voice === null)
+    performanceAudio.metronomeBeat(kind, volume);
+  if (voice !== null && ((sound !== "click" && volume > 0) || vibration)) {
+    let key = woodKeys[kind];
+    if (sound === "electric") {
+      key = prepareElectric(kind);
+    } else {
+      prepareWood(kind);
+    }
     performanceAudio.dynamicGuitarString(
-      woodKeys[kind],
+      key,
       voice,
-      wood ? volume * [0.54, 0.76, 1][kind] : 0,
+      sound === "click"
+        ? 0
+        : sound === "electric"
+          ? volume
+          : volume * [0.54, 0.76, 1][kind],
       vibration ? (kind === 2 ? 0.82 : 0.48) : 0
     );
   }
@@ -89,7 +110,7 @@ export function playMetronomePulse(
   playMetronomeSound(
     kind,
     settings.volume,
-    settings.sound === "wood",
+    settings.sound,
     settings.vibration && main,
     voice.standalone
   );

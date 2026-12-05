@@ -382,7 +382,7 @@ test("drops a non-repeating broadband transient with no pitched guitar onset", (
   expect(stereo?.notes).toHaveLength(played.length * 6);
 });
 
-test("preserves a two-string attack when both channels show the bass is already ringing", () => {
+test("preserves a narrow guitar figure as its highest note enters", () => {
   const tempo = 120;
   const bass = {
     start: 2.05,
@@ -402,6 +402,10 @@ test("preserves a two-string attack when both channels show the bass is already 
       pannedChannelNoteEvidence: {
         noteEventsVersion: 1,
         noteEvents: [bass, other]
+      },
+      stereoNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [{ ...upper, start: 2.39, end: 2.65, midi: 67 }]
       }
     },
     5,
@@ -428,7 +432,24 @@ test("preserves a two-string attack when both channels show the bass is already 
     [2, 2],
     [4, 0]
   ]);
-  expect(tab?.notes.filter((note) => note.tick === 114)).toHaveLength(6);
+  expect(
+    tab?.notes
+      .filter((note) => note.tick === 114)
+      .map(({ string, fret }) => [string, fret])
+  ).toEqual([
+    [2, 2],
+    [4, 0],
+    [5, 3]
+  ]);
+  expect(
+    tab?.notes
+      .filter((note) => note.tick === 120)
+      .map(({ string, fret }) => [string, fret])
+  ).toEqual([
+    [1, 7],
+    [4, 0],
+    [5, 3]
+  ]);
 });
 
 test("timed lyrics are imported with chords and keep section rhythm settings", () => {

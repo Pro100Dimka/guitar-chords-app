@@ -13,6 +13,17 @@ import numpy as np
 RATE = 22050
 
 
+def trim_guitar_lead_in(data):
+    window = 44
+    limit = min(len(data), round(.085 * RATE))
+    energy = np.convolve(data[:limit].astype(np.float64) ** 2, np.ones(window))[:limit]
+    peak = energy.max(initial=0)
+    if not peak:
+        return data
+    onset = int(np.argmax(energy >= peak * .01))
+    return data[max(0, onset - 2 * window):]
+
+
 def render(plan, bank, ffmpeg):
     duration = plan["duration"]
     if not 1 <= duration <= 900 or len(plan["events"]) > 20000:
@@ -30,7 +41,7 @@ def render(plan, bank, ffmpeg):
             data = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", str(RATE),
                                    "-f", "f32le", "pipe:1"], input=base64.b64decode(source["soft" if soft else "medium"]),
                                   capture_output=True, check=True, timeout=15).stdout
-            decoded[key] = np.frombuffer(data, dtype="<f4")
+            decoded[key] = trim_guitar_lead_in(np.frombuffer(data, dtype="<f4"))
         pitch_key = (*key, note["midi"])
         if pitch_key not in pitched:
             original = decoded[key]

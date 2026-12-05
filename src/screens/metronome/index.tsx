@@ -43,7 +43,11 @@ const colors = {
   volumeTrack: "#716047"
 };
 type Menu = "meter" | "sound";
-const soundLabel = { click: "MetronomeClick", wood: "MetronomeWood" } as const;
+const soundLabel = {
+  click: "MetronomeClick",
+  wood: "MetronomeWood",
+  electric: "MetronomeElectric"
+} as const;
 
 export default function Metronome() {
   const { t } = useTranslation();
@@ -138,7 +142,8 @@ export default function Metronome() {
             else if (container)
               anchors.current[key]?.measureLayout(container, (x, y, w, h) => {
                 const roomBelow = viewport.height - y - h;
-                const menuHeight = (key === "sound" ? 2 : 4) * 36 + 10;
+                const menuHeight =
+                  (key === "sound" ? sounds.length : 4) * 36 + 10;
                 setMenu({
                   key,
                   right: Math.max(
