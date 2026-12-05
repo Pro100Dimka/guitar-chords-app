@@ -107,6 +107,24 @@ probe.clips["owned"] = outputs
 probe.releaseSong("owned")
 precondition(!FileManager.default.fileExists(atPath: owned.path))
 precondition(outputs.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+let localCopy = directory.appendingPathComponent("local-copy.wav")
+try FileManager.default.copyItem(at: input, to: localCopy)
+probe.files["fallback"] = localCopy
+probe.originals["fallback"] = directory.appendingPathComponent("unreadable-original.wav")
+var fallbackClip: URL?
+var fallbackError: String?
+probe.transcriptionClip("fallback", start: 16, resolver: { value in
+  if let value = value as? String { fallbackClip = URL(string: value) }
+}, rejecter: { code, _, _ in fallbackError = code })
+let deadline = Date().addingTimeInterval(10)
+while fallbackClip == nil && fallbackError == nil && Date() < deadline {
+  _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+}
+precondition(fallbackError == nil && fallbackClip != nil)
+let fallbackPCM = try AVAudioFile(forReading: fallbackClip!)
+precondition((239984...240000).contains(Int(fallbackPCM.length)))
+probe.releaseSong("fallback")
+precondition(!FileManager.default.fileExists(atPath: fallbackClip!.path))
 let preserved = try Data(contentsOf: input)
 precondition(preserved == original)
 print("Music PCM clips: original audio preserved; 16 kHz mono, timestamps, cancellation and owned cleanup passed")
