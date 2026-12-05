@@ -49,7 +49,7 @@ import {
   defaultSongPreferences,
   usePreferences
 } from "../src/components/preferences";
-import { Action, Sheet } from "../src/screens/song/tools";
+import { Action, Diagram, Sheet } from "../src/screens/song/tools";
 import {
   guitarLayout,
   guitarStringSpan
@@ -118,6 +118,7 @@ jest.mock("react-native-gesture-handler", () => ({
     Pan: () => jest.requireActual("react-native-gesture-handler").Gesture.Pan(),
     Manual: () => {
       const gesture = {
+        enabled: () => gesture,
         onTouchesDown: (fn: any) => {
           mockDown = fn;
           return gesture;
@@ -209,6 +210,15 @@ const panel = async () => {
   return screen!.root.findByType(TablaturePanel);
 };
 const transport = () => mockTransport;
+test("opening the tab editor unmounts the guitar canvas until the editor closes", async () => {
+  await render();
+  expect(screen!.root.findAllByType(Strings)).toHaveLength(1);
+  const editor = await panel();
+  expect(screen!.root.findAllByType(Strings)).toHaveLength(0);
+  await act(async () => editor.props.onClose());
+  expect(screen!.root.findAllByType(Strings)).toHaveLength(1);
+});
+
 async function panelAction(
   name: "onRecord" | "onSave" | "onOpen" | "onPractice"
 ) {
@@ -216,7 +226,12 @@ async function panelAction(
   await act(async () => current.props[name]());
 }
 const dimensions = { width: 390, height: 640 };
-const manager = { begin: jest.fn(), activate: jest.fn(), end: jest.fn() };
+const manager = {
+  begin: jest.fn(),
+  activate: jest.fn(),
+  end: jest.fn(),
+  fail: jest.fn()
+};
 const saved: Tablature = {
   ...emptyTablature(),
   notes: [{ string: 1, fret: 3, tick: 0, duration: 24 }]
@@ -224,6 +239,14 @@ const saved: Tablature = {
 async function render() {
   await act(async () => {
     screen = Renderer.create(<PlayGuitar />);
+  });
+  screen!.root.findAll((node) => {
+    const measure = node.instance?.measureInWindow;
+    if (jest.isMockFunction(measure))
+      measure.mockImplementation((callback: (...values: number[]) => void) =>
+        callback(20, 60, dimensions.width, dimensions.height)
+      );
+    return false;
   });
   await act(async () => {
     screen!.root
@@ -238,7 +261,7 @@ async function pluck(string: number) {
     dimensions.height,
     screen!.root.findByType(Strings).props.zoom
   );
-  const y = Math.max(100, frame.stringTop + 100);
+  const y = Math.max(220, frame.stringTop + 100);
   const span = guitarStringSpan(frame, y);
   const touch = {
     id: 1,
@@ -287,19 +310,16 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-const chordName = (label: string, family: string) =>
-  /^[A-G]#?/.test(label) && label.replace(/^[A-G]#?/, "") === family;
-
 test.each([
-  ["7", [0, 4, 7, 10]],
-  ["m7", [0, 3, 7, 10]],
-  ["maj7", [0, 4, 7, 11]],
-  ["sus2", [0, 2, 7]],
-  ["sus4", [0, 5, 7]],
-  ["5", [0, 7]]
+  ["7", [0, 4, 7, 10], "E"],
+  ["m7", [0, 3, 7, 10], "E"],
+  ["maj7", [0, 4, 7, 11], "C"],
+  ["sus2", [0, 2, 7], "A"],
+  ["sus4", [0, 5, 7], "E"],
+  ["5", [0, 7], "E"]
 ] as const)(
-  "adding E%s selects a playable fingering with the right intervals",
-  async (family, intervals) => {
+  "adding a tonal %s chord selects a playable fingering with the right intervals",
+  async (family, intervals, root) => {
     await render();
     const press = async (label: string) => {
       await act(async () => {
@@ -313,23 +333,24 @@ test.each([
       });
     };
     await press("AddChord");
-    await press(family);
-    expect(
-      screen!.root
-        .findAllByType(Action)
-        .filter((node) => chordName(node.props.label, family))
-    ).toHaveLength(12);
-    await press(`E${family}`);
+    await press(`${root}${family}`);
     expect(
       screen!.root.findAll(
         (node) =>
-          node.props.accessibilityLabel === `E${family}` &&
+          node.props.accessibilityLabel === `${root}${family}` &&
           node.props.accessibilityState?.selected
       )
     ).not.toHaveLength(0);
-    const pitches = selectedChordShape(`E${family}`).frets.flatMap(
+    const pitches = selectedChordShape(`${root}${family}`).frets.flatMap(
       (fret, string) =>
-        fret === null ? [] : [(guitarMidi[string] + fret - 4) % 12]
+        fret === null
+          ? []
+          : [
+              (guitarMidi[string] +
+                fret -
+                (root === "C" ? 0 : root === "A" ? 9 : 4)) %
+                12
+            ]
     );
     expect([...new Set(pitches)].sort((a, b) => a - b)).toEqual([...intervals]);
   }
@@ -353,8 +374,133 @@ test("removing a chord directly preserves the selected chord when an earlier chi
   expect(button("Em").props.accessibilityState.selected).toBe(true);
   await act(async () => button("Delete C").props.onPress());
   expect(button("Em").props.accessibilityState.selected).toBe(true);
+  expect(button("Delete Em")).toBeDefined();
+  const lastChip = screen!.root.findAllByType(ReorderableChord)[0];
+  expect(StyleSheet.flatten(lastChip.props.style)).toMatchObject({
+    flexGrow: 0,
+    flexShrink: 0
+  });
+  await act(async () => button("Delete Em").props.onPress());
+  expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(0);
+  await act(async () => button("AddChord").props.onPress());
+  const firstChoices = screen!.root.findByProps({
+    testID: "chord-dropdown-list"
+  });
+  expect(firstChoices.props.scrollEnabled).toBe(true);
+  expect(firstChoices.props.persistentScrollbar).toBe(true);
+  const bMinor = firstChoices.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "Bm" &&
+      typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => bMinor.props.onPress());
+  expect(button("Bm").props.accessibilityState.selected).toBe(true);
+});
+
+test("a selected measure splits in place, plays each part and merges after deleting a part", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const press = async (label: string) =>
+    act(async () => button(label).props.onPress());
+  const choose = press;
+  await press("AddChord");
+  await press("PlayChooseScale");
+  await press("PlayScaleNaturalMinor");
+  await press("Close");
+  await press("SplitChordMeasure");
+  expect(screen!.root.findByProps({ testID: "chord-dropdown" })).toBeDefined();
+  expect(screen!.root.findAllByType(Sheet)).toHaveLength(0);
+  expect(button("PlayChooseScale")).toBeUndefined();
+  const dropdown = screen!.root.findByProps({ testID: "chord-dropdown" });
+  expect(StyleSheet.flatten(dropdown.props.style).width).toBe(362);
+  expect(dropdown.findAllByType(Action)).toHaveLength(0);
+  const list = dropdown.findByProps({ testID: "chord-dropdown-list" });
+  expect(list.props.scrollEnabled).toBe(false);
+  dropdown
+    .findAll((node) => typeof node.props.style === "function")
+    .forEach((row) => {
+      expect(
+        StyleSheet.flatten(row.props.style({ pressed: false }))
+      ).toMatchObject({ height: 34, flexDirection: "row" });
+    });
+  const choices = dropdown
+    .findAll((node) => typeof node.props.onPress === "function")
+    .map((node) => node.props.accessibilityLabel);
+  expect(choices).toContain("F");
+  expect(choices).not.toContain("F#");
+  await press("Close");
   expect(
-    screen!.root.findAllByProps({ accessibilityLabel: "Delete Em" })
+    screen!.root.findAllByProps({ testID: "chord-dropdown" })
+  ).toHaveLength(0);
+  await press("SplitChordMeasure");
+  await choose("F");
+  expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
+  expect(button("F").props.accessibilityState.selected).toBe(true);
+  await press("AutoChords");
+  expect(button("Am").props.accessibilityState.selected).toBe(true);
+  await act(async () => jest.advanceTimersByTime(1530));
+  expect(button("F").props.accessibilityState.selected).toBe(true);
+  await act(async () => jest.advanceTimersByTime(1500));
+  expect(button("C").props.accessibilityState.selected).toBe(true);
+  await press("Pause");
+  await press("F");
+  await press("SplitChordMeasure");
+  await choose("Dm");
+  expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
+  expect(button("SplitChordMeasure")).toBeUndefined();
+  await press("Delete F");
+  expect(button("Dm").props.accessibilityState.selected).toBe(true);
+  expect(button("SplitChordMeasure")).toBeDefined();
+  await press("Delete Dm");
+  expect(button("Am").props.accessibilityState.selected).toBe(true);
+  expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
+});
+
+test("Play has a separate time signature button and tempo controls", async () => {
+  await render();
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "80 BPM, TabTempoShort" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
+  const settings = screen!.root
+    .findAllByType(Sheet)
+    .find((node) => node.props.title === "TabTempoShort")!;
+  expect(settings.props.compact).toBe(true);
+  expect(
+    settings.findAll((node) => node.props.accessibilityLabel === "Metronome")
+  ).toHaveLength(0);
+  expect(
+    settings.findAllByType(Action).map((node) => node.props.label)
+  ).toEqual(["−", "+"]);
+  await act(async () => settings.props.onClose());
+  const meter = screen!.root.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "TabMeterValue" &&
+      typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => meter.props.onPress());
+  expect(screen!.root.findAllByType(Sheet)).toHaveLength(0);
+  const meterDropdown = screen!.root.findByProps({
+    testID: "meter-dropdown-list"
+  });
+  await act(async () =>
+    meterDropdown
+      .findAllByProps({ testID: "meter-option-6/8" })[0]
+      .props.onPress()
+  );
+  expect(meter.findByProps({ children: "6/8" })).toBeDefined();
+  expect(
+    screen!.root.findAllByProps({ testID: "meter-dropdown-list" })
   ).toHaveLength(0);
 });
 
@@ -902,7 +1048,7 @@ test("recording count-in permits fingering changes but preserves the old tab whe
     screen!.root
       .findAll(
         (node) =>
-          node.props.accessibilityLabel === "80 BPM, PlayPattern" &&
+          node.props.accessibilityLabel === "80 BPM, TabTempoShort" &&
           typeof node.props.onPress === "function"
       )[0]
       .props.onPress()
@@ -1411,6 +1557,15 @@ test("portrait guitar unlocks rotation for tabs and relocks after closing", asyn
   }
 });
 
+test("the string gesture yields touches over the chord dock", async () => {
+  await render();
+  await act(async () =>
+    mockDown({ changedTouches: [{ id: 1, x: 85, y: 35 }] }, manager)
+  );
+  expect(manager.fail).toHaveBeenCalledTimes(1);
+  expect(manager.activate).not.toHaveBeenCalled();
+});
+
 test("dragging a chord changes the visible order while preserving the selected chord", async () => {
   await render();
   const button = (label: string) =>
@@ -1459,14 +1614,116 @@ test("dragging a chord changes the visible order while preserving the selected c
   expect(button("G").props.accessibilityState.selected).toBe(true);
 });
 
+test("overflowing chord rows can collapse and expand while keeping the add button", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const layoutRail = (width: number) =>
+    screen!.root
+      .findAllByType(View)
+      .find((view) => view.props.testID === "play-chord-rail")!
+      .props.onLayout({ nativeEvent: { layout: { width } } });
+  await act(async () => {
+    layoutRail(390);
+    screen!.root.findAllByType(ReorderableChord).forEach((card, index) =>
+      card.props.onLayout({
+        nativeEvent: { layout: { x: index * 76, y: 0, width: 70, height: 44 } }
+      })
+    );
+  });
+  expect(button("PlayCollapseChords")).toBeUndefined();
+  await act(async () => layoutRail(310));
+  const actionsDirection = () =>
+    StyleSheet.flatten(
+      screen!.root
+        .findAllByType(View)
+        .find((view) => view.props.testID === "play-chord-actions")!.props.style
+    ).flexDirection;
+  expect(actionsDirection()).toBeUndefined();
+  await act(async () => button("PlayCollapseChords").props.onPress());
+  expect(actionsDirection()).toBe("row-reverse");
+  expect(
+    screen!.root.findAllByProps({ testID: "play-chord-strip" })
+  ).not.toHaveLength(0);
+  expect(button("AddChord")).toBeDefined();
+  await act(async () => button("PlayExpandChords").props.onPress());
+  expect(
+    screen!.root.findAllByProps({ testID: "play-chord-strip" })
+  ).toHaveLength(0);
+  expect(button("AddChord")).toBeDefined();
+});
+
+test("the outer plus sets or clears the scale and fits existing chords", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const press = async (label: string) =>
+    act(async () => button(label).props.onPress());
+  await press("AddChord");
+  expect(button("F")).toBeDefined();
+  expect(button("PlayClearScale")).toBeUndefined();
+  await press("PlayChooseScale");
+  expect(button("PlayNoScale")).toBeUndefined();
+  await press("PlayScaleMajor");
+  expect(
+    screen!.root.findAllByProps({ testID: "scale-dropdown-list" })
+  ).toHaveLength(0);
+  expect(button("F")).toBeUndefined();
+  expect(button("Delete A")).toBeDefined();
+  expect(button("Delete Am")).toBeUndefined();
+  await press("PlayClearScale");
+  expect(button("F")).toBeDefined();
+  expect(button("PlayClearScale")).toBeUndefined();
+  expect(button("Delete A")).toBeDefined();
+});
+
+test("the arrows change the fingering of the selected chord", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const frets = () => screen!.root.findByType(Diagram).props.frets;
+  const original = frets();
+  await act(async () => button("PlayNextShape").props.onPress());
+  expect(frets()).not.toEqual(original);
+  expect(button("Am").props.accessibilityState.selected).toBe(true);
+  await act(async () => button("PlayPreviousShape").props.onPress());
+  expect(frets()).toEqual(original);
+});
+
+test("the Play transport adjusts tempo and always loops after the last measure", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  await act(async () => button("+ Tempo").props.onPress());
+  expect(button("85 BPM, TabTempoShort")).toBeDefined();
+  await act(async () => button("− Tempo").props.onPress());
+  expect(button("80 BPM, TabTempoShort")).toBeDefined();
+  expect(button("TabLoop")).toBeUndefined();
+  await act(async () => button("AutoChords").props.onPress());
+  await act(async () => jest.advanceTimersByTime(12030));
+  expect(button("Am").props.accessibilityState.selected).toBe(true);
+  expect(button("Pause")).toBeDefined();
+});
+
 test("the Play recording control offers audio and note recording", async () => {
   await render();
-  for (const label of [
-    "AutoChords",
-    "PlayRecord",
-    "Metronome",
-    "80 BPM, PlayPattern"
-  ]) {
+  for (const label of ["AutoChords", "PlayRecord"]) {
     const control = screen!.root.findAll(
       (node) =>
         node.props.accessibilityLabel === label &&

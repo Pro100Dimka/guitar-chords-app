@@ -8,6 +8,7 @@ import { guitarLayout } from "../screens/tuner/guitar-layout";
 // their controls and audio behavior belong to the individual screens.
 export default function GuitarSurface({
   artwork,
+  hidden = false,
   chromatic = false,
   topInset = 0,
   imageKey,
@@ -18,12 +19,15 @@ export default function GuitarSurface({
   ...props
 }: ViewProps & {
   artwork: ReturnType<typeof guitarLayout>["artwork"];
+  hidden?: boolean;
   chromatic?: boolean;
   topInset?: number;
   imageKey?: string;
   onBackgroundLoad?: () => void;
   onBackgroundError?: () => void;
 }) {
+  if (hidden) return null;
+
   return (
     <View {...props} style={[styles.surface, style]}>
       <ImageBackground
