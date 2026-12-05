@@ -107,3 +107,9 @@ jobs:
         with:
           name: android-chord-check
           path: android/app/build/outputs/apk/release/app-release.apk
+  ios-clip:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/android-local-chords-device-check'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 test-ios-lyrics-clips.py
