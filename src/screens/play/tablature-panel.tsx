@@ -796,6 +796,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const staffElement = useRef<View>(null);
   const staffOrigin = useRef(0);
   const rangeAnchor = useRef<number | null>(null);
+  const rangeStartX = useRef<number | null>(null);
   const dragRange = useRef<{ start: number; end: number } | null>(null);
   const cursorDrag = useRef<{ cell: Selection; y: number } | null>(null);
   const barTicks = tabBarTicks(tab);
@@ -1100,12 +1101,19 @@ const TablatureStaff = React.memo(function TablatureStaff({
         .activeOffsetX([-8, 8])
         .failOffsetY([-12, 12])
         .maxPointers(1)
-        .onStart(({ x, translationX }) =>
-          rangeCallbacksRef.current.begin(x - translationX, x)
-        )
+        .onBegin(({ x }) => {
+          rangeStartX.current = x;
+        })
+        .onStart(({ x }) => {
+          if (rangeStartX.current !== null)
+            rangeCallbacksRef.current.begin(rangeStartX.current, x);
+        })
         .onUpdate(({ x }) => rangeCallbacksRef.current.move(x))
         .onEnd(({ x }) => rangeCallbacksRef.current.move(x))
-        .onFinalize(() => rangeCallbacksRef.current.finish()),
+        .onFinalize(() => {
+          rangeStartX.current = null;
+          rangeCallbacksRef.current.finish();
+        }),
     [rangeEnabled]
   );
   const staff = (
