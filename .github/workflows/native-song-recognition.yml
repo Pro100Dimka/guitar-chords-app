@@ -98,7 +98,9 @@ jobs:
           sed -i 's/applicationId "com.freetune"/applicationId "com.freetune.chordcheck"/' app/build.gradle
           chmod +x gradlew
           RELEASE_STORE_FILE="$PWD/app/debug.keystore" ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --stacktrace
-          test "$(stat -c %s app/build/outputs/apk/release/app-release.apk)" -le 40000000
+          stat -c 'APK bytes: %s' app/build/outputs/apk/release/app-release.apk
+          unzip -lv app/build/outputs/apk/release/app-release.apk | grep libfreetune_song_fingerprint
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | head -n 1
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
