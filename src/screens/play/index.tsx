@@ -40,7 +40,12 @@ import {
   recordedChordFrets,
   selectedChordShape
 } from "../../components/acoustic-player";
-import { warmGuitar } from "../../components/guitar-audio";
+import { preparedGuitarWave, warmGuitar } from "../../components/guitar-audio";
+import {
+  GuitarTake,
+  GUITAR_TAKE_LIMIT_MS,
+  saveGuitarTake
+} from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
 import { usePreferences } from "../../components/preferences";
 import type { INote } from "../../@interfaces";
@@ -113,7 +118,9 @@ export default function PlayGuitar() {
   const [recordMenu, setRecordMenu] = useState(false);
   const [audioSongId, setAudioSongId] = useState<number | null>(null);
   const [audioOpen, setAudioOpen] = useState(false);
-  const [audioRecording, setAudioRecording] = useState(false);
+  const [guitarRecording, setGuitarRecording] = useState(false);
+  const guitarTake = useRef<GuitarTake | null>(null);
+  const savingGuitar = useRef(false);
   const [openingAudio, setOpeningAudio] = useState(false);
   const chordScroll = useRef<ScrollView>(null);
   const chordFrames = useRef<Array<{ x: number; width: number }>>([]);
@@ -305,6 +312,43 @@ export default function PlayGuitar() {
   );
   const landscape = screenSize.width > screenSize.height;
   const active = focused && foreground;
+  const finishGuitarTake = useCallback(
+    async (showRecordings = true) => {
+      const take = guitarTake.current;
+      if (!take) return;
+      guitarTake.current = null;
+      savingGuitar.current = true;
+      setGuitarRecording(false);
+      setOpeningAudio(true);
+      try {
+        const wave = await take.render();
+        if (!wave) return;
+        const songId = await playRecordingsSong(t("PlayRecordingsTitle"));
+        await saveGuitarTake(songId, wave);
+        if (showRecordings) {
+          setAudioSongId(songId);
+          setAudioOpen(true);
+        }
+      } catch {
+        if (showRecordings) Alert.alert(t("RecordingError"));
+      } finally {
+        savingGuitar.current = false;
+        setOpeningAudio(false);
+      }
+    },
+    [t]
+  );
+  useEffect(() => {
+    if (!active) void finishGuitarTake(false);
+  }, [active, finishGuitarTake]);
+  useEffect(() => {
+    if (!guitarRecording) return;
+    const timeout = setTimeout(
+      () => void finishGuitarTake(),
+      GUITAR_TAKE_LIMIT_MS
+    );
+    return () => clearTimeout(timeout);
+  }, [finishGuitarTake, guitarRecording]);
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
       setTabNotes([
@@ -352,7 +396,6 @@ export default function PlayGuitar() {
   const touchContext = useMemo(
     () => ({
       active,
-      audioRecording,
       status: tablature.status,
       practiceOpen,
       audioInterruption,
@@ -361,7 +404,6 @@ export default function PlayGuitar() {
     }),
     [
       active,
-      audioRecording,
       tablature.status,
       practiceOpen,
       audioInterruption,
@@ -380,7 +422,6 @@ export default function PlayGuitar() {
       strumTouchContext.current !== previous ||
       touchContext.status !== "idle" ||
       touchContext.active !== previous?.active ||
-      touchContext.audioRecording !== previous?.audioRecording ||
       touchContext.practiceOpen !== previous?.practiceOpen ||
       touchContext.audioInterruption !== previous?.audioInterruption ||
       touchContext.zoomAdjusting !== previous?.zoomAdjusting ||
@@ -419,12 +460,13 @@ export default function PlayGuitar() {
       liveTouchContext.current = null;
       strumTouchContext.current = null;
       setAudioInterruption((value) => value + 1);
+      void finishGuitarTake(false);
       prepared.current.clear();
       pauseTabPlayback();
       stopBacking();
     });
     return () => listener.remove();
-  }, [pauseTabPlayback, stopBacking]);
+  }, [finishGuitarTake, pauseTabPlayback, stopBacking]);
 
   useEffect(() => {
     MicrophoneStream.setKeepAwake(practiceOpen && active, "tablature-practice");
@@ -490,6 +532,7 @@ export default function PlayGuitar() {
           `440:${previousPitches.current[index]}:string${index}`
         );
         performanceAudio.stopGuitarString(index);
+        guitarTake.current?.release(index);
       }
     });
     previousPitches.current = notes;
@@ -569,7 +612,6 @@ export default function PlayGuitar() {
         (liveTouchContext.current !== touchContext &&
           strumTouchContext.current !== touchContext) ||
         !touchContext.active ||
-        touchContext.audioRecording ||
         touchContext.practiceOpen ||
         touchContext.zoomAdjusting
       )
@@ -590,8 +632,11 @@ export default function PlayGuitar() {
         const midi = currentPitches.current[index];
         if (midi === null || midi === undefined) return;
         const key = `440:${midi}:string${index}`;
-        if (prepared.current.has(key)) {
+        const take = guitarTake.current;
+        const wave = take && preparedGuitarWave(key);
+        if (prepared.current.has(key) && (!take || wave)) {
           performanceAudio.guitarString(key, index);
+          if (wave) take?.pluck(index, wave);
           return;
         }
         // First-touch synthesis must yield just like prewarming. Keep only one
@@ -615,6 +660,8 @@ export default function PlayGuitar() {
               return;
             prepared.current.add(key);
             performanceAudio.guitarString(key, index);
+            const wave = guitarTake.current && preparedGuitarWave(key);
+            if (wave) guitarTake.current?.pluck(index, wave);
           })
           .catch(() => {})
           .finally(() => {
@@ -642,7 +689,6 @@ export default function PlayGuitar() {
             tracked[touch.id] = { x: touch.x, first: index };
             if (
               active &&
-              !audioRecording &&
               !zoomAdjusting &&
               touch.y >= Math.max(65, frame.stringTop + 65) &&
               touch.y <= frame.stringBottom &&
@@ -673,7 +719,6 @@ export default function PlayGuitar() {
             const crossed: number[] = [];
             if (
               active &&
-              !audioRecording &&
               !zoomAdjusting &&
               touch.y >= Math.max(65, frame.stringTop + 65) &&
               touch.y <= frame.stringBottom
@@ -723,16 +768,7 @@ export default function PlayGuitar() {
         .onFinalize(() => {
           touches.value = {};
         }),
-    [
-      active,
-      audioRecording,
-      zoomAdjusting,
-      frame,
-      frets,
-      playStrings,
-      plucks,
-      touches
-    ]
+    [active, zoomAdjusting, frame, frets, playStrings, plucks, touches]
   );
   const chordChoices =
     picker || patternStep !== null ? (
@@ -893,40 +929,15 @@ export default function PlayGuitar() {
     </Pressable>
   );
 
-  const recordingControl = audioSongId ? (
-    <SongRecorder
-      songId={audioSongId}
-      active={active}
-      controlsEnabled={active && !tabRecording && !tabPlayback}
-      open={audioOpen}
-      onOpened={() => setAudioOpen(false)}
-      onRecordingChange={setAudioRecording}
-      onStart={() => {
-        stopBacking();
-        tablature.pause();
-        setRecordMenu(false);
-      }}
-      renderTrigger={({ recording, busy, time, onPress }) =>
-        recordButton(
-          recording || tabRecording,
-          (busy && !tabRecording) || !active,
-          () => {
-            if (recording) onPress();
-            else if (tabRecording) {
-              if (tablature.status === "recording") tablature.stopRecording();
-              else tablature.pause();
-            } else setRecordMenu(true);
-          },
-          recording ? time : undefined
-        )
-      }
-    />
-  ) : (
-    recordButton(tabRecording, openingAudio || !tabSession.draftReady, () => {
-      if (tablature.status === "recording") tablature.stopRecording();
+  const recordingControl = recordButton(
+    guitarRecording || tabRecording,
+    !active || openingAudio,
+    () => {
+      if (guitarTake.current) void finishGuitarTake();
+      else if (tablature.status === "recording") tablature.stopRecording();
       else if (tabRecording) tablature.pause();
       else setRecordMenu(true);
-    })
+    }
   );
 
   return (
@@ -1031,7 +1042,7 @@ export default function PlayGuitar() {
             accessibilityLabel={t(
               tabRecording ? "TabStopRecording" : "TabTitle"
             )}
-            disabled={!tabSession.draftReady}
+            disabled={!tabSession.draftReady || guitarRecording}
             onPress={() => {
               if (tablature.status === "recording") tablature.stopRecording();
               else if (tabRecording) tablature.pause();
@@ -1219,10 +1230,9 @@ export default function PlayGuitar() {
                 accessibilityLabel={t(playing ? "Pause" : "AutoChords")}
                 accessibilityState={{
                   selected: playing,
-                  disabled:
-                    !progression.length || tabRecording || audioRecording
+                  disabled: !progression.length || tabRecording
                 }}
-                disabled={!progression.length || tabRecording || audioRecording}
+                disabled={!progression.length || tabRecording}
                 onPress={() => {
                   if (!tabRecording) tablature.pause();
                   if (playing) {
@@ -1248,9 +1258,9 @@ export default function PlayGuitar() {
                 accessibilityLabel={t("Metronome")}
                 accessibilityState={{
                   selected: metronome,
-                  disabled: tabOwnsAudio || audioRecording
+                  disabled: tabOwnsAudio
                 }}
-                disabled={tabOwnsAudio || audioRecording}
+                disabled={tabOwnsAudio}
                 onPress={() => {
                   clock.current.linkedMetronome = !metronome;
                   setMetronome(!metronome);
@@ -1310,22 +1320,44 @@ export default function PlayGuitar() {
             }}
           />
         )}
+        {audioSongId && (
+          <SongRecorder
+            songId={audioSongId}
+            active={active}
+            browseOnly
+            open={audioOpen}
+            onOpened={() => setAudioOpen(false)}
+            onStart={stopBacking}
+          />
+        )}
         {recordMenu && (
           <Sheet title={t("PlayRecord")} onClose={() => setRecordMenu(false)}>
             <Text style={styles.recordHint}>{t("PlayRecordAudioHint")}</Text>
             <Action
               glass
               showLabel
-              icon="microphone"
+              icon="guitar-acoustic"
               label={t("PlayRecordAudio")}
+              disabled={openingAudio || tabOwnsAudio}
+              onPress={() => {
+                if (guitarTake.current || savingGuitar.current) return;
+                setRecordMenu(false);
+                guitarTake.current = new GuitarTake();
+                setGuitarRecording(true);
+              }}
+            />
+            <Action
+              glass
+              showLabel
+              icon="folder-music-outline"
+              label={t("MyRecordings")}
               disabled={openingAudio}
               onPress={() => {
-                if (openingAudio) return;
+                setRecordMenu(false);
                 setOpeningAudio(true);
                 void playRecordingsSong(t("PlayRecordingsTitle"))
                   .then((id) => {
                     setAudioSongId(id);
-                    setRecordMenu(false);
                     setAudioOpen(true);
                   })
                   .catch(() => Alert.alert(t("RecordingError")))
@@ -1338,7 +1370,7 @@ export default function PlayGuitar() {
               showLabel
               icon="playlist-music-outline"
               label={t("PlayRecordTabs")}
-              disabled={!tabSession.draftReady || audioRecording}
+              disabled={!tabSession.draftReady}
               onPress={() => {
                 setRecordMenu(false);
                 setTabToolsOpen(false);
@@ -1463,9 +1495,9 @@ export default function PlayGuitar() {
                     accessibilityLabel={t("Metronome")}
                     accessibilityState={{
                       selected: metronome,
-                      disabled: tabOwnsAudio || audioRecording
+                      disabled: tabOwnsAudio
                     }}
-                    disabled={tabOwnsAudio || audioRecording}
+                    disabled={tabOwnsAudio}
                     onPress={() => {
                       clock.current.linkedMetronome = !metronome;
                       setMetronome(!metronome);

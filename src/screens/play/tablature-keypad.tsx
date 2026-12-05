@@ -25,6 +25,7 @@ interface Props {
   canAdvance: boolean;
   onKey: (key: TablatureKeypadKey) => void;
   recentFrets?: number[];
+  recentFretLabel?: (fret: number) => string;
   onRecent?: (fret: number) => void;
   onPaste?: () => void;
 }
@@ -40,6 +41,7 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
   canAdvance,
   onKey,
   recentFrets = [],
+  recentFretLabel,
   onRecent,
   onPaste
 }: Props) {
@@ -93,7 +95,9 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                 onPress={() => onRecent?.(fret)}
                 style={styles.recentKey}
               >
-                <Text style={styles.digit}>{fret}</Text>
+                <Text style={styles.digit}>
+                  {recentFretLabel?.(fret) ?? fret}
+                </Text>
               </Pressable>
             ))}
           </View>

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
-import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { FlatList, StyleSheet, useWindowDimensions, View } from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
 import { G, Path } from "react-native-svg";
 import {
   TablatureBar,
@@ -1350,6 +1351,65 @@ test("range context actions copy, cut and paste all selected pitches with pauses
     ])
   );
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
+});
+
+test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
+  const scroll = jest
+    .spyOn(FlatList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const transport = { ...mockTransport(), status: "playing" as const };
+    const panel = (tick: number) => (
+      <TablaturePanel {...props({ ...transport, tick })} standalone />
+    );
+    await act(async () => {
+      screen = Renderer.create(panel(0));
+    });
+    expect(scroll).toHaveBeenCalledTimes(1);
+    for (const tick of [1, 12, 49])
+      await act(async () => screen!.update(panel(tick)));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await act(async () => screen!.update(panel(96)));
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(scroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ index: 1 })
+    );
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("drag selects from the initial touch and can reverse after extending", async () => {
+  const onRange = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        compact
+        grid={24}
+        onCell={jest.fn()}
+        onRange={onRange}
+      />
+    );
+  });
+  const detector = screen!.root.findByType(GestureDetector);
+  const staff = detector
+    .findAllByType(View)
+    .find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
+  );
+  await act(async () => {
+    const { handlers } = detector.props.gesture;
+    handlers.onStart({ x: 240, translationX: 95 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 }, true);
+    handlers.onUpdate({ x: 60 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 }, true);
+    handlers.onFinalize();
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 });
+  });
 });
 
 test("a long press opens note actions next to the finger without changing loop range", async () => {

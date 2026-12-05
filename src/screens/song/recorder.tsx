@@ -422,7 +422,9 @@ export default function SongRecorder({
                         stopOwnedPlayback();
                         const result = await saveDocuments({
                           sourceUris: [encodeURI(`file://${take.path}`)],
-                          mimeType: "audio/mp4",
+                          mimeType: take.path.endsWith(".wav")
+                            ? "audio/wav"
+                            : "audio/mp4",
                           fileName: take.path.split(/[\\/]/).pop(),
                           copy: true
                         });

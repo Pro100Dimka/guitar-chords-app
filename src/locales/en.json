@@ -1,9 +1,9 @@
 {
   "PlayRecord": "Record",
-  "PlayRecordAudio": "Record microphone audio",
+  "PlayRecordAudio": "Record virtual guitar",
   "PlayRecordTabs": "Record notes as tablature",
   "PlayRecordingsTitle": "Play recordings",
-  "PlayRecordAudioHint": "Records your voice or real guitar through the microphone. Find takes under Play recordings in the library. Virtual strings are muted during audio recording.",
+  "PlayRecordAudioHint": "Records the virtual strings for up to 2 minutes. Saved audio is available under My recordings.",
   "PlayRecordTabsHint": "Records virtual string touches as notes and tabs. No microphone needed; listen back and edit the result.",
   "TabDuplicateBar": "Duplicate",
   "TabInsertBeforeBar": "Insert before bar",

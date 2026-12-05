@@ -190,7 +190,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     private func localFile(_ path: String) throws -> URL {
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard url.deletingLastPathComponent() == directory.resolvingSymlinksInPath(), url.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.m4a$", options: .regularExpression) != nil else {
+        guard url.deletingLastPathComponent() == directory.resolvingSymlinksInPath(), url.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.(m4a|wav)$", options: .regularExpression) != nil else {
             throw NSError(domain: "PerformanceAudio", code: 2)
         }
         return url
@@ -233,7 +233,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             }
         }
         for url in entries {
-            guard url.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.m4a$", options: .regularExpression) != nil else { continue }
+            guard url.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.(m4a|wav)$", options: .regularExpression) != nil else { continue }
             try withRecordingFilesLock {
                 guard !activeRecordingFiles.contains(url.resolvingSymlinksInPath().path), files.fileExists(atPath: url.path) else { return }
                 // Directory URLs can cache pre-recovery metadata. Read a fresh
@@ -274,7 +274,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             do {
                 try self.reconcileRecordings()
                 let files = try FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
-                let rows: [[String: Any]] = try files.filter { $0.lastPathComponent.hasPrefix("song-\(songId)-") && $0.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.m4a$", options: .regularExpression) != nil }.compactMap { url -> [String: Any]? in
+                let rows: [[String: Any]] = try files.filter { $0.lastPathComponent.hasPrefix("song-\(songId)-") && $0.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.(m4a|wav)$", options: .regularExpression) != nil }.compactMap { url -> [String: Any]? in
                     do {
                         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
                         return ["path": url.path, "date": (values.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1000, "bytes": values.fileSize ?? 0, "interrupted": FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("interrupted").path)]
