@@ -128,12 +128,13 @@ const Strings: FC<{
   const stringClip = useMemo(() => {
     const path = Skia.Path.Make();
     path.addRect({ x: 0, y: 0, width, height: showLabels ? boxTop : height });
-    path.addRect({
-      x: 0,
-      y: boxTop + 50,
-      width,
-      height: Math.max(0, bottom - boxTop - 50 + 12)
-    });
+    if (showLabels)
+      path.addRect({
+        x: 0,
+        y: boxTop + 50,
+        width,
+        height: Math.max(0, bottom - boxTop - 50 + 12)
+      });
     return path;
   }, [width, height, showLabels, boxTop, bottom]);
   if (!stringNotes) return null;

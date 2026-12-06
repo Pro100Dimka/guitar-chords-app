@@ -84,6 +84,7 @@ export interface Tablature {
   chords?: { tick: number; name: string }[];
   sourceText?: string;
   arrangementSource?: { name: string; url: string };
+  emptyPositions?: (TabRest & Pick<TabNote, "string">)[];
   keySignature?: TabKey;
   repeats?: TabRepeat[];
 }
@@ -430,6 +431,37 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       : {})
   };
   tab.barCount = tablatureLength(tab) / barTicks;
+  if (Array.isArray(value.emptyPositions)) {
+    const occupied = new Set(
+      notes.map(({ string, tick }) => `${string}:${tick}`)
+    );
+    const positions = new Map<
+      string,
+      NonNullable<Tablature["emptyPositions"]>[number]
+    >();
+    for (const entry of value.emptyPositions.slice(0, TAB_MAX_NOTES)) {
+      if (
+        !record(entry) ||
+        !integer(entry.string, 0, 5) ||
+        typeof entry.tick !== "number" ||
+        !Number.isFinite(entry.tick) ||
+        entry.tick < 0 ||
+        typeof entry.duration !== "number" ||
+        !Number.isFinite(entry.duration) ||
+        entry.duration <= 0 ||
+        entry.tick + entry.duration > tab.barCount * barTicks
+      )
+        continue;
+      const key = `${entry.string}:${roundTabTick(entry.tick)}`;
+      if (occupied.has(key)) continue;
+      positions.set(key, {
+        string: entry.string,
+        tick: roundTabTick(entry.tick),
+        duration: roundTabTick(entry.duration)
+      });
+    }
+    if (positions.size) tab.emptyPositions = [...positions.values()];
+  }
   if (repeats.some((repeat) => repeat.endBar >= tab.barCount!))
     return undefined;
   return tab;
