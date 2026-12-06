@@ -1,3 +1,5 @@
+/// <reference types="node" />
+
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -20,8 +22,10 @@ if (
 
 const drafts = path.resolve(directory);
 const localeDir = path.join(__dirname, "..", "src", "locales");
+/** @param {string} file */
 const load = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const english = load(path.join(localeDir, "en.json"));
+/** @type {{code: string}[]} */
 const catalog = load(path.join(localeDir, "languages.json"));
 const builtIn = new Set(["en", "ru", "ua"]);
 const tuningLabels = ["standard", "dropD", "halfStep"];
@@ -36,6 +40,7 @@ const registered = new Set(
   ].map(([, code]) => code)
 );
 
+/** @param {unknown} value @returns {[string, unknown][]} */
 function leaves(value, key = "") {
   if (value === null || typeof value !== "object") return [[key, value]];
   return Object.entries(value).flatMap(([child, item]) =>
@@ -46,9 +51,11 @@ function leaves(value, key = "") {
 const source = new Map(leaves(english));
 const tokenPattern =
   /\{\{[^{}]+\}\}|https?:\/\/[^\s<>]+|[\w.%-]+@[\w.-]+\.[A-Za-z]{2,}/g;
+/** @param {string} text */
 const protectedTokens = (text) =>
   (text.match(tokenPattern) ?? []).sort().join("\n");
 
+/** @param {string} before @param {string} after */
 function copiedPassage(before, after) {
   const words = before.toLowerCase().match(/[a-z]+/g) ?? [];
   const translated = (after.toLowerCase().match(/[\p{L}]+/gu) ?? []).join(" ");
@@ -61,6 +68,7 @@ function copiedPassage(before, after) {
   });
 }
 
+/** @param {unknown} dictionary */
 function check(dictionary) {
   const translated = new Map(leaves(dictionary));
   const invalid = [];
@@ -70,6 +78,7 @@ function check(dictionary) {
   for (const [key, before] of source) {
     const after = translated.get(key);
     if (
+      typeof before !== "string" ||
       typeof after !== "string" ||
       !after.trim() ||
       protectedTokens(before) !== protectedTokens(after)
@@ -106,6 +115,17 @@ function check(dictionary) {
   };
 }
 
+/**
+ * @typedef {ReturnType<typeof check>} Audit
+ * @type {{
+ *   added: string[],
+ *   available: {code: string, copied: string[], partial: string[]}[],
+ *   preserved: string[],
+ *   reviewExisting: {code: string, copied: string[], partial: string[], artifacts: string[]}[],
+ *   awaitingDraft: string[],
+ *   needsRepair: ({code: string} & Audit | {code: string, error: string})[]
+ * }}
+ */
 const results = {
   added: [],
   available: [],
@@ -149,7 +169,10 @@ for (const { code } of catalog) {
   try {
     dictionary = load(file);
   } catch (error) {
-    results.needsRepair.push({ code, error: error.message });
+    results.needsRepair.push({
+      code,
+      error: error instanceof Error ? error.message : String(error)
+    });
     continue;
   }
   if (
@@ -196,12 +219,10 @@ if (apply && (!requireComplete || !incomplete)) {
     registered.add(code);
     results.added.push(code);
   }
-  const lines = [...registered]
-    .sort()
-    .map((code) => {
-      const key = code.includes("-") ? JSON.stringify(code) : code;
-      return `  ${key}: () => require("./${code}.json")`;
-    });
+  const lines = [...registered].sort().map((code) => {
+    const key = code.includes("-") ? JSON.stringify(code) : code;
+    return `  ${key}: () => require("./${code}.json")`;
+  });
   const registry = [
     'import type { ResourceLanguage } from "i18next";',
     "",
