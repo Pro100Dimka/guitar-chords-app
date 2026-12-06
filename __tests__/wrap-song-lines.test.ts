@@ -1,4 +1,13 @@
 import { wrapSongLines } from "../src/components/wrap-song-lines";
+import { songPlaybackChunks } from "../src/screens/song/chords";
+
+test("stacked chords keep cursor chunks in left-to-right order", () => {
+  const chunks = wrapSongLines(
+    ["Am          C", "F", "A long lyric that wraps"],
+    11
+  );
+  expect(songPlaybackChunks(chunks)).toEqual([0, 0, 1]);
+});
 
 test("wraps lyrics and chord rows at matching columns without losing words", () => {
   const source = ["Am          F#m       C", "A long lyric that has to wrap"];

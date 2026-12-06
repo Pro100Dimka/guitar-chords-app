@@ -110,13 +110,14 @@ tasks.register("buildSongFingerprintNative", Exec) {
         .orElse("armeabi-v7a,arm64-v8a,x86_64").get().split(",").toList()
     workingDir file("../song-fingerprint")
     inputs.dir(file("../song-fingerprint/src"))
+    inputs.dir(file("../song-fingerprint/models"))
     inputs.files(file("../song-fingerprint/Cargo.toml"), file("../song-fingerprint/Cargo.lock"))
     inputs.property("architectures", architectures)
     inputs.property("ndkVersion", android.ndkVersion)
     inputs.property("rustToolchain", providers.environmentVariable("RUSTUP_TOOLCHAIN").orElse("default"))
     outputs.files(architectures.collect { new File(fingerprintOutput.get().asFile, "${it}/libfreetune_song_fingerprint.so") })
     commandLine(["cargo", "ndk"] + architectures.collectMany { ["-t", it] } +
-        ["-o", fingerprintOutput.get().asFile.absolutePath, "build", "--release", "--locked", "--lib"])
+        ["-o", fingerprintOutput.get().asFile.absolutePath, "build", "--release", "--locked", "--lib", "--features", "offline-chords"])
 }
 tasks.named("preBuild").configure { dependsOn("buildSongFingerprintNative") }
 

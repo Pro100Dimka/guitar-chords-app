@@ -20,6 +20,17 @@ type TablatureKeypadKey = number | "delete";
 export type TablatureKeypadMode = "frets" | "marks" | "library";
 export type TablatureDirection = "left" | "right" | "up" | "down";
 interface Props {
+  pitchInput?: {
+    octave: number;
+    accidental: "flat" | "natural" | "sharp";
+    onOctave: (octave: number) => void;
+    onAccidental: (accidental: "flat" | "natural" | "sharp") => void;
+    onPitch: (pitch: number) => void;
+    fingerings: { string: number; fret: number }[];
+    selectedString?: number;
+    onFingering: (fingering: { string: number; fret: number }) => void;
+    error?: string;
+  };
   expanded: boolean;
   mode: TablatureKeypadMode;
   onMode: (mode: TablatureKeypadMode) => void;
@@ -40,7 +51,21 @@ interface Props {
     ReadonlyArray<React.ReactElement | TablatureDirection>
   >;
 }
-const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, null] as const;
+const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, "next"] as const;
+const pitches = [
+  ["C", 0],
+  ["D", 2],
+  ["E", 4],
+  ["F", 5],
+  ["G", 7],
+  ["A", 9],
+  ["B", 11]
+] as const;
+const pitchAccidentals = [
+  ["flat", "♭"],
+  ["natural", "♮"],
+  ["sharp", "♯"]
+] as const;
 const MARK_KEY_WIDTH = 54;
 const MARK_KEY_GAP = 4;
 const directionControls = {
@@ -53,6 +78,7 @@ const directionControls = {
 /** Overlay keyboard: opening it never narrows or reflows the score. */
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
+  pitchInput,
   mode,
   onMode,
   onToggle,
@@ -72,9 +98,18 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
 }: Props) {
   const { t } = useTranslation();
   const { height, width } = useWindowDimensions();
+  const [octavesOpen, setOctavesOpen] = React.useState(false);
+  const hasPitchInput = !!pitchInput;
+  React.useEffect(() => {
+    if (!expanded || !hasPitchInput || mode !== "frets") setOctavesOpen(false);
+  }, [expanded, hasPitchInput, mode]);
   if (!expanded) return null;
   const modes = [
-    { key: "frets", label: "TabKeypadFrets", icon: "dialpad" },
+    {
+      key: "frets",
+      label: pitchInput ? "TabViewNotes" : "TabKeypadFrets",
+      icon: pitchInput ? "music-note" : "dialpad"
+    },
     { key: "marks", label: "TabKeypadMarks", icon: "music-note-eighth-dotted" },
     {
       key: "library",
@@ -82,6 +117,32 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
       icon: "music-box-multiple-outline"
     }
   ] as const;
+  const pitchButton = (
+    key: string,
+    label: string,
+    onPress: () => void,
+    selected = false,
+    unavailable = disabled,
+    accessibilityLabel = label
+  ) => (
+    <Pressable
+      key={key}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected, disabled: unavailable }}
+      disabled={unavailable}
+      onPress={onPress}
+      style={[
+        styles.pitchKey,
+        selected && styles.pitchSelected,
+        unavailable && styles.disabled
+      ]}
+    >
+      <Text style={[styles.digit, selected && styles.pitchSelectedText]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
   const panelHeight =
     mode !== "frets"
       ? Math.min(520, height * 0.68)
@@ -256,7 +317,7 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
               ? renderMarkRows([rhythm], true)
               : renderMarkRows(packMarks([rhythm])))}
         </View>
-        {mode === "frets" && !!recentFrets.length && (
+        {mode === "frets" && !pitchInput && !!recentFrets.length && (
           <View style={styles.recent}>
             <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
             {recentFrets.map((fret) => (
@@ -275,12 +336,85 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
             ))}
           </View>
         )}
-        {mode === "frets" ? (
+        {mode === "frets" && pitchInput ? (
+          <View style={styles.pitchPad}>
+            <View style={styles.pitchRow}>
+              {pitches.map(([letter, pitch]) =>
+                pitchButton(letter, letter, () => pitchInput.onPitch(pitch))
+              )}
+            </View>
+            <View style={styles.pitchRow}>
+              {pitchAccidentals.map(([key, glyph]) =>
+                pitchButton(
+                  key,
+                  glyph,
+                  () => pitchInput.onAccidental(key),
+                  pitchInput.accidental === key
+                )
+              )}
+              {pitchButton(
+                "octave",
+                t("OctaveButton", { value: pitchInput.octave }),
+                () => setOctavesOpen(!octavesOpen),
+                octavesOpen
+              )}
+              {pitchButton(
+                "delete",
+                "⌫",
+                () => onKey("delete"),
+                false,
+                disabled || !canDelete,
+                t("TabDeleteNote")
+              )}
+              {pitchButton(
+                "next",
+                "→",
+                () => onNavigate("right"),
+                false,
+                disabled || navigationDisabled.right,
+                t("TabNextPosition")
+              )}
+            </View>
+            {octavesOpen && (
+              <View style={styles.pitchRow}>
+                {[3, 4, 5, 6, 7].map((octave) =>
+                  pitchButton(
+                    String(octave),
+                    String(octave),
+                    () => {
+                      pitchInput.onOctave(octave);
+                      setOctavesOpen(false);
+                    },
+                    pitchInput.octave === octave
+                  )
+                )}
+              </View>
+            )}
+            {!!pitchInput.fingerings.length && (
+              <View style={styles.pitchRow}>
+                {pitchInput.fingerings.map((fingering) =>
+                  pitchButton(
+                    String(fingering.string),
+                    `${6 - fingering.string} / ${fingering.fret}`,
+                    () => pitchInput.onFingering(fingering),
+                    pitchInput.selectedString === fingering.string,
+                    disabled,
+                    `${t("TabString")} ${6 - fingering.string}, ${t("TabFret")} ${fingering.fret}`
+                  )
+                )}
+              </View>
+            )}
+            {!!pitchInput.error && (
+              <Text style={styles.caption}>{pitchInput.error}</Text>
+            )}
+          </View>
+        ) : mode === "frets" ? (
           <View style={styles.grid}>
             {keys.map((key) => {
-              if (key === null)
-                return <View key="spacer" style={styles.keySlot} />;
-              const unavailable = disabled || (key === "delete" && !canDelete);
+              const unavailable =
+                disabled ||
+                (key === "delete" && !canDelete) ||
+                (key === "next" && navigationDisabled.right);
               return (
                 <Pressable
                   key={key}
@@ -288,11 +422,13 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                   accessibilityLabel={
                     typeof key === "number"
                       ? `${t("TabFret")}: ${key}`
-                      : t("TabDeleteNote")
+                      : t(key === "next" ? "TabNextPosition" : "TabDeleteNote")
                   }
                   accessibilityState={{ disabled: unavailable }}
                   disabled={unavailable}
-                  onPress={() => onKey(key)}
+                  onPress={() =>
+                    key === "next" ? onNavigate("right") : onKey(key)
+                  }
                   style={({ pressed }) => [
                     styles.key,
                     pressed && styles.pressed,
@@ -303,7 +439,9 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                     <Text style={styles.digit}>{key}</Text>
                   ) : (
                     <MaterialCommunityIcons
-                      name="backspace-outline"
+                      name={
+                        key === "next" ? "arrow-right" : "backspace-outline"
+                      }
                       size={22}
                       color={palette.glass.accent}
                     />
@@ -379,7 +517,20 @@ const styles = StyleSheet.create({
     backgroundColor: palette.playPanel.surface
   },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
-  keySlot: { width: "31%", minHeight: 44, flexGrow: 1 },
+  pitchPad: { gap: 4 },
+  pitchRow: { flexDirection: "row", gap: 4 },
+  pitchKey: {
+    flexGrow: 1,
+    minHeight: 44,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: palette.glass.edge,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  pitchSelected: { backgroundColor: palette.glass.accent },
+  pitchSelectedText: { color: palette.playPanel.background },
   key: {
     width: "31%",
     minHeight: 44,

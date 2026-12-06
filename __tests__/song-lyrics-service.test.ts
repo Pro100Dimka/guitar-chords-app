@@ -2,7 +2,9 @@ import { NativeModules } from "react-native";
 import { FileSystem } from "react-native-file-access";
 import {
   lyricsServiceURL,
-  transcribeSelectedSong
+  songLyricsLanguageHint,
+  transcribeSelectedSong,
+  transcribeTimingClip
 } from "../src/components/song-lyrics-service";
 
 jest.mock("react-native-file-access", () => ({
@@ -48,6 +50,29 @@ test("does not upload oversized files", async () => {
     )
   ).rejects.toThrow("LyricsFileTooLarge");
   expect(request).not.toHaveBeenCalled();
+});
+
+test("uses reliable clip words on the song timeline and clips at the end", async () => {
+  const payload = {
+    words: [
+      { word: "слово", start: 1, end: 2 },
+      { word: "лишнее", start: 2, end: 2.5 }
+    ],
+    segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }]
+  };
+  const fetch = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => payload
+  } as Response);
+  const signal = new AbortController().signal;
+  await expect(
+    transcribeTimingClip("file:///cache/clip.wav", 12, 13.5, signal)
+  ).resolves.toEqual([{ word: "слово", start: 13, end: 13.5 }]);
+  payload.segments[0].no_speech_prob = 0.9;
+  await expect(
+    transcribeTimingClip("file:///cache/clip.wav", 12, 13.5, signal)
+  ).resolves.toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 test("reports free quota exhaustion without retrying", async () => {
   const request = jest
@@ -98,6 +123,10 @@ test("automatically repairs a sparse beginning from original PCM clips using the
   const append = jest.spyOn(FormData.prototype, "append");
   const response = (value: unknown) =>
     ({ ok: true, json: async () => value }) as Response;
+  let secondUploadStarted!: () => void;
+  const secondUpload = new Promise<void>((resolve) => {
+    secondUploadStarted = resolve;
+  });
   const upload = jest
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
@@ -106,19 +135,39 @@ test("automatically repairs a sparse beginning from original PCM clips using the
         language: "ru"
       })
     )
-    .mockResolvedValueOnce(response({ words: seven, segments: quality }))
-    .mockResolvedValueOnce(response({ words: seven, segments: quality }));
+    .mockImplementationOnce(async () => {
+      await secondUpload;
+      return response({ words: seven, segments: quality });
+    })
+    .mockImplementationOnce(async () => {
+      secondUploadStarted();
+      return response({
+        words: [...seven, { word: "edge", start: 14.9, end: 15.24 }],
+        segments: quality
+      });
+    });
   const clip = jest.fn(
     async (start: number) => `file:///cache/prefix-${start}.wav`
   );
+  const onTimingEvidence = jest.fn();
   const words = await transcribeSelectedSong(
     "file:///cache/song.m4a",
     50,
     new AbortController().signal,
-    clip
+    clip,
+    undefined,
+    undefined,
+    onTimingEvidence
   );
   expect(clip.mock.calls.map(([start]) => start)).toEqual([0, 15]);
-  expect(words).toHaveLength(15);
+  expect(onTimingEvidence.mock.calls.map(([start]) => start)).toEqual([0, 15]);
+  expect(onTimingEvidence.mock.calls[1][1]).toContainEqual({
+    word: "edge",
+    start: 29.9,
+    end: 30
+  });
+  expect(words).toHaveLength(16);
+  expect(words).toContainEqual({ word: "edge", start: 29.9, end: 30 });
   expect(words[7]).toMatchObject({ start: 15, end: 15.5 });
   expect(append.mock.calls).toEqual(
     expect.arrayContaining([
@@ -161,6 +210,29 @@ test("does not replace an instrumental intro with low-confidence hallucinated wo
   ).toEqual(original);
 });
 
+test("drops an isolated false intro word when a focused retry reports only music", async () => {
+  const vocal = { word: "later", start: 39, end: 39.4 };
+  jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ words: [{ word: "stray", start: 21, end: 23 }, vocal] })
+    } as Response)
+    .mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        words: [{ word: "Музыка", start: 0, end: 1 }],
+        segments: [{ no_speech_prob: 0.15, avg_logprob: -0.2 }]
+      })
+    } as Response);
+  await expect(
+    transcribeSelectedSong(
+      "file:///cache/song.m4a", 50, new AbortController().signal,
+      async () => "file:///cache/intro.wav"
+    )
+  ).resolves.toEqual([vocal]);
+});
+
 test("a quota error during a leading retry preserves the usable full pass", async () => {
   const original = [{ word: "later", start: 40, end: 41 }];
   const upload = jest
@@ -169,14 +241,81 @@ test("a quota error during a leading retry preserves the usable full pass", asyn
       ok: true,
       json: async () => ({ words: original })
     } as Response)
-    .mockResolvedValueOnce({ ok: false, status: 429 } as Response);
+    .mockResolvedValue({ ok: false, status: 429 } as Response);
   expect(
     await transcribeSelectedSong(
       "file:///cache/song.m4a",
-      50,
+      80,
       new AbortController().signal,
       async () => "file:///cache/prefix.wav"
     )
   ).toEqual(original);
-  expect(upload).toHaveBeenCalledTimes(2);
+  expect(upload).toHaveBeenCalledTimes(3);
+});
+
+test("fills a missed middle passage without replacing nearby verified words", async () => {
+  const original = Array.from({ length: 31 }, (_, index) => ({
+    word: `known${index}`,
+    start: index,
+    end: index + 0.5
+  }));
+  original.push({ word: "after", start: 48, end: 48.5 });
+  const recovered = Array.from({ length: 10 }, (_, index) => ({
+    word: `recovered${index}`,
+    start: index + 0.1,
+    end: index + 0.4
+  }));
+  const response = (value: unknown) =>
+    ({ ok: true, json: async () => value }) as Response;
+  jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(response({ words: original, language: "ru" }))
+    .mockResolvedValueOnce(
+      response({
+        words: recovered,
+        segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }]
+      })
+    );
+  const clip = jest.fn(async () => "file:///cache/middle.wav");
+  const words = await transcribeSelectedSong(
+    "file:///cache/song.m4a",
+    55,
+    new AbortController().signal,
+    clip
+  );
+  expect(clip).toHaveBeenCalledWith(30);
+  expect(words).toEqual(expect.arrayContaining(original));
+  expect(words).toContainEqual({ word: "recovered1", start: 31.1, end: 31.4 });
+  expect(words).not.toContainEqual(
+    expect.objectContaining({ word: "recovered0" })
+  );
+});
+
+test.each([
+  ["Моя Леди", "Нервы", "ru"],
+  ["Твій на 100%", "Бумбокс", "uk"],
+  ["Моя песня", "Band", undefined],
+  ["Її весна", "Нервы", undefined]
+])(
+  "derives a language hint only from unambiguous track metadata",
+  (title, artist, language) => {
+    expect(songLyricsLanguageHint(title, artist)).toBe(language);
+  }
+);
+
+test("passes an inferred Ukrainian hint on the first transcription request", async () => {
+  const append = jest.spyOn(FormData.prototype, "append");
+  jest.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => ({ words: [{ word: "Привіт", start: 0, end: 1 }] })
+  } as Response);
+  await transcribeSelectedSong(
+    "file:///cache/song.m4a",
+    4,
+    new AbortController().signal,
+    undefined,
+    undefined,
+    "uk"
+  );
+  expect(append).toHaveBeenCalledWith("language", "uk");
 });

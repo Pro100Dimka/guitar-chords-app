@@ -15,7 +15,7 @@ import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { changeLanguage, langs, languages } from "../locales";
+import { changeLanguage, langs, languageName, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
@@ -31,6 +31,13 @@ const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { height } = useWindowDimensions();
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
+  const guitarHaptics = usePreferences((state) => state.guitarHaptics);
+  const guitarHapticStrength = usePreferences(
+    (state) => state.guitarHapticStrength
+  );
+  const guitarTension = usePreferences((state) => state.guitarTension);
+  const guitarSensitivity = usePreferences((state) => state.guitarSensitivity);
+  const updatePreferences = usePreferences((state) => state.update);
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
@@ -165,6 +172,89 @@ const Settings: React.FC = () => {
         {t("settings")}
       </Text>
       <Text style={styles.subtitle}>{t("SettingsSubtitle")}</Text>
+      <View style={styles.section}>
+        <Text accessibilityRole="header" style={styles.sectionTitle}>
+          {t("GuitarFeel")}
+        </Text>
+        <View style={styles.card}>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: guitarHaptics }}
+            onPress={() => updatePreferences({ guitarHaptics: !guitarHaptics })}
+            style={styles.settingRow}
+          >
+            <View style={styles.rowIcon}>
+              <MaterialCommunityIcons
+                name="vibrate"
+                size={22}
+                color={palette.glass.accent}
+              />
+            </View>
+            <Text style={[styles.rowWords, styles.rowLabel]}>
+              {t("GuitarHaptics")}
+            </Text>
+            <MaterialCommunityIcons
+              name={
+                guitarHaptics ? "toggle-switch" : "toggle-switch-off-outline"
+              }
+              size={20}
+              color={guitarHaptics ? palette.glass.accent : palette.glass.muted}
+            />
+          </Pressable>
+          {(
+            [
+              [
+                "GuitarHapticStrength",
+                "guitarHapticStrength",
+                guitarHapticStrength
+              ],
+              ["GuitarTension", "guitarTension", guitarTension],
+              ["GuitarSensitivity", "guitarSensitivity", guitarSensitivity]
+            ] as const
+          ).map(([label, key, value]) => (
+            <View key={key} style={[styles.settingRow, styles.rowDivider]}>
+              <Text style={[styles.rowWords, styles.rowLabel]}>{t(label)}</Text>
+              {([-1, 1] as const).map((direction) => (
+                <React.Fragment key={direction}>
+                  {direction > 0 && (
+                    <Text style={styles.value}>{Math.round(value * 100)}%</Text>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      t(label) + (direction < 0 ? " −" : " +")
+                    }
+                    disabled={direction < 0 ? value <= 0 : value >= 1}
+                    onPress={() =>
+                      updatePreferences({
+                        [key]:
+                          Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              Math.round(value * 100) + direction * 5
+                            )
+                          ) / 100
+                      })
+                    }
+                    style={({ pressed }) => [
+                      styles.rowIcon,
+                      styles.guitarAdjustment,
+                      pressed && styles.pressed
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={direction < 0 ? "minus" : "plus"}
+                      size={20}
+                      color={palette.glass.accent}
+                    />
+                  </Pressable>
+                </React.Fragment>
+              ))}
+            </View>
+          ))}
+        </View>
+      </View>
       {[
         {
           title: t("SettingsPersonal"),
@@ -172,7 +262,9 @@ const Settings: React.FC = () => {
             {
               icon: "translate",
               title: t("language"),
-              value: t(i18n.language),
+              value: t(i18n.language, {
+                defaultValue: languageName(i18n.language)
+              }),
               hint: t("SettingsLanguageHint"),
               onPress: () => {
                 setLanguageQuery("");
@@ -247,7 +339,9 @@ const Settings: React.FC = () => {
                 </View>
                 <View style={styles.rowWords}>
                   <Text style={styles.rowLabel}>{item.title}</Text>
-                  <Text style={styles.rowHint}>{item.hint}</Text>
+                  {!!item.hint && (
+                    <Text style={styles.rowHint}>{item.hint}</Text>
+                  )}
                 </View>
                 {!!item.value && <Text style={styles.value}>{item.value}</Text>}
                 <MaterialCommunityIcons
@@ -568,6 +662,7 @@ const styles = StyleSheet.create({
   rowWords: { flex: 1, minWidth: 0, gap: 4 },
   rowHint: { color: palette.glass.muted, fontSize: 12, lineHeight: 18 },
   rowDivider: { borderTopWidth: 1, borderTopColor: palette.glass.surfaceEdge },
+  guitarAdjustment: { width: 44, height: 44, borderRadius: 22 },
   supportCard: {
     padding: 18,
     borderRadius: 22,

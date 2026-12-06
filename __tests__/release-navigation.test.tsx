@@ -178,7 +178,8 @@ test.each([1, 2])(
         route: { name: "library" }
       });
     const label = screen!.root
-      .findByType(createBottomTabNavigator().Screen)
+      .findAllByType(createBottomTabNavigator().Screen)
+      .find(({ props }) => props.name === "library")!
       .props.options.tabBarLabel({
         color: "white"
       });

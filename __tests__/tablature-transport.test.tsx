@@ -1,3 +1,5 @@
+import { usePreferences } from "../src/components/preferences";
+import { defaultMetronome } from "../src/components/metronome-settings";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
@@ -39,6 +41,7 @@ let transport: TablatureTransport;
 let onNotes: jest.Mock;
 beforeEach(() => {
   jest.useFakeTimers();
+  usePreferences.setState({ metronome: defaultMetronome });
   jest.clearAllMocks();
   jest.mocked(warmGuitar).mockResolvedValue(undefined);
   onNotes = jest.fn();
@@ -912,7 +915,7 @@ test("count-in starts only after preparation and starts playback on the followin
     tick: 0,
     countIn: { bar: 1, beat: 1, bars: 1, target: "play" }
   });
-  expect(performanceAudio.metronomeBeat).toHaveBeenCalledWith(2, 0.7);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledWith(2, 0.69);
   await jest.advanceTimersByTimeAsync(2999);
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   expect(transport.getSnapshot().countIn?.beat).toBe(4);
@@ -926,7 +929,7 @@ test("count-in starts only after preparation and starts playback on the followin
   expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(4);
 });
 
-test("two-bar count-in follows eighth-note beats and the 6/8 secondary accent", async () => {
+test("two-bar count-in follows eighth-note beats and the shared settings", async () => {
   transport.replaceTab({
     ...emptyTablature(80, 6, 8),
     notes: [{ string: 0, fret: 0, tick: 0, duration: 72 }]
@@ -934,7 +937,7 @@ test("two-bar count-in follows eighth-note beats and the 6/8 secondary accent", 
   transport.setPractice({
     ...defaultTabPractice(),
     metronome: true,
-    volume: 0.4,
+    volume: 0.9,
     countInBars: 2
   });
   await transport.play();
@@ -948,10 +951,10 @@ test("two-bar count-in follows eighth-note beats and the 6/8 secondary accent", 
   await jest.advanceTimersByTimeAsync(2250);
   expect(transport.getSnapshot().status).toBe("playing");
   expect(jest.mocked(performanceAudio.metronomeBeat).mock.calls).toEqual(
-    [2, 0, 0, 1, 0, 0, 2, 0, 0, 1, 0, 0, 2].map((accent) => [accent, 0.4])
+    [2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 2].map((accent) => [accent, 0.69])
   );
   await jest.advanceTimersByTimeAsync(1125);
-  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(1, 0.4);
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(1, 0.69);
   expect(transport.getSnapshot().tick).toBe(36);
 });
 
@@ -1046,15 +1049,15 @@ test("recording with only metronome enabled starts a clock before the first touc
   transport.setSpeed(0.25);
   transport.setPractice({ ...defaultTabPractice(), metronome: true });
   transport.startRecording();
-  expect(performanceAudio.metronomeBeat).toHaveBeenCalledWith(2, 0.7);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledWith(2, 0.69);
   await jest.advanceTimersByTimeAsync(1500);
   expect(transport.getSnapshot()).toMatchObject({ tick: 48, practiceBpm: 80 });
   transport.capture([{ string: 2, fret: 5 }]);
   expect(transport.getSnapshot().tab.notes[0].tick).toBe(48);
   expect(jest.mocked(performanceAudio.metronomeBeat).mock.calls).toEqual([
-    [2, 0.7],
-    [0, 0.7],
-    [0, 0.7]
+    [2, 0.69],
+    [1, 0.69],
+    [1, 0.69]
   ]);
   transport.stopRecording();
   expect(jest.getTimerCount()).toBe(0);
@@ -1318,7 +1321,7 @@ test("trainer boundary rebases both note releases and metronome beats to the new
     [0]
   ]);
   expect(jest.mocked(performanceAudio.metronomeBeat).mock.calls).toEqual([
-    [0, 0.7]
+    [1, 0.69]
   ]);
 });
 
@@ -1337,7 +1340,7 @@ test("a fast looping boundary emits only the new beat after a stalled frame", as
   time = 450;
   await jest.advanceTimersByTimeAsync(25);
   expect(jest.mocked(performanceAudio.metronomeBeat).mock.calls).toEqual([
-    [2, 0.7]
+    [2, 0.69]
   ]);
 });
 
@@ -1424,8 +1427,11 @@ test("live metronome, volume and count-in preferences preserve trainer progress 
   expect(performanceAudio.stopGuitarString).not.toHaveBeenCalled();
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(2);
   await jest.advanceTimersByTimeAsync(500);
-  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(0, 0.3);
-  await jest.advanceTimersByTimeAsync(2250);
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(1, 0.69);
+  usePreferences.setState({ metronome: { ...defaultMetronome, volume: 0.3 } });
+  await jest.advanceTimersByTimeAsync(750);
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(1, 0.3);
+  await jest.advanceTimersByTimeAsync(1500);
   expect(transport.getSnapshot()).toMatchObject({
     completedLoops: 2,
     practiceBpm: 100
@@ -1733,4 +1739,33 @@ test("selection ranges preserve fractional tuplets and reject non-musical or non
     expect(transport.getSnapshot().error).toBe("TabInvalidRange");
     expect(transport.getSnapshot().range).toEqual({ start: 0.5, end: 12.5 });
   }
+});
+test("count-in and recording use live shared subdivisions, accent and volume", () => {
+  usePreferences.setState({
+    metronome: { ...defaultMetronome, division: 2, accent: false, volume: 0.31 }
+  });
+  transport.replaceTab(emptyTablature(120, 2, 4));
+  transport.setPractice({
+    ...defaultTabPractice(),
+    countInBars: 1,
+    metronome: true
+  });
+  transport.startRecording();
+  jest.advanceTimersByTime(999);
+  expect(transport.getSnapshot().countIn?.beat).toBe(2);
+  expect(jest.mocked(performanceAudio.metronomeBeat).mock.calls).toEqual([
+    [1, 0.31],
+    [0, 0.31],
+    [1, 0.31],
+    [0, 0.31]
+  ]);
+  jest.advanceTimersByTime(1);
+  expect(transport.getSnapshot().status).toBe("recording");
+  usePreferences.setState({
+    metronome: { ...defaultMetronome, division: 2, volume: 0.42 }
+  });
+  jest.advanceTimersByTime(250);
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(0, 0.42);
+  jest.advanceTimersByTime(750);
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(2, 0.42);
 });

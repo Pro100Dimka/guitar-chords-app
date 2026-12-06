@@ -1,0 +1,23 @@
+{
+  "name": "FreeTune — Acoustic Gold · Universal",
+  "created": "2026-12-05",
+  "generationMode": "built-in image_gen",
+  "output": "freetune-universal-2026-12-05.png",
+  "width": 5244,
+  "height": 2950,
+  "channels": 3,
+  "alpha": false,
+  "placements": ["Product Page Header", "Search Results"],
+  "localization": "Brand-only text: FreeTune. Suitable for en-US, ru and uk without translated advertising copy.",
+  "artSafeArea": {"x": 1921, "y": 660, "width": 1402, "height": 962},
+  "validation": "Inspected the complete composition and extracted safe area; emblem and full wordmark are inside the safe area. Apple accepted dimensions and lists both placements under Works With.",
+  "appleAssetId": "39c00019-7d96-8a6a-801e-cb3783e365bf",
+  "appleSubmissionId": "acef7620-763f-4a92-ad72-ef14dde83d4d",
+  "appleState": "Waiting for Review",
+  "submittedLocalTime": "2026-12-05T14:05:00+02:00",
+  "publication": "Not live or assigned to placements yet. Published-version page only accepts approved assets. After approval, select this asset for Header and Search Results in en-US, ru and uk, inspect Preview and publish. Do not cancel the app update submission 622a1e1a-109a-413a-9a17-12406c264d87.",
+  "sourceArt": ["assets/images/splash-pick.webp", "assets/images/splash-wordmark.webp"],
+  "initialBrief": "Premium cinematic FreeTune universal App Store banner, 16:9, preserving the existing golden plectrum emblem and gold italic wordmark. Rich acoustic guitar wood, dark teal/espresso, six strings, restrained amber light. No phone UI, extra text, particles or people. Keep branding entirely within the Apple universal art-safe area.",
+  "finalEditPrompt": "Edit this FreeTune banner. Preserve the premium acoustic guitar background, its rich wood grain, warm golden soundhole, six acoustic strings and dark teal brown lighting. Preserve the exact golden plectrum logo design and the exact gold italic FreeTune spelling. Mandatory single change: make the combined logo-and-wordmark grouping MUCH SMALLER and MOVE IT UP into Apple's crop-safe rectangle. The reference current logo and lettering are too large and too low. Output landscape 16:9. Treat the output canvas as 1672x941 for these explicit composition coordinates: plectrum emblem ENTIRELY inside x=745..925 and y=220..425, so only 180 pixels wide and 205 tall; the word FreeTune ENTIRELY inside x=670..1000 and y=452..510, at most 330px wide and 58 tall. The ENTIRE combined logo and text must remain inside x=650..1020, y=210..515. This is deliberate small centrally placed branding surrounded by generous photographic acoustic-guitar atmosphere. Do not enlarge the logo to fill available canvas. Do not add any text, guides, frames, diagrams, UI, phone or controls. Leave atmospheric guitar background full-bleed. The result must be clean and premium, with only the existing emblem and wordmark as the central focal point, now about HALF their previous combined height.",
+  "specificationUrl": "https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications"
+}

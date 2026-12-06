@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, View } from "react-native";
 import Dropdown from "../components/fields/dropdown";
-import { changeLanguage, langs } from "./index";
+import { changeLanguage, langs, languageName } from "./index";
 
 const LocaleButton = () => {
   const { t, i18n } = useTranslation();
@@ -16,7 +16,10 @@ const LocaleButton = () => {
   return (
     <View style={styles.container}>
       <Dropdown
-        options={langs.map((lng) => ({ label: t(lng), value: lng }))}
+        options={langs.map((lng) => ({
+          label: t(lng, { defaultValue: languageName(lng) }),
+          value: lng
+        }))}
         value={lang}
         onSelect={changeLanguage}
       />

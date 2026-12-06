@@ -279,7 +279,10 @@ const Library: React.FC = () => {
                 ? [
                     {
                       label: "LocalChordsTitle",
-                      hint: "LocalChordsAddHint",
+                      hint:
+                        Platform.OS === "android"
+                          ? "LocalChordsAndroidAddHint"
+                          : "LocalChordsAddHint",
                       icon: "music-note-search",
                       keepOpen: true,
                       onPress: () => {

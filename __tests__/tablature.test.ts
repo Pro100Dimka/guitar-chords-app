@@ -225,7 +225,7 @@ test.each([
   { ...example(), beatUnit: 16 },
   { ...example(), beatUnit: "4" },
   { ...example(), barCount: 0 },
-  { ...example(), barCount: 129 },
+  { ...example(), barCount: TAB_MAX_BARS + 1 },
   { ...example(), barCount: 1.5 },
   { ...example(), notes: {} },
   { ...example(), notes: new Array(2) },
@@ -445,9 +445,10 @@ test("preview includes empty bars and remains within song content bounds at capa
   };
   const text = tablatureText(tab);
   expect(
-    text.split("\n").filter((line) => /^[eBGDAE]\|/.test(line))
-  ).toHaveLength(TAB_MAX_BARS * 6);
+    text.split("\n").filter((line) => /^\d+$/.test(line))
+  ).toHaveLength(TAB_MAX_BARS);
   expect(text.length).toBeLessThan(200000);
+  expect(isTablaturePreview(text, tab)).toBe(true);
 });
 
 test("preview recognition migrates hidden tails without treating user edits as generated text", () => {

@@ -29,7 +29,8 @@ const effect = Skia.RuntimeEffect.Make(`
   uniform float amplitude;
   half4 main(vec2 xy) {
     float along = clamp((xy.y - top) / max(1.0, bottom - top), 0.0, 1.0);
-    float center = mix(topX, stringX, along) + amplitude * sin(along * 3.14159265);
+    float visibleAlong = clamp((xy.y - max(0.0, top)) / max(1.0, bottom - max(0.0, top)), 0.0, 1.0);
+    float center = mix(topX, stringX, along) + amplitude * sin(visibleAlong * 3.14159265);
     float across = clamp((xy.x - center) / max(0.5, thickness * 0.5), -1.0, 1.0);
     float cylinder = sqrt(max(0.0, 1.0 - across * across));
     float coil = 0.5 + 0.5 * sin((xy.y / max(1.2, thickness * 0.65) + across * 0.12) * 6.2831853);
@@ -55,8 +56,9 @@ const getStringPath = (
   const dy = (bottom - visibleTop) / steps;
   for (let i = 0; i <= steps; i++) {
     const y = visibleTop + i * dy;
-    const offset = amplitude * Math.sin(((y - top) / (bottom - top)) * Math.PI);
-    const px = topX + (x - topX) * ((y - top) / (bottom - top)) + offset;
+    const offset = amplitude * Math.sin((i / steps) * Math.PI);
+    const px =
+      topX + (x - topX) * ((y - top) / Math.max(1, bottom - top)) + offset;
     if (i === 0) path.moveTo(px, y);
     else path.lineTo(px, y);
   }
@@ -72,6 +74,8 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   active,
   volume,
   plucks,
+  bends,
+  pluckLevels,
   index
 }) => {
   const reducedMotion = useReducedMotion();
@@ -79,12 +83,16 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   const pluckAmplitude = useSharedValue(0);
   const lastPluck = useSharedValue(0);
   const oscillating = useSharedValue(false);
+  const oscillationWidth = bends
+    ? Math.min(14, 10 + thickness)
+    : Math.min(9, 4 + thickness);
+  const pathWidth = bends ? Math.max(20, oscillationWidth) : oscillationWidth;
   const paths = useMemo(
     () => [
-      getStringPath(x, top, bottom, -Math.min(9, 4 + thickness), topX),
-      getStringPath(x, top, bottom, Math.min(9, 4 + thickness), topX)
+      getStringPath(x, top, bottom, -pathWidth, topX),
+      getStringPath(x, top, bottom, pathWidth, topX)
     ],
-    [x, topX, top, bottom, thickness]
+    [x, topX, top, bottom, pathWidth]
   );
   useAnimatedReaction(
     () => plucks.value[index] ?? 0,
@@ -95,7 +103,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
         pluckAmplitude.value = 0;
         return;
       }
-      pluckAmplitude.value = 1;
+      pluckAmplitude.value = pluckLevels?.value[index] ?? 1;
       pluckAmplitude.value = withTiming(0, {
         duration: reducedMotion ? 450 : 3000,
         easing: Easing.out(Easing.exp),
@@ -112,7 +120,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       oscillating.value = sounding;
       if (sounding) {
         if (reducedMotion) {
-          progress.value = 0.8;
+          progress.value = 1;
           return;
         }
         progress.value = withRepeat(
@@ -145,13 +153,18 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       reduceMotion: ReduceMotion.Never
     })
   );
-  const vibration = useDerivedValue(
-    () =>
+  const vibration = useDerivedValue(() => {
+    const bend = bends?.value[index] ?? 0;
+    if (bend !== 0) return 0.5 + bend / (2 * pathWidth);
+    return (
       0.5 +
-      (progress.value - 0.5) *
+      ((progress.value - 0.5) *
         Math.max(amplitude.value, pluckAmplitude.value) *
-        (reducedMotion ? 0.3 : 1)
-  );
+        (reducedMotion ? 0.45 : 1) *
+        oscillationWidth) /
+        pathWidth
+    );
+  });
   // The metal highlight follows the same displaced centerline as the vibrating path.
   const uniforms = useDerivedValue(() => ({
     thickness,
@@ -161,7 +174,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
     topX,
     top,
     bottom,
-    amplitude: (vibration.value * 2 - 1) * Math.min(9, 4 + thickness)
+    amplitude: (vibration.value * 2 - 1) * pathWidth
   }));
   const animatedPath = usePathInterpolation(vibration, vibrationRange, paths);
   return (

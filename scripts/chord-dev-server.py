@@ -43,7 +43,18 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot = directory / ("engine" + library.suffix)
                 shutil.copyfile(library, snapshot)
                 output = directory / "result.json"
-                subprocess.run([sys.executable, str(Path(__file__).with_name("analyze-local-song.py")), str(audio), "--library", str(snapshot), "--output", str(output)], check=True, capture_output=True, timeout=180)
+                command = [
+                    sys.executable, str(Path(__file__).with_name("analyze-local-song.py")),
+                    str(audio), "--library", str(snapshot), "--output", str(output),
+                ]
+                guitar_model = config.get("guitarModel")
+                if guitar_model:
+                    model = Path(guitar_model).resolve()
+                    command.extend(["--guitar-model", str(model), "--defer-theory"])
+                subprocess.run(
+                    command, check=True, capture_output=True,
+                    timeout=900 if guitar_model else 180,
+                )
                 result = json.loads(output.read_text(encoding="utf-8"))
             result.update(title=config.get("title", audio.stem), artist=config.get("artist", ""))
             if config.get("lyricsDraft"):

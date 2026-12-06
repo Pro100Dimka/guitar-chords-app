@@ -9,6 +9,8 @@ mod chord_notes;
 mod note_events;
 #[cfg(feature = "offline-chords")]
 mod chord_bridge;
+#[cfg(feature = "offline-chords")]
+mod side_filter;
 #[cfg(all(test, feature = "offline-chords"))]
 mod chord_quality_tests;
 

@@ -7,7 +7,9 @@ import {
   useSafeAreaInsets
 } from "react-native-safe-area-context";
 import screens from "../screens";
+import Metronome from "../screens/metronome";
 import {
+  BottomTabBar,
   createBottomTabNavigator,
   type BottomTabBarButtonProps
 } from "@react-navigation/bottom-tabs";
@@ -18,6 +20,7 @@ import { usePreferences } from "@/components/preferences";
 import Text from "../components/styled-text";
 
 const Tab = createBottomTabNavigator();
+const metronomeRoute = "Metronome";
 
 const TabLayout = () => {
   const { t } = useTranslation();
@@ -42,8 +45,53 @@ const TabLayout = () => {
       <Tab.Navigator
         detachInactiveScreens
         initialRouteName={usePreferences.getState().tab}
+        tabBar={(props) => {
+          const { routes, index } = props.state;
+          const focused = routes[index];
+          const visible = routes.filter(
+            (route) => route.name !== metronomeRoute
+          );
+          const play = visible.find((route) => route.name === "play");
+          if (focused.name !== metronomeRoute || !play) {
+            return (
+              <BottomTabBar
+                {...props}
+                state={{
+                  ...props.state,
+                  routes: visible,
+                  index: visible.indexOf(focused)
+                }}
+              />
+            );
+          }
+          const descriptor = props.descriptors[play.key];
+          return (
+            <BottomTabBar
+              {...props}
+              state={{
+                ...props.state,
+                routes: visible,
+                index: visible.indexOf(play)
+              }}
+              descriptors={{
+                ...props.descriptors,
+                [play.key]: {
+                  ...descriptor,
+                  options: {
+                    ...descriptor.options,
+                    tabBarStyle:
+                      props.descriptors[focused.key].options.tabBarStyle
+                  }
+                }
+              }}
+            />
+          );
+        }}
         screenListeners={({ route }) => ({
-          focus: () => usePreferences.getState().update({ tab: route.name })
+          focus: () => {
+            const tab = route.name === metronomeRoute ? "play" : route.name;
+            usePreferences.getState().update({ tab });
+          }
         })}
         screenOptions={({ route }) => {
           const icon = screens?.[route.name as keyof typeof screens]?.icon;
@@ -91,6 +139,17 @@ const TabLayout = () => {
             key={name}
             name={name}
             component={screens[name].component}
+            listeners={({ navigation }) => ({
+              tabPress: () => {
+                const state = navigation.getState();
+                if (
+                  name === "play" &&
+                  state.routes[state.index]?.name === metronomeRoute
+                ) {
+                  navigation.navigate("play");
+                }
+              }
+            })}
             options={{
               title: t(screens[name].title ?? name),
               tabBarButtonTestID: `tab-${name}`,
@@ -109,6 +168,11 @@ const TabLayout = () => {
             }}
           />
         ))}
+        <Tab.Screen
+          name={metronomeRoute}
+          component={Metronome}
+          options={{ tabBarButton: () => null, freezeOnBlur: false }}
+        />
       </Tab.Navigator>
     </SafeAreaView>
   );

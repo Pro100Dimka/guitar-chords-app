@@ -16,7 +16,7 @@ jest.mock("@react-native-documents/picker", () => ({
   pick: jest.fn(),
   keepLocalCopy: jest.fn(),
   saveDocuments: jest.fn(),
-  types: { images: "image/*" },
+  types: { images: "image/*", audio: "audio/*" },
   errorCodes: { OPERATION_CANCELED: "cancelled" },
   isErrorWithCode: (error) => typeof error?.code === "string"
 }));
@@ -44,6 +44,8 @@ jest.mock("./src/components/performance-audio", () => ({
     success: jest.fn(),
     guitar: jest.fn(),
     guitarString: jest.fn(),
+    pluckGuitarString: jest.fn(),
+    prepareGuitarHaptics: jest.fn(),
     stopGuitarString: jest.fn(),
     metronomeBeat: jest.fn(),
     stopMetronomeBeats: jest.fn(),

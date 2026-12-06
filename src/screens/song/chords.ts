@@ -904,6 +904,14 @@ export function songPlaybackLines(text: string) {
   });
 }
 
+export function songPlaybackChunks(chunks: readonly (readonly string[])[]) {
+  // Stacked chord rows share one lyric line. Playback crosses all rows in
+  // the first visible chunk before moving to the next wrapped chunk.
+  return chunks.flatMap((lines, index) =>
+    lines.flatMap((line) => songChordSequence(line).map(() => index))
+  );
+}
+
 /** Place chord labels at the same relative time as their score cues. */
 export function timedSongContent(content: string, score?: Tablature) {
   const cues = score?.chords;
