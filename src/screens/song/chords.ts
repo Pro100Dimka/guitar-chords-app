@@ -1,11 +1,10 @@
+import {
+  finishParser,
+  finishParserAsync,
+  type ParserWork
+} from "../../components/cooperative-work";
 import { tablatureLength, type Tablature } from "../../components/tablature";
 
-type ParserWork<T> = Generator<void, T>;
-function finishParser<T>(work: ParserWork<T>): T {
-  let step = work.next();
-  while (!step.done) step = work.next();
-  return step.value;
-}
 function* lettersOf(text: string): ParserWork<string[]> {
   if (text.length < 4096) return [...text];
   const letters: string[] = [];
@@ -1173,53 +1172,6 @@ function* transposeContentWork(
 
 export function transposeSong(content: string, semitones: number) {
   return transposeContent(content, semitones);
-}
-
-const parserAborted = () => {
-  const error = new Error("Song parsing aborted");
-  error.name = "AbortError";
-  return error;
-};
-function parserTurn(signal?: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const finish = () => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    };
-    const abort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      reject(parserAborted());
-    };
-    const timer = setTimeout(finish, 0);
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
-}
-
-async function finishParserAsync<T>(
-  work: ParserWork<T>,
-  signal?: AbortSignal,
-  initialYield = true
-): Promise<T> {
-  try {
-    if (initialYield) await parserTurn(signal);
-    let deadline = Date.now() + 4,
-      units = 0;
-    while (true) {
-      if (signal?.aborted) throw parserAborted();
-      const step = work.next();
-      if (step.done) return step.value;
-      if (++units >= 1024 || Date.now() >= deadline) {
-        await parserTurn(signal);
-        deadline = Date.now() + 4;
-        units = 0;
-      }
-    }
-  } finally {
-    // Cancellation discards the unfinished result and releases iterator state.
-    work.return(undefined as T);
-  }
 }
 
 /** Use the same normalization passes while allowing loading UI and cancellation. */

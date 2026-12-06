@@ -1,6 +1,7 @@
 import { songFieldLimits } from "@/@interfaces";
 import type { FormValues } from "..";
 import * as Yup from "yup";
+import { validateYupSchema, yupToFormErrors } from "formik";
 import extractYoutubeId from "../../../components/utils/extract-youtube-id";
 
 export const validationSchema = (
@@ -55,3 +56,30 @@ export const validationSchema = (
       );
     });
 };
+
+// Formik normalizes every nested value before calling Yup. Imported scores
+// and chord timing are read-only in this form and can contain thousands of notes.
+export function songFormValidator(
+  t: typeof import("i18next").t,
+  original: FormValues
+) {
+  const schema = validationSchema(t, original);
+  return async ({
+    title,
+    content,
+    fk_band,
+    youtube_music,
+    youtobe_lesson
+  }: FormValues) => {
+    try {
+      await validateYupSchema(
+        { title, content, fk_band, youtube_music, youtobe_lesson },
+        schema
+      );
+      return {};
+    } catch (error) {
+      if (!Yup.ValidationError.isError(error)) throw error;
+      return yupToFormErrors<FormValues>(error);
+    }
+  };
+}

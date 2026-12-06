@@ -86,6 +86,39 @@ jest.mock(
     ({ children }: { children: React.ReactNode }) =>
       children
 );
+test("song field validation preserves Yup errors without traversing the imported score", async () => {
+  const {
+    songFormValidator,
+    validationSchema
+  } = require("../src/screens/create-song-chords/formik/validation-schema");
+  const form = { ...initialSong, title: "Title", content: "[Am]Words" };
+  const validate = songFormValidator(String, form);
+  const { validateYupSchema, yupToFormErrors } = require("formik");
+  const original = validationSchema(String, form);
+  for (const fields of [
+    form,
+    {
+      ...form,
+      title: " ",
+      content: "",
+      fk_band: { ...form.fk_band, name: "a".repeat(1001) }
+    },
+    { ...form, youtube_music: "wrong", youtobe_lesson: "invalid" }
+  ]) {
+    const expected = await validateYupSchema(fields, original).then(
+      () => ({}),
+      yupToFormErrors
+    );
+    const arranged = {
+      ...fields,
+      get tablature(): never {
+        throw new Error("Score walked during field validation");
+      }
+    };
+    expect(await validate(arranged)).toEqual(expected);
+  }
+});
+
 function mockSongSave(id: number) {
   const writes: string[] = [];
   jest.mocked(db.transaction).mockImplementation((body, _error, success) => {

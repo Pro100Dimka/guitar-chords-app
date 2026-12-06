@@ -132,14 +132,30 @@ async function main() {
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
   const chunkPlan = sqlite.prepare("EXPLAIN QUERY PLAN DELETE FROM settings WHERE key LIKE ?").all("song:123:%");
   assert.match(chunkPlan.map(row => row.detail).join("\n"), /SEARCH settings USING INDEX settings_key_nocase/);
-  const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT b.search_text_lower band, s.title, b.name as band_name, s.id FROM songs s LEFT JOIN bands b ON s.band_id = b.id ORDER BY s.title COLLATE NOCASE, s.id LIMIT 10 OFFSET 20").all().map(row=>row.detail).join("\n");
-  assert.match(listPlan, /songs_title_order/);
+  const recent = load("src/screens/library/recent-songs.ts");
+  const orderBy = "s.title COLLATE NOCASE, s.id";
+  const pageTitles = ["Waltz", "waltz", "WALTZ", "Waltz 2"];
+  const ids = pageTitles.map(title => Number(sqlite.prepare(
+    "INSERT INTO songs(title,content,search_text_lower) VALUES (?,?,?)"
+  ).run(title, "Words", title.toLowerCase()).lastInsertRowid));
+  const first = await read({...recent.libraryQuery("wal"), ids, orderBy, limit:2});
+  const last = first.at(-1);
+  // Deleting a row before the cursor must not skip the next case-insensitive tie.
+  sqlite.prepare("DELETE FROM songs WHERE id=?").run(ids[0]);
+  observedQueries=[];
+  const next = await read({...recent.libraryQuery("wal",last), orderBy, limit:2});
+  const pageRead = observedQueries.find(({sql})=>sql.startsWith("SELECT"));
+  observedQueries=undefined;
+  assert.deepEqual(Array.from(first,s=>s.id),ids.slice(0,2));
+  assert.deepEqual(Array.from(next,s=>s.id),ids.slice(2));
+  const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN "+pageRead.sql).all(...pageRead.args).map(row=>row.detail).join("\n");
+  assert.match(listPlan, /SEARCH s USING INDEX songs_title_order/);
   assert.doesNotMatch(listPlan, /TEMP B-TREE/);
+  for (const id of ids) sqlite.prepare("DELETE FROM songs WHERE id=?").run(id);
   const restorePlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT songs.id FROM songs LEFT JOIN bands ON bands.id = songs.band_id WHERE title = ? AND content = ? AND COALESCE(bands.name, '') = ? AND COALESCE(youtube_music, '') = ? AND COALESCE(youtobe_lesson, '') = ? ORDER BY songs.id").all("Title","Words","Band","","").map(row=>row.detail).join("\n");
   assert.match(restorePlan, /songs_title_match/);
   assert.match(sqlite.prepare("EXPLAIN QUERY PLAN SELECT id FROM bands WHERE name = ? LIMIT 1").all("Band").map(row=>row.detail).join("\n"), /bands_name_match/);
   console.log("SQLite migration and query plans passed: paged library avoids sorting; restore and artist lookup use indexes.");
-  const recent = load("src/screens/library/recent-songs.ts");
   // Version-two databases may contain legacy songs and artists without search keys.
   sqlite.exec("PRAGMA user_version = 2");
   sqlite.prepare("INSERT INTO bands(id,name,search_text_lower) VALUES (?,?,?)").run(20001,"СКРЯБІН","");

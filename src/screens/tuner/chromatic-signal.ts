@@ -49,15 +49,12 @@ export function signalLevels(
     let peak = 0.02;
     for (let i = offset; i < samples.length; i++)
       peak = Math.max(peak, Math.abs(cleanSample(samples[i])));
-    return Array.from({ length: 128 }, (_, i) =>
-      Math.max(
-        -1,
-        Math.min(
-          1,
-          cleanSample(samples[offset + Math.floor((i * length) / 128)]) / peak
-        )
-      )
-    );
+    const waveform = new Array<number>(128);
+    for (let i = 0; i < waveform.length; i++) {
+      const index = offset + Math.floor((i * length) / waveform.length);
+      waveform[i] = cleanSample(samples[index]) / peak;
+    }
+    return waveform;
   }
   if (length === 1) return Array(32).fill(0) as number[];
   if (spectrumPlan?.length !== length || spectrumPlan.rate !== rate) {

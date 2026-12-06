@@ -1,11 +1,45 @@
 import {
   completeLyricsFromReferences,
+  completeLyricsFromReferencesAsync,
   lyricSearchIdentity,
   openingTimingClipStart,
   reanchorEstimatedLyricPrefix,
   refineOpeningBoundaryWord,
   refineEstimatedLyricTiming
 } from "../src/components/song-lyrics-reference";
+
+test("long lyric alignment releases the event loop and can be cancelled between rows", async () => {
+  const words = Array.from({ length: 480 }, (_, index) => ({
+    word: ["венец", "вітер", "sun", "雨"][index % 4],
+    start: index / 4,
+    end: (index + 1) / 4
+  }));
+  const reference = [
+    { content: words.map(({ word }) => word).join(" "), duration: 120 }
+  ];
+  const controller = new AbortController();
+  jest.useFakeTimers();
+  let clock = 0;
+  const now = jest.spyOn(Date, "now").mockImplementation(() => ++clock);
+  try {
+    const running = completeLyricsFromReferencesAsync(
+      words,
+      reference,
+      120,
+      controller.signal
+    );
+    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    now.mockRestore();
+    jest.useRealTimers();
+  }
+  await expect(
+    completeLyricsFromReferencesAsync(words, reference, 120)
+  ).resolves.toEqual(completeLyricsFromReferences(words, reference, 120));
+});
 
 test("realigns a phrase late in the song without moving adjacent measured words", () => {
   const words = [

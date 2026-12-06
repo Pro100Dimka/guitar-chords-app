@@ -1,4 +1,9 @@
 import { isChordLine, isSectionBoundary } from "../screens/song/chords";
+import {
+  finishParser,
+  finishParserAsync,
+  type ParserWork
+} from "./cooperative-work";
 import type { LyricWord } from "./song-lyrics";
 
 export interface LyricReference {
@@ -96,23 +101,25 @@ export function compressedLyricClipStart(words: readonly LyricWord[]) {
   return start;
 }
 
-export function realignCompressedLyrics(
+export async function realignCompressedLyrics(
   words: LyricWord[],
   recording: readonly LyricWord[],
   evidence: readonly LyricWord[],
   references: readonly LyricReference[],
   duration: number,
-  start: number
-): LyricWord[] {
+  start: number,
+  signal?: AbortSignal
+): Promise<LyricWord[]> {
   if (evidence.length < 6) return words;
   const end = start + 15;
   const inside = (word: LyricWord) => word.start >= start && word.start < end;
-  const updated = completeLyricsFromReferences(
+  const updated = await completeLyricsFromReferencesAsync(
     [...recording.filter((word) => !inside(word)), ...evidence].sort(
       (a, b) => a.start - b.start
     ),
     references,
-    duration
+    duration,
+    signal
   );
   if (
     updated.length !== words.length ||
@@ -652,13 +659,44 @@ export function completeLyricsFromReferences(
   references: readonly LyricReference[],
   duration: number
 ): LyricWord[] {
+  return finishParser(alignLyrics(transcript, references, duration));
+}
+
+export function completeLyricsFromReferencesAsync(
+  transcript: LyricWord[],
+  references: readonly LyricReference[],
+  duration: number,
+  signal?: AbortSignal
+): Promise<LyricWord[]> {
+  return finishParserAsync(
+    alignLyrics(transcript, references, duration),
+    signal,
+    false
+  );
+}
+
+function* alignLyrics(
+  transcript: LyricWord[],
+  references: readonly LyricReference[],
+  duration: number
+): ParserWork<LyricWord[]> {
+  if (!references.length || transcript.length < 16) return transcript;
   const recognized = transcript.map(({ word }) => key(word));
-  if (recognized.length < 16) return transcript;
   const percentWord = recognized.find(
     (word, index) =>
       recognized[index - 1] === "сто" &&
       (word === "відсотків" || word === "процентов")
   );
+  const vocabulary = new Map<string, number>();
+  const audioIds = Uint32Array.from(recognized, (word) => {
+    const known = vocabulary.get(word);
+    if (known !== undefined) return known;
+    const id = vocabulary.size + 1;
+    vocabulary.set(word, id);
+    return id;
+  });
+  const audioCounts = new Uint32Array(vocabulary.size + 1);
+  for (const id of audioIds) audioCounts[id]++;
   let bestScore = 0;
   let best: LyricWord[] = transcript;
   for (const reference of references) {
@@ -667,6 +705,7 @@ export function completeLyricsFromReferences(
       Math.abs(reference.duration - duration) > 8
     )
       continue;
+    yield;
     const referenceTokens = referenceWords(
       reference.content,
       percentWord && `сто ${percentWord}`
@@ -675,19 +714,42 @@ export function completeLyricsFromReferences(
     const width = recognized.length + 1;
     if (words.length < 16 || (words.length + 1) * width > 2_000_000) continue;
     const keys = words.map(key);
+    const referenceIds = Uint32Array.from(
+      keys,
+      (word) => vocabulary.get(word) ?? 0
+    );
+    // Even with perfect timing, each recognized occurrence can match only once.
+    const available = audioCounts.slice();
+    let possible = 0;
+    for (const id of referenceIds) {
+      if (available[id]) {
+        available[id]--;
+        possible++;
+      }
+    }
+    const accepts = (matches: number) =>
+      matches >= 16 &&
+      matches >= words.length * 0.58 &&
+      matches >= recognized.length * 0.68 &&
+      (2 * matches) / (words.length + recognized.length) > bestScore;
+    if (!accepts(possible)) continue;
     // Preserve the longest match as the primary criterion. Break ties with
     // neighboring words, so a repeated short phrase stays with its context.
     const unit = 4 * Math.min(words.length, recognized.length) + 1;
-    const lengths = new Uint32Array((words.length + 1) * width);
-    const firstMatch = new Uint32Array(lengths.length);
+    // Scores and first anchors only depend on the next row. Traceback needs
+    // one direction per cell, including its distinct tie rule for repeated words.
+    const scores = new Uint32Array(width);
+    const firstMatch = new Uint32Array(width);
+    const directions = new Uint8Array(words.length * width);
+    const skipAudio = 1;
+    const takeMatch = 2;
     const matchValue = (i: number, j: number) =>
       unit +
-      Number(i > 0 && keys[i - 1] === recognized[j - 1]) +
-      Number(i > 1 && keys[i - 2] === recognized[j - 2]) +
-      Number(i + 1 < keys.length && keys[i + 1] === recognized[j + 1]) +
-      Number(i + 2 < keys.length && keys[i + 2] === recognized[j + 2]);
-    const canPrecede = (i: number, j: number, suffix: number) => {
-      const next = firstMatch[suffix] - 1;
+      Number(i > 0 && referenceIds[i - 1] === audioIds[j - 1]) +
+      Number(i > 1 && referenceIds[i - 2] === audioIds[j - 2]) +
+      Number(i + 1 < keys.length && referenceIds[i + 1] === audioIds[j + 1]) +
+      Number(i + 2 < keys.length && referenceIds[i + 2] === audioIds[j + 2]);
+    const canPrecede = (i: number, j: number, next: number) => {
       if (next < 0) return true;
       const nextWord = Math.floor(next / width);
       const nextAudio = next % width;
@@ -699,40 +761,45 @@ export function completeLyricsFromReferences(
         transcript[nextAudio].start - transcript[j].start >= (nextWord - i) / 7
       );
     };
+    const rowsPerSlice = Math.max(1, Math.floor(4096 / width));
     for (let i = words.length - 1; i >= 0; i--) {
+      if (i % rowsPerSlice === 0) yield;
+      let diagonalScore = 0;
+      let diagonalAnchor = 0;
+      const row = i * width;
+      const word = referenceIds[i];
       for (let j = recognized.length - 1; j >= 0; j--) {
-        const cell = i * width + j;
-        const below = cell + width;
-        const right = cell + 1;
-        const suffix = below + 1;
-        const skip = lengths[below] >= lengths[right] ? below : right;
+        const below = scores[j];
+        const belowAnchor = firstMatch[j];
+        const right = scores[j + 1];
         const score =
-          keys[i] === recognized[j] && canPrecede(i, j, suffix)
-            ? matchValue(i, j) + lengths[suffix]
+          word === audioIds[j] && canPrecede(i, j, diagonalAnchor - 1)
+            ? matchValue(i, j) + diagonalScore
             : 0;
-        if (score > 0 && score >= lengths[skip]) {
-          lengths[cell] = score;
-          firstMatch[cell] = cell + 1;
+        if (score > 0 && score >= below && score >= right) {
+          scores[j] = score;
+          firstMatch[j] = row + j + 1;
+          directions[row + j] = takeMatch;
         } else {
-          lengths[cell] = lengths[skip];
-          firstMatch[cell] = firstMatch[skip];
+          if (right > below) {
+            scores[j] = right;
+            firstMatch[j] = firstMatch[j + 1];
+          }
+          if (right >= below) directions[row + j] = skipAudio;
         }
+        diagonalScore = below;
+        diagonalAnchor = belowAnchor;
       }
     }
-    const matches = Math.floor(lengths[0] / unit);
+    const matches = Math.floor(scores[0] / unit);
     const score = (2 * matches) / (words.length + recognized.length);
-    if (
-      matches < 16 ||
-      matches < words.length * 0.58 ||
-      matches < recognized.length * 0.68 ||
-      score <= bestScore
-    )
-      continue;
+    if (!accepts(matches)) continue;
     const anchors = new Map<number, LyricWord>();
     let previousReference = -1;
     let previousAudio = -1;
     for (let i = 0, j = 0; i < words.length && j < recognized.length; ) {
-      if (firstMatch[i * width + j] === i * width + j + 1) {
+      const direction = directions[i * width + j];
+      if (direction === takeMatch) {
         if (previousReference >= 0)
           reconcileShortVariant(
             keys,
@@ -780,8 +847,7 @@ export function completeLyricsFromReferences(
         previousReference = i;
         previousAudio = j;
         anchors.set(i++, transcript[j++]);
-      } else if (lengths[i * width + j + 1] >= lengths[(i + 1) * width + j])
-        j++;
+      } else if (direction === skipAudio) j++;
       else i++;
     }
     // A lone repeated word near the start can align to a much later line.
@@ -817,6 +883,7 @@ export function completeLyricsFromReferences(
       prefixStart
     );
     bestScore = score;
+    if (score === 1) break;
   }
   return best;
 }

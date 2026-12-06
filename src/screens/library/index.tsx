@@ -61,6 +61,7 @@ const Library: React.FC = () => {
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
     page: 0,
+    after: undefined as ISong | undefined,
     hasMore: true,
     pending: false,
     requestId: 0
@@ -98,6 +99,7 @@ const Library: React.FC = () => {
       setLoadError(false);
       if (pageNumber === 0) {
         pagination.current.page = 0;
+        pagination.current.after = undefined;
         pagination.current.hasMore = true;
         const query = `${filters}:${collection}:${selection}`;
         if (loadedQuery.current !== query) setSongs([]);
@@ -121,8 +123,7 @@ const Library: React.FC = () => {
           recentCursor.current = page.cursor;
         } else {
           data = await getAllItems<ISong>({
-            ...libraryQuery(filters),
-            page: pageNumber,
+            ...libraryQuery(filters, pagination.current.after),
             limit: PAGE_LIMIT,
             ids: collection === "AllSongs" ? undefined : selectedIds,
             orderBy: "s.title COLLATE NOCASE, s.id"
@@ -132,6 +133,7 @@ const Library: React.FC = () => {
         if (requestId !== pagination.current.requestId) return;
         if (pageNumber === 0) setSongs(data);
         else setSongs((prev) => [...prev, ...data]);
+        pagination.current.after = data.at(-1);
         pagination.current.page = pageNumber + 1;
         pagination.current.hasMore = data.length === PAGE_LIMIT;
       } catch (error) {

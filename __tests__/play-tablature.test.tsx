@@ -10,6 +10,7 @@ import {
   View
 } from "react-native";
 import PlayGuitar from "../src/screens/play";
+import * as measures from "../src/screens/play/chord-measures";
 import SongRecorder from "../src/screens/song/recorder";
 import { playRecordingsSong } from "../src/components/play-recordings";
 jest.mock("../src/components/play-recordings", () => ({
@@ -420,6 +421,34 @@ test("removing a chord directly preserves the selected chord when an earlier chi
   expect(button("Bm").props.accessibilityState.selected).toBe(true);
 });
 
+test("auto chords wake once per change and keep phase after a delayed timer", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const positions = jest.spyOn(measures, "measurePosition");
+  try {
+    await act(async () => button("AutoChords").props.onPress());
+    await act(async () => jest.advanceTimersByTime(60_000));
+    expect(positions).toHaveBeenCalledTimes(21);
+    expect(button("Am").props.accessibilityState.selected).toBe(true);
+    jest.setSystemTime(Date.now() + 7_700);
+    await act(async () => jest.advanceTimersByTime(3_000));
+    expect(button("Em").props.accessibilityState.selected).toBe(true);
+    await act(async () => jest.advanceTimersByTime(1_300));
+    expect(button("Am").props.accessibilityState.selected).toBe(true);
+    await act(async () => button("Pause").props.onPress());
+    positions.mockClear();
+    await act(async () => jest.advanceTimersByTime(6_000));
+    expect(positions).not.toHaveBeenCalled();
+  } finally {
+    positions.mockRestore();
+  }
+});
+
 test("a selected measure splits in place, plays each part and merges after deleting a part", async () => {
   await render();
   const button = (label: string) =>
@@ -603,6 +632,36 @@ test("a dragged string bends silently until it releases, then sounds once", asyn
     expect.any(Number),
     expect.any(Number)
   );
+});
+
+test("stationary touches leave the strings alone and releasing the stronger finger reveals the other bend", async () => {
+  await render();
+  const frame = guitarLayout(dimensions.width, dimensions.height, 1);
+  const y = Math.max(220, frame.stringTop + 100);
+  const span = guitarStringSpan(frame, y);
+  const event = (id: number, position: number) => ({
+    changedTouches: [{ id, x: span.left + (span.width / 5) * position, y }]
+  });
+  const bends = screen!.root.findByType(Strings).props.bends;
+  const initial = bends.value;
+  await act(async () => {
+    mockDown(event(1, 2), manager);
+    for (let i = 0; i < 120; i++) mockMove(event(1, 2), manager);
+  });
+  expect(bends.value).toBe(initial);
+  await act(async () => {
+    mockMove(event(1, 2.04), manager);
+    mockDown(event(2, 2), manager);
+    mockMove(event(2, 2.09), manager);
+  });
+  const stronger = bends.value;
+  await act(async () => mockMove(event(1, 2.06), manager));
+  expect(bends.value).toBe(stronger);
+  await act(async () => mockUp(event(2, 2.09), manager));
+  expect(bends.value[2]).toBeCloseTo((span.width / 5) * 0.06);
+  await act(async () => mockUp(event(1, 2.06), manager));
+  expect(bends.value[2]).toBe(0);
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(2);
 });
 
 test("live tension settings change when the same drag releases the string", async () => {

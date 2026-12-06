@@ -1,8 +1,6 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import en from "./en.json";
-import ru from "./ru.json";
-import ua from "./ua.json";
 import { getLocales } from "react-native-localize";
 import catalog from "./languages.json";
 import { extraLocales } from "./extra";
@@ -12,12 +10,12 @@ import {
   updateItem
 } from "@/components/database/crud";
 
-const resources = {
-  en: { translation: en },
-  ru: { translation: ru },
-  ua: { translation: ua }
+const dictionaries: typeof extraLocales = {
+  ru: () => require("./ru.json"),
+  ua: () => require("./ua.json"),
+  ...extraLocales
 };
-export const langs = [...Object.keys(resources), ...Object.keys(extraLocales)];
+export const langs = ["en", ...Object.keys(dictionaries)];
 export const languages = catalog;
 export const languageName = (language: string) =>
   languages.find(({ code }) => code === language)?.native ?? language;
@@ -42,12 +40,13 @@ const deviceLanguage = () =>
 export const { t } = i18n;
 
 const initialLanguage = deviceLanguage();
-const initialLocale = extraLocales[initialLanguage]?.();
+const initialLocale = dictionaries[initialLanguage]?.();
 
 i18n.use(initReactI18next).init({
-  resources: initialLocale
-    ? { ...resources, [initialLanguage]: { translation: initialLocale } }
-    : resources,
+  resources: {
+    en: { translation: en },
+    ...(initialLocale && { [initialLanguage]: { translation: initialLocale } })
+  },
   lng: initialLanguage,
   fallbackLng: "en",
   showSupportNotice: false,
@@ -56,7 +55,7 @@ i18n.use(initReactI18next).init({
 
 const selectLanguage = async (language: string) => {
   if (!i18n.hasResourceBundle(language, "translation")) {
-    const dictionary = extraLocales[language]?.();
+    const dictionary = dictionaries[language]?.();
     if (dictionary) i18n.addResourceBundle(language, "translation", dictionary);
   }
   await i18n.changeLanguage(language);

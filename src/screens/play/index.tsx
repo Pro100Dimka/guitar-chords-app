@@ -682,7 +682,8 @@ export default function PlayGuitar() {
 
   useLayoutEffect(() => {
     touches.value = {};
-  }, [frame, zoomAdjusting, touches]);
+    stringBends.value = [];
+  }, [frame, zoomAdjusting, touches, stringBends]);
 
   useEffect(() => {
     if (tabOwnsAudio) stopBacking();
@@ -901,17 +902,26 @@ export default function PlayGuitar() {
       : now;
     const start = selection.current.index;
     transport.running = true;
+    let timer: ReturnType<typeof setTimeout>;
     const advance = () => {
-      const elapsedBeats = (Date.now() - transport.origin) / duration;
+      const elapsedBeats = Math.max(
+        0,
+        (Date.now() - transport.origin) / duration
+      );
       const position = measurePosition(progression, start, elapsedBeats, beats);
       setSelected(position.index);
       setSelectedPart(position.part);
+      const parts = progression[position.index].length;
+      if (progression.length === 1 && parts === 1) return;
+      const nextMeasure =
+        Math.floor(elapsedBeats / beats) + (position.part + 1) / parts;
+      const nextAt = transport.origin + nextMeasure * beats * duration;
+      timer = setTimeout(advance, Math.max(1, Math.ceil(nextAt - Date.now())));
     };
     advance();
-    const timer = setInterval(advance, 30);
     return () => {
       transport.running = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [active, playing, progression, pulseTempo, beats, tabOwnsAudio]);
 
@@ -1141,10 +1151,11 @@ export default function PlayGuitar() {
       plucks.value = counts;
       runOnJS(playStrings)(hit, motion);
     };
-    const showBends = () => {
+    const showBends = (tracked: typeof touches.value) => {
       "worklet";
       const bends = [0, 0, 0, 0, 0, 0];
-      for (const touch of Object.values(touches.value)) {
+      for (const id in tracked) {
+        const touch = tracked[id];
         if (
           touch.bend >= 0 &&
           Math.abs(touch.offset) > Math.abs(bends[touch.bend])
@@ -1152,7 +1163,9 @@ export default function PlayGuitar() {
           bends[touch.bend] = touch.offset;
         }
       }
-      stringBends.value = bends;
+      const previous = stringBends.value;
+      if (bends.some((offset, index) => offset !== (previous[index] ?? 0)))
+        stringBends.value = bends;
     };
     const inStringArea = (y: number) => {
       "worklet";
@@ -1207,6 +1220,7 @@ export default function PlayGuitar() {
       })
       .onTouchesMove((event) => {
         const tracked = { ...touches.value };
+        let bendsChanged = false;
         const hit: StringAttack[] = [];
         let motion: StrokeMotion | undefined;
         const time = Date.now();
@@ -1258,6 +1272,12 @@ export default function PlayGuitar() {
             Math.abs(deviation) < releaseDistance &&
             (deviation * change > 0 ||
               (previous.bend === index && previous.offset * deviation > 0));
+          const bend = bending ? index : -1;
+          const offset = bending
+            ? Math.max(-16, Math.min(16, deviation * spacing))
+            : 0;
+          if (previous.bend !== bend || previous.offset !== offset)
+            bendsChanged = true;
           tracked[id] = {
             position,
             first: inside && released.length === 0 ? previous.first : -1,
@@ -1274,18 +1294,17 @@ export default function PlayGuitar() {
                     interval
                   }
                 : previous.lastSweep,
-            bend: bending ? index : -1,
-            offset: bending
-              ? Math.max(-16, Math.min(16, deviation * spacing))
-              : 0
+            bend,
+            offset
           };
         }
         touches.value = tracked;
-        showBends();
+        if (bendsChanged) showBends(tracked);
         publish(hit, motion);
       })
       .onTouchesUp((event, manager) => {
         const tracked = { ...touches.value };
+        let bendsChanged = false;
         const hit: StringAttack[] = [];
         let motion: StrokeMotion | undefined;
         const time = Date.now();
@@ -1361,17 +1380,19 @@ export default function PlayGuitar() {
               }
             }
           }
+          if (touch && touch.bend >= 0) bendsChanged = true;
           delete tracked[id];
         }
         touches.value = tracked;
-        showBends();
+        if (bendsChanged) showBends(tracked);
         publish(hit, motion);
         if (!Object.keys(tracked).length) manager.end();
       })
       .onTouchesCancelled((_event, manager) => manager.end())
       .onFinalize(() => {
         touches.value = {};
-        stringBends.value = [];
+        if (stringBends.value.some((offset) => offset !== 0))
+          stringBends.value = [];
       });
   }, [
     active,
