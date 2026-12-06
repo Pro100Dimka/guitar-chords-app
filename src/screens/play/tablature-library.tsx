@@ -68,6 +68,7 @@ export function TablatureLibrary({
   const inFlight = useRef(false);
   const mounted = useRef(true);
   const editedTitle = useRef(false);
+  const lastSearch = useRef("");
   const linkedId = song?.id;
   const blocked = busy || refreshing;
   const refreshFailed = !!refreshError;
@@ -117,7 +118,7 @@ export function TablatureLibrary({
     let current = true;
     setLoading(true);
     setError("");
-    const timer = setTimeout(() => {
+    const load = () => {
       void listTablatureSongs(
         search,
         mode === "open",
@@ -132,7 +133,13 @@ export function TablatureLibrary({
         .finally(() => {
           if (current) setLoading(false);
         });
-    }, 150);
+    };
+    // Only typing needs a debounce. Opening, paging and retrying can read now.
+    const typing = search !== lastSearch.current && search.length > 0;
+    lastSearch.current = search;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (typing) timer = setTimeout(load, 150);
+    else load();
     return () => {
       current = false;
       clearTimeout(timer);

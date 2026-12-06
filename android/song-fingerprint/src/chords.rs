@@ -632,35 +632,35 @@ fn peaks(curve: &[f32], height: f32, distance: usize, prominence: f32) -> Vec<us
             i += 1;
         }
     }
-    candidates.sort_by(|&a, &b| curve[b].total_cmp(&curve[a]).then(b.cmp(&a)));
-    let mut separated: Vec<usize> = Vec::new();
-    for candidate in candidates {
-        if separated
-            .iter()
-            .all(|&other| candidate.abs_diff(other) >= distance)
-        {
-            separated.push(candidate);
-        }
+    if distance > 1 && candidates.len() > 1 {
+        candidates.sort_unstable_by(|&a, &b| curve[b].total_cmp(&curve[a]).then(b.cmp(&a)));
+        let mut blocked = vec![false; curve.len()];
+        candidates.retain(|&peak| {
+            if blocked[peak] {
+                return false;
+            }
+            let first = peak.saturating_sub(distance - 1);
+            let end = peak.saturating_add(distance).min(curve.len());
+            blocked[first..end].fill(true);
+            true
+        });
+        candidates.sort_unstable();
     }
-    separated.retain(|&peak| {
-        let mut left_min = curve[peak];
-        for j in (0..peak).rev() {
-            if curve[j] > curve[peak] {
-                break;
-            }
-            left_min = left_min.min(curve[j]);
-        }
-        let mut right_min = curve[peak];
-        for &value in &curve[peak + 1..] {
-            if value > curve[peak] {
-                break;
-            }
-            right_min = right_min.min(value);
-        }
-        curve[peak] - left_min.max(right_min) >= prominence
+    candidates.retain(|&peak| {
+        let top = curve[peak];
+        // Prominence only needs the first sufficient drop on each side,
+        // stopping at a higher peak exactly as for the full minimum search.
+        curve[..peak]
+            .iter()
+            .rev()
+            .take_while(|&&v| v <= top)
+            .any(|&v| top - v >= prominence)
+            && curve[peak + 1..]
+                .iter()
+                .take_while(|&&v| v <= top)
+                .any(|&v| top - v >= prominence)
     });
-    separated.sort_unstable();
-    separated
+    candidates
 }
 
 fn note_evidence(
@@ -994,24 +994,26 @@ fn infer_quality(storage: &NoteStorage, spans: &[RootSpan]) -> Vec<Segment> {
         let mut events: Vec<(usize, usize)> = Vec::new();
         let peak_radius = (0.06 / NOTE_STEP) as usize;
         let support_radius = (0.12 / NOTE_STEP) as usize;
+        let mut support_counts = vec![0usize; count + 1];
         for (class, interval) in intervals.iter().enumerate() {
             let selected: Vec<usize> = (0..NOTE_COUNT)
                 .filter(|&note| (FIRST_MIDI_NOTE + note) % 12 == (root + interval) % 12)
                 .collect();
             let mut curve = vec![0.0f32; count];
-            for frame in 0..count {
-                for &note in &selected {
-                    activity[frame][class] =
-                        activity[frame][class].max(storage.get(begin + frame).notes[note]);
-                    let local_peak = (frame.saturating_sub(peak_radius)
-                        ..=(frame + peak_radius).min(count - 1))
-                        .map(|i| storage.get(begin + i).notes[note])
-                        .fold(0.0, f32::max);
-                    let local_support = (frame.saturating_sub(support_radius)
-                        ..=(frame + support_radius).min(count - 1))
-                        .filter(|&i| storage.get(begin + i).notes[note] >= 0.35)
-                        .count();
-                    if local_peak >= 0.35 && local_support as f64 * NOTE_STEP >= 0.06 {
+            for &note in &selected {
+                for frame in 0..count {
+                    let value = storage.get(begin + frame).notes[note];
+                    activity[frame][class] = activity[frame][class].max(value);
+                    support_counts[frame + 1] = support_counts[frame] + usize::from(value >= 0.35);
+                }
+                for frame in 0..count {
+                    let supported = |radius: usize| {
+                        support_counts[(frame + radius + 1).min(count)]
+                            - support_counts[frame.saturating_sub(radius)]
+                    };
+                    if supported(peak_radius) != 0
+                        && supported(support_radius) as f64 * NOTE_STEP >= 0.06
+                    {
                         curve[frame] = curve[frame].max(storage.get(begin + frame).onsets[note]);
                     }
                 }

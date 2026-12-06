@@ -1,3 +1,39 @@
+/** Index the score once so each playhead update or seek can find its lyric line. */
+export function scorePlaybackCursor(
+  chords: readonly { tick: number }[],
+  lines: readonly number[],
+  endTick: number
+) {
+  if (!chords.length) return;
+  const spans = new Map<number, { start: number; end: number }>();
+  if (lines.length === chords.length) {
+    lines.forEach((line, index) => {
+      const end = chords[index + 1]?.tick ?? endTick;
+      const span = spans.get(line);
+      if (span) span.end = end;
+      else spans.set(line, { start: chords[index].tick, end });
+    });
+  }
+  const progress = (tick: number, start: number, end: number) =>
+    Math.min(0.99999, Math.max(0, (tick - start) / (end - start)));
+  return (tick: number) => {
+    let low = 0,
+      high = chords.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (chords[middle].tick <= tick) low = middle + 1;
+      else high = middle;
+    }
+    const index = Math.max(0, low - 1);
+    const span = spans.get(lines[index]);
+    return [
+      index +
+        progress(tick, chords[index].tick, chords[index + 1]?.tick ?? endTick),
+      span ? progress(tick, span.start, span.end) : undefined
+    ] as const;
+  };
+}
+
 export interface TimedRhythmPart {
   start: number;
   end: number;

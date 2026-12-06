@@ -1,4 +1,6 @@
-import { fromByteArray, toByteArray } from "base64-js";
+import { fromByteArray } from "base64-js";
+import { decodeAudioAsset } from "./audio-asset-codec";
+import { cooperativeWork } from "./cooperative-work";
 import { Dirs, FileSystem } from "react-native-file-access";
 
 export const GUITAR_TAKE_LIMIT_MS = 120_000;
@@ -49,7 +51,7 @@ export class GuitarTake {
     const sample = (wave: string) => {
       let pcm = audio.get(wave);
       if (!pcm) {
-        const bytes = toByteArray(wave);
+        const bytes = decodeAudioAsset(wave);
         pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         audio.set(wave, pcm);
       }
@@ -60,7 +62,8 @@ export class GuitarTake {
     const frames = Math.max(1, Math.ceil((duration * rate) / 1000));
     const mix = new Float32Array(frames);
     const fadeFrames = Math.max(1, Math.round(rate * 0.016));
-    let work = 0;
+    let remaining = 32_768;
+    const checkpoint = cooperativeWork();
     for (const attack of this.attacks) {
       const pcm = sample(attack.wave);
       const start = Math.round((attack.at * rate) / 1000);
@@ -73,31 +76,60 @@ export class GuitarTake {
       const rateRatio = pcm.getUint32(24, true) / rate;
       const sourceFrames = (pcm.byteLength - 44) / 2;
       const length = Math.min(end - start, Math.ceil(sourceFrames / rateRatio));
-      for (let i = 0; i < length; i++) {
-        const fade = Math.min(1, (end - start - i - 1) / fadeFrames);
-        const source = i * rateRatio;
-        const frame = Math.floor(source);
-        const a = pcm.getInt16(44 + 2 * frame, true);
-        const b = pcm.getInt16(
-          44 + 2 * Math.min(frame + 1, sourceFrames - 1),
-          true
-        );
-        const value = a + (b - a) * (source - frame);
-        mix[start + i] += (value * attack.gain * fade) / 32768;
-        if (++work >= 65_536) {
-          work = 0;
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const direct =
+        rateRatio === 1 ? Math.min(length, end - start - fadeFrames) : 0;
+      for (let i = 0; i < length; ) {
+        const stop = Math.min(length, i + remaining);
+        remaining -= stop - i;
+        // Same-rate PCM before the release tail needs neither interpolation nor a fade.
+        const fullGainEnd = Math.min(stop, direct);
+        for (; i < fullGainEnd; i++)
+          mix[start + i] +=
+            (pcm.getInt16(44 + 2 * i, true) * attack.gain) / 32768;
+        for (; i < stop; i++) {
+          const fade = Math.min(1, (end - start - i - 1) / fadeFrames);
+          const source = i * rateRatio;
+          const frame = Math.floor(source);
+          const a = pcm.getInt16(44 + 2 * frame, true);
+          const b = pcm.getInt16(
+            44 + 2 * Math.min(frame + 1, sourceFrames - 1),
+            true
+          );
+          const value = a + (b - a) * (source - frame);
+          mix[start + i] += (value * attack.gain * fade) / 32768;
+        }
+        if (!remaining) {
+          remaining = 32_768;
+          const pause = checkpoint();
+          if (pause) await pause;
         }
       }
     }
-    const bytes = new Uint8Array(44 + frames * 2);
+    const totalBytes = 44 + frames * 2;
+    // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
+    const bytes = new Uint8Array(Math.min(98_304, totalBytes));
     bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
     const wav = new DataView(bytes.buffer);
-    wav.setUint32(4, bytes.length - 8, true);
+    wav.setUint32(4, totalBytes - 8, true);
     wav.setUint32(40, frames * 2, true);
-    for (let i = 0; i < frames; i++)
-      wav.setInt16(44 + i * 2, Math.max(-1, Math.min(1, mix[i])) * 32767, true);
-    return fromByteArray(bytes);
+    const chunks: string[] = [];
+    let offset = 44;
+    for (let frame = 0; frame < frames; ) {
+      const stop = Math.min(frames, frame + (bytes.length - offset) / 2);
+      for (; frame < stop; frame++, offset += 2)
+        wav.setInt16(
+          offset,
+          Math.max(-1, Math.min(1, mix[frame])) * 32767,
+          true
+        );
+      chunks.push(fromByteArray(bytes.subarray(0, offset)));
+      offset = 0;
+      if (frame < frames) {
+        const pause = checkpoint();
+        if (pause) await pause;
+      }
+    }
+    return chunks.join("");
   }
 }
 

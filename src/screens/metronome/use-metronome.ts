@@ -20,7 +20,6 @@ export const metronomeNow = () => clock.performance.now();
 export function useMetronome(settings: MetronomeSettings) {
   const focused = useIsFocused();
   const [running, setRunning] = useState(false);
-  const [pulse, setPulse] = useState(0);
   const swing = useRef(new Animated.Value(0)).current;
   const beatLight = useRef(new Animated.Value(0)).current;
   const voice = useRef<MetronomeVoice>({ standalone: true }).current;
@@ -64,7 +63,6 @@ export function useMetronome(settings: MetronomeSettings) {
   }, []);
 
   useLayoutEffect(() => {
-    setPulse(0);
     if (!running || !focused) return;
     const origin = metronomeNow();
     const beatMs = 60_000 / bpm;
@@ -84,7 +82,6 @@ export function useMetronome(settings: MetronomeSettings) {
           beatMs,
           elapsed - index * pulseMs
         );
-        setPulse(index % (beats * division));
         if (Math.floor(last / division) !== beat) {
           beatLight.setValue(beat % beats === 0 ? 1 : 0.55);
           Animated.timing(beatLight, {
@@ -132,5 +129,5 @@ export function useMetronome(settings: MetronomeSettings) {
     voice
   ]);
 
-  return { running, setRunning, pulse, beats, swing, beatLight, drumLights };
+  return { running, setRunning, swing, beatLight, drumLights };
 }

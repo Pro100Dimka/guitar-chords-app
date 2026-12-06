@@ -1,4 +1,5 @@
 import { fromByteArray, toByteArray } from "base64-js";
+import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { GuitarTake } from "../src/components/guitar-take";
 
 jest.mock("react-native-file-access", () => ({}));
@@ -24,4 +25,22 @@ test("virtual guitar recording mixes simultaneous strings and preserves their at
   expect(sample(50)).toBeCloseTo(4399, 0);
   expect(sample(86)).toBe(sample(25));
   expect(sample(199)).toBe(0);
+});
+
+test("recording a bundled strum exports the same complete WAV as its unpacked PCM", async () => {
+  const stroke = require("../assets/guitar-live-strokes/Am.json").down;
+  const record = async (wave: string) => {
+    const take = new GuitarTake(0);
+    take.pluck(1, wave, 0);
+    take.pluck(1, wave, 3300, 0.75);
+    return (await take.render(5250))!;
+  };
+  const actual = await record(stroke);
+  const raw = audioAssetBase64(stroke);
+  expect(actual === (await record(raw))).toBe(true);
+  const pcm = toByteArray(actual);
+  const wav = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  expect(wav.getUint32(4, true)).toBe(pcm.byteLength - 8);
+  expect(wav.getUint32(40, true)).toBe(pcm.byteLength - 44);
+  expect(wav.getUint32(24, true)).toBe(22_050);
 });

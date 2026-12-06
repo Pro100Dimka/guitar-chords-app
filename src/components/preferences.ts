@@ -223,6 +223,7 @@ export function writePreferences(tx: SQLTransaction, state: Preferences) {
     "experience",
     JSON.stringify(settings)
   ]);
+  if (songs === savedSongs) return;
   for (const [id, song] of Object.entries(songs)) {
     if (savedSongs[id] === song) continue;
     tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
@@ -436,7 +437,9 @@ function readSavedSong(value: unknown): SongPreferences {
   }
 }
 export async function loadPreferences() {
-  const checkpoint = cooperativeWork();
+  // A cheap settings row should not cost a timer turn of its own. Expensive
+  // scores and covers still yield as soon as the shared 4 ms budget expires.
+  const checkpoint = cooperativeWork(undefined, 128);
   const [size] = await getAllItems<{ length: number }>({
     tableName: "settings",
     fields: "length(value) AS length",
@@ -474,24 +477,36 @@ export async function loadPreferences() {
     filters: "key LIKE ?",
     parameters: ["song:%"]
   });
-  const pieces = new Map<string, Map<number, string>>();
+  // The usual settings document fits in its first row. Keep later chunks
+  // indexed by number so rows can arrive in any order.
+  const pieces = new Map<string, string | Map<number, string>>();
   for (const row of rows) {
     const pause = checkpoint();
     if (pause) await pause;
     const match = /^song:(\d+):(\d+)$/.exec(row.key);
     if (!match) continue;
-    const parts = pieces.get(match[1]) ?? new Map<number, string>();
-    parts.set(Number(match[2]), row.value);
-    pieces.set(match[1], parts);
+    const [, id, part] = match;
+    const index = Number(part);
+    const existing = pieces.get(id);
+    if (existing instanceof Map) existing.set(index, row.value);
+    else if (index === 0) pieces.set(id, row.value);
+    else {
+      const parts = new Map([[index, row.value]]);
+      if (existing !== undefined) parts.set(0, existing);
+      pieces.set(id, parts);
+    }
   }
   for (const [id, parts] of pieces) {
-    const text = Array.from({ length: parts.size }, (_, index) => {
-      const part = parts.get(index);
-      if (part === undefined) throw new Error("PreferenceReadFailed");
-      return part;
-    }).join("");
     try {
-      songs[id] = readSavedSong(JSON.parse(text));
+      const document =
+        typeof parts === "string"
+          ? parts
+          : Array.from({ length: parts.size }, (_, index) => {
+              const part = parts.get(index);
+              if (part === undefined) throw new Error("PreferenceReadFailed");
+              return part;
+            }).join("");
+      songs[id] = readSavedSong(JSON.parse(document));
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");

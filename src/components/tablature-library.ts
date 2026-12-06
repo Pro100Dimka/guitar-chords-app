@@ -13,7 +13,7 @@ import {
   isTablaturePreview,
   normalizeTablature,
   Tablature,
-  tablatureText
+  normalizedTablatureText
 } from "./tablature";
 import {
   normalizeTabPractice,
@@ -117,7 +117,7 @@ export async function saveTablature({
   if (!name) throw new Error("FieldRequired");
   if (name.length > songFieldLimits.title) throw new Error("FileTooLarge");
   if (id !== undefined && !validId(id)) throw new Error("SongMissing");
-  const preview = tablatureText(tab);
+  const preview = normalizedTablatureText(tab);
   if (preview.length > songFieldLimits.content) throw new Error("FileTooLarge");
   const resume = suspendPreferenceSaving();
   let savedId = id ?? 0;

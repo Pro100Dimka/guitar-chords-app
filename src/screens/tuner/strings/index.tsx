@@ -4,7 +4,8 @@ import {
   Group,
   RoundedRect,
   Paragraph,
-  Skia
+  Skia,
+  type SkParagraph
 } from "@shopify/react-native-skia";
 import palette from "../../../theme/palette";
 import StringWithVibration from "./string-vibration";
@@ -25,7 +26,7 @@ import { guitarLayout, guitarStringSpan } from "../guitar-layout";
 export const NOTE_BOX_WIDTH = 50;
 const noteBoxRadius = 16;
 
-const Strings: FC<{
+type StringsProps = {
   rms: SharedValue<number>;
   plucks: SharedValue<number[]>;
   bends?: SharedValue<number[]>;
@@ -42,7 +43,44 @@ const Strings: FC<{
   zoom?: number;
   complete?: boolean;
   onReady?: () => void;
-}> = (props) => {
+};
+
+type Label = { name: SkParagraph | null; number: SkParagraph | null };
+type StringLabel = { normal: Label; active: Label };
+
+const Strings: FC<StringsProps> = (props) =>
+  props.showNoteLabels === false ? (
+    <StringStage {...props} />
+  ) : (
+    <LabelledStrings {...props} />
+  );
+
+function LabelledStrings(props: StringsProps) {
+  const { stringNotes } = props;
+  const { centered, fonts } = useParagraphBuilder();
+  const labels = useMemo(
+    () =>
+      stringNotes?.map((string, index) => {
+        const number = String(stringNotes.length - index);
+        return {
+          normal: {
+            name: centered(string.name, 18, 600, palette.finish.highlight),
+            number: centered(number, 14, 500, palette.finish.highlight)
+          },
+          active: {
+            name: centered(string.name, 18, 600, palette.gold.ink),
+            number: centered(number, 14, 500, palette.gold.ink)
+          }
+        };
+      }),
+    [centered, stringNotes]
+  );
+  return <StringStage {...props} labels={labels} labelsReady={!!fonts} />;
+}
+
+const StringStage: FC<
+  StringsProps & { labels?: StringLabel[]; labelsReady?: boolean }
+> = (props) => {
   const {
     note,
     fill,
@@ -59,8 +97,13 @@ const Strings: FC<{
     labelTopInset = 0,
     zoom,
     complete = false,
+    labels,
+    labelsReady = false,
     onReady
   } = props;
+  useEffect(() => {
+    if ((!showNoteLabels || labelsReady) && stringNotes?.length) onReady?.();
+  }, [showNoteLabels, labelsReady, stringNotes, onReady]);
   const [currentNote, setCurrentNote] = useState<INote | null>(null);
   const microphoneGain = useSharedValue(1);
   useAnimatedReaction(
@@ -78,29 +121,6 @@ const Strings: FC<{
   );
   const stringVolume = useDerivedValue(() => rms.value * microphoneGain.value);
   useEffect(() => () => cancelAnimation(microphoneGain), [microphoneGain]);
-  const { centered, fonts } = useParagraphBuilder();
-  const labels = useMemo(
-    () =>
-      showNoteLabels
-        ? stringNotes?.map((string, index) => {
-            const number = String(stringNotes.length - index);
-            return {
-              normal: {
-                name: centered(string.name, 18, 600, palette.finish.highlight),
-                number: centered(number, 14, 500, palette.finish.highlight)
-              },
-              active: {
-                name: centered(string.name, 18, 600, palette.gold.ink),
-                number: centered(number, 14, 500, palette.gold.ink)
-              }
-            };
-          })
-        : undefined,
-    [centered, showNoteLabels, stringNotes]
-  );
-  useEffect(() => {
-    if (fonts && stringNotes?.length) onReady?.();
-  }, [fonts, stringNotes, onReady]);
   useAnimatedReaction(
     () => note.value,
     (next, previous) => {
