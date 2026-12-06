@@ -70,6 +70,11 @@ export function queryScope(table: string, joins: string[] = []) {
     const search =
       "LOWER(COALESCE(b.search_text_lower, '') || ' ' || s.search_text_lower) LIKE ? ESCAPE '!' COLLATE NOCASE";
     for (const part of value ? value.split(" AND ") : []) {
+      if (part === "(s.title, s.id) > (? COLLATE NOCASE, ?)") {
+        column("s.title");
+        column("s.id");
+        continue;
+      }
       if (part === search) {
         column("b.search_text_lower");
         column("s.search_text_lower");

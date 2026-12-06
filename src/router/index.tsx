@@ -1,5 +1,4 @@
 import type { LocalLyricsError } from "../components/local-song-chords";
-import { GuideArticle } from "@/screens/guide";
 import { Platform } from "react-native";
 // src/router/index.tsx
 import { createStaticNavigation, RouteProp } from "@react-navigation/native";
@@ -10,9 +9,6 @@ import {
 } from "@react-navigation/native-stack";
 import Tabs from "./tabs";
 import palette from "../theme/palette";
-import Song from "../screens/song";
-import CreateChordSong from "@/screens/create-song-chords";
-import RecognizeSong from "@/screens/recognize-song";
 import type { FormValues } from "@/screens/create-song-chords";
 import Header from "@/components/header";
 import type { PlayTabParams } from "../screens/play/use-tablature-session";
@@ -73,7 +69,12 @@ const RootStack = createNativeStackNavigator({
   initialRouteName: "Tabs",
   screenOptions: { animation: "none" },
   screens: {
-    GuideArticle: { screen: GuideArticle, options: guideOptions },
+    GuideArticle: {
+      get screen(): typeof import("../screens/guide").GuideArticle {
+        return require("../screens/guide").GuideArticle;
+      },
+      options: guideOptions
+    },
     Tabs: {
       screen: Tabs,
       options: {
@@ -83,7 +84,9 @@ const RootStack = createNativeStackNavigator({
       }
     },
     Song: {
-      screen: Song,
+      get screen(): typeof import("../screens/song").default {
+        return require("../screens/song").default;
+      },
       options: {
         animationTypeForReplace: "pop",
         headerShown: false,
@@ -92,7 +95,9 @@ const RootStack = createNativeStackNavigator({
     },
     recognizeSong: {
       if: () => Platform.OS === "android",
-      screen: RecognizeSong,
+      get screen(): typeof import("../screens/recognize-song").default {
+        return require("../screens/recognize-song").default;
+      },
       linking: {
         path: "recognize/:mode",
         parse: { autoStart: (value: string) => value === "true" }
@@ -110,7 +115,9 @@ const RootStack = createNativeStackNavigator({
       }
     },
     createSong: {
-      screen: CreateChordSong,
+      get screen(): typeof import("../screens/create-song-chords").default {
+        return require("../screens/create-song-chords").default;
+      },
       options: {
         header: () => (
           <Header titleKey="NewSong" icon="music-note-plus" showBack glass />

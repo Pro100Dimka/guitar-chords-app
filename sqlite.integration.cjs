@@ -113,24 +113,49 @@ async function main() {
   await migrate(db);
   assert.equal((await read({ tableName: "bands" })).length, 1);
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
   // Adopt an existing version-one library atomically, including failed upgrades.
-  sqlite.exec("DROP INDEX songs_title_order; DROP INDEX songs_title_match; DROP INDEX bands_name_match; PRAGMA user_version = 1");
+  sqlite.exec("DROP INDEX songs_title_order; DROP INDEX songs_title_match; DROP INDEX bands_name_match; DROP INDEX settings_key_nocase; PRAGMA user_version = 1");
   failure = "CREATE INDEX IF NOT EXISTS songs_title_order ON songs(title COLLATE NOCASE, id)";
   await assert.rejects(migrate(db), /Injected failure/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 1);
   assert.equal((await read({tableName:"bands"})).length, 1);
   failure = undefined;
   await migrate(db);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  sqlite.exec("DROP INDEX settings_key_nocase; PRAGMA user_version = 3");
+  failure = "CREATE INDEX IF NOT EXISTS settings_key_nocase ON settings(key COLLATE NOCASE)";
+  await assert.rejects(migrate(db), /Injected failure/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
-  const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT b.search_text_lower band, s.title, b.name as band_name, s.id FROM songs s LEFT JOIN bands b ON s.band_id = b.id ORDER BY s.title COLLATE NOCASE, s.id LIMIT 10 OFFSET 20").all().map(row=>row.detail).join("\n");
-  assert.match(listPlan, /songs_title_order/);
+  failure = undefined;
+  await migrate(db);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  const chunkPlan = sqlite.prepare("EXPLAIN QUERY PLAN DELETE FROM settings WHERE key LIKE ?").all("song:123:%");
+  assert.match(chunkPlan.map(row => row.detail).join("\n"), /SEARCH settings USING INDEX settings_key_nocase/);
+  const recent = load("src/screens/library/recent-songs.ts");
+  const orderBy = "s.title COLLATE NOCASE, s.id";
+  const pageTitles = ["Waltz", "waltz", "WALTZ", "Waltz 2"];
+  const ids = pageTitles.map(title => Number(sqlite.prepare(
+    "INSERT INTO songs(title,content,search_text_lower) VALUES (?,?,?)"
+  ).run(title, "Words", title.toLowerCase()).lastInsertRowid));
+  const first = await read({...recent.libraryQuery("wal"), ids, orderBy, limit:2});
+  const last = first.at(-1);
+  // Deleting a row before the cursor must not skip the next case-insensitive tie.
+  sqlite.prepare("DELETE FROM songs WHERE id=?").run(ids[0]);
+  observedQueries=[];
+  const next = await read({...recent.libraryQuery("wal",last), orderBy, limit:2});
+  const pageRead = observedQueries.find(({sql})=>sql.startsWith("SELECT"));
+  observedQueries=undefined;
+  assert.deepEqual(Array.from(first,s=>s.id),ids.slice(0,2));
+  assert.deepEqual(Array.from(next,s=>s.id),ids.slice(2));
+  const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN "+pageRead.sql).all(...pageRead.args).map(row=>row.detail).join("\n");
+  assert.match(listPlan, /SEARCH s USING INDEX songs_title_order/);
   assert.doesNotMatch(listPlan, /TEMP B-TREE/);
+  for (const id of ids) sqlite.prepare("DELETE FROM songs WHERE id=?").run(id);
   const restorePlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT songs.id FROM songs LEFT JOIN bands ON bands.id = songs.band_id WHERE title = ? AND content = ? AND COALESCE(bands.name, '') = ? AND COALESCE(youtube_music, '') = ? AND COALESCE(youtobe_lesson, '') = ? ORDER BY songs.id").all("Title","Words","Band","","").map(row=>row.detail).join("\n");
   assert.match(restorePlan, /songs_title_match/);
   assert.match(sqlite.prepare("EXPLAIN QUERY PLAN SELECT id FROM bands WHERE name = ? LIMIT 1").all("Band").map(row=>row.detail).join("\n"), /bands_name_match/);
   console.log("SQLite migration and query plans passed: paged library avoids sorting; restore and artist lookup use indexes.");
-  const recent = load("src/screens/library/recent-songs.ts");
   // Version-two databases may contain legacy songs and artists without search keys.
   sqlite.exec("PRAGMA user_version = 2");
   sqlite.prepare("INSERT INTO bands(id,name,search_text_lower) VALUES (?,?,?)").run(20001,"СКРЯБІН","");
@@ -141,7 +166,7 @@ async function main() {
   assert.equal(sqlite.prepare("SELECT search_text_lower FROM songs WHERE id = 20001").get().search_text_lower,null);
   failure = undefined;
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
   for (const term of ["ФОТОГРАФІЇ", "скрябін", "СКРЯБІН СТАРІ"]) {
     const matches = await read(recent.libraryQuery(term));
     assert.equal(matches.length, 1);
@@ -264,12 +289,21 @@ async function main() {
   assert.equal(recordingFiles.size,0,"Concurrent cleanup caller must process its newly committed journal");
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'recording-delete:%'").get().n,0);
   console.log("Concurrent recording cleanup passed against actual SQLite: new journals arriving during an active pass are drained before their caller completes.");
-  const arrangement=(tempo,capo)=>({title:"Two arrangements",content:"Am\nWords",band_name:"",youtube_music:"",youtobe_lesson:"",preferences:{tempo,capo}});
+  const arrangement=(tempo,capo)=>({title:"Two arrangements",content:"Am\nWords",band_name:"Updated",youtube_music:"",youtobe_lesson:"",preferences:{tempo,capo}});
   const backup=library.parseLibraryBackup(JSON.stringify({format:"freetune-library",version:1,songs:[arrangement(80,0),arrangement(120,2)]}));
+  observedQueries=[];
   const imported=await library.restoreLibrary(backup);
+  assert.equal(observedQueries.filter(({sql})=>sql==="SELECT id FROM bands WHERE name = ? LIMIT 1").length,1);
+  observedQueries=undefined;
   assert.equal(imported.added,2,"Distinct arrangements in one backup must both restore");
   const copies=await read({tableName:"songs",filters:"title = ?",parameters:["Two arrangements"]});
   assert.equal(copies.length,2);
+  observedQueries=[];
+  preferences.usePreferences.getState().updateSong(copies[0].id,{position:42});
+  await preferences.flushPreferences();
+  const rewritten=observedQueries.filter(({sql})=>sql==="DELETE FROM settings WHERE key LIKE ?").map(({args})=>args[0]);
+  observedQueries=undefined;
+  assert.deepEqual(rewritten,[`song:${copies[0].id}:%`],"First edit after restore must write only the edited song");
   const repeated=await library.restoreLibrary(backup);
   assert.equal(repeated.added,0,"Reimport must not multiply arrangements");
   assert.deepEqual(Array.from(copies,song=>preferences.usePreferences.getState().songs[song.id].tempo),[80,120]);
@@ -430,6 +464,22 @@ async function main() {
     assert.equal(current.capo,2,"Unchanged fields still restore from backup");
   }
   console.log("Concurrent backup restore preserves newer settings in state and actual SQLite after reload.");
+  db.transaction=function(body,error,success){
+    return originalTransaction.call(db,body,error,()=>{
+      db.transaction=originalTransaction;
+      // Delete the song after its restore transaction writes the metadata.
+      sqlite.prepare("DELETE FROM songs WHERE id=?").run(concurrentId);
+      preferences.usePreferences.getState().removeSong(concurrentId);
+      success?.();
+    });
+  };
+  await library.restoreLibrary(restoreSettings);
+  assert.equal(preferences.usePreferences.getState().songs[concurrentId],undefined,"Restore must not republish preferences deleted during commit");
+  await preferences.flushPreferences();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE ?").get(`song:${concurrentId}:%`).n,0);
+  await preferences.loadPreferences();
+  assert.equal(preferences.usePreferences.getState().songs[concurrentId],undefined,"Reload must not resurrect deleted preferences");
+
   const staleId=(await create({tableName:"songs",data:{title:"Deleted",content:"Am\nWords"}})).insertId;
   await remove({tableName:"songs",filters:"id = ?",parameters:[staleId]});
   alerts.length=0;let staleClosed=false;

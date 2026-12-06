@@ -306,7 +306,7 @@ test("failed new filter retries page zero without mixing old results", async () 
       .props.onPress()
   );
   expect(getAllItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ page: 0, parameters: ["%new-filter%"] })
+    expect.objectContaining({ parameters: ["%new-filter%"] })
   );
   expect(screen.root.findByType(FlatList).props.data).toEqual([
     { id: 99, title: "New result" }
@@ -324,6 +324,9 @@ test("last page stays appended without reloading page zero", async () => {
   });
   await act(async () => screen.root.findByType(FlatList).props.onEndReached());
   expect(getAllItems).toHaveBeenCalledTimes(2);
+  expect(getAllItems).toHaveBeenLastCalledWith(
+    expect.objectContaining({ parameters: ["Song 9", 9] })
+  );
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
 });
 

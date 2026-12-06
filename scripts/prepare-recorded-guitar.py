@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import wave
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,27 @@ def pitch(data, target, rate):
         delta = .5 * (left-right) / (left-2*center+right)
         frequencies.append(rate / (peak+delta))
     return float(np.sqrt(min(frequencies) * max(frequencies)))
+
+
+def write_reference_strings(folder, references):
+    # Independent lossless blocks let the instrument read just the source
+    # frames that can reach the output at the current fret and playback rate.
+    folder.mkdir(exist_ok=True)
+    metadata = []
+    for index, (frequency, pcm) in enumerate(references):
+        blocks = []
+        for start in range(0, len(pcm), 8192):
+            values = pcm[start:start + 8192].astype("<u2")
+            packets = []
+            for order in range(1, 4):
+                values[1:] = values[1:] - values[:-1]
+                lanes = values.astype("u1").tobytes() + (values >> 8).astype("u1").tobytes()
+                compressor = zlib.compressobj(9, wbits=-15)
+                packets.append(compressor.compress(bytes([1, 0, 1, order]) + lanes) + compressor.flush())
+            blocks.append("z:" + base64.b64encode(min(packets, key=len)).decode("ascii"))
+        (folder / f"{index}.json").write_text(json.dumps(blocks, separators=(",", ":")), encoding="utf-8")
+        metadata.append({"frequency": frequency, "frames": len(pcm)})
+    (folder / "references.json").write_text(json.dumps(metadata, separators=(",", ":")), encoding="utf-8")
 
 
 def main():
@@ -82,8 +104,7 @@ def main():
                         "medium": encoded(medium[0][:, None], 22050, mobile / "strings" / f"{string}_medium.mp3", args.quality)})
         part, frequency = soft
         pcm = np.clip(part * min(8, .65 / max(abs(part))), -1, 1)
-        references.append({"frequency": frequency, "pcm": base64.b64encode(
-            np.rint(pcm * 32767).astype("<i2").tobytes()).decode()})
+        references.append((frequency, np.rint(pcm * 32767).astype("<i2")))
     impulse = io.BytesIO()
     with wave.open(impulse, "wb") as stream:
         stream.setparams((1, 2, 22050, 1, "NONE", "not compressed"))
@@ -97,7 +118,7 @@ def main():
         (folder / (chord.replace("#", "sharp") + ".json")).write_text(
             json.dumps(recording, separators=(",", ":")), encoding="utf-8")
     (root / "assets/guitar-bank.json").write_text(json.dumps(bank, separators=(",", ":")), encoding="utf-8")
-    (root / "assets/guitar-samples.json").write_text(json.dumps(references, separators=(",", ":")), encoding="utf-8")
+    write_reference_strings(root / "assets/guitar-samples", references)
     print(f"Prepared {len(recordings)} chords, 144 strokes and {len(samples)} recorded strings")
 
 

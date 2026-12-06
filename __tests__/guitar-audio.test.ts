@@ -110,22 +110,29 @@ test("returning to the tuner does not resend cached waves until actual playback"
   expect(performanceAudio.prepareGuitar).toHaveBeenCalledTimes(1);
 });
 
-test("loading tuner controls does not load the audio bank before it is needed", () => {
-  const load = jest.fn(() =>
-    jest.requireActual("../assets/guitar-samples.json")
-  );
-  jest.doMock("../assets/guitar-samples.json", load);
-  try {
-    jest.isolateModules(() => {
+test("a cold pluck loads only its recorded string and the source frames it can play", () => {
+  jest.isolateModules(() => {
+    const bass = jest.fn(() => jest.requireActual("../assets/guitar-samples/0.json"));
+    const treble = jest.fn(() => jest.requireActual("../assets/guitar-samples/5.json"));
+    jest.doMock("../assets/guitar-samples/0.json", bass);
+    jest.doMock("../assets/guitar-samples/5.json", treble);
+    const decode = jest.spyOn(require("../src/components/audio-asset-codec"), "decodeAudioAsset");
+    try {
       const guitar = require("../src/components/guitar-audio");
-      expect(load).not.toHaveBeenCalled();
+      expect(bass).not.toHaveBeenCalled();
       guitar.prepareGuitar([40]);
-      guitar.prepareGuitar([45]);
-      expect(load).toHaveBeenCalledTimes(1);
-    });
-  } finally {
-    jest.dontMock("../assets/guitar-samples.json");
-  }
+      expect(bass).toHaveBeenCalledTimes(1);
+      expect(treble).not.toHaveBeenCalled();
+      expect(decode.mock.calls.length).toBeGreaterThan(0);
+      expect(decode.mock.calls.length).toBeLessThan(bass.mock.results[0].value.length);
+      guitar.prepareGuitar([64], 440, 0);
+      expect(decode.mock.calls).toHaveLength(bass.mock.results[0].value.length);
+    } finally {
+      decode.mockRestore();
+      jest.dontMock("../assets/guitar-samples/0.json");
+      jest.dontMock("../assets/guitar-samples/5.json");
+    }
+  });
 });
 
 test.each(["F", "Am", "Cmaj7", "D/F#"])(
@@ -397,4 +404,36 @@ describe("awaited native guitar preparation", () => {
     await expect(playGuitar([50])).resolves.toBeUndefined();
     expect(performanceAudio.guitar).not.toHaveBeenCalled();
   });
+});
+
+test("a cold touch prepares before other strings and releases background work after abort", async () => {
+  jest.useFakeTimers();
+  const supported = performanceAudio.preparedFingeringSupported;
+  performanceAudio.preparedFingeringSupported = true;
+  let acknowledge!: (ready: boolean) => void;
+  const prepared = jest.mocked(performanceAudio.prepareFingering);
+  prepared.mockClear();
+  prepared.mockImplementation(async (key, wave) => {
+    if (!wave) return false;
+    if (key === "440:66:string5") return new Promise((resolve) => { acknowledge = resolve });
+    return true;
+  });
+  try {
+    const background = new AbortController();
+    const touch = new AbortController();
+    const queued = warmGuitar([48], 440, background.signal, 1);
+    const urgent = warmGuitar([66], 440, touch.signal, 5, undefined, true);
+    await jest.runAllTimersAsync();
+    expect(prepared.mock.calls.map(([key]) => key)).toEqual(["440:66:string5", "440:66:string5"]);
+    touch.abort();
+    await jest.runAllTimersAsync();
+    await queued;
+    expect(prepared.mock.calls.at(-1)?.[0]).toBe("440:48:string1");
+    acknowledge(true);
+    await urgent;
+  } finally {
+    performanceAudio.preparedFingeringSupported = supported;
+    prepared.mockReset().mockResolvedValue(true);
+    jest.useRealTimers();
+  }
 });

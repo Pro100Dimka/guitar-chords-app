@@ -532,6 +532,14 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
       content: "Am C\nWords",
       youtube_music: null,
       youtobe_lesson: null
+    },
+    {
+      id: 18,
+      title: "Song without settings",
+      band_name: "",
+      content: "Words",
+      youtube_music: null,
+      youtobe_lesson: null
     }
   ]);
   jest.mocked(FileSystem.writeFile).mockResolvedValue(undefined);
@@ -563,6 +571,7 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
       tabPractice
     }
   });
+  expect(usePreferences.getState().songs[18]).toEqual(restored[1].preferences);
   expect(FileSystem.unlink).toHaveBeenCalledTimes(1);
   expect(() => parseLibraryBackup('{"format":"broken"}')).toThrow(
     "BackupInvalid"
@@ -1600,6 +1609,28 @@ test("cancellation interrupts CPU validation before the next file chunk", async 
   ).toEqual(["base64"]);
   expect(FileSystem.unlink).toHaveBeenCalledWith("file:///large.txt");
   expect(jest.getTimerCount()).toBe(0);
+});
+
+test("startup reassembles out-of-order chunks and rejects a missing part without replacing the store", async () => {
+  const rows = [
+    { key: "song:9:2", value: ',"favorite":true}' },
+    { key: "song:12:0", value: '{"tempo":97}' },
+    { key: "song:9:0", value: '{"tempo":' },
+    { key: "song:9:1", value: "134" }
+  ];
+  jest
+    .mocked(getAllItems)
+    .mockImplementation(async (query) =>
+      query.parameters?.[0] === "song:%" ? rows : []
+    );
+  await loadPreferences();
+  const songs = usePreferences.getState().songs;
+  expect(songs[9]).toMatchObject({ tempo: 134, favorite: true });
+  expect(songs[12].tempo).toBe(97);
+  rows.pop();
+  await expect(loadPreferences()).rejects.toThrow("PreferenceReadFailed");
+  expect(usePreferences.getState().songs).toBe(songs);
+  expect(usePreferences.getState().saveError).toBe(true);
 });
 
 test("large startup preference loads yield without publishing a partial library", async () => {

@@ -1,5 +1,41 @@
 import { NativeEventEmitter, NativeModules } from "react-native";
-import { audioAssetBase64 } from "./audio-asset-codec";
+import { audioAssetBase64, unpackAudioBase64 } from "./audio-asset-codec";
+import { cooperativeWork } from "./cooperative-work";
+import { waitForGuitarTouch } from "./guitar-preparation";
+
+const preparingStrokes = new Map<
+  string,
+  {
+    consumers: Set<AbortSignal | undefined>;
+    active: () => boolean;
+    promise: Promise<boolean>;
+  }
+>();
+
+async function unpackStroke(wave: string, active: () => boolean) {
+  // Give a touch already queued while opening Play first access to the sampler.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const work = unpackAudioBase64(wave);
+  const checkpoint = cooperativeWork(undefined, 64);
+  while (active()) {
+    const userInput = waitForGuitarTouch();
+    if (userInput) {
+      await userInput;
+      continue;
+    }
+    const step = work.next();
+    if (step.done) return step.value;
+    const pause = checkpoint();
+    if (pause) await pause;
+  }
+}
+
+export interface ScheduledScoreNote {
+  key: string;
+  string: number;
+  atMs: number;
+  endMs: number;
+}
 
 export interface Take {
   path: string;
@@ -39,11 +75,51 @@ export const performanceAudio = {
   preparedFingeringSupported: !!(
     native.prepareFingering && native.playPreparedGuitar
   ),
-  prepareFingering: (key: string, wave: string): Promise<boolean> =>
-    native.prepareFingering(key, audioAssetBase64(wave)),
+  prepareFingering: (
+    key: string,
+    wave: string,
+    signal?: AbortSignal
+  ): Promise<boolean> => {
+    if (signal?.aborted) return Promise.resolve(false);
+    // A residency probe always reaches native immediately, even if the same
+    // key has a background decode pending.
+    if (!wave.startsWith("z:")) return native.prepareFingering(key, wave);
+    const pending = preparingStrokes.get(key);
+    if (pending?.active()) {
+      pending.consumers.add(signal);
+      return pending.promise;
+    }
+    const consumers = new Set([signal]);
+    const active = () => [...consumers].some((consumer) => !consumer?.aborted);
+    const promise = unpackStroke(wave, active)
+      .then((decoded) =>
+        decoded && active()
+          ? (native.prepareFingering(key, decoded) as Promise<boolean>)
+          : false
+      )
+      .finally(() => {
+        if (preparingStrokes.get(key)?.consumers === consumers)
+          preparingStrokes.delete(key);
+      });
+    preparingStrokes.set(key, { consumers, active, promise });
+    return promise;
+  },
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
+  scoreSchedulingSupported:
+    typeof native.scheduleScoreNotes === "function" &&
+    typeof native.cancelScoreNotes === "function" &&
+    typeof native.releaseScoreString === "function",
+  scheduleScoreNotes: (
+    session: number,
+    elapsedMs: number,
+    notes: ScheduledScoreNote[]
+  ): void => native.scheduleScoreNotes(session, elapsedMs, notes),
+  cancelScoreNotes: (session: number, keepAtMs: number[] = []): void =>
+    native.cancelScoreNotes(session, keepAtMs),
+  releaseScoreString: (session: number, string: number, atMs: number): void =>
+    native.releaseScoreString(session, string, atMs),
   prepareGuitarHaptics: () => native.prepareGuitarHaptics?.(),
   pluckGuitarString: (key: string, index: number) => {
     if (native.pluckGuitarString) native.pluckGuitarString(key, index);

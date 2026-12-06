@@ -23,7 +23,7 @@ import {
 import { allRhythms } from "./accompaniment-patterns";
 import { lookupRecordingLyrics } from "./song-autofill/lyrics";
 import {
-  completeLyricsFromReferences,
+  completeLyricsFromReferencesAsync,
   compressedLyricClipStart,
   lyricSearchIdentity,
   openingTimingClipStart,
@@ -357,10 +357,11 @@ export async function recognizeLocalSong(
         else if (lyricWords.length >= 16) {
           const recordingWords = lyricWords;
           const references = (await referenceLookup) ?? [];
-          lyricWords = completeLyricsFromReferences(
+          lyricWords = await completeLyricsFromReferencesAsync(
             lyricWords,
             references,
-            result.duration
+            result.duration,
+            job.controller.signal
           );
           segments = refineChordChangesNearEstimatedWords(
             raw,
@@ -455,13 +456,14 @@ export async function recognizeLocalSong(
                     stretchedLine.index
                   );
                 if (batch[offset][0] === compressedClip)
-                  lyricWords = realignCompressedLyrics(
+                  lyricWords = await realignCompressedLyrics(
                     lyricWords,
                     recordingWords,
                     evidence,
                     references,
                     result.duration,
-                    compressedClip
+                    compressedClip,
+                    job.controller.signal
                   );
                 if (batch[offset][0] === openingClip)
                   lyricWords = refineOpeningBoundaryWord(lyricWords, evidence);

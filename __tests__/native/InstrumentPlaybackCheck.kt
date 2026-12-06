@@ -21,6 +21,7 @@ class InstrumentTrack(val pcm: ByteArray) {
     fun setVolume(value: Float) { check(!released); gain = value }
     fun setPlaybackHeadPosition(value: Int): Int { check(!released && !playing); head = value; return SUCCESS }
     fun play() { check(!released); playing = true; plays++ }
+    fun playOnString(index: Int) = play()
     fun pause() { check(!released); playing = false }
     fun release() { check(!released) { "AudioTrack released twice" }; released = true; playing = false }
 }
@@ -42,7 +43,19 @@ class InstrumentAudioManager {
     var abandoned = 0
     fun abandonAudioFocus(listener: Any) { abandoned++ }
 }
-class InstrumentMixer { fun close() {} }
+internal class InstrumentMixer {
+    val batches = mutableListOf<List<com.freetune.GuitarScoreNote>>()
+    val canceled = mutableListOf<Double>()
+    var stops = 0
+    fun scheduleScoreNotes(id: Double, elapsed: Double, notes: List<com.freetune.GuitarScoreNote>) { batches.add(notes) }
+    var kept = doubleArrayOf()
+    val transferred = mutableListOf<Triple<Double, Int, Double>>()
+    fun cancelScoreNotes(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) { canceled.add(id); kept = keepAtMs }
+    fun releaseScoreString(id: Double, index: Int, atMs: Double) { transferred.add(Triple(id, index, atMs)) }
+    fun stopString(index: Int) {}
+    fun stopScore() { stops++ }
+    fun close() {}
+}
 
 open class InstrumentModule(val context: InstrumentContext) {
     var recorder: Any? = null
@@ -56,7 +69,7 @@ open class InstrumentModule(val context: InstrumentContext) {
     val metronomeBeats = mutableMapOf<Int, InstrumentTrack>()
     val guitarStrings = mutableMapOf<Int, InstrumentTrack>()
     val instrumentSampleRate = 48000
-    val guitarMixer = InstrumentMixer()
+    internal val guitarMixer = InstrumentMixer()
     val guitarPcm = linkedMapOf<String, ByteArray>()
     val preparedGuitars = linkedMapOf<String, InstrumentTrack>()
     val preparingGuitars = mutableSetOf<String>()
@@ -92,6 +105,38 @@ open class InstrumentModule(val context: InstrumentContext) {
 
 fun main() {
     checkGuitarMixer()
+    run {
+        val module = PerformanceAudio(InstrumentContext())
+        val bytes = byteArrayOf(1)
+        module.guitarPcm["ready"] = bytes
+        val notes = object : com.facebook.react.bridge.ReadableArray {
+            override fun size() = 3
+            override fun getDouble(index: Int): Double = if (index == 0) 48.125 else error("Wrong bridge type")
+            override fun getMap(index: Int) = object : com.facebook.react.bridge.ReadableMap {
+                override fun getString(key: String): String = when (index) {
+                    0 -> "ready"
+                    1 -> "unavailable"
+                    else -> error("Wrong bridge type")
+                }
+                override fun getInt(key: String) = 4
+                override fun getDouble(key: String) = when (key) { "string" -> 4.0; "atMs" -> 48.125; else -> 57.5 }
+                override fun hasKey(key: String) = true
+                override fun getArray(key: String): com.facebook.react.bridge.ReadableArray? = null
+            }
+        }
+        module.scheduleScoreNotes(1.0, 20.0, notes)
+        check(module.guitarMixer.batches.single().single() == com.freetune.GuitarScoreNote(4, 48.125, 57.5, bytes))
+        module.cancelScoreNotes(1.0, notes)
+        check(module.guitarMixer.canceled == listOf(1.0) && module.guitarMixer.kept.toList() == listOf(48.125, -1.0, -1.0))
+        module.releaseScoreString(1.0, 4, 48.125)
+        check(module.guitarMixer.transferred.single() == Triple(1.0, 4, 48.125))
+        module.onHostPause()
+        check(module.guitarMixer.stops == 1)
+        module.scheduleScoreNotes(2.0, 0.0, notes)
+        check(module.guitarMixer.batches.size == 1 && module.guitarMixer.canceled.last() == 2.0) {
+            "Background score request was not invalidated"
+        }
+    }
     // A callback from a released MediaPlayer may already be queued when a
     // new recording starts. It must not release the new player or emit an error.
     run {
@@ -317,6 +362,12 @@ fun main() {
         })
         check(answers == listOf(false))
         module.guitarPcm["a"] = byteArrayOf(1)
+        // Its spare may have just been consumed by the previous pluck; the
+        // resident PCM is still playable even with the preparation queue full.
+        module.prepareFingering("a", "", object : com.facebook.react.bridge.Promise {
+            override fun resolve(value: Any) { answers.add(value) }
+        })
+        check(answers == listOf(false, true)) { "Resident pluck waited for a saturated worker" }
         module.playGuitarString("a", 0)
         check(module.guitarStrings[0]?.playing == true && module.preparingGuitars.isEmpty())
         module.invalidate()
@@ -366,6 +417,148 @@ private fun checkGuitarMixer() {
     }
     for (invalid in listOf(ByteArray(44), wave().copyOf(47), wave(rate = 0))) {
         check(runCatching { com.freetune.GuitarVoice(com.freetune.GuitarMix(48000), invalid) }.isFailure)
+    }
+    // Submit 120 ms of score at a time, with the JS side unavailable for 80
+    // ms between refills. Check the actual interleaved samples across bursts,
+    // including 9.375 ms spacing which lands between output frames at 44.1 kHz.
+    for (rate in listOf(32000, 44100, 48000, 96000)) {
+        var elapsedNanos = 0L
+        val mix = com.freetune.GuitarMix(rate) { elapsedNanos }
+        val pcm = wave(rate, 32) { frame, _ -> if (frame == 0) 16000 else 0 }
+        val output = ArrayList<Int>()
+        var next = 0
+        var frame = 0
+        for (refill in 0..3) {
+            val elapsed = refill * 80.0
+            elapsedNanos = refill * 80_000_000L
+            val notes = mutableListOf<com.freetune.GuitarScoreNote>()
+            while (next < 32 && next * 9.375 <= elapsed + 120) {
+                notes += com.freetune.GuitarScoreNote(0, next * 9.375, (next + 1) * 9.375, pcm)
+                next++
+            }
+            mix.schedule(1.0, elapsed, notes)
+            val end = ((elapsed + 80) * rate / 1000).toInt()
+            while (frame < end) {
+                val count = minOf(256, end - frame)
+                val buffer = ShortArray(count * 2)
+                mix.render(buffer)
+                for (i in 0 until count) {
+                    check(buffer[2 * i] == buffer[2 * i + 1])
+                    if (buffer[2 * i] != 0.toShort()) output.add(frame + i)
+                }
+                frame += count
+            }
+        }
+        val expected = (0 until 32).map { Math.round(it * 9.375 * rate / 1000).toInt() }
+        check(output == expected) { "Missing or misplaced 128th-note attacks at $rate Hz: $output" }
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val pcm = wave(frames = 9600)
+        fun event(string: Int, at: Double, end: Double) = com.freetune.GuitarScoreNote(string, at, end, pcm)
+        fun render(frames: Int) = ShortArray(2 * frames).also { mix.render(it) }
+        mix.schedule(1.0, 0.0, listOf(event(0, 0.0, 8.0), event(1, 9.0, 16.0)))
+        val sounding = render(192).first()
+        check(sounding in 218..221)
+        mix.cancel(1.0, doubleArrayOf(0.0))
+        mix.schedule(1.0, 4.0, listOf(event(2, 5.0, 20.0)))
+        check(render(960).all { it == sounding }) { "Canceled batch revived, muted, or attacked another string" }
+        mix.releaseScoreString(1.0, 0, 3.0)
+        check(render(4).first() == sounding)
+        mix.releaseScoreString(1.0, 0, 0.0)
+        render(769)
+        check(render(1).all { it == 0.toShort() })
+        mix.schedule(2.0, 0.0, listOf(event(0, 0.0, 30.0)))
+        render(48)
+        val manual = com.freetune.GuitarVoice(mix, pcm)
+        manual.playOnString(0)
+        mix.cancel(1.0) // A stale cancel must leave session 2 alone.
+        render(2400)
+        check(render(1).first() == 1000.toShort()) { "Score gate muted a newer live attack" }
+        mix.stopScore()
+        check(render(1).first() == 1000.toShort()) { "Lifecycle score cleanup muted live input" }
+        mix.schedule(2.0, 50.0, listOf(event(1, 51.0, 75.0)))
+        check(render(2400).all { it == 1000.toShort() }) { "Stopped native session was revived" }
+    }
+    // The JS rebase can land on either side of the render cursor. Handoff is
+    // only valid for the exact attack still in the output, even on one string.
+    run {
+        val mix = com.freetune.GuitarMix(48000) { 0L }
+        val pcm = wave(frames = 32000)
+        fun note(at: Double, end: Double) = com.freetune.GuitarScoreNote(0, at, end, pcm)
+        fun render(frames: Int) = ShortArray(frames * 2).also { mix.render(it) }
+        mix.schedule(1.0, 0.0, listOf(note(0.0, 10.0), note(10.0, 25.0)))
+        render(481) // Native has already begun the second attack.
+        mix.cancel(1.0, doubleArrayOf(0.0))
+        render(770)
+        check(render(1).first().toInt() == 0) { "Unexpected successor rang past a tempo change" }
+        mix.schedule(2.0, 0.0, listOf(note(0.0, 20.0)))
+        render(2)
+        mix.cancel(2.0, doubleArrayOf(-1.0)) // JS considers the gate expired.
+        render(770)
+        check(render(1).first().toInt() == 0) { "Expired score gate survived cancel" }
+        mix.schedule(3.0, 0.0, listOf(note(0.0, 100.0)))
+        render(2)
+        mix.cancel(3.0, doubleArrayOf(0.0))
+        com.freetune.GuitarVoice(mix, pcm).playOnString(0)
+        mix.releaseScoreString(3.0, 0, 0.0)
+        render(770)
+        check(render(1).first().toInt() == 1000) { "Transferred gate muted live replacement" }
+        mix.schedule(4.0, 0.0, listOf(note(0.0, 100.0)))
+        render(770)
+        mix.releaseScoreString(3.0, 0, 0.0)
+        mix.cancel(3.0)
+        check(render(2).all { it.toInt() in 218..221 }) { "Stale rebase muted next score session" }
+        mix.cancel(4.0)
+        render(770)
+        check(render(1).first().toInt() == 0)
+    }
+    // Scheduling must produce the same attack, dynamics and release samples
+    // as fingering the same string at these exact positions.
+    run {
+        val score = com.freetune.GuitarMix(48000)
+        val live = com.freetune.GuitarMix(48000)
+        val pcm = wave(rate = 22050, frames = 4096, channels = 2) { f, c -> (7919 * f + 523 * c) % 30001 - 15000 }
+        val offsets = listOf(72, 353, 691, 1453)
+        fun ms(frame: Int) = frame * 1000.0 / 48000
+        val notes = offsets.windowed(2).map { (start, end) ->
+            com.freetune.GuitarScoreNote(2, ms(start), ms(end), pcm)
+        }
+        score.schedule(1.0, 0.0, notes)
+        val expected = mutableListOf<Short>()
+        var previous = 0
+        for ((n, at) in offsets.withIndex()) {
+            val block = ShortArray((at - previous) * 2)
+            live.render(block)
+            expected.addAll(block.asList())
+            if (n < notes.size) com.freetune.GuitarVoice(live, pcm).apply {
+                setVolume(com.freetune.GUITAR_STRING_VOLUME)
+                playOnString(2)
+            } else live.stopString(2)
+            previous = at
+        }
+        val tail = ShortArray(1600)
+        live.render(tail)
+        expected.addAll(tail.asList())
+        val actual = ShortArray(expected.size)
+        score.render(actual)
+        check(actual.asList() == expected) { "Score scheduling changed the mixed waveform or release" }
+    }
+    // The rendered sample counter freezes when the worker parks. A delayed
+    // refill after the rest retains session time and skips expired attacks.
+    run {
+        var nanos = 0L
+        val mix = com.freetune.GuitarMix(48000) { nanos }
+        val pcm = wave(frames = 3) { frame, _ -> if (frame == 0) 1000 else 0 }
+        fun note(at: Double) = com.freetune.GuitarScoreNote(2, at, at + 5, pcm)
+        mix.schedule(1.0, 0.0, listOf(note(0.0)))
+        mix.render(ShortArray(960))
+        mix.park()
+        nanos = 1_020_000_000L
+        mix.schedule(1.0, 990.0, listOf(note(1000.0), note(1023.125)))
+        val block = ShortArray(960)
+        mix.render(block)
+        check(block.indices.filter { block[it] != 0.toShort() } == listOf(300, 301)) { "Late batch shifted or replayed a note after a rest" }
     }
     // Retain all twelve lookahead notes without reserving twelve hardware slots.
     val mixer = com.freetune.GuitarMixer(48000, 256)
@@ -479,5 +672,68 @@ private fun checkGuitarMixer() {
     recovering.close()
     check(replacement.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
     check(android.media.AudioTrack.maximumLive.get() == 1 && android.media.AudioTrack.live.get() == 0)
-    println("Guitar mixer passed: one hardware output for twelve notes, six-string mix, stereo, four output rates, 20 rapid attacks, fades, clipping, idle/close, partial writes, lost output and adaptive buffering.")
+    // Simulate six transient device underruns, then stable playing separated
+    // by rests. Shrinking must happen between phrases, without cutting a note.
+    val adaptive = com.freetune.GuitarMixer(48000, 256)
+    try {
+        val attack = adaptive.prepare(wave(frames = 4096))
+        val output = android.media.AudioTrack.instances.last()
+        val timeout = java.util.concurrent.TimeUnit.SECONDS
+        fun park() {
+            output.permits.release(1024)
+            check(output.parks.tryAcquire(2, timeout)) { "Output did not park" }
+            // The park signal fires inside the mix lock. Acquire it after the
+            // worker has finished flushing and adjusting the hardware buffer.
+            adaptive.prepare(wave(frames = 1))
+            output.permits.drainPermits()
+            output.chunks.clear()
+        }
+        attack.play()
+        repeat(6) {
+            check(output.chunks.poll(2, timeout) != null)
+            output.underrunCount++
+            output.permits.release()
+        }
+        park()
+        check(output.bufferSizeInFrames == 2048)
+        val phrase = adaptive.prepare(wave(frames = 48000 * 4))
+        for (expected in 1792 downTo 512 step 256) {
+            phrase.play()
+            check(output.chunks.poll(2, timeout) != null)
+            output.permits.release(600) // 3.2 s of audible stereo audio
+            repeat(600) { check(output.chunks.poll(2, timeout) != null) }
+            check(output.bufferSizeInFrames == expected + 256) { "Buffer shrank mid-note" }
+            park()
+            check(output.bufferSizeInFrames == expected) { "Stable playing retained transient buffer growth" }
+        }
+        phrase.play()
+        check(output.chunks.poll(2, timeout) != null)
+        output.underrunCount++
+        park()
+        check(output.bufferSizeInFrames == 768) { "A failed reduction retried too soon" }
+        phrase.play()
+        park()
+        check(output.bufferSizeInFrames == 512) { "The conservative retry did not recover" }
+    } finally {
+        adaptive.close()
+        check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    }
+    // The requested two bursts may be below the hardware's supported floor.
+    android.media.AudioTrack.minimumFrames = 896
+    val floorMixer = com.freetune.GuitarMixer(48000, 256)
+    try {
+        val phrase = floorMixer.prepare(wave(frames = 48000 * 4))
+        val output = android.media.AudioTrack.instances.last()
+        phrase.play()
+        output.permits.release(1024)
+        check(output.parks.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
+        floorMixer.prepare(wave(frames = 1))
+        check(output.bufferSizeInFrames == 896)
+        check(output.requestedBufferSizes.count { it < 896 } == 1) { "Repeated an unsupported buffer size" }
+    } finally {
+        floorMixer.close()
+        check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        android.media.AudioTrack.minimumFrames = 1
+    }
+    println("Guitar mixer passed: 32 sample-timed 128th-note attacks across 80 ms bridge gaps at four output rates, cancellation, voice ownership, idle re-anchoring; one hardware output for twelve notes, six-string mix, stereo, four output rates, 20 rapid attacks, fades, clipping, idle/close, partial writes, lost output and adaptive buffering.")
 }

@@ -30,6 +30,7 @@ class AudioTrack {
         val maximumLive = AtomicInteger()
         var failNext = 0
         var maxWrite = Int.MAX_VALUE
+        var minimumFrames = 1
         fun getMinBufferSize(rate: Int, channels: Int, encoding: Int) = 4096
     }
     class Builder {
@@ -44,13 +45,19 @@ class AudioTrack {
     val permits = java.util.concurrent.Semaphore(0)
     val released = CountDownLatch(1)
     val paused = CountDownLatch(1)
+    val parks = java.util.concurrent.Semaphore(0)
     var restoredBufferSize: Int? = null
     @Volatile var underrunCount = 0
+    val requestedBufferSizes = mutableListOf<Int>()
     var bufferSizeInFrames = 512
         private set
     val bufferCapacityInFrames = 2048
     init { instances.add(this); created.add(this); maximumLive.accumulateAndGet(live.incrementAndGet(), ::maxOf) }
-    fun setBufferSizeInFrames(frames: Int): Int { bufferSizeInFrames = minOf(frames, bufferCapacityInFrames); return bufferSizeInFrames }
+    fun setBufferSizeInFrames(frames: Int): Int {
+        requestedBufferSizes.add(frames)
+        bufferSizeInFrames = frames.coerceIn(minimumFrames, bufferCapacityInFrames)
+        return bufferSizeInFrames
+    }
     fun play() {
         check(released.count == 1L)
         restoredBufferSize?.let { bufferSizeInFrames = it; restoredBufferSize = null }
@@ -62,7 +69,7 @@ class AudioTrack {
         permits.acquire()
         return size
     }
-    fun pause() { permits.release(); paused.countDown() }
+    fun pause() { permits.release(); paused.countDown(); parks.release() }
     fun flush() {}
     fun release() {
         check(released.count == 1L) { "Hardware track released twice" }

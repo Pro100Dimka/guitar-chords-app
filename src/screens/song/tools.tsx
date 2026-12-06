@@ -8,10 +8,12 @@ import React, {
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import LinearGradient from "react-native-linear-gradient";
 import {
+  scorePlaybackCursor,
   timedRhythmSlots,
   type TimedRhythmPart
 } from "../../components/timed-accompaniment";
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   ImageBackground,
@@ -58,7 +60,7 @@ import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import guitarBackground from "../../../assets/images/gold-background.webp";
 import {
   chordShapeOptions,
-  easierPositions,
+  easierPositionsAsync,
   Frets,
   songChords,
   songChordSequence,
@@ -954,18 +956,20 @@ function SongTablature({
   const { width } = useWindowDimensions();
   const transport = useTablature(true, () => {}, false);
   const { replaceTab } = transport;
-  const tick = useTablaturePosition(transport);
   const score = value.tablature;
   useEffect(() => {
     if (score) replaceTab({ ...score, tempo: value.tempo });
   }, [score, value.tempo, replaceTab]);
-  if (!score) return null;
-  const barTicks = tabBarTicks(transport.tab);
-  const bars = Math.max(
-    1,
-    Math.ceil(tablatureLength(transport.tab) / barTicks)
+  const { tab } = transport;
+  const barTicks = tabBarTicks(tab);
+  const bars = useMemo(
+    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
+    [tab, barTicks]
   );
-  const bar = Math.min(bars - 1, Math.floor(tick / barTicks));
+  const bar = useTablaturePosition(transport, (tick) =>
+    Math.min(bars - 1, Math.floor(tick / barTicks))
+  );
+  if (!score) return null;
   const columns = Math.max(
     1,
     Math.min(
@@ -1007,7 +1011,8 @@ function SongTablature({
         tab={transport.tab}
         bar={Math.floor(bar / columns) * columns}
         barCount={Math.min(columns, bars - Math.floor(bar / columns) * columns)}
-        tick={tick}
+        tick={transport.tick}
+        positionSource={transport.positionSource}
         readOnly
         notation
         readingScale={1}
@@ -1080,13 +1085,16 @@ export function SongPlayback({
   onStopped: () => void;
 }) {
   const score = value.accompaniment === "pattern" ? undefined : value.tablature;
-  const scoreLength = useMemo(
-    () => (score ? tablatureLength(score) : 0),
-    [score]
-  );
-  const lines = useMemo(
-    () => songPlaybackLines(createSongEditorState(content).text),
-    [content]
+  const cursor = useMemo(
+    () =>
+      score?.chords?.length
+        ? scorePlaybackCursor(
+            score.chords,
+            songPlaybackLines(createSongEditorState(content).text),
+            tablatureLength(score)
+          )
+        : undefined,
+    [score, content]
   );
   const started = useRef(false);
   const transport = useTablature(!!score, () => {}, false);
@@ -1094,29 +1102,10 @@ export function SongPlayback({
   const { replaceTab, seek, play, status, error } = transport;
   useEffect(() => {
     if (score && status === "playing") {
-      if (!score.chords?.length) {
-        onPosition(tick / tabBarTicks(score));
-        return;
-      }
-      const next = score.chords.findIndex((chord) => chord.tick > tick);
-      const index = next < 0 ? score.chords.length - 1 : Math.max(0, next - 1);
-      const start = score.chords[index].tick;
-      const end = score.chords[index + 1]?.tick ?? scoreLength;
-      const first = lines.indexOf(lines[index]);
-      const nextLine = lines.lastIndexOf(lines[index]) + 1;
-      const lineStart = score.chords[first]?.tick;
-      const lineEnd = score.chords[nextLine]?.tick ?? scoreLength;
-      onPosition(
-        index + Math.min(0.99999, Math.max(0, (tick - start) / (end - start))),
-        lines.length === score.chords.length && lineStart !== undefined
-          ? Math.min(
-              0.99999,
-              Math.max(0, (tick - lineStart) / (lineEnd - lineStart))
-            )
-          : undefined
-      );
+      if (cursor) onPosition(...cursor(tick));
+      else onPosition(tick / tabBarTicks(score));
     }
-  }, [tick, score, scoreLength, status, onPosition, lines]);
+  }, [tick, score, cursor, status, onPosition]);
   useEffect(() => {
     if (score) {
       replaceTab({ ...score, tempo: value.tempo });
@@ -1158,19 +1147,54 @@ function EasierChords({
     "capo" | "shapes"
   > | null>(null);
   const chords = useMemo(() => songChords(content), [content]);
-  const options = useMemo(
-    () => easierPositions(chords, value.transpose, value.capo),
+  const query = useMemo(
+    () => ({ chords, transpose: value.transpose, capo: value.capo }),
     [chords, value.transpose, value.capo]
   );
+  const [result, setResult] = useState<{
+    query: typeof query;
+    options: Awaited<ReturnType<typeof easierPositionsAsync>> | null;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void easierPositionsAsync(
+      query.chords,
+      query.transpose,
+      query.capo,
+      controller.signal
+    ).then(
+      (options) => {
+        if (!controller.signal.aborted) setResult({ query, options });
+      },
+      () => {
+        if (!controller.signal.aborted) setResult({ query, options: null });
+      }
+    );
+    return () => controller.abort();
+  }, [query]);
+  const options = result?.query === query ? result.options : undefined;
   return (
     <>
       <Text style={styles.label}>{t("CurrentCapo", { capo: value.capo })}</Text>
-      {!options.length && (
-        <Text style={styles.description}>
-          {t(chords.length ? "NoEasierPosition" : "NoSongChords")}
-        </Text>
+      {options === undefined ? (
+        <ActivityIndicator
+          color={palette.glass.ink}
+          accessibilityLabel={t("FileLoading")}
+        />
+      ) : (
+        !options?.length && (
+          <Text style={styles.description}>
+            {t(
+              options === null
+                ? "ErrorLoadingItems"
+                : chords.length
+                  ? "NoEasierPosition"
+                  : "NoSongChords"
+            )}
+          </Text>
+        )
       )}
-      {options.map((option) => (
+      {options?.map((option) => (
         <View key={option.capo} style={styles.rhythmCard}>
           <Text style={styles.label}>
             {t(option.capo ? "CapoPosition" : "WithoutCapo", {
@@ -1278,11 +1302,14 @@ function TransitionPractice({
     [orderedEntries, value.rhythmSections, baseRhythm]
   );
   const timing = autoplay ? value.chordTiming?.cues : undefined;
-  const chordBeats =
-    timing?.length === source.length &&
-    timing.every((cue, index) => cue.chord === source[index].chord)
-      ? timing.map((cue) => cue.beats)
-      : undefined;
+  const chordBeats = useMemo(
+    () =>
+      timing?.length === source.length &&
+      timing.every((cue, index) => cue.chord === source[index].chord)
+        ? timing.map((cue) => cue.beats)
+        : undefined,
+    [timing, source]
+  );
   if (!sequence.length)
     return <Text style={styles.description}>{t("NoSongChords")}</Text>;
   const player = (
@@ -1583,20 +1610,38 @@ function RhythmPlayer({
       )
     };
   }, [autoplay, chordBeats, arrangements, padded, meter, division, tempo]);
-  const playConfig = JSON.stringify({
-    pattern: padded,
-    meter,
-    division,
-    tempo,
-    practice: !!practice,
-    stroke: stroke ?? null,
-    activeFingering,
-    arrangements,
-    chordBeats,
-    timedPlayback,
-    startIndex,
-    requested: autoplay ? autoStart : null
-  });
+  const playConfig = useMemo(
+    () =>
+      JSON.stringify({
+        pattern: padded,
+        meter,
+        division,
+        tempo,
+        practice: !!practice,
+        stroke: stroke ?? null,
+        activeFingering,
+        arrangements,
+        chordBeats,
+        timedPlayback,
+        startIndex,
+        requested: autoplay ? autoStart : null
+      }),
+    [
+      padded,
+      meter,
+      division,
+      tempo,
+      practice,
+      stroke,
+      activeFingering,
+      arrangements,
+      chordBeats,
+      timedPlayback,
+      startIndex,
+      autoplay,
+      autoStart
+    ]
+  );
   const preview = useMemo(
     () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{background:transparent}body{margin:0;background:transparent;font-family:system-ui;color:${palette.glass.ink}}button{width:100%;height:48px;border:1px solid ${palette.glass.edge};border-radius:14px;background:${palette.glass.play};color:${palette.gold.ink};box-shadow:0 0 12px #ffb00077,inset 0 1px 1px #fff9c9;border-color:#ffe59b;background:linear-gradient(#fff2a6,#ffd65a 16%,#ffbc08 48%,#ffaa00 52%,#ffd34a);font:600 19px system-ui}#count{height:28px;line-height:28px;text-align:center;font-size:13px}${compact ? "button{width:44px;height:44px;border-radius:50%;margin:2px;box-shadow:0 0 2px #ffb00077,inset 0 1px 1px #fff9c9}#count{display:none}" : ""}</style></head><body><button id="play"></button><div id="count"></div><script>
     let context,engine,timer,playing=false,step=0,next=0,start=0,preparing=Promise.resolve(),playToken=0,lastChord=-1,singleStroke=false,activeFingering=0,loading=true,wantsPlay=false,instrumentToken=0,lastPosition=-1;

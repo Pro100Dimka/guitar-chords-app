@@ -83,7 +83,7 @@ final class CaptureProbe {
     let processingLock = NSLock()
     let targetNotes: [Int] = []
     func resetPitch() {}
-    func estimatePitch(_ samples: [Float], sampleRate: Double) -> Float { 0 }
+    func estimatePitch(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) -> Float { 0 }
     func smoothPitch(_ pitch: Float) -> Float { pitch }
     func frequencyToNoteData(_ pitch: Float) -> [String: Any] { [:] }
     func sendEvent(_ name: String, body: [String: Any]) {}

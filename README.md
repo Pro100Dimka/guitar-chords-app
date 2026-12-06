@@ -176,8 +176,8 @@ The acoustic engine loads `assets/guitar-bank.json`: the owner's 24 major/minor
 chords, three actual downstrokes and three upstrokes per chord. Matching voicings
 play these complete recordings with natural overlapping tails. Other positions,
 extended chords and bass hits use the owner's six recorded open strings, retuned
-to the selected frets. `assets/guitar-samples.json` contains measured-pitch PCM
-references from the same strings for tuner playback. Samples are prepared before
+to the selected frets. `assets/guitar-samples/` contains the measured-pitch PCM
+references in independently decodable blocks for the live guitar and tuner. Samples are prepared before
 audition and native playback uses cached PCM keys.
 
 The original WAV masters remain outside the repository. See

@@ -78,7 +78,11 @@ const voicingKey = (notes: { frequency: number; string: number }[]) =>
 export function acousticBank(
   notes: { frequency: number; string: number }[],
   groups = [notes],
-  preview = false
+  preview = false,
+  preparedSamples?: ReadonlyMap<
+    string,
+    (typeof import("../../assets/guitar-bank.json"))["samples"][number]
+  >
 ) {
   const bank: typeof import("../../assets/guitar-bank.json") = require("../../assets/guitar-bank.json");
   const samples = new Set<(typeof bank.samples)[number]>();
@@ -95,11 +99,14 @@ export function acousticBank(
     );
   });
   return {
-    samples: [...samples].map((sample) => ({
-      ...sample,
-      soft: audioAssetBase64(sample.soft),
-      medium: audioAssetBase64(sample.medium)
-    })),
+    samples: [...samples].map(
+      (sample) =>
+        preparedSamples?.get(`${sample.string}:${sample.midi}`) ?? {
+          ...sample,
+          soft: audioAssetBase64(sample.soft),
+          medium: audioAssetBase64(sample.medium)
+        }
+    ),
     impulse: audioAssetBase64(bank.impulse),
     wetGain: bank.wetGain,
     recordings: Object.entries(recordedChordFrets).flatMap(([chord, frets]) => {

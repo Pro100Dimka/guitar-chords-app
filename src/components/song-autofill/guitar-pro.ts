@@ -239,6 +239,7 @@ export async function readGuitarPro({
       entry,
       bar,
       section,
+      sectionKey: sourcePartKey(section),
       instrumental: instrumental(section),
       harmony,
       chord: [...harmony].sort((a, b) => b[1] - a[1])[0]?.[0]
@@ -284,7 +285,7 @@ export async function readGuitarPro({
     0,
     positions.findIndex((bar) => !bar.instrumental)
   );
-  const sectionKeys = new Set(bars.map((bar) => sourcePartKey(bar.section)));
+  const sectionKeys = new Set(bars.map((bar) => bar.sectionKey));
   const sourceCounts = new Map<string, number>(),
     openings = new Map<string, string[]>();
   const scopes: string[] = [];
@@ -336,58 +337,70 @@ export async function readGuitarPro({
     previousFamily = family;
     previousScope = scope;
   }
-  let values = Array<number>(words.length + 1).fill(Number.NEGATIVE_INFINITY);
+  const values = new Float64Array(words.length + 1).fill(-Infinity);
   values[0] = 0;
-  const choices: boolean[][] = [];
-  for (let at = 0; at < positions.length; at++) {
-    const bar = positions[at],
-      next = values.map((value) => value - (bar.instrumental ? 0 : 0.2));
-    const matched = Array<boolean>(words.length + 1).fill(false);
-    if (
-      at >= firstVerse ||
-      ["intro", "instrumental"].includes(scopes[0]?.split(":")[0])
-    )
-      for (let index = 1; index <= words.length; index++) {
-        const harmony = bar.harmony.get(words[index - 1]) ?? 0;
-        const scope = scopes[index - 1];
-        const matchesSection =
-          !scope ||
-          (scope === "instrumental"
-            ? bar.instrumental
-            : sourcePartKey(bar.section) === scope ||
-              (bar.instrumental &&
-                !bar.phase &&
-                sourcePartKey(bars[bar.barIndex - 1]?.section ?? "") ===
-                  scope));
-        // Equal harmony starts at its first attack, not a later repetition.
-        const candidate = values[index - 1] + harmony - bar.phase * 0.001;
-        if (matchesSection && harmony >= 2 && candidate > next[index]) {
-          next[index] = candidate;
-          matched[index] = true;
-        }
+  const choices: Uint8Array[] = [];
+  const allowIntro = ["intro", "instrumental"].includes(
+    scopes[0]?.split(":")[0]
+  );
+  for (const [at, bar] of positions.entries()) {
+    const canMatch = at >= firstVerse || allowIntro;
+    const previousSection =
+      bar.instrumental && !bar.phase
+        ? bars[bar.barIndex - 1]?.sectionKey
+        : undefined;
+    const penalty = bar.instrumental ? 0 : 0.2;
+    // A path can match at most one chord per attack. Skip states that cannot
+    // reach the last lyric cue, and descend to read the preceding attack's score.
+    const first = Math.max(1, words.length - (positions.length - at - 1));
+    const last = Math.min(words.length, at + 1);
+    const matched = new Uint8Array(Math.ceil((last - first + 1) / 8));
+    for (let count = last; count >= first; count--) {
+      const index = count - 1;
+      const skipped = values[count] - penalty;
+      values[count] = skipped;
+      if (!canMatch || values[index] === -Infinity) continue;
+      const scope = scopes[index];
+      if (
+        scope &&
+        !(scope === "instrumental"
+          ? bar.instrumental
+          : scope === bar.sectionKey || scope === previousSection)
+      )
+        continue;
+      const harmony = bar.harmony.get(words[index]) ?? 0;
+      const candidate = values[index] + harmony - bar.phase * 0.001;
+      // Equal harmony starts at its first attack, not a later repetition.
+      if (harmony >= 2 && candidate > skipped) {
+        values[count] = candidate;
+        const offset = last - count;
+        matched[offset >> 3] |= 1 << (offset & 7);
       }
+    }
+    values[0] -= penalty;
     choices.push(matched);
-    values = next;
     const pause = checkpoint();
     if (pause) await pause;
   }
   if (!Number.isFinite(values[words.length])) return;
-  const assigned = new Map<number, number>();
+  const assigned = new Uint32Array(words.length);
   let cursor = words.length;
-  for (let at = positions.length - 1; at >= 0 && cursor; at--)
-    if (choices[at][cursor]) assigned.set(at, --cursor);
+  for (let at = positions.length - 1; at >= 0 && cursor; at--) {
+    const offset = Math.min(words.length, at + 1) - cursor;
+    if (choices[at][offset >> 3] & (1 << (offset & 7))) assigned[--cursor] = at;
+  }
   if (cursor) return;
   const assignedBars = new Set(
-    [...assigned.keys()].map((at) => positions[at].barIndex)
+    Array.from(assigned, (at) => positions[at].barIndex)
   );
   const lines = content.split(/\r?\n/),
     cueLines = songPlaybackLines(content);
   if (cueLines.length !== words.length) return;
-  const rowStart = (index: number) => {
-    let line = cueLines[index];
+  const chordRows = cueLines.map((target) => {
+    let line = target;
     while (line > 0 && isChordLine(lines[line - 1])) line--;
     return line;
-  };
+  });
   const additions = new Map<number, string[]>(),
     seenSections = new Set<string>();
   const append = (line: number, value: string) =>
@@ -406,24 +419,14 @@ export async function readGuitarPro({
   let previousExtra = "";
   for (const [at, bar] of positions.entries()) {
     const tick = roundTabTick((bar.position * TAB_TICKS_PER_BEAT) / 960);
-    const index = assigned.get(at);
-    const next = [...assigned]
-      .filter(([position]) => position > at)
-      .sort((a, b) => a[0] - b[0])[0];
-    const previous = [...assigned]
-      .filter(([position]) => position < at)
-      .sort((a, b) => b[0] - a[0])[0];
-    const line =
-      index === undefined
-        ? next
-          ? rowStart(next[1])
-          : lines.length
-        : rowStart(index);
+    const line = chordRows[cursor] ?? lines.length;
+    const previousLine = chordRows[cursor - 1];
+    const index = assigned[cursor] === at ? cursor++ : undefined;
     const extra =
       !bar.phase &&
       !assignedBars.has(bar.barIndex) &&
-      (!previous || rowStart(previous[1]) !== line) &&
-      (bar.instrumental || at < firstVerse || !next);
+      previousLine !== line &&
+      (bar.instrumental || at < firstVerse || cursor === assigned.length);
     if (index !== undefined || extra) {
       if (!seenSections.has(bar.section) && (extra || !bar.instrumental)) {
         append(line, `\n[${bar.section}]`);

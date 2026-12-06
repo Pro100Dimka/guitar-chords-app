@@ -21,6 +21,21 @@ function strings(data: unknown, prefix = ""): [string, string][] {
   );
 }
 
+test("English startup loads the Russian and Ukrainian dictionaries only on selection", async () => {
+  expect(i18n.hasResourceBundle("ru", "translation")).toBe(false);
+  expect(i18n.hasResourceBundle("ua", "translation")).toBe(false);
+  try {
+    for (const language of ["ua", "ru"]) {
+      jest.mocked(getAllItems).mockResolvedValueOnce([{ value: language }]);
+      await initLanguage();
+      expect(i18n.resolvedLanguage).toBe(language);
+      expect(i18n.hasResourceBundle(language, "translation")).toBe(true);
+    }
+  } finally {
+    await i18n.changeLanguage("en");
+  }
+});
+
 test("optional locale dictionaries retain keys and interpolation arguments", () => {
   const source = strings(en);
   for (const load of Object.values(extraLocales)) {

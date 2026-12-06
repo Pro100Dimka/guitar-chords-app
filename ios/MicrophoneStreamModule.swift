@@ -128,8 +128,7 @@ class MicrophoneStream: RCTEventEmitter {
             guard let channelData = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             self.processingLock.lock()
             defer { self.processingLock.unlock() }
-            let floatData = Array(
-                UnsafeBufferPointer(start: channelData, count: Int(buffer.frameLength)))
+            let floatData = UnsafeBufferPointer(start: channelData, count: Int(buffer.frameLength))
 
             let rms = sqrt(floatData.reduce(0) { $0 + $1 * $1 } / Float(floatData.count))
             if rms < 0.003 {
@@ -303,7 +302,7 @@ class MicrophoneStream: RCTEventEmitter {
         map["direction"] = direction
         return map
     }
-    private func estimatePitch(_ buffer: [Float], sampleRate: Double) -> Float {
+    private func estimatePitch(_ buffer: some RandomAccessCollection<Float>, sampleRate: Double) -> Float {
         guard !buffer.isEmpty, sampleRate > 0, sampleRate.isFinite else { return 0 }
         let mean = buffer.reduce(0.0) { $0 + Double($1) } / Double(buffer.count)
         let norm = buffer.map { Double($0) - mean }

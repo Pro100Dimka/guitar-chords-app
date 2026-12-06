@@ -3,8 +3,14 @@ import { defaultMetronome } from "../src/components/metronome-settings";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import { FlatList, Modal, StyleSheet, useWindowDimensions } from "react-native";
-import { TablaturePractice } from "../src/screens/play/tablature-practice";
-import { TablatureBar } from "../src/screens/play/tablature-panel";
+import {
+  TablaturePractice,
+  splitPracticeScore
+} from "../src/screens/play/tablature-practice";
+import {
+  TablatureBar,
+  tablatureSystemLayout
+} from "../src/screens/play/tablature-panel";
 import { defaultTabPractice } from "../src/components/tablature-practice";
 import { normalizeTablature } from "../src/components/tablature";
 
@@ -39,6 +45,47 @@ const example = normalizeTablature({
     { string: 2, fret: 2, tick: 96, duration: 24 }
   ]
 })!;
+test("practice systems preserve the layout, fractional attacks, continuing notes and rests", () => {
+  const score = normalizeTablature({
+    ...example,
+    version: 3,
+    notes: [
+      {
+        string: 0,
+        fret: 0,
+        tick: 81.5,
+        duration: 220,
+        techniques: ["letRing"]
+      },
+      { string: 1, fret: 0, tick: 96, duration: 96 },
+      { string: 2, fret: 24, tick: 138.25, duration: 6 }
+    ],
+    rests: [{ tick: 380, duration: 48 }]
+  })!;
+  for (const width of [1, 2, 3, 4]) {
+    const systems = splitPracticeScore(score, 8, width);
+    systems.forEach((system, index) => {
+      const first = index * width,
+        count = Math.min(width, 8 - first);
+      expect(tablatureSystemLayout(system, first, count, 1.2)).toEqual(
+        tablatureSystemLayout(score, first, count, 1.2)
+      );
+      expect(system.notes).toEqual(
+        score.notes.filter(
+          (n) =>
+            n.tick < (first + count) * 96 && n.tick + n.duration! > first * 96
+        )
+      );
+      expect(system.rests).toEqual(
+        score.rests!.filter(
+          (r) =>
+            r.tick < (first + count) * 96 && r.tick + r.duration > first * 96
+        )
+      );
+    });
+  }
+});
+
 const mockTransport = (patch: Partial<Transport> = {}): Transport => ({
   tab: example,
   tick: 0,

@@ -49,15 +49,12 @@ export function signalLevels(
     let peak = 0.02;
     for (let i = offset; i < samples.length; i++)
       peak = Math.max(peak, Math.abs(cleanSample(samples[i])));
-    return Array.from({ length: 128 }, (_, i) =>
-      Math.max(
-        -1,
-        Math.min(
-          1,
-          cleanSample(samples[offset + Math.floor((i * length) / 128)]) / peak
-        )
-      )
-    );
+    const waveform = new Array<number>(128);
+    for (let i = 0; i < waveform.length; i++) {
+      const index = offset + Math.floor((i * length) / waveform.length);
+      waveform[i] = cleanSample(samples[index]) / peak;
+    }
+    return waveform;
   }
   if (length === 1) return Array(32).fill(0) as number[];
   if (spectrumPlan?.length !== length || spectrumPlan.rate !== rate) {
@@ -78,23 +75,45 @@ export function signalLevels(
   const plan = spectrumPlan;
   for (let i = 0; i < length; i++)
     plan.samples[i] = cleanSample(samples[offset + i]) * plan.window[i];
-  return Array.from({ length: 32 }, (_, i) => {
-    const coefficient = plan.coefficients[i];
-    let previous = 0;
-    let before = 0;
+  // The independent Goertzel recurrences can share each windowed sample read.
+  const levels: number[] = [];
+  for (let band = 0; band < plan.coefficients.length; band += 2) {
+    const first = plan.coefficients[band];
+    const second = plan.coefficients[band + 1];
+    let previousA = 0;
+    let beforeA = 0;
+    let previousB = 0;
+    let beforeB = 0;
     for (let j = 0; j < length; j++) {
-      const next = plan.samples[j] + coefficient * previous - before;
-      before = previous;
-      previous = next;
+      const sample = plan.samples[j];
+      const nextA = sample + first * previousA - beforeA;
+      const nextB = sample + second * previousB - beforeB;
+      beforeA = previousA;
+      previousA = nextA;
+      beforeB = previousB;
+      previousB = nextB;
     }
-    const power = Math.max(
-      0,
-      previous ** 2 + before ** 2 - coefficient * previous * before
+    levels.push(
+      spectrumLevel(previousA, beforeA, first, length),
+      spectrumLevel(previousB, beforeB, second, length)
     );
-    const amplitude = (4 * Math.sqrt(power)) / length;
-    return Math.max(
-      0,
-      Math.min(1, (20 * Math.log10(Math.max(0.00001, amplitude)) + 70) / 70)
-    );
-  });
+  }
+  return levels;
+}
+
+function spectrumLevel(
+  previous: number,
+  before: number,
+  coefficient: number,
+  length: number
+) {
+  const power = Math.max(
+    0,
+    previous ** 2 + before ** 2 - coefficient * previous * before
+  );
+  const amplitude = (4 * Math.sqrt(power)) / length;
+  return Math.max(
+    0,
+    Math.min(1, (20 * Math.log10(Math.max(0.00001, amplitude)) + 70) / 70)
+  );
 }

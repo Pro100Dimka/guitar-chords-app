@@ -321,19 +321,38 @@ export function sourceSong(
   arrangement?: SongArrangement
 ) {
   const metadata = sourceMetadata(text);
+  if (
+    (!arrangement || !expand) &&
+    !text.includes("|") &&
+    !/dedilhado\s+das?\s+estrofes?/i.test(text)
+  )
+    return { content: text, ...metadata };
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const removed = new Set<number>();
   const notes: TabNote[] = [];
   const parts = new Map<string, SourcePart>();
   let scope = "";
-  let candidateNames: string[] = [];
-  let shapes:
-    | (ReturnType<typeof chordShapeOptions>[number] & { name: string })[]
-    | undefined;
+  type Shape = ReturnType<typeof chordShapeOptions>[number] & {
+    name: string;
+    root: string;
+    order: number;
+  };
+  let shapes: Shape[] | undefined;
+  const candidatesByNote = new Map<number, Shape[]>();
+  const plays = (shape: Shape, note: TabNote) =>
+    shape.frets[note.string] === note.fret ||
+    (shape.frets[note.string] === null &&
+      note.fret === 0 &&
+      note.string < shape.frets.findIndex((fret) => fret !== null) &&
+      shape.frets.some(
+        (fret, string) =>
+          fret !== null &&
+          (TAB_TUNING[string] + fret) % 12 === TAB_TUNING[note.string] % 12
+      ));
   const inferChord = (values: TabNote[], previous?: string) => {
     if (values.length < 3) return;
     if (!shapes) {
-      candidateNames = [
+      const names = [
         ...new Set([
           ...songChordSequence(text),
           ...["C", "D", "E", "F", "G", "A", "B"].flatMap((root) =>
@@ -343,13 +362,19 @@ export function sourceSong(
           )
         ])
       ];
-      shapes = candidateNames.flatMap((name) =>
-        chordShapeOptions(name).map((shape) => ({ name, ...shape }))
-      );
+      shapes = names.flatMap((name, order) => {
+        const root = name.match(/^[A-G](?:#|b)?/)?.[0] ?? "";
+        return chordShapeOptions(name).map((shape) => ({
+          ...shape,
+          name,
+          root,
+          order
+        }));
+      });
     }
-    const first = [...values].sort(
-      (a, b) => a.tick - b.tick || a.string - b.string
-    )[0];
+    const first = values.reduce((a, b) =>
+      b.tick < a.tick || (a.tick === b.tick && b.string < a.string) ? b : a
+    );
     const root = [
       "C",
       "C#",
@@ -364,31 +389,25 @@ export function sourceSong(
       "A#",
       "B"
     ][(TAB_TUNING[first.string] + first.fret) % 12];
-    const matches = shapes.filter((shape) =>
-      values.every(
-        (note) =>
-          shape.frets[note.string] === note.fret ||
-          (shape.frets[note.string] === null &&
-            note.fret === 0 &&
-            note.string < shape.frets.findIndex((fret) => fret !== null) &&
-            shape.frets.some(
-              (fret, string) =>
-                fret !== null &&
-                (TAB_TUNING[string] + fret) % 12 ===
-                  TAB_TUNING[note.string] % 12
-            ))
+    const key = first.string * 25 + first.fret;
+    let candidates = candidatesByNote.get(key);
+    if (!candidates) {
+      candidates = shapes.filter((shape) => plays(shape, first));
+      candidatesByNote.set(key, candidates);
+    }
+    let best: Shape | undefined;
+    for (const shape of candidates) {
+      if (shape.name !== previous && shape.root !== root) continue;
+      if (!values.every((note) => plays(shape, note))) continue;
+      if (shape.name === previous) return previous;
+      if (
+        !best ||
+        shape.position < best.position ||
+        (shape.position === best.position && shape.order < best.order)
       )
-    );
-    return (
-      matches.find((shape) => shape.name === previous)?.name ??
-      matches
-        .filter((shape) => shape.name.match(/^[A-G](?:#|b)?/)?.[0] === root)
-        .sort(
-          (a, b) =>
-            a.position - b.position ||
-            candidateNames.indexOf(a.name) - candidateNames.indexOf(b.name)
-        )[0]?.name
-    );
+        best = shape;
+    }
+    return best?.name;
   };
   let tick = 0;
   let firstTab = -1;
@@ -400,6 +419,7 @@ export function sourceSong(
     if (key) scope = key;
     if (/^\s*dedilhado\s+das?\s+estrofes?/i.test(lines[index]))
       removed.add(index);
+    if (!lines[index].includes("|")) continue;
     const rows = lines
       .slice(index, index + 6)
       .map((line) =>
@@ -452,9 +472,11 @@ export function sourceSong(
     )
       continue;
     if (notes.length + events.length > TAB_MAX_NOTES) return { content: text };
-    const columns = [...new Set(events.map((event) => event.column))].sort(
-      (a, b) => a - b
-    );
+    const columnCounts = new Map<number, number>();
+    for (const event of events)
+      columnCounts.set(event.column, (columnCounts.get(event.column) ?? 0) + 1);
+    const columns = [...columnCounts.keys()].sort((a, b) => a - b);
+    const columnIndex = new Map(columns.map((column, i) => [column, i]));
     const inlineChords = [...lines[index].matchAll(/\[([^\]]+)\]/g)]
       .map((match) => match[1])
       .join(" ");
@@ -465,10 +487,7 @@ export function sourceSong(
     const diagrams =
       !labels &&
       isChordLine(chordRow) &&
-      columns.every(
-        (column) =>
-          events.filter((event) => event.column === column).length >= 4
-      );
+      columns.every((column) => columnCounts.get(column)! >= 4);
     const part: SourcePart = parts.get(scope) ?? {
       notes: [],
       chords: [],
@@ -480,7 +499,7 @@ export function sourceSong(
       string: event.string,
       fret: event.fret,
       tick:
-        columns.indexOf(event.column) *
+        columnIndex.get(event.column)! *
         (diagrams ? barTicks : TAB_TICKS_PER_BEAT / 2),
       duration: diagrams ? barTicks : TAB_TICKS_PER_BEAT / 2,
       techniques: event.techniques,
@@ -500,30 +519,27 @@ export function sourceSong(
     else {
       let removedWidth = 0;
       const firstRow = lines[index];
+      let at = 0;
+      const firstBar = firstRow.indexOf("|");
       for (const match of firstRow.matchAll(/\[([^\]]+)\]/g)) {
         if (!chordNotationPattern.test(match[1])) continue;
-        const column = match.index - removedWidth - firstRow.indexOf("|") - 1;
-        const at = columns.findIndex((at) => at >= column);
+        const column = match.index - removedWidth - firstBar - 1;
+        while (at < columns.length && columns[at] < column) at++;
         blockChords.push({
           name: transposeChord(match[1], 0),
-          tick: (Math.max(0, at) * TAB_TICKS_PER_BEAT) / 2
+          tick: ((at < columns.length ? at : 0) * TAB_TICKS_PER_BEAT) / 2
         });
         removedWidth += match[0].length;
       }
       if (!blockChords.length) {
-        const onsets = [...new Set(blockNotes.map((note) => note.tick))].sort(
-          (a, b) => a - b
-        );
-        for (let index = 0; index < onsets.length; index++) {
-          const at = onsets[index];
-          if (!blockNotes.some((note) => note.tick === at && note.string <= 2))
-            continue;
+        const byOnset: TabNote[][] = columns.map(() => []);
+        const step = TAB_TICKS_PER_BEAT / 2;
+        for (const note of blockNotes) byOnset[note.tick / step].push(note);
+        for (let index = 0; index < byOnset.length; index++) {
+          const at = index * step;
+          if (!byOnset[index].some((note) => note.string <= 2)) continue;
           const name = inferChord(
-            blockNotes.filter(
-              (note) =>
-                note.tick >= at &&
-                note.tick < (onsets[index + 5] ?? blockLength)
-            ),
+            byOnset.slice(index, index + 5).flat(),
             blockChords.at(-1)?.name
           );
           const previous = blockChords.at(-1);
@@ -552,18 +568,8 @@ export function sourceSong(
     part.length += blockLength;
     parts.set(scope, part);
     if (!diagrams) {
-      for (const event of events)
-        notes.push({
-          string: event.string,
-          fret: event.fret,
-          tick: tick + (columns.indexOf(event.column) * TAB_TICKS_PER_BEAT) / 2,
-          duration: TAB_TICKS_PER_BEAT / 2,
-          techniques: event.techniques,
-          ...(event.sourceFret !== undefined
-            ? { sourceFret: event.sourceFret }
-            : {}),
-          ...(event.dead ? { accent: "dead" as const } : {})
-        });
+      for (const note of blockNotes)
+        notes.push({ ...note, tick: tick + note.tick });
       tick += Math.ceil(columns.length / 8) * TAB_TICKS_PER_BEAT * 4;
     }
     if (firstTab < 0) firstTab = index;

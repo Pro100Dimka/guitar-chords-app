@@ -58,7 +58,7 @@ export async function prepareAcousticInstrument(
     const key = JSON.stringify(group);
     if (!seen.has(key)) {
       seen.add(key);
-      bank = acousticBank(group, [group], preview);
+      bank = acousticBank(group, [group], preview, samples);
       bank.samples.forEach((sample) =>
         samples.set(`${sample.string}:${sample.midi}`, sample)
       );

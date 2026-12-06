@@ -20,7 +20,7 @@ test("bundled audio and artwork remain within the mobile resource budgets", () =
   expect(
     size("assets/guitar-recordings") +
       size("assets/guitar-bank.json") +
-      size("assets/guitar-samples.json")
+      size("assets/guitar-samples")
   ).toBeLessThan(28_000_000);
   expect(size("assets/images") + size("android/app/src/main/res")).toBeLessThan(
     8_000_000

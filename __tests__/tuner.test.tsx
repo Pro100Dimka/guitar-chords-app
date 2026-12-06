@@ -10,6 +10,7 @@ import {
   Dimensions,
   View
 } from "react-native";
+import { Gesture } from "react-native-gesture-handler";
 import NoteIndicator from "../src/screens/tuner/note-indicator";
 import { Action } from "../src/screens/song/tools";
 import Tuner from "../src/screens/tuner/tuner";
@@ -83,7 +84,7 @@ jest.mock("react-native-reanimated", () => ({
 jest.mock("react-native-worklets", () => ({ runOnJS: (fn: unknown) => fn }));
 jest.mock("react-native-gesture-handler", () => ({
   GestureDetector: "GestureDetector",
-  Gesture: { Tap: () => ({ onBegin: jest.fn() }) }
+  Gesture: { Tap: jest.fn(() => ({ onBegin: jest.fn() })) }
 }));
 jest.mock("../src/screens/tuner/strings", () => ({
   __esModule: true,
@@ -922,6 +923,55 @@ test("selecting a new string clears the previous measurement during reference pl
     usePreferences.setState(previous);
   }
 });
+
+test.each(["guitar", "chromatic"] as const)(
+  "changing %s readings update the measurement without rebuilding the tuner gesture",
+  async (instrument) => {
+    jest.useFakeTimers();
+    const previous = usePreferences.getState();
+    usePreferences.setState({
+      instrument,
+      chromaticOctave: null,
+      tunerReference: 440
+    });
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Tuner active />);
+      });
+      const listener = jest
+        .mocked(MicrophoneStream.addListener)
+        .mock.calls.at(-1)![0];
+      const buildGesture = jest.mocked(Gesture.Tap);
+      buildGesture.mockClear();
+      for (const pitch of [110, 111, 112, 146.83, 148, 149]) {
+        jest.setSystemTime(Date.now() + 1001);
+        await act(async () =>
+          listener({
+            note: pitch < 120 ? "A" : "D",
+            octave: pitch < 120 ? 2 : 3,
+            refFreq: pitch < 120 ? 110 : 146.83,
+            pitch,
+            direction: ">",
+            rms: 0.1,
+            diff: 0
+          })
+        );
+        const measurement = screen.root
+          .findAllByType(View)
+          .find(
+            (node) => node.props.accessibilityLabel === "TunerMeasurement"
+          )!;
+        expect(measurement.props.accessibilityValue.text).toContain(
+          pitch.toFixed(1)
+        );
+      }
+      expect(buildGesture).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => screen.unmount());
+      usePreferences.setState(previous);
+    }
+  }
+);
 
 test("unchanged accessible pitch readings do not commit another tuner render", async () => {
   jest.useFakeTimers();

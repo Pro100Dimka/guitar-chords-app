@@ -43,7 +43,7 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import TextField from "../../components/fields/text-field";
 import initialValues from "./formik/initial-values";
 import onSubmit from "./formik/on-sabmit";
-import { validationSchema } from "./formik/validation-schema";
+import { songFormValidator } from "./formik/validation-schema";
 import { useNavigation } from "@react-navigation/native";
 import { NavigationProp, RootStackParamList } from "@/router";
 import palette from "@/theme/palette";
@@ -200,6 +200,10 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
     const pendingExit = useRef<NavigationAction | null>(null);
     const [initialValuesState, setInitialValuesState] =
       useState<FormValues>(initialValues);
+    const validate = useMemo(
+      () => songFormValidator(t, initialValuesState),
+      [t, initialValuesState]
+    );
     useFocusEffect(
       useCallback(() => {
         if (song && song.id) {
@@ -284,7 +288,7 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
           <Formik
             initialValues={initialValuesState}
             enableReinitialize
-            validationSchema={validationSchema(t, initialValuesState)}
+            validate={validate}
             onSubmit={handleSubmit}
           >
             {(formik) => (
