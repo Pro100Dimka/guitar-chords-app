@@ -31,7 +31,8 @@ def main():
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
-    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar"])
+    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar"])
+    production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "clearMetronomeBeats", "private")
     production += "\n" + method(source, "cacheGuitar", "private")
     eligibility = next((line for line in source.splitlines() if "private var canPlayInstrument:" in line), "")
@@ -160,12 +161,14 @@ final class StringPlayer {
     var instrumentInterrupted = false
     var events: [String] = []
     var captureStops = 0
+    var drumGroove: AVAudioPlayer?
     var metronomeNode: AVAudioPlayer?
     var metronomeEngine: AudioEngine?
     var beatNodes: [AVAudioPlayer] = []
     var beatEngine: AudioEngine?
     var beatBuffers: [Int] = []
     func finishTake() { captureStops += 1 }
+    func guitarImpact(_ index: Int, intensity: Float) {}
     func emit(_ state: String) { events.append(state) }
 ''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }
