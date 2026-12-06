@@ -104,7 +104,41 @@ export function putTabNote(
   );
   if (notes.some((entry) => sameNote(note, entry)))
     return { error: "TabNoteCollision" };
-  return result({ ...tab, notes: [...notes, note] });
+  return result({
+    ...tab,
+    notes: [...notes, note],
+    emptyPositions: tab.emptyPositions?.filter(
+      (entry) => !sameNote(entry, note)
+    )
+  });
+}
+
+export function pitchFingerings(
+  tab: Tablature,
+  position: Pick<TabNote, "tick" | "string">,
+  midi: number,
+  previous?: TabNote
+) {
+  return (tab.tuning ?? TAB_TUNING)
+    .flatMap((open, string) => {
+      const fret = midi - open;
+      return fret >= 0 &&
+        fret <= 24 &&
+        !tab.notes.some(
+          (note) =>
+            note !== previous &&
+            note.string === string &&
+            note.tick === position.tick
+        )
+        ? [{ string, fret }]
+        : [];
+    })
+    .sort(
+      (a, b) =>
+        a.fret - b.fret ||
+        Math.abs(a.string - position.string) -
+          Math.abs(b.string - position.string)
+    );
 }
 
 export function scoreChordFrets(
@@ -271,6 +305,9 @@ export function insertTabBar(
   return result({
     ...tab,
     barCount: count + 1,
+    emptyPositions: tab.emptyPositions?.map((entry) =>
+      entry.tick >= start ? { ...entry, tick: entry.tick + ticks } : entry
+    ),
     repeats: tab.repeats?.map(({ startBar, endBar }) => ({
       startBar: startBar + Number(bar <= startBar),
       endBar: endBar + Number(bar <= endBar)
@@ -313,6 +350,13 @@ export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
   return result({
     ...tab,
     barCount: Math.max(1, count - 1),
+    emptyPositions: tab.emptyPositions?.flatMap((entry) =>
+      entry.tick < start
+        ? [{ ...entry, duration: Math.min(entry.duration, start - entry.tick) }]
+        : entry.tick >= end
+          ? [{ ...entry, tick: entry.tick - ticks }]
+          : []
+    ),
     repeats: tab.repeats
       ?.filter(({ startBar, endBar }) => startBar !== bar || endBar !== bar)
       .map(({ startBar, endBar }) => ({
@@ -355,6 +399,9 @@ export function pasteTabBar(
   const end = start + ticks;
   return result({
     ...tab,
+    emptyPositions: tab.emptyPositions?.filter(
+      ({ tick }) => tick < start || tick >= end
+    ),
     notes: [
       ...tab.notes
         .filter((note) => note.tick < start || note.tick >= end)
@@ -447,55 +494,41 @@ export function copyTabSelection(
   };
 }
 
-/** Deleting pitches preserves time; only silence unoccupied by other strings becomes a rest. */
+/** Keep removed notes' exact insertion positions without adding rhythmic events. */
 export function deleteTabSelection(
   tab: Tablature,
   removed: TabNote[],
   range?: { start: number; end: number }
 ): TabEditResult {
   const notes = tab.notes.filter((note) => !removed.includes(note));
-  const rests = (tab.rests ?? []).map((rest) => ({ ...rest }));
-  const spans = range
-    ? [range]
-    : removed.map((note) => ({
-        start: note.tick,
-        end: tabTickEnd(note.tick, tabNoteDuration(note))
-      }));
-  for (const span of spans) {
-    let gaps = [{ ...span }];
-    const occupied = [
-      ...notes.map((note) => ({
-        start: note.tick,
-        end: tabTickEnd(note.tick, tabNoteDuration(note))
-      })),
-      ...rests.map((rest) => ({
-        start: rest.tick,
-        end: tabTickEnd(rest.tick, rest.duration)
+  const rests = range
+    ? (tab.rests ?? []).flatMap((rest) => {
+        const end = tabTickEnd(rest.tick, rest.duration);
+        if (end <= range.start || rest.tick >= range.end) return [rest];
+        return [
+          ...(rest.tick < range.start
+            ? [{ ...rest, duration: roundTabTick(range.start - rest.tick) }]
+            : []),
+          ...(end > range.end
+            ? [{ tick: range.end, duration: roundTabTick(end - range.end) }]
+            : [])
+        ];
+      })
+    : tab.rests;
+  return result({
+    ...tab,
+    barCount: tablatureLength(tab) / tabBarTicks(tab),
+    notes,
+    rests,
+    emptyPositions: [
+      ...(tab.emptyPositions ?? []),
+      ...removed.map((note) => ({
+        string: note.string,
+        tick: note.tick,
+        duration: tabNoteDuration(note)
       }))
-    ];
-    for (const block of occupied)
-      gaps = gaps.flatMap((gap) =>
-        block.end <= gap.start || block.start >= gap.end
-          ? [gap]
-          : [
-              ...(block.start > gap.start
-                ? [{ start: gap.start, end: block.start }]
-                : []),
-              ...(block.end < gap.end
-                ? [{ start: block.end, end: gap.end }]
-                : [])
-            ]
-      );
-    rests.push(
-      ...gaps
-        .filter((gap) => gap.end > gap.start)
-        .map((gap) => ({
-          tick: gap.start,
-          duration: roundTabTick(gap.end - gap.start)
-        }))
-    );
-  }
-  return result({ ...tab, notes, rests });
+    ]
+  });
 }
 
 /** Paste is atomic and never overwrites an occupied string or a sounding rest. */

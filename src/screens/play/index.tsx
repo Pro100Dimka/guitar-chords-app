@@ -2180,7 +2180,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     borderRadius: 20,
-    backgroundColor: palette.playPanel.background,
+    backgroundColor: palette.playPanel.glassMiddle,
     gap: chordRailGap
   },
   chordList: { flex: 1, minWidth: 0 },
