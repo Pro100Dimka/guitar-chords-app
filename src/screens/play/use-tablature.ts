@@ -19,6 +19,7 @@ import {
 import {
   emptyTablature,
   normalizeTablature,
+  sameTablature,
   tabBarTicks,
   tabBeatTicks,
   tabNoteDuration,
@@ -333,22 +334,27 @@ export class TablatureTransport {
     if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
     this.redoStack = [];
   }
-  setTab = (value: Tablature): boolean => {
+  commitEditorTab = (value: Tablature): Tablature | undefined => {
     const tab = normalizeTablature(value);
-    if (!tab) {
-      this.update({ error: "TabInvalidData" });
-      return false;
-    }
+    if (!tab) return undefined;
     this.stopRecording();
-    if (JSON.stringify(tab) === JSON.stringify(this.state.tab)) {
+    if (sameTablature(tab, this.state.tab)) {
       if (this.state.error) this.update({ error: null });
-      return true;
+      return this.state.tab;
     }
     this.remember(this.state.tab);
     this.applyTab(tab);
-    return true;
+    return tab;
   };
-  replaceTab = (value: Tablature): boolean => {
+  setTab = (value: Tablature): boolean => {
+    if (this.commitEditorTab(value)) return true;
+    this.update({ error: "TabInvalidData" });
+    return false;
+  };
+  replaceTab = (
+    value: Tablature,
+    onApplied?: (normalized: Tablature) => void
+  ): boolean => {
     const tab = normalizeTablature(value);
     if (!tab) {
       this.update({ error: "TabInvalidData" });
@@ -357,6 +363,7 @@ export class TablatureTransport {
     this.undoStack = [];
     this.redoStack = [];
     this.applyTab(tab);
+    onApplied?.(tab);
     return true;
   };
   undo = () => {
@@ -1186,10 +1193,7 @@ export class TablatureTransport {
         Math.min(TAB_MAX_BARS, Math.ceil(elapsed / tabBarTicks(this.state.tab)))
       )
     };
-    if (
-      this.recordOriginal &&
-      JSON.stringify(this.recordOriginal) !== JSON.stringify(tab)
-    )
+    if (this.recordOriginal && !sameTablature(this.recordOriginal, tab))
       this.remember(this.recordOriginal);
     this.cancel();
     this.recordOriginal = undefined;
@@ -1262,6 +1266,7 @@ export function useTablature(
   );
   return {
     ...snapshot,
+    commitEditorTab: transport.commitEditorTab,
     ...positionSource,
     setTab: transport.setTab,
     replaceTab: transport.replaceTab,

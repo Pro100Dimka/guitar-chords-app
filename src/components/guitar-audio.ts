@@ -1,5 +1,9 @@
 import { fromByteArray } from "base64-js";
 import { decodeAudioAsset } from "./audio-asset-codec";
+import {
+  prioritizeGuitarTouch,
+  waitForGuitarTouch
+} from "./guitar-preparation";
 import { performanceAudio } from "./performance-audio";
 import {
   TAB_TECHNIQUES,
@@ -84,11 +88,23 @@ export const guitarNoteKey = (
 const clock = globalThis as typeof globalThis & {
   performance: { now: () => number };
 };
-type GuitarSample = {
-  frequency: number;
-  data: Float32Array;
-  aligned: Float32Array;
-};
+const loadStrings: (() => string[])[] = [
+  () => require("../../assets/guitar-samples/0.json"),
+  () => require("../../assets/guitar-samples/1.json"),
+  () => require("../../assets/guitar-samples/2.json"),
+  () => require("../../assets/guitar-samples/3.json"),
+  () => require("../../assets/guitar-samples/4.json"),
+  () => require("../../assets/guitar-samples/5.json")
+];
+const decoded = new Map<
+  number,
+  {
+    data: Float32Array;
+    aligned: Float32Array;
+    frames: number;
+    nextBlock: number;
+  }
+>();
 function trimGuitarLeadIn(data: Float32Array) {
   const window = 44; // 2 ms of the 22.05 kHz source PCM.
   const limit = Math.min(data.length, Math.round(0.085 * 22050));
@@ -106,24 +122,38 @@ function trimGuitarLeadIn(data: Float32Array) {
   return data.subarray(Math.max(0, onset - window * 2));
 }
 
-function* decode(sample: {
-  frequency: number;
-  pcm: string;
-}): Generator<void, GuitarSample> {
-  yield;
-  const bytes = decodeAudioAsset(sample.pcm);
-  const data = new Float32Array(bytes.byteLength / 2);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let offset = 0; offset < data.length; offset += 6144) {
-    yield;
-    const end = Math.min(data.length, offset + 6144);
-    for (let i = offset; i < end; i++) {
-      data[i] = view.getInt16(i * 2, true) / 32768;
+function* readString(index: number, frames: number, required: number) {
+  let sample = decoded.get(index);
+  if (!sample) {
+    const data = new Float32Array(frames);
+    sample = { data, aligned: data, frames: 0, nextBlock: 0 };
+    decoded.set(index, sample);
+  }
+  const target = Math.min(frames, required);
+  if (sample.frames < target) {
+    const blocks = loadStrings[index]();
+    while (sample.frames < target) {
+      yield;
+      // Another voice on this string may have extended the prefix while the
+      // renderer yielded. Publish only whole, completely decoded blocks.
+      if (sample.frames >= target) break;
+      const bytes = decodeAudioAsset(blocks[sample.nextBlock]);
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      const count = bytes.byteLength / 2;
+      for (let i = 0; i < count; i++)
+        sample.data[sample.frames + i] = view.getInt16(i * 2, true) / 32768;
+      if (sample.nextBlock === 0)
+        sample.aligned = trimGuitarLeadIn(sample.data);
+      sample.frames += count;
+      sample.nextBlock++;
     }
   }
-  return { frequency: sample.frequency, data, aligned: trimGuitarLeadIn(data) };
+  return sample;
 }
-const decoded = new Map<Parameters<typeof decode>[0], GuitarSample>();
 
 const previews = new Map<string, string>();
 export const preparedGuitarWave = (key: string) => previews.get(key);
@@ -144,13 +174,15 @@ function* renderGuitar(
   const key = guitarKey(notes, reference, stringIndex, expression);
   const cached = previews.get(key);
   if (cached) return cached;
-  const samples: typeof import("../../assets/guitar-samples.json") = require("../../assets/guitar-samples.json");
+  const references: typeof import("../../assets/guitar-samples/references.json") = require("../../assets/guitar-samples/references.json");
   const rate = performanceAudio.sampleRate ?? 22050;
-  const mix = new Float32Array(
-    Math.ceil(
-      rate * Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0)
-    )
+  const frames = Math.ceil(
+    rate * Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0)
   );
+  const bytes = new Uint8Array(44 + frames * 2);
+  const view = new DataView(bytes.buffer);
+  const mix =
+    !expression && notes.length === 1 ? undefined : new Float32Array(frames);
   const techniques = new Set(expression?.techniques);
   const tremolo = techniques.has("tremolo");
   const rasgueado = techniques.has("rasgueado");
@@ -189,23 +221,28 @@ function* renderGuitar(
     : undefined;
   for (const [string, midi] of notes.entries()) {
     const frequency = reference * 2 ** ((midi - 69) / 12);
-    const source =
-      samples[stringIndex ?? -1] ??
-      samples.reduce((best, item) =>
-        Math.abs(Math.log2(item.frequency / frequency)) <
-        Math.abs(Math.log2(best.frequency / frequency))
-          ? item
-          : best
-      );
-    let sample = decoded.get(source);
-    if (!sample) {
-      sample = yield* decode(source);
-      decoded.set(source, sample);
-    }
-    // Playback and live guitar use the same concert-pitch attacks. Alternate
-    // tuning references keep the original recorded envelope.
+    const index =
+      stringIndex !== undefined && references[stringIndex]
+        ? stringIndex
+        : references.reduce(
+            (best, item, candidate) =>
+              Math.abs(Math.log2(item.frequency / frequency)) <
+              Math.abs(Math.log2(references[best].frequency / frequency))
+                ? candidate
+                : best,
+            0
+          );
+    const source = references[index];
+    const step = (frequency / source.frequency) * (22050 / rate);
+    // A plain voice is linear in source time. Expressions may alter phase at
+    // every frame, so they retain the entire original take.
+    const required = expression
+      ? source.frames
+      : Math.ceil(frames * step) +
+        2 +
+        (reference === 440 ? Math.round(0.085 * 22050) : 0);
+    const sample = yield* readString(index, source.frames, required);
     const data = reference === 440 ? sample.aligned : sample.data;
-    const step = (frequency / sample.frequency) * (22050 / rate);
     const brush =
       expression?.pick &&
       (
@@ -217,7 +254,7 @@ function* renderGuitar(
       )[expression.pick];
     const offset = Math.round(rate * (string * 0.016 + (brush || 0) * 0.012));
     const length = Math.min(
-      mix.length - offset,
+      frames - offset,
       Math.floor((data.length - 1) / step)
     );
     const attack = rate * (legato || techniques.has("tapping") ? 0.025 : 0.012);
@@ -227,6 +264,35 @@ function* renderGuitar(
       // References play at unity; match the native string voices' headroom.
       (stringIndex === undefined && notes.length === 1 ? 0.22 : 1) *
       Math.sqrt((expression?.velocity ?? 64) / 64);
+    if (!mix) {
+      // A live string needs one resampled source and no summing buffer.
+      for (let block = 0; block < length; block += 4096) {
+        yield;
+        const end = Math.min(length, block + 4096);
+        for (let i = block; i < end; i++) {
+          const position = i * step;
+          const index = Math.floor(position);
+          const fraction = position - index;
+          const value =
+            data[index] * (1 - fraction) + data[index + 1] * fraction;
+          const fadeIn =
+            i < attack ? 0.5 - 0.5 * Math.cos((Math.PI * i) / attack) : 1;
+          const remaining = length - i;
+          const fadeOut =
+            remaining < release
+              ? 0.5 - 0.5 * Math.cos((Math.PI * remaining) / release)
+              : 1;
+          // Match the Float32 mixer's rounding before PCM16 quantization.
+          const level = Math.fround(value * fadeIn * fadeOut * gain);
+          view.setInt16(
+            44 + i * 2,
+            Math.max(-1, Math.min(1, level)) * 32767,
+            true
+          );
+        }
+      }
+      continue;
+    }
     let phase = 0;
     let filtered = 0;
     for (let i = 0; i < length; i++) {
@@ -310,8 +376,6 @@ function* renderGuitar(
       mix[i + offset] += value * fadeIn * fadeOut * gain;
     }
   }
-  const bytes = new Uint8Array(44 + mix.length * 2);
-  const view = new DataView(bytes.buffer);
   const text = (offset: number, value: string) =>
     [...value].forEach((char, i) => (bytes[offset + i] = char.charCodeAt(0)));
   text(0, "RIFF");
@@ -325,11 +389,16 @@ function* renderGuitar(
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   text(36, "data");
-  view.setUint32(40, mix.length * 2, true);
-  for (let i = 0; i < mix.length; i++) {
-    if (i % 8192 === 0) yield;
-    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, mix[i])) * 32767, true);
-  }
+  view.setUint32(40, frames * 2, true);
+  if (mix)
+    for (let i = 0; i < frames; i++) {
+      if (i % 8192 === 0) yield;
+      view.setInt16(
+        44 + i * 2,
+        Math.max(-1, Math.min(1, mix[i])) * 32767,
+        true
+      );
+    }
   const chunks: string[] = [];
   // A non-final chunk must contain complete base64 triplets.
   for (let offset = 0; offset < bytes.length; offset += 12288) {
@@ -391,6 +460,11 @@ async function warmGuitarWave(
       const active = () => [...signals].some((consumer) => !consumer.aborted);
       try {
         while (active()) {
+          const userInput = !highPriority && waitForGuitarTouch();
+          if (userInput) {
+            await userInput;
+            continue;
+          }
           const deadline = clock.performance.now() + (highPriority ? 8 : 4);
           do {
             const step = render.next();
@@ -429,9 +503,22 @@ export async function warmGuitar(
   reference: number,
   signal: AbortSignal,
   stringIndex?: number,
-  expression?: GuitarExpression
+  expression?: GuitarExpression,
+  immediate = false
 ): Promise<void> {
-  await warmGuitarWave(notes, reference, signal, stringIndex, expression);
+  const release = immediate ? prioritizeGuitarTouch(signal) : undefined;
+  try {
+    await warmGuitarWave(
+      notes,
+      reference,
+      signal,
+      stringIndex,
+      expression,
+      immediate
+    );
+  } finally {
+    release?.();
+  }
 }
 export async function playGuitar(
   notes: number[],

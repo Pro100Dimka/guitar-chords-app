@@ -493,6 +493,19 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
   return tab;
 }
 
+/** Transport and editor snapshots are immutable. Common edits can be distinguished
+ * before traversing the score; independently restored copies still compare by value. */
+export function sameTablature(left: Tablature, right: Tablature): boolean {
+  return (
+    left === right ||
+    (left.notes.length === right.notes.length &&
+      left.rests?.length === right.rests?.length &&
+      left.barCount === right.barCount &&
+      left.tempo === right.tempo &&
+      JSON.stringify(left) === JSON.stringify(right))
+  );
+}
+
 export function emptyTablature(
   tempo = TAB_DEFAULT_TEMPO,
   beatsPerBar = 4,

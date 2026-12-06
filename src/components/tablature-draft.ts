@@ -24,7 +24,8 @@ const invalid = () => new Error("TabDraftInvalid");
 function normalizeDraft(value: unknown): TablatureDraft {
   if (!record(value) || value.version !== 1) throw invalid();
   const tab = normalizeTablature(value.tab);
-  const savedTab = normalizeTablature(value.savedTab);
+  const savedTab =
+    value.tab === value.savedTab ? tab : normalizeTablature(value.savedTab);
   if (!tab || !savedTab) throw invalid();
   const song = value.song;
   let link: TablatureDraft["song"] = null;

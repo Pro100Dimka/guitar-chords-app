@@ -136,7 +136,6 @@ test.each([false, true])(
   "opens a saved tab from the library (StrictMode: %s)",
   async (strict) => {
     await render({ mode: "open" }, strict);
-    await loadList();
     expect(listTablatureSongs).toHaveBeenCalledWith("", true, 0);
     await act(async () => item("Saved riff").props.onPress());
     expect(getTablatureSong).toHaveBeenCalledWith(7);
@@ -149,6 +148,20 @@ test.each([false, true])(
     expect(saveTablature).not.toHaveBeenCalled();
   }
 );
+
+test("lists immediately on open and clearing, and debounces typed searches", async () => {
+  await render({ mode: "open" });
+  expect(item("Saved riff")).toBeDefined();
+  const search = screen!.root.findByType(TextInput);
+  await act(async () => search.props.onChangeText("a"));
+  await act(async () => search.props.onChangeText("ab"));
+  expect(listTablatureSongs).toHaveBeenCalledTimes(1);
+  await loadList();
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("ab", true, 0);
+  await act(async () => search.props.onChangeText(""));
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, 0);
+  expect(item("Saved riff")).toBeDefined();
+});
 
 test("failed save keeps the name and dialog available for retry", async () => {
   jest

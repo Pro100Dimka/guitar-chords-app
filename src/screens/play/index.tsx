@@ -7,6 +7,7 @@ import React, {
   useState
 } from "react";
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   BackHandler,
@@ -504,6 +505,7 @@ export default function PlayGuitar() {
   const recordedStrokes = useRef(
     new Map<string, { key: string; wave: string; voicing: string }>()
   );
+  const strokePlayback = useRef<AbortController | null>(null);
   const soundingStroke = useRef<{ anchor: number; voicing: string } | null>(
     null
   );
@@ -612,9 +614,20 @@ export default function PlayGuitar() {
     active,
     tempo,
     beats,
-    stopBacking
+    stopBacking,
+    () => {
+      setPracticeOpen(false);
+      setTabToolsOpen(true);
+    }
   );
-  const tabWindowOpen = tabToolsOpen || !!tabSession.dialog || practiceOpen;
+  const waitingForTab =
+    tabSession.requestedSongPending &&
+    tabSession.draftStatus !== "readError" &&
+    !tabToolsOpen &&
+    !tabSession.dialog &&
+    !practiceOpen;
+  const tabWindowOpen =
+    tabToolsOpen || !!tabSession.dialog || practiceOpen || waitingForTab;
   useEffect(() => {
     if (!focused) return;
     NativeModules.ScreenOrientation?.setPortrait(!tabWindowOpen);
@@ -638,6 +651,12 @@ export default function PlayGuitar() {
       frame
     ]
   );
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    strokePlayback.current = controller;
+    return () => controller.abort();
+  }, [active, audioInterruption, tabWindowOpen]);
+
   const liveTouchContext = useRef<typeof touchContext | null>(null);
   const strumTouchContext = useRef<typeof touchContext | null>(null);
 
@@ -837,7 +856,9 @@ export default function PlayGuitar() {
       !performanceAudio.preparedFingeringSupported
     )
       return;
+    const controller = new AbortController();
     const prepare = setTimeout(() => {
+      const pending: { key: string; wave: string }[] = [];
       const voicings = [
         ...(recordedStrokeChord
           ? [{ chord: recordedStrokeChord, voicing: pitchKey }]
@@ -854,18 +875,35 @@ export default function PlayGuitar() {
           if (cached) {
             cache.delete(cacheKey);
             cache.set(cacheKey, cached);
+            pending.push(cached);
             continue;
           }
           const key = `live-brush:${chord}:${direction}`;
           const wave = recording[direction];
-          cache.set(cacheKey, { key, wave, voicing });
+          const stroke = { key, wave, voicing };
+          cache.set(cacheKey, stroke);
           const oldest = cache.keys().next().value;
           if (cache.size > 6 && oldest !== undefined) cache.delete(oldest);
-          void performanceAudio.prepareFingering(key, wave).catch(() => {});
+          pending.push(stroke);
         }
       }
+      // Register both directions immediately. Decode one recording at a time
+      // so current and upcoming chords do not consume four input slices per turn.
+      void (async () => {
+        for (const stroke of pending) {
+          if (controller.signal.aborted) break;
+          const ready = await performanceAudio
+            .prepareFingering(stroke.key, "")
+            .catch(() => false);
+          if (!ready && !controller.signal.aborted)
+            await performanceAudio
+              .prepareFingering(stroke.key, stroke.wave, controller.signal)
+              .catch(() => false);
+        }
+      })();
     }, 0);
     return () => {
+      controller.abort();
       clearTimeout(prepare);
     };
   }, [
@@ -946,22 +984,27 @@ export default function PlayGuitar() {
         sample = undefined;
       if (sample && !nativeReady) {
         const stroke = sample;
+        const signal = strokePlayback.current?.signal;
         void performanceAudio
           .prepareFingering(stroke.key, "")
           .then(
             (ready) =>
               ready ||
-              performanceAudio.prepareFingering(stroke.key, stroke.wave)
+              performanceAudio.prepareFingering(stroke.key, stroke.wave, signal)
           )
-          .then((ready) =>
-            soundStrings(
-              attacks,
-              ready ? stroke : undefined,
-              strikePitches,
-              true
-            )
-          )
-          .catch(() => soundStrings(attacks, undefined, strikePitches, true));
+          .then((ready) => {
+            if (!signal?.aborted)
+              soundStrings(
+                attacks,
+                ready ? stroke : undefined,
+                strikePitches,
+                true
+              );
+          })
+          .catch(() => {
+            if (!signal?.aborted)
+              soundStrings(attacks, undefined, strikePitches, true);
+          });
         return;
       }
       if (tabPlayback) {
@@ -1041,7 +1084,7 @@ export default function PlayGuitar() {
           controller,
           context: touchContext
         });
-        void warmGuitar([midi], 440, controller.signal, index)
+        void warmGuitar([midi], 440, controller.signal, index, undefined, true)
           .then(() => {
             if (
               controller.signal.aborted ||
@@ -1072,8 +1115,13 @@ export default function PlayGuitar() {
     ]
   );
   const playStrings = useCallback(
-    (hits: StringAttack[], motion?: StrokeMotion) => {
+    (hits: StringAttack[], motion?: StrokeMotion, lifted?: number[]) => {
       const previous = pendingStroke.current;
+      if (
+        !hits.length &&
+        (!previous || !lifted?.includes(previous.motion.pointer))
+      )
+        return;
       if (previous) {
         const sameStroke =
           motion &&
@@ -1086,6 +1134,10 @@ export default function PlayGuitar() {
             clearTimeout(previous.timer);
             pendingStroke.current = null;
             soundStrings(combined, previous.sample, previous.pitches);
+          } else if (lifted?.includes(previous.motion.pointer)) {
+            clearTimeout(previous.timer);
+            pendingStroke.current = null;
+            soundStrings(combined, undefined, previous.pitches);
           } else {
             previous.attacks = combined;
           }
@@ -1095,6 +1147,7 @@ export default function PlayGuitar() {
         pendingStroke.current = null;
         soundStrings(previous.attacks, undefined, previous.pitches);
       }
+      if (!hits.length) return;
       const strikePitches = currentPitches.current;
       const sample =
         motion &&
@@ -1114,7 +1167,11 @@ export default function PlayGuitar() {
           const expectedMs =
             motion.millisecondsPerString * (expected.length - hits.length);
           const window = Math.max(82, Math.min(116, expectedMs + 32));
-          if (motion.millisecondsPerString <= 38 && expectedMs <= window + 16) {
+          if (
+            !lifted?.includes(motion.pointer) &&
+            motion.millisecondsPerString <= 38 &&
+            expectedMs <= window + 16
+          ) {
             const timer = setTimeout(() => {
               const pending = pendingStroke.current;
               if (pending?.timer !== timer) return;
@@ -1138,9 +1195,16 @@ export default function PlayGuitar() {
     [soundStrings]
   );
   const gesture = useMemo(() => {
-    const publish = (hit: StringAttack[], motion?: StrokeMotion) => {
+    const publish = (
+      hit: StringAttack[],
+      motion?: StrokeMotion,
+      lifted?: number[]
+    ) => {
       "worklet";
-      if (!hit.length) return;
+      if (!hit.length) {
+        if (lifted?.length) runOnJS(playStrings)(hit, motion, lifted);
+        return;
+      }
       const counts = [...plucks.value];
       const levels = [...pluckLevels.value];
       for (const { index, strength } of hit) {
@@ -1149,7 +1213,7 @@ export default function PlayGuitar() {
       }
       pluckLevels.value = levels;
       plucks.value = counts;
-      runOnJS(playStrings)(hit, motion);
+      runOnJS(playStrings)(hit, motion, lifted);
     };
     const showBends = (tracked: typeof touches.value) => {
       "worklet";
@@ -1385,7 +1449,11 @@ export default function PlayGuitar() {
         }
         touches.value = tracked;
         if (bendsChanged) showBends(tracked);
-        publish(hit, motion);
+        publish(
+          hit,
+          motion,
+          event.changedTouches.map(({ id }) => id)
+        );
         if (!Object.keys(tracked).length) manager.end();
       })
       .onTouchesCancelled((_event, manager) => manager.end())
@@ -1883,6 +1951,16 @@ export default function PlayGuitar() {
         <Text accessibilityLiveRegion="polite" style={styles.draftMessage}>
           {t(tablature.error)}
         </Text>
+      )}
+      {waitingForTab && (
+        <View style={styles.loadingTab}>
+          <ActivityIndicator color={palette.glass.accent} />
+          <Text accessibilityLiveRegion="polite">{t("TabLoading")}</Text>
+          <Action
+            label={t("Cancel")}
+            onPress={tabSession.cancelRequestedSong}
+          />
+        </View>
       )}
       <GuitarSurface
         hidden={tabWindowOpen || !active}
@@ -2571,6 +2649,12 @@ const styles = StyleSheet.create({
     marginVertical: 10
   },
   root: { flex: 1, backgroundColor: palette.paper.background },
+  loadingTab: {
+    flex: 1,
+    gap: 12,
+    alignItems: "center",
+    justifyContent: "center"
+  },
   sideTabs: {
     position: "absolute",
     left: 0,

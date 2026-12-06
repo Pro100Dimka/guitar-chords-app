@@ -87,3 +87,41 @@ test("bar-aware native metronome receives the meter and phase instead of looping
     delete native.setMetronomePattern;
   }
 });
+
+test("a cached native stroke responds to a probe while a cold decode is queued", async () => {
+  jest.useFakeTimers();
+  const { audioAssetBase64 } = require("../src/components/audio-asset-codec");
+  const { down } = require("../assets/guitar-live-strokes/Am.json");
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  const first = performanceAudio.prepareFingering("Am-down", down);
+  const second = performanceAudio.prepareFingering("Am-down", down);
+  expect(first).toBe(second);
+  await expect(performanceAudio.prepareFingering("Am-down", "")).resolves.toBe(true);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+  expect(native.prepareFingering).toHaveBeenCalledWith("Am-down", "");
+  await jest.runAllTimersAsync();
+  await expect(first).resolves.toBe(true);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(2);
+  expect(native.prepareFingering).toHaveBeenCalledWith("Am-down", audioAssetBase64(down));
+});
+
+test("a cancelled chord discards its packed stroke while a shared active consumer retains it", async () => {
+  jest.useFakeTimers();
+  const { down } = require("../assets/guitar-live-strokes/C.json");
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  const first = new AbortController();
+  const abandoned = performanceAudio.prepareFingering("cancel", down, first.signal);
+  first.abort();
+  await jest.runAllTimersAsync();
+  await expect(abandoned).resolves.toBe(false);
+  expect(native.prepareFingering).not.toHaveBeenCalled();
+
+  const background = new AbortController();
+  const pending = performanceAudio.prepareFingering("shared", down, background.signal);
+  const joined = performanceAudio.prepareFingering("shared", down, new AbortController().signal);
+  background.abort();
+  await jest.runAllTimersAsync();
+  await expect(pending).resolves.toBe(true);
+  await expect(joined).resolves.toBe(true);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+});

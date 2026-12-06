@@ -16,6 +16,9 @@ import {
   Tablature
 } from "../../components/tablature";
 
+// Called after musical edit checks. A standalone command validates the candidate;
+// the live transport validates and installs the same snapshot in its history.
+export type FinishTabEdit = (candidate: Tablature) => Tablature | undefined;
 export type TabEditResult =
   | { tab: Tablature; error?: never }
   | { tab?: never; error: string };
@@ -70,7 +73,10 @@ export function durationLabel(ticks: number) {
 const sameNote = (a: Pick<TabNote, "tick" | "string">, b: TabNote) =>
   roundTabTick(a.tick) === roundTabTick(b.tick) && a.string === b.string;
 
-function result(value: Tablature): TabEditResult {
+function result(
+  finish: FinishTabEdit = normalizeTablature,
+  value: Tablature
+): TabEditResult {
   const maxEnd = TAB_MAX_BARS * tabBarTicks(value);
   if (
     value.notes.length + (value.rests?.length ?? 0) > TAB_MAX_NOTES ||
@@ -94,7 +100,7 @@ function result(value: Tablature): TabEditResult {
     value.rests?.some(
       (rest) => !Number.isInteger(rest.tick) || !Number.isInteger(rest.duration)
     );
-  const tab = normalizeTablature({
+  const tab = finish({
     ...value,
     version: expressive ? 3 : value.version
   });
@@ -105,14 +111,15 @@ function result(value: Tablature): TabEditResult {
 export function putTabNote(
   tab: Tablature,
   note: TabNote,
-  previous?: Pick<TabNote, "tick" | "string">
+  previous?: Pick<TabNote, "tick" | "string">,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const notes = tab.notes.filter(
     (entry) => !previous || !sameNote(previous, entry)
   );
   if (notes.some((entry) => sameNote(note, entry)))
     return { error: "TabNoteCollision" };
-  return result({
+  return result(finish, {
     ...tab,
     notes: [...notes, note],
     emptyPositions: tab.emptyPositions?.filter(
@@ -174,7 +181,8 @@ export function scoreChordFrets(
 export function putScoreEvents(
   tab: Tablature,
   notes: TabNote[],
-  chord?: string
+  chord?: string,
+  finish?: FinishTabEdit
 ): TabEditResult {
   if (!notes.length) return { error: "TabEditLimit" };
   const collision = notes.some((note) =>
@@ -201,7 +209,7 @@ export function putScoreEvents(
       ];
     });
   }, tab.rests ?? []);
-  return result({
+  return result(finish, {
     ...tab,
     version: 3,
     notes: [...tab.notes, ...notes],
@@ -222,20 +230,22 @@ export function putScoreEvents(
 export function putTabRest(
   tab: Tablature,
   rest: TabRest,
-  previousTick?: number
+  previousTick?: number,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const rests = (tab.rests ?? []).filter(
     (entry) => entry.tick !== previousTick
   );
   if (rests.some((entry) => entry.tick === rest.tick))
     return { error: "TabRestCollision" };
-  return result({ ...tab, rests: [...rests, rest] });
+  return result(finish, { ...tab, rests: [...rests, rest] });
 }
 
 export function changeTabMeter(
   tab: Tablature,
   beatsPerBar: number,
-  beatUnit: 2 | 4 | 8
+  beatUnit: 2 | 4 | 8,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const previousLength = tablatureLength(tab);
   const next = { ...tab, beatsPerBar, beatUnit };
@@ -252,7 +262,7 @@ export function changeTabMeter(
     )
   )
     return { error: "TabRepeatOverlap" };
-  return result({
+  return result(finish, {
     ...next,
     barCount: Math.ceil(previousLength / newTicks),
     repeats
@@ -301,7 +311,8 @@ const clipRest = (rest: TabRest, end: number): TabRest => ({
 export function insertTabBar(
   tab: Tablature,
   bar: number,
-  clipboard?: TabBarClipboard
+  clipboard?: TabBarClipboard,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
@@ -310,7 +321,7 @@ export function insertTabBar(
   if (clipboard && clipboard.ticks !== ticks)
     return { error: "TabClipboardMeter" };
   const start = bar * ticks;
-  return result({
+  return result(finish, {
     ...tab,
     barCount: count + 1,
     emptyPositions: tab.emptyPositions?.map((entry) =>
@@ -349,13 +360,17 @@ export function insertTabBar(
 }
 
 /** Removing the only bar leaves one empty bar. Earlier sustains end at the cut. */
-export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
+export function deleteTabBar(
+  tab: Tablature,
+  bar: number,
+  finish?: FinishTabEdit
+): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
   if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
   const start = bar * ticks;
   const end = start + ticks;
-  return result({
+  return result(finish, {
     ...tab,
     barCount: Math.max(1, count - 1),
     emptyPositions: tab.emptyPositions?.flatMap((entry) =>
@@ -397,7 +412,8 @@ export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
 export function pasteTabBar(
   tab: Tablature,
   bar: number,
-  clipboard: TabBarClipboard
+  clipboard: TabBarClipboard,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
@@ -405,7 +421,7 @@ export function pasteTabBar(
   if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
   const start = bar * ticks;
   const end = start + ticks;
-  return result({
+  return result(finish, {
     ...tab,
     emptyPositions: tab.emptyPositions?.filter(
       ({ tick }) => tick < start || tick >= end
@@ -502,7 +518,8 @@ export function copyTabSelection(
 export function deleteTabSelection(
   tab: Tablature,
   removed: TabNote[],
-  range?: { start: number; end: number }
+  range?: { start: number; end: number },
+  finish?: FinishTabEdit
 ): TabEditResult {
   const removedNotes = new Set(removed);
   const notes = tab.notes.filter((note) => !removedNotes.has(note));
@@ -520,7 +537,7 @@ export function deleteTabSelection(
         ];
       })
     : tab.rests;
-  return result({
+  return result(finish, {
     ...tab,
     barCount: tablatureLength(tab) / tabBarTicks(tab),
     notes,
@@ -541,7 +558,8 @@ export function pasteTabSelection(
   tab: Tablature,
   at: number,
   clipboard: TabBarClipboard,
-  string?: number
+  string?: number,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const notes = clipboard.notes.map((note) => ({
     ...note,
@@ -573,7 +591,7 @@ export function pasteTabSelection(
             : [])
         ]
   );
-  return result({
+  return result(finish, {
     ...tab,
     version: 3,
     barCount: Math.max(tab.barCount ?? 1, Math.ceil(end / tabBarTicks(tab))),

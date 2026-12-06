@@ -4,7 +4,11 @@ import { useTranslation } from "react-i18next";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
-import { emptyTablature, normalizeTablature } from "../../components/tablature";
+import {
+  emptyTablature,
+  normalizeTablature,
+  sameTablature
+} from "../../components/tablature";
 import type { Tablature } from "../../components/tablature";
 import type { TablatureDraft } from "../../components/tablature-draft";
 import { getTablatureSong } from "../../components/tablature-library";
@@ -27,7 +31,8 @@ export function useTablatureSession(
   active: boolean,
   tempo: number,
   beats: number,
-  stopBacking: () => void
+  stopBacking: () => void,
+  openRequestedScore: () => void
 ) {
   const { t } = useTranslation();
   const navigation =
@@ -46,12 +51,8 @@ export function useTablatureSession(
   foreground.current = active;
   const [dialog, setDialog] = useState<"open" | "save" | null>(null);
   const [savedTab, setSavedTab] = useState(transport.tab);
-  const baseline = useMemo(() => JSON.stringify(savedTab), [savedTab]);
-  const serialized = useMemo(
-    () => JSON.stringify(transport.tab),
-    [transport.tab]
-  );
-  const dirty = serialized !== baseline;
+  const tab = transport.tab;
+  const dirty = useMemo(() => !sameTablature(tab, savedTab), [tab, savedTab]);
 
   useEffect(() => {
     confirmationEpoch.current++;
@@ -74,23 +75,21 @@ export function useTablatureSession(
     tab: Tablature,
     practice?: TabPracticeSettings
   ) => {
-    const normalized = normalizeTablature(tab);
-    if (!normalized) return;
+    if (!transport.replaceTab(tab, setSavedTab)) return false;
     sessionRevision.current++;
     // The transport may notify before React publishes the new song link.
     // Never save the newly loaded settings to the previous song in that render.
     practiceOwner.current = link?.id ?? null;
     const settings = normalizeTabPractice(practice);
     appliedPractice.current = JSON.stringify(settings);
-    transport.replaceTab(normalized);
     transport.setRange(null);
     transport.setLoop(false);
     transport.setSpeed(1);
     transport.setPractice(settings);
     setSong(link && { id: link.id, title: link.title });
-    setSavedTab(normalized);
     setExpanded(true);
     setDialog(null);
+    return true;
   };
   const draft = useMemo<TablatureDraft>(
     () => ({
@@ -131,14 +130,14 @@ export function useTablatureSession(
   const scopedConfirmation = (action: () => void) => {
     const revision = sessionRevision.current;
     const epoch = confirmationEpoch.current;
-    const original = serialized;
+    const original = tab;
     return () => {
       if (
         !mounted.current ||
         !foreground.current ||
         revision !== sessionRevision.current ||
         epoch !== confirmationEpoch.current ||
-        original !== current.current.serialized
+        !sameTablature(original, current.current.tab)
       )
         return;
       action();
@@ -156,8 +155,8 @@ export function useTablatureSession(
       { text: t("TabDiscard"), style: "destructive", onPress: apply }
     ]);
   };
-  const current = useRef({ stop, load, dirty, serialized, t });
-  current.current = { stop, load, dirty, serialized, t };
+  const current = useRef({ stop, load, dirty, tab, t, openRequestedScore });
+  current.current = { stop, load, dirty, tab, t, openRequestedScore };
   const requestedId = route.params?.tablatureSongId;
   const requestedAt = route.params?.tablatureRequest;
   useEffect(() => {
@@ -170,7 +169,7 @@ export function useTablatureSession(
         tablatureRequest: undefined
       });
     const confirm = (action: () => void) => {
-      const original = current.current.serialized;
+      const original = current.current.tab;
       const epoch = confirmationEpoch.current;
       Alert.alert(
         current.current.t("TabUnsavedTitle"),
@@ -191,7 +190,7 @@ export function useTablatureSession(
               if (
                 revision !== sessionRevision.current ||
                 epoch !== confirmationEpoch.current ||
-                original !== current.current.serialized
+                !sameTablature(original, current.current.tab)
               ) {
                 consume();
                 return;
@@ -209,7 +208,7 @@ export function useTablatureSession(
         return;
       }
       current.current.stop();
-      const original = current.current.serialized;
+      const original = current.current.tab;
       try {
         const found = await getTablatureSong(requestedId);
         if (!alive) return;
@@ -226,10 +225,11 @@ export function useTablatureSession(
             return;
           }
           current.current.stop();
-          current.current.load(found, found.tablature!, found.practice);
+          if (current.current.load(found, found.tablature!, found.practice))
+            current.current.openRequestedScore();
           consume();
         };
-        if (current.current.serialized !== original) confirm(apply);
+        if (!sameTablature(current.current.tab, original)) confirm(apply);
         else apply();
       } catch {
         if (alive) {
@@ -254,6 +254,14 @@ export function useTablatureSession(
     song,
     dirty,
     dialog,
+    requestedSongPending: active && !!requestedId,
+    cancelRequestedSong: () => {
+      sessionRevision.current++;
+      navigation.setParams({
+        tablatureSongId: undefined,
+        tablatureRequest: undefined
+      });
+    },
     draftReady: workingCopy.ready,
     draftStatus: workingCopy.status,
     retryDraft: workingCopy.retry,

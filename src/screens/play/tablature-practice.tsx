@@ -31,7 +31,7 @@ import { TablatureBar, tablatureSystemLayout } from "./tablature-panel";
 import { useTablaturePosition } from "./use-tablature";
 import type { useTablature } from "./use-tablature";
 
-type Transport = ReturnType<typeof useTablature>;
+type Transport = Omit<ReturnType<typeof useTablature>, "commitEditorTab">;
 const sizes = [0.85, 1, 1.2, 1.4];
 
 /** Keep absolute ticks and include sustains in every system they cross. */
