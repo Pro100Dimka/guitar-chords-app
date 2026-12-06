@@ -1,4 +1,9 @@
-jest.mock("../src/locales", () => ({ t: String, langs: [], languages: [] }));
+jest.mock("../src/locales", () => ({
+  t: String,
+  langs: [],
+  languages: [],
+  languageName: String
+}));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: String, i18n: { language: "en" } })
 }));

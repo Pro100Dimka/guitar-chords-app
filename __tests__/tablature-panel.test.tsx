@@ -1479,17 +1479,19 @@ test("adjacent pitches at the same onset have distinct heads and share a stem", 
       <TablatureBar tab={tab} bar={0} tick={0} notation />
     );
   });
-  const event = screen!.root.findAllByType(G).find(
-    (node) => node.props.testID === "tab-rhythm-event-0-1-12"
-  )!;
-  const heads = event.findAllByType(Ellipse).filter(
-    (node) => node.props.transform?.startsWith("rotate")
-  );
+  const event = screen!.root
+    .findAllByType(G)
+    .find((node) => node.props.testID === "tab-rhythm-event-0-1-12")!;
+  const heads = event
+    .findAllByType(Ellipse)
+    .filter((node) => node.props.transform?.startsWith("rotate"));
   expect(heads).toHaveLength(2);
   expect(heads[0].props.cx).not.toEqual(heads[1].props.cx);
-  expect(event.findAllByType(Path).filter(
-    (node) => node.props.testID === "tab-rhythm-stem-0-1"
-  )).toHaveLength(1);
+  expect(
+    event
+      .findAllByType(Path)
+      .filter((node) => node.props.testID === "tab-rhythm-stem-0-1")
+  ).toHaveLength(1);
 });
 
 test("rhythm engraving preserves different voices and separates beams at beat boundaries", async () => {

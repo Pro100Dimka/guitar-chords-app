@@ -25,7 +25,12 @@ test("optional locale dictionaries retain keys and interpolation arguments", () 
   const source = strings(en);
   for (const load of Object.values(extraLocales)) {
     const translated = new Map(strings(load()));
-    // Newly added settings can use the English fallback until translated.
+    // Newly added settings and metronome strings can fall back to English.
+    for (const [key, template] of source) {
+      if (key.startsWith(".Metronome") && !translated.has(key)) {
+        translated.set(key, template);
+      }
+    }
     for (const key of [
       "GuitarHaptics",
       "GuitarFeel",

@@ -478,10 +478,10 @@
       "summary": "Tap or sweep the strings to play without a physical guitar.",
       "steps": [
         "Open Play and tap a chord. Tap a string for a single note or sweep across several strings for a strum. Both directions and multiple fingers work.",
-        "Tap + to add a chord to the sequence. Hold a chord to remove it.",
-        "Open Pattern, set BPM and tap a beat or an & cell to assign a chord change. A dot continues the previous chord. Press Play to loop the pattern while playing the strings yourself.",
-        "The metronome button works on its own. When enabled, Play starts it with the pattern; Pause stops both and remembers your choice. The fingering button chooses a chord shape. Tapping another chord changes it immediately without resetting the pulse.",
-        "Tap Tabs to open the tablature editor. Hold a bar to copy, cut or delete it. The three-dot button in Play opens the pattern; the metronome icon toggles the pulse."
+        "Tap + to add a chord or choose a scale for the list. Hold and drag a chord to change its position. Tap × to remove it.",
+        "Set the tempo with − and + and choose a time signature with the 4/4 button. Play loops the progression. The metronome icon toggles the pulse.",
+        "Use the arrows beside the diagram to browse fingerings for the selected chord.",
+        "Open Tabs and tap a note position. The input panel contains frets, durations, arrows and notation symbols. Switch between tabs, notation and the combined view above the score."
       ],
       "tip": "The microphone and internet are not needed. Leaving the screen or locking the phone stops playback.",
       "keywords": "virtual guitar play strings melody strum picking chords bpm"
