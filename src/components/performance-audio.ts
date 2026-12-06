@@ -30,6 +30,13 @@ async function unpackStroke(wave: string, active: () => boolean) {
   }
 }
 
+export interface ScheduledScoreNote {
+  key: string;
+  string: number;
+  atMs: number;
+  endMs: number;
+}
+
 export interface Take {
   path: string;
   date: number;
@@ -100,6 +107,19 @@ export const performanceAudio = {
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
+  scoreSchedulingSupported:
+    typeof native.scheduleScoreNotes === "function" &&
+    typeof native.cancelScoreNotes === "function" &&
+    typeof native.releaseScoreString === "function",
+  scheduleScoreNotes: (
+    session: number,
+    elapsedMs: number,
+    notes: ScheduledScoreNote[]
+  ): void => native.scheduleScoreNotes(session, elapsedMs, notes),
+  cancelScoreNotes: (session: number, keepAtMs: number[] = []): void =>
+    native.cancelScoreNotes(session, keepAtMs),
+  releaseScoreString: (session: number, string: number, atMs: number): void =>
+    native.releaseScoreString(session, string, atMs),
   prepareGuitarHaptics: () => native.prepareGuitarHaptics?.(),
   pluckGuitarString: (key: string, index: number) => {
     if (native.pluckGuitarString) native.pluckGuitarString(key, index);

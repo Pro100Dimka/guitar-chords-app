@@ -284,6 +284,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         if (failed) emit("error")
     }
     @ReactMethod @Synchronized fun stopPlayback() {
+        guitarMixer.stopScore()
         stopDrumGroove()
         val wasPlaying = player != null
         player?.release(); player = null
@@ -512,11 +513,43 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             promise.resolve(ready)
         } } catch (_: RejectedExecutionException) { promise.resolve(false) }
     }
+    @ReactMethod @Synchronized fun scheduleScoreNotes(session: Double, elapsedMs: Double, notes: ReadableArray) {
+        if (notes.size() > 256) return
+        if (!instrumentPlaybackActive || recorder != null || player != null) {
+            guitarMixer.cancelScoreNotes(session)
+            return
+        }
+        val batch = ArrayList<GuitarScoreNote>(notes.size())
+        for (index in 0 until notes.size()) {
+            try {
+                val item = notes.getMap(index) ?: continue
+                val bytes = guitarPcm[item.getString("key")] ?: continue
+                val string = item.getDouble("string")
+                if (string !in 0.0..5.0 || string % 1 != 0.0) continue
+                batch.add(GuitarScoreNote(string.toInt(), item.getDouble("atMs"), item.getDouble("endMs"), bytes))
+            } catch (_: RuntimeException) {
+                // An entry with a missing key or the wrong bridge type cannot sound.
+            }
+        }
+        guitarMixer.scheduleScoreNotes(session, elapsedMs, batch)
+    }
+
+    @ReactMethod @Synchronized fun cancelScoreNotes(session: Double, keepAtMs: ReadableArray?) {
+        val keep = if (keepAtMs == null) doubleArrayOf() else DoubleArray(minOf(6, keepAtMs.size())) { index ->
+            try { keepAtMs.getDouble(index) } catch (_: RuntimeException) { -1.0 }
+        }
+        guitarMixer.cancelScoreNotes(session, keep)
+    }
+
+    @ReactMethod @Synchronized fun releaseScoreString(session: Double, index: Int, atMs: Double) {
+        guitarMixer.releaseScoreString(session, index, atMs)
+    }
+
     @ReactMethod @Synchronized fun playGuitarString(key: String, index: Int) {
-        attackGuitarString(key, index, 0.22f, 0f)
+        attackGuitarString(key, index, GUITAR_STRING_VOLUME, 0f)
     }
     @ReactMethod @Synchronized fun pluckGuitarString(key: String, index: Int) {
-        attackGuitarString(key, index, 0.22f, 1f)
+        attackGuitarString(key, index, GUITAR_STRING_VOLUME, 1f)
     }
     @ReactMethod @Synchronized fun playDynamicGuitarString(key: String, index: Int, volume: Double, haptics: Double) {
         if (!volume.isFinite() || !haptics.isFinite()) return
@@ -537,7 +570,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         try {
             voice.setVolume(volume)
             guitarStrings[index] = voice
-            voice.play()
+            voice.playOnString(index)
         } catch (_: Exception) { guitarStrings.remove(index); voice.release(); return }
         if (intensity > 0f) guitarImpact(if (metronomeVoice) 0 else index, intensity)
         replenishGuitar(key, bytes)
@@ -633,6 +666,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } } catch (_: RejectedExecutionException) { preparingGuitars.remove(key) }
     }
     @ReactMethod @Synchronized fun stopGuitarString(index: Int) {
+        guitarMixer.stopString(index)
         if (index == 6) stopRecordedMetronome()
         fadeGuitar(guitarStrings.remove(index))
     }

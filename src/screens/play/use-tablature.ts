@@ -4,7 +4,10 @@ import {
   tabNoteExpression,
   warmGuitar
 } from "../../components/guitar-audio";
-import { performanceAudio } from "../../components/performance-audio";
+import {
+  performanceAudio,
+  type ScheduledScoreNote
+} from "../../components/performance-audio";
 import {
   playMetronomePulse,
   prepareMetronomeSounds,
@@ -71,6 +74,9 @@ const now = () => clock.performance.now();
 // Native sample caches hold 32 keys. Leave space for the six live strings.
 const WINDOW_KEYS = 12;
 const STARTUP_LOOKAHEAD_MS = 120;
+const SCORE_LOOKAHEAD_MS = 120;
+const MAX_QUEUED_NOTES = 128;
+let scoreSessionId = 0;
 const HISTORY_LIMIT = 50;
 const MAX_LATENESS_MS = 100;
 const atOrAfter = (indices: number[], position: number) => {
@@ -83,7 +89,9 @@ const atOrAfter = (indices: number[], position: number) => {
   }
   return low;
 };
+type ScoreVoice = { session: number; atMs: number };
 type NoteGate = {
+  voice?: ScoreVoice;
   timer: ReturnType<typeof setTimeout>;
   note: TabNote;
   end: number;
@@ -147,6 +155,9 @@ export class TablatureTransport {
   private ready = new Set<string>();
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
+  private scoreSession: { id: number; time: number } | undefined;
+  private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
+  private queuedUntil = 0;
   private undoStack: Tablature[] = [];
   private redoStack: Tablature[] = [];
   private recordOriginal: Tablature | undefined;
@@ -169,7 +180,7 @@ export class TablatureTransport {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  private update(patch: Partial<Snapshot>) {
+  private update(patch: Partial<Snapshot>, beforeNotify?: () => void) {
     this.state = { ...this.state, ...patch };
     this.state.practiceBpm =
       this.state.status === "recording" ||
@@ -181,6 +192,7 @@ export class TablatureTransport {
           : this.state.tab.tempo * this.state.speed;
     if (Object.keys(patch).some((key) => key !== "tick"))
       this.controls = this.state;
+    beforeNotify?.();
     this.listeners.forEach((listener) => listener());
   }
   private bounds(): TabRange {
@@ -274,6 +286,7 @@ export class TablatureTransport {
     this.preparedWindow = undefined;
     this.countInClock = undefined;
     stopMetronomeSounds(this.metronomeVoice);
+    this.cancelScoreQueue();
     this.clearGates();
     if (["playing", "preparing", "countingIn"].includes(this.state.status)) {
       for (let string = 0; string < 6; string++)
@@ -285,10 +298,130 @@ export class TablatureTransport {
     this.gates.forEach((gate) => clearTimeout(gate.timer));
     this.gates.clear();
   }
-  private scheduleRelease(note: TabNote, end: number) {
+  private cancelScoreQueue(position?: number) {
+    const keepAtMs: number[] = [];
+    const held: Pick<NoteGate, "note" | "end" | "voice">[] = [];
+    if (position === undefined) this.queued.clear();
+    else {
+      // The bridge and the output device can straddle an attack at a tempo
+      // change. Transfer only the exact currently sounding score voice to JS.
+      for (const [note, { end, voice }] of this.queued) {
+        if (note.tick > position) this.queued.delete(note);
+        else if (end > position && voice.session === this.scoreSession?.id) {
+          if (!keepAtMs.length) keepAtMs.push(-1, -1, -1, -1, -1, -1);
+          keepAtMs[note.string] = voice.atMs;
+          held.push({ note, end, voice });
+        }
+      }
+    }
+    if (this.scoreSession)
+      performanceAudio.cancelScoreNotes(this.scoreSession.id, keepAtMs);
+    this.scoreSession = undefined;
+    this.queuedUntil = 0;
+    return held;
+  }
+  private shortScoreGate(index: number, boundary: number) {
+    const { notes } = this.state.tab;
+    const note = notes[index];
+    const gate = this.gates.get(note.string);
+    if (
+      note.tie ||
+      note.techniques?.includes("letRing") ||
+      (gate && (!gate.voice || gate.end > note.tick))
+    )
+      return undefined;
+    const end = Math.min(
+      boundary,
+      tabTickEnd(note.tick, tabNoteDuration(note))
+    );
+    // Keep overlapping notes on one string with the existing voice/tie logic.
+    // A bounded scan also leaves unusually dense imported passages on that path.
+    for (
+      let next = index + 1;
+      next < notes.length && notes[next].tick < end;
+      next++
+    )
+      if (notes[next].string === note.string || next - index > 32)
+        return undefined;
+    return end;
+  }
+  private fillScoreQueue(position: number, boundary: number) {
+    if (!performanceAudio.scoreSchedulingSupported || position >= boundary)
+      return;
+    for (const [note, { end }] of this.queued) {
+      if (note.tick <= this.consumedTick && end <= position)
+        this.queued.delete(note);
+    }
+    const { notes } = this.state.tab;
+    let index = Math.max(this.cursor, this.queuedUntil);
+    while (index < notes.length && this.queued.has(notes[index])) index++;
+    const time = now();
+    const horizon = time + SCORE_LOOKAHEAD_MS;
+    if (
+      index >= notes.length ||
+      notes[index].tick >= boundary ||
+      this.timeAt(notes[index].tick) > horizon
+    )
+      return;
+    const latestDue = notes[this.noteOffset(position, true) - 1]?.tick;
+    const epoch = this.scoreSession?.time ?? time;
+    const events: ScheduledScoreNote[] = [];
+    const entries: { note: TabNote; end: number }[] = [];
+    const capacity = MAX_QUEUED_NOTES - this.queued.size;
+    while (index < notes.length && events.length < capacity) {
+      const tick = notes[index].tick;
+      if (tick >= boundary || (latestDue !== undefined && tick < latestDue))
+        break;
+      const attack = this.timeAt(tick);
+      if (attack > horizon || attack < time - MAX_LATENESS_MS) break;
+      const groupStart = index;
+      const group = this.noteOffset(tick, true);
+      if (events.length + group - index > capacity) break;
+      const groupOffset = events.length;
+      // Submit a simultaneous chord as a unit. A missing sample or an older
+      // JS release on the same string leaves the chord with the live transport.
+      for (; index < group; index++) {
+        const note = notes[index];
+        if (this.queued.has(note)) continue;
+        const end = this.shortScoreGate(index, boundary);
+        if (end === undefined) break;
+        const release = this.timeAt(end);
+        if (release <= time || release - attack > SCORE_LOOKAHEAD_MS) break;
+        const key = this.keyFor(note);
+        if (!this.ready.has(key)) break;
+        events.push({
+          key,
+          string: note.string,
+          atMs: Math.max(time, attack) - epoch,
+          endMs: release - epoch
+        });
+        entries.push({ note, end });
+      }
+      if (index < group) {
+        events.length = groupOffset;
+        entries.length = groupOffset;
+        index = groupStart;
+        break;
+      }
+    }
+    if (!events.length) return;
+    this.scoreSession ??= { id: ++scoreSessionId, time: epoch };
+    performanceAudio.scheduleScoreNotes(
+      this.scoreSession.id,
+      now() - epoch,
+      events
+    );
+    const session = this.scoreSession.id;
+    entries.forEach(({ note, end }, i) =>
+      this.queued.set(note, { end, voice: { session, atMs: events[i].atMs } })
+    );
+    this.queuedUntil = index;
+  }
+  private scheduleRelease(note: TabNote, end: number, voice?: ScoreVoice) {
     const previous = this.gates.get(note.string);
     if (previous) clearTimeout(previous.timer);
     const gate: NoteGate = {
+      voice,
       note,
       end,
       timer: setTimeout(
@@ -296,7 +429,13 @@ export class TablatureTransport {
           // A previous release must never stop a later attack on this string.
           if (this.gates.get(note.string) !== gate) return;
           this.gates.delete(note.string);
-          performanceAudio.stopGuitarString(note.string);
+          if (voice)
+            performanceAudio.releaseScoreString(
+              voice.session,
+              note.string,
+              voice.atMs
+            );
+          else performanceAudio.stopGuitarString(note.string);
         },
         Math.max(0, Math.ceil(this.timeAt(end) - now()))
       )
@@ -445,9 +584,16 @@ export class TablatureTransport {
       const position = this.scoreTick(performed);
       this.position = position;
       this.clock = { time, tick: position, performed };
-      const gates = [...this.gates.values()];
-      this.update({ ...patch, tick: Math.floor(position) });
-      gates.forEach((gate) => this.scheduleRelease(gate.note, gate.end));
+      const gates = [
+        ...this.gates.values(),
+        ...this.cancelScoreQueue(position)
+      ];
+      this.update({ ...patch, tick: Math.floor(position) }, () => {
+        gates.forEach((gate) =>
+          this.scheduleRelease(gate.note, gate.end, gate.voice)
+        );
+        this.primeScoreQueue(position);
+      });
       if (this.timer !== undefined) clearTimeout(this.timer);
       this.advance();
       return;
@@ -849,6 +995,21 @@ export class TablatureTransport {
       Math.min(25, Math.max(1, count.time + at + pulseMs - now()))
     );
   };
+  private primeScoreQueue(position: number) {
+    if (!performanceAudio.scoreSchedulingSupported) return;
+    const bounds = this.bounds();
+    const repeat = this.nextRepeat(bounds);
+    const boundary = repeat
+      ? (repeat.endBar + 1) * tabBarTicks(this.state.tab)
+      : bounds.end;
+    // A React subscriber may render synchronously as soon as Playing/BPM
+    // changes. Hand the reachable score window to audio before publishing.
+    try {
+      this.fillScoreQueue(position, boundary);
+    } catch {
+      this.fail();
+    }
+  }
   private startPlayback(position: number, time = now()) {
     if (this.state.practice.metronome) prepareMetronomeSounds();
     this.position = position;
@@ -857,8 +1018,18 @@ export class TablatureTransport {
       tick: position,
       performed: this.performanceTick(position)
     };
-    this.update({ status: "playing", countIn: null });
-    if (!this.restoreHeld(this.currentPosition(), position)) return;
+    this.update({ status: "playing", countIn: null }, () => {
+      if (
+        performanceAudio.scoreSchedulingSupported &&
+        !this.heldNotes(position).length
+      )
+        this.primeScoreQueue(position);
+    });
+    if (
+      this.state.status !== "playing" ||
+      !this.restoreHeld(this.currentPosition(), position)
+    )
+      return;
     this.advance();
   }
   private begin = async (position: number, countIn = false) => {
@@ -923,15 +1094,25 @@ export class TablatureTransport {
     await this.begin(this.position, true);
   };
   private soundUntil(position: number, end: number) {
+    try {
+      this.fillScoreQueue(position, end);
+    } catch {
+      this.fail();
+      return false;
+    }
     const { notes } = this.state.tab;
     // Discard missed events after a stalled JS frame instead of sounding a burst.
     const cutoff = position - MAX_LATENESS_MS * this.rate();
     if (this.cursor < notes.length && notes[this.cursor].tick < cutoff) {
       const next = this.noteOffset(Math.min(cutoff, end));
       if (next > this.cursor) {
+        if (
+          next - this.cursor > this.queued.size ||
+          notes.slice(this.cursor, next).some((note) => !this.queued.has(note))
+        )
+          this.completeLoop = false;
         this.cursor = next;
         this.consumedTick = notes[next - 1].tick;
-        this.completeLoop = false;
       }
     }
     const latestDue = new Map<number, number>();
@@ -957,18 +1138,28 @@ export class TablatureTransport {
           latestDue.get(note.string) === note.tick &&
           Math.min(tabNoteEnd(this.state.tab, note), end) > position
       );
-      if (current.length !== group.length) this.completeLoop = false;
+      if (
+        current.length !== group.length &&
+        group.some((note) => !this.queued.has(note) && !current.includes(note))
+      )
+        this.completeLoop = false;
       if (!current.length) {
         this.consumedTick = first.tick;
         continue;
       }
-      if (current.some((note) => !this.ready.has(this.keyFor(note)))) {
+      if (
+        current.some(
+          (note) => !this.queued.has(note) && !this.ready.has(this.keyFor(note))
+        )
+      ) {
         if (sounded.length) this.onNotes(sounded);
         void this.begin(first.tick);
         return false;
       }
       try {
-        current.forEach((note) => this.sound(note, position, end));
+        current.forEach((note) => {
+          if (!this.queued.has(note)) this.sound(note, position, end);
+        });
       } catch {
         this.fail();
         return false;
@@ -979,19 +1170,23 @@ export class TablatureTransport {
     if (sounded.length) this.onNotes(sounded);
     return true;
   }
-  private advance = () => {
-    if (!this.active || this.state.status !== "playing") return;
-    const bounds = this.bounds();
-    let position = this.currentPosition();
+  private nextRepeat(bounds: TabRange) {
     const barTicks = tabBarTicks(this.state.tab);
-    const repeat = this.state.tab.repeats?.find(
+    return this.state.tab.repeats?.find(
       ({ startBar, endBar }) =>
         !this.playedRepeats.has(startBar) &&
         startBar * barTicks >= bounds.start &&
         (endBar + 1) * barTicks <= bounds.end &&
         this.clock.tick < (endBar + 1) * barTicks
     );
-    const boundary = repeat ? (repeat.endBar + 1) * barTicks : bounds.end;
+  }
+  private advance = () => {
+    if (!this.active || this.state.status !== "playing") return;
+    const bounds = this.bounds();
+    let position = this.currentPosition();
+    const barTicks = tabBarTicks(this.state.tab);
+    const repeat = this.nextRepeat(bounds);
+    let boundary = repeat ? (repeat.endBar + 1) * barTicks : bounds.end;
     if (!this.soundUntil(position, boundary)) return;
     if (repeat && position >= boundary) {
       this.playedRepeats.add(repeat.startBar);
@@ -1027,6 +1222,7 @@ export class TablatureTransport {
       this.cursor = this.noteOffset(bounds.start);
       this.consumedTick = bounds.start - 1;
       this.lastClickTick = bounds.start - 1 / 960;
+      this.cancelScoreQueue();
       this.clearGates();
       for (let string = 0; string < 6; string++)
         performanceAudio.stopGuitarString(string);
@@ -1051,7 +1247,9 @@ export class TablatureTransport {
       this.clock = { time, tick: position, performed };
       this.position = position;
       if (!this.restoreHeld(position, bounds.start)) return;
-      if (!this.soundUntil(position, bounds.end)) return;
+      const nextRepeat = this.nextRepeat(bounds);
+      boundary = nextRepeat ? (nextRepeat.endBar + 1) * barTicks : bounds.end;
+      if (!this.soundUntil(position, boundary)) return;
       if (!this.clickUntil(position, bounds.end)) return;
     }
     this.position = position;

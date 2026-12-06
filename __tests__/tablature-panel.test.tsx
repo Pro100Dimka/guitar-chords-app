@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
-  FlatList,
+  VirtualizedList,
   Modal,
   StyleSheet,
   useWindowDimensions,
@@ -1312,8 +1312,8 @@ test("sustained notes and rests remain visible and selectable in subsequent bars
 });
 
 test.each([undefined, 2])(
-  "a reattacked string stops the old note on later staves (editorBars %s)",
-  async (editorBars) => {
+  "a reattacked string stops the old note on later staves (scoreBars %s)",
+  async (scoreBars) => {
     const tab = normalizeTablature({
       ...emptyTablature(80, 6, 8),
       notes: [
@@ -1326,7 +1326,7 @@ test.each([undefined, 2])(
         <TablatureBar
           tab={tab}
           bar={1}
-          editorBars={editorBars}
+          scoreBars={scoreBars}
           tick={72}
           onNote={jest.fn()}
         />
@@ -1443,7 +1443,7 @@ test("a keypad edit validates the entire score once and participates in undo and
 
 test("typing a fret preserves the neighboring staff and the current scroll position", async () => {
   const scroll = jest
-    .spyOn(FlatList.prototype, "scrollToIndex")
+    .spyOn(VirtualizedList.prototype, "scrollToIndex")
     .mockImplementation(() => {});
   try {
     const tab = normalizeTablature({
@@ -1532,7 +1532,11 @@ test.each([true, false])(
         .findAllByType(View)
         .map((node) => StyleSheet.flatten(node.props.style))
         .filter((style) => style?.height === "100%" && style.width);
-      const cell = cells[0].width;
+      const labelWidth = (28 + (notation ? 18 : 0)) * scale;
+      const cell = (391 - labelWidth) / 4;
+      expect(cells.map((item) => [item.start, item.width])).toEqual(
+        string < 3 ? [] : [[string === 3 ? 2 * cell : 0, cell]]
+      );
       const wires = row
         .findAllByType(View)
         .filter((node) => node.props.pointerEvents === "none")
@@ -2161,7 +2165,7 @@ test("clock updates inside a column move the playhead without rebuilding the str
 
 test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
   const scroll = jest
-    .spyOn(FlatList.prototype, "scrollToIndex")
+    .spyOn(VirtualizedList.prototype, "scrollToIndex")
     .mockImplementation(() => {});
   try {
     let position = 0;
@@ -2394,9 +2398,14 @@ test("bar delete shifts later music and the final bar remains editable", async (
 test("the editor exposes all bars vertically without a pager or horizontal scrolling", async () => {
   const tab = { ...example, barCount: 40 };
   await editable(tab);
-  const { FlatList, ScrollView } = require("react-native");
-  const list = screen!.root.findByType(FlatList);
-  expect(list.props.data.at(-1).bar).toBe(39);
+  const { VirtualizedList, ScrollView } = require("react-native");
+  const list = screen!.root.findByType(VirtualizedList);
+  expect(
+    list.props.getItem(
+      list.props.data,
+      list.props.getItemCount(list.props.data) - 1
+    ).bar
+  ).toBe(39);
   expect(button(screen!, "TabNextBar")).toBeUndefined();
   expect(button(screen!, "TabShowKeypad")).toBeUndefined();
   expect(

@@ -16,6 +16,28 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
     private var guitarFadeGeneration: UInt64 = 0
     private var guitarFades: [ObjectIdentifier: UInt64] = [:]
+    // These voices and deadlines belong to the serial audio control queue.
+    private var scoreSession = 0.0
+    private var canceledScoreThrough = 0.0
+    private var scoreAnchor: (time: DispatchTime, elapsedMs: Double)?
+    private var scoreSerial: UInt64 = 0
+    private var scoreGates: [Int: (session: Double, atMs: Double, token: UInt64, handedOff: Bool)] = [:]
+    private struct ScoreAttack {
+        let atMs: Double
+        let key: String
+        let primary: AVAudioPlayer
+        let alternate: AVAudioPlayer?
+        let end: DispatchTime
+    }
+    private struct ScoreEvent {
+        let time: DispatchTime
+        let token: UInt64
+        let index: Int
+        let attack: ScoreAttack?
+    }
+    private var scoreEvents: [ScoreEvent] = []
+    private var scoreTimer: DispatchSourceTimer?
+    private var scoreDeadline: DispatchTime?
     private var drumGroove: AVAudioPlayer?
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
@@ -128,7 +150,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         applicationActive = UIApplication.shared.applicationState == .active
         filesWorker.async { [weak self] in try? self?.reconcileRecordings() }
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.control.async { [weak self] in self?.applicationActive = false }
+            self?.control.async { [weak self] in
+                guard let self else { return }
+                self.applicationActive = false
+                for index in Array(self.scoreGates.keys) { self.stopGuitarString(index) }
+                self.discardScoreSchedule()
+            }
         })
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.control.async { [weak self] in
@@ -400,6 +427,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { stopPlayback(); reject("PLAYBACK_FAILED", "Could not play recording", error) }
     }
     @objc func stopPlayback() {
+        discardScoreSchedule()
+        scoreGates.removeAll()
         stopDrumGroove()
         let wasPlaying = player != nil
         player?.stop(); player = nil
@@ -619,6 +648,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { cue = nil }
     }
     @objc func stopGuitarString(_ index: Int) {
+        scoreGates.removeValue(forKey: index)
         fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02)
     }
     private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval) {
@@ -637,6 +667,102 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             voice.pause()
         }
     }
+    private func discardScoreSchedule() {
+        scoreAnchor = nil
+        scoreTimer?.cancel()
+        scoreTimer = nil
+        scoreDeadline = nil
+        scoreEvents.removeAll()
+    }
+    @objc func cancelScoreNotes(_ session: Double, keepAtMs: [NSNumber]) {
+        guard (1...9e15).contains(session), session.rounded() == session else { return }
+        canceledScoreThrough = max(canceledScoreThrough, session)
+        guard session == scoreSession else { return }
+        discardScoreSchedule()
+        // Only the exact attack retained by the JS transport acquires its new
+        // musical release. The native and JS clocks can straddle a string change.
+        for (index, owner) in scoreGates where owner.session == session {
+            if keepAtMs.indices.contains(index), keepAtMs[index].doubleValue == owner.atMs {
+                scoreGates[index]?.handedOff = true
+            } else {
+                stopGuitarString(index)
+            }
+        }
+    }
+    @objc func releaseScoreString(_ session: Double, string: Int, atMs: Double) {
+        guard let owner = scoreGates[string], owner.handedOff, owner.session == session, owner.atMs == atMs else { return }
+        stopGuitarString(string)
+    }
+    @objc func scheduleScoreNotes(_ session: Double, elapsedMs: Double, notes: [[String: Any]]) {
+        guard (1...9e15).contains(session), session.rounded() == session, session >= scoreSession,
+              (0...9e10).contains(elapsedMs), notes.count <= 256 else { return }
+        guard canPlayInstrument, recorder == nil, player == nil else {
+            cancelScoreNotes(session, keepAtMs: [])
+            return
+        }
+        let received = DispatchTime.now()
+        if session > scoreSession {
+            guard session > canceledScoreThrough else { return }
+            if scoreAnchor != nil { cancelScoreNotes(scoreSession, keepAtMs: []) }
+            scoreSession = session
+            scoreAnchor = (received, elapsedMs)
+        }
+        // A canceled session cannot be reopened by an older bridge call.
+        guard let anchor = scoreAnchor else { return }
+        let positionMs = anchor.elapsedMs + Double(received.uptimeNanoseconds - anchor.time.uptimeNanoseconds) / 1_000_000
+        for note in notes {
+            guard scoreEvents.count <= 510, let key = note["key"] as? String, key.utf8.count <= 256,
+                  let index = note["string"] as? Int, (0..<6).contains(index),
+                  let at = note["atMs"] as? Double, let end = note["endMs"] as? Double,
+                  at.isFinite, at >= 0, end.isFinite, end > at, end - at <= 250,
+                  at - positionMs <= 250, end > positionMs,
+                  let primary = preparedStrings[key] else { continue }
+            // Keep the accepted sample alive even if preload evicts its key before the attack.
+            scoreSerial &+= 1
+            let token = scoreSerial
+            let release = received + (end - positionMs) / 1000
+            let attack = ScoreAttack(atMs: at, key: key, primary: primary, alternate: preparedAlternates[key], end: release)
+            let due = received + max(0, at - positionMs) / 1000
+            scoreEvents.append(ScoreEvent(time: due, token: token, index: index, attack: attack))
+            scoreEvents.append(ScoreEvent(time: release, token: token, index: index, attack: nil))
+        }
+        scoreEvents.sort { $0.time == $1.time ? $0.token > $1.token : $0.time > $1.time }
+        drainScoreEvents()
+    }
+    private func drainScoreEvents() {
+        while let event = scoreEvents.last, event.time <= DispatchTime.now() {
+            scoreEvents.removeLast()
+            if let attack = event.attack {
+                guard DispatchTime.now() < attack.end else { continue }
+                attackGuitarString(attack.key, index: event.index, volume: 0.22, intensity: 0,
+                                  scheduled: attack, token: event.token)
+            } else if scoreGates[event.index]?.token == event.token {
+                stopGuitarString(event.index)
+            }
+        }
+        guard let deadline = scoreEvents.last?.time else {
+            scoreTimer?.cancel()
+            scoreTimer = nil
+            scoreDeadline = nil
+            return
+        }
+        guard deadline != scoreDeadline else { return }
+        scoreDeadline = deadline
+        // One native timer drives the entire batch. Limit wakeup coalescing to a
+        // fraction of a short note, including when JS submits it 120 ms ahead.
+        if let timer = scoreTimer {
+            timer.schedule(deadline: deadline, leeway: .microseconds(200))
+        } else {
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: control)
+            timer.setEventHandler { [weak self] in
+                self?.scoreDeadline = nil
+                self?.drainScoreEvents()
+            }
+            scoreTimer = timer
+            timer.schedule(deadline: deadline, leeway: .microseconds(200))
+            timer.resume()
+        }
+    }
     @objc func playGuitarString(_ key: String, index: Int) {
         attackGuitarString(key, index: index, volume: 0.22, intensity: 0)
     }
@@ -648,10 +774,11 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         attackGuitarString(key, index: index, volume: Float(max(0, min(1, volume))),
                            intensity: Float(max(0, min(1, haptics))))
     }
-    private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float) {
+    private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float,
+                                   scheduled: ScoreAttack? = nil, token: UInt64? = nil) {
         let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
         guard canPlayInstrument, recorder == nil, (0..<6).contains(index) || metronomeVoice,
-              let primary = preparedStrings[key] else { return }
+              let primary = preparedStrings[key] ?? scheduled?.primary else { return }
         func available(_ candidate: AVAudioPlayer) -> Bool {
             if cue === candidate {
                 if candidate.isPlaying { return false }
@@ -660,12 +787,15 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             if let owner = guitarStrings.first(where: { $0.key != index && $0.value === candidate }) {
                 if candidate.isPlaying { return false }
                 guitarStrings.removeValue(forKey: owner.key)
+                scoreGates.removeValue(forKey: owner.key)
             }
             return true
         }
-        let alternate = preparedAlternates[key]
+        let alternate = preparedAlternates[key] ?? scheduled?.alternate
         let audio: AVAudioPlayer
-        if available(primary) { audio = primary }
+        if preparedStrings[key] == nil, guitarStrings[index] === primary,
+           let alternate, available(alternate) { audio = alternate }
+        else if available(primary) { audio = primary }
         else if let alternate, available(alternate) { audio = alternate }
         else if let data = primary.data, let extra = try? AVAudioPlayer(data: data) {
             // Both prepared players belong to other sounding strings or a cue.
@@ -682,6 +812,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 stringSessionActive = true
             } catch { return }
         }
+        scoreGates.removeValue(forKey: index)
         let previous = guitarStrings[index]
         if previous === audio {
             audio.pause()
@@ -706,9 +837,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             stringSessionActive = started
         }
         guard started else { guitarStrings.removeValue(forKey: index); return }
+        if let scheduled, let token { scoreGates[index] = (scoreSession, scheduled.atMs, token, false) }
         // Alternate on every attack so a repeated pluck can start at once while
         // its predecessor finishes its release. Paused players stay prepared.
-        if audio === primary, let alternate {
+        if preparedStrings[key] === primary, audio === primary, let alternate {
             preparedStrings[key] = alternate; preparedAlternates[key] = audio
         }
         if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }

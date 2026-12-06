@@ -120,6 +120,13 @@ const SongDetail: React.FC = () => {
         : null,
     [preferences.tablature, song]
   );
+  const scoreWidth = screenWidth - insets.left - insets.right - 40;
+  const scoreBarTicks = savedTabPreview ? tabBarTicks(savedTabPreview) : 0;
+  const scoreBars = useMemo(
+    () =>
+      savedTabPreview ? tablatureLength(savedTabPreview) / scoreBarTicks : 0,
+    [savedTabPreview, scoreBarTicks]
+  );
   const savedTabRows = useMemo(
     () =>
       savedTabPreview
@@ -548,6 +555,10 @@ const SongDetail: React.FC = () => {
     },
     [preferences.playOnLineSelect, startAccompaniment]
   );
+  const seekScore = useCallback(
+    (tick: number) => selectPlaybackLine(Math.floor(tick / scoreBarTicks)),
+    [selectPlaybackLine, scoreBarTicks]
+  );
   const content = useMemo(() => {
     let offset = 0,
       groupIndex = 0;
@@ -812,21 +823,16 @@ const SongDetail: React.FC = () => {
               renderItem={({ item }) => (
                 <TablatureBar
                   tab={savedTabPreview}
+                  scoreBars={scoreBars}
+                  initialWidth={scoreWidth}
                   bar={item.bar}
-                  barCount={
-                    Math.ceil(item.end / tabBarTicks(savedTabPreview)) -
-                    item.bar
-                  }
+                  barCount={Math.ceil(item.end / scoreBarTicks) - item.bar}
                   fromTick={item.start}
                   toTick={item.end}
                   readOnly
                   notation
                   tick={-1}
-                  onSeek={(at) =>
-                    selectPlaybackLine(
-                      Math.floor(at / tabBarTicks(savedTabPreview))
-                    )
-                  }
+                  onSeek={seekScore}
                 />
               )}
             />

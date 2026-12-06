@@ -31,8 +31,12 @@ def main():
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
-    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar"])
+    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString"])
     production += "\n" + method(source, "attackGuitarString", "private")
+    production += "\n" + method(source, "drainScoreEvents", "private")
+    production += "\n" + method(source, "discardScoreSchedule", "private")
+    score_state = source[source.index("    private var scoreSession"):source.index("    private var drumGroove")]
+    production += "\n" + score_state.replace("private struct ScoreAttack", "struct ScoreAttack")
     if "private func fadeGuitar(" in source:
         production += "\n" + method(source, "fadeGuitar", "private")
     production += "\n" + method(source, "clearMetronomeBeats", "private")
@@ -48,8 +52,10 @@ typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
 let AVAudioSessionInterruptionTypeKey = "type"
 let AVAudioSessionInterruptionWasSuspendedKey = "suspended"
 
-struct DispatchTime {
+struct DispatchTime: Comparable {
     let seconds: Double
+    var uptimeNanoseconds: UInt64 { UInt64((seconds * 1_000_000_000).rounded()) }
+    static func < (left: DispatchTime, right: DispatchTime) -> Bool { left.seconds < right.seconds }
     static func now() -> DispatchTime { DispatchTime(seconds: DispatchQueue.clock) }
     static func + (time: DispatchTime, delay: Double) -> DispatchTime {
         DispatchTime(seconds: time.seconds + delay)
@@ -72,13 +78,14 @@ final class DispatchQueue {
             work.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
             guard let first = work.first, first.0 <= end else { break }
             work.removeFirst()
-            time = first.0
+            time = max(time, first.0)
             Self.clock = time
             async(execute: first.2)
         }
         time = end
         Self.clock = time
     }
+    func stall(_ seconds: Double) { time += seconds; Self.clock = time }
     func async(execute: () -> Void) {
         let previous = Self.current
         Self.current = self
@@ -86,6 +93,37 @@ final class DispatchQueue {
         execute()
     }
     func reset() { work.removeAll(); time = 0; Self.clock = 0 }
+}
+enum DispatchTimeInterval { case microseconds(Int) }
+enum DispatchSource {
+    enum TimerFlags { case strict }
+    static func makeTimerSource(flags: TimerFlags, queue: DispatchQueue) -> DispatchSourceTimer {
+        DispatchSourceTimer(queue)
+    }
+}
+final class DispatchSourceTimer {
+    let queue: DispatchQueue
+    var generation = 0
+    var running = false
+    var deadline: DispatchTime?
+    var handler: (() -> Void)?
+    init(_ queue: DispatchQueue) { self.queue = queue }
+    func setEventHandler(handler: @escaping () -> Void) { self.handler = handler }
+    func schedule(deadline: DispatchTime, leeway: DispatchTimeInterval) {
+        self.deadline = deadline
+        enqueue()
+    }
+    func resume() { running = true; enqueue() }
+    func cancel() { running = false; generation += 1; handler = nil }
+    func enqueue() {
+        guard running, let deadline else { return }
+        generation += 1
+        let token = generation
+        queue.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.running && self.generation == token else { return }
+            self.handler?()
+        }
+    }
 }
 final class AVAudioPlayer {
     init() {}
@@ -99,6 +137,7 @@ final class AVAudioPlayer {
     var volume: Float = 1
     var isPlaying = false
     var plays = 0
+    var attackTimes: [Double] = []
     var stops = 0
     var fades: [(Float, Double)] = []
     var pendingFade: Float?
@@ -111,6 +150,7 @@ final class AVAudioPlayer {
     }
     @discardableResult func play() -> Bool {
         if !prepared { coldStarts += 1; prepared = true }
+        attackTimes.append(DispatchQueue.clock)
         plays += 1; isPlaying = true; return true
     }
     func pause() { pauses += 1; isPlaying = false }
@@ -304,6 +344,131 @@ do {
     player.control.advance(0.025)
     precondition(cue.isPlaying && string.isPlaying && cue.plays == 1 && string.plays == 12)
 }
+// Two batches share a native monotonic timeline, including same-string
+// 128th notes and simultaneous voices. JS sends no commands in between attacks.
+func score(_ key: String, _ string: Int, _ at: Double, _ end: Double) -> [String: Any] {
+    ["key": key, "string": string, "atMs": at, "endMs": end]
+}
+do {
+    let (player, first, second) = fresh()
+    let stepMs = 9.375
+    let phrase = (0..<32).map { index in
+        score("first", 2, Double(index) * stepMs, Double(index + 1) * stepMs)
+    }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: Array(phrase.prefix(16)) + [score("second", 5, 0, 100)])
+    player.control.advance(0.10)
+    // Simulate another bridge delivery with stale JS elapsed time. Its notes
+    // must retain the epoch established by the first batch.
+    player.scheduleScoreNotes(1, elapsedMs: 85, notes: Array(phrase.suffix(16)))
+    player.control.advance(0.25)
+    precondition(first.plays == 32 && second.plays == 1)
+    for (i, time) in first.attackTimes.enumerated() {
+        precondition(abs(time * 1000 - Double(i) * stepMs) < 0.001)
+    }
+    precondition(!first.isPlaying && !second.isPlaying && player.guitarStrings.isEmpty)
+}
+// An accepted attack retains its sample through LRU eviction. A live attack
+// then takes over that string, even when it reuses exactly the same player.
+do {
+    let (player, first, _) = fresh()
+    player.scheduleScoreNotes(4, elapsedMs: 220, notes: [score("first", 1, 230, 265)])
+    player.preparedStrings.removeValue(forKey: "first")
+    player.control.advance(0.016)
+    precondition(first.plays == 1)
+    player.preparedStrings["first"] = first
+    player.playGuitarString("first", index: 1)
+    player.control.advance(0.10)
+    precondition(first.plays == 2 && first.isPlaying && player.guitarStrings[1] === first)
+}
+// A speed rebase keeps the sounding voice. Stale releases, pending attacks,
+// and delayed bridge calls from canceled sessions cannot take ownership.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(10, elapsedMs: 0, notes: [score("first", 0, 0, 60), score("second", 0, 80, 100)])
+    player.control.advance(0.025)
+    player.cancelScoreNotes(10, keepAtMs: [0, -1, -1, -1, -1, -1])
+    player.scheduleScoreNotes(10, elapsedMs: 25, notes: [score("second", 0, 30, 45)])
+    player.control.advance(0.09)
+    precondition(first.plays == 1 && first.isPlaying && second.plays == 0)
+    player.scheduleScoreNotes(11, elapsedMs: 0, notes: [score("second", 0, 15, 65)])
+    player.cancelScoreNotes(10, keepAtMs: [])
+    player.control.advance(0.035)
+    precondition(second.plays == 1 && second.isPlaying)
+    player.stopPlayback()
+    player.scheduleScoreNotes(11, elapsedMs: 35, notes: [score("second", 0, 36, 60)])
+    player.control.advance(0.20)
+    precondition(second.plays == 1 && !second.isPlaying && player.guitarStrings.isEmpty)
+}
+// When the native clock advanced to the successor on a string, or JS has
+// already passed a different gate, drop its release and silence only its voice.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [
+        score("first", 2, 0, 20), score("second", 2, 20, 90)
+    ])
+    player.control.advance(0.025)
+    precondition(second.plays == 1 && second.isPlaying)
+    player.cancelScoreNotes(1, keepAtMs: [-1, -1, 0, -1, -1, -1])
+    player.control.advance(0.030)
+    precondition(!first.isPlaying && !second.isPlaying && player.guitarStrings.isEmpty)
+    player.scheduleScoreNotes(2, elapsedMs: 0, notes: [score("first", 2, 0, 100)])
+    player.cancelScoreNotes(2, keepAtMs: [])
+    player.control.advance(0.030)
+    precondition(!first.isPlaying && player.guitarStrings.isEmpty)
+}
+// A transferred gate remains trackable through a new session on another string.
+// Its delayed JS release must ignore a replacement score or live attack.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(20, elapsedMs: 0, notes: [score("first", 1, 0, 60)])
+    player.releaseScoreString(20, string: 1, atMs: 0)
+    precondition(player.guitarStrings[1] === first)
+    player.cancelScoreNotes(20, keepAtMs: [-1, 0, -1, -1, -1, -1])
+    player.scheduleScoreNotes(21, elapsedMs: 0, notes: [score("second", 5, 0, 100)])
+    player.cancelScoreNotes(22, keepAtMs: []) // Future cancellation cannot cut either string.
+    player.control.advance(0.070)
+    precondition(first.isPlaying && second.isPlaying)
+    player.releaseScoreString(20, string: 1, atMs: 0)
+    player.control.advance(0.025)
+    precondition(!first.isPlaying && second.isPlaying)
+    player.scheduleScoreNotes(22, elapsedMs: 0, notes: [score("first", 1, 0, 120)])
+    player.control.advance(0.015)
+    precondition(first.plays == 1)
+    player.scheduleScoreNotes(23, elapsedMs: 0, notes: [score("first", 1, 0, 80)])
+    player.cancelScoreNotes(23, keepAtMs: [-1, 0, -1, -1, -1, -1])
+    player.scheduleScoreNotes(24, elapsedMs: 0, notes: [score("second", 1, 0, 80)])
+    player.releaseScoreString(23, string: 1, atMs: 0)
+    precondition(second.isPlaying && player.guitarStrings[1] === second)
+    player.cancelScoreNotes(24, keepAtMs: [-1, 0, -1, -1, -1, -1])
+    player.playGuitarString("first", index: 1)
+    player.releaseScoreString(24, string: 1, atMs: 0)
+    player.control.advance(0.025)
+    precondition(first.isPlaying && player.guitarStrings[1] === first)
+}
+// If even the native control queue was suspended, advance to the one
+// still-sounding gate without replaying a burst of expired attacks.
+do {
+    let (player, first, _) = fresh()
+    let notes = (1...9).map { i in score("first", 3, Double(i * 10), Double(i * 10 + 8)) }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: notes)
+    player.control.stall(0.084)
+    player.control.advance(0.040)
+    precondition(first.attackTimes.count == 2)
+    precondition(abs(first.attackTimes[0] - 0.084) < 0.00001 && abs(first.attackTimes[1] - 0.090) < 0.00001)
+    precondition(!first.isPlaying && player.guitarStrings.isEmpty)
+}
+// Refuse expired notes, invalid voices and unbounded scheduling requests.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(1, elapsedMs: 200, notes: [
+        score("first", 0, 80, 180), score("first", -1, 210, 225),
+        score("first", 2, 600, 620), score("first", 2, 200, 490),
+        score("missing", 0, 210, 220), score("first", 2, .nan, 215),
+        score("second", 5, 180, 220)
+    ])
+    player.control.advance(0.50)
+    precondition(first.plays == 0 && second.plays == 1 && !second.isPlaying)
+}
 // Each physical string remains independent.
 do {
     let (player, first, second) = fresh()
@@ -451,7 +616,7 @@ do {
     player.playPreparedGuitar("chord")
     precondition(ready && player.cue?.plays == 1)
 }
-print("Production Swift performance checks passed: short attacks, stale releases, retriggers, voice/click ownership and capture/session/foreground/interruption guards.")
+print("Production Swift performance checks passed: native score clock, 32 fast attacks, cancellation, short attacks, stale releases, retriggers, voice/click ownership and capture/session/foreground/interruption guards.")
 print("Deterministic audio doubles only; no hardware playback or latency was measured.")
 '''
     with tempfile.TemporaryDirectory(prefix="guitar-performance-", dir=os.environ.get("TMPDIR")) as directory:

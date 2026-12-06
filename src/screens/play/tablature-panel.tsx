@@ -7,7 +7,7 @@ import React, {
   useState
 } from "react";
 import {
-  FlatList,
+  VirtualizedList,
   type GestureResponderEvent,
   Modal,
   Pressable,
@@ -44,6 +44,7 @@ import {
   Tablature,
   tablatureLength
 } from "../../components/tablature";
+import { indexStaffRows, type StaffRow } from "./tablature-rows";
 import type { TabKey } from "../../components/tablature";
 import {
   accidentalAlter,
@@ -1074,7 +1075,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     };
   }, [tab.notes, tab.rests, start, barTicks, staffEnd]);
   const columns = useMemo(() => {
-    const step = editable ? grid : beatTicks;
+    const step = Math.max(1, Math.round((editable ? grid : beatTicks) * 960));
     const times = new Set([start]);
     for (
       let barStart = bar * barTicks;
@@ -1082,13 +1083,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
       barStart += barTicks
     ) {
       const first =
-        barStart + Math.max(0, Math.ceil((start - barStart) / step)) * step;
+        barStart * 960 +
+        Math.max(0, Math.ceil(Math.round((start - barStart) * 960) / step)) *
+          step;
       for (
         let at = first;
-        at < Math.min(staffEnd, barStart + barTicks);
+        at < Math.round(Math.min(staffEnd, barStart + barTicks) * 960);
         at += step
       )
-        times.add(at);
+        times.add(at / 960);
     }
     eventTimes.forEach((tick) => times.add(tick));
     if (editable)
@@ -1973,181 +1976,184 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         onRelease={releaseCell}
                       />
                     );
+                  // In reading mode blank paper has no touch or accessibility target.
+                  // Position the sounding frets directly on their original columns.
+                  if (!note) return null;
                   const highlighted = isScorePositionSelected(
                     position,
                     selectedTick,
                     selectedRange
                   );
-                  const symbol = note
-                    ? tabNoteSymbols({
-                        ...note,
-                        techniques: note.techniques?.filter(
-                          (technique) => !lineTechniques.includes(technique)
-                        )
-                      })
-                    : "";
+                  const symbol = tabNoteSymbols({
+                    ...note,
+                    techniques: note.techniques?.filter(
+                      (technique) => !lineTechniques.includes(technique)
+                    )
+                  });
                   return (
                     <View
                       key={position}
-                      style={[styles.cell, { width: cellWidth }]}
+                      style={[
+                        styles.cell,
+                        { width: cellWidth },
+                        !editable && styles.readingCell,
+                        !editable && { start: index * cellWidth }
+                      ]}
                     >
-                      {note ? (
-                        <NoteTarget
-                          accessible
-                          accessibilityRole={
-                            readOnly && !onSeek ? "text" : "button"
-                          }
-                          accessibilityLabel={`${continued ? `${t("TabContinuation")}, ` : ""}${t(
-                            "TabNoteDescription",
-                            {
-                              string: 6 - string,
-                              fret: note.fret,
-                              bar: Math.floor(note.tick / barTicks) + 1,
-                              beat: Number(
-                                (
-                                  1 +
-                                  (note.tick % barTicks) / beatTicks
-                                ).toFixed(2)
+                      <NoteTarget
+                        accessible
+                        accessibilityRole={
+                          readOnly && !onSeek ? "text" : "button"
+                        }
+                        accessibilityLabel={`${continued ? `${t("TabContinuation")}, ` : ""}${t(
+                          "TabNoteDescription",
+                          {
+                            string: 6 - string,
+                            fret: note.fret,
+                            bar: Math.floor(note.tick / barTicks) + 1,
+                            beat: Number(
+                              (1 + (note.tick % barTicks) / beatTicks).toFixed(
+                                2
                               )
-                            }
-                          )}, ${t("TabDurationValue", { duration: durationLabel(tabNoteDuration(note)) })}`}
-                          accessibilityState={
-                            readOnly
-                              ? undefined
-                              : {
-                                  selected: chosen,
-                                  disabled: disabled || !onNote
-                                }
-                          }
-                          disabled={disabled || (readOnly ? !onSeek : !onNote)}
-                          onPress={
-                            readOnly
-                              ? onSeek
-                                ? () => onSeek(position)
-                                : undefined
-                              : () => pressNote(note)
-                          }
-                          onLongPress={
-                            readOnly
-                              ? undefined
-                              : (event) =>
-                                  onNoteLongPress
-                                    ? onNoteLongPress(note, touchPoint(event))
-                                    : beginRange(
-                                        position,
-                                        tabNoteDuration(note),
-                                        true
-                                      )
-                          }
-                          onTouchMove={(event) =>
-                            moveCursor(
-                              event.nativeEvent.pageX,
-                              event.nativeEvent.pageY
                             )
                           }
-                          onPressOut={() => {
-                            cursorDrag.current = null;
-                          }}
+                        )}, ${t("TabDurationValue", { duration: durationLabel(tabNoteDuration(note)) })}`}
+                        accessibilityState={
+                          readOnly
+                            ? undefined
+                            : {
+                                selected: chosen,
+                                disabled: disabled || !onNote
+                              }
+                        }
+                        disabled={disabled || (readOnly ? !onSeek : !onNote)}
+                        onPress={
+                          readOnly
+                            ? onSeek
+                              ? () => onSeek(position)
+                              : undefined
+                            : () => pressNote(note)
+                        }
+                        onLongPress={
+                          readOnly
+                            ? undefined
+                            : (event) =>
+                                onNoteLongPress
+                                  ? onNoteLongPress(note, touchPoint(event))
+                                  : beginRange(
+                                      position,
+                                      tabNoteDuration(note),
+                                      true
+                                    )
+                        }
+                        onTouchMove={(event) =>
+                          moveCursor(
+                            event.nativeEvent.pageX,
+                            event.nativeEvent.pageY
+                          )
+                        }
+                        onPressOut={() => {
+                          cursorDrag.current = null;
+                        }}
+                        style={[
+                          styles.note,
+                          !compact && styles.editableCell,
+                          !compact &&
+                            !readOnly && { height: editingRowHeight - 2 },
+                          readOnly && { height: rowHeight - 2 },
+                          continued && styles.continuation,
+                          (index === active || chosen) && styles.activeNote,
+                          !notation && styles.ovalNote,
+                          {
+                            width: notation
+                              ? Math.min(cellWidth, 22 * readingScale)
+                              : readOnly
+                                ? 38 * readingScale
+                                : 34 * textScale,
+                            height: Math.max(
+                              12,
+                              Math.min(rowHeight - 2, 26 * rhythmScale)
+                            )
+                          },
+                          notation && styles.notationNote,
+                          notation && {
+                            height: rowHeight
+                          }
+                        ]}
+                      >
+                        {!notation && (
+                          <Svg
+                            pointerEvents="none"
+                            style={StyleSheet.absoluteFillObject}
+                            width="100%"
+                            height="100%"
+                            viewBox="0 0 38 26"
+                            accessible={false}
+                          >
+                            <Ellipse
+                              testID={`tab-notehead-${position}-${string}`}
+                              cx={19}
+                              cy={13}
+                              rx={16}
+                              ry={10}
+                              transform="rotate(-12 19 13)"
+                              fill={
+                                highlighted || tabNoteDuration(note) >= 48
+                                  ? palette.paper.background
+                                  : palette.glass.accent
+                              }
+                              stroke={palette.glass.accent}
+                              strokeWidth={1.5}
+                            />
+                            {chosen && (
+                              <Ellipse
+                                cx={19}
+                                cy={13}
+                                rx={18}
+                                ry={12}
+                                fill="none"
+                                stroke={palette.glass.accent}
+                                strokeWidth={0.8}
+                              />
+                            )}
+                          </Svg>
+                        )}
+                        <Text
+                          allowFontScaling={!reading}
                           style={[
-                            styles.note,
-                            !compact && styles.editableCell,
-                            !compact &&
-                              !readOnly && { height: editingRowHeight - 2 },
-                            readOnly && { height: rowHeight - 2 },
-                            continued && styles.continuation,
-                            (index === active || chosen) && styles.activeNote,
-                            !notation && styles.ovalNote,
-                            {
-                              width: notation
-                                ? Math.min(cellWidth, 22 * readingScale)
-                                : readOnly
-                                  ? 38 * readingScale
-                                  : 34 * textScale,
-                              height: Math.max(
-                                12,
-                                Math.min(rowHeight - 2, 26 * rhythmScale)
-                              )
+                            styles.fret,
+                            compact && styles.compactFret,
+                            dense && styles.denseFret,
+                            reading && {
+                              fontSize: (notation ? 12 : 20) * readingScale,
+                              lineHeight: (notation ? 14 : 22) * readingScale
                             },
-                            notation && styles.notationNote,
-                            notation && {
-                              height: rowHeight
+                            {
+                              color: highlighted
+                                ? palette.glass.ink
+                                : notation || tabNoteDuration(note) >= 48
+                                  ? palette.glass.accent
+                                  : palette.gold.ink
                             }
                           ]}
                         >
-                          {!notation && (
-                            <Svg
-                              pointerEvents="none"
-                              style={StyleSheet.absoluteFillObject}
-                              width="100%"
-                              height="100%"
-                              viewBox="0 0 38 26"
-                              accessible={false}
-                            >
-                              <Ellipse
-                                testID={`tab-notehead-${position}-${string}`}
-                                cx={19}
-                                cy={13}
-                                rx={16}
-                                ry={10}
-                                transform="rotate(-12 19 13)"
-                                fill={
-                                  highlighted || tabNoteDuration(note) >= 48
-                                    ? palette.paper.background
-                                    : palette.glass.accent
-                                }
-                                stroke={palette.glass.accent}
-                                strokeWidth={1.5}
-                              />
-                              {chosen && (
-                                <Ellipse
-                                  cx={19}
-                                  cy={13}
-                                  rx={18}
-                                  ry={12}
-                                  fill="none"
-                                  stroke={palette.glass.accent}
-                                  strokeWidth={0.8}
-                                />
-                              )}
-                            </Svg>
-                          )}
+                          {continued
+                            ? "↳"
+                            : note.accent === "dead"
+                              ? "×"
+                              : note.accent === "ghost"
+                                ? `(${note.fret})`
+                                : note.fret}
+                        </Text>
+                        {!!symbol && (
                           <Text
-                            allowFontScaling={!reading}
-                            style={[
-                              styles.fret,
-                              compact && styles.compactFret,
-                              dense && styles.denseFret,
-                              reading && {
-                                fontSize: (notation ? 12 : 20) * readingScale,
-                                lineHeight: (notation ? 14 : 22) * readingScale
-                              },
-                              {
-                                color: highlighted
-                                  ? palette.glass.ink
-                                  : notation || tabNoteDuration(note) >= 48
-                                    ? palette.glass.accent
-                                    : palette.gold.ink
-                              }
-                            ]}
+                            numberOfLines={1}
+                            style={[styles.noteSymbol, styles.noteMark]}
                           >
-                            {continued
-                              ? "↳"
-                              : note.accent === "dead"
-                                ? "×"
-                                : note.accent === "ghost"
-                                  ? `(${note.fret})`
-                                  : note.fret}
+                            {symbol}
                           </Text>
-                          {!!symbol && (
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.noteSymbol, styles.noteMark]}
-                            >
-                              {symbol}
-                            </Text>
-                          )}
-                        </NoteTarget>
-                      ) : null}
+                        )}
+                      </NoteTarget>
                     </View>
                   );
                 })}
@@ -2422,48 +2428,8 @@ export function tablatureRows(
   width: number,
   grid = tabBeatTicks(tab)
 ) {
-  const barTicks = tabBarTicks(tab);
-  const bars = tablatureLength(tab) / barTicks;
-  const maxColumns = Math.max(6, Math.floor((width - 64) / 22));
-  const eventTimesByBar = new Map<number, Set<number>>();
-  const addEventTime = ({ tick }: { tick: number }) => {
-    const bar = Math.floor(tick / barTicks);
-    const times = eventTimesByBar.get(bar) ?? new Set<number>();
-    times.add(tick);
-    eventTimesByBar.set(bar, times);
-  };
-  tab.notes.forEach(addEventTime);
-  tab.rests?.forEach(addEventTime);
-  tab.emptyPositions?.forEach(addEventTime);
-  const rows: { bar: number; start: number; end: number }[] = [];
-  let remainingColumns = 0;
-  for (let bar = 0; bar < bars; bar++) {
-    const start = bar * barTicks,
-      end = start + barTicks;
-    const times = new Set(
-      Array.from(
-        { length: Math.ceil(barTicks / grid) },
-        (_, i) => start + i * grid
-      )
-    );
-    eventTimesByBar.get(bar)?.forEach((tick) => times.add(tick));
-    const columns = [...times].sort((a, b) => a - b);
-    const previous = rows.at(-1);
-    if (previous && columns.length <= remainingColumns) {
-      previous.end = end;
-      remainingColumns -= columns.length;
-      continue;
-    }
-    for (let offset = 0; offset < columns.length; offset += maxColumns) {
-      rows.push({
-        bar,
-        start: columns[offset],
-        end: columns[offset + maxColumns] ?? end
-      });
-      remainingColumns = Math.max(0, maxColumns - (columns.length - offset));
-    }
-  }
-  return rows;
+  const rows = indexStaffRows(tab, width, grid);
+  return Array.from({ length: rows.count }, (_, index) => rows.get(index));
 }
 
 type StaffProps = React.ComponentProps<typeof TablatureStaff>;
@@ -2513,7 +2479,7 @@ function staffDocument(
   };
 }
 
-function EditorStaff({
+function ScoreStaff({
   tab,
   totalBars,
   ...props
@@ -2534,13 +2500,13 @@ function EditorStaff({
 }
 
 export function TablatureBar({
-  editorBars,
+  scoreBars,
   ...props
-}: StaffProps & { editorBars?: number }) {
-  return editorBars === undefined ? (
+}: StaffProps & { scoreBars?: number }) {
+  return scoreBars === undefined ? (
     <TablatureStaff {...props} />
   ) : (
-    <EditorStaff {...props} totalBars={editorBars} />
+    <ScoreStaff {...props} totalBars={scoreBars} />
   );
 }
 
@@ -2618,8 +2584,7 @@ export function TablaturePanel({
     top: 120,
     left: 12
   });
-  const editorList =
-    useRef<FlatList<{ bar: number; start: number; end: number }>>(null);
+  const editorList = useRef<VirtualizedList<StaffRow>>(null);
   const [recentFrets, setRecentFrets] = useState<number[]>([]);
   const [meterChoice, setMeterChoice] = useState<[number, 2 | 4 | 8]>([
     tab.beatsPerBar,
@@ -3278,12 +3243,12 @@ export function TablaturePanel({
     choosePage(Math.min(target, tablatureLength(accepted) / barTicks - 1));
   };
   const editorRows = useMemo(
-    () => (full ? tablatureRows(tab, width, grid) : []),
+    () => (full ? indexStaffRows(tab, width, grid) : null),
     [full, tab, width, grid]
   );
   const followRow = useTablaturePosition(transport, (tick) => {
     const at = moving ? tick : position;
-    return editorRows.findIndex((row) => at >= row.start && at < row.end);
+    return editorRows?.atTick(at) ?? -1;
   });
   useEffect(() => {
     // Scrolling every playback frame keeps the virtualized list rescheduling
@@ -4192,7 +4157,7 @@ export function TablaturePanel({
               </>
             )}
             <View style={styles.entryWorkspace}>
-              <FlatList
+              <VirtualizedList<StaffRow>
                 ref={editorList}
                 style={styles.workspace}
                 contentContainerStyle={[
@@ -4201,6 +4166,8 @@ export function TablaturePanel({
                 ]}
                 keyboardShouldPersistTaps="handled"
                 data={editorRows}
+                getItemCount={(rows) => rows?.count ?? 0}
+                getItem={(rows, index) => rows.get(index)}
                 keyExtractor={(row) => `${row.bar}:${row.start}`}
                 initialNumToRender={4}
                 windowSize={5}
@@ -4226,7 +4193,7 @@ export function TablaturePanel({
                 renderItem={({ item }) => (
                   <TablatureBar
                     tab={tab}
-                    editorBars={bars}
+                    scoreBars={bars}
                     initialWidth={width - 2 * editorPaperInset}
                     bar={item.bar}
                     barCount={Math.ceil(item.end / barTicks) - item.bar}
@@ -4799,6 +4766,7 @@ const styles = StyleSheet.create({
     backgroundColor: palette.glass.play
   },
   cell: { height: "100%", justifyContent: "center" },
+  readingCell: { position: "absolute" },
   stringSegment: {
     position: "absolute",
     height: 1,
