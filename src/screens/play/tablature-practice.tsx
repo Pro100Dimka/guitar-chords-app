@@ -19,7 +19,12 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
 import { usePreferences } from "../../components/preferences";
-import { tabBarTicks, tablatureLength } from "../../components/tablature";
+import {
+  tabBarTicks,
+  tablatureLength,
+  tabNoteDuration,
+  type Tablature
+} from "../../components/tablature";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import palette from "../../theme/palette";
 import { TablatureBar, tablatureSystemLayout } from "./tablature-panel";
@@ -28,6 +33,37 @@ import type { useTablature } from "./use-tablature";
 
 type Transport = ReturnType<typeof useTablature>;
 const sizes = [0.85, 1, 1.2, 1.4];
+
+/** Keep absolute ticks and include sustains in every system they cross. */
+export function splitPracticeScore(
+  tab: Tablature,
+  bars: number,
+  columns: number
+) {
+  const rowTicks = tabBarTicks(tab) * columns;
+  const systems = Array.from({ length: Math.ceil(bars / columns) }, () => ({
+    ...tab,
+    notes: [] as Tablature["notes"],
+    rests: [] as NonNullable<Tablature["rests"]>
+  }));
+  for (const note of tab.notes) {
+    const first = Math.floor(note.tick / rowTicks);
+    const end = Math.min(
+      systems.length,
+      Math.ceil((note.tick + tabNoteDuration(note)) / rowTicks)
+    );
+    for (let i = first; i < end; i++) systems[i].notes.push(note);
+  }
+  for (const rest of tab.rests ?? []) {
+    const first = Math.floor(rest.tick / rowTicks);
+    const end = Math.min(
+      systems.length,
+      Math.ceil((rest.tick + rest.duration) / rowTicks)
+    );
+    for (let i = first; i < end; i++) systems[i].rests.push(rest);
+  }
+  return systems;
+}
 
 /** A performance surface: the score can only be read or used to seek. */
 export function TablaturePractice({
@@ -60,15 +96,16 @@ export function TablaturePractice({
   );
   const length = useMemo(() => tablatureLength(tab), [tab]);
   const bars = Math.max(1, Math.ceil(length / barTicks));
+  const measures = useMemo(() => splitPracticeScore(tab, bars, 1), [tab, bars]);
   const barWidth = useMemo(
     () =>
       Math.max(
-        ...Array.from(
-          { length: bars },
-          (_, index) => tablatureSystemLayout(tab, index, 1, scale).minimumWidth
+        ...measures.map(
+          (measure, bar) =>
+            tablatureSystemLayout(measure, bar, 1, scale).minimumWidth
         )
       ),
-    [tab, bars, scale]
+    [measures, scale]
   );
   const columns = Math.max(
     1,
@@ -85,16 +122,21 @@ export function TablaturePractice({
       ),
     [bars, columns]
   );
+  const systems = useMemo(
+    () => (columns === 1 ? measures : splitPracticeScore(tab, bars, columns)),
+    [bars, columns, measures, tab]
+  );
   const layouts = useMemo(() => {
     let offset = 0;
     return rows.map((row, index) => {
       const length =
-        tablatureSystemLayout(tab, row[0], row.length, scale).height + 12;
+        tablatureSystemLayout(systems[index], row[0], row.length, scale)
+          .height + 12;
       const layout = { length, offset, index };
       offset += length;
       return layout;
     });
-  }, [rows, tab, scale]);
+  }, [rows, systems, scale]);
   const counting = status === "countingIn";
   const preparing = status === "preparing";
   const running = status === "playing" || preparing || counting;
@@ -298,7 +340,7 @@ export function TablaturePractice({
                     style={[styles.barRow, { height: layouts[index].length }]}
                   >
                     <TablatureBar
-                      tab={tab}
+                      tab={systems[index]}
                       bar={item[0]}
                       barCount={item.length}
                       tick={transport.tick}

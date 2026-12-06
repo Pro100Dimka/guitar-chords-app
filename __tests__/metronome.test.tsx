@@ -34,7 +34,9 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
     vibration: true
   } as const;
   let transport!: ReturnType<typeof useMetronome>;
+  let renders = 0;
   function Harness() {
+    renders++;
     transport = useMetronome(settings);
     return null;
   }
@@ -51,10 +53,10 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
       500,
       0
     );
+    const rendersAtStart = renders;
     act(() => jest.advanceTimersByTime(249));
     expect(playMetronomePulse).toHaveBeenCalledTimes(1);
     act(() => jest.advanceTimersByTime(1));
-    expect(transport.pulse).toBe(1);
     expect(playMetronomePulse).toHaveBeenLastCalledWith(
       settings,
       1,
@@ -64,7 +66,6 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
       0
     );
     act(() => jest.advanceTimersByTime(250));
-    expect(transport.pulse).toBe(2);
     expect(playMetronomePulse).toHaveBeenLastCalledWith(
       settings,
       2,
@@ -74,7 +75,10 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
       0
     );
     act(() => jest.advanceTimersByTime(1000));
-    expect(transport.pulse).toBe(0);
+    expect(renders).toBe(rendersAtStart);
+    expect(
+      jest.mocked(playMetronomePulse).mock.calls.map((call) => call[1])
+    ).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(playMetronomePulse).toHaveBeenCalledTimes(7);
     mockFocused = false;
     act(() => renderer.update(<Harness />));

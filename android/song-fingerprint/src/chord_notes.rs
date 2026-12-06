@@ -305,7 +305,7 @@ fn resample_kernel() -> &'static [[f32; RESAMPLE_TAPS]] {
 }
 
 struct BandlimitedResampler {
-    pending: VecDeque<f32>,
+    pending: Vec<f32>,
     first_sample: usize,
     received: usize,
     next_output: usize,
@@ -314,7 +314,7 @@ struct BandlimitedResampler {
 impl BandlimitedResampler {
     fn new() -> Self {
         Self {
-            pending: VecDeque::new(),
+            pending: Vec::new(),
             first_sample: 0,
             received: 0,
             next_output: 0,
@@ -346,12 +346,15 @@ impl BandlimitedResampler {
             if !flush && center + RESAMPLE_RADIUS >= self.received {
                 break;
             }
+            // Clip the window once at the file edges. The inner FIR loop can
+            // then read contiguous samples without checking stream bounds per tap.
+            let first = center.saturating_sub(RESAMPLE_LEFT).max(self.first_sample);
+            let end = (center + RESAMPLE_RADIUS + 1).min(self.received);
+            let samples = &self.pending[first - self.first_sample..end - self.first_sample];
+            let kernel = &kernels[phase][first + RESAMPLE_LEFT - center..];
             let mut value = 0.0;
-            for (tap, coefficient) in kernels[phase].iter().enumerate() {
-                let index = center as i64 + tap as i64 - RESAMPLE_LEFT as i64;
-                if index >= self.first_sample as i64 && index < self.received as i64 {
-                    value += self.pending[index as usize - self.first_sample] * coefficient;
-                }
+            for (sample, coefficient) in samples.iter().zip(kernel) {
+                value += sample * coefficient;
             }
             output.push(value);
             self.next_output += 1;

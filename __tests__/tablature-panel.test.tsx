@@ -513,7 +513,10 @@ test("the cursor line lets taps reach the staff, including in the adjacent colum
   }
   await act(async () =>
     target.props.onPress({
-      nativeEvent: { locationX: line.left + 1, locationY: line.top - area.top + 27 }
+      nativeEvent: {
+        locationX: line.left + 1,
+        locationY: line.top - area.top + 27
+      }
     })
   );
   expect(onNote).toHaveBeenCalledTimes(2);
@@ -595,7 +598,9 @@ test("a note can be tapped throughout its duration while its highlight stays at 
   );
   expect(onNote).toHaveBeenLastCalledWith(tab.notes[0]);
   await act(async () =>
-    target.props.onPress({ nativeEvent: { locationX: 150, locationY: area.height - 1 } })
+    target.props.onPress({
+      nativeEvent: { locationX: 150, locationY: area.height - 1 }
+    })
   );
   expect(onCell).toHaveBeenCalledWith({ string: 0, tick: 24 });
   await act(async () =>
@@ -1066,7 +1071,9 @@ test("deleting a retrigger cannot revive an earlier hidden sustain across a rest
     { string: 5, fret: 3, tick: 0, duration: 24 }
   ]);
   expect(updates[0].rests).toEqual(initial.rests);
-  expect(updates[0].emptyPositions).toEqual([{ string: 5, tick: 24, duration: 12 }]);
+  expect(updates[0].emptyPositions).toEqual([
+    { string: 5, tick: 24, duration: 12 }
+  ]);
 });
 
 test("adding a pitch on another string does not revive the earlier sustain", async () => {
@@ -1176,7 +1183,9 @@ test("context duplication preserves pitches and inserts after the selected note"
   await press(screen!, "TabDeleteNote");
   expect(updates.at(-1)?.notes).toEqual(initial.notes);
   expect(updates.at(-1)?.rests).toEqual([]);
-  expect(updates.at(-1)?.emptyPositions).toEqual([{ string: 5, tick: 24, duration: 24 }]);
+  expect(updates.at(-1)?.emptyPositions).toEqual([
+    { string: 5, tick: 24, duration: 24 }
+  ]);
 });
 
 test("time signature changes are applied explicitly from the note palette", async () => {
@@ -1754,7 +1763,11 @@ test("deleting the last note at an onset leaves an editable empty position", asy
   await pressNote(1, 7);
   await press(screen!, "TabDeleteNote");
   expect(updates.at(-1)?.rests).toEqual([]);
-  expect(updates.at(-1)?.emptyPositions).toContainEqual({ string: 5, tick: 24, duration: 24 });
+  expect(updates.at(-1)?.emptyPositions).toContainEqual({
+    string: 5,
+    tick: 24,
+    duration: 24
+  });
   await press(screen!, "TabViewNotes");
   await press(screen!, "TabViewTabs");
   await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":2}');
@@ -1820,6 +1833,49 @@ test("range context actions copy, cut and paste all selected pitches with pauses
     ])
   );
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
+});
+
+test("clock updates inside a column move the playhead without rebuilding the string targets", async () => {
+  let position = 0;
+  const listeners = new Set<() => void>();
+  const positionSource = {
+    getSnapshot: () => position,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    }
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        positionSource={positionSource}
+      />
+    );
+  });
+  const rowStyle = () =>
+    screen!.root.findAllByProps({ testID: "tablature-string-5" })[0].props
+      .style;
+  const row = rowStyle();
+  const advance = (tick: number) =>
+    act(async () => {
+      position = tick;
+      listeners.forEach((listener) => listener());
+    });
+  const left = () =>
+    StyleSheet.flatten(
+      screen!.root.findAllByProps({ testID: "tab-playhead-0" })[0].props.style
+    ).left;
+  const start = left();
+  await advance(1);
+  expect(left()).toBeGreaterThan(start);
+  expect(rowStyle()).toBe(row);
+  await advance(24);
+  expect(rowStyle()).not.toBe(row);
 });
 
 test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
@@ -1972,11 +2028,13 @@ test("notes mode spells a pitch, offers other fingerings, and retains the simult
   await press(screen!, "♭");
   await press(screen!, "B");
   expect(updates.at(-1)?.notes).toEqual([
-    bass, { string: 3, fret: 3, tick: 0, duration: 24, accidental: "flat" }
+    bass,
+    { string: 3, fret: 3, tick: 0, duration: 24, accidental: "flat" }
   ]);
   await press(screen!, "TabString 4, TabFret 8");
   expect(updates.at(-1)?.notes).toEqual([
-    bass, { string: 2, fret: 8, tick: 0, duration: 24, accidental: "flat" }
+    bass,
+    { string: 2, fret: 8, tick: 0, duration: 24, accidental: "flat" }
   ]);
   await press(screen!, "TabViewTabs");
   await press(screen!, "TabViewCombined");
@@ -1986,12 +2044,15 @@ test("notes mode spells a pitch, offers other fingerings, and retains the simult
 test("a rest on a tab column is replaced on the chosen bass string", async () => {
   const later = { string: 5, fret: 1, tick: 48, duration: 24 };
   const { updates } = await editable({
-    ...emptyTablature(), notes: [later], rests: [{ tick: 24, duration: 24 }]
+    ...emptyTablature(),
+    notes: [later],
+    rests: [{ tick: 24, duration: 24 }]
   });
   await press(screen!, 'TabEmptyCell:{"string":6,"bar":1,"beat":2}');
   await press(screen!, "TabFret: 3");
   expect(updates.at(-1)?.notes).toEqual([
-    { string: 0, fret: 3, tick: 24, duration: 24 }, later
+    { string: 0, fret: 3, tick: 24, duration: 24 },
+    later
   ]);
   expect(updates.at(-1)?.rests).toEqual([]);
 });

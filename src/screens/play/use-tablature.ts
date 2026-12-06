@@ -23,6 +23,7 @@ import {
   tabBeatTicks,
   tabNoteDuration,
   tabNoteEnd,
+  tabEventOffset,
   tabTickEnd,
   roundTabTick,
   tablatureLength,
@@ -545,16 +546,7 @@ export class TablatureTransport {
     });
   }
   private noteOffset(tick: number, after = false) {
-    const { notes } = this.state.tab;
-    let low = 0;
-    let high = notes.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (notes[middle].tick < tick || (after && notes[middle].tick === tick))
-        low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return tabEventOffset(this.state.tab.notes, tick, after);
   }
   private heldNotes(position: number, attacksFrom = position): TabNote[] {
     this.indexNotes();
@@ -1126,15 +1118,17 @@ export class TablatureTransport {
       this.update({ error: "TabRecordingLimit" });
       return;
     }
+    const offset = this.noteOffset(tick);
     const simultaneous = new Map<number, TabNote>();
-    const recorded = tab.notes.filter((note) => {
-      if (note.tick !== tick) return true;
-      simultaneous.set(note.string, note);
-      return false;
-    });
+    for (let index = offset; index < tab.notes.length; index++)
+      simultaneous.set(tab.notes[index].string, tab.notes[index]);
+    const recorded = tab.notes.slice(0, offset);
     const attackedStrings = new Set(valid.map((note) => note.string));
-    for (let index = 0; index < recorded.length; index++) {
+    // Live capture creates notes of at most one quarter. Earlier releases
+    // cannot overlap the new attack, even in a long recording.
+    for (let index = recorded.length - 1; index >= 0; index--) {
       const note = recorded[index];
+      if (note.tick + TAB_TICKS_PER_BEAT <= tick) break;
       if (
         attackedStrings.has(note.string) &&
         note.tick + tabNoteDuration(note) > tick
@@ -1157,9 +1151,16 @@ export class TablatureTransport {
       return;
     }
     this.position = elapsed;
-    const recordedTab = { ...tab, notes: recorded };
-    recordedTab.barCount =
-      tablatureLength(recordedTab) / tabBarTicks(recordedTab);
+    const recordedTab = {
+      ...tab,
+      notes: recorded,
+      barCount: Math.max(
+        tab.barCount ?? 1,
+        Math.ceil(
+          Math.min(capacity, tick + TAB_TICKS_PER_BEAT) / tabBarTicks(tab)
+        )
+      )
+    };
     this.update({ tab: recordedTab, tick: Math.floor(elapsed) });
   };
   stopRecording = () => {

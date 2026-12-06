@@ -154,6 +154,22 @@ function* renderGuitar(
   const techniques = new Set(expression?.techniques);
   const tremolo = techniques.has("tremolo");
   const rasgueado = techniques.has("rasgueado");
+  const bend = techniques.has("bend");
+  const slide = techniques.has("slide");
+  const legato = techniques.has("hammerOn") || techniques.has("pullOff");
+  const vibrato = techniques.has("vibrato");
+  const whammy = techniques.has("whammy");
+  const harmonic = techniques.has("harmonic");
+  const trill = techniques.has("trill");
+  const grace = techniques.has("grace");
+  const mordent = techniques.has("mordent");
+  const turn = techniques.has("turn");
+  const percussive = techniques.has("slap") || techniques.has("pop");
+  const golpe = techniques.has("golpe");
+  const pickScrape = techniques.has("pickScrape");
+  const dampedAccent =
+    expression?.accent === "ghost" || expression?.accent === "dead";
+  const muted = techniques.has("palmMute") || dampedAccent;
   const repeatPeriod = Math.max(
     1,
     Math.round(rate * (tremolo ? (expression?.repeatSeconds ?? 0.1) : 0.045))
@@ -204,13 +220,7 @@ function* renderGuitar(
       mix.length - offset,
       Math.floor((data.length - 1) / step)
     );
-    const attack =
-      rate *
-      (techniques.has("hammerOn") ||
-      techniques.has("pullOff") ||
-      techniques.has("tapping")
-        ? 0.025
-        : 0.012);
+    const attack = rate * (legato || techniques.has("tapping") ? 0.025 : 0.012);
     const release = rate * 0.16;
     const gain =
       (0.7 / Math.sqrt(notes.length)) *
@@ -228,33 +238,29 @@ function* renderGuitar(
       const attackFrame = repeated ? i % repeatPeriod : 0;
       if (repeated && attackFrame === 0) phase = 0;
       if (expression && techniques.size) {
-        if (techniques.has("bend")) {
+        if (bend) {
           const curve =
             expression?.bendRelease && progress > 0.65
               ? (1 - progress) / 0.35
               : Math.min(1, progress / 0.5);
           semitones += (expression?.bend ?? 1) * 2 * Math.max(0, curve);
         }
-        if (techniques.has("slide"))
+        if (slide)
           semitones +=
             (expression?.sourceInterval ?? -2) * Math.max(0, 1 - progress * 4);
-        if (techniques.has("hammerOn") || techniques.has("pullOff"))
+        if (legato)
           semitones +=
             (expression?.sourceInterval ?? -2) * Math.exp(-time * 100);
-        if (techniques.has("vibrato"))
+        if (vibrato)
           semitones +=
             Math.sin(time * Math.PI * 11) * 0.2 * Math.min(1, progress * 4);
-        if (techniques.has("whammy"))
-          semitones -= Math.sin(progress * Math.PI) * 3;
-        if (techniques.has("harmonic"))
-          semitones += expression?.harmonicInterval ?? 12;
-        if (techniques.has("trill"))
-          semitones += Math.floor(time * 14) % 2 ? 2 : 0;
-        if (techniques.has("grace") && time < 0.045)
+        if (whammy) semitones -= Math.sin(progress * Math.PI) * 3;
+        if (harmonic) semitones += expression?.harmonicInterval ?? 12;
+        if (trill) semitones += Math.floor(time * 14) % 2 ? 2 : 0;
+        if (grace && time < 0.045)
           semitones += expression?.sourceInterval ?? -2;
-        if (techniques.has("mordent") && time >= 0.04 && time < 0.09)
-          semitones -= 1;
-        if (techniques.has("turn") && time < 0.16)
+        if (mordent && time >= 0.04 && time < 0.09) semitones -= 1;
+        if (turn && time < 0.16)
           semitones += [1, 0, -1, 0][Math.min(3, Math.floor(time / 0.04))];
       }
       const position = expression ? phase : i * step,
@@ -264,18 +270,11 @@ function* renderGuitar(
       if (expression) phase += step * (semitones ? 2 ** (semitones / 12) : 1);
       let value = data[index] * (1 - fraction) + data[index + 1] * fraction;
       if (expression) {
-        const muted =
-          techniques.has("palmMute") ||
-          ["ghost", "dead"].includes(expression.accent ?? "");
-        filtered += (value - filtered) * (muted ? 0.16 : 0.65);
+        if (muted || harmonic)
+          filtered += (value - filtered) * (muted ? 0.16 : 0.65);
         if (muted)
-          value =
-            filtered *
-            Math.exp(
-              -time *
-                (["ghost", "dead"].includes(expression.accent ?? "") ? 32 : 12)
-            );
-        if (techniques.has("harmonic")) value = (value - filtered) * 1.4;
+          value = filtered * Math.exp(-time * (dampedAccent ? 32 : 12));
+        if (harmonic) value = (value - filtered) * 1.4;
         if (repeated)
           value *= Math.min(
             1,
@@ -288,11 +287,10 @@ function* renderGuitar(
           value =
             (value * 0.05 + ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 0.12) *
             Math.exp(-time * 35);
-        if (techniques.has("slap") || techniques.has("pop"))
-          value *= 1 + 0.8 * Math.exp(-time * 35);
-        if (techniques.has("golpe"))
+        if (percussive) value *= 1 + 0.8 * Math.exp(-time * 35);
+        if (golpe)
           value += Math.sin(time * Math.PI * 170) * Math.exp(-time * 45) * 0.25;
-        if (techniques.has("pickScrape"))
+        if (pickScrape)
           value +=
             ((Math.sin(i * 12.9898) * 43758.5453) % 1) *
             Math.exp(-time * 15) *

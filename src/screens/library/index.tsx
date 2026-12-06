@@ -72,11 +72,12 @@ const Library: React.FC = () => {
   );
   const selection = useMemo(() => {
     if (collection === "AllSongs") return "";
-    return Object.entries(saved ?? {})
-      .filter(([, song]) =>
-        collection === "Favorites" ? song.favorite : song.opened > 0
-      )
-      .sort((a, b) => b[1].opened - a[1].opened)
+    const entries = Object.entries(saved ?? {}).filter(([, song]) =>
+      collection === "Favorites" ? song.favorite : song.opened > 0
+    );
+    if (collection === "RecentSongs")
+      entries.sort((a, b) => b[1].opened - a[1].opened);
+    return entries
       .map(([id]) => Number(id))
       .filter((id) => Number.isSafeInteger(id) && id > 0)
       .join(",");

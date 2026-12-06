@@ -45,12 +45,19 @@ export function durationTicks(
   return Math.round(base * modifiers[modifier] * 960) / 960;
 }
 
+const writtenDurations = new Map<
+  number,
+  { denominator: (typeof durationChoices)[number]; modifier: DurationModifier }
+>();
+for (const modifier of Object.keys(modifiers) as DurationModifier[])
+  for (const denominator of durationChoices) {
+    const ticks = durationTicks(denominator, modifier);
+    if (!writtenDurations.has(ticks))
+      writtenDurations.set(ticks, { denominator, modifier });
+  }
+
 export function durationParts(ticks: number) {
-  for (const modifier of Object.keys(modifiers) as DurationModifier[])
-    for (const denominator of durationChoices)
-      if (durationTicks(denominator, modifier) === ticks)
-        return { denominator, modifier };
-  return undefined;
+  return writtenDurations.get(ticks);
 }
 
 export function durationLabel(ticks: number) {
@@ -422,20 +429,16 @@ export function tabBarCoverage(tab: Tablature, bar: number) {
   const size = tabBarTicks(tab),
     start = bar * size,
     end = start + size;
-  const events = [
-    ...tab.notes.map((note) => ({
-      start: note.tick,
-      end: tabTickEnd(note.tick, tabNoteDuration(note)),
-      tied: note.tie === true
-    })),
-    ...(tab.rests ?? []).map((rest) => ({
-      start: rest.tick,
-      end: tabTickEnd(rest.tick, rest.duration),
-      tied: false
-    }))
-  ]
-    .filter((event) => event.start < end && event.end > start)
-    .sort((a, b) => a.start - b.start);
+  const events: { start: number; end: number; tied: boolean }[] = [];
+  const add = (tick: number, duration: number, tied: boolean) => {
+    if (tick >= end) return;
+    const release = tabTickEnd(tick, duration);
+    if (release > start) events.push({ start: tick, end: release, tied });
+  };
+  for (const note of tab.notes)
+    add(note.tick, tabNoteDuration(note), note.tie === true);
+  for (const rest of tab.rests ?? []) add(rest.tick, rest.duration, false);
+  events.sort((a, b) => a.start - b.start);
   let covered = 0,
     at = start;
   for (const event of events) {

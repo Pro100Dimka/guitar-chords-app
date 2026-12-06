@@ -16,7 +16,7 @@ import Header from "../src/components/header";
 import Tabs from "../src/router/tabs";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 jest.mock("../src/screens", () => ({
-  library: { component: () => null, icon: "music-clef-treble" }
+  library: { getComponent: () => () => null, icon: "music-clef-treble" }
 }));
 jest.mock("@react-navigation/bottom-tabs", () => ({
   createBottomTabNavigator: () => ({

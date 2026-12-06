@@ -1,13 +1,8 @@
 // src/screens/index.ts
-import { ComponentType } from "react";
-import Settings from "./settings";
-import Library from "./library";
-import Tuner from "./tuner";
-import Guide from "./guide";
-import PlayGuitar from "./play";
+import type { ComponentType } from "react";
 
 interface ScreenConfig {
-  component: ComponentType;
+  getComponent: () => ComponentType;
   icon: any; // keyof typeofMaterialCommunityIcons
   title?: string;
 }
@@ -17,12 +12,22 @@ export interface Screens {
 }
 
 const screens: Screens = {
-  tuner: { component: Tuner, icon: "waveform" },
-  play: { component: PlayGuitar, icon: "guitar-acoustic", title: "PlayGuitar" },
-  library: { component: Library, icon: "music-clef-treble" },
-  settings: { component: Settings, icon: "music-rest-quarter" },
+  tuner: { getComponent: () => require("./tuner").default, icon: "waveform" },
+  play: {
+    getComponent: () => require("./play").default,
+    icon: "guitar-acoustic",
+    title: "PlayGuitar"
+  },
+  library: {
+    getComponent: () => require("./library").default,
+    icon: "music-clef-treble"
+  },
+  settings: {
+    getComponent: () => require("./settings").default,
+    icon: "music-rest-quarter"
+  },
   guide: {
-    component: Guide,
+    getComponent: () => require("./guide").default,
     icon: "book-open-page-variant-outline",
     title: "GuideTitle"
   }

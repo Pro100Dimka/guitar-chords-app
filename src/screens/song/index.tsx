@@ -102,7 +102,6 @@ const SongDetail: React.FC = () => {
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [activeChord, setActiveChord] = useState(0);
   const playhead = useRef(new Animated.Value(0)).current;
-  const horizontalLines = useRef(new Map<number, ScrollView>());
   const blockPositions = useRef(new Map<number, number>());
   const [tools, setTools] = useState<false | "reading" | "rhythm">(false);
   const [tuner, setTuner] = useState(false);
@@ -142,7 +141,6 @@ const SongDetail: React.FC = () => {
     position: 0,
     content: 0,
     viewport: 0,
-    viewportWidth: 0,
     restored: false,
     target: preferences.position,
     endVisible: false
@@ -351,7 +349,6 @@ const SongDetail: React.FC = () => {
       position: 0,
       content: 0,
       viewport: 0,
-      viewportWidth: 0,
       restored: false,
       target: usePreferences.getState().songs[songId]?.position ?? 0,
       endVisible: false
@@ -472,6 +469,10 @@ const SongDetail: React.FC = () => {
     () => songPlaybackLines(display.text),
     [display.text]
   );
+  const playbackRanges = useMemo(
+    () => indexRanges(playbackLines),
+    [playbackLines]
+  );
   const playbackPosition = useCallback(
     (position: number, lineProgress?: number) => {
       const line = playbackLines[Math.floor(position)];
@@ -480,15 +481,14 @@ const SongDetail: React.FC = () => {
         return;
       }
       setActiveChord(Math.floor(position));
-      const first = playbackLines.indexOf(line);
-      const last = playbackLines.lastIndexOf(line);
+      const { first, end } = playbackRanges.get(line)!;
       playhead.setValue(
         lineProgress ??
-          Math.max(0, Math.min(1, (position - first) / (last - first + 1)))
+          Math.max(0, Math.min(1, (position - first) / (end - first)))
       );
       setActiveLine(line);
     },
-    [playbackLines, playhead]
+    [playbackLines, playbackRanges, playhead]
   );
   const startAccompaniment = useCallback(
     (index = 0) => {
@@ -549,96 +549,6 @@ const SongDetail: React.FC = () => {
     [preferences.playOnLineSelect, startAccompaniment]
   );
   const content = useMemo(() => {
-    const renderChord = (displayed: string, key: number) => {
-      return (
-        <Text
-          key={key}
-          accessibilityRole="button"
-          accessibilityLabel={`${displayed}, ${t("Fingering")}`}
-          onPress={(event) => {
-            event.stopPropagation();
-            setPlaying(false);
-            setChord(displayed);
-          }}
-          style={styles.chord}
-        >
-          {displayed}
-        </Text>
-      );
-    };
-    const renderLine = (
-      line: string,
-      index: number,
-      onlyChords: boolean,
-      paired = false,
-      showCursor = true,
-      progressRange?: { start: number; end: number }
-    ) => {
-      const parts = onlyChords
-        ? chordLineParts(line)
-        : line.split(/(\[[^\[\]]+\])/);
-      const start = playbackLines.indexOf(index);
-      const props: TextProps = {
-        testID: onlyChords ? "song-chord-row" : "song-lyric-row",
-        ...(start >= 0
-          ? {
-              accessibilityRole: "button" as const,
-              accessibilityHint: t(
-                preferences.playOnLineSelect === false
-                  ? "SongSelectPlaybackLine"
-                  : "SongPlayFromLine"
-              ),
-              onPress: () => selectPlaybackLine(start)
-            }
-          : {}),
-        onLayout: paired
-          ? undefined
-          : ({ nativeEvent }) =>
-              blockPositions.current.set(index, nativeEvent.layout.y),
-        style: [
-          styles.content,
-          {
-            fontSize: preferences.fontSize,
-            lineHeight: preferences.fontSize * 1.65
-          }
-        ]
-      };
-      const children = (
-        <>
-          {parts.length > 256
-            ? line
-            : parts.map((part, i) => {
-                const token = onlyChords ? part : part.slice(1, -1);
-                return (onlyChords || /^\[.*\]$/.test(part)) &&
-                  chordNotationPattern.test(token)
-                  ? renderChord(token, i)
-                  : part;
-              })}
-          {line ? "" : " "}
-        </>
-      );
-      return index === activeLine && showCursor ? (
-        <PlaybackLyricLine
-          key={index}
-          {...props}
-          progress={playhead}
-          progressRange={progressRange}
-          background={!paired}
-          onCursor={(x) =>
-            horizontalLines.current.get(index)?.scrollTo({
-              x: Math.max(0, x - metrics.current.viewportWidth * 0.35),
-              animated: false
-            })
-          }
-        >
-          {children}
-        </PlaybackLyricLine>
-      ) : (
-        <Text key={index} {...props}>
-          {children}
-        </Text>
-      );
-    };
     let offset = 0,
       groupIndex = 0;
     const rows = display.text.split(/\r?\n/).map((line, index) => {
@@ -654,9 +564,11 @@ const SongDetail: React.FC = () => {
       return { line, index, onlyChords, pair };
     });
     const virtualized = rows.length > 200 || display.text.length > 20000;
-    const blocks: (typeof rows)[] = [];
+    const blocks: SongRow[][] = [];
+    const blockForLine: number[] = [];
     for (let index = 0; index < rows.length; ) {
       const row = rows[index];
+      blockForLine[index] = blocks.length;
       if (!row.onlyChords) {
         blocks.push([row]);
         index++;
@@ -672,94 +584,51 @@ const SongDetail: React.FC = () => {
       )
         end++;
       if (rows[end]?.line.trim() && !rows[end].onlyChords) end++;
+      for (let i = index + 1; i < end; i++) blockForLine[i] = blocks.length;
       blocks.push(rows.slice(index, end));
       index = end;
     }
-    const renderBlock = (block: typeof rows) => {
-      const row = block[0];
-      if (!row.onlyChords) return renderLine(row.line, row.index, false);
-      return (
-        <View
-          key={row.index}
-          testID="song-line-pair"
-          style={[
-            styles.pairedLines,
-            block.some((item) => item.index === activeLine) &&
-              styles.activeLines
-          ]}
-          onLayout={({ nativeEvent }) =>
-            blockPositions.current.set(row.index, nativeEvent.layout.y)
-          }
-        >
-          {(() => {
-            const chunks = wrapSongLines(
-              block.map((item) => item.line),
-              Math.floor(
-                (screenWidth - insets.left - insets.right - 40) /
-                  (preferences.fontSize * fontScale * 0.62)
-              )
-            );
-            const chordChunks = !block.some((item) => item.index === activeLine)
-              ? []
-              : songPlaybackChunks(chunks);
-            const first =
-              activeLine === null ? -1 : playbackLines.indexOf(activeLine);
-            const activeChunk = chordChunks[activeChord - first] ?? 0;
-            return chunks.map((lines, chunk) => {
-              const from = chordChunks.indexOf(chunk);
-              const to = chordChunks.lastIndexOf(chunk) + 1;
-              const progressRange =
-                from < 0
-                  ? undefined
-                  : {
-                      start: from / chordChunks.length,
-                      end: to / chordChunks.length
-                    };
-              return (
-                <View key={chunk}>
-                  {block.map((item, index) =>
-                    renderLine(
-                      lines[index],
-                      item.index,
-                      item.onlyChords,
-                      true,
-                      chunk === activeChunk,
-                      progressRange
-                    )
-                  )}
-                </View>
-              );
-            });
-          })()}
-        </View>
-      );
-    };
-    return {
-      blocks,
-      renderBlock,
-      virtualized
-    };
-  }, [
-    display,
-    preferences.fontSize,
-    t,
-    activeLine,
-    activeChord,
-    playhead,
-    playbackLines,
-    preferences.playOnLineSelect,
-    selectPlaybackLine,
-    screenWidth,
-    fontScale,
-    insets.left,
-    insets.right
-  ]);
+    return { blocks, virtualized, blockForLine };
+  }, [display]);
+  const activeBlock =
+    activeLine === null ? -1 : content.blockForLine[activeLine];
+  const columns = Math.floor(
+    (screenWidth - insets.left - insets.right - 40) /
+      (preferences.fontSize * fontScale * 0.62)
+  );
+  const showChord = useCallback((value: string) => {
+    setPlaying(false);
+    setChord(value);
+  }, []);
+  const measureBlock = useCallback((index: number, y: number) => {
+    blockPositions.current.set(index, y);
+  }, []);
+  const selectHint = t(
+    preferences.playOnLineSelect === false
+      ? "SongSelectPlaybackLine"
+      : "SongPlayFromLine"
+  );
+  const fingeringLabel = t("Fingering");
+  const renderBlock = (block: SongRow[], index: number) => (
+    <SongReadingBlock
+      key={block[0].index}
+      block={block}
+      columns={columns}
+      fontSize={preferences.fontSize}
+      selectHint={selectHint}
+      fingeringLabel={fingeringLabel}
+      ranges={playbackRanges}
+      activeLine={index === activeBlock ? activeLine : null}
+      activeChord={index === activeBlock ? activeChord : 0}
+      playhead={playhead}
+      onSelect={selectPlaybackLine}
+      onChord={showChord}
+      onLayout={measureBlock}
+    />
+  );
   useEffect(() => {
-    if (activeLine === null) return;
-    const index = content.blocks.findIndex((block) =>
-      block.some((row) => row.index === activeLine)
-    );
-    if (index < 0) return;
+    const index = activeBlock;
+    if (index === undefined || index < 0) return;
     if (list.current)
       list.current.scrollToIndex({ index, viewPosition: 0.3, animated: true });
     else {
@@ -770,7 +639,7 @@ const SongDetail: React.FC = () => {
           animated: true
         });
     }
-  }, [activeLine, content.blocks]);
+  }, [activeBlock, content.blocks]);
   const lastBlock = useRef(0);
   lastBlock.current = content.blocks.length - 1;
   const viewableItemsChanged = useRef(
@@ -793,7 +662,6 @@ const SongDetail: React.FC = () => {
   > = {
     onLayout: ({ nativeEvent }) => {
       metrics.current.viewport = nativeEvent.layout.height;
-      metrics.current.viewportWidth = nativeEvent.layout.width;
       restorePosition();
     },
     onContentSizeChange: (_, height) => {
@@ -969,7 +837,7 @@ const SongDetail: React.FC = () => {
               data={content.blocks}
               onViewableItemsChanged={viewableItemsChanged}
               keyExtractor={(block) => String(block[0].index)}
-              renderItem={({ item }) => content.renderBlock(item)}
+              renderItem={({ item, index }) => renderBlock(item, index)}
               initialNumToRender={4}
               maxToRenderPerBatch={4}
               windowSize={3}
@@ -989,7 +857,7 @@ const SongDetail: React.FC = () => {
             >
               <View style={styles.paper}>
                 {metadata}
-                {content.blocks.map(content.renderBlock)}
+                {content.blocks.map(renderBlock)}
               </View>
               {videoContent}
             </ScrollView>
@@ -1117,18 +985,193 @@ const SongDetail: React.FC = () => {
     </ImageBackground>
   );
 };
+type SongRow = {
+  line: string;
+  index: number;
+  onlyChords: boolean;
+  pair: number;
+};
+
+function indexRanges(values: number[]) {
+  const ranges = new Map<number, { first: number; end: number }>();
+  values.forEach((value, i) => {
+    const previous = ranges.get(value);
+    if (previous) previous.end = i + 1;
+    else ranges.set(value, { first: i, end: i + 1 });
+  });
+  return ranges;
+}
+
+const SongReadingBlock = React.memo(function SongReadingBlock({
+  block,
+  columns,
+  fontSize,
+  selectHint,
+  fingeringLabel,
+  ranges,
+  activeLine,
+  activeChord,
+  playhead,
+  onSelect,
+  onChord,
+  onLayout
+}: {
+  block: SongRow[];
+  columns: number;
+  fontSize: number;
+  selectHint: string;
+  fingeringLabel: string;
+  ranges: ReturnType<typeof indexRanges>;
+  activeLine: number | null;
+  activeChord: number;
+  playhead: Animated.Value;
+  onSelect: (index: number) => void;
+  onChord: (chord: string) => void;
+  onLayout: (index: number, y: number) => void;
+}) {
+  const chunks = useMemo(
+    () =>
+      block[0].onlyChords
+        ? wrapSongLines(
+            block.map((row) => row.line),
+            columns
+          )
+        : [],
+    [block, columns]
+  );
+  const active = activeLine !== null;
+  const chordChunks = useMemo(
+    () => (active ? songPlaybackChunks(chunks) : []),
+    [active, chunks]
+  );
+  const chunkRanges = useMemo(() => indexRanges(chordChunks), [chordChunks]);
+  const renderChord = (displayed: string, key: number) => {
+    return (
+      <Text
+        key={key}
+        accessibilityRole="button"
+        accessibilityLabel={`${displayed}, ${fingeringLabel}`}
+        onPress={(event) => {
+          event.stopPropagation();
+          onChord(displayed);
+        }}
+        style={styles.chord}
+      >
+        {displayed}
+      </Text>
+    );
+  };
+  const renderLine = (
+    line: string,
+    index: number,
+    onlyChords: boolean,
+    paired = false,
+    showCursor = true,
+    progressRange?: { start: number; end: number }
+  ) => {
+    const parts = onlyChords
+      ? chordLineParts(line)
+      : line.split(/(\[[^\[\]]+\])/);
+    const start = ranges.get(index)?.first;
+    const props: TextProps = {
+      testID: onlyChords ? "song-chord-row" : "song-lyric-row",
+      ...(start !== undefined
+        ? {
+            accessibilityRole: "button" as const,
+            accessibilityHint: selectHint,
+            onPress: () => onSelect(start)
+          }
+        : {}),
+      onLayout: paired
+        ? undefined
+        : ({ nativeEvent }) => onLayout(index, nativeEvent.layout.y),
+      style: [
+        styles.content,
+        {
+          fontSize: fontSize,
+          lineHeight: fontSize * 1.65
+        }
+      ]
+    };
+    const children = (
+      <>
+        {parts.length > 256
+          ? line
+          : parts.map((part, i) => {
+              const token = onlyChords ? part : part.slice(1, -1);
+              return (onlyChords || /^\[.*\]$/.test(part)) &&
+                chordNotationPattern.test(token)
+                ? renderChord(token, i)
+                : part;
+            })}
+        {line ? "" : " "}
+      </>
+    );
+    return index === activeLine && showCursor ? (
+      <PlaybackLyricLine
+        key={index}
+        {...props}
+        progress={playhead}
+        progressRange={progressRange}
+        background={!paired}
+      >
+        {children}
+      </PlaybackLyricLine>
+    ) : (
+      <Text key={index} {...props}>
+        {children}
+      </Text>
+    );
+  };
+  const row = block[0];
+  const first =
+    activeLine === null ? -1 : (ranges.get(activeLine)?.first ?? -1);
+  const activeChunk = chordChunks[activeChord - first] ?? 0;
+  if (!row.onlyChords) return renderLine(row.line, row.index, false);
+  return (
+    <View
+      key={row.index}
+      testID="song-line-pair"
+      style={[styles.pairedLines, active && styles.activeLines]}
+      onLayout={({ nativeEvent }) => onLayout(row.index, nativeEvent.layout.y)}
+    >
+      {chunks.map((lines, chunk) => {
+        const range = chunkRanges.get(chunk);
+        const progressRange = !range
+          ? undefined
+          : {
+              start: range.first / chordChunks.length,
+              end: range.end / chordChunks.length
+            };
+        return (
+          <View key={chunk}>
+            {block.map((item, index) =>
+              renderLine(
+                lines[index],
+                item.index,
+                item.onlyChords,
+                true,
+                chunk === activeChunk,
+                progressRange
+              )
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+});
+
 function PlaybackLyricLine({
   progress,
   background = true,
   progressRange,
-  onCursor,
   onLayout,
   ...props
 }: TextProps & {
   progress: Animated.Value;
   progressRange?: { start: number; end: number };
   background?: boolean;
-  onCursor: (x: number) => void;
 }) {
   const lines = useRef<
     { text: string; x: number; y: number; width: number; height: number }[]
@@ -1156,11 +1199,10 @@ function PlaybackLyricLine({
           line.x + (line.width * remaining) / Math.max(1, line.text.length);
         x.setValue(left);
         y.setValue(line.y);
-        onCursor(left);
         return;
       }
     },
-    [x, y, onCursor, progressRange]
+    [x, y, progressRange]
   );
   useEffect(() => {
     const id = progress.addListener(place);

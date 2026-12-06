@@ -223,6 +223,7 @@ export function writePreferences(tx: SQLTransaction, state: Preferences) {
     "experience",
     JSON.stringify(settings)
   ]);
+  if (songs === savedSongs) return;
   for (const [id, song] of Object.entries(songs)) {
     if (savedSongs[id] === song) continue;
     tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);

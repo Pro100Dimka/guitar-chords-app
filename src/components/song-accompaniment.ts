@@ -729,6 +729,19 @@ function pitchMatch(attack: Attack, midi: number | undefined): number {
 
 type Candidate = AccompanimentSection & { score: number; chordFit: number };
 
+// All attack streams are time-sorted by attacksFrom. Include the start
+// of the window and leave attacks on its end for the following window.
+function firstAttackAt(attacks: Attack[], time: number) {
+  let low = 0,
+    high = attacks.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (attacks[middle].time < time) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function choose(
   attacks: Attack[],
   start: number,
@@ -736,7 +749,10 @@ function choose(
   tempo: number,
   partialStrum?: string | true
 ): Candidate[] {
-  const local = attacks.filter((a) => a.time >= start && a.time < end);
+  const local = attacks.slice(
+    firstAttackAt(attacks, start),
+    firstAttackAt(attacks, end)
+  );
   if (local.length < 4) return [];
   // Missing model notes are NOT evidence of fingerpicking. Only positive
   // harmonic clusters support strumming; picking needs a repeating pitch order.
@@ -761,6 +777,8 @@ function choose(
     (sum, attack, index) => sum + (chordAttacks[index] ? attack.weight : 0),
     0
   );
+  const total = local.reduce((sum, attack) => sum + attack.weight, 0);
+  const pitchScores = new Map<string, number[]>();
   const candidates: Candidate[] = [];
   for (const preset of allRhythms) {
     let winner: Candidate | undefined;
@@ -776,48 +794,69 @@ function choose(
     const step = 60 / tempo / preset.division;
     const cycle = step * preset.pattern.length;
     const mask = [...preset.pattern].map((symbol) => symbol !== "-");
-    const pitchEvidence =
+    // Picking patterns frequently share the same string symbols. Their pitch
+    // evidence depends on the attack and symbol, never on the preset or phase.
+    const pitchForPosition =
       kind === "picking"
-        ? local.map((attack) => {
-            const byPosition = [...preset.pattern].map((symbol) =>
-              pitchMatch(attack, expectedPitch(attack, symbol))
-            );
-            const hits = byPosition.filter((_, index) => mask[index]);
-            return {
-              byPosition,
-              baseline:
-                hits.reduce((sum, match) => sum + match, 0) /
-                Math.max(1, hits.length)
-            };
+        ? [...preset.pattern].map((symbol) => {
+            let scores = pitchScores.get(symbol);
+            if (!scores) {
+              scores = local.map((attack) =>
+                pitchMatch(attack, expectedPitch(attack, symbol))
+              );
+              pitchScores.set(symbol, scores);
+            }
+            return scores;
           })
-        : [];
+        : undefined;
+    const hitPositions = pitchForPosition?.filter((_, index) => mask[index]);
+    const pitchBaseline = hitPositions?.length
+      ? local.map(
+          (_, index) =>
+            hitPositions.reduce((sum, scores) => sum + scores[index], 0) /
+            hitPositions.length
+        )
+      : undefined;
     const density = mask.filter(Boolean).length / mask.length;
     const bins = Math.ceil((end - start) / step);
     const tolerance = Math.min(0.1, step * 0.32);
+    const observed = new Float32Array(bins + preset.pattern.length + 2);
+    const observedChords = new Float32Array(observed.length);
+    const pitched = new Float32Array(observed.length);
+    const baseline = new Float32Array(observed.length);
+    const subdivisions = new Float32Array(
+      kind === "strum" && preset.division > 2
+        ? preset.division === 4
+          ? 2
+          : 3
+        : 1
+    );
     for (let offset = 0; offset < preset.pattern.length * 4; offset++) {
       const phase = (offset * step) / 4;
-      const observed = new Float32Array(bins + preset.pattern.length + 2);
-      const observedChords = new Float32Array(observed.length);
-      const pitched = new Float32Array(observed.length);
-      const baseline = new Float32Array(observed.length);
-      let matched = 0,
-        total = 0;
-      for (const [attackIndex, attack] of local.entries()) {
+      observed.fill(0);
+      observedChords.fill(0);
+      if (pitchForPosition) {
+        pitched.fill(0);
+        baseline.fill(0);
+      }
+      subdivisions.fill(0);
+      let matched = 0;
+      for (let attackIndex = 0; attackIndex < local.length; attackIndex++) {
+        const attack = local[attackIndex];
         const position = (attack.time - start - phase) / step;
         const index = Math.round(position);
         const error = Math.abs(position - index) * step;
-        total += attack.weight;
         if (index < 0 || error > tolerance) continue;
         const support = attack.weight * (1 - (0.5 * error) / tolerance);
         if (chordAttacks[attackIndex])
           observedChords[index] = Math.max(observedChords[index], support);
         if (support > observed[index]) {
           observed[index] = support;
-          pitched[index] =
-            support *
-            (pitchEvidence[attackIndex]?.byPosition[index % mask.length] ?? 0);
-          baseline[index] =
-            support * (pitchEvidence[attackIndex]?.baseline ?? 0);
+          if (pitchForPosition && pitchBaseline) {
+            pitched[index] =
+              support * pitchForPosition[index % mask.length][attackIndex];
+            baseline[index] = support * pitchBaseline[attackIndex];
+          }
         }
       }
       let expected = 0,
@@ -827,13 +866,6 @@ function choose(
         restSlots = 0,
         restSupport = 0,
         chordSupport = 0;
-      const subdivisions = new Float32Array(
-        kind === "strum" && preset.division > 2
-          ? preset.division === 4
-            ? 2
-            : 3
-          : 1
-      );
       for (
         let i = 0;
         i < observed.length && phase + i * step < end - start;

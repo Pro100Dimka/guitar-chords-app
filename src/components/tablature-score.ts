@@ -168,6 +168,9 @@ export function tablatureMusicXml(tab: Tablature, title: string): string {
     voice.groups.push(group);
     voice.end = group.end;
   }
+  const groupOffsets = voices.map(() => 0);
+  const rests = tab.rests ?? [];
+  let restOffset = 0;
   const bars = Array.from(
     { length: tablatureLength(tab) / barTicks },
     (_, bar) => {
@@ -175,8 +178,16 @@ export function tablatureMusicXml(tab: Tablature, title: string): string {
       const end = start + barTicks;
       const data = voices
         .map((voice, index) => {
-          const measureGroups = voice.groups
-            .filter((group) => group.start < end && group.end > start)
+          const groups = voice.groups;
+          while (
+            groupOffsets[index] < groups.length &&
+            groups[groupOffsets[index]].end <= start
+          )
+            groupOffsets[index]++;
+          let limit = groupOffsets[index];
+          while (limit < groups.length && groups[limit].start < end) limit++;
+          const measureGroups = groups
+            .slice(groupOffsets[index], limit)
             .map((group) => ({
               ...group,
               start: Math.max(start, group.start),
@@ -196,16 +207,20 @@ export function tablatureMusicXml(tab: Tablature, title: string): string {
             if (index > 0) return silence(until - cursor);
             let at = cursor;
             let output = "";
-            for (const rest of tab.rests ?? []) {
+            while (restOffset < rests.length) {
+              const rest = rests[restOffset];
               if (rest.tick >= until) break;
+              const release = tabTickEnd(rest.tick, rest.duration);
               const restStart = Math.max(at, rest.tick);
-              const restEnd = Math.min(
-                until,
-                tabTickEnd(rest.tick, rest.duration)
-              );
-              if (restEnd <= restStart) continue;
-              output += silence(restStart - at) + silence(restEnd - restStart);
-              at = restEnd;
+              const restEnd = Math.min(until, release);
+              if (restEnd > restStart) {
+                output +=
+                  silence(restStart - at) + silence(restEnd - restStart);
+                at = restEnd;
+              }
+              // Leave a rest that crosses the bar for the next measure.
+              if (release > until) break;
+              restOffset++;
             }
             return output + silence(until - at);
           };

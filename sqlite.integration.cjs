@@ -113,16 +113,25 @@ async function main() {
   await migrate(db);
   assert.equal((await read({ tableName: "bands" })).length, 1);
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
   // Adopt an existing version-one library atomically, including failed upgrades.
-  sqlite.exec("DROP INDEX songs_title_order; DROP INDEX songs_title_match; DROP INDEX bands_name_match; PRAGMA user_version = 1");
+  sqlite.exec("DROP INDEX songs_title_order; DROP INDEX songs_title_match; DROP INDEX bands_name_match; DROP INDEX settings_key_nocase; PRAGMA user_version = 1");
   failure = "CREATE INDEX IF NOT EXISTS songs_title_order ON songs(title COLLATE NOCASE, id)";
   await assert.rejects(migrate(db), /Injected failure/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 1);
   assert.equal((await read({tableName:"bands"})).length, 1);
   failure = undefined;
   await migrate(db);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  sqlite.exec("DROP INDEX settings_key_nocase; PRAGMA user_version = 3");
+  failure = "CREATE INDEX IF NOT EXISTS settings_key_nocase ON settings(key COLLATE NOCASE)";
+  await assert.rejects(migrate(db), /Injected failure/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
+  failure = undefined;
+  await migrate(db);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  const chunkPlan = sqlite.prepare("EXPLAIN QUERY PLAN DELETE FROM settings WHERE key LIKE ?").all("song:123:%");
+  assert.match(chunkPlan.map(row => row.detail).join("\n"), /SEARCH settings USING INDEX settings_key_nocase/);
   const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT b.search_text_lower band, s.title, b.name as band_name, s.id FROM songs s LEFT JOIN bands b ON s.band_id = b.id ORDER BY s.title COLLATE NOCASE, s.id LIMIT 10 OFFSET 20").all().map(row=>row.detail).join("\n");
   assert.match(listPlan, /songs_title_order/);
   assert.doesNotMatch(listPlan, /TEMP B-TREE/);
@@ -141,7 +150,7 @@ async function main() {
   assert.equal(sqlite.prepare("SELECT search_text_lower FROM songs WHERE id = 20001").get().search_text_lower,null);
   failure = undefined;
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
   for (const term of ["ФОТОГРАФІЇ", "скрябін", "СКРЯБІН СТАРІ"]) {
     const matches = await read(recent.libraryQuery(term));
     assert.equal(matches.length, 1);

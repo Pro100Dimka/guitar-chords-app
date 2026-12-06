@@ -879,29 +879,49 @@ function* isChordLineWork(line: string): ParserWork<boolean> {
   return true;
 }
 
+function fullLineChords(line: string) {
+  const tokens = chordTokens(line);
+  return tokens.length &&
+    tokens.every((token) => chordNotationPattern.test(token))
+    ? tokens
+    : undefined;
+}
+
+function inlineChordNames(line: string) {
+  return [...line.matchAll(/\[([^\[\]]+)\]/g)]
+    .map((match) => normalizeChord(match[1]))
+    .filter((token) => chordNotationPattern.test(token));
+}
+
 export function songChordSequence(content: string) {
   return content
     .split("\n")
-    .flatMap((line) =>
-      isChordLine(line)
-        ? chordTokens(line).filter((token) => chordNotationPattern.test(token))
-        : [...line.matchAll(/\[([^\[\]]+)\]/g)]
-            .map((match) => normalizeChord(match[1]))
-            .filter((token) => chordNotationPattern.test(token))
-    );
+    .flatMap((line) => fullLineChords(line) ?? inlineChordNames(line));
 }
 
 export function songPlaybackLines(text: string) {
   const lines = text.split(/\r?\n/);
-  return lines.flatMap((line, index) => {
-    let target = index;
-    if (!isChordLine(line)) return songChordSequence(line).map(() => index);
-    while (target + 1 < lines.length && isChordLine(lines[target + 1]))
-      target++;
-    if (lines[target + 1]?.trim() && !isSectionBoundary(lines[target + 1]))
-      target++;
-    return songChordSequence(line).map(() => target);
-  });
+  const targets: number[] = [];
+  let pending = 0;
+  for (let index = 0; index <= lines.length; index++) {
+    const line = lines[index];
+    const chords = line === undefined ? undefined : fullLineChords(line);
+    if (chords) {
+      pending += chords.length;
+      continue;
+    }
+    if (pending) {
+      const target =
+        line?.trim() && !isSectionBoundary(line) ? index : index - 1;
+      for (let i = 0; i < pending; i++) targets.push(target);
+      pending = 0;
+    }
+    if (line !== undefined) {
+      const count = inlineChordNames(line).length;
+      for (let i = 0; i < count; i++) targets.push(index);
+    }
+  }
+  return targets;
 }
 
 export function songPlaybackChunks(chunks: readonly (readonly string[])[]) {

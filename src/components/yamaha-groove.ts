@@ -69,8 +69,10 @@ export function yamahaGrooveWave(
   for (const [beat, instrument, gain] of pattern.hits) {
     const start = Math.round((beat * frames) / pattern.beats) * 2;
     const pcm = stereoHit(instrument);
+    let target = start;
     for (let i = 0; i < pcm.length; i++) {
-      mix[(start + i) % mix.length] += pcm[i] * gain;
+      if (target === mix.length) target = 0;
+      mix[target++] += pcm[i] * gain;
     }
   }
   if (guitarMix) {

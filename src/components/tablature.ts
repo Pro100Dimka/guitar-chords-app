@@ -126,22 +126,48 @@ export const tabNoteSymbols = (note: TabNote): string =>
     .filter(Boolean)
     .join(" ");
 
+/** First attack in the ordered score at (or strictly after) the target. */
+export function tabEventOffset(
+  events: readonly { tick: number }[],
+  target: number,
+  after = false
+) {
+  let low = 0,
+    high = events.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const tick = events[middle].tick;
+    if (tick < target || (after && tick === target)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 export function tabNoteEnd(tab: Tablature, note: TabNote): number {
   let end = tabTickEnd(note.tick, tabNoteDuration(note));
-  if (!note.tie && !note.techniques?.includes("letRing")) return end;
-  let current = note;
-  const following = tab.notes.filter(
-    (next) => next.string === note.string && next.tick > note.tick
-  );
-  for (const next of following) {
-    if (!current.tie || next.tick !== end || next.fret !== note.fret) break;
-    end = tabTickEnd(next.tick, tabNoteDuration(next));
-    current = next;
+  const ringing = note.techniques?.includes("letRing");
+  if (!note.tie && !ringing) return end;
+  let tied = !!note.tie;
+  let i = tabEventOffset(tab.notes, note.tick, true);
+  for (; i < tab.notes.length; i++) {
+    const next = tab.notes[i];
+    if (next.string !== note.string) continue;
+    if (tied && next.tick === end && next.fret === note.fret) {
+      end = tabTickEnd(next.tick, tabNoteDuration(next));
+      tied = !!next.tie;
+      if (!tied && !ringing) break;
+    } else {
+      tied = false;
+      if (!ringing) break;
+      if (next.tick >= end) {
+        end = next.tick;
+        break;
+      }
+    }
   }
-  if (note.techniques?.includes("letRing"))
-    end =
-      following.find((next) => next.tick >= end)?.tick ?? tablatureLength(tab);
-  const rest = tab.rests?.find((entry) => entry.tick >= note.tick);
+  if (ringing && i === tab.notes.length) end = tablatureLength(tab);
+  const rests = tab.rests ?? [];
+  const rest = rests[tabEventOffset(rests, note.tick)];
   return Math.min(end, rest?.tick ?? end);
 }
 

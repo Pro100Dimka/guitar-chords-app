@@ -7,7 +7,6 @@ import {
   useSafeAreaInsets
 } from "react-native-safe-area-context";
 import screens from "../screens";
-import Metronome from "../screens/metronome";
 import {
   BottomTabBar,
   createBottomTabNavigator,
@@ -20,6 +19,7 @@ import { usePreferences } from "@/components/preferences";
 import Text from "../components/styled-text";
 
 const Tab = createBottomTabNavigator();
+const getMetronome = () => require("../screens/metronome").default;
 const metronomeRoute = "Metronome";
 
 const TabLayout = () => {
@@ -138,7 +138,7 @@ const TabLayout = () => {
           <Tab.Screen
             key={name}
             name={name}
-            component={screens[name].component}
+            getComponent={screens[name].getComponent}
             listeners={({ navigation }) => ({
               tabPress: () => {
                 const state = navigation.getState();
@@ -170,7 +170,7 @@ const TabLayout = () => {
         ))}
         <Tab.Screen
           name={metronomeRoute}
-          component={Metronome}
+          getComponent={getMetronome}
           options={{ tabBarButton: () => null, freezeOnBlur: false }}
         />
       </Tab.Navigator>

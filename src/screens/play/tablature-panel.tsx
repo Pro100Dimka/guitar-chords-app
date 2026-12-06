@@ -788,6 +788,81 @@ const RhythmNotation = React.memo(function RhythmNotation({
   );
 });
 
+function columnAtTick(columns: readonly number[], tick: number) {
+  let low = 0,
+    high = columns.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (columns[middle] <= tick) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
+// Moving the playhead inside a column only moves its overlay. Note labels,
+// string hit targets, and notation update when the highlighted column changes.
+function StaffPlayhead({
+  initialTick,
+  positionSource,
+  columns,
+  active,
+  cellWidth,
+  end,
+  top,
+  height,
+  bar,
+  onGrab,
+  onMove,
+  onRelease
+}: {
+  initialTick: number;
+  positionSource?: PositionSource;
+  columns: number[];
+  active: number;
+  cellWidth: number;
+  end: number;
+  top: number;
+  height: number;
+  bar: number;
+  onGrab?: (tick: number, y: number) => void;
+  onMove: (x: number, y: number) => void;
+  onRelease: () => void;
+}) {
+  const { t } = useTranslation();
+  const tick = useTablaturePosition({ tick: initialTick, positionSource });
+  const current = columns[active],
+    next = columns[active + 1] ?? end;
+  const x =
+    (active +
+      0.5 +
+      ((tick - current) / (next - current)) *
+        (active === columns.length - 1 ? 0.5 : 1)) *
+    cellWidth;
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        testID={`tab-playhead-${bar}`}
+        style={[styles.playhead, { left: x - 1, top, height }]}
+      >
+        <View style={styles.playheadCap} />
+      </View>
+      {onGrab && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("TabMoveCursor")}
+          onLongPress={(event) => onGrab(tick, event.nativeEvent.pageY)}
+          onTouchMove={(event) =>
+            onMove(event.nativeEvent.pageX, event.nativeEvent.pageY)
+          }
+          onPressOut={onRelease}
+          style={[styles.playheadHandle, { left: x - 11, top: top - 14 }]}
+        />
+      )}
+    </>
+  );
+}
+
 /** Connected staff; empty cells become insertion targets in the editor. */
 const TablatureStaff = React.memo(function TablatureStaff({
   tab,
@@ -871,10 +946,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const beatTicks = tabBeatTicks(tab);
   const start = fromTick ?? bar * barTicks;
   const staffEnd = toTick ?? (bar + barCount) * barTicks;
-  const tick = useTablaturePosition(
-    { tick: initialTick, positionSource },
-    (at) => (at >= start && at < staffEnd ? at : -1)
-  );
   const editable = !!onCell && !readOnly;
   const NoteTarget = readOnly && !onSeek ? View : Pressable;
   const selectedTick = selected?.tick ?? selectedRest;
@@ -988,21 +1059,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
           Math.min(26 * textScale, (availableHeight - 70 * textScale) / 6)
         )
       : (width > height ? 26 : 44) * textScale;
-  const active =
-    tick >= start && tick < staffEnd
-      ? columns.findIndex(
-          (position, index) =>
-            tick >= position && tick < (columns[index + 1] ?? staffEnd)
-        )
-      : -1;
-  const currentTick = columns[active] ?? start;
-  const nextTick = columns[active + 1] ?? staffEnd;
-  const cursorX =
-    (active +
-      0.5 +
-      ((tick - currentTick) / (nextTick - currentTick)) *
-        (active === columns.length - 1 ? 0.5 : 1)) *
-    cellWidth;
+  const active = useTablaturePosition(
+    { tick: initialTick, positionSource },
+    (at) => (at >= start && at < staffEnd ? columnAtTick(columns, at) : -1)
+  );
   const rowHeight = reading
     ? (notation ? 14 : 32) * readingScale
     : dense
@@ -1046,10 +1106,16 @@ const TablatureStaff = React.memo(function TablatureStaff({
     [tab, bar, barCount, readingScale]
   );
   const notationHeight = notation ? systemLayout.notationHeight : 0;
-  const compactBarHeader =
-    editable &&
-    notation &&
-    !tab.chords?.some(({ tick }) => tick >= start && tick < staffEnd);
+  const chordNames = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const { tick, name } of tab.chords ?? []) {
+      if (tick >= staffEnd) break;
+      if (tick >= start) names.set(tick, name);
+    }
+    return names;
+  }, [tab.chords, start, staffEnd]);
+  const visibleRests = useMemo(() => [...rests.values()], [rests]);
+  const compactBarHeader = editable && notation && chordNames.size === 0;
   const barLineTop = reading
     ? (notation ? (compactBarHeader ? 4 : editable ? 12 : 16) : 20) *
       readingScale
@@ -1185,12 +1251,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   };
   const xAtTick = (position: number) => {
     if (position >= staffEnd) return columns.length * cellWidth;
-    const index = Math.max(
-      0,
-      columns.findIndex(
-        (at, i) => position >= at && position < (columns[i + 1] ?? staffEnd)
-      )
-    );
+    const index = Math.max(0, columnAtTick(columns, position));
     return (
       (index +
         (position - columns[index]) /
@@ -1641,7 +1702,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     index === active && styles.activeBeat
                   ]}
                 >
-                  {tab.chords?.find((item) => item.tick === position)?.name ??
+                  {chordNames.get(position) ??
                     (notation
                       ? !editable && position % barTicks === 0
                         ? Math.floor(position / barTicks) + 1
@@ -1674,7 +1735,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 }
                 tuning={tab.tuning}
                 keySignature={tab.keySignature}
-                rests={[...rests.values()]}
+                rests={visibleRests}
                 selectedTick={selectedTick}
                 selectedRange={selectedRange}
               />
@@ -2189,47 +2250,38 @@ const TablatureStaff = React.memo(function TablatureStaff({
             </View>
           )}
           {active >= 0 && (
-            <View
-              pointerEvents="none"
-              testID={`tab-playhead-${bar}`}
-              style={[
-                styles.playhead,
-                {
-                  left: cursorX - 1,
-                  top: playheadTop,
-                  height: notation
-                    ? stringsTop +
-                      barLineHeight -
-                      barLineTop -
-                      systemLayout.top +
-                      4 * readingScale
-                    : barLineHeight + Number(showRests) * 32 * rhythmScale
-                }
-              ]}
-            >
-              <View style={styles.playheadCap} />
-            </View>
-          )}
-          {active >= 0 && onCursorMove && !disabled && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("TabMoveCursor")}
-              onLongPress={(event) => {
-                cursorDrag.current = {
-                  cell: selected ?? { string: 5, tick },
-                  y: event.nativeEvent.pageY
-                };
-              }}
-              onTouchMove={(event) =>
-                moveCursor(event.nativeEvent.pageX, event.nativeEvent.pageY)
+            <StaffPlayhead
+              initialTick={initialTick}
+              positionSource={positionSource}
+              columns={columns}
+              active={active}
+              cellWidth={cellWidth}
+              end={staffEnd}
+              top={playheadTop}
+              height={
+                notation
+                  ? stringsTop +
+                    barLineHeight -
+                    barLineTop -
+                    systemLayout.top +
+                    4 * readingScale
+                  : barLineHeight + Number(showRests) * 32 * rhythmScale
               }
-              onPressOut={() => {
+              bar={bar}
+              onGrab={
+                onCursorMove && !disabled
+                  ? (tick, y) => {
+                      cursorDrag.current = {
+                        cell: selected ?? { string: 5, tick },
+                        y
+                      };
+                    }
+                  : undefined
+              }
+              onMove={moveCursor}
+              onRelease={() => {
                 cursorDrag.current = null;
               }}
-              style={[
-                styles.playheadHandle,
-                { left: cursorX - 11, top: playheadTop - 14 }
-              ]}
             />
           )}
           {!!incompleteBars.length && (

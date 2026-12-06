@@ -954,18 +954,20 @@ function SongTablature({
   const { width } = useWindowDimensions();
   const transport = useTablature(true, () => {}, false);
   const { replaceTab } = transport;
-  const tick = useTablaturePosition(transport);
   const score = value.tablature;
   useEffect(() => {
     if (score) replaceTab({ ...score, tempo: value.tempo });
   }, [score, value.tempo, replaceTab]);
-  if (!score) return null;
-  const barTicks = tabBarTicks(transport.tab);
-  const bars = Math.max(
-    1,
-    Math.ceil(tablatureLength(transport.tab) / barTicks)
+  const { tab } = transport;
+  const barTicks = tabBarTicks(tab);
+  const bars = useMemo(
+    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
+    [tab, barTicks]
   );
-  const bar = Math.min(bars - 1, Math.floor(tick / barTicks));
+  const bar = useTablaturePosition(transport, (tick) =>
+    Math.min(bars - 1, Math.floor(tick / barTicks))
+  );
+  if (!score) return null;
   const columns = Math.max(
     1,
     Math.min(
@@ -1007,7 +1009,8 @@ function SongTablature({
         tab={transport.tab}
         bar={Math.floor(bar / columns) * columns}
         barCount={Math.min(columns, bars - Math.floor(bar / columns) * columns)}
-        tick={tick}
+        tick={transport.tick}
+        positionSource={transport.positionSource}
         readOnly
         notation
         readingScale={1}
