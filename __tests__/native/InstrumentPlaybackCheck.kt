@@ -50,6 +50,9 @@ open class InstrumentModule(val context: InstrumentContext) {
     var cue: InstrumentTrack? = null
     var guitar: InstrumentTrack? = null
     var metronome: InstrumentTrack? = null
+    var drumGroove: InstrumentTrack? = null
+    val recordedMetronomeBeats = mutableMapOf<String, InstrumentTrack>()
+    var recordedMetronomeBeat: InstrumentTrack? = null
     val metronomeBeats = mutableMapOf<Int, InstrumentTrack>()
     val guitarStrings = mutableMapOf<Int, InstrumentTrack>()
     val instrumentSampleRate = 48000
@@ -70,6 +73,7 @@ open class InstrumentModule(val context: InstrumentContext) {
     private val fades = ArrayDeque<() -> Unit>()
     fun emit(state: String) { events.add(state) }
     fun finishTake() { recorder = null }
+    fun guitarImpact(index: Int, intensity: Float) {}
     fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int): InstrumentTrack =
         InstrumentTrack(bytes).also { tracks.add(it) }
     fun guitarTrack(bytes: ByteArray): InstrumentTrack {

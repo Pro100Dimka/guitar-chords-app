@@ -33,6 +33,8 @@ def main():
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar"])
     production += "\n" + method(source, "clearMetronomeBeats", "private")
+    production += "\n" + method(source, "attackGuitarString", "private")
+    production += "\n" + method(source, "stopDrumGroove")
     production += "\n" + method(source, "cacheGuitar", "private")
     eligibility = next((line for line in source.splitlines() if "private var canPlayInstrument:" in line), "")
     interruption = method(source, "handleInterruption", "private") if "private func handleInterruption(" in source else ""
@@ -147,6 +149,7 @@ final class StringPlayer {
     var recorder: Any?
     var player: AVAudioPlayer?
     var cue: AVAudioPlayer?
+    var drumGroove: AVAudioPlayer?
     var preparedStrings: [String: AVAudioPlayer] = [:]
     var preparedAlternates: [String: AVAudioPlayer] = [:]
     var preparedSizes: [String: Int] = [:]
@@ -166,6 +169,7 @@ final class StringPlayer {
     var beatEngine: AudioEngine?
     var beatBuffers: [Int] = []
     func finishTake() { captureStops += 1 }
+    func guitarImpact(_ index: Int, intensity: Float) {}
     func emit(_ state: String) { events.append(state) }
 ''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }

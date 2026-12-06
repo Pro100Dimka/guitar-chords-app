@@ -94,7 +94,10 @@ $dispatch
     $instrumentLimit = [regex]::Match($recorder, '(?m)^private const val PREPARED_GUITARS_LIMIT = \d+').Value
     if (!$instrumentLimit) { throw 'Production instrument cache limit missing' }
     $instrumentProbe = Join-Path $OutputDirectory 'InstrumentPlaybackProbe.kt'
-    $instrumentMethods = @('onHostResume', 'onHostPause', 'onHostDestroy', 'invalidate', 'clearGuitars', 'stopPlayback', 'finishTakePlayback', 'playMetronomeBeat', 'stopMetronomeBeats', 'playGuitarString', 'stopGuitarString', 'playPreparedGuitar', 'replenishGuitar', 'prepareFingering') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
+    $instrumentMethods = @('onHostResume', 'onHostPause', 'onHostDestroy', 'invalidate', 'clearGuitars', 'stopPlayback', 'finishTakePlayback', 'playMetronomeBeat', 'stopMetronomeBeats', 'playGuitarString', 'attackGuitarString', 'playRecordedMetronome', 'stopRecordedMetronome', 'stopDrumGroove', 'stopGuitarString', 'playPreparedGuitar', 'replenishGuitar', 'prepareFingering') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
+    $recordedClickPredicate = [regex]::Match($recorder, '(?m)^    private fun isRecordedMetronome\([^\r\n]+\) =\r?\n[^\r\n]+').Value
+    if (!$recordedClickPredicate) { throw 'Production recorded click predicate not found' }
+    $instrumentMethods += $recordedClickPredicate
     Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ("import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport com.facebook.react.bridge.Promise`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`nimport InstrumentTrack as GuitarVoice`n$instrumentLimit`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n" + ($instrumentMethods -join "`n") + "`n}")
     $recognition = Get-Content -LiteralPath "$PSScriptRoot/android/app/src/main/java/com/freetune/SongRecognitionModule.kt" -Raw
     $sessionStart = $recognition.IndexOf('internal class RecognitionSession')
