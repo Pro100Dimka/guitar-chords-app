@@ -12,6 +12,7 @@ import {
 import PlayGuitar from "../src/screens/play";
 import * as measures from "../src/screens/play/chord-measures";
 import SongRecorder from "../src/screens/song/recorder";
+import { GuitarTake } from "../src/components/guitar-take";
 import { playRecordingsSong } from "../src/components/play-recordings";
 jest.mock("../src/components/play-recordings", () => ({
   playRecordingsSong: jest.fn().mockResolvedValue(70)
@@ -2369,8 +2370,42 @@ test("the Play recording control offers audio and note recording", async () => {
       .find((node) => node.props.label === "PlayRecordAudio")!
       .props.onPress()
   );
+  // This note already lives in native's free-play cache. A new recording
+  // also needs its exported samples when the player plucks it.
+  const exported = jest.spyOn(
+    require("../src/components/guitar-audio"),
+    "preparedGuitarWave"
+  );
+  exported.mockReturnValue(undefined);
+  const warming = jest.mocked(warmGuitar);
+  warming.mockClear();
+  warming.mockImplementation(
+    async (
+      _notes,
+      _a,
+      _signal,
+      _string,
+      _expression,
+      _immediate,
+      nativeOnly
+    ) => {
+      if (!nativeOnly) exported.mockReturnValue("take-wave");
+    }
+  );
   await pluck(1);
   expect(performanceAudio.guitarString).toHaveBeenCalled();
+  expect(warming).toHaveBeenCalledWith(
+    [45],
+    440,
+    expect.any(AbortSignal),
+    1,
+    undefined,
+    true,
+    false
+  );
+  expect(
+    jest.mocked(GuitarTake).mock.results[0].value.pluck
+  ).toHaveBeenCalledWith(1, "take-wave", undefined, expect.any(Number));
   expect(playRecordingsSong).not.toHaveBeenCalled();
   const stop = screen!.root.findAll(
     (node) =>
