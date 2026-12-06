@@ -1,4 +1,5 @@
 import { NativeModules } from "react-native";
+import { prioritizeGuitarTouch } from "../src/components/guitar-preparation";
 import { performanceAudio } from "../src/components/performance-audio";
 
 jest.unmock("../src/components/performance-audio");
@@ -124,4 +125,30 @@ test("a cancelled chord discards its packed stroke while a shared active consume
   await expect(pending).resolves.toBe(true);
   await expect(joined).resolves.toBe(true);
   expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+});
+
+test("an actual brush promotes its parked prefetch and plays before unrelated background work", async () => {
+  jest.useFakeTimers();
+  const { down } = require("../assets/guitar-live-strokes/Am.json");
+  const { audioAssetBase64 } = require("../src/components/audio-asset-codec");
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  const releaseOtherTouch = prioritizeGuitarTouch(new AbortController().signal);
+  try {
+    const other = performanceAudio.prepareFingering("other", down);
+    const prefetched = performanceAudio.prepareFingering("brush", down);
+    await jest.advanceTimersByTimeAsync(5);
+    expect(native.prepareFingering).not.toHaveBeenCalled();
+    const brush = performanceAudio.prepareFingering("brush", down, new AbortController().signal, true);
+    await jest.runAllTimersAsync();
+    await expect(brush).resolves.toBe(true);
+    await expect(prefetched).resolves.toBe(true);
+    expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+    expect(native.prepareFingering).toHaveBeenCalledWith("brush", audioAssetBase64(down));
+    releaseOtherTouch();
+    await jest.runAllTimersAsync();
+    await expect(other).resolves.toBe(true);
+    expect(native.prepareFingering.mock.calls.map(([key]: [string]) => key)).toEqual(["brush", "other"]);
+  } finally {
+    releaseOtherTouch();
+  }
 });

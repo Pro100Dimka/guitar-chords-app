@@ -57,6 +57,8 @@ RCT_EXTERN_METHOD(setMetronome:(double)tempo enabled:(BOOL)enabled phase:(double
 RCT_EXTERN_METHOD(setMetronomePattern:(double)tempo enabled:(BOOL)enabled phase:(double)phase beats:(double)beats)
 RCT_EXTERN_METHOD(playMetronomeBeat:(double)accent volume:(double)volume)
 RCT_EXTERN_METHOD(stopMetronomeBeats)
+RCT_EXTERN_METHOD(startGuitarClick:(NSArray *)keys gains:(NSArray *)gains beatMs:(double)beatMs division:(NSInteger)division beats:(NSInteger)beats accent:(BOOL)accent pulse:(double)pulse delayMs:(double)delayMs vibration:(BOOL)vibration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(stopGuitarClick)
 RCT_EXTERN_METHOD(startDrumGroove:(NSString *)wave volume:(double)volume)
 RCT_EXTERN_METHOD(updateDrumGroove:(double)volume haptics:(double)haptics)
 RCT_EXTERN_METHOD(stopDrumGroove)

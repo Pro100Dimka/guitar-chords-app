@@ -65,12 +65,9 @@ import {
 } from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
 import {
-  playMetronomePulse,
-  prepareMetronomeSounds,
-  stopMetronomeSounds,
+  startFreePlayMetronome,
   type MetronomeVoice
 } from "../../components/metronome-audio";
-import { metronomeDivision } from "../../components/metronome-settings";
 import { usePreferences } from "../../components/preferences";
 import type { INote } from "../../@interfaces";
 import palette from "../../theme/palette";
@@ -132,6 +129,11 @@ const addChordButtonWidth = 44;
 const transportPanelHeight = 116;
 const fingeringMaxHeight = 102;
 
+const playClockNow = () =>
+  (
+    globalThis as typeof globalThis & { performance: { now(): number } }
+  ).performance.now();
+
 export default function PlayGuitar() {
   const { t } = useTranslation();
   const navigation =
@@ -140,6 +142,7 @@ export default function PlayGuitar() {
   const screenSize = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const savedZoom = usePreferences((state) => state.playGuitarZoom);
+  const clickSettings = usePreferences((state) => state.metronome);
   const guitarHaptics = usePreferences((state) => state.guitarHaptics);
   const hapticStrength = usePreferences((state) => state.guitarHapticStrength);
   const guitarTension = usePreferences((state) => state.guitarTension);
@@ -528,22 +531,20 @@ export default function PlayGuitar() {
         controller: AbortController;
         context: object;
         midi: number;
+        needsWave: boolean;
         attack?: () => void;
       }
     >()
   );
   const attackSequence = useRef(0);
   const lastSounded = useRef<number[]>([]);
+  const linkedMetronome = useRef(false);
   const clock = useRef({
     origin: 0,
-    step: -1,
-    pulseOrigin: 0,
-    metronome: false,
-    running: false,
-    wasPlaying: false,
-    tempo: 0,
+    beatMs: 0,
     beats: 4,
-    linkedMetronome: false
+    playing: false,
+    firstChord: 0
   });
   currentPitches.current = pitches;
   const frame = useMemo(
@@ -618,7 +619,7 @@ export default function PlayGuitar() {
   const stopBacking = useCallback(() => {
     setPlaying(false);
     setMetronome(false);
-    clock.current.linkedMetronome = false;
+    linkedMetronome.current = false;
   }, []);
   const tabSession = useTablatureSession(
     tablature,
@@ -750,7 +751,7 @@ export default function PlayGuitar() {
       prepared.current.clear();
       setPlaying(false);
       setMetronome(false);
-      clock.current.linkedMetronome = false;
+      linkedMetronome.current = false;
       plucks.value = [];
       performanceAudio.stopPlayback();
     }
@@ -758,69 +759,66 @@ export default function PlayGuitar() {
       performanceAudio.stopPlayback();
     };
   }, [active, plucks]);
+  const runClick = active && metronome && !tabOwnsAudio;
+  const runChords = active && playing && !!progression.length && !tabOwnsAudio;
   useEffect(() => {
     const transport = clock.current;
-    const enabled = active && metronome && !tabOwnsAudio;
-    const starting = playing && !transport.wasPlaying;
-    const update =
-      enabled !== transport.metronome ||
-      pulseTempo !== transport.tempo ||
-      beats !== transport.beats ||
-      (enabled && starting);
-    transport.wasPlaying = playing;
-    transport.tempo = pulseTempo;
-    transport.beats = beats;
-    transport.metronome = enabled;
-    if (!update && !enabled) return;
-    if (enabled) {
-      if (update && (!transport.running || starting)) {
-        transport.origin = Date.now();
-        transport.step = -1;
-      }
-      transport.pulseOrigin = transport.origin;
+    if (!runClick && !runChords) {
+      transport.beatMs = 0;
+      transport.playing = false;
+      return;
     }
-    if (!enabled) return;
-    prepareMetronomeSounds(metronomeVoice);
+    const now = playClockNow();
     const beatMs = 60000 / pulseTempo;
-    let lastClick = -1;
-    let timer: ReturnType<typeof setTimeout>;
-    const click = () => {
-      const settings = usePreferences.getState().metronome;
-      const pulseMs = beatMs / metronomeDivision(settings);
-      const elapsed = Date.now() - transport.pulseOrigin;
-      const pulse = Math.floor(elapsed / pulseMs);
-      const at = pulse * pulseMs;
-      if (pulse >= 0 && at > lastClick + 0.001) {
-        lastClick = at;
-        if (elapsed - at <= 100)
-          playMetronomePulse(
-            settings,
-            pulse,
-            beats,
-            metronomeVoice,
-            beatMs,
-            elapsed - at
-          );
-      }
+    const restart =
+      !transport.beatMs ||
+      (runChords && !transport.playing) ||
+      transport.beats !== beats;
+    if (restart) {
+      transport.origin = now;
+      transport.firstChord = selection.current.index;
+    } else if (beatMs !== transport.beatMs) {
+      const elapsedBeats = (now - transport.origin) / transport.beatMs;
+      transport.origin = now - elapsedBeats * beatMs;
+    }
+    transport.beatMs = beatMs;
+    transport.beats = beats;
+    transport.playing = runChords;
+    const origin = transport.origin;
+    return runClick
+      ? startFreePlayMetronome(
+          clickSettings,
+          beats,
+          beatMs,
+          origin,
+          restart,
+          metronomeVoice,
+          playClockNow
+        )
+      : undefined;
+  }, [runClick, runChords, beats, pulseTempo, clickSettings, metronomeVoice]);
+
+  useEffect(() => {
+    if (!runChords) return;
+    const { origin, beatMs, firstChord } = clock.current;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const advance = () => {
+      const elapsed = Math.max(0, (playClockNow() - origin) / beatMs);
+      const position = measurePosition(progression, firstChord, elapsed, beats);
+      setSelected(position.index);
+      setSelectedPart(position.part);
+      const parts = progression[position.index].length;
+      if (progression.length === 1 && parts === 1) return;
+      const next =
+        (Math.floor(elapsed / beats) + (position.part + 1) / parts) * beats;
       timer = setTimeout(
-        click,
-        Math.max(1, transport.pulseOrigin + at + pulseMs - Date.now())
+        advance,
+        Math.max(1, Math.ceil(origin + next * beatMs - playClockNow()))
       );
     };
-    click();
-    return () => {
-      clearTimeout(timer);
-      stopMetronomeSounds(metronomeVoice);
-    };
-  }, [
-    active,
-    metronome,
-    metronomeVoice,
-    pulseTempo,
-    beats,
-    playing,
-    tabOwnsAudio
-  ]);
+    advance();
+    return () => clearTimeout(timer);
+  }, [runChords, pulseTempo, beats, progression]);
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       warmingChord.value = false;
@@ -850,7 +848,15 @@ export default function PlayGuitar() {
           midi !== null &&
           !prepared.current.has(`440:${midi}:string${index}`)
         ) {
-          await warmGuitar([midi], 440, controller.signal, index);
+          await warmGuitar(
+            [midi],
+            440,
+            controller.signal,
+            index,
+            undefined,
+            false,
+            !guitarTake.current
+          );
           if (!controller.signal.aborted)
             prepared.current.add(`440:${midi}:string${index}`);
         }
@@ -944,51 +950,39 @@ export default function PlayGuitar() {
     },
     [active, audioInterruption, tabPlayback, tabWindowOpen]
   );
-  useEffect(() => {
-    if (!active || !playing || !progression.length || tabOwnsAudio) return;
-    const duration = 60000 / pulseTempo;
-    const now = Date.now();
-    const transport = clock.current;
-    transport.origin = transport.metronome
-      ? now - ((now - transport.pulseOrigin) % duration)
-      : now;
-    const start = selection.current.index;
-    transport.running = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const advance = () => {
-      const elapsedBeats = Math.max(
-        0,
-        (Date.now() - transport.origin) / duration
-      );
-      const position = measurePosition(progression, start, elapsedBeats, beats);
-      setSelected(position.index);
-      setSelectedPart(position.part);
-      const parts = progression[position.index].length;
-      if (progression.length === 1 && parts === 1) return;
-      const nextMeasure =
-        Math.floor(elapsedBeats / beats) + (position.part + 1) / parts;
-      const nextAt = transport.origin + nextMeasure * beats * duration;
-      timer = setTimeout(advance, Math.max(1, Math.ceil(nextAt - Date.now())));
-    };
-    advance();
-    return () => {
-      transport.running = false;
-      clearTimeout(timer);
-    };
-  }, [active, playing, progression, pulseTempo, beats, tabOwnsAudio]);
-
   const prepareTouchedString = useCallback(
     (index: number, midi: number, attack?: () => void) => {
       const pending = pendingPlucks.current.get(index);
-      if (pending?.context === touchContext && pending.midi === midi) {
-        pending.attack ??= attack;
+      const needsWave = !!guitarTake.current;
+      if (
+        pending?.context === touchContext &&
+        pending.midi === midi &&
+        (!needsWave || pending.needsWave)
+      ) {
+        // A second real pluck supersedes an inaudible pending one. Merely
+        // touching the same string leaves the captured attack untouched.
+        if (attack) pending.attack = attack;
         return;
       }
       pending?.controller.abort();
       const controller = new AbortController();
-      const request = { controller, context: touchContext, midi, attack };
+      const request = {
+        controller,
+        context: touchContext,
+        midi,
+        attack,
+        needsWave
+      };
       pendingPlucks.current.set(index, request);
-      void warmGuitar([midi], 440, controller.signal, index, undefined, true)
+      void warmGuitar(
+        [midi],
+        440,
+        controller.signal,
+        index,
+        undefined,
+        true,
+        !needsWave
+      )
         .then(() => {
           if (
             controller.signal.aborted ||
@@ -1058,7 +1052,12 @@ export default function PlayGuitar() {
           .then(
             (ready) =>
               ready ||
-              performanceAudio.prepareFingering(stroke.key, stroke.wave, signal)
+              performanceAudio.prepareFingering(
+                stroke.key,
+                stroke.wave,
+                signal,
+                true
+              )
           )
           .then((ready) => {
             if (!signal?.aborted)
@@ -2140,7 +2139,7 @@ export default function PlayGuitar() {
             disabled={guitarRecording || tabRecording}
             onPress={() => {
               setMetronome(false);
-              clock.current.linkedMetronome = false;
+              linkedMetronome.current = false;
               performanceAudio.stopPlayback();
               navigation.navigate("Metronome");
             }}
@@ -2294,7 +2293,7 @@ export default function PlayGuitar() {
                   }}
                   disabled={tabOwnsAudio}
                   onPress={() => {
-                    clock.current.linkedMetronome = !metronome;
+                    linkedMetronome.current = !metronome;
                     setMetronome(!metronome);
                   }}
                   style={[styles.metronomeButton, metronome && styles.selected]}
@@ -2354,9 +2353,9 @@ export default function PlayGuitar() {
                   onPress={() => {
                     if (!tabRecording) tablature.pause();
                     if (playing) {
-                      clock.current.linkedMetronome = metronome;
+                      linkedMetronome.current = metronome;
                       setMetronome(false);
-                    } else setMetronome(clock.current.linkedMetronome);
+                    } else setMetronome(linkedMetronome.current);
                     setPlaying(!playing);
                   }}
                   style={[styles.playButton, playing && styles.selected]}

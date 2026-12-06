@@ -31,7 +31,7 @@ def main():
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
-    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString"])
+    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "drainScoreEvents", "private")
     production += "\n" + method(source, "discardScoreSchedule", "private")
@@ -219,7 +219,8 @@ final class StringPlayer {
     var beatEngine: AudioEngine?
     var beatBuffers: [Int] = []
     func finishTake() { captureStops += 1 }
-    func guitarImpact(_ index: Int, intensity: Float) {}
+    var impacts: [Float] = []
+    func guitarImpact(_ index: Int, intensity: Float) { impacts.append(intensity) }
     func emit(_ state: String) { events.append(state) }
 ''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }
@@ -234,6 +235,54 @@ func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     let second = AVAudioPlayer()
     player.preparedStrings = ["first": first, "second": second]
     return (player, first, second)
+}
+
+// Strokes and live fingerpicking share time with the click, never its voice.
+do {
+    let (player, down, up) = fresh()
+    let keys = ["metronome:wood:sub", "metronome:wood:beat", "metronome:wood:accent"]
+    let clicks = keys.map { _ in AVAudioPlayer() }
+    for i in keys.indices { player.preparedStrings[keys[i]] = clicks[i] }
+    let picked = (0..<6).map { _ in AVAudioPlayer() }
+    for i in picked.indices { player.preparedStrings["s" + String(i)] = picked[i] }
+    var accepted = false
+    player.startGuitarClick(keys, gains: [0.4, 0.6, 0.8], beatMs: 500, division: 2, beats: 4,
+                            accent: true, pulse: 0, delayMs: 0, vibration: true,
+                            resolver: { accepted = ($0 as? Bool) == true }, rejecter: { _, _, _ in })
+    precondition(accepted)
+    for key in keys { player.preparedStrings.removeValue(forKey: key) }
+    for n in 0..<32 {
+        player.control.advance(n == 0 ? 0 : 0.25)
+        if n < 16 { player.playGuitarString(n % 2 == 0 ? "first" : "second", index: n % 2 == 0 ? 1 : 5) }
+        else {
+            let i = [1, 3, 4, 5, 4, 3, 2, 3][n % 8]
+            player.playGuitarString("s" + String(i), index: i)
+        }
+    }
+    precondition(down.plays == 8 && up.plays == 8 && picked.reduce(0) { $0 + $1.plays } == 16)
+    precondition(clicks[0].plays == 16 && clicks[1].plays == 12 && clicks[2].plays == 4)
+    let times = clicks.flatMap { $0.attackTimes }.sorted()
+    for (i, time) in times.enumerated() { precondition(abs(time - Double(i) * 0.25) < 0.000001) }
+    precondition(player.impacts.count == 16 && player.impacts.filter { $0 > 0.8 }.count == 4)
+    player.stopGuitarClick()
+    player.control.advance(2)
+    precondition(clicks.reduce(0) { $0 + $1.plays } == 32 && player.guitarStrings[3] === picked[3])
+}
+// A delayed native callback skips expired subdivisions. A global stop also
+// cancels a silent, haptic-only clock for which there is no sounding player.
+do {
+    let (player, click, _) = fresh()
+    let key = "metronome:wood:beat"
+    player.preparedStrings[key] = click
+    player.startGuitarClick([key,key,key], gains: [0,0,0], beatMs: 300, division: 4, beats: 3,
+                            accent: false, pulse: 1, delayMs: 75, vibration: true,
+                            resolver: { precondition(($0 as? Bool) == true) }, rejecter: { _,_,_ in })
+    player.control.stall(0.58)
+    player.control.advance(0.03)
+    precondition(player.impacts.count == 1 && click.plays == 0)
+    player.stopPlayback()
+    player.control.advance(1)
+    precondition(player.impacts.count == 1)
 }
 
 // The real bridge queue selection must keep audio activation off main.

@@ -31,6 +31,7 @@ let grooveStart:
   | { groove: MetronomeSettings["groove"]; pulse: number; beatMs: number }
   | undefined;
 let nativeDrumsRunning = false;
+let guitarClickOwner: MetronomeVoice | undefined;
 let legacyLoop:
   | {
       voice: number;
@@ -364,9 +365,108 @@ export function playMetronomePulse(
   );
 }
 
+/** A free-play click shares the guitar's meter while the touch handler is busy.
+ * The first downbeat is dispatched immediately. Subsequent deadlines are relative
+ * to the same monotonic origin as automatic chord changes. */
+export function startFreePlayMetronome(
+  settings: MetronomeSettings,
+  beats: number,
+  beatMs: number,
+  origin: number,
+  downbeat: boolean,
+  voice: MetronomeVoice,
+  now: () => number
+) {
+  if (activeVoice && activeVoice !== voice) stopMetronomeSounds(activeVoice);
+  activeVoice = voice;
+  const division = metronomeDivision(settings);
+  const interval = beatMs / division;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const nextPulse = () =>
+    Math.max(0, Math.floor((now() - origin) / interval) + 1);
+  const delay = (pulse: number) =>
+    Math.max(0, Math.min(interval, origin + pulse * interval - now()));
+  const scheduleFallback = () => {
+    const pulse = nextPulse();
+    timer = setTimeout(
+      () => {
+        if (stopped || activeVoice !== voice) return;
+        const elapsed = now() - origin;
+        const due = Math.floor(elapsed / interval);
+        const late = elapsed - due * interval;
+        if (due >= pulse && late <= Math.min(100, interval / 2))
+          playMetronomePulse(settings, due, beats, voice, beatMs, late);
+        scheduleFallback();
+      },
+      Math.max(1, Math.ceil(delay(pulse)))
+    );
+  };
+  if (settings.vibration) performanceAudio.prepareGuitarHaptics();
+  const audible =
+    settings.volume > 0 || settings.vibration || settings.sound === "drums";
+  if (downbeat && audible)
+    playMetronomePulse(settings, 0, beats, voice, beatMs);
+  if (
+    performanceAudio.guitarClickSupported &&
+    performanceAudio.hasMetronomeVoice &&
+    settings.sound !== "drums"
+  ) {
+    if (settings.volume > 0 || settings.vibration) {
+      const keys = woodKeys.map((_, kind) =>
+        settings.sound === "electric"
+          ? prepareElectric(kind, voice)
+          : prepareWood(kind, voice, settings.sound === "click")
+      );
+      const gains = woodKeys.map(
+        (_, kind) =>
+          settings.volume *
+          (settings.sound === "wood" ? [0.54, 0.76, 1][kind] : 1)
+      );
+      const pulse = nextPulse();
+      guitarClickOwner = voice;
+      void performanceAudio
+        .startGuitarClick(
+          keys,
+          gains,
+          beatMs,
+          division,
+          beats,
+          settings.accent,
+          pulse,
+          delay(pulse),
+          settings.vibration
+        )
+        .catch(() => false)
+        .then((ready) => {
+          if (
+            !ready &&
+            !stopped &&
+            guitarClickOwner === voice &&
+            activeVoice === voice
+          ) {
+            guitarClickOwner = undefined;
+            voice.prepared?.clear();
+            scheduleFallback();
+          }
+        });
+    }
+  } else if (audible) scheduleFallback();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    stopMetronomeSounds(voice);
+  };
+}
+
 export function stopMetronomeSounds(voice: MetronomeVoice) {
   if (activeVoice !== voice) return;
   activeVoice = undefined;
+  if (guitarClickOwner === voice) {
+    performanceAudio.stopGuitarClick();
+    guitarClickOwner = undefined;
+  }
   clearDrumTimers();
   stopNativeDrums();
   legacyLoop = undefined;

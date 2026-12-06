@@ -2543,7 +2543,11 @@ export function TablaturePanel({
   const { width, height } = useWindowDimensions();
   const narrow = width < 600;
   const dense = height < 700 || width > height;
-  const { tab, status, range } = transport;
+  const { tab, status, range, releasePlayPress } = transport;
+  useEffect(
+    () => (visible ? releasePlayPress : undefined),
+    [visible, releasePlayPress]
+  );
   const barTicks = tabBarTicks(tab);
   const playbackBar = useTablaturePosition(transport, (tick) =>
     Math.floor(tick / barTicks)
@@ -3278,6 +3282,8 @@ export function TablaturePanel({
       )}
       selected={sounding}
       disabled={disabled || recording || (!hasEvents && !sounding)}
+      onPressIn={sounding ? undefined : transport.primePlay}
+      onPressOut={transport.releasePlayPress}
       onPress={() => {
         cancelPreview();
         if (sounding) transport.pause();

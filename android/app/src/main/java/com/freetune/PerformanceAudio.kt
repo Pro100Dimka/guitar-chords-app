@@ -48,6 +48,8 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private val recordedMetronomeBeats = mutableMapOf<String, AudioTrack>()
     private var recordedMetronomeBeat: AudioTrack? = null
     private val guitarStrings = mutableMapOf<Int, GuitarVoice>()
+    private val hapticHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var guitarClickGeneration = 0L
     private var lastGuitarAttack = -100L
     private var lastGuitarImpact = -100L
     private val guitarVibrator: Vibrator? by lazy {
@@ -284,6 +286,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         if (failed) emit("error")
     }
     @ReactMethod @Synchronized fun stopPlayback() {
+        stopGuitarClick()
         guitarMixer.stopScore()
         stopDrumGroove()
         val wasPlaying = player != null
@@ -513,6 +516,26 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             promise.resolve(ready)
         } } catch (_: RejectedExecutionException) { promise.resolve(false) }
     }
+    @ReactMethod @Synchronized fun startGuitarClick(keys: ReadableArray, gains: ReadableArray, beatMs: Double,
+        division: Double, beats: Double, accent: Boolean, pulse: Double, delayMs: Double, vibration: Boolean, promise: Promise) {
+        stopGuitarClick()
+        val generation = guitarClickGeneration
+        val valid = instrumentPlaybackActive && recorder == null && player == null &&
+            keys.size() == 3 && gains.size() == 3 && division % 1.0 == 0.0 && beats % 1.0 == 0.0
+        val started = valid && try {
+            val samples = Array(3) { guitarPcm[keys.getString(it)] ?: throw IllegalArgumentException("Missing click") }
+            val volumes = FloatArray(3) { gains.getDouble(it).toFloat() }
+            guitarMixer.startClick(samples, volumes, beatMs, division.toInt(), beats.toInt(), accent, pulse, delayMs,
+                if (vibration) { intensity -> guitarImpact(0, intensity, generation) } else null)
+        } catch (_: RuntimeException) { false }
+        promise.resolve(started)
+    }
+
+    @ReactMethod @Synchronized fun stopGuitarClick() {
+        guitarClickGeneration++
+        guitarMixer.stopClick()
+    }
+
     @ReactMethod @Synchronized fun scheduleScoreNotes(session: Double, elapsedMs: Double, notes: ReadableArray) {
         if (notes.size() > 256) return
         if (!instrumentPlaybackActive || recorder != null || player != null) {
@@ -596,12 +619,17 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         recordedMetronomeBeat?.let { runCatching { it.pause() } }
         recordedMetronomeBeat = null
     }
-    private fun guitarImpact(index: Int, intensity: Float) {
+    private fun guitarImpact(index: Int, intensity: Float, clickGeneration: Long? = null) {
         val attack = SystemClock.uptimeMillis()
-        if (attack - lastGuitarAttack < 50L) return
-        val view = context.currentActivity?.window?.decorView ?: return
-        lastGuitarAttack = attack
-        view.post {
+        // Manual attacks arrive on the module queue. The mixer posts only the
+        // main beat and never accesses an Activity or takes the module lock.
+        if (clickGeneration == null) {
+            if (attack - lastGuitarAttack < 50L) return
+            lastGuitarAttack = attack
+        }
+        hapticHandler.post {
+            if (clickGeneration != null && clickGeneration != guitarClickGeneration) return@post
+            val view = context.currentActivity?.window?.decorView ?: return@post
             if (!view.hasWindowFocus() || SystemClock.uptimeMillis() - attack >= 40L) return@post
             if (Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return@post
             val vibrator = guitarVibrator ?: return@post

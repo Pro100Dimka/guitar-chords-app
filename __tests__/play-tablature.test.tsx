@@ -160,6 +160,9 @@ jest.mock("../src/components/performance-audio", () => {
       prepareFingering: jest.fn().mockResolvedValue(true),
       prepareGuitarHaptics: jest.fn(),
       stopGuitarString: jest.fn(),
+      prepareGuitar: jest.fn(),
+      startGuitarClick: jest.fn().mockResolvedValue(true),
+      stopGuitarClick: jest.fn(),
       metronome: jest.fn(),
       metronomeBeat: jest.fn(),
       stopMetronomeBeats: jest.fn(),
@@ -295,10 +298,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   performanceAudio.preparedFingeringSupported = false;
   const nativeKeys = new Set<string>();
-  jest.mocked(performanceAudio.prepareFingering).mockImplementation(async (key, wave) => {
-    if (wave) nativeKeys.add(key);
-    return nativeKeys.has(key);
-  });
+  jest
+    .mocked(performanceAudio.prepareFingering)
+    .mockImplementation(async (key, wave) => {
+      if (wave) nativeKeys.add(key);
+      return nativeKeys.has(key);
+    });
   jest.spyOn(require("react-native"), "useWindowDimensions").mockReturnValue({
     width: 844,
     height: 390,
@@ -440,7 +445,10 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
     await act(async () => jest.advanceTimersByTime(60_000));
     expect(positions).toHaveBeenCalledTimes(21);
     expect(button("Am").props.accessibilityState.selected).toBe(true);
-    jest.setSystemTime(Date.now() + 7_700);
+    const elapsedNow = performance.now.bind(performance);
+    jest
+      .spyOn(performance, "now")
+      .mockImplementation(() => elapsedNow() + 7700);
     await act(async () => jest.advanceTimersByTime(3_000));
     expect(button("Em").props.accessibilityState.selected).toBe(true);
     await act(async () => jest.advanceTimersByTime(1_300));
@@ -896,7 +904,9 @@ test("returning to Play checks native stroke residency and restores an evicted d
   });
   await render();
   await act(async () => jest.advanceTimersByTime(2));
-  expect(nativeKeys).toEqual(new Set(["live-brush:Am:down", "live-brush:Am:up"]));
+  expect(nativeKeys).toEqual(
+    new Set(["live-brush:Am:down", "live-brush:Am:up"])
+  );
   mockFocused = false;
   await act(async () => screen!.update(<PlayGuitar />));
   nativeKeys.delete("live-brush:Am:down");
@@ -963,7 +973,8 @@ test("Auto Chords keeps a strum that crosses a measure boundary with the metrono
   expect(preparations).toHaveBeenCalledWith(
     "live-brush:Am:down",
     "recorded-down",
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    true
   );
   expect(attacks).toHaveBeenCalledTimes(1);
   expect(attacks.mock.lastCall?.[0]).toBe("live-brush:Am:down");
@@ -1274,7 +1285,15 @@ test("manual strings pause tab playback and retain their chosen chord frets", as
   ]);
 });
 
-test.each(["blur", "return", "unmount", "record", "editor", "practice", "interruption"])(
+test.each([
+  "blur",
+  "return",
+  "unmount",
+  "record",
+  "editor",
+  "practice",
+  "interruption"
+])(
   "a queued string touch cannot sound after a newer %s transition",
   async (transition) => {
     await render();
@@ -2019,7 +2038,13 @@ test("a cold string prepares asynchronously and coalesces repeated touches", asy
       })
   );
   await render();
+  await act(async () =>
+    usePreferences.setState({ guitarSensitivity: 0, guitarHaptics: false })
+  );
   await pluck(2);
+  await act(async () =>
+    usePreferences.setState({ guitarSensitivity: 1, guitarHaptics: true })
+  );
   await pluck(2);
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   expect(
@@ -2027,10 +2052,11 @@ test("a cold string prepares asynchronously and coalesces repeated touches", asy
   ).toHaveLength(1);
   await act(async () => finish());
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
-  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
-    "440:52:string2",
-    2
-  );
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  const delayed = attacks.mock.lastCall;
+  await pluck(2);
+  expect(delayed?.[3]).toBeGreaterThan(0);
+  expect(delayed).toEqual(attacks.mock.lastCall);
 });
 
 test("an old cold preparation cannot play or remove the new chord's pending pluck", async () => {
@@ -2108,10 +2134,13 @@ test.each(["blur", "record", "editor", "unmount"] as const)(
       } else if (transition === "record") {
         transport().startRecording();
       } else if (transition === "editor") {
-        screen!.root.findAll(
-          (node) => node.props.accessibilityLabel === "TabTitle" &&
-            typeof node.props.onPress === "function"
-        )[0].props.onPress();
+        screen!.root
+          .findAll(
+            (node) =>
+              node.props.accessibilityLabel === "TabTitle" &&
+              typeof node.props.onPress === "function"
+          )[0]
+          .props.onPress();
       } else {
         screen!.unmount();
         screen = undefined;
@@ -2383,4 +2412,135 @@ test("starting auto chords resets the running metronome to an accented first bea
   await act(async () => jest.advanceTimersByTime(1));
   expect(click).toHaveBeenCalledTimes(4);
   expect(click.mock.lastCall?.[0]).toBe(1);
+});
+
+test("manual down/up strokes and a fingerpicked Am pattern leave the free-play metronome running", async () => {
+  performanceAudio.guitarClickSupported = true;
+  performanceAudio.hasMetronomeVoice = true;
+  performanceAudio.preparedFingeringSupported = true;
+  const initialSettings = usePreferences.getState().metronome;
+  try {
+    usePreferences.setState({
+      metronome: {
+        ...initialSettings,
+        sound: "click",
+        division: 2,
+        volume: 0.69
+      }
+    });
+    await render();
+    await act(async () => jest.advanceTimersByTime(2));
+    const toggle = (selected: boolean) =>
+      screen!.root.findAll(
+        (n) =>
+          n.props.accessibilityLabel === "Metronome" &&
+          n.props.accessibilityState?.selected === selected &&
+          typeof n.props.onPress === "function"
+      )[0];
+    await act(async () => toggle(false).props.onPress());
+    const start = jest.mocked(performanceAudio.startGuitarClick);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.lastCall?.slice(2, 8)).toEqual([750, 2, 4, true, 1, 375]);
+    const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+    expect(attacks.mock.lastCall?.slice(0, 2)).toEqual([
+      "metronome:wood:accent:guitar-click",
+      6
+    ]);
+    attacks.mockClear();
+    const { width, height } = dimensions;
+    const frame = guitarLayout(width, height, 1);
+    const y = Math.max(220, frame.stringTop + 100);
+    const span = guitarStringSpan(frame, y);
+    const at = (i: number) => ({
+      changedTouches: [{ id: 1, x: span.left + (span.width * i) / 5, y }]
+    });
+    for (const [begin, middle, end] of [
+      [0.5, 2.35, 5.35],
+      [5.35, 2.65, 0.5]
+    ]) {
+      await act(async () => {
+        mockDown(at(begin), manager);
+        mockMove(at(middle), manager);
+        mockUp(at(end), manager);
+      });
+      await act(async () => jest.advanceTimersByTime(375));
+    }
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-brush:Am:down",
+      "live-brush:Am:up"
+    ]);
+    attacks.mockClear();
+    for (const index of [1, 3, 4, 5, 4, 3, 2, 3]) {
+      await pluck(index);
+      await act(async () => jest.advanceTimersByTime(375));
+    }
+    expect(attacks.mock.calls.map(([, i]) => i)).toEqual([
+      1, 3, 4, 5, 4, 3, 2, 3
+    ]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.stopGuitarClick).not.toHaveBeenCalled();
+    await act(async () => toggle(true).props.onPress());
+    expect(performanceAudio.stopGuitarClick).toHaveBeenCalledTimes(1);
+  } finally {
+    performanceAudio.guitarClickSupported = false;
+    performanceAudio.hasMetronomeVoice = false;
+    usePreferences.setState({ metronome: initialSettings });
+  }
+});
+
+test("enabling the click mid-measure and changing tempo preserve the phase of the auto chords", async () => {
+  performanceAudio.guitarClickSupported = true;
+  performanceAudio.hasMetronomeVoice = true;
+  const initialSettings = usePreferences.getState().metronome;
+  try {
+    usePreferences.setState({
+      metronome: { ...initialSettings, sound: "click", division: 1 }
+    });
+    await render();
+    const button = (label: string, selected?: boolean) =>
+      screen!.root.findAll(
+        (node) =>
+          node.props.accessibilityLabel === label &&
+          (selected === undefined ||
+            node.props.accessibilityState?.selected === selected) &&
+          typeof node.props.onPress === "function"
+      )[0];
+    await act(async () => button("AutoChords").props.onPress());
+    await act(async () => jest.advanceTimersByTime(1125));
+    jest.setSystemTime(Date.now() + 60 * 60 * 1000);
+    await act(async () => button("Metronome", false).props.onPress());
+    const start = jest.mocked(performanceAudio.startGuitarClick);
+    expect(start.mock.lastCall?.slice(2, 8)).toEqual([750, 1, 4, true, 2, 375]);
+    const sound = jest.mocked(performanceAudio.dynamicGuitarString);
+    expect(sound).not.toHaveBeenCalled();
+    await act(async () => button("+ Tempo").props.onPress());
+    const newBeat = 60000 / 85;
+    const call = start.mock.lastCall!;
+    expect(call.slice(2, 7)).toEqual([newBeat, 1, 4, true, 2]);
+    expect(call[7]).toBeCloseTo(newBeat / 2, 6);
+    const nextBar = Math.ceil(2.5 * newBeat);
+    await act(async () => jest.advanceTimersByTime(nextBar - 1));
+    expect(button("Am", true)).toBeDefined();
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(button("C", true)).toBeDefined();
+    await act(async () => button("TabMeterValue").props.onPress());
+    await act(async () =>
+      screen!.root
+        .findAllByProps({ testID: "meter-option-6/8" })[0]
+        .props.onPress()
+    );
+    expect(start.mock.lastCall?.slice(2, 8)).toEqual([
+      newBeat / 2,
+      1,
+      6,
+      true,
+      1,
+      newBeat / 2
+    ]);
+    expect(sound.mock.lastCall?.[0]).toBe("metronome:wood:accent:guitar-click");
+  } finally {
+    performanceAudio.guitarClickSupported = false;
+    performanceAudio.hasMetronomeVoice = false;
+    usePreferences.setState({ metronome: initialSettings });
+  }
 });

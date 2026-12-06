@@ -1,5 +1,5 @@
 import { toByteArray } from "base64-js";
-import { prepareGuitar, warmGuitar } from "../src/components/guitar-audio";
+import { prepareGuitar, preparedGuitarWave, warmGuitar } from "../src/components/guitar-audio";
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
 
@@ -342,6 +342,31 @@ describe("awaited native guitar preparation", () => {
       expect.any(String),
       "440:40"
     );
+  });
+
+  test("a native-only touch reuses a resident string without producing an exported WAV", async () => {
+    const key = "440:68:string5";
+    jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(true);
+    const pending = warmGuitar([68], 440, new AbortController().signal, 5, undefined, true, true);
+    expect(performanceAudio.prepareFingering).toHaveBeenCalledWith(key, "");
+    await pending;
+    expect(preparedGuitarWave(key)).toBeUndefined();
+    expect(performanceAudio.prepareFingering).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+  });
+
+  test("a recording joining a resident string probe still gets the lossless export", async () => {
+    const key = "440:69:string5";
+    let resolveProbe!: (ready: boolean) => void;
+    jest.mocked(performanceAudio.prepareFingering)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveProbe = resolve; }))
+      .mockResolvedValue(true);
+    const live = warmGuitar([69], 440, new AbortController().signal, 5, undefined, true, true);
+    const take = warmGuitar([69], 440, new AbortController().signal, 5, undefined, true);
+    resolveProbe(true);
+    await Promise.all([live, take]);
+    expect(preparedGuitarWave(key)).toMatch(/^UklGR/);
+    expect(performanceAudio.prepareFingering).not.toHaveBeenCalledWith(key, expect.stringMatching(/^UklGR/));
   });
 
   test("an evicted native voice is restored before playback and cancelled restores stay silent", async () => {

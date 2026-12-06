@@ -84,6 +84,8 @@ import {
 export function Action({
   label,
   onPress,
+  onPressIn,
+  onPressOut,
   selected = false,
   disabled = false,
   glass = false,
@@ -99,6 +101,8 @@ export function Action({
 }: {
   label: string;
   onPress: () => void;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
   selected?: boolean;
   disabled?: boolean;
   glass?: boolean;
@@ -121,6 +125,8 @@ export function Action({
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
@@ -1047,6 +1053,8 @@ function SongTablature({
           primary
           showLabel
           label={t(running ? "Pause" : "TabPlay")}
+          onPressIn={running ? undefined : transport.primePlay}
+          onPressOut={transport.releasePlayPress}
           icon={running ? "pause" : "play"}
           onPress={() => {
             if (running) transport.pause();

@@ -162,9 +162,42 @@ const warming = new Map<
   {
     signals: Set<AbortSignal>;
     promote: () => void;
+    requestWave: () => void;
     promise: Promise<string | undefined>;
   }
 >();
+// Keep the single-string hot loop outside the expressive voice generator. The
+// original signed PCM and its gain (at most 0.7) already fit the output range.
+function writeStringFrames(
+  view: DataView,
+  data: Float32Array,
+  start: number,
+  end: number,
+  step: number,
+  length: number,
+  attack: number,
+  release: number,
+  gain: number
+) {
+  for (let i = start; i < end; i++) {
+    const position = i * step;
+    const index = Math.floor(position);
+    const fraction = position - index;
+    const sample = data[index] * (1 - fraction) + data[index + 1] * fraction;
+    const fadeIn =
+      i < attack ? 0.5 - 0.5 * Math.cos((Math.PI * i) / attack) : 1;
+    const remaining = length - i;
+    const fadeOut =
+      remaining < release
+        ? 0.5 - 0.5 * Math.cos((Math.PI * remaining) / release)
+        : 1;
+    view.setInt16(
+      44 + i * 2,
+      Math.fround(sample * fadeIn * fadeOut * gain) * 32767,
+      true
+    );
+  }
+}
 function* renderGuitar(
   notes: number[],
   reference: number,
@@ -265,31 +298,19 @@ function* renderGuitar(
       (stringIndex === undefined && notes.length === 1 ? 0.22 : 1) *
       Math.sqrt((expression?.velocity ?? 64) / 64);
     if (!mix) {
-      // A live string needs one resampled source and no summing buffer.
       for (let block = 0; block < length; block += 4096) {
         yield;
-        const end = Math.min(length, block + 4096);
-        for (let i = block; i < end; i++) {
-          const position = i * step;
-          const index = Math.floor(position);
-          const fraction = position - index;
-          const value =
-            data[index] * (1 - fraction) + data[index + 1] * fraction;
-          const fadeIn =
-            i < attack ? 0.5 - 0.5 * Math.cos((Math.PI * i) / attack) : 1;
-          const remaining = length - i;
-          const fadeOut =
-            remaining < release
-              ? 0.5 - 0.5 * Math.cos((Math.PI * remaining) / release)
-              : 1;
-          // Match the Float32 mixer's rounding before PCM16 quantization.
-          const level = Math.fround(value * fadeIn * fadeOut * gain);
-          view.setInt16(
-            44 + i * 2,
-            Math.max(-1, Math.min(1, level)) * 32767,
-            true
-          );
-        }
+        writeStringFrames(
+          view,
+          data,
+          block,
+          Math.min(length, block + 4096),
+          step,
+          length,
+          attack,
+          release,
+          gain
+        );
       }
       continue;
     }
@@ -425,14 +446,14 @@ export function prepareGuitar(
   );
   return step.value;
 }
-async function prepareNativeGuitar(key: string, wave: string) {
+async function prepareNativeGuitar(key: string, wave: string, missing = false) {
   if (!performanceAudio.preparedFingeringSupported) {
     performanceAudio.prepareGuitar(key, wave);
     return;
   }
   // Probe native residency without retransmitting the WAV on every tap. The
   // promise also guarantees that worker-side decoding finishes before attack.
-  if (await performanceAudio.prepareFingering(key, "")) return;
+  if (!missing && (await performanceAudio.prepareFingering(key, ""))) return;
   if (!(await performanceAudio.prepareFingering(key, wave)))
     throw new Error("Guitar preparation failed");
 }
@@ -442,7 +463,8 @@ async function warmGuitarWave(
   signal: AbortSignal,
   stringIndex?: number,
   expression?: GuitarExpression,
-  immediate = false
+  immediate = false,
+  nativeOnly = false
 ) {
   if (signal.aborted) return;
   const key = guitarKey(notes, reference, stringIndex, expression);
@@ -452,9 +474,15 @@ async function warmGuitarWave(
   if (!task) {
     const signals = new Set([signal]);
     let highPriority = immediate;
+    let needsWave = !nativeOnly;
     const promise = (async () => {
       // Only uncached samples need to yield before decoding.
-      if (!previews.has(key))
+      let probe =
+        nativeOnly &&
+        performanceAudio.preparedFingeringSupported &&
+        !previews.has(key);
+      let missing = false;
+      if (!previews.has(key) && !(probe && immediate))
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const render = renderGuitar(notes, reference, stringIndex, expression);
       const active = () => [...signals].some((consumer) => !consumer.aborted);
@@ -465,11 +493,19 @@ async function warmGuitarWave(
             await userInput;
             continue;
           }
+          if (probe) {
+            probe = false;
+            // The native and JS caches have independent lifetimes. Free play
+            // can use a resident voice even after its exported WAV was evicted.
+            missing = !(await performanceAudio.prepareFingering(key, ""));
+            if (!missing && !needsWave) return;
+            continue;
+          }
           const deadline = clock.performance.now() + (highPriority ? 8 : 4);
           do {
             const step = render.next();
             if (step.done) {
-              await prepareNativeGuitar(key, step.value);
+              await prepareNativeGuitar(key, step.value, missing);
               return step.value;
             }
           } while (active() && clock.performance.now() < deadline);
@@ -483,6 +519,9 @@ async function warmGuitarWave(
     task = {
       signals,
       promise,
+      requestWave: () => {
+        needsWave = true;
+      },
       promote: () => {
         highPriority = true;
       }
@@ -490,6 +529,7 @@ async function warmGuitarWave(
     warming.set(key, task);
   }
   task.signals.add(signal);
+  if (!nativeOnly) task.requestWave();
   if (immediate) task.promote();
   try {
     const wave = await task.promise;
@@ -504,7 +544,8 @@ export async function warmGuitar(
   signal: AbortSignal,
   stringIndex?: number,
   expression?: GuitarExpression,
-  immediate = false
+  immediate = false,
+  nativeOnly = false
 ): Promise<void> {
   const release = immediate ? prioritizeGuitarTouch(signal) : undefined;
   try {
@@ -514,7 +555,8 @@ export async function warmGuitar(
       signal,
       stringIndex,
       expression,
-      immediate
+      immediate,
+      nativeOnly
     );
   } finally {
     release?.();

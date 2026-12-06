@@ -170,6 +170,111 @@ test("the first native attacks are ready before Playing subscribers can block JS
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
 });
 
+test.each([false, true])(
+  "a held opening chord reaches audio before rendering Playing (native queue %s)",
+  async (scheduled) => {
+    let clock = 0;
+    const attacks: number[] = [];
+    jest.spyOn(timerClock(), "now").mockImplementation(() => clock);
+    performanceAudio.scoreSchedulingSupported = scheduled;
+    jest.mocked(performanceAudio.guitarString).mockImplementation(() => {
+      attacks.push(clock);
+    });
+    const scoreWithChord = score(
+      [0, 1, 2].map((string) => ({ string, fret: 2, duration: 24, tick: 0 }))
+    );
+    transport.replaceTab(scoreWithChord);
+    const unsubscribe = transport.subscribe(() => {
+      if (transport.getSnapshot().status === "playing") clock = 80;
+    });
+    await transport.play();
+    unsubscribe();
+    expect(attacks).toEqual([0, 0, 0]);
+    jest.mocked(performanceAudio.guitarString).mockReset();
+  }
+);
+
+test("a Play press prepares silently, and the accepted release adopts its live work", async () => {
+  const pending = new Map<number, Promise<void>>();
+  const finish: (() => void)[] = [];
+  const signals = new Set<AbortSignal>();
+  jest.mocked(warmGuitar).mockImplementation(([midi], _a, signal) => {
+    signals.add(signal);
+    let task = pending.get(midi);
+    if (!task) {
+      task = new Promise<void>((resolve) => finish.push(resolve));
+      pending.set(midi, task);
+    }
+    return task;
+  });
+  transport.replaceTab(
+    score([0, 1].map((string) => ({ string, fret: 2, duration: 24, tick: 0 })))
+  );
+  transport.primePlay();
+  expect(warmGuitar).toHaveBeenCalledTimes(1);
+  expect(transport.getSnapshot().status).toBe("idle");
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  transport.releasePlayPress();
+  const playing = transport.play();
+  jest.runAllTicks();
+  expect(signals.size).toBe(1);
+  expect([...signals][0].aborted).toBe(false);
+  expect(finish).toHaveLength(2);
+  finish.forEach((resolve) => resolve());
+  await playing;
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(2);
+});
+
+test("accepting a long Play press rechecks a sample evicted from the native cache", async () => {
+  let resident = false;
+  jest.mocked(warmGuitar).mockImplementation(async () => {
+    resident = true;
+  });
+  transport.replaceTab(score([{ string: 0, fret: 2, tick: 0, duration: 24 }]));
+  transport.primePlay();
+  await Promise.resolve();
+  expect(resident).toBe(true);
+  resident = false;
+  let heard = false;
+  jest.mocked(performanceAudio.guitarString).mockImplementationOnce(() => {
+    heard = resident;
+  });
+  transport.releasePlayPress();
+  await transport.play();
+  expect(heard).toBe(true);
+});
+
+test.each(["drag", "blur", "seek", "tempo"] as const)(
+  "a canceled Play press stops preparing without sounding (%s)",
+  async (action) => {
+    let finish!: () => void;
+    jest.mocked(warmGuitar).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+    );
+    transport.replaceTab(
+      score([0, 1].map((string) => ({ string, fret: 2, tick: 0 })))
+    );
+    transport.primePlay();
+    const signal = jest.mocked(warmGuitar).mock.calls[0][2];
+    if (action === "drag") {
+      transport.releasePlayPress();
+      jest.runAllTicks();
+    }
+    if (action === "blur") transport.setActive(false);
+    if (action === "seek") transport.seek(5);
+    if (action === "tempo") transport.setSpeed(0.5);
+    expect(signal.aborted).toBe(true);
+    finish();
+    await Promise.resolve();
+    expect(warmGuitar).toHaveBeenCalledTimes(1);
+    expect(transport.getSnapshot().status).toBe("idle");
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  }
+);
+
 test("a clock change during a JS stall hands off only the latest sounding attack on a repeated string", async () => {
   let clock = 0;
   jest.spyOn(timerClock(), "now").mockImplementation(() => clock);

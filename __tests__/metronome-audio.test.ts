@@ -3,6 +3,7 @@ import { toByteArray } from "base64-js";
 import {
   playMetronomePulse,
   prepareMetronomeSounds,
+  startFreePlayMetronome,
   stopMetronomeSounds
 } from "../src/components/metronome-audio";
 import {
@@ -14,6 +15,9 @@ jest.mock("../src/components/performance-audio", () => ({
   performanceAudio: {
     sampleRate: 48000,
     hasMetronomeVoice: true,
+    guitarClickSupported: false,
+    startGuitarClick: jest.fn(),
+    stopGuitarClick: jest.fn(),
     drumGrooveLoopSupported: false,
     startDrumGroove: jest.fn(),
     updateDrumGroove: jest.fn(),
@@ -303,4 +307,273 @@ test("the regular click in Play uses a clear short pulse at the user's volume", 
   );
   expect(performanceAudio.metronomeBeat).not.toHaveBeenCalled();
   stopMetronomeSounds(voice);
+});
+
+describe("free-play guitar metronome", () => {
+  let voice: { guitarMix: true };
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: 0 });
+    jest.clearAllMocks();
+    performanceAudio.guitarClickSupported = true;
+    jest
+      .mocked(performanceAudio.startGuitarClick)
+      .mockReset()
+      .mockResolvedValue(true);
+    voice = { guitarMix: true };
+  });
+
+  afterEach(() => {
+    stopMetronomeSounds(voice);
+    performanceAudio.guitarClickSupported = false;
+    jest.useRealTimers();
+  });
+
+  test.each([
+    {
+      sound: "click",
+      samples: ["sub:guitar-click", "beat:guitar-click", "accent:guitar-click"],
+      gains: [0.5, 0.5, 0.5]
+    },
+    {
+      sound: "wood",
+      samples: ["sub", "beat", "accent"],
+      gains: [0.27, 0.38, 0.5]
+    },
+    {
+      sound: "electric",
+      samples: ["guitar-beat", "guitar-beat", "guitar-accent"],
+      gains: [0.5, 0.5, 0.5]
+    }
+  ] as const)(
+    "starts $sound immediately and hands its sounds and dynamics to the native clock",
+    async ({ sound, samples, gains }) => {
+      const settings = {
+        ...defaultMetronome,
+        sound,
+        volume: 0.5,
+        vibration: true,
+        division: 4
+      } as const;
+      const stop = startFreePlayMetronome(
+        settings,
+        3,
+        480,
+        0,
+        true,
+        voice,
+        Date.now
+      );
+      const keys = samples.map((sample) => `metronome:wood:${sample}`);
+      expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+      expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledWith(
+        keys[2],
+        6,
+        0.5,
+        0.82
+      );
+      const prepared = jest
+        .mocked(performanceAudio.prepareGuitar)
+        .mock.calls.map(([key]) => key);
+      expect(prepared).toEqual(expect.arrayContaining(keys));
+      expect(performanceAudio.startGuitarClick).toHaveBeenCalledWith(
+        keys,
+        gains,
+        480,
+        4,
+        3,
+        true,
+        1,
+        120,
+        true
+      );
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+      expect(performanceAudio.startGuitarClick).toHaveBeenCalledTimes(1);
+      stop();
+      expect(performanceAudio.stopGuitarClick).toHaveBeenCalledTimes(1);
+      expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(6);
+    }
+  );
+
+  test("enabling vibration silently mid-bar preserves the next native subdivision", () => {
+    jest.setSystemTime(1090);
+    const settings = {
+      ...defaultMetronome,
+      division: 2,
+      accent: false,
+      volume: 0,
+      vibration: true
+    } as const;
+    const stop = startFreePlayMetronome(
+      settings,
+      3,
+      500,
+      200,
+      false,
+      voice,
+      Date.now
+    );
+    expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
+    expect(performanceAudio.prepareGuitarHaptics).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.startGuitarClick).toHaveBeenCalledWith(
+      expect.any(Array),
+      [0, 0, 0],
+      500,
+      2,
+      3,
+      false,
+      4,
+      110,
+      true
+    );
+    stop();
+  });
+
+  test("a fractional 85 BPM beat fits the native start-delay range in 6/8", () => {
+    const beatMs = 60000 / 85;
+    // Adding this process uptime to the interval rounds the JS deadline up by one ULP.
+    const origin = 319;
+    jest.setSystemTime(origin);
+    startFreePlayMetronome(
+      defaultMetronome,
+      6,
+      beatMs,
+      origin,
+      true,
+      voice,
+      Date.now
+    );
+    const [, , , , beats, , pulse, delay] = jest.mocked(
+      performanceAudio.startGuitarClick
+    ).mock.calls[0];
+    expect(beats).toBe(6);
+    expect(pulse).toBe(1);
+    expect(delay).toBe(beatMs);
+  });
+
+  test.each([true, false])(
+    "muting sound and vibration leaves both clocks idle (native available: %s)",
+    (native) => {
+      performanceAudio.guitarClickSupported = native;
+      const settings = { ...defaultMetronome, volume: 0, vibration: false };
+      startFreePlayMetronome(settings, 4, 500, 0, true, voice, Date.now);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+      expect(performanceAudio.startGuitarClick).not.toHaveBeenCalled();
+      expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(["unavailable", "rejected", "declined"] as const)(
+    "an %s native clock keeps the fallback phase and discards overdue subdivisions",
+    async (bridge) => {
+      performanceAudio.guitarClickSupported = bridge !== "unavailable";
+      if (bridge === "rejected")
+        jest
+          .mocked(performanceAudio.startGuitarClick)
+          .mockRejectedValueOnce(new Error("unavailable"));
+      if (bridge === "declined")
+        jest
+          .mocked(performanceAudio.startGuitarClick)
+          .mockResolvedValueOnce(false);
+      const settings = {
+        ...defaultMetronome,
+        sound: "wood",
+        division: 2,
+        vibration: true,
+        volume: 0.5
+      } as const;
+      let stallMs = 0;
+      const stop = startFreePlayMetronome(
+        settings,
+        4,
+        500,
+        0,
+        true,
+        voice,
+        () => Date.now() + stallMs
+      );
+      await jest.advanceTimersByTimeAsync(0);
+      const play = jest.mocked(performanceAudio.dynamicGuitarString);
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(performanceAudio.startGuitarClick).toHaveBeenCalledTimes(
+        bridge === "unavailable" ? 0 : 1
+      );
+      jest.mocked(performanceAudio.prepareGuitar).mockClear();
+      // The first timer can only run at 860 ms, well after the 750 ms subdivision.
+      stallMs = 610;
+      jest.advanceTimersByTime(389);
+      expect(play).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1);
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(play).toHaveBeenLastCalledWith(
+        "metronome:wood:beat",
+        6,
+        0.38,
+        0.48
+      );
+      // If native startup failed because a sample was evicted, replenish it on the fallback attack.
+      expect(performanceAudio.prepareGuitar).toHaveBeenCalledWith(
+        "metronome:wood:beat",
+        expect.any(String)
+      );
+      // The next callback wakes 9 ms into the following bar. Only its downbeat is due.
+      stallMs += 759;
+      jest.advanceTimersByTime(250);
+      expect(play).toHaveBeenCalledTimes(3);
+      expect(play).toHaveBeenLastCalledWith(
+        "metronome:wood:accent",
+        6,
+        0.5,
+        0.82
+      );
+      jest.advanceTimersByTime(240);
+      expect(play).toHaveBeenCalledTimes(3);
+      jest.advanceTimersByTime(1);
+      expect(play).toHaveBeenCalledTimes(4);
+      expect(play).toHaveBeenLastCalledWith("metronome:wood:sub", 6, 0.27, 0);
+      stop();
+      jest.advanceTimersByTime(2000);
+      expect(play).toHaveBeenCalledTimes(4);
+    }
+  );
+
+  test("a late native startup failure cannot revive a stopped clock after restarting on the same guitar", async () => {
+    let finishStart!: (ready: boolean) => void;
+    jest.mocked(performanceAudio.startGuitarClick).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishStart = resolve;
+        })
+    );
+    const stopOld = startFreePlayMetronome(
+      defaultMetronome,
+      4,
+      500,
+      0,
+      true,
+      voice,
+      Date.now
+    );
+    jest.advanceTimersByTime(90);
+    stopOld();
+    const stopNew = startFreePlayMetronome(
+      defaultMetronome,
+      4,
+      500,
+      0,
+      false,
+      voice,
+      Date.now
+    );
+    stopOld();
+    finishStart(false);
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.startGuitarClick).toHaveBeenCalledTimes(2);
+    expect(performanceAudio.stopGuitarClick).toHaveBeenCalledTimes(1);
+    stopNew();
+    expect(performanceAudio.stopGuitarClick).toHaveBeenCalledTimes(2);
+  });
 });

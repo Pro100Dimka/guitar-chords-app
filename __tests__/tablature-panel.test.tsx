@@ -64,11 +64,21 @@ jest.mock("../src/screens/song/tools", () => {
   const React = require("react");
   const Native = require("react-native");
   return {
-    Action: ({ label, accessibilityLabel, onPress, disabled, selected }: any) =>
+    Action: ({
+      label,
+      accessibilityLabel,
+      onPress,
+      onPressIn,
+      onPressOut,
+      disabled,
+      selected
+    }: any) =>
       React.createElement(Native.Pressable, {
         accessibilityLabel: accessibilityLabel ?? label,
         accessibilityState: { disabled, selected },
         onPress,
+        onPressIn,
+        onPressOut,
         disabled
       }),
     Sheet: ({ children, toolbar, footer, headerAccessory }: any) =>
@@ -133,6 +143,8 @@ const mockTransport = (tab = example): Transport => ({
   replaceTab: jest.fn(),
   setTab: jest.fn().mockReturnValue(true),
   play: jest.fn().mockResolvedValue(undefined),
+  primePlay: jest.fn(),
+  releasePlayPress: jest.fn(),
   pause: jest.fn(),
   rewind: jest.fn(),
   startRecording: jest.fn(),
@@ -871,6 +883,11 @@ test("playback, recording and collapse cancel note previews before handing off",
   await act(async () => {
     screen = Renderer.create(<TablaturePanel {...value} />);
   });
+  button(screen!, "TabPlay").props.onPressIn();
+  button(screen!, "TabPlay").props.onPressOut();
+  expect(transport.primePlay).toHaveBeenCalledTimes(1);
+  expect(transport.releasePlayPress).toHaveBeenCalledTimes(1);
+  expect(transport.play).not.toHaveBeenCalled();
   for (const [label, action] of [
     ["TabPlay", transport.play],
     ["TabRecord", value.onRecord],
