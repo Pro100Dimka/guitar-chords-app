@@ -38,7 +38,7 @@ enum Route {
 }
 final class CaptureSession {
     enum Category { case playAndRecord }
-    enum Mode { case measurement }
+    enum Mode { case `default` }
     struct Options: OptionSet {
         let rawValue: Int
         static let defaultToSpeaker = Options(rawValue: 1)
