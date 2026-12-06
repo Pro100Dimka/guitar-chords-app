@@ -742,6 +742,39 @@ function firstAttackAt(attacks: Attack[], time: number) {
   return low;
 }
 
+// Presets with the same subdivision and phase share the same input grid.
+function observePhase(
+  attacks: Attack[],
+  chordAttacks: boolean[],
+  start: number,
+  end: number,
+  step: number,
+  phase: number
+) {
+  let slots = 0;
+  while (phase + slots * step < end - start) slots++;
+  const support = new Float64Array(slots);
+  const chords = new Float32Array(slots);
+  const strongest = new Uint16Array(slots);
+  const tolerance = Math.min(0.1, step * 0.32);
+  for (let attackIndex = 0; attackIndex < attacks.length; attackIndex++) {
+    const attack = attacks[attackIndex];
+    const position = (attack.time - start - phase) / step;
+    const index = Math.round(position);
+    const error = Math.abs(position - index) * step;
+    if (index < 0 || index >= slots || error > tolerance) continue;
+    const weight = attack.weight * (1 - (0.5 * error) / tolerance);
+    if (chordAttacks[attackIndex])
+      chords[index] = Math.max(chords[index], weight);
+    // The evidence grid uses float32; retain the original weight for pitch scoring.
+    if (weight > Math.fround(support[index])) {
+      support[index] = weight;
+      strongest[index] = attackIndex;
+    }
+  }
+  return { support, chords, strongest };
+}
+
 function choose(
   attacks: Attack[],
   start: number,
@@ -779,6 +812,7 @@ function choose(
   );
   const total = local.reduce((sum, attack) => sum + attack.weight, 0);
   const pitchScores = new Map<string, number[]>();
+  const grids = new Map<number, ReturnType<typeof observePhase>[]>();
   const candidates: Candidate[] = [];
   for (const preset of allRhythms) {
     let winner: Candidate | undefined;
@@ -818,12 +852,11 @@ function choose(
         )
       : undefined;
     const density = mask.filter(Boolean).length / mask.length;
-    const bins = Math.ceil((end - start) / step);
-    const tolerance = Math.min(0.1, step * 0.32);
-    const observed = new Float32Array(bins + preset.pattern.length + 2);
-    const observedChords = new Float32Array(observed.length);
-    const pitched = new Float32Array(observed.length);
-    const baseline = new Float32Array(observed.length);
+    let gridsForStep = grids.get(step);
+    if (!gridsForStep) {
+      gridsForStep = [];
+      grids.set(step, gridsForStep);
+    }
     const subdivisions = new Float32Array(
       kind === "strum" && preset.division > 2
         ? preset.division === 4
@@ -833,32 +866,15 @@ function choose(
     );
     for (let offset = 0; offset < preset.pattern.length * 4; offset++) {
       const phase = (offset * step) / 4;
-      observed.fill(0);
-      observedChords.fill(0);
-      if (pitchForPosition) {
-        pitched.fill(0);
-        baseline.fill(0);
-      }
+      const grid = (gridsForStep[offset] ??= observePhase(
+        local,
+        chordAttacks,
+        start,
+        end,
+        step,
+        phase
+      ));
       subdivisions.fill(0);
-      let matched = 0;
-      for (let attackIndex = 0; attackIndex < local.length; attackIndex++) {
-        const attack = local[attackIndex];
-        const position = (attack.time - start - phase) / step;
-        const index = Math.round(position);
-        const error = Math.abs(position - index) * step;
-        if (index < 0 || error > tolerance) continue;
-        const support = attack.weight * (1 - (0.5 * error) / tolerance);
-        if (chordAttacks[attackIndex])
-          observedChords[index] = Math.max(observedChords[index], support);
-        if (support > observed[index]) {
-          observed[index] = support;
-          if (pitchForPosition && pitchBaseline) {
-            pitched[index] =
-              support * pitchForPosition[index % mask.length][attackIndex];
-            baseline[index] = support * pitchBaseline[attackIndex];
-          }
-        }
-      }
       let expected = 0,
         supported = 0,
         matchedPitch = 0,
@@ -866,24 +882,28 @@ function choose(
         restSlots = 0,
         restSupport = 0,
         chordSupport = 0;
-      for (
-        let i = 0;
-        i < observed.length && phase + i * step < end - start;
-        i++
-      ) {
-        if (mask[i % mask.length]) {
+      for (let i = 0; i < grid.support.length; i++) {
+        const weight = grid.support[i];
+        const observed = Math.fround(weight);
+        const position = i % mask.length;
+        if (mask[position]) {
           expected++;
-          supported += observed[i];
-          subdivisions[i % subdivisions.length] += observed[i];
-          matched += observed[i];
-          matchedPitch += pitched[i];
-          chancePitch += baseline[i];
-          chordSupport += observedChords[i];
+          supported += observed;
+          subdivisions[i % subdivisions.length] += observed;
+          chordSupport += grid.chords[i];
+          if (weight && pitchForPosition && pitchBaseline) {
+            const attack = grid.strongest[i];
+            matchedPitch += Math.fround(
+              weight * pitchForPosition[position][attack]
+            );
+            chancePitch += Math.fround(weight * pitchBaseline[attack]);
+          }
         } else {
           restSlots++;
-          restSupport += observed[i];
+          restSupport += observed;
         }
       }
+      const matched = supported;
       // A finer preset needs attacks on more than one subdivision lane.
       // Otherwise an eighth-note pulse can appear to support a gallop just
       // because both put attacks on the same eighths.

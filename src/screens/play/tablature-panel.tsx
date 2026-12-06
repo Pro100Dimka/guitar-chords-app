@@ -2873,13 +2873,17 @@ export function TablaturePanel({
     transport.setRange(bounded);
   };
   const noteSettings = selected ?? insertSettings;
-  const scopedNotes = noteRange
-    ? tab.notes.filter(
-        (note) => note.tick >= noteRange.start && note.tick < noteRange.end
-      )
-    : selected
-      ? [selected]
-      : [];
+  const scopedNotes = useMemo(
+    () =>
+      noteRange
+        ? tab.notes.filter(
+            (note) => note.tick >= noteRange.start && note.tick < noteRange.end
+          )
+        : selected
+          ? [selected]
+          : [],
+    [noteRange, selected, tab.notes]
+  );
   const patchSettings = (patch: NoteSettings) => {
     if (readOnly || selectedRest) return;
     if (!selected) {
@@ -2890,7 +2894,11 @@ export function TablaturePanel({
       ...tab,
       version: 3 as const,
       notes: tab.notes.map((note) =>
-        (noteRange ? scopedNotes.includes(note) : note.tick === selected.tick)
+        (
+          noteRange
+            ? note.tick >= noteRange.start && note.tick < noteRange.end
+            : note.tick === selected.tick
+        )
           ? { ...note, ...patch }
           : note
       )
@@ -2945,7 +2953,8 @@ export function TablaturePanel({
   };
   const convertToRest = () => {
     if (readOnly || selectedRest) return;
-    const notes = tab.notes.filter((note) => !scopedNotes.includes(note));
+    const scoped = new Set(scopedNotes);
+    const notes = tab.notes.filter((note) => !scoped.has(note));
     const at = position;
     const restDuration = Math.max(
       duration,

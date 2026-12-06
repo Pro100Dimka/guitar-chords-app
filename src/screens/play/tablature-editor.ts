@@ -82,6 +82,7 @@ function result(value: Tablature): TabEditResult {
   )
     return { error: "TabEditLimit" };
   const expressive =
+    value.version === 3 ||
     value.notes.some(
       (note) =>
         Object.keys(note).some(
@@ -503,7 +504,8 @@ export function deleteTabSelection(
   removed: TabNote[],
   range?: { start: number; end: number }
 ): TabEditResult {
-  const notes = tab.notes.filter((note) => !removed.includes(note));
+  const removedNotes = new Set(removed);
+  const notes = tab.notes.filter((note) => !removedNotes.has(note));
   const rests = range
     ? (tab.rests ?? []).flatMap((rest) => {
         const end = tabTickEnd(rest.tick, rest.duration);

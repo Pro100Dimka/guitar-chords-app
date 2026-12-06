@@ -6,7 +6,10 @@ import {
   createSongEditorState,
   hasSongChordsAsync,
   songChordSequence,
+  chordShapeOptions,
   chordShapes,
+  easierPositions,
+  easierPositionsAsync,
   timedSongContent
 } from "../src/screens/song/chords";
 import { emptyTablature } from "../src/components/tablature";
@@ -46,6 +49,47 @@ test.each([
   { chord: "A5(9)", frets: [null, 0, 2, 2, 0, 0] }
 ])("provides the published open voicing for $chord", ({ chord, frets }) => {
   expect(chordShapes(chord)).toContainEqual(frets);
+});
+
+test("a saved inversion stays selectable without replacing the default fingerings", () => {
+  const ordinary = chordShapeOptions("G13");
+  const saved = chordShapeOptions("G13", 1);
+  expect(saved.find((option) => option.index === 1)).toEqual({
+    index: 1,
+    label: "G13/E",
+    frets: [0, 0, 0, 0, 0, 1],
+    position: 0
+  });
+  expect(ordinary.find((option) => option.index === 1)).toBeUndefined();
+  expect(chordShapes("G13")[35]).toEqual([3, 0, 5, 4, 6, 0]);
+  expect(chordShapeOptions("G13")).toEqual(ordinary);
+});
+
+test("capo suggestions yield to input and abandon superseded requests", async () => {
+  const chords = [
+    "Dm9",
+    "G13",
+    "Cmaj9",
+    "Am7",
+    "D7b9",
+    "G7#5",
+    "Em7b5",
+    "A7b9"
+  ];
+  const controller = new AbortController();
+  jest.useFakeTimers();
+  try {
+    const running = easierPositionsAsync(chords, 0, 0, controller.signal);
+    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+  await expect(
+    easierPositionsAsync(chords, 0, 0, new AbortController().signal)
+  ).resolves.toEqual(easierPositions(chords, 0, 0));
 });
 
 test.each([

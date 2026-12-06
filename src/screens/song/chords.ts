@@ -250,75 +250,86 @@ function additionalShapes(
     (interval) => (root + interval) % 12
   );
   if (!tones.length) return [];
-  const allowed = [
-    ...new Set([...tones, ...(bass === undefined ? [] : [bass])])
-  ];
-  const required =
-    tones.length > 4 ? tones.filter((tone) => tone !== (root + 7) % 12) : tones;
+  const allowed = new Set(bass === undefined ? tones : [...tones, bass]);
+  const required = tones.reduce(
+    (mask, tone) =>
+      tones.length > 4 && tone === (root + 7) % 12 ? mask : mask | (1 << tone),
+    0
+  );
+  const windows = Array.from({ length: 12 }, (_, index) =>
+    guitarMidi.map((open) =>
+      [0, index + 1, index + 2, index + 3, index + 4].filter((fret) =>
+        allowed.has((open + fret) % 12)
+      )
+    )
+  );
   const result: Frets[] = [];
   const seen = new Set<string>();
-  for (let position = 1; position <= 12; position++) {
-    const choices = guitarMidi.map((open) =>
-      [0, ...Array.from({ length: 4 }, (_, i) => position + i)].filter((fret) =>
-        allowed.includes((open + fret) % 12)
-      )
-    );
-    for (let first = 0; first <= 3; first++)
-      for (let last = first + 2; last < 6; last++) {
-        const frets: Frets = Array(6).fill(null);
-        const visit = (string: number) => {
-          if (string > last) {
-            const pressed = frets.filter(
-              (fret): fret is number => fret !== null && fret > 0
-            );
-            const minimum = Math.min(...pressed);
-            const barre = frets
-              .map((fret, i) => (fret === minimum ? i : -1))
-              .filter((i) => i >= 0);
-            const canBarre =
-              barre.length > 1 &&
-              !frets.slice(barre[0], barre[barre.length - 1] + 1).includes(0);
-            if (pressed.length - (canBarre ? barre.length - 1 : 0) > 4) return;
-            const pitches = frets.flatMap((fret, i) =>
-              fret === null ? [] : [guitarMidi[i] + fret]
-            );
-            if (
-              !required.every((tone) =>
-                pitches.some((pitch) => pitch % 12 === tone)
-              )
-            )
-              return;
-            if (bass !== undefined && Math.min(...pitches) % 12 !== bass)
-              return;
-            const key = String(frets);
-            if (!seen.has(key)) {
-              seen.add(key);
-              result.push([...frets]);
+  const perPosition = new Uint8Array(16);
+  const frets: Frets = Array(6).fill(null);
+  // Saved choices use these indices. Keep the stable order of wider voicings
+  // first, then fret window, starting string, and ascending frets.
+  for (let strings = 6; strings >= 3; strings--) {
+    for (const window of windows) {
+      for (let first = 0; first + strings <= 6; first++) {
+        const end = first + strings;
+        const visit = (
+          string: number,
+          mask: number,
+          lowest: number,
+          highestFret: number
+        ) => {
+          if (string < end) {
+            for (const fret of window[string]) {
+              const pitch = guitarMidi[string] + fret;
+              frets[string] = fret;
+              visit(
+                string + 1,
+                mask | (1 << (pitch % 12)),
+                Math.min(lowest, pitch),
+                Math.max(highestFret, fret)
+              );
             }
+            frets[string] = null;
             return;
           }
-          for (const fret of choices[string]) {
-            frets[string] = fret;
-            visit(string + 1);
+          if (
+            (mask & required) !== required ||
+            (bass !== undefined && lowest % 12 !== bass) ||
+            perPosition[highestFret] >= 8
+          )
+            return;
+
+          let pressed = 0;
+          let minimum = Infinity;
+          for (let i = first; i < end; i++) {
+            const fret = frets[i]!;
+            if (fret > 0) {
+              pressed++;
+              minimum = Math.min(minimum, fret);
+            }
           }
-          frets[string] = null;
+          if (pressed > 4) {
+            const from = frets.indexOf(minimum);
+            const to = frets.lastIndexOf(minimum);
+            let barreNotes = 0;
+            for (let i = from; i <= to; i++) {
+              if (frets[i] === 0) return;
+              if (frets[i] === minimum) barreNotes++;
+            }
+            if (pressed - barreNotes + 1 > 4) return;
+          }
+          const key = String(frets);
+          if (seen.has(key)) return;
+          seen.add(key);
+          perPosition[highestFret]++;
+          result.push([...frets]);
         };
-        visit(first);
+        visit(first, 0, Infinity, 0);
       }
+    }
   }
-  const perPosition = new Map<number, number>();
-  return result
-    .sort(
-      (a, b) =>
-        b.filter((fret) => fret !== null).length -
-        a.filter((fret) => fret !== null).length
-    )
-    .filter((frets) => {
-      const position = Math.max(...frets.map((fret) => fret ?? 0));
-      const count = perPosition.get(position) ?? 0;
-      perPosition.set(position, count + 1);
-      return count < 8;
-    });
+  return result;
 }
 
 export function chordShapes(chord: string): Frets[] {
@@ -1313,7 +1324,24 @@ export function songChords(content: string) {
   return [...new Set(songChordSequence(content))];
 }
 
+type ShapeOption = {
+  frets: Frets;
+  index: number;
+  position: number;
+  label: string;
+};
+const defaultOptions = new WeakMap<Frets[], ShapeOption[]>();
+
 export function chordShapeOptions(chord: string, selected?: number) {
+  const shapes = chordShapes(chord);
+  if (!shapes.length) return [];
+  const cached = defaultOptions.get(shapes);
+  if (
+    cached &&
+    (selected === undefined ||
+      cached.some((option) => option.index === selected))
+  )
+    return cached.map((option) => ({ ...option }));
   const match = chord.match(chordPattern);
   if (!match) return [];
   const root = (roots[match[1]] + (accidentals[match[2]] ?? 0) + 12) % 12;
@@ -1321,7 +1349,7 @@ export function chordShapeOptions(chord: string, selected?: number) {
     string,
     { frets: Frets; index: number; bass: number }
   >();
-  chordShapes(chord).forEach((frets, index) => {
+  shapes.forEach((frets, index) => {
     // Open and muted strings do not change the fretting-hand shape.
     const key = frets.map((fret) => (fret && fret > 0 ? fret : 0)).join(",");
     const pitches = frets.flatMap((fret, string) =>
@@ -1361,51 +1389,64 @@ export function chordShapeOptions(chord: string, selected?: number) {
     return true;
   });
   const leading = new Set(first.map(({ index }) => index));
-  return [...first, ...options.filter(({ index }) => !leading.has(index))];
+  const ordered = [
+    ...first,
+    ...options.filter(({ index }) => !leading.has(index))
+  ];
+  if (selected === undefined) {
+    defaultOptions.set(shapes, ordered);
+    return ordered.map((option) => ({ ...option }));
+  }
+  return ordered;
 }
 
 export function easiestShape(chord: string) {
-  return chordShapeOptions(chord)
-    .map(({ frets, index }) => {
-      const pressed = frets.filter(
-        (fret): fret is number => fret !== null && fret > 0
-      );
-      const span = pressed.length
-        ? Math.max(...pressed) - Math.min(...pressed)
-        : 0;
-      const open = frets.filter((fret) => fret === 0).length;
-      // A practical ranking, not a guarantee of comfort for every hand.
-      const score =
-        pressed.length +
-        span * 2 +
-        (pressed.length ? Math.min(...pressed) * 0.4 : 0) +
-        (open ? 0 : 4);
-      return { frets, index, score };
-    })
-    .sort((a, b) => a.score - b.score)[0];
+  let best: { frets: Frets; index: number; score: number } | undefined;
+  for (const { frets, index } of chordShapeOptions(chord)) {
+    const pressed = frets.filter(
+      (fret): fret is number => fret !== null && fret > 0
+    );
+    const min = pressed.length ? Math.min(...pressed) : 0;
+    const span = pressed.length ? Math.max(...pressed) - min : 0;
+    const score =
+      pressed.length + span * 2 + min * 0.4 + (frets.includes(0) ? 0 : 4);
+    if (!best || score < best.score) best = { frets, index, score };
+  }
+  return best;
 }
 
-export function easierPositions(
+type CapoPosition = {
+  capo: number;
+  chords: string[];
+  shapes: Record<string, number>;
+  score: number;
+};
+
+function* capoPositions(
   chords: string[],
   transpose: number,
   currentCapo: number
-) {
+): ParserWork<CapoPosition[]> {
   if (!chords.length || chords.length > 100) return [];
-  const positions = [
-    ...new Set([currentCapo, ...Array.from({ length: 8 }, (_, capo) => capo)])
-  ].map((capo) => {
+  const positions: CapoPosition[] = [];
+  const byChord = new Map<string, ReturnType<typeof easiestShape>>();
+  for (const capo of new Set([currentCapo, 0, 1, 2, 3, 4, 5, 6, 7])) {
     const displayed = chords.map((chord) =>
       transposeChord(chord, transpose - capo)
     );
     const shapes: Record<string, number> = {};
     let score = 0;
-    displayed.forEach((chord) => {
-      const shape = easiestShape(chord);
+    for (const chord of displayed) {
+      if (!byChord.has(chord)) {
+        yield;
+        byChord.set(chord, easiestShape(chord));
+      }
+      const shape = byChord.get(chord);
       score += shape?.score ?? Infinity;
       if (shape) shapes[chord] = shape.index;
-    });
-    return { capo, chords: displayed, shapes, score };
-  });
+    }
+    positions.push({ capo, chords: displayed, shapes, score });
+  }
   const current = positions.find((position) => position.capo === currentCapo)!;
   return positions
     .filter(
@@ -1416,4 +1457,24 @@ export function easierPositions(
     )
     .sort((a, b) => a.score - b.score || a.capo - b.capo)
     .slice(0, 3);
+}
+
+export function easierPositions(
+  chords: string[],
+  transpose: number,
+  currentCapo: number
+) {
+  return finishParser(capoPositions(chords, transpose, currentCapo));
+}
+
+export function easierPositionsAsync(
+  chords: string[],
+  transpose: number,
+  currentCapo: number,
+  signal: AbortSignal
+) {
+  return finishParserAsync(
+    capoPositions(chords, transpose, currentCapo),
+    signal
+  );
 }
