@@ -74,6 +74,8 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   active,
   volume,
   plucks,
+  bends,
+  pluckLevels,
   index
 }) => {
   const reducedMotion = useReducedMotion();
@@ -81,7 +83,10 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   const pluckAmplitude = useSharedValue(0);
   const lastPluck = useSharedValue(0);
   const oscillating = useSharedValue(false);
-  const pathWidth = Math.min(14, 10 + thickness);
+  const oscillationWidth = bends
+    ? Math.min(14, 10 + thickness)
+    : Math.min(9, 4 + thickness);
+  const pathWidth = bends ? Math.max(20, oscillationWidth) : oscillationWidth;
   const paths = useMemo(
     () => [
       getStringPath(x, top, bottom, -pathWidth, topX),
@@ -98,7 +103,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
         pluckAmplitude.value = 0;
         return;
       }
-      pluckAmplitude.value = 1;
+      pluckAmplitude.value = pluckLevels?.value[index] ?? 1;
       pluckAmplitude.value = withTiming(0, {
         duration: reducedMotion ? 450 : 3000,
         easing: Easing.out(Easing.exp),
@@ -148,13 +153,18 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
       reduceMotion: ReduceMotion.Never
     })
   );
-  const vibration = useDerivedValue(
-    () =>
+  const vibration = useDerivedValue(() => {
+    const bend = bends?.value[index] ?? 0;
+    if (bend !== 0) return 0.5 + bend / (2 * pathWidth);
+    return (
       0.5 +
-      (progress.value - 0.5) *
+      ((progress.value - 0.5) *
         Math.max(amplitude.value, pluckAmplitude.value) *
-        (reducedMotion ? 0.45 : 1)
-  );
+        (reducedMotion ? 0.45 : 1) *
+        oscillationWidth) /
+        pathWidth
+    );
+  });
   // The metal highlight follows the same displaced centerline as the vibrating path.
   const uniforms = useDerivedValue(() => ({
     thickness,

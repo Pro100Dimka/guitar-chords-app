@@ -1,7 +1,7 @@
 const MAX_AUDIO = 25_000_000;
 /** @param {number} status @param {unknown} value */
 const json = (status, value) => new Response(JSON.stringify(value), {
-  status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
+  status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
 });
 /** @type {Record<string,string>} */
 const languages = { english: "en", russian: "ru", ukrainian: "uk", spanish: "es", french: "fr", german: "de", italian: "it", portuguese: "pt", polish: "pl", japanese: "ja", korean: "ko", chinese: "zh", arabic: "ar", turkish: "tr" };

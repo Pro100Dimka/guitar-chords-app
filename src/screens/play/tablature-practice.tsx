@@ -18,6 +18,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
+import { usePreferences } from "../../components/preferences";
 import { tabBarTicks, tablatureLength } from "../../components/tablature";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import palette from "../../theme/palette";
@@ -43,6 +44,7 @@ export function TablaturePractice({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  const metronomeVolume = usePreferences((state) => state.metronome.volume);
   const { width, height, fontScale } = useWindowDimensions();
   const landscape = width > height;
   const list = useRef<FlatList<number[]>>(null);
@@ -435,15 +437,17 @@ export function TablaturePractice({
                 />
                 <PracticeStepper
                   label={t("TabMetronomeVolume")}
-                  value={Math.round(practice.volume * 100)}
+                  value={Math.round(metronomeVolume * 100)}
                   min={0}
                   max={100}
                   step={10}
                   suffix="%"
-                  disabled={settingsLocked}
-                  onChange={(volume) =>
-                    updatePractice({ volume: volume / 100 })
-                  }
+                  onChange={(volume) => {
+                    const store = usePreferences.getState();
+                    store.update({
+                      metronome: { ...store.metronome, volume: volume / 100 }
+                    });
+                  }}
                 />
                 <Text style={styles.sectionTitle}>{t("TabCountIn")}</Text>
                 <View style={styles.options}>

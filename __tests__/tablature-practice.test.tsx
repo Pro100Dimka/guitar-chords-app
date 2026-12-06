@@ -1,3 +1,5 @@
+import { usePreferences } from "../src/components/preferences";
+import { defaultMetronome } from "../src/components/metronome-settings";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import { FlatList, Modal, StyleSheet, useWindowDimensions } from "react-native";
@@ -105,7 +107,16 @@ const update = async (transport: Transport) => {
     );
   });
 };
+jest.mock("../src/components/database", () => ({
+  db: {
+    transaction: jest.fn((body, _error, success) => {
+      body({ executeSql: jest.fn() });
+      success?.();
+    })
+  }
+}));
 beforeEach(() => {
+  usePreferences.setState({ metronome: defaultMetronome });
   close.mockClear();
   jest
     .mocked(useWindowDimensions)
@@ -176,10 +187,8 @@ test("settings expose count-in, click volume, progressive tempo, manual speeds a
     countInBars: 2
   });
   await press("TabMetronomeVolume: +");
-  expect(transport.setPractice).toHaveBeenLastCalledWith({
-    ...transport.practice,
-    volume: 0.8
-  });
+  expect(usePreferences.getState().metronome.volume).toBe(0.79);
+  expect(transport.setPractice).toHaveBeenCalledTimes(1);
   await press("TabCountInBetweenLoops");
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
@@ -278,7 +287,7 @@ test("6/8 count-in shows six beats, locks settings and can be cancelled before r
   await press("TabPracticeSettings");
   expect(button("TabCountInTwo").props.disabled).toBe(true);
   expect(button("TabTrainerEnabled").props.disabled).toBe(true);
-  expect(button("TabMetronomeVolume: +").props.disabled).toBe(true);
+  expect(button("TabMetronomeVolume: +").props.disabled).toBe(false);
 });
 
 test("preparing audio keeps Cancel accessible and native back closes settings before practice", async () => {
@@ -321,7 +330,6 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
     "TabTrainerTarget: −",
     "TabTrainerStep: +",
     "TabTrainerRepeats: +",
-    "TabMetronomeVolume: +",
     "TabRangeFrom: +",
     "TabRangeTo: −"
   ]) {

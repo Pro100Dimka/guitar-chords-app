@@ -1,7 +1,10 @@
+import { songFieldLimits } from "../@interfaces";
+
 /** Musical ticks always count quarter notes, independently of the meter. */
 export const TAB_TICKS_PER_BEAT = 24;
-export const TAB_MAX_NOTES = 4096;
-export const TAB_MAX_BARS = 128;
+export const TAB_DEFAULT_TEMPO = 80;
+export const TAB_MAX_NOTES = 8192;
+export const TAB_MAX_BARS = 256;
 export const TAB_TUNING = [40, 45, 50, 55, 59, 64] as const;
 export const TAB_METERS = [
   [2, 2],
@@ -81,10 +84,10 @@ export interface Tablature {
   notes: TabNote[];
   tuning?: number[];
   rests?: TabRest[];
+  emptyPositions?: (TabRest & Pick<TabNote, "string">)[];
   chords?: { tick: number; name: string }[];
   sourceText?: string;
   arrangementSource?: { name: string; url: string };
-  emptyPositions?: (TabRest & Pick<TabNote, "string">)[];
   keySignature?: TabKey;
   repeats?: TabRepeat[];
 }
@@ -468,13 +471,13 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
 }
 
 export function emptyTablature(
-  tempo = 80,
+  tempo = TAB_DEFAULT_TEMPO,
   beatsPerBar = 4,
   beatUnit: 2 | 4 | 8 = 4
 ): Tablature {
   return {
     version: 2,
-    tempo: integer(tempo, 40, 200) ? tempo : 80,
+    tempo: integer(tempo, 40, 200) ? tempo : TAB_DEFAULT_TEMPO,
     beatsPerBar: integer(beatsPerBar, 1, 32) ? beatsPerBar : 4,
     beatUnit: beatUnit === 2 || beatUnit === 8 ? beatUnit : 4,
     barCount: 1,
@@ -508,6 +511,7 @@ const fraction = (numerator: number, denominator: number): string => {
     : `${top / divisor}/${bottom / divisor}`;
 };
 const names = ["E", "A", "D", "G", "B", "e"];
+const tabStringLine = /^[eBGDAE]\|[\d-]+\|$/;
 const beatPosition = (tick: number, start: number, beatTicks: number) => {
   const relative = Math.max(0, tick - start);
   const whole = 1 + Math.floor(relative / beatTicks);
@@ -590,7 +594,22 @@ export function tablatureText(value: Tablature): string {
       output.push(`♪ ${rhythm.map((event) => event.text).join("; ")}`);
     output.push("");
   }
-  return output.join("\n").trimEnd();
+  const full = output.join("\n").trimEnd();
+  if (full.length <= songFieldLimits.content) return full;
+
+  // The library stores the exact notes separately from the text preview.
+  const summary: string[] = [];
+  let length = 0;
+  for (const block of full.split("\n\n")) {
+    const compact = block
+      .split("\n")
+      .filter((line) => !tabStringLine.test(line))
+      .join("\n");
+    if (length + compact.length > songFieldLimits.content) break;
+    summary.push(compact);
+    length += compact.length + 2;
+  }
+  return summary.join("\n\n");
 }
 
 /** Recognize generated previews, including old releases cut by a reattack. */
@@ -605,7 +624,7 @@ export function isTablaturePreview(text: string, value: Tablature): boolean {
   // Some saved previews contain the numbered rhythm summary without ASCII strings.
   const compact = expected
     .split("\n")
-    .filter((line) => !/^[eBGDAE]\|[\d-]+\|$/.test(line))
+    .filter((line) => !tabStringLine.test(line))
     .join("\n")
     .trimEnd();
   const matches = (content: string) =>

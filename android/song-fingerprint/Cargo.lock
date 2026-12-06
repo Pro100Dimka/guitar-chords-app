@@ -242,6 +242,7 @@ dependencies = [
  "chfft",
  "crc32fast",
  "jni",
+ "num-complex",
  "tract-nnef",
 ]
 

@@ -17,10 +17,16 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
          "-t", "901", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
         capture_output=True, check=True, timeout=60,
     ).stdout
+    return analyze_pcm(decoded, library, raw_output=raw_output)
+
+
+def analyze_pcm(decoded: bytes, library: Path, *, filtered=False, raw_output=None):
     if len(decoded) < 32000 or len(decoded) > 900 * 32000 or len(decoded) % 2:
         raise ValueError("Choose audio between 1 second and 15 minutes")
     core = ctypes.CDLL(str(library.resolve()))
     core.freetune_chords_new.restype = ctypes.c_void_p
+    if filtered:
+        core.freetune_chords_new_filtered_side.restype = ctypes.c_void_p
     core.freetune_chords_push.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t]
     core.freetune_chords_push.restype = ctypes.c_int32
     core.freetune_chords_finish.argtypes = [ctypes.c_void_p]
@@ -29,7 +35,8 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
     core.freetune_chords_free.restype = None
     core.freetune_fingerprint_free.argtypes = [ctypes.c_void_p]
     core.freetune_fingerprint_free.restype = None
-    handle = core.freetune_chords_new()
+    handle = (core.freetune_chords_new_filtered_side() if filtered
+              else core.freetune_chords_new())
     if not handle:
         raise RuntimeError("Chord engine initialization failed")
     started = time.monotonic()
@@ -56,7 +63,7 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
                 json.dump(raw, output, ensure_ascii=False)
         return {"engine": raw["engine"], "duration": raw["duration"], "key": raw.get("key"),
                 "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"],
-                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd") if key in raw}}
+                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients") if key in raw}}
     finally:
         core.freetune_chords_free(handle)
 
@@ -69,8 +76,14 @@ def main():
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--raw-output", type=Path)
     parser.add_argument("--theory", action="store_true", help="Apply the same JS theory draft used on iPhone")
+    guitar_input = parser.add_mutually_exclusive_group()
+    guitar_input.add_argument("--guitar-audio", type=Path, help="Rank accompaniment from a local guitar stem on the same timeline")
+    guitar_input.add_argument("--guitar-model", type=Path, help="Automatically extract the guitar with a local six-source HT-Demucs ONNX model")
+    parser.add_argument("--defer-theory", action="store_true", help="Return raw guitar evidence for the app to interpret")
     parser.add_argument("--preview-audio", type=Path, help="Also create an MP3 audition with the shared theory and automatic accompaniment")
     args = parser.parse_args()
+    if args.defer_theory and (args.theory or args.preview_audio):
+        parser.error("Deferred theory cannot be combined with theory or audio preview")
     if args.output.exists() or args.output.resolve() == args.audio.resolve():
         parser.error("Output must be a new file; the audio is never overwritten")
     if args.raw_output and args.raw_output.exists():
@@ -78,7 +91,26 @@ def main():
     if args.preview_audio and (args.preview_audio.exists() or args.preview_audio.resolve() == args.output.resolve()):
         parser.error("Audio preview must be a separate new file")
     result = analyze(args.audio, args.library, args.ffmpeg, args.raw_output)
-    if args.theory or args.preview_audio:
+    guitar = None
+    if args.guitar_model:
+        from separate_guitar import separate_guitar
+        with tempfile.TemporaryDirectory(prefix="freetune-guitar-") as directory:
+            stem = Path(directory) / "guitar.wav"
+            separate_guitar(args.audio, args.guitar_model, stem, args.ffmpeg)
+            guitar = analyze(stem, args.library, args.ffmpeg)
+    elif args.guitar_audio:
+        guitar = analyze(args.guitar_audio, args.library, args.ffmpeg)
+    if guitar is not None:
+        if abs(result["duration"] - guitar["duration"]) > 0.08:
+            parser.error("The song and guitar stem must share the same timeline and duration")
+        result["guitarEvidence"] = {
+            key: guitar[key] for key in (
+                "engine", "duration", "key", "segments", "noteEventsVersion",
+                "noteEvents", "noteEventsTruncated", "transients",
+            )
+            if key in guitar
+        }
+    if not args.defer_theory and (args.theory or args.preview_audio or guitar is not None):
         process = subprocess.run(["node", "--experimental-strip-types", str(Path(__file__).with_name("apply-chord-theory.cjs"))], input=json.dumps(result), text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
         result = json.loads(process.stdout)
     with args.output.open("x", encoding="utf-8") as output:

@@ -94,7 +94,9 @@ class MicrophoneStream: RCTEventEmitter {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            // The tuner plays reference notes while listening. Measurement mode
+            // reduces playback level for the whole app's shared audio session.
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try session.setActive(true)
         } catch {
             print("Audio session start error: \(error)")

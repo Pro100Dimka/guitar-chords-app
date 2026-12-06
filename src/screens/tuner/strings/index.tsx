@@ -28,6 +28,8 @@ const noteBoxRadius = 16;
 const Strings: FC<{
   rms: SharedValue<number>;
   plucks: SharedValue<number[]>;
+  bends?: SharedValue<number[]>;
+  pluckLevels?: SharedValue<number[]>;
   note: SharedValue<INote | null>;
   fill: SharedValue<number>;
   fillKey: SharedValue<string>;
@@ -47,6 +49,8 @@ const Strings: FC<{
     fillKey,
     rms,
     plucks,
+    bends,
+    pluckLevels,
     stringNotes,
     currString,
     width,
@@ -162,6 +166,8 @@ const Strings: FC<{
                 active={active}
                 volume={stringVolume}
                 plucks={plucks}
+                bends={bends}
+                pluckLevels={pluckLevels}
                 index={i}
               />
             </Group>

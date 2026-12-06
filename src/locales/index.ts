@@ -1,10 +1,11 @@
-import * as i18n from "i18next";
+import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import en from "./en.json";
 import ru from "./ru.json";
 import ua from "./ua.json";
 import { getLocales } from "react-native-localize";
 import catalog from "./languages.json";
+import { extraLocales } from "./extra";
 import {
   createItem,
   getAllItems,
@@ -16,22 +17,50 @@ const resources = {
   ru: { translation: ru },
   ua: { translation: ua }
 };
-export const langs = Object.keys(resources);
+export const langs = [...Object.keys(resources), ...Object.keys(extraLocales)];
 export const languages = catalog;
-const deviceLanguage = () => {
-  const code = getLocales()[0]?.languageCode ?? "en";
-  const language = code === "uk" ? "ua" : code;
-  return langs.includes(language) ? language : "en";
+export const languageName = (language: string) =>
+  languages.find(({ code }) => code === language)?.native ?? language;
+const catalogCodes: Readonly<Record<string, string>> = {
+  bho: "bh",
+  fil: "tl",
+  uk: "ua",
+  "zh-TW": "zh-Hant",
+  "zh-HK": "zh-Hant",
+  "zh-MO": "zh-Hant"
 };
+const catalogCode = (language: string) => catalogCodes[language] ?? language;
+const deviceLanguage = () =>
+  getLocales()
+    .flatMap(({ languageTag, languageCode, scriptCode }) => [
+      languageCode === "zh" && scriptCode === "Hant" ? "zh-Hant" : "",
+      catalogCode(languageTag),
+      catalogCode(languageCode),
+      languageCode === "nb" ? "no" : ""
+    ])
+    .find((language) => langs.includes(language)) ?? "en";
 export const { t } = i18n;
 
+const initialLanguage = deviceLanguage();
+const initialLocale = extraLocales[initialLanguage]?.();
+
 i18n.use(initReactI18next).init({
-  resources,
-  lng: deviceLanguage(),
+  resources: initialLocale
+    ? { ...resources, [initialLanguage]: { translation: initialLocale } }
+    : resources,
+  lng: initialLanguage,
   fallbackLng: "en",
   showSupportNotice: false,
   interpolation: { escapeValue: false }
 });
+
+const selectLanguage = async (language: string) => {
+  if (!i18n.hasResourceBundle(language, "translation")) {
+    const dictionary = extraLocales[language]?.();
+    if (dictionary) i18n.addResourceBundle(language, "translation", dictionary);
+  }
+  await i18n.changeLanguage(language);
+};
 
 export const changeLanguage = async (lng: string) => {
   if (!langs.includes(lng)) return;
@@ -54,7 +83,7 @@ export const changeLanguage = async (lng: string) => {
       data: { key: "language", value: lng }
     });
   }
-  await i18n.changeLanguage(lng);
+  await selectLanguage(lng);
 };
 export const initLanguage = async () => {
   const [res] = await getAllItems<{ value: string }>({
@@ -62,8 +91,8 @@ export const initLanguage = async () => {
     filters: "key = ?",
     parameters: ["language"]
   });
-  const saved = res?.value === "uk" ? "ua" : res?.value;
-  if (saved && langs.includes(saved)) await i18n.changeLanguage(saved);
+  const saved = res ? catalogCode(res.value) : undefined;
+  if (saved && langs.includes(saved)) await selectLanguage(saved);
   else await changeLanguage(deviceLanguage());
 };
 
