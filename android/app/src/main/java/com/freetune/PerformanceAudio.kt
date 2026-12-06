@@ -43,7 +43,10 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private var cue: MediaPlayer? = null
     private var guitar: GuitarVoice? = null
     private var metronome: AudioTrack? = null
+    private var drumGroove: AudioTrack? = null
     private val metronomeBeats = mutableMapOf<Int, AudioTrack>()
+    private val recordedMetronomeBeats = mutableMapOf<String, AudioTrack>()
+    private var recordedMetronomeBeat: AudioTrack? = null
     private val guitarStrings = mutableMapOf<Int, GuitarVoice>()
     private var lastGuitarAttack = -100L
     private var lastGuitarImpact = -100L
@@ -281,12 +284,15 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         if (failed) emit("error")
     }
     @ReactMethod @Synchronized fun stopPlayback() {
+        stopDrumGroove()
         val wasPlaying = player != null
         player?.release(); player = null
         cue?.release(); cue = null
         guitar?.release(); guitar = null
         metronome?.release(); metronome = null
         metronomeBeats.values.forEach { it.release() }; metronomeBeats.clear()
+        recordedMetronomeBeat = null
+        recordedMetronomeBeats.values.forEach { it.release() }; recordedMetronomeBeats.clear()
         guitarStrings.values.forEach { it.release() }; guitarStrings.clear()
         if (recorder == null) audioManager.abandonAudioFocus(focusListener)
         if (wasPlaying) emit("stopped")
@@ -317,18 +323,52 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         }
     }
     private fun guitarTrack(bytes: ByteArray): GuitarVoice = guitarMixer.prepare(bytes)
-    private fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int, offset: Int = 0): AudioTrack {
+    private fun pcmTrack(
+        bytes: ByteArray, rate: Int, channels: Int, offset: Int = 0,
+        usage: Int = AudioAttributes.USAGE_GAME
+    ): AudioTrack {
         val track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(bytes.size - offset)
-            .apply { if (android.os.Build.VERSION.SDK_INT >= 26) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
+            .apply {
+                if (usage == AudioAttributes.USAGE_GAME && Build.VERSION.SDK_INT >= 26)
+                    setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
             .build()
         try {
             check(track.write(bytes, offset, bytes.size - offset) == bytes.size - offset)
             return track
         } catch (error: Exception) { track.release(); throw error }
+    }
+    @ReactMethod @Synchronized fun startDrumGroove(wave: String, volume: Double) {
+        stopDrumGroove()
+        if (!instrumentPlaybackActive || recorder != null ||
+            !volume.isFinite() || wave.length > 8_000_000) return
+        try {
+            val bytes = android.util.Base64.decode(wave, android.util.Base64.DEFAULT)
+            require(bytes.size > 44)
+            val wav = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val rate = wav.getInt(24)
+            val channels = wav.getShort(22).toInt()
+            require(rate in 8000..192000 && channels in 1..2 && wav.getShort(34).toInt() == 16)
+            val frames = (bytes.size - 44) / (channels * 2)
+            val track = pcmTrack(bytes, rate, channels, offset = 44, usage = AudioAttributes.USAGE_MEDIA)
+            drumGroove = track
+            check(track.setLoopPoints(0, frames, -1) == AudioTrack.SUCCESS)
+            track.setVolume(volume.coerceIn(0.0, 1.0).toFloat())
+            track.play()
+        } catch (_: Exception) { stopDrumGroove() }
+    }
+    @ReactMethod @Synchronized fun updateDrumGroove(volume: Double, haptics: Double) {
+        if (!volume.isFinite() || !haptics.isFinite()) return
+        drumGroove?.setVolume(volume.coerceIn(0.0, 1.0).toFloat())
+        if (drumGroove != null && haptics > 0) guitarImpact(0, haptics.coerceIn(0.0, 1.0).toFloat())
+    }
+    @ReactMethod @Synchronized fun stopDrumGroove() {
+        drumGroove?.release()
+        drumGroove = null
     }
     @ReactMethod @Synchronized fun setMetronome(tempo: Double, enabled: Boolean, phase: Double) {
         setMetronomePattern(tempo, enabled, phase, 4.0)
@@ -392,6 +432,23 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
     @ReactMethod @Synchronized fun prepareGuitar(key: String, wave: String) {
         if (invalidated || key.length > 256 || wave.length > 8_000_000) return
+        if (isRecordedMetronome(key)) {
+            if (recordedMetronomeBeats.containsKey(key)) return
+            runCatching {
+                val bytes = android.util.Base64.decode(wave, android.util.Base64.DEFAULT)
+                require(bytes.size > 44)
+                val wav = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val rate = wav.getInt(24)
+                val channels = wav.getShort(22).toInt()
+                require(rate in 8000..192000 && channels in 1..2 && wav.getShort(34).toInt() == 16)
+                // Let Android settle its start ramp before the recorded transient.
+                val leadInBytes = (rate * 24 / 1000) * channels * 2
+                val pcm = ByteArray(leadInBytes + bytes.size - 44)
+                bytes.copyInto(pcm, destinationOffset = leadInBytes, startIndex = 44)
+                recordedMetronomeBeats[key] = pcmTrack(pcm, rate, channels, usage = AudioAttributes.USAGE_MEDIA)
+            }
+            return
+        }
         try {
             val bytes = guitarPcm[key] ?: android.util.Base64.decode(wave, android.util.Base64.DEFAULT).also {
                 require(it.size > 44)
@@ -465,6 +522,12 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private fun attackGuitarString(key: String, index: Int, volume: Float, intensity: Float) {
         val metronomeVoice = index == 6 && key.startsWith("metronome:wood:")
         if (!instrumentPlaybackActive || recorder != null || (index !in 0..5 && !metronomeVoice)) return
+        if (metronomeVoice && isRecordedMetronome(key)) {
+            fadeGuitar(guitarStrings.remove(index))
+            playRecordedMetronome(key, volume, intensity)
+            return
+        }
+        if (metronomeVoice) stopRecordedMetronome()
         val bytes = guitarPcm[key] ?: return
         val voice = try { preparedGuitars.remove(key) ?: guitarTrack(bytes) } catch (_: Exception) { return }
         fadeGuitar(guitarStrings.remove(index))
@@ -475,6 +538,27 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } catch (_: Exception) { guitarStrings.remove(index); voice.release(); return }
         if (intensity > 0f) guitarImpact(if (metronomeVoice) 0 else index, intensity)
         replenishGuitar(key, bytes)
+    }
+    private fun isRecordedMetronome(key: String) =
+        key == "metronome:wood:recorded-accent" || key == "metronome:wood:recorded-beat"
+
+    private fun playRecordedMetronome(key: String, volume: Float, intensity: Float) {
+        val track = recordedMetronomeBeats[key] ?: return
+        stopRecordedMetronome()
+        try {
+            check(track.setPlaybackHeadPosition(0) == AudioTrack.SUCCESS)
+            track.setVolume(volume)
+            track.play()
+            recordedMetronomeBeat = track
+            if (intensity > 0f) guitarImpact(0, intensity)
+        } catch (_: Exception) {
+            recordedMetronomeBeats.remove(key)?.release()
+        }
+    }
+
+    private fun stopRecordedMetronome() {
+        recordedMetronomeBeat?.let { runCatching { it.pause() } }
+        recordedMetronomeBeat = null
     }
     private fun guitarImpact(index: Int, intensity: Float) {
         val attack = SystemClock.uptimeMillis()
@@ -546,6 +630,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         } } catch (_: RejectedExecutionException) { preparingGuitars.remove(key) }
     }
     @ReactMethod @Synchronized fun stopGuitarString(index: Int) {
+        if (index == 6) stopRecordedMetronome()
         fadeGuitar(guitarStrings.remove(index))
     }
     private fun fadeGuitar(previous: GuitarVoice?) { previous?.fade() }

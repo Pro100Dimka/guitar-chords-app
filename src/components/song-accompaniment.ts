@@ -570,7 +570,78 @@ export function recoverRecurringChordChanges(
     if (boundary < after.end - 0.001)
       result.push({ ...after, start: boundary });
   }
+  const panned = object(raw) ? raw.pannedChannelNoteEvidence : undefined;
+  if (object(panned) && panned.noteEventsTruncated !== true)
+    advanceLateChordChanges(
+      result,
+      attacksFrom(panned, duration, 0),
+      stereoAttacks
+    );
   return result;
+}
+
+function advanceLateChordChanges(
+  segments: ChordSegment[],
+  panned: Attack[],
+  side: Attack[]
+) {
+  if (!panned.length || !side.length) return;
+  const rootAttacks = (
+    channel: Attack[],
+    root: number,
+    from: number,
+    to: number
+  ) =>
+    channel.filter(
+      ({ time, weight, pitches }) =>
+        time >= from &&
+        time < to &&
+        weight >= 0.52 &&
+        pitches.some(
+          (pitch) => pitch >= 40 && pitch <= 55 && pitch % 12 === root
+        )
+    );
+  for (let i = 1; i < segments.length; i++) {
+    const before = segments[i - 1];
+    const after = segments[i];
+    const incoming = chordRoot(after.chord);
+    const outgoing = chordRoot(before.chord);
+    if (
+      incoming < 0 ||
+      outgoing < 0 ||
+      incoming === outgoing ||
+      Math.abs(after.start - before.end) > 0.001 ||
+      after.start - before.start < 1.7 ||
+      after.end - after.start > 0.6 ||
+      after.confidence > 0.55
+    )
+      continue;
+    const earliest = Math.max(before.start + 0.55, after.start - 1.15);
+    const support = rootAttacks(side, incoming, earliest, after.start + 0.04);
+    const pannedRoots = rootAttacks(
+      panned,
+      incoming,
+      earliest,
+      after.start - 0.22
+    );
+    for (const attack of pannedRoots) {
+      const match = support.find(
+        ({ time }) => Math.abs(time - attack.time) < 0.11
+      );
+      if (
+        !match ||
+        !support.some(({ time }) => time > attack.time + 0.14) ||
+        rootAttacks(panned, outgoing, attack.time + 0.05, after.start).length
+      )
+        continue;
+      // The shorter chord was detected late. Move its boundary to the first
+      // low note both guitar views agree on, leaving the chord label intact.
+      const start = Math.min(attack.time, match.time);
+      before.end = start;
+      after.start = start;
+      break;
+    }
+  }
 }
 
 /** Resolve precise harmonic attacks separately from the lyric timestamps. */

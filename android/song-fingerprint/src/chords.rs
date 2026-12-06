@@ -416,7 +416,8 @@ impl ChordAnalyzer {
         let segments = infer_quality(&self.notes, &spans);
         // This independent decoder reads the same immutable model observations.
         // Neither its events nor any inferred playing style affect chord labels.
-        let note_events = note_events::decode(&self.notes, duration);
+        let mut note_events = note_events::decode(&self.notes, duration);
+        trim_notes_at_silence(&mut note_events, &self.envelope);
         let recognized: f64 = segments
             .iter()
             .filter(|s| s.chord != "N")
@@ -1382,6 +1383,79 @@ fn strum_transients(treble: &[f32], full_band: &[f32]) -> Vec<f64> {
         .into_iter()
         .map(|index| (index as f64 + 0.5) * ENVELOPE_HOP as f64 / SAMPLE_RATE as f64)
         .collect()
+}
+
+fn trim_notes_at_silence(notes: &mut NoteEvents, envelope: &[f32]) {
+    // Four 16 ms blocks at the PCM quantization floor mark a cut in the
+    // recording. Quiet playing and normal acoustic decay keep their timing.
+    const MIN_QUIET_BLOCKS: usize = 4;
+    const QUANTIZATION_FLOOR: f32 = 2.0 / 32768.0;
+    let block_seconds = ENVELOPE_HOP as f64 / SAMPLE_RATE as f64;
+    let mut silence = Vec::new();
+    let mut offset = 0;
+    for blocks in envelope.chunk_by(|a, b| {
+        (*a <= QUANTIZATION_FLOOR) == (*b <= QUANTIZATION_FLOOR)
+    }) {
+        let end = offset + blocks.len();
+        if blocks.len() >= MIN_QUIET_BLOCKS && blocks[0] <= QUANTIZATION_FLOOR {
+            silence.push((offset as f64 * block_seconds, end as f64 * block_seconds));
+        }
+        offset = end;
+    }
+    notes.events.retain_mut(|note| {
+        let mut index = silence.partition_point(|&(_, end)| end <= note.start);
+        if let Some(&(start, end)) = silence.get(index) {
+            if start <= note.start {
+                note.start = end;
+                index += 1;
+            }
+        }
+        if let Some(&(start, _)) = silence.get(index) {
+            note.end = note.end.min(start);
+        }
+        note.end > note.start
+    });
+    notes.events.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.midi.cmp(&b.midi))
+            .then_with(|| a.end.total_cmp(&b.end))
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn note_events_stop_at_silence_without_cutting_quiet_audio() {
+    use crate::note_events::NoteEvent;
+
+    let event = |start, end, midi| NoteEvent {
+        start,
+        end,
+        midi,
+        note_evidence: 0.8,
+        onset_evidence: 0.8,
+    };
+    let mut notes = NoteEvents {
+        events: vec![
+            event(0.04, 0.21, 52),
+            event(0.18, 0.25, 57),
+            event(0.20, 0.50, 59),
+            event(0.30, 0.51, 62),
+        ],
+        truncated: false,
+        coverage_end: 0.512,
+    };
+    let mut envelope = [0.0002; 32];
+    envelope[10..18].fill(1.0 / 32768.0);
+    envelope[22..24].fill(0.0);
+    trim_notes_at_silence(&mut notes, &envelope);
+
+    assert_eq!(notes.events.len(), 3);
+    assert!((notes.events[0].end - 0.16).abs() < 1e-9);
+    assert_eq!(notes.events[1].midi, 59);
+    assert!((notes.events[1].start - 0.288).abs() < 1e-9);
+    assert_eq!(notes.events[2].end, 0.51);
+    assert_eq!(notes.coverage_end, 0.512);
 }
 
 fn estimate_tempo(envelope: &[f32]) -> Option<f64> {

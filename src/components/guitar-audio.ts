@@ -1,4 +1,5 @@
-import { fromByteArray, toByteArray } from "base64-js";
+import { fromByteArray } from "base64-js";
+import { decodeAudioAsset } from "./audio-asset-codec";
 import { performanceAudio } from "./performance-audio";
 import {
   TAB_TECHNIQUES,
@@ -109,20 +110,16 @@ function* decode(sample: {
   frequency: number;
   pcm: string;
 }): Generator<void, GuitarSample> {
-  const padding = sample.pcm.endsWith("==")
-    ? 2
-    : sample.pcm.endsWith("=")
-      ? 1
-      : 0;
-  const data = new Float32Array(((sample.pcm.length * 3) / 4 - padding) / 2);
-  let position = 0;
-  // Each complete base64 chunk decodes to a whole number of PCM16 samples.
-  for (let offset = 0; offset < sample.pcm.length; offset += 16384) {
+  yield;
+  const bytes = decodeAudioAsset(sample.pcm);
+  const data = new Float32Array(bytes.byteLength / 2);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let offset = 0; offset < data.length; offset += 6144) {
     yield;
-    const bytes = toByteArray(sample.pcm.slice(offset, offset + 16384));
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (let i = 0; i < bytes.length; i += 2)
-      data[position++] = view.getInt16(i, true) / 32768;
+    const end = Math.min(data.length, offset + 6144);
+    for (let i = offset; i < end; i++) {
+      data[i] = view.getInt16(i * 2, true) / 32768;
+    }
   }
   return { frequency: sample.frequency, data, aligned: trimGuitarLeadIn(data) };
 }

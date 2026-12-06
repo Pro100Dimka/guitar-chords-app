@@ -12,7 +12,10 @@ import {
   type MetronomeVoice
 } from "../../components/metronome-audio";
 import { usePreferences } from "../../components/preferences";
-import type { MetronomeSettings } from "../../components/metronome-settings";
+import {
+  metronomeDivision,
+  type MetronomeSettings
+} from "../../components/metronome-settings";
 import {
   emptyTablature,
   normalizeTablature,
@@ -685,13 +688,20 @@ export class TablatureTransport {
     this.pause();
     this.update({ error });
   };
-  private click(settings: MetronomeSettings, pulse: number): boolean {
+  private click(
+    settings: MetronomeSettings,
+    pulse: number,
+    beatMs: number,
+    latenessMs: number
+  ): boolean {
     try {
       playMetronomePulse(
         settings,
         pulse,
         this.state.tab.beatsPerBar,
-        this.metronomeVoice
+        this.metronomeVoice,
+        beatMs,
+        latenessMs
       );
       return true;
     } catch {
@@ -701,7 +711,8 @@ export class TablatureTransport {
   }
   private clickUntil(position: number, end: number): boolean {
     const settings = usePreferences.getState().metronome;
-    const pulseTicks = tabBeatTicks(this.state.tab) / settings.division;
+    const pulseTicks =
+      tabBeatTicks(this.state.tab) / metronomeDivision(settings);
     const pulse = Math.min(
       Math.floor(position / pulseTicks + 1e-8),
       Math.ceil(end / pulseTicks) - 1
@@ -715,7 +726,12 @@ export class TablatureTransport {
       position - tick > MAX_LATENESS_MS * this.rate()
     )
       return true;
-    return this.click(settings, pulse);
+    return this.click(
+      settings,
+      pulse,
+      tabBeatTicks(this.state.tab) / this.rate(),
+      (position - tick) / this.rate()
+    );
   }
   private startCountIn(
     target: CountIn["target"],
@@ -776,12 +792,15 @@ export class TablatureTransport {
       });
     }
     const settings = usePreferences.getState().metronome;
-    const pulseMs = beatMs / settings.division;
+    const pulseMs = beatMs / metronomeDivision(settings);
     const pulse = Math.floor(elapsed / pulseMs);
     const at = pulse * pulseMs;
     if (at > count.lastClick + 0.001) {
       count.lastClick = at;
-      if (elapsed - at <= MAX_LATENESS_MS && !this.click(settings, pulse))
+      if (
+        elapsed - at <= MAX_LATENESS_MS &&
+        !this.click(settings, pulse, beatMs, elapsed - at)
+      )
         return;
     }
     this.timer = setTimeout(

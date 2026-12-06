@@ -14,6 +14,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var preparedAlternates: [String: AVAudioPlayer] = [:]
     private var preparedSizes: [String: Int] = [:]
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
+    private var drumGroove: AVAudioPlayer?
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
     private var trebleImpact: UIImpactFeedbackGenerator?
@@ -397,6 +398,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { stopPlayback(); reject("PLAYBACK_FAILED", "Could not play recording", error) }
     }
     @objc func stopPlayback() {
+        stopDrumGroove()
         let wasPlaying = player != nil
         player?.stop(); player = nil
         cue?.stop(); cue = nil
@@ -414,11 +416,41 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         catch { reject("DELETE_FAILED", "Could not delete recording", error) }
     }
     @objc func playSuccess() {
-        guard canPlayInstrument, recorder == nil, player == nil, let url = Bundle.main.url(forResource: "tuner_success", withExtension: "wav") else { return }
+        guard canPlayInstrument, recorder == nil, player == nil, let url = Bundle.main.url(forResource: "tuner_success", withExtension: "m4a") else { return }
         cue?.stop()
         cue = try? AVAudioPlayer(contentsOf: url)
         cue?.volume = 0.3
         cue?.play()
+    }
+    @objc func startDrumGroove(_ wave: String, volume: Double) {
+        stopDrumGroove()
+        guard canPlayInstrument, recorder == nil,
+              volume.isFinite, wave.utf8.count <= 8000000,
+              let data = Data(base64Encoded: wave),
+              let audio = try? AVAudioPlayer(data: data) else { return }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            if !stringSessionActive {
+                if session.category != .playAndRecord {
+                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                }
+                try session.setActive(true)
+                stringSessionActive = true
+            }
+            audio.numberOfLoops = -1
+            audio.volume = Float(min(1, max(0, volume)))
+            guard audio.prepareToPlay(), audio.play() else { return }
+            drumGroove = audio
+        } catch { return }
+    }
+    @objc func updateDrumGroove(_ volume: Double, haptics: Double) {
+        guard volume.isFinite, haptics.isFinite, let drumGroove else { return }
+        drumGroove.volume = Float(min(1, max(0, volume)))
+        if haptics > 0 { guitarImpact(0, intensity: Float(min(1, haptics))) }
+    }
+    @objc func stopDrumGroove() {
+        drumGroove?.stop()
+        drumGroove = nil
     }
     @objc func setMetronome(_ tempo: Double, enabled: Bool, phase: Double) {
         setMetronomePattern(tempo, enabled: enabled, phase: phase, beats: 4)

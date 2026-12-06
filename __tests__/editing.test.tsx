@@ -2018,6 +2018,7 @@ test.each([
         window: { ReactNativeWebView: { postMessage: jest.fn() } },
         arrangements: [],
         chordBeats: [],
+        timedPlayback: null,
         bar: 0,
         slot: 0,
         patternSlot: 0,

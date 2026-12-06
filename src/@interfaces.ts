@@ -86,6 +86,7 @@ export interface INote {
 }
 export interface StringWithVibrationProps {
   bends?: SharedValue<number[]>;
+  pluckLevels?: SharedValue<number[]>;
   x: number;
   topX?: number;
   top: number;

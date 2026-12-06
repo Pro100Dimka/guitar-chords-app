@@ -70,11 +70,20 @@ export class GuitarTake {
           ? frames
           : Math.round((attack.until * rate) / 1000) + fadeFrames
       );
-      const length = Math.min(end - start, (pcm.byteLength - 44) / 2);
+      const rateRatio = pcm.getUint32(24, true) / rate;
+      const sourceFrames = (pcm.byteLength - 44) / 2;
+      const length = Math.min(end - start, Math.ceil(sourceFrames / rateRatio));
       for (let i = 0; i < length; i++) {
         const fade = Math.min(1, (end - start - i - 1) / fadeFrames);
-        mix[start + i] +=
-          (pcm.getInt16(44 + 2 * i, true) * attack.gain * fade) / 32768;
+        const source = i * rateRatio;
+        const frame = Math.floor(source);
+        const a = pcm.getInt16(44 + 2 * frame, true);
+        const b = pcm.getInt16(
+          44 + 2 * Math.min(frame + 1, sourceFrames - 1),
+          true
+        );
+        const value = a + (b - a) * (source - frame);
+        mix[start + i] += (value * attack.gain * fade) / 32768;
         if (++work >= 65_536) {
           work = 0;
           await new Promise<void>((resolve) => setTimeout(resolve, 0));

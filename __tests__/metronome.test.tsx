@@ -43,21 +43,36 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
       renderer = Renderer.create(<Harness />);
     });
     act(() => transport.setRunning(true));
-    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 0, 3, {
-      standalone: true
-    });
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(
+      settings,
+      0,
+      3,
+      { standalone: true },
+      500,
+      0
+    );
     act(() => jest.advanceTimersByTime(249));
     expect(playMetronomePulse).toHaveBeenCalledTimes(1);
     act(() => jest.advanceTimersByTime(1));
     expect(transport.pulse).toBe(1);
-    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 1, 3, {
-      standalone: true
-    });
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(
+      settings,
+      1,
+      3,
+      { standalone: true },
+      500,
+      0
+    );
     act(() => jest.advanceTimersByTime(250));
     expect(transport.pulse).toBe(2);
-    expect(playMetronomePulse).toHaveBeenLastCalledWith(settings, 2, 3, {
-      standalone: true
-    });
+    expect(playMetronomePulse).toHaveBeenLastCalledWith(
+      settings,
+      2,
+      3,
+      { standalone: true },
+      500,
+      0
+    );
     act(() => jest.advanceTimersByTime(1000));
     expect(transport.pulse).toBe(0);
     expect(playMetronomePulse).toHaveBeenCalledTimes(7);

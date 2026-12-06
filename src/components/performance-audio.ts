@@ -1,4 +1,5 @@
 import { NativeEventEmitter, NativeModules } from "react-native";
+import { audioAssetBase64 } from "./audio-asset-codec";
 
 export interface Take {
   path: string;
@@ -34,12 +35,12 @@ export const performanceAudio = {
   remove: (path: string): Promise<boolean> => native.deleteTake(path),
   success: () => native.playSuccess(),
   prepareGuitar: (key: string, wave: string) =>
-    native.prepareGuitar?.(key, wave),
+    native.prepareGuitar?.(key, audioAssetBase64(wave)),
   preparedFingeringSupported: !!(
     native.prepareFingering && native.playPreparedGuitar
   ),
   prepareFingering: (key: string, wave: string): Promise<boolean> =>
-    native.prepareFingering(key, wave),
+    native.prepareFingering(key, audioAssetBase64(wave)),
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
@@ -62,6 +63,12 @@ export const performanceAudio = {
       native.playGuitarString(key, index);
     }
   },
+  drumGrooveLoopSupported: typeof native.startDrumGroove === "function",
+  startDrumGroove: (wave: string, volume: number) =>
+    native.startDrumGroove?.(wave, volume),
+  updateDrumGroove: (volume: number, haptics: number) =>
+    native.updateDrumGroove?.(volume, haptics),
+  stopDrumGroove: () => native.stopDrumGroove?.(),
   stopGuitarString: (index: number) => native.stopGuitarString(index),
   metronome: (tempo: number, enabled: boolean, phase = 0, beats = 4) => {
     if (native.setMetronomePattern)

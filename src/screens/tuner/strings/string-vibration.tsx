@@ -75,6 +75,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   volume,
   plucks,
   bends,
+  pluckLevels,
   index
 }) => {
   const reducedMotion = useReducedMotion();
@@ -82,11 +83,11 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
   const pluckAmplitude = useSharedValue(0);
   const lastPluck = useSharedValue(0);
   const oscillating = useSharedValue(false);
-  const paths = useMemo(
   const oscillationWidth = bends
     ? Math.min(14, 10 + thickness)
     : Math.min(9, 4 + thickness);
   const pathWidth = bends ? Math.max(20, oscillationWidth) : oscillationWidth;
+  const paths = useMemo(
     () => [
       getStringPath(x, top, bottom, -pathWidth, topX),
       getStringPath(x, top, bottom, pathWidth, topX)
@@ -102,7 +103,7 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
         pluckAmplitude.value = 0;
         return;
       }
-      pluckAmplitude.value = 1;
+      pluckAmplitude.value = pluckLevels?.value[index] ?? 1;
       pluckAmplitude.value = withTiming(0, {
         duration: reducedMotion ? 450 : 3000,
         easing: Easing.out(Easing.exp),

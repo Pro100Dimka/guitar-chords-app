@@ -35,6 +35,9 @@ import GuitarSurface from "../../components/guitar-surface";
 import guitar from "../tuner/config/guitar-classic";
 import { guitarLayout, guitarStringSpan } from "../tuner/guitar-layout";
 import {
+  recoverStrokeEnd,
+  recoverStrokeStart,
+  stringAttackStrength,
   stringHapticIntensity,
   stringReleaseDistance,
   sweepStrings,
@@ -49,6 +52,12 @@ import {
 } from "../../components/acoustic-player";
 import { preparedGuitarWave, warmGuitar } from "../../components/guitar-audio";
 import {
+  liveStrokeChord,
+  matchesStrokePrefix,
+  readLiveStrokes,
+  type StrokeMotion
+} from "../../components/live-guitar-strokes";
+import {
   GuitarTake,
   GUITAR_TAKE_LIMIT_MS,
   saveGuitarTake
@@ -60,6 +69,7 @@ import {
   stopMetronomeSounds,
   type MetronomeVoice
 } from "../../components/metronome-audio";
+import { metronomeDivision } from "../../components/metronome-settings";
 import { usePreferences } from "../../components/preferences";
 import type { INote } from "../../@interfaces";
 import palette from "../../theme/palette";
@@ -125,10 +135,7 @@ export default function PlayGuitar() {
   const hapticStrength = usePreferences((state) => state.guitarHapticStrength);
   const guitarTension = usePreferences((state) => state.guitarTension);
   const guitarSensitivity = usePreferences((state) => state.guitarSensitivity);
-  const releaseDistance = stringReleaseDistance(
-    guitarTension,
-    guitarSensitivity
-  );
+  const releaseDistance = stringReleaseDistance(guitarTension);
   useEffect(() => {
     if (guitarHaptics) performanceAudio.prepareGuitarHaptics();
   }, [guitarHaptics]);
@@ -170,7 +177,7 @@ export default function PlayGuitar() {
   const [selected, setSelected] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [metronome, setMetronome] = useState(false);
-  const metronomeVoice = useRef<MetronomeVoice>({}).current;
+  const metronomeVoice = useRef<MetronomeVoice>({ guitarMix: true }).current;
   const [shapes, setShapes] = useState<Record<string, number>>({});
   const [fingeringChord, setFingeringChord] = useState<string | null>(null);
   const [shapePage, setShapePage] = useState(0);
@@ -379,6 +386,7 @@ export default function PlayGuitar() {
   const [practiceOpen, setPracticeOpen] = useState(false);
   const [audioInterruption, setAudioInterruption] = useState(0);
   const plucks = useSharedValue<number[]>([]);
+  const pluckLevels = useSharedValue<number[]>([]);
   const stringBends = useSharedValue<number[]>([]);
   const rms = useSharedValue(0);
   const fill = useSharedValue(0);
@@ -390,8 +398,15 @@ export default function PlayGuitar() {
       {
         position: number;
         first: number;
-        distance: number;
         time: number;
+        started: number;
+        frets: readonly (number | null)[];
+        lastSweep?: {
+          attack: StringAttack;
+          direction: 1 | -1;
+          time: number;
+          interval: number;
+        };
         bend: number;
         offset: number;
       }
@@ -408,6 +423,10 @@ export default function PlayGuitar() {
     () => activeShape?.frets ?? [0, 0, 0, 0, 0, 0],
     [activeShape]
   );
+  const touchFrets = useSharedValue<readonly (number | null)[]>(frets);
+  useLayoutEffect(() => {
+    touchFrets.value = frets;
+  }, [frets, touchFrets]);
   const activeShapeOptions = useMemo(
     () => chordShapeOptions(chord, activeShape?.index),
     [chord, activeShape?.index]
@@ -466,6 +485,36 @@ export default function PlayGuitar() {
     [frets]
   );
   const pitchKey = pitches.join(",");
+  const recordedStrokeChord = liveStrokeChord(chord, frets);
+  const nextStroke = useMemo(() => {
+    if (!playing || !progression.length) return;
+    const next =
+      progression[selected]?.[selectedPart + 1] ??
+      progression[(selected + 1) % progression.length]?.[0];
+    if (!next) return;
+    const shape = selectedChordShape(next, shapes[next])?.frets;
+    if (!shape || !liveStrokeChord(next, shape)) return;
+    return {
+      chord: next,
+      voicing: shape
+        .map((fret, index) => (fret === null ? null : guitarMidi[index] + fret))
+        .join(",")
+    };
+  }, [playing, progression, selected, selectedPart, shapes]);
+  const recordedStrokes = useRef(
+    new Map<string, { key: string; wave: string; voicing: string }>()
+  );
+  const soundingStroke = useRef<{ anchor: number; voicing: string } | null>(
+    null
+  );
+  const pendingStroke = useRef<{
+    motion: StrokeMotion;
+    expected: number[];
+    attacks: StringAttack[];
+    timer: ReturnType<typeof setTimeout>;
+    sample: { key: string; wave: string; voicing: string };
+    pitches: readonly (number | null)[];
+  } | null>(null);
   const currentPitches = useRef(pitches);
   const previousPitches = useRef(pitches);
   const prepared = useRef(new Set<string>());
@@ -700,20 +749,27 @@ export default function PlayGuitar() {
       transport.pulseOrigin = transport.origin;
     }
     if (!enabled) return;
-    prepareMetronomeSounds();
+    prepareMetronomeSounds(metronomeVoice);
     const beatMs = 60000 / pulseTempo;
     let lastClick = -1;
     let timer: ReturnType<typeof setTimeout>;
     const click = () => {
       const settings = usePreferences.getState().metronome;
-      const pulseMs = beatMs / settings.division;
+      const pulseMs = beatMs / metronomeDivision(settings);
       const elapsed = Date.now() - transport.pulseOrigin;
       const pulse = Math.floor(elapsed / pulseMs);
       const at = pulse * pulseMs;
       if (pulse >= 0 && at > lastClick + 0.001) {
         lastClick = at;
         if (elapsed - at <= 100)
-          playMetronomePulse(settings, pulse, beats, metronomeVoice);
+          playMetronomePulse(
+            settings,
+            pulse,
+            beats,
+            metronomeVoice,
+            beatMs,
+            elapsed - at
+          );
       }
       timer = setTimeout(
         click,
@@ -746,8 +802,10 @@ export default function PlayGuitar() {
         prepared.current.delete(
           `440:${previousPitches.current[index]}:string${index}`
         );
-        performanceAudio.stopGuitarString(index);
-        guitarTake.current?.release(index);
+        if (soundingStroke.current?.anchor !== index) {
+          performanceAudio.stopGuitarString(index);
+          guitarTake.current?.release(index);
+        }
       }
     });
     previousPitches.current = notes;
@@ -769,6 +827,70 @@ export default function PlayGuitar() {
     });
     return () => controller.abort();
   }, [active, pitchKey, tabPlayback, tabWindowOpen]);
+  useEffect(() => {
+    if (
+      !active ||
+      tabPlayback ||
+      tabWindowOpen ||
+      (!recordedStrokeChord && !nextStroke) ||
+      !performanceAudio.preparedFingeringSupported
+    )
+      return;
+    const prepare = setTimeout(() => {
+      const voicings = [
+        ...(recordedStrokeChord
+          ? [{ chord: recordedStrokeChord, voicing: pitchKey }]
+          : []),
+        ...(nextStroke && nextStroke.voicing !== pitchKey ? [nextStroke] : [])
+      ];
+      for (const { chord, voicing } of voicings) {
+        const recording = readLiveStrokes(chord);
+        if (!recording) continue;
+        for (const direction of ["down", "up"] as const) {
+          const cacheKey = `${voicing}:${direction}`;
+          const cache = recordedStrokes.current;
+          const cached = cache.get(cacheKey);
+          if (cached) {
+            cache.delete(cacheKey);
+            cache.set(cacheKey, cached);
+            continue;
+          }
+          const key = `live-brush:${chord}:${direction}`;
+          const wave = recording[direction];
+          cache.set(cacheKey, { key, wave, voicing });
+          const oldest = cache.keys().next().value;
+          if (cache.size > 6 && oldest !== undefined) cache.delete(oldest);
+          void performanceAudio.prepareFingering(key, wave).catch(() => {});
+        }
+      }
+    }, 0);
+    return () => {
+      clearTimeout(prepare);
+    };
+  }, [
+    active,
+    audioInterruption,
+    nextStroke,
+    pitchKey,
+    recordedStrokeChord,
+    tabPlayback,
+    tabWindowOpen
+  ]);
+  useLayoutEffect(
+    () => () => {
+      if (pendingStroke.current) {
+        clearTimeout(pendingStroke.current.timer);
+        pendingStroke.current = null;
+      }
+      const sounding = soundingStroke.current;
+      if (sounding) {
+        performanceAudio.stopGuitarString(sounding.anchor);
+        guitarTake.current?.release(sounding.anchor);
+        soundingStroke.current = null;
+      }
+    },
+    [active, audioInterruption, tabPlayback, tabWindowOpen]
+  );
   useEffect(() => {
     if (!active || !playing || !progression.length || tabOwnsAudio) return;
     const duration = 60000 / pulseTempo;
@@ -793,8 +915,13 @@ export default function PlayGuitar() {
     };
   }, [active, playing, progression, pulseTempo, beats, tabOwnsAudio]);
 
-  const playStrings = useCallback(
-    (attacks: StringAttack[]) => {
+  const soundStrings = useCallback(
+    function soundStrings(
+      attacks: StringAttack[],
+      sample?: { key: string; wave: string; voicing: string },
+      strikePitches = currentPitches.current as readonly (number | null)[],
+      nativeReady = false
+    ) {
       // UI-thread touches can reach JS after navigation or a new recording.
       // Only the context that received the touch may play or capture it.
       if (
@@ -805,25 +932,81 @@ export default function PlayGuitar() {
         touchContext.zoomAdjusting
       )
         return;
+      if (sample && sample.voicing !== strikePitches.join(","))
+        sample = undefined;
+      if (sample && !nativeReady) {
+        const stroke = sample;
+        void performanceAudio
+          .prepareFingering(stroke.key, "")
+          .then(
+            (ready) =>
+              ready ||
+              performanceAudio.prepareFingering(stroke.key, stroke.wave)
+          )
+          .then((ready) =>
+            soundStrings(
+              attacks,
+              ready ? stroke : undefined,
+              strikePitches,
+              true
+            )
+          )
+          .catch(() => soundStrings(attacks, undefined, strikePitches, true));
+        return;
+      }
       if (tabPlayback) {
         strumTouchContext.current = touchContext;
         pauseTabPlayback();
       }
       captureTabNotes(
         attacks.flatMap(({ index }) => {
-          const midi = currentPitches.current[index];
+          const midi = strikePitches[index];
           return midi === null || midi === undefined
             ? []
             : [{ string: index, fret: midi - guitarMidi[index] }];
         })
       );
+      const sounding = soundingStroke.current;
+      if (sounding && sounding.voicing !== strikePitches.join(",")) {
+        performanceAudio.stopGuitarString(sounding.anchor);
+        guitarTake.current?.release(sounding.anchor);
+        soundingStroke.current = null;
+      }
+      if (sample) {
+        const anchor = attacks[0].index;
+        const strength =
+          attacks.reduce((total, hit) => total + hit.strength, 0) /
+          attacks.length;
+        const take = guitarTake.current;
+        for (const { index } of attacks) {
+          if (index !== anchor) performanceAudio.stopGuitarString(index);
+          take?.release(index);
+        }
+        const volume = 0.42 + 0.55 * strength;
+        const intensity = guitarHaptics
+          ? stringHapticIntensity(
+              hapticStrength,
+              strength,
+              Platform.OS === "ios"
+            )
+          : 0;
+        performanceAudio.dynamicGuitarString(
+          sample.key,
+          anchor,
+          volume,
+          intensity
+        );
+        take?.pluck(anchor, sample.wave, undefined, volume);
+        soundingStroke.current = { anchor, voicing: sample.voicing };
+        return;
+      }
       attacks.forEach(({ index, strength }) => {
-        const midi = currentPitches.current[index];
+        const midi = strikePitches[index];
         if (midi === null || midi === undefined) return;
         const key = `440:${midi}:string${index}`;
         const take = guitarTake.current;
         const wave = take && preparedGuitarWave(key);
-        const volume = 0.11 + strength * 0.16;
+        const volume = 0.065 + 0.205 * Math.pow(strength, 0.7);
         const intensity = guitarHaptics
           ? stringHapticIntensity(
               hapticStrength,
@@ -878,14 +1061,85 @@ export default function PlayGuitar() {
       touchContext
     ]
   );
+  const playStrings = useCallback(
+    (hits: StringAttack[], motion?: StrokeMotion) => {
+      const previous = pendingStroke.current;
+      if (previous) {
+        const sameStroke =
+          motion &&
+          motion.pointer === previous.motion.pointer &&
+          motion.started === previous.motion.started &&
+          motion.direction === previous.motion.direction;
+        const combined = previous.attacks.concat(hits);
+        if (sameStroke && matchesStrokePrefix(combined, previous.expected)) {
+          if (combined.length === previous.expected.length) {
+            clearTimeout(previous.timer);
+            pendingStroke.current = null;
+            soundStrings(combined, previous.sample, previous.pitches);
+          } else {
+            previous.attacks = combined;
+          }
+          return;
+        }
+        clearTimeout(previous.timer);
+        pendingStroke.current = null;
+        soundStrings(previous.attacks, undefined, previous.pitches);
+      }
+      const strikePitches = currentPitches.current;
+      const sample =
+        motion &&
+        recordedStrokes.current.get(
+          `${strikePitches.join(",")}:${motion.direction}`
+        );
+      if (motion && sample && sample.voicing === strikePitches.join(",")) {
+        const expected = strikePitches.flatMap((midi, index) =>
+          midi === null ? [] : [index]
+        );
+        if (motion.direction === "up") expected.reverse();
+        if (expected.length >= 3 && matchesStrokePrefix(hits, expected)) {
+          if (hits.length === expected.length) {
+            soundStrings(hits, sample);
+            return;
+          }
+          const expectedMs =
+            motion.millisecondsPerString * (expected.length - hits.length);
+          const window = Math.max(82, Math.min(116, expectedMs + 32));
+          if (motion.millisecondsPerString <= 38 && expectedMs <= window + 16) {
+            const timer = setTimeout(() => {
+              const pending = pendingStroke.current;
+              if (pending?.timer !== timer) return;
+              pendingStroke.current = null;
+              soundStrings(pending.attacks, undefined, pending.pitches);
+            }, window);
+            pendingStroke.current = {
+              motion,
+              expected,
+              attacks: hits,
+              timer,
+              sample,
+              pitches: strikePitches
+            };
+            return;
+          }
+        }
+      }
+      soundStrings(hits);
+    },
+    [soundStrings]
+  );
   const gesture = useMemo(() => {
-    const publish = (hit: StringAttack[]) => {
+    const publish = (hit: StringAttack[], motion?: StrokeMotion) => {
       "worklet";
       if (!hit.length) return;
       const counts = [...plucks.value];
-      for (const { index } of hit) counts[index] = (counts[index] ?? 0) + 1;
+      const levels = [...pluckLevels.value];
+      for (const { index, strength } of hit) {
+        counts[index] = (counts[index] ?? 0) + 1;
+        levels[index] = 0.4 + 0.6 * strength;
+      }
+      pluckLevels.value = levels;
       plucks.value = counts;
-      runOnJS(playStrings)(hit);
+      runOnJS(playStrings)(hit, motion);
     };
     const showBends = () => {
       "worklet";
@@ -926,19 +1180,25 @@ export default function PlayGuitar() {
         }
         const tracked = { ...touches.value };
         const time = Date.now();
+        const frets = touchFrets.value;
         for (const { id, x, y } of event.changedTouches) {
           const span = guitarStringSpan(frame, y);
           const position = (x - span.left) / (span.width / 5);
           const index = Math.round(position);
           const first =
-            inStringArea(y) && index >= 0 && index < 6 && frets[index] !== null
+            inStringArea(y) &&
+            index >= 0 &&
+            index < 6 &&
+            Math.abs(position - index) <= 0.4 &&
+            frets[index] !== null
               ? index
               : -1;
           tracked[id] = {
             position,
             first,
-            distance: 0,
             time,
+            started: time,
+            frets,
             bend: -1,
             offset: 0
           };
@@ -948,6 +1208,7 @@ export default function PlayGuitar() {
       .onTouchesMove((event) => {
         const tracked = { ...touches.value };
         const hit: StringAttack[] = [];
+        let motion: StrokeMotion | undefined;
         const time = Date.now();
         for (const { id, x, y } of event.changedTouches) {
           const previous = tracked[id];
@@ -956,43 +1217,77 @@ export default function PlayGuitar() {
           const spacing = span.width / 5;
           const position = (x - span.left) / spacing;
           const change = position - previous.position;
+          const direction = change >= 0 ? 1 : -1;
+          const interval = Math.max(time - previous.time, 8) / Math.abs(change);
           const inside = inStringArea(y);
-          const released = inside
+          let released = inside
             ? sweepStrings(
                 previous.position,
                 position,
                 spacing,
                 time - previous.time,
                 releaseDistance,
-                frets
+                previous.frets,
+                guitarSensitivity
               )
             : [];
+          if (interval <= 38) {
+            released = recoverStrokeStart(
+              released,
+              previous.first,
+              direction,
+              previous.frets
+            );
+          }
           hit.push(...released);
+          if (released.length && event.changedTouches.length === 1) {
+            motion = {
+              pointer: id,
+              started: previous.started,
+              direction: change > 0 ? "down" : "up",
+              millisecondsPerString: interval
+            };
+          }
           const index = Math.round(position);
           const deviation = position - index;
           const bending =
             inside &&
             index >= 0 &&
             index < 6 &&
-            frets[index] !== null &&
+            previous.frets[index] !== null &&
             Math.abs(deviation) < releaseDistance &&
-            deviation * change > 0;
+            (deviation * change > 0 ||
+              (previous.bend === index && previous.offset * deviation > 0));
           tracked[id] = {
             position,
             first: inside && released.length === 0 ? previous.first : -1,
-            distance: previous.distance + Math.abs(change),
             time,
+            started: previous.started,
+            frets: previous.frets,
+            lastSweep: !inside
+              ? undefined
+              : released.length
+                ? {
+                    attack: released[released.length - 1],
+                    direction,
+                    time,
+                    interval
+                  }
+                : previous.lastSweep,
             bend: bending ? index : -1,
-            offset: bending ? Math.max(-8, Math.min(8, deviation * spacing)) : 0
+            offset: bending
+              ? Math.max(-16, Math.min(16, deviation * spacing))
+              : 0
           };
         }
         touches.value = tracked;
         showBends();
-        publish(hit);
+        publish(hit, motion);
       })
       .onTouchesUp((event, manager) => {
         const tracked = { ...touches.value };
         const hit: StringAttack[] = [];
+        let motion: StrokeMotion | undefined;
         const time = Date.now();
         for (const { id, x, y } of event.changedTouches) {
           const touch = tracked[id];
@@ -1000,34 +1295,77 @@ export default function PlayGuitar() {
             const span = guitarStringSpan(frame, y);
             const spacing = span.width / 5;
             const position = (x - span.left) / spacing;
-            const difference = Math.abs(position - touch.position);
-            const released = sweepStrings(
+            const change = position - touch.position;
+            const direction = change >= 0 ? 1 : -1;
+            const interval = Math.max(time - touch.time, 8) / Math.abs(change);
+            let released = sweepStrings(
               touch.position,
               position,
               spacing,
               time - touch.time,
               releaseDistance,
-              frets
+              touch.frets,
+              guitarSensitivity
             );
+            if (interval <= 38) {
+              released = recoverStrokeStart(
+                released,
+                touch.first,
+                direction,
+                touch.frets
+              );
+            }
+            const sweep = released.length
+              ? {
+                  attack: released[released.length - 1],
+                  direction: direction > 0 ? (1 as const) : (-1 as const),
+                  time,
+                  interval
+                }
+              : touch.lastSweep;
+            if (
+              sweep &&
+              sweep.interval <= 38 &&
+              time - sweep.time <= 105 &&
+              change * sweep.direction >= -0.1
+            ) {
+              const end = recoverStrokeEnd(
+                sweep.attack,
+                position,
+                sweep.direction,
+                touch.frets
+              );
+              if (end) released.push(end);
+            }
             if (released.length) {
               hit.push(...released);
-            } else if (
-              touch.first >= 0 &&
-              touch.distance + difference < releaseDistance / 2
-            ) {
-              hit.push({ index: touch.first, strength: 0.65 });
-            } else if (
-              touch.bend >= 0 &&
-              Math.abs(position - touch.bend) < releaseDistance
-            ) {
-              hit.push({ index: touch.bend, strength: 0.36 });
+              if (event.changedTouches.length === 1 && sweep) {
+                motion = {
+                  pointer: id,
+                  started: touch.started,
+                  direction: sweep.direction === 1 ? "down" : "up",
+                  millisecondsPerString: sweep.interval
+                };
+              }
+            } else {
+              const pressed =
+                touch.bend >= 0 &&
+                Math.abs(position - touch.bend) < releaseDistance
+                  ? touch.bend
+                  : touch.first;
+              if (pressed >= 0 && touch.frets[pressed] !== null) {
+                hit.push({
+                  index: pressed,
+                  strength: stringAttackStrength(0.65, guitarSensitivity)
+                });
+              }
             }
           }
           delete tracked[id];
         }
         touches.value = tracked;
         showBends();
-        publish(hit);
+        publish(hit, motion);
         if (!Object.keys(tracked).length) manager.end();
       })
       .onTouchesCancelled((_event, manager) => manager.end())
@@ -1040,12 +1378,14 @@ export default function PlayGuitar() {
     dockTop,
     dockBottom,
     frame,
-    frets,
     picker,
     playStrings,
+    pluckLevels,
     plucks,
     releaseDistance,
+    guitarSensitivity,
     stringBends,
+    touchFrets,
     touches,
     zoomAdjusting
   ]);
@@ -1543,6 +1883,7 @@ export default function PlayGuitar() {
                 <Strings
                   rms={rms}
                   plucks={plucks}
+                  pluckLevels={pluckLevels}
                   bends={stringBends}
                   note={note}
                   fill={fill}

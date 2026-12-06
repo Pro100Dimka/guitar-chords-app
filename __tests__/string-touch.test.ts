@@ -5,7 +5,7 @@ import {
 } from "../src/screens/play/string-touch";
 
 const frets = [0, 2, 2, 1, 0, 0];
-const release = stringReleaseDistance(0.35, 0.75);
+const release = stringReleaseDistance(0.35);
 
 test("iPhone uses stronger impulses without losing dynamics or exceeding full scale", () => {
   const soft = stringHapticIntensity(0.85, 0.3, true);
@@ -37,6 +37,21 @@ test("a faster attack is stronger and tighter strings require a longer pull", ()
   const [slow] = sweepStrings(2, 2.25, 40, 100, release, frets);
   const [fast] = sweepStrings(2, 2.25, 40, 8, release, frets);
   expect(fast.strength).toBeGreaterThan(slow.strength);
-  expect(stringReleaseDistance(1, 0.75)).toBeGreaterThan(release);
-  expect(stringReleaseDistance(0.35, 1)).toBeLessThan(release);
+  expect(sweepStrings(2, 2.25, 40, 8, stringReleaseDistance(1), frets)).toEqual(
+    []
+  );
+  expect(
+    sweepStrings(2, 2.25, 40, 8, stringReleaseDistance(0), frets)
+  ).toHaveLength(1);
+});
+
+test("sensitivity differentiates both gentle and quick swipes without clipping", () => {
+  const slowLow = sweepStrings(2, 2.25, 40, 100, release, frets, 0)[0];
+  const slowHigh = sweepStrings(2, 2.25, 40, 100, release, frets, 1)[0];
+  const fastLow = sweepStrings(2, 2.5, 40, 8, release, frets, 0)[0];
+  const fastHigh = sweepStrings(2, 2.5, 40, 8, release, frets, 1)[0];
+  expect(slowHigh.strength).toBeGreaterThan(slowLow.strength);
+  expect(fastLow.strength).toBeGreaterThan(slowLow.strength);
+  expect(fastHigh.strength).toBeGreaterThan(fastLow.strength);
+  expect(fastHigh.strength).toBeLessThan(1);
 });

@@ -3,12 +3,12 @@
 Desktop reference render; not a recording of native iPhone playback. No upload.
 """
 import argparse
-import base64
 import json
 from pathlib import Path
 import subprocess
 
 import numpy as np
+from audio_asset_codec import unpack_audio
 
 RATE = 22050
 
@@ -39,7 +39,7 @@ def render(plan, bank, ffmpeg):
         key = (source["string"], source["midi"], soft)
         if key not in decoded:
             data = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", str(RATE),
-                                   "-f", "f32le", "pipe:1"], input=base64.b64decode(source["soft" if soft else "medium"]),
+                                   "-f", "f32le", "pipe:1"], input=unpack_audio(source["soft" if soft else "medium"]),
                                   capture_output=True, check=True, timeout=15).stdout
             decoded[key] = trim_guitar_lead_in(np.frombuffer(data, dtype="<f4"))
         pitch_key = (*key, note["midi"])

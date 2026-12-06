@@ -11,6 +11,49 @@ import { timedRhythmSlots } from "../src/components/timed-accompaniment";
 import { songSections } from "../src/screens/song/chords";
 import { normalizeSongPreferences } from "../src/components/preferences";
 
+test("moves a late chord boundary to the low root heard in both stereo views", () => {
+  const noteEventsVersion = 1;
+  const note = (start: number, midi: number) => ({
+    start,
+    end: start + 0.12,
+    midi,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.7
+  });
+  const segments = [
+    { start: 0, end: 3, chord: "Em", confidence: 0.5 },
+    { start: 3, end: 3.4, chord: "Gsus2", confidence: 0.51 },
+    { start: 3.4, end: 4, chord: "A", confidence: 0.8 }
+  ];
+  const mixed = { noteEventsVersion, noteEvents: [note(0, 40)] };
+  const pannedChannelNoteEvidence = {
+    noteEventsVersion,
+    noteEvents: [note(2.35, 43)]
+  };
+  const stereoNoteEvidence = {
+    noteEventsVersion,
+    noteEvents: [note(2.29, 55), note(2.6, 43)]
+  };
+  expect(
+    recoverRecurringChordChanges(
+      { ...mixed, pannedChannelNoteEvidence, stereoNoteEvidence },
+      segments,
+      4
+    ).map(({ start, end }) => [start, end])
+  ).toEqual([
+    [0, 2.29],
+    [2.29, 3.4],
+    [3.4, 4]
+  ]);
+  expect(
+    recoverRecurringChordChanges(
+      { ...mixed, pannedChannelNoteEvidence },
+      segments,
+      4
+    )
+  ).toEqual(segments);
+});
+
 test("keeps a fixed pulse while allowing chord changes between separate plucks", () => {
   const slots = timedRhythmSlots(
     [

@@ -1,0 +1,121 @@
+"""Pack bundled audio in JSON without changing the decoded files or PCM."""
+
+import argparse
+import base64
+import binascii
+import json
+from pathlib import Path
+import struct
+import zlib
+
+import numpy as np
+
+
+PREFIX = "z:"
+
+
+def _deflate(data):
+    encoder = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return encoder.compress(data) + encoder.flush()
+
+
+def unpack_audio(encoded):
+    """Return the exact original bytes for a raw or packed base64 audio value."""
+    if not encoded.startswith(PREFIX):
+        return base64.b64decode(encoded)
+    packet = zlib.decompress(base64.b64decode(encoded[len(PREFIX):]), -15)
+    if packet[0] == 0:
+        return packet[1:]
+    mode, header_size, channels, order = packet[:4]
+    if mode not in (1, 2) or channels not in (1, 2) or (mode == 2 and channels != 2):
+        raise ValueError("Unknown packed audio format")
+    payload = np.frombuffer(packet[4 + header_size:], np.uint8)
+    lo, hi = np.split(payload, 2)
+    samples = (lo.astype(np.uint16) | (hi.astype(np.uint16) << 8)).reshape(-1, channels)
+    for _ in range(order):
+        samples = np.cumsum(samples, axis=0, dtype=np.uint16)
+    if mode == 2:
+        samples[:, 1] += samples[:, 0]
+    return packet[4:4 + header_size] + samples.astype("<u2", copy=False).tobytes()
+
+
+def _wav_layout(data):
+    if len(data) < 44 or data[8:16] != b"WAVEfmt " or data[36:40] != b"data":
+        return None
+    if struct.unpack_from("<I", data, 16)[0] != 16:
+        return None
+    kind, channels = struct.unpack_from("<HH", data, 20)
+    if kind != 1 or channels not in (1, 2) or data[34:36] != b"\x10\x00":
+        return None
+    return 44, channels
+
+
+def pack_audio(encoded, channels=None):
+    if len(encoded) < 256:
+        return encoded
+    try:
+        source = unpack_audio(encoded) if encoded.startswith(PREFIX) else base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return encoded
+    layout = (0, channels) if channels else _wav_layout(source)
+    if not layout and not source.startswith((b"RIFF", b"ID3", b"fLaC", b"OggS")):
+        return encoded
+    best = _deflate(b"\0" + source)
+    if layout and (len(source) - layout[0]) % (layout[1] * 2) == 0:
+        header, channel_count = layout
+        original = np.frombuffer(source, dtype="<u2", offset=header).reshape(-1, channel_count)
+        for mode in (1, 2) if channel_count == 2 else (1,):
+            samples = original
+            if mode == 2:
+                samples = original.copy()
+                samples[:, 1] -= samples[:, 0]
+            for order in range(5):
+                split_bytes = samples.astype("<u2", copy=False).ravel().view(np.uint8)
+                payload = split_bytes.reshape(-1, 2).T.tobytes()
+                candidate = _deflate(bytes((mode, header, channel_count, order)) + source[:header] + payload)
+                if len(candidate) < len(best):
+                    best = candidate
+                samples = np.diff(samples, axis=0, prepend=np.zeros((1, channel_count), np.uint16))
+    packed = PREFIX + base64.b64encode(best).decode("ascii")
+    if len(packed) >= len(encoded):
+        return encoded
+    if unpack_audio(packed) != source:
+        raise ValueError("Packed audio differs from the original")
+    return packed
+
+
+def pack_document(value, stereo_pcm=False, key=None):
+    if isinstance(value, str):
+        return pack_audio(value, channels=2 if stereo_pcm else 1 if key == "pcm" else None)
+    if isinstance(value, list):
+        return [pack_document(item, stereo_pcm, key) for item in value]
+    if isinstance(value, dict):
+        return {name: pack_document(item, stereo_pcm, name) for name, item in value.items()}
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("assets", type=Path, nargs="+")
+    args = parser.parse_args()
+    old_total = new_total = changed = 0
+    for path in args.assets:
+        source = path.read_bytes()
+        value = json.loads(source)
+        packed = pack_document(value, stereo_pcm=path.name == "yamaha-kit-hits.json")
+        old_total += len(source)
+        if packed == value:
+            new_total += len(source)
+            continue
+        output = (json.dumps(packed, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(output) >= len(source):
+            new_total += len(source)
+            continue
+        path.write_bytes(output)
+        new_total += len(output)
+        changed += 1
+    print(f"{changed} files packed, {old_total:,} -> {new_total:,} bytes")
+
+
+if __name__ == "__main__":
+    main()

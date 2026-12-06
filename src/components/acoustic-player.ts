@@ -1,4 +1,5 @@
 import { chordShapes, chordShapeOptions } from "../screens/song/chords";
+import { audioAssetBase64 } from "./audio-asset-codec";
 export const recordedChordFrets: Record<string, (number | null)[]> = {
   C: [null, 3, 2, 0, 1, 0],
   Cm: [null, 3, 5, 5, 4, 3],
@@ -94,8 +95,12 @@ export function acousticBank(
     );
   });
   return {
-    samples: [...samples],
-    impulse: bank.impulse,
+    samples: [...samples].map((sample) => ({
+      ...sample,
+      soft: audioAssetBase64(sample.soft),
+      medium: audioAssetBase64(sample.medium)
+    })),
+    impulse: audioAssetBase64(bank.impulse),
     wetGain: bank.wetGain,
     recordings: Object.entries(recordedChordFrets).flatMap(([chord, frets]) => {
       const key = frets
@@ -105,8 +110,16 @@ export function acousticBank(
         .join(",");
       if (!groups.some((group) => voicingKey(group) === key)) return [];
       const audio = recordedAudio[chord]();
+      const unpack = (sample: (typeof audio.down)[number]) => ({
+        ...sample,
+        audio: audioAssetBase64(sample.audio)
+      });
       return [
-        { key, ...(preview ? { down: audio.down.slice(0, 1), up: [] } : audio) }
+        {
+          key,
+          down: (preview ? audio.down.slice(0, 1) : audio.down).map(unpack),
+          up: preview ? [] : audio.up.map(unpack)
+        }
       ];
     })
   };

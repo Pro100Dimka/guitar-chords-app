@@ -11,13 +11,15 @@ export const meters = [
   "12/8"
 ] as const;
 export const divisions = [1, 2, 3, 4] as const;
-export const sounds = ["click", "wood", "electric"] as const;
+export const sounds = ["click", "wood", "electric", "drums"] as const;
+export const drumGrooves = ["original", "1", "2", "3", "4"] as const;
 
 export interface MetronomeSettings {
   bpm: number;
   meter: (typeof meters)[number];
   division: (typeof divisions)[number];
   sound: (typeof sounds)[number];
+  groove: (typeof drumGrooves)[number];
   accent: boolean;
   volume: number;
   vibration: boolean;
@@ -28,10 +30,15 @@ export const defaultMetronome: MetronomeSettings = {
   meter: "4/4",
   division: 1,
   sound: "click",
+  groove: "original",
   accent: true,
   volume: 0.69,
   vibration: false
 };
+
+export function metronomeDivision(settings: MetronomeSettings) {
+  return settings.sound === "drums" ? 1 : settings.division;
+}
 
 export function clampBpm(value: number) {
   return Math.min(
@@ -62,6 +69,10 @@ export function normalizeMetronome(value: unknown): MetronomeSettings {
           ? settings.sound
           : defaultMetronome.sound,
     accent: settings.accent !== false,
+    groove:
+      settings.groove && drumGrooves.includes(settings.groove)
+        ? settings.groove
+        : defaultMetronome.groove,
     volume: Number.isFinite(settings.volume)
       ? Math.max(0, Math.min(1, settings.volume!))
       : defaultMetronome.volume,

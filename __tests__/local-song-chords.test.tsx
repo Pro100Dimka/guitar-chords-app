@@ -15,6 +15,7 @@ import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
 import { usePreferences } from "../src/components/preferences";
 import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
+import { TAB_TUNING } from "../src/components/tablature";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -93,6 +94,49 @@ test("imports an isolated rhythm while keeping the original chart and tempo", as
     expect(note.tick).toBeCloseTo(0.96);
 });
 
+test("imports measured notes and trailing silence when tempo is unavailable", async () => {
+  const { tempo: _tempo, ...withoutTempo } = result;
+  analyzer.analyzeFile.mockResolvedValue({
+    ...withoutTempo,
+    duration: 900,
+    segments: [{ start: 0, end: 900, chord: "N", confidence: 0 }],
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start: 890.5, end: 891, midi: 52, noteEvidence: 0.85, onsetEvidence: 0.9 }
+    ]
+  });
+  const found = await recognizeLocalSong(jest.fn());
+  expect(found.tempo).toBeUndefined();
+  expect(found.accompaniment).toBeUndefined();
+  const tab = localChordDraft(found, "Untitled").tablature!;
+  expect(tab.notes).toHaveLength(1);
+  const ticksPerSecond = (tab.tempo * 24) / 60;
+  expect(tab.notes[0].tick / ticksPerSecond).toBeCloseTo(890.5, 3);
+  expect(tab.notes[0].duration! / ticksPerSecond).toBeCloseTo(0.5, 3);
+  expect((tab.barCount! * 96) / ticksPerSecond).toBeGreaterThanOrEqual(900);
+});
+
+test("places all simultaneous pitches when one needs a specific string", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      noteEventsVersion: 1,
+      noteEvents: [64, 84].map((midi) => ({
+        start: 1,
+        end: 1.5,
+        midi,
+        noteEvidence: 0.8,
+        onsetEvidence: 0.8
+      }))
+    },
+    3
+  );
+  expect(tab?.notes.map(({ string, fret }) => [string, fret])).toEqual([
+    [4, 5],
+    [5, 20]
+  ]);
+});
+
 test("rearticulates a sustained chord and recovers an on-beat attack from stereo", () => {
   const transients = [2, 2.125, 2.25, 2.5, 2.625];
   const tab = recordedGuitarTablature(
@@ -143,6 +187,362 @@ test("rearticulates a sustained chord and recovers an on-beat attack from stereo
   expect(tab?.notes).toHaveLength(37);
 });
 
+test("does not expand a ringing stereo pitch and unrelated mix onset to a chord", () => {
+  const tempo = 120;
+  const transients = Array.from({ length: 13 }, (_, index) => 2 + index / 8);
+  const pitch = (start: number, end: number, midi: number) => ({
+    start,
+    end,
+    midi,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.8
+  });
+  const raw = {
+    tempo,
+    transients,
+    noteEventsVersion: 1,
+    noteEvents: [pitch(2, 2.3, 47), pitch(2.24, 2.4, 68)],
+    pannedChannelNoteEvidence: {
+      transients,
+      noteEventsVersion: 1,
+      noteEvents: [pitch(2.08, 2.28, 47), pitch(2.28, 2.45, 47)]
+    },
+    stereoNoteEvidence: {
+      transients: transients.filter((time) => time !== 2.25),
+      noteEventsVersion: 1,
+      noteEvents: [pitch(2.22, 2.45, 47)]
+    }
+  };
+  const render = (input: typeof raw) =>
+    recordedGuitarTablature(
+      input,
+      4,
+      [{ start: 0, end: 4, chord: "E", confidence: 0.8 }],
+      {
+        tempo,
+        sections: [
+          {
+            start: 2,
+            end: 4,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 2
+          }
+        ]
+      }
+    )?.notes.filter(({ tick }) => tick === 108);
+  expect(render(raw)).toHaveLength(0);
+  const pluck = render({
+    ...raw,
+    stereoNoteEvidence: { ...raw.stereoNoteEvidence, transients }
+  });
+  expect(pluck).toHaveLength(1);
+  expect((pluck ?? []).map(({ string, fret }) => TAB_TUNING[string] + fret)).toEqual([
+    47
+  ]);
+  expect(
+    render({
+      ...raw,
+      noteEvents: [...raw.noteEvents, pitch(2.25, 2.4, 56)]
+    })
+  ).toHaveLength(6);
+});
+
+test("keeps a recurring rest unless a new pitch confirms a variation", () => {
+  const tempo = 120;
+  const step = 0.125;
+  const played = Array.from({ length: 5 }, (_, bar) =>
+    [0, 2, 4, 6, 7, 8, 10, 12, 14, 15].map(
+      (slot) => 1 + bar * 2 + slot * step
+    )
+  ).flat();
+  const extra = 5 + 5 * step;
+  const note = (start: number) => ({
+    start,
+    end: start + 0.09,
+    midi: 47,
+    onsetEvidence: 0.8,
+    noteEvidence: 0.8
+  });
+  const transients = [...played, extra];
+  const stereo = {
+    transients,
+    noteEventsVersion: 1,
+    noteEvents: played.map(note)
+  };
+  const render = (noteEvents: typeof stereo.noteEvents) =>
+    recordedGuitarTablature(
+      {
+        ...stereo,
+        tempo,
+        noteEvents,
+        pannedChannelNoteEvidence: stereo,
+        stereoNoteEvidence: stereo
+      },
+      12,
+      [{ start: 0, end: 12, chord: "E", confidence: 0.8 }],
+      {
+        tempo,
+        sections: [
+          {
+            start: 1,
+            end: 11,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 1
+          }
+        ]
+      }
+    );
+  const hasAttack = (tab: ReturnType<typeof render>, time: number) =>
+    tab?.notes.some(({ tick }) => tick === time * 48);
+  const tab = render(stereo.noteEvents);
+  expect(played.every((time) => hasAttack(tab, time))).toBe(true);
+  expect(hasAttack(tab, extra)).toBe(false);
+  expect(hasAttack(render([...stereo.noteEvents, note(extra)]), extra)).toBe(true);
+});
+
+test("recovers supported pitches around a chord gap without filling the gap", () => {
+  const tempo = 120;
+  const transients = Array.from({ length: 17 }, (_, index) => 1 + index / 4);
+  const pitch = (start: number, midi: number) => ({
+    start,
+    end: start + 0.11,
+    midi,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.8
+  });
+  const evidence = {
+    transients,
+    noteEventsVersion: 1,
+    noteEvents: [pitch(1.5, 52), pitch(3.5, 59)]
+  };
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients,
+      noteEventsVersion: 1,
+      noteEvents: [pitch(2.5, 55)],
+      pannedChannelNoteEvidence: evidence,
+      stereoNoteEvidence: evidence
+    },
+    6,
+    [
+      { start: 0, end: 2, chord: "E", confidence: 0.8 },
+      { start: 2, end: 3, chord: "N", confidence: 0 },
+      { start: 3, end: 6, chord: "E", confidence: 0.8 }
+    ],
+    {
+      tempo,
+      sections: [
+        { start: 1, end: 6, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+      ]
+    }
+  );
+  const pitchesAt = (time: number) =>
+    tab?.notes.filter(({ tick }) => tick === time * 48)
+      .map(({ string, fret }) => TAB_TUNING[string] + fret);
+  expect(pitchesAt(1.5)).toEqual([52]);
+  expect(pitchesAt(2.25)).toEqual([]);
+  expect(pitchesAt(2.5)).toEqual([55]);
+  expect(pitchesAt(3.5)).toEqual([59]);
+});
+
+test("uses repeated chord quality for a masked third but keeps an audible minor third", () => {
+  const tempo = 120;
+  const chordStart = 8;
+  const segments = Array.from({ length: 12 }, (_, index) => ({
+    start: index + 1,
+    end: index + 2,
+    chord: index === 7 ? "Gm" : ["E", "G", "A"][index % 3],
+    confidence: index === 7 ? 0.4 : 0.8
+  }));
+  const transients = Array.from({ length: 48 }, (_, index) => 1 + index / 4);
+  const pitch = (midi: number) => ({
+    midi,
+    start: chordStart + 0.018,
+    end: chordStart + 0.22,
+    onsetEvidence: 0.8,
+    noteEvidence: 0.8
+  });
+  const atChange = (pitches: number[]) => {
+    const evidence = { noteEventsVersion: 1, noteEvents: pitches.map(pitch) };
+    const tab = recordedGuitarTablature(
+      {
+        ...evidence,
+        tempo,
+        transients,
+        pannedChannelNoteEvidence: evidence,
+        stereoNoteEvidence: evidence
+      },
+      13,
+      segments,
+      {
+        tempo,
+        sections: [
+          { start: 1, end: 13, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+        ]
+      }
+    );
+    return tab?.notes
+      .filter(({ tick }) => tick === chordStart * 48)
+      .map(({ string, fret }) => TAB_TUNING[string] + fret);
+  };
+  expect(atChange([43, 50])).toContain(47);
+  expect(atChange([43, 46, 50])?.map((midi) => midi % 12)).toContain(10);
+});
+
+test("joins split note activity only when both stereo views sustain the original attack", () => {
+  const note = (start: number, end: number) => ({
+    start,
+    end,
+    midi: 52,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.8
+  });
+  const held = {
+    noteEventsVersion: 1,
+    noteEvents: [note(1, 1.45)],
+    transients: [1]
+  };
+  const input = {
+    tempo: 120,
+    noteEventsVersion: 1,
+    noteEvents: [note(1, 1.2), note(1.2, 1.42)],
+    transients: [1],
+    filteredStereoNoteEvidence: held,
+    stereoNoteEvidence: held
+  };
+  expect(recordedGuitarTablature(input, 3)?.notes).toEqual([
+    { tick: 48, duration: expect.closeTo(20.16, 2), string: 2, fret: 2 }
+  ]);
+  expect(
+    recordedGuitarTablature({ ...input, transients: [1, 1.2] }, 3)?.notes
+  ).toHaveLength(2);
+  expect(
+    recordedGuitarTablature(
+      { ...input, stereoNoteEvidence: { ...held, noteEvents: [note(1.08, 1.45)] } },
+      3
+    )?.notes
+  ).toHaveLength(2);
+});
+
+test("keeps a run of single plucks inside an estimated strumming section", () => {
+  const tempo = 120;
+  const transients = Array.from({ length: 24 }, (_, index) => 1 + index / 4);
+  const melody = [40, 47, 52, 56, 59, 64, 40, 47];
+  const pitch = (start: number, midi: number) => ({
+    start,
+    end: start + 0.2,
+    midi,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.8
+  });
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients,
+      noteEventsVersion: 1,
+      noteEvents: [
+        pitch(1, 40), pitch(1, 47), pitch(1, 52),
+        ...melody.map((midi, index) => pitch(2 + index / 4, midi)),
+        pitch(4, 40), pitch(4, 47), pitch(4, 52)
+      ]
+    },
+    8,
+    [{ start: 0, end: 8, chord: "E", confidence: 0.8 }],
+    {
+      tempo,
+      sections: [
+        { start: 1, end: 8, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+      ]
+    }
+  );
+  const notesAt = (time: number) =>
+    tab?.notes.filter(({ tick }) => tick === time * 48) ?? [];
+  for (const [index, midi] of melody.entries())
+    expect(notesAt(2 + index / 4).map(({ string, fret }) => TAB_TUNING[string] + fret)).toEqual([midi]);
+  expect(notesAt(4).length).toBeGreaterThan(1);
+});
+
+test("groups staggered pitches under one impact without merging two plucks", () => {
+  const tempo = 120;
+  const pitches = [[1.01, 50], [1.022, 57], [2.01, 52], [2.032, 59]];
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      transients: [1.016, 2.006, 2.034],
+      noteEventsVersion: 1,
+      noteEvents: pitches.map(([start, midi]) => ({
+        start,
+        end: start + 0.15,
+        midi,
+        noteEvidence: 0.8,
+        onsetEvidence: 0.8
+      }))
+    },
+    4,
+    [{ start: 0, end: 4, chord: "D", confidence: 0.8 }],
+    {
+      tempo,
+      sections: [
+        { start: 0, end: 4, kind: "strum", preset: "eighth", fit: 0.8, phase: 0 }
+      ]
+    }
+  );
+  const ticks = tab?.notes.map(({ tick }) => tick);
+  expect(ticks?.[0]).toBe(ticks?.[1]);
+  expect(ticks?.[2]).not.toBe(ticks?.[3]);
+});
+
+test("uses the shared impact when the pitches of a new sweep arrive late", () => {
+  const tempo = 120;
+  const change = 3;
+  const delayed = change + 0.125;
+  const transients = Array.from({ length: 32 }, (_, index) => 1 + index / 8);
+  const pitch = (start: number, midi: number) => ({
+    midi,
+    start,
+    end: start + 0.09,
+    onsetEvidence: 0.8,
+    noteEvidence: 0.8
+  });
+  const noteEvents = [pitch(change + 0.05, 52), pitch(delayed, 45), pitch(delayed, 57)];
+  const stereo = {
+    transients: transients.filter((time) => time !== delayed),
+    noteEventsVersion: 1,
+    noteEvents
+  };
+  const render = (stereoTransients: number[]) =>
+    recordedGuitarTablature(
+      {
+        ...stereo,
+        tempo,
+        transients,
+        pannedChannelNoteEvidence: { ...stereo, transients: stereoTransients },
+        stereoNoteEvidence: { ...stereo, transients: stereoTransients }
+      },
+      6,
+      [
+        { start: 0, end: change, chord: "E", confidence: 0.8 },
+        { start: change, end: 6, chord: "A", confidence: 0.8 }
+      ],
+      {
+        tempo,
+        sections: [
+          { start: 1, end: 6, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+        ]
+      }
+    );
+  const at = (tab: ReturnType<typeof render>, time: number) =>
+    tab?.notes.filter(({ tick }) => tick === time * 48);
+  expect(at(render(stereo.transients), change)).toHaveLength(5);
+  expect(at(render(stereo.transients), delayed)).toHaveLength(0);
+  expect(at(render(transients), delayed)).toHaveLength(5);
+});
+
 test("changes a strum voicing on a sustained bass note supported by guitar", () => {
   const tempo = 120;
   const tab = recordedGuitarTablature(
@@ -150,6 +550,12 @@ test("changes a strum voicing on a sustained bass note supported by guitar", () 
       tempo,
       transients: [2, 2.125, 2.25, 2.375, 2.5],
       noteEventsVersion: 1,
+      filteredStereoNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [
+          { start: 2.25, end: 2.8, midi: 48, noteEvidence: 0.8, onsetEvidence: 0.8 }
+        ]
+      },
       noteEvents: [
         {
           start: 2.26,
@@ -205,6 +611,12 @@ test("uses a new bass note to recover a gap in an otherwise repeating strum", ()
       tempo,
       transients,
       noteEventsVersion: 1,
+      filteredStereoNoteEvidence: {
+        noteEventsVersion: 1,
+        noteEvents: [
+          { start: 3.65, end: 3.94, midi: 47, noteEvidence: 0.8, onsetEvidence: 0.8 }
+        ]
+      },
       noteEvents: [
         {
           start: 3.65,
@@ -240,6 +652,144 @@ test("uses a new bass note to recover a gap in an otherwise repeating strum", ()
   );
   expect(tab?.notes.filter((note) => note.tick === 3.5 * 48)).toHaveLength(6);
   expect(tab?.notes.filter((note) => note.tick === 3.875 * 48)).toHaveLength(0);
+});
+
+test("selects an alternate fingering when both stereo views hear its distinct note", () => {
+  const tempo = 120;
+  const transients = Array.from({ length: 16 }, (_, index) => 1 + index / 8);
+  const evidence = (upper: number) => ({
+    noteEventsVersion: 1,
+    transients,
+    noteEvents: transients.flatMap((start) =>
+      [43, 50, upper].map((midi) => ({
+        start,
+        end: start + 0.06,
+        midi,
+        noteEvidence: 0.8,
+        onsetEvidence: 0.9
+      }))
+    )
+  });
+  const recognize = (upper: number) =>
+    recordedGuitarTablature(
+      {
+        ...evidence(62),
+        tempo,
+        pannedChannelNoteEvidence: evidence(62),
+        stereoNoteEvidence: evidence(upper)
+      },
+      3,
+      [{ start: 0, end: 3, chord: "G", confidence: 0.8 }],
+      {
+        tempo,
+        sections: [
+          {
+            start: 1,
+            end: 3,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 1
+          }
+        ]
+      }
+    )?.notes.find(({ tick, string }) => tick === 48 && string === 4)?.fret;
+  expect(recognize(62)).toBe(3);
+  expect(recognize(59)).toBe(0);
+});
+
+test("does not retrigger a full chord under a ringing treble note", () => {
+  const tempo = 120;
+  const transients = Array.from({ length: 24 }, (_, index) => 1 + index / 8);
+  const note = (start: number, midi: number, duration: number) => ({
+    start,
+    end: start + duration,
+    midi,
+    noteEvidence: 0.8,
+    onsetEvidence: 0.88
+  });
+  const noteEvents = [
+    ...transients
+      .filter((time) => time !== 2)
+      .flatMap((time) => [48, 55, 64].map((midi) => note(time, midi, 0.07))),
+    note(1.88, 68, 0.19)
+  ];
+  const stereo = { noteEventsVersion: 1, noteEvents, transients };
+  const tab = recordedGuitarTablature(
+    {
+      ...stereo,
+      tempo,
+      pannedChannelNoteEvidence: stereo,
+      stereoNoteEvidence: stereo
+    },
+    4,
+    [{ start: 0, end: 4, chord: "C", confidence: 0.8 }],
+    {
+      tempo,
+      sections: [
+        {
+          start: 1,
+          end: 4,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.8,
+          phase: 1
+        }
+      ]
+    }
+  );
+  expect(tab?.notes.filter(({ tick }) => tick === 2 * 48)).toHaveLength(0);
+  expect(tab?.notes.filter(({ tick }) => tick === 2.125 * 48)).toHaveLength(5);
+});
+
+test("recovers a masked strumming passage from agreeing stereo attacks", () => {
+  const tempo = 120;
+  const opening = Array.from({ length: 24 }, (_, index) => 1 + index / 8);
+  const later = Array.from({ length: 8 }, (_, index) => 6 + index / 8);
+  const competingPulse = [
+    ...Array.from({ length: 22 }, (_, index) => 3.04 + index / 8),
+    ...Array.from({ length: 28 }, (_, index) => 7.04 + index / 8)
+  ];
+  const attacks = [...opening, ...later];
+  const stereo = {
+    noteEventsVersion: 1,
+    transients: attacks,
+    noteEvents: attacks.flatMap((start) =>
+      [48, 55, 64].map((midi) => ({
+        start,
+        end: start + 0.07,
+        midi,
+        noteEvidence: 0.8,
+        onsetEvidence: 0.88
+      }))
+    )
+  };
+  const input = {
+    ...stereo,
+    tempo,
+    transients: [...attacks, ...competingPulse],
+    pannedChannelNoteEvidence: stereo,
+    stereoNoteEvidence: stereo
+  };
+  const segments = [{ start: 0, end: 19, chord: "C", confidence: 0.9 }];
+  const accompaniment = {
+    tempo,
+    sections: [
+      {
+        start: 1,
+        end: 4,
+        kind: "strum" as const,
+        preset: "eighth",
+        fit: 0.8,
+        phase: 1
+      }
+    ]
+  };
+  const result = recordedGuitarTablature(input, 19, segments, accompaniment);
+  for (const time of later)
+    expect(result?.notes.filter(({ tick }) => tick === time * 48)).toHaveLength(
+      5
+    );
 });
 
 test("restores a repeated transition when stereo corroborates the root and fifth", () => {
@@ -308,6 +858,10 @@ test("reuses a recurring strum fingering only when the suspension lacks an attac
     tempo,
     transients: Array.from({ length: 8 }, (_, index) => 4 + index / 8),
     noteEventsVersion: 1,
+    filteredStereoNoteEvidence: {
+      noteEventsVersion: 1,
+      noteEvents: [{ ...fifth, midi: 43 }, fifth]
+    },
     noteEvents: [{ ...fifth, midi: 43 }, fifth]
   };
   const accompaniment = {
@@ -338,7 +892,7 @@ test("reuses a recurring strum fingering only when the suspension lacks an attac
   expect(pitchClasses(heardSuspension)).not.toContain(11);
 });
 
-test("drops a non-repeating broadband transient with no pitched guitar onset", () => {
+test("does not create a guitar chord from mono transients and one bass pitch", () => {
   const tempo = 120;
   const played = Array.from({ length: 13 }, (_, index) => 1 + index / 4);
   const input = {
@@ -364,13 +918,13 @@ test("drops a non-repeating broadband transient with no pitched guitar onset", (
     ]
   };
   const mono = recordedGuitarTablature(input, 5, segments, accompaniment);
-  expect(mono?.notes.some(({ tick }) => tick === 102)).toBe(true);
+  expect(mono?.notes).toEqual([{ tick: 48, duration: expect.closeTo(9.6, 2), string: 0, fret: 0 }]);
   const stereo = recordedGuitarTablature(
     {
       ...input,
       pannedChannelNoteEvidence: {
         noteEventsVersion: 1,
-        noteEvents: [],
+        noteEvents: input.noteEvents,
         transients: [...played, 2.125]
       }
     },

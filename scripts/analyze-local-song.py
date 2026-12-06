@@ -17,10 +17,16 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
          "-t", "901", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
         capture_output=True, check=True, timeout=60,
     ).stdout
+    return analyze_pcm(decoded, library, raw_output=raw_output)
+
+
+def analyze_pcm(decoded: bytes, library: Path, *, filtered=False, raw_output=None):
     if len(decoded) < 32000 or len(decoded) > 900 * 32000 or len(decoded) % 2:
         raise ValueError("Choose audio between 1 second and 15 minutes")
     core = ctypes.CDLL(str(library.resolve()))
     core.freetune_chords_new.restype = ctypes.c_void_p
+    if filtered:
+        core.freetune_chords_new_filtered_side.restype = ctypes.c_void_p
     core.freetune_chords_push.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t]
     core.freetune_chords_push.restype = ctypes.c_int32
     core.freetune_chords_finish.argtypes = [ctypes.c_void_p]
@@ -29,7 +35,8 @@ def analyze(audio: Path, library: Path, ffmpeg: str, raw_output: Path | None = N
     core.freetune_chords_free.restype = None
     core.freetune_fingerprint_free.argtypes = [ctypes.c_void_p]
     core.freetune_fingerprint_free.restype = None
-    handle = core.freetune_chords_new()
+    handle = (core.freetune_chords_new_filtered_side() if filtered
+              else core.freetune_chords_new())
     if not handle:
         raise RuntimeError("Chord engine initialization failed")
     started = time.monotonic()
