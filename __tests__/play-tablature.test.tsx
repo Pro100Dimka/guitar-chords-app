@@ -799,6 +799,93 @@ test("a complete fast sweep plays the real stroke and a partial sweep plays only
   ]);
 });
 
+function stringEvent(position: number) {
+  const frame = guitarLayout(dimensions.width, dimensions.height, 1);
+  const y = Math.max(220, frame.stringTop + 100);
+  const span = guitarStringSpan(frame, y);
+  return {
+    changedTouches: [{ id: 1, x: span.left + (span.width / 5) * position, y }]
+  };
+}
+
+test("a cold string uses finger contact to prepare silently before its actual release", async () => {
+  jest.mocked(warmGuitar).mockImplementation(
+    (_notes, _a, _signal, index) =>
+      new Promise<void>((resolve) => {
+        if (index === 2) setTimeout(resolve, 40);
+      })
+  );
+  await render();
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  await act(async () => mockDown(stringEvent(2), manager));
+  await act(async () => jest.advanceTimersByTimeAsync(70));
+  expect(attacks).not.toHaveBeenCalled();
+  const lifted = Date.now();
+  let issued = -1;
+  attacks.mockImplementationOnce(() => {
+    issued = Date.now();
+  });
+  await act(async () => mockUp(stringEvent(2), manager));
+  await act(async () => jest.advanceTimersByTimeAsync(40));
+  expect(issued - lifted).toBe(0);
+  expect(attacks).toHaveBeenCalledTimes(1);
+});
+
+test("a partial sweep sounds when the finger reverses between strings without lifting", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  await act(async () => jest.advanceTimersByTime(2));
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  await act(async () => {
+    mockDown(stringEvent(0.5), manager);
+    mockMove(stringEvent(3.35), manager);
+  });
+  expect(attacks).not.toHaveBeenCalled();
+  await act(async () => {
+    mockMove(stringEvent(3.28), manager);
+    mockMove(stringEvent(3.2), manager);
+    mockMove(stringEvent(3.14), manager);
+  });
+  expect(attacks.mock.calls.map(([, index]) => index)).toEqual([1, 2, 3]);
+  await act(async () => jest.advanceTimersByTime(116));
+  expect(attacks).toHaveBeenCalledTimes(3);
+});
+
+test.each([true, false])(
+  "an older stroke cannot overwrite a newer sounding upstroke after preparation resolves to %s",
+  async (ready) => {
+    performanceAudio.preparedFingeringSupported = true;
+    await render();
+    await act(async () => jest.advanceTimersByTime(2));
+    let finish!: (ready: boolean) => void;
+    jest
+      .mocked(performanceAudio.prepareFingering)
+      .mockImplementation(async (key, wave) =>
+        key.endsWith(":down")
+          ? wave
+            ? false
+            : new Promise<boolean>((resolve) => {
+                finish = resolve;
+              })
+          : true
+      );
+    const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+    await act(async () => {
+      mockDown(stringEvent(0.5), manager);
+      mockUp(stringEvent(5.35), manager);
+      mockDown(stringEvent(5.4), manager);
+      mockUp(stringEvent(0.45), manager);
+    });
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-brush:Am:up"
+    ]);
+    await act(async () => finish(ready));
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-brush:Am:up"
+    ]);
+  }
+);
+
 test("returning to Play checks native stroke residency and restores an evicted direction", async () => {
   performanceAudio.preparedFingeringSupported = true;
   const nativeKeys = new Set<string>();
@@ -1187,7 +1274,7 @@ test("manual strings pause tab playback and retain their chosen chord frets", as
   ]);
 });
 
-test.each(["blur", "return", "unmount", "record", "practice", "interruption"])(
+test.each(["blur", "return", "unmount", "record", "editor", "practice", "interruption"])(
   "a queued string touch cannot sound after a newer %s transition",
   async (transition) => {
     await render();
@@ -1202,6 +1289,8 @@ test.each(["blur", "return", "unmount", "record", "practice", "interruption"])(
         mockFocused = true;
         await act(async () => screen!.update(<PlayGuitar />));
       }
+    } else if (transition === "editor") {
+      await panel();
     } else if (transition === "unmount") {
       await act(async () => screen!.unmount());
       screen = undefined;
@@ -1228,6 +1317,38 @@ test.each(["blur", "return", "unmount", "record", "practice", "interruption"])(
     }
   }
 );
+
+test("a pluck queued before a chord change sounds the fret actually touched", async () => {
+  await render();
+  const queued: Array<() => void> = [];
+  mockQueuedTouches = queued;
+  await pluck(3);
+  expect(queued).toHaveLength(1);
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "C" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
+  mockQueuedTouches = null;
+  await act(async () => queued.forEach((touch) => touch()));
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+    "440:57:string3",
+    3,
+    expect.any(Number),
+    expect.any(Number)
+  );
+  await pluck(3);
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+    "440:55:string3",
+    3,
+    expect.any(Number),
+    expect.any(Number)
+  );
+});
 
 test("a queued string touch survives ordinary recording clock renders", async () => {
   await render();
@@ -1912,6 +2033,38 @@ test("a cold string prepares asynchronously and coalesces repeated touches", asy
   );
 });
 
+test("an old cold preparation cannot play or remove the new chord's pending pluck", async () => {
+  const waiting: { signal: AbortSignal; finish: () => void }[] = [];
+  jest.mocked(warmGuitar).mockImplementation(
+    (_notes, _a, signal, string) =>
+      new Promise<void>((finish) => {
+        if (string === 3) waiting.push({ signal, finish });
+      })
+  );
+  await render();
+  await pluck(3);
+  await act(async () =>
+    screen!.root
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "C" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
+  await pluck(3);
+  expect(waiting).toHaveLength(2);
+  expect(waiting[0].signal.aborted).toBe(true);
+  expect(waiting[1].signal.aborted).toBe(false);
+  await act(async () => waiting[0].finish());
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  await act(async () => waiting[1].finish());
+  expect(performanceAudio.guitarString).toHaveBeenLastCalledWith(
+    "440:55:string3",
+    3
+  );
+});
+
 test("changing chords keeps unchanged strings ready while new notes prepare", async () => {
   await render();
   jest.mocked(warmGuitar).mockClear();
@@ -1936,7 +2089,7 @@ test("changing chords keeps unchanged strings ready while new notes prepare", as
   );
 });
 
-test.each(["blur", "record", "unmount"] as const)(
+test.each(["blur", "record", "editor", "unmount"] as const)(
   "a cold string cannot sound after %s supersedes its touch",
   async (transition) => {
     let finish!: () => void;
@@ -1954,6 +2107,11 @@ test.each(["blur", "record", "unmount"] as const)(
         screen!.update(<PlayGuitar />);
       } else if (transition === "record") {
         transport().startRecording();
+      } else if (transition === "editor") {
+        screen!.root.findAll(
+          (node) => node.props.accessibilityLabel === "TabTitle" &&
+            typeof node.props.onPress === "function"
+        )[0].props.onPress();
       } else {
         screen!.unmount();
         screen = undefined;

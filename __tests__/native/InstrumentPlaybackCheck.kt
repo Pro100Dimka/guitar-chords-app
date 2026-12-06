@@ -317,6 +317,12 @@ fun main() {
         })
         check(answers == listOf(false))
         module.guitarPcm["a"] = byteArrayOf(1)
+        // Its spare may have just been consumed by the previous pluck; the
+        // resident PCM is still playable even with the preparation queue full.
+        module.prepareFingering("a", "", object : com.facebook.react.bridge.Promise {
+            override fun resolve(value: Any) { answers.add(value) }
+        })
+        check(answers == listOf(false, true)) { "Resident pluck waited for a saturated worker" }
         module.playGuitarString("a", 0)
         check(module.guitarStrings[0]?.playing == true && module.preparingGuitars.isEmpty())
         module.invalidate()
@@ -479,5 +485,68 @@ private fun checkGuitarMixer() {
     recovering.close()
     check(replacement.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
     check(android.media.AudioTrack.maximumLive.get() == 1 && android.media.AudioTrack.live.get() == 0)
+    // Simulate six transient device underruns, then stable playing separated
+    // by rests. Shrinking must happen between phrases, without cutting a note.
+    val adaptive = com.freetune.GuitarMixer(48000, 256)
+    try {
+        val attack = adaptive.prepare(wave(frames = 4096))
+        val output = android.media.AudioTrack.instances.last()
+        val timeout = java.util.concurrent.TimeUnit.SECONDS
+        fun park() {
+            output.permits.release(1024)
+            check(output.parks.tryAcquire(2, timeout)) { "Output did not park" }
+            // The park signal fires inside the mix lock. Acquire it after the
+            // worker has finished flushing and adjusting the hardware buffer.
+            adaptive.prepare(wave(frames = 1))
+            output.permits.drainPermits()
+            output.chunks.clear()
+        }
+        attack.play()
+        repeat(6) {
+            check(output.chunks.poll(2, timeout) != null)
+            output.underrunCount++
+            output.permits.release()
+        }
+        park()
+        check(output.bufferSizeInFrames == 2048)
+        val phrase = adaptive.prepare(wave(frames = 48000 * 4))
+        for (expected in 1792 downTo 512 step 256) {
+            phrase.play()
+            check(output.chunks.poll(2, timeout) != null)
+            output.permits.release(600) // 3.2 s of audible stereo audio
+            repeat(600) { check(output.chunks.poll(2, timeout) != null) }
+            check(output.bufferSizeInFrames == expected + 256) { "Buffer shrank mid-note" }
+            park()
+            check(output.bufferSizeInFrames == expected) { "Stable playing retained transient buffer growth" }
+        }
+        phrase.play()
+        check(output.chunks.poll(2, timeout) != null)
+        output.underrunCount++
+        park()
+        check(output.bufferSizeInFrames == 768) { "A failed reduction retried too soon" }
+        phrase.play()
+        park()
+        check(output.bufferSizeInFrames == 512) { "The conservative retry did not recover" }
+    } finally {
+        adaptive.close()
+        check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    }
+    // The requested two bursts may be below the hardware's supported floor.
+    android.media.AudioTrack.minimumFrames = 896
+    val floorMixer = com.freetune.GuitarMixer(48000, 256)
+    try {
+        val phrase = floorMixer.prepare(wave(frames = 48000 * 4))
+        val output = android.media.AudioTrack.instances.last()
+        phrase.play()
+        output.permits.release(1024)
+        check(output.parks.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
+        floorMixer.prepare(wave(frames = 1))
+        check(output.bufferSizeInFrames == 896)
+        check(output.requestedBufferSizes.count { it < 896 } == 1) { "Repeated an unsupported buffer size" }
+    } finally {
+        floorMixer.close()
+        check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        android.media.AudioTrack.minimumFrames = 1
+    }
     println("Guitar mixer passed: one hardware output for twelve notes, six-string mix, stereo, four output rates, 20 rapid attacks, fades, clipping, idle/close, partial writes, lost output and adaptive buffering.")
 }

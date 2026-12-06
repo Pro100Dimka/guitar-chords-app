@@ -32,6 +32,8 @@ import {
 import { scoreChordFrets } from "../src/screens/play/tablature-editor";
 import { useTablature } from "../src/screens/play/use-tablature";
 import * as score from "../src/components/tablature";
+import * as audition from "../src/screens/play/use-tablature-preview";
+import { performanceAudio } from "../src/components/performance-audio";
 
 jest.mock(
   "react-native-safe-area-context",
@@ -41,6 +43,7 @@ jest.mock(
 const mockPreview = jest.fn();
 const mockCancelPreview = jest.fn();
 jest.mock("../src/screens/play/use-tablature-preview", () => ({
+  __esModule: true,
   useTablaturePreview: () => ({
     preview: mockPreview,
     cancelPreview: mockCancelPreview
@@ -1334,6 +1337,71 @@ test.each([undefined, 2])(
     ).toHaveLength(0);
   }
 );
+
+test("a fret entered in an imported tuning sounds after the edited score is published", async () => {
+  const realHook = jest
+    .spyOn(audition, "useTablaturePreview")
+    .mockImplementation(
+      jest.requireActual<typeof audition>(
+        "../src/screens/play/use-tablature-preview"
+      ).useTablaturePreview
+    );
+  const support = performanceAudio.preparedFingeringSupported;
+  const probe = jest.mocked(performanceAudio.prepareFingering);
+  let transport!: ReturnType<typeof useTablature>;
+  function Editor() {
+    transport = useTablature(true, () => {}, false);
+    return <TablaturePanel {...props(transport)} standalone />;
+  }
+  try {
+    performanceAudio.preparedFingeringSupported = true;
+    await act(async () => {
+      screen = Renderer.create(<Editor />);
+    });
+    const tuning = [38, 45, 50, 55, 59, 64];
+    await act(async () => {
+      transport.replaceTab({ ...emptyTablature(), tuning });
+    });
+    await press(screen!, 'TabEmptyCell:{"string":6,"bar":1,"beat":1}');
+    let answer!: (ready: boolean) => void;
+    probe.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    jest.mocked(performanceAudio.guitarString).mockClear();
+    await press(screen!, "TabFret: 7");
+    expect(transport.tab.notes[0]).toMatchObject({ string: 0, fret: 7 });
+    expect(transport.tab.tuning).toEqual(tuning);
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledWith("440:45:string0", "");
+    await act(async () => answer(true));
+    expect(performanceAudio.guitarString).toHaveBeenLastCalledWith(
+      "440:45:string0",
+      0
+    );
+
+    const key = button(screen!, "TabFret: 3");
+    jest.mocked(performanceAudio.guitarString).mockClear();
+    probe.mockClear();
+    await act(async () => key.props.onPressIn());
+    expect(probe).toHaveBeenCalledWith("440:41:string0", "");
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+    await act(async () => {
+      key.props.onPressOut();
+      key.props.onPress();
+      expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+        "440:41:string0",
+        0
+      );
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(transport.tab.notes[0].fret).toBe(3);
+  } finally {
+    realHook.mockRestore();
+    performanceAudio.preparedFingeringSupported = support;
+  }
+});
 
 test("a keypad edit validates the entire score once and participates in undo and redo", async () => {
   let transport!: ReturnType<typeof useTablature>;

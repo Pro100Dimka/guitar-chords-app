@@ -8,27 +8,41 @@ import {
 import { performanceAudio } from "../../components/performance-audio";
 import { TAB_TUNING, TabNote } from "../../components/tablature";
 
+type Voice = { note: TabNote; key: string };
+type Preparation = {
+  voices: Voice[];
+  controller: AbortController;
+  ready: boolean;
+  result: Promise<boolean>;
+};
+
 /** Audition successful note edits without changing the score or transport. */
 export function useTablaturePreview(
   enabled: boolean,
   tempo = 80,
   tuning: readonly number[] = TAB_TUNING
 ) {
+  // Normalizing an edit copies the six pitches of an imported score.
+  // Only a different sounding tuning should cancel that edit's audition.
+  const tuningKey = tuning.join(",");
   const context = useMemo(
-    () => ({ enabled, tempo, tuning }),
-    [enabled, tempo, tuning]
+    () => ({ enabled, tempo, tuningKey }),
+    [enabled, tempo, tuningKey]
   );
   const liveContext = useRef<typeof context | null>(null);
   const foreground = useRef(
     AppState.currentState !== "background" &&
       AppState.currentState !== "inactive"
   );
-  const pending = useRef<AbortController | null>(null);
+  const pending = useRef<Preparation | null>(null);
+  const primed = useRef<Preparation | null>(null);
   const soundingStrings = useRef<number[]>([]);
 
   const abortPending = useCallback(() => {
-    pending.current?.abort();
+    pending.current?.controller.abort();
+    primed.current?.controller.abort();
     pending.current = null;
+    primed.current = null;
   }, []);
   const relinquish = useCallback(() => {
     abortPending();
@@ -71,73 +85,127 @@ export function useTablaturePreview(
     soundingStrings.current = [];
   }, [abortPending, context]);
 
-  const preview = useCallback(
-    (notes: TabNote | TabNote[]) => {
-      const chord = (Array.isArray(notes) ? notes : [notes]).filter(
-        ({ string, fret }) =>
-          Number.isInteger(string) &&
-          string >= 0 &&
-          string < TAB_TUNING.length &&
-          Number.isInteger(fret) &&
-          fret >= 0 &&
-          fret <= 24
-      );
-      if (
-        liveContext.current !== context ||
-        !context.enabled ||
-        !foreground.current ||
-        !chord.length
-      )
-        return;
-
-      abortPending();
-      const request = new AbortController();
-      pending.current = request;
-      const current = () =>
-        !request.signal.aborted &&
-        pending.current === request &&
-        liveContext.current === context &&
-        foreground.current;
-      void (async () => {
-        // A native cache probe avoids synthesizing or resending a prepared WAV.
-        // Never assume JS cache residency means the bounded native cache is warm.
-        await Promise.all(
-          chord.map(async (note) => {
-            const key = guitarNoteKey(note, tempo, tuning);
-            const ready =
+  const voicesFor = useCallback(
+    (notes: TabNote | TabNote[]): Voice[] => {
+      if (liveContext.current !== context || !enabled || !foreground.current)
+        return [];
+      return (Array.isArray(notes) ? notes : [notes])
+        .filter(
+          ({ string, fret }) =>
+            Number.isInteger(string) &&
+            string >= 0 &&
+            string < TAB_TUNING.length &&
+            Number.isInteger(fret) &&
+            fret >= 0 &&
+            fret <= 24
+        )
+        .map((note) => ({ note, key: guitarNoteKey(note, tempo, tuning) }));
+    },
+    [context, enabled, tempo, tuning]
+  );
+  const prepare = useCallback(
+    (voices: Voice[]): Preparation => {
+      const controller = new AbortController();
+      const work: Preparation = {
+        voices,
+        controller,
+        ready: false,
+        result: Promise.all(
+          voices.map(async ({ note, key }) => {
+            if (
               performanceAudio.preparedFingeringSupported &&
-              (await performanceAudio.prepareFingering(key, ""));
-            if (!current() || ready) return;
+              (await performanceAudio.prepareFingering(key, ""))
+            )
+              return;
+            if (controller.signal.aborted) return;
             await warmGuitar(
               [tuning[note.string] + note.fret],
               440,
-              request.signal,
+              controller.signal,
               note.string,
-              tabNoteExpression(note, tempo)
+              tabNoteExpression(note, tempo),
+              true
             );
           })
-        );
-        if (!current()) return;
-        soundingStrings.current.forEach((string) =>
-          performanceAudio.stopGuitarString(string)
-        );
-        chord.forEach((note) =>
-          performanceAudio.guitarString(
-            guitarNoteKey(note, tempo, tuning),
-            note.string
-          )
-        );
-        soundingStrings.current = chord.map((note) => note.string);
-      })()
-        .catch(() => {
-          // A failed audition must not reject the edit or prevent the next tap.
-        })
-        .finally(() => {
-          if (pending.current === request) pending.current = null;
-        });
+        ).then(
+          () => (work.ready = !controller.signal.aborted),
+          () => {
+            if (primed.current === work) primed.current = null;
+            return false;
+          }
+        )
+      };
+      return work;
     },
-    [abortPending, context, tempo, tuning]
+    [tempo, tuning]
   );
 
-  return { preview, cancelPreview };
+  const primePreview = useCallback(
+    (notes: TabNote[]) => {
+      const voices = voicesFor(notes);
+      if (!voices.length) return;
+      primed.current?.controller.abort();
+      const work = prepare(voices);
+      primed.current = work;
+      return () => {
+        // Pressability can send press-out just before the accepted press in the
+        // same event. Let that press take ownership before cancelling a drag out.
+        queueMicrotask(() => {
+          if (primed.current !== work) return;
+          work.controller.abort();
+          primed.current = null;
+        });
+      };
+    },
+    [prepare, voicesFor]
+  );
+
+  const preview = useCallback(
+    (notes: TabNote | TabNote[]) => {
+      const voices = voicesFor(notes);
+      if (!voices.length) return;
+      pending.current?.controller.abort();
+      const previous = primed.current;
+      primed.current = null;
+      let work: Preparation;
+      if (
+        previous &&
+        previous.voices.length === voices.length &&
+        voices.every(({ key }, index) => previous.voices[index].key === key)
+      ) {
+        work = previous;
+      } else {
+        previous?.controller.abort();
+        work = prepare(voices);
+      }
+      pending.current = work;
+      const play = (ready: boolean) => {
+        if (pending.current !== work) return;
+        pending.current = null;
+        if (
+          !ready ||
+          work.controller.signal.aborted ||
+          liveContext.current !== context ||
+          !foreground.current
+        )
+          return;
+        try {
+          soundingStrings.current.forEach((string) =>
+            performanceAudio.stopGuitarString(string)
+          );
+          soundingStrings.current = voices.map(({ note }) => note.string);
+          voices.forEach(({ note, key }) =>
+            performanceAudio.guitarString(key, note.string)
+          );
+        } catch {
+          // Losing the native player must not interrupt the accepted edit.
+        }
+      };
+      if (work.ready) play(true);
+      else void work.result.then(play);
+    },
+    [context, prepare, voicesFor]
+  );
+
+  return { preview, cancelPreview, primePreview };
 }

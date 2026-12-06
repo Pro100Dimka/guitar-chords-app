@@ -14,6 +14,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var preparedAlternates: [String: AVAudioPlayer] = [:]
     private var preparedSizes: [String: Int] = [:]
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
+    private var guitarFadeGeneration: UInt64 = 0
+    private var guitarFades: [ObjectIdentifier: UInt64] = [:]
     private var drumGroove: AVAudioPlayer?
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
@@ -596,13 +598,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         guard canPlayInstrument, recorder == nil, let audio = preparedStrings[key] else { return }
         let previous = cue
         cue = nil
-        if previous === audio { previous?.stop() }
-        else {
-            previous?.setVolume(0, fadeDuration: 0.016)
-            control.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-                if self?.cue !== previous { previous?.stop() }
-            }
-        }
+        if previous === audio { previous?.pause() }
+        else { fadeGuitar(previous, duration: 0.016, cleanupAfter: 0.02) }
         stopPlayback()
         do {
             let session = AVAudioSession.sharedInstance()
@@ -622,10 +619,22 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { cue = nil }
     }
     @objc func stopGuitarString(_ index: Int) {
-        let voice = guitarStrings.removeValue(forKey: index)
-        voice?.setVolume(0, fadeDuration: 0.016)
-        control.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-            if self?.guitarStrings[index] !== voice { voice?.stop() }
+        fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02)
+    }
+    private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval) {
+        guard let voice else { return }
+        let id = ObjectIdentifier(voice)
+        guitarFadeGeneration &+= 1
+        let generation = guitarFadeGeneration
+        guitarFades[id] = generation
+        voice.setVolume(0, fadeDuration: duration)
+        control.asyncAfter(deadline: .now() + cleanupAfter) { [weak self] in
+            // A player can be reused and retired again before its old cleanup.
+            guard let self, self.guitarFades[id] == generation else { return }
+            self.guitarFades.removeValue(forKey: id)
+            guard self.cue !== voice,
+                  !self.guitarStrings.values.contains(where: { $0 === voice }) else { return }
+            voice.pause()
         }
     }
     @objc func playGuitarString(_ key: String, index: Int) {
@@ -642,7 +651,27 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float) {
         let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
         guard canPlayInstrument, recorder == nil, (0..<6).contains(index) || metronomeVoice,
-              let audio = preparedStrings[key] else { return }
+              let primary = preparedStrings[key] else { return }
+        func available(_ candidate: AVAudioPlayer) -> Bool {
+            if cue === candidate {
+                if candidate.isPlaying { return false }
+                cue = nil
+            }
+            if let owner = guitarStrings.first(where: { $0.key != index && $0.value === candidate }) {
+                if candidate.isPlaying { return false }
+                guitarStrings.removeValue(forKey: owner.key)
+            }
+            return true
+        }
+        let alternate = preparedAlternates[key]
+        let audio: AVAudioPlayer
+        if available(primary) { audio = primary }
+        else if let alternate, available(alternate) { audio = alternate }
+        else if let data = primary.data, let extra = try? AVAudioPlayer(data: data) {
+            // Both prepared players belong to other sounding strings or a cue.
+            // This overlapping voice shares their WAV and lives for its own gate.
+            audio = extra
+        } else { return }
         if !stringSessionActive {
             let session = AVAudioSession.sharedInstance()
             do {
@@ -655,33 +684,34 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
         let previous = guitarStrings[index]
         if previous === audio {
-            audio.stop()
-        } else if let previous = previous {
-            previous.setVolume(0, fadeDuration: 0.008)
-            control.asyncAfter(deadline: .now() + 0.01) { [weak self] in
-                if self?.guitarStrings[index] !== previous { previous.stop() }
-            }
+            audio.pause()
+        } else {
+            fadeGuitar(previous, duration: 0.008, cleanupAfter: 0.01)
         }
         guitarStrings[index] = audio
         // Begin on the transport's attack, before even a very short note's gate
         // can release it. Only the old voice's fade cleanup is deferred.
         audio.currentTime = 0
         audio.setVolume(volume, fadeDuration: 0)
-        if audio.play() {
-            if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
-        } else {
+        var started = audio.play()
+        if !started {
             do {
                 let session = AVAudioSession.sharedInstance()
                 if session.category != .playAndRecord {
                     try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 }
                 try session.setActive(true)
-                stringSessionActive = true
-                if audio.play() {
-                    if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
-                } else { stringSessionActive = false }
-            } catch { stringSessionActive = false }
+                started = audio.play()
+            } catch { started = false }
+            stringSessionActive = started
         }
+        guard started else { guitarStrings.removeValue(forKey: index); return }
+        // Alternate on every attack so a repeated pluck can start at once while
+        // its predecessor finishes its release. Paused players stay prepared.
+        if audio === primary, let alternate {
+            preparedStrings[key] = alternate; preparedAlternates[key] = audio
+        }
+        if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
     }
     @objc func playGuitar(_ wave: String) {
         let key = "inline-preview"

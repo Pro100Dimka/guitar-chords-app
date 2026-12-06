@@ -119,10 +119,11 @@ export class TablatureTransport {
   private listeners = new Set<() => void>();
   private boundedTab: Tablature | undefined;
   private tabEnd = 0;
+  private stringIndexTab: Tablature | undefined;
   private indexedTab: Tablature | undefined;
   private indexedBpm = 0;
   private fermataTab: Tablature | undefined;
-  private fermatas: Array<{ tick: number; duration: number }> = [];
+  private fermatas: Array<{ tick: number; release: number }> = [];
   private notesByString = new Map<number, number[]>();
   private notesByKey = new Map<string, number[]>();
   private preparedWindow:
@@ -139,7 +140,7 @@ export class TablatureTransport {
   private controller: AbortController | undefined;
   private generation = 0;
   private position = 0;
-  private clock = { time: 0, tick: 0 };
+  private clock = { time: 0, tick: 0, performed: 0 };
   private recordStart: number | undefined;
   private cursor = 0;
   private consumedTick = -1;
@@ -193,20 +194,35 @@ export class TablatureTransport {
   private rate() {
     return (this.state.practiceBpm * TAB_TICKS_PER_BEAT) / 60000;
   }
-  private pulsePollMs() {
-    if (!this.state.practice.metronome) return 25;
-    const { division } = usePreferences.getState().metronome;
-    return Math.min(
-      25,
-      tabBeatTicks(this.state.tab) / (this.rate() * division)
+  private timeAt(tick: number) {
+    return (
+      this.clock.time +
+      (this.performanceTick(tick) - this.clock.performed) / this.rate()
     );
+  }
+  private performedAt(time: number) {
+    return this.clock.performed + (time - this.clock.time) * this.rate();
+  }
+  private nextPulseTick(position: number) {
+    if (!this.state.practice.metronome) return Infinity;
+    const ticks =
+      tabBeatTicks(this.state.tab) /
+      metronomeDivision(usePreferences.getState().metronome);
+    return (Math.floor(position / ticks + 1e-8) + 1) * ticks;
+  }
+  private playbackDelay(position: number, boundary: number) {
+    const tick = Math.min(
+      this.state.tab.notes[this.cursor]?.tick ?? Infinity,
+      this.nextPulseTick(position),
+      boundary
+    );
+    // The playhead may refresh every 25 ms, but an attack, click or loop
+    // boundary between two refreshes has its own absolute musical deadline.
+    return Math.max(1, Math.min(25, Math.ceil(this.timeAt(tick) - now())));
   }
   private currentPosition() {
     return this.state.status === "playing"
-      ? this.scoreTick(
-          this.performanceTick(this.clock.tick) +
-            (now() - this.clock.time) * this.rate()
-        )
+      ? this.scoreTick(this.performedAt(now()))
       : this.position;
   }
   private updateFermatas() {
@@ -219,30 +235,34 @@ export class TablatureTransport {
       const end = tabTickEnd(note.tick, duration);
       holds.set(end, Math.max(holds.get(end) ?? 0, duration));
     });
+    let extra = 0;
     this.fermatas = [...holds]
       .sort(([a], [b]) => a - b)
-      .map(([tick, duration]) => ({ tick, duration }));
+      .map(([tick, duration]) => {
+        extra += duration;
+        return { tick, release: tick + extra };
+      });
   }
   private performanceTick(tick: number) {
     this.updateFermatas();
-    return (
-      tick +
-      this.fermatas.reduce(
-        (hold, entry) => hold + (entry.tick <= tick ? entry.duration : 0),
-        0
-      )
-    );
+    const previous =
+      this.fermatas[tabEventOffset(this.fermatas, tick, true) - 1];
+    return tick + (previous ? previous.release - previous.tick : 0);
   }
   private scoreTick(performance: number) {
     this.updateFermatas();
-    let extra = 0;
-    for (const hold of this.fermatas) {
-      if (performance < hold.tick + extra) break;
-      if (performance < hold.tick + extra + hold.duration)
-        return Math.max(0, hold.tick - 1 / 960);
-      extra += hold.duration;
+    let low = 0,
+      high = this.fermatas.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.fermatas[mid].release <= performance) low = mid + 1;
+      else high = mid;
     }
-    return performance - extra;
+    const previous = this.fermatas[low - 1];
+    const next = this.fermatas[low];
+    const tick =
+      performance - (previous ? previous.release - previous.tick : 0);
+    return next && tick >= next.tick ? Math.max(0, next.tick - 1 / 960) : tick;
   }
   private cancel() {
     this.generation++;
@@ -265,7 +285,7 @@ export class TablatureTransport {
     this.gates.forEach((gate) => clearTimeout(gate.timer));
     this.gates.clear();
   }
-  private scheduleRelease(note: TabNote, position: number, end: number) {
+  private scheduleRelease(note: TabNote, end: number) {
     const previous = this.gates.get(note.string);
     if (previous) clearTimeout(previous.timer);
     const gate: NoteGate = {
@@ -278,11 +298,7 @@ export class TablatureTransport {
           this.gates.delete(note.string);
           performanceAudio.stopGuitarString(note.string);
         },
-        Math.max(
-          0,
-          (this.performanceTick(end) - this.performanceTick(position)) /
-            this.rate()
-        )
+        Math.max(0, Math.ceil(this.timeAt(end) - now()))
       )
     };
     this.gates.set(note.string, gate);
@@ -297,11 +313,7 @@ export class TablatureTransport {
       )
     )
       performanceAudio.guitarString(this.keyFor(note), note.string);
-    this.scheduleRelease(
-      note,
-      position,
-      Math.min(tabNoteEnd(this.state.tab, note), end)
-    );
+    this.scheduleRelease(note, Math.min(tabNoteEnd(this.state.tab, note), end));
   }
   setActive = (active: boolean) => {
     this.active = active;
@@ -428,14 +440,16 @@ export class TablatureTransport {
     if (this.state.status === "playing") {
       // Keep already sounding voices alive; only their musical release time
       // changes. Pausing here would lose the remainder of a sustained note.
-      const position = this.currentPosition();
+      const time = now();
+      const performed = this.performedAt(time);
+      const position = this.scoreTick(performed);
       this.position = position;
-      this.clock = { time: now(), tick: position };
+      this.clock = { time, tick: position, performed };
       const gates = [...this.gates.values()];
       this.update({ ...patch, tick: Math.floor(position) });
-      gates.forEach((gate) =>
-        this.scheduleRelease(gate.note, position, gate.end)
-      );
+      gates.forEach((gate) => this.scheduleRelease(gate.note, gate.end));
+      if (this.timer !== undefined) clearTimeout(this.timer);
+      this.advance();
       return;
     }
     this.update(patch);
@@ -532,7 +546,7 @@ export class TablatureTransport {
     if (resume) void this.play();
   };
 
-  private indexNotes() {
+  private indexSampleKeys() {
     if (
       this.indexedTab === this.state.tab &&
       this.indexedBpm === this.state.practiceBpm
@@ -540,24 +554,34 @@ export class TablatureTransport {
       return;
     this.indexedTab = this.state.tab;
     this.indexedBpm = this.state.practiceBpm;
-    this.notesByString.clear();
     this.notesByKey.clear();
     this.state.tab.notes.forEach((note, index) => {
-      const string = this.notesByString.get(note.string) ?? [];
-      if (!string.length) this.notesByString.set(note.string, string);
-      string.push(index);
       const key = this.keyFor(note);
-      const occurrences = this.notesByKey.get(key) ?? [];
-      if (!occurrences.length) this.notesByKey.set(key, occurrences);
-      occurrences.push(index);
+      const occurrences = this.notesByKey.get(key);
+      if (occurrences) occurrences.push(index);
+      else this.notesByKey.set(key, [index]);
     });
   }
   private noteOffset(tick: number, after = false) {
     return tabEventOffset(this.state.tab.notes, tick, after);
   }
   private heldNotes(position: number, attacksFrom = position): TabNote[] {
-    this.indexNotes();
+    const { notes } = this.state.tab;
     const end = this.noteOffset(position, true);
+    if (
+      !end ||
+      (notes[0].tick >= attacksFrom && notes[0].tick > this.consumedTick)
+    )
+      return [];
+    if (this.stringIndexTab !== this.state.tab) {
+      this.stringIndexTab = this.state.tab;
+      this.notesByString.clear();
+      notes.forEach((note, index) => {
+        const indices = this.notesByString.get(note.string);
+        if (indices) indices.push(index);
+        else this.notesByString.set(note.string, [index]);
+      });
+    }
     const held: TabNote[] = [];
     for (const indices of this.notesByString.values()) {
       const index = indices[atOrAfter(indices, end) - 1];
@@ -595,20 +619,38 @@ export class TablatureTransport {
     this.heldNotes(this.position).forEach((note) =>
       desired.set(this.keyFor(note), note)
     );
+    const first = this.noteOffset(bounds.start);
+    const limit = Math.min(
+      this.noteOffset(bounds.end),
+      latestAttack === undefined
+        ? notes.length
+        : this.noteOffset(latestAttack, true)
+    );
     const add = (start: number) => {
-      // A repeated riff may never contain twelve distinct samples. Query the
-      // next occurrence of each key instead of traversing its entire tail.
-      const offset = Math.max(start, this.noteOffset(bounds.start));
+      let offset = Math.max(start, first);
+      // Most phrases fill the audio cache in a few beats. Read those notes
+      // directly, without computing sample keys for the entire score.
+      const smallIndexReady =
+        this.indexedTab === this.state.tab &&
+        this.indexedBpm === this.state.practiceBpm &&
+        this.notesByKey.size <= WINDOW_KEYS;
+      const scanEnd = smallIndexReady
+        ? offset
+        : Math.min(limit, offset + WINDOW_KEYS * 4);
+      for (; offset < scanEnd && desired.size < WINDOW_KEYS; offset++) {
+        const note = notes[offset];
+        const key = this.keyFor(note);
+        if (!desired.has(key)) desired.set(key, note);
+      }
+      if (offset >= limit || desired.size >= WINDOW_KEYS) return;
+      // A repeated phrase may use just one sample for thousands of notes.
+      // Index its remaining occurrences instead of rescanning that long tail.
+      this.indexSampleKeys();
       const upcoming: Array<{ key: string; index: number }> = [];
       for (const [key, indices] of this.notesByKey) {
         if (desired.has(key)) continue;
         const index = indices[atOrAfter(indices, offset)];
-        if (
-          index !== undefined &&
-          notes[index].tick < bounds.end &&
-          (latestAttack === undefined || notes[index].tick <= latestAttack)
-        )
-          upcoming.push({ key, index });
+        if (index !== undefined && index < limit) upcoming.push({ key, index });
       }
       upcoming.sort((a, b) => a.index - b.index);
       for (const { key, index } of upcoming) {
@@ -810,7 +852,11 @@ export class TablatureTransport {
   private startPlayback(position: number, time = now()) {
     if (this.state.practice.metronome) prepareMetronomeSounds();
     this.position = position;
-    this.clock = { time, tick: position };
+    this.clock = {
+      time,
+      tick: position,
+      performed: this.performanceTick(position)
+    };
     this.update({ status: "playing", countIn: null });
     if (!this.restoreHeld(this.currentPosition(), position)) return;
     this.advance();
@@ -965,11 +1011,7 @@ export class TablatureTransport {
         this.update({ status: "idle", tick: bounds.end, countIn: null });
         return;
       }
-      const boundaryTime =
-        this.clock.time +
-        (this.performanceTick(bounds.end) -
-          this.performanceTick(this.clock.tick)) /
-          this.rate();
+      const boundaryTime = this.timeAt(bounds.end);
       const completedLoops =
         this.state.completedLoops + (this.completeLoop ? 1 : 0);
       this.completeLoop = true;
@@ -999,13 +1041,14 @@ export class TablatureTransport {
         void this.begin(bounds.start, true);
         return;
       }
-      position = this.scoreTick(
-        this.performanceTick(bounds.start) +
-          ((Math.max(0, now() - boundaryTime) * this.rate()) %
-            (this.performanceTick(bounds.end) -
-              this.performanceTick(bounds.start)))
-      );
-      this.clock = { time: now(), tick: position };
+      const time = now();
+      const start = this.performanceTick(bounds.start);
+      const performed =
+        start +
+        ((Math.max(0, time - boundaryTime) * this.rate()) %
+          (this.performanceTick(bounds.end) - start));
+      position = this.scoreTick(performed);
+      this.clock = { time, tick: position, performed };
       this.position = position;
       if (!this.restoreHeld(position, bounds.start)) return;
       if (!this.soundUntil(position, bounds.end)) return;
@@ -1021,7 +1064,10 @@ export class TablatureTransport {
         if (generation === this.generation && !controller.signal.aborted)
           this.fail();
       });
-    this.timer = setTimeout(this.advance, this.pulsePollMs());
+    this.timer = setTimeout(
+      this.advance,
+      this.playbackDelay(position, boundary)
+    );
   };
 
   startRecording = () => {
@@ -1096,7 +1142,12 @@ export class TablatureTransport {
         : {}),
       tick: Math.floor(this.position)
     });
-    this.timer = setTimeout(this.recordProgress, this.pulsePollMs());
+    const nextPulse =
+      this.recordStart + this.nextPulseTick(this.position) / this.rate();
+    this.timer = setTimeout(
+      this.recordProgress,
+      Math.max(1, Math.min(25, Math.ceil(nextPulse - now())))
+    );
   };
   capture = (notes: Array<{ string: number; fret: number }>) => {
     if (!this.active || this.state.status !== "recording") return;

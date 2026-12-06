@@ -471,11 +471,14 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
     @ReactMethod @Synchronized fun prepareFingering(key: String, wave: String, promise: Promise) {
         if (invalidated || key.length > 256 || wave.length > 8_000_000) { promise.resolve(false); return }
-        if (preparedGuitars.containsKey(key)) {
-            guitarPcm.remove(key)?.let { guitarPcm[key] = it }
-            promise.resolve(true); return
+        // A resident sample already has validated PCM. After a retrigger the
+        // spare cursor may still be queued; creating a cursor at attack time
+        // shares this PCM and the same hardware mixer.
+        if (preparedGuitars.containsKey(key) || wave.isEmpty()) {
+            val bytes = guitarPcm.remove(key)
+            if (bytes != null) guitarPcm[key] = bytes
+            promise.resolve(bytes != null); return
         }
-        if (wave.isEmpty() && !guitarPcm.containsKey(key)) { promise.resolve(false); return }
         try { samplerWorker.execute {
             var prepared: GuitarVoice? = null
             var ready = false

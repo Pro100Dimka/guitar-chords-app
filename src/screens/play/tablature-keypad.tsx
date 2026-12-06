@@ -19,13 +19,16 @@ export const TABLATURE_KEYPAD_EXPANDED_WIDTH =
 type TablatureKeypadKey = number | "delete";
 export type TablatureKeypadMode = "frets" | "marks" | "library";
 export type TablatureDirection = "left" | "right" | "up" | "down";
+type ReleasePreparation = (() => void) | undefined;
 interface Props {
+  onPrepareFret: (digit: number, recent?: boolean) => ReleasePreparation;
   pitchInput?: {
     octave: number;
     accidental: "flat" | "natural" | "sharp";
     onOctave: (octave: number) => void;
     onAccidental: (accidental: "flat" | "natural" | "sharp") => void;
     onPitch: (pitch: number) => void;
+    onPreparePitch: (pitch: number) => ReleasePreparation;
     fingerings: { string: number; fret: number }[];
     selectedString?: number;
     onFingering: (fingering: { string: number; fret: number }) => void;
@@ -79,6 +82,7 @@ const directionControls = {
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
   pitchInput,
+  onPrepareFret,
   mode,
   onMode,
   onToggle,
@@ -103,6 +107,27 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
   React.useEffect(() => {
     if (!expanded || !hasPitchInput || mode !== "frets") setOctavesOpen(false);
   }, [expanded, hasPitchInput, mode]);
+  const held = React.useRef<{
+    id: string | number;
+    release: ReleasePreparation;
+  } | null>(null);
+  React.useEffect(
+    () => () => {
+      held.current?.release?.();
+      held.current = null;
+    },
+    [expanded, mode, hasPitchInput]
+  );
+  const hold = (id: string | number, prepare: () => ReleasePreparation) => ({
+    onPressIn: () => {
+      held.current = { id, release: prepare() };
+    },
+    onPressOut: () => {
+      if (held.current?.id !== id) return;
+      held.current.release?.();
+      held.current = null;
+    }
+  });
   if (!expanded) return null;
   const modes = [
     {
@@ -123,7 +148,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
     onPress: () => void,
     selected = false,
     unavailable = disabled,
-    accessibilityLabel = label
+    accessibilityLabel = label,
+    prepare?: () => ReleasePreparation
   ) => (
     <Pressable
       key={key}
@@ -132,6 +158,7 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
       accessibilityState={{ selected, disabled: unavailable }}
       disabled={unavailable}
       onPress={onPress}
+      {...(prepare && hold(key, prepare))}
       style={[
         styles.pitchKey,
         selected && styles.pitchSelected,
@@ -326,6 +353,7 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                 disabled={disabled}
                 accessibilityRole="button"
                 accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
+                {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
                 onPress={() => onRecent?.(fret)}
                 style={styles.recentKey}
               >
@@ -340,7 +368,15 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
           <View style={styles.pitchPad}>
             <View style={styles.pitchRow}>
               {pitches.map(([letter, pitch]) =>
-                pitchButton(letter, letter, () => pitchInput.onPitch(pitch))
+                pitchButton(
+                  letter,
+                  letter,
+                  () => pitchInput.onPitch(pitch),
+                  false,
+                  disabled,
+                  letter,
+                  () => pitchInput.onPreparePitch(pitch)
+                )
               )}
             </View>
             <View style={styles.pitchRow}>
@@ -426,6 +462,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                   }
                   accessibilityState={{ disabled: unavailable }}
                   disabled={unavailable}
+                  {...(typeof key === "number" &&
+                    hold(key, () => onPrepareFret(key)))}
                   onPress={() =>
                     key === "next" ? onNavigate("right") : onKey(key)
                   }

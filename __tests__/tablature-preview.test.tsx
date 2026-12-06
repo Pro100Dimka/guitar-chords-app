@@ -1,7 +1,7 @@
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import { AppState, AppStateStatus } from "react-native";
-import { warmGuitar } from "../src/components/guitar-audio";
+import { guitarNoteKey, warmGuitar } from "../src/components/guitar-audio";
 import {
   performanceAudio,
   PerformanceEvent
@@ -45,8 +45,16 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-function Harness({ enabled = true }: { enabled?: boolean }) {
-  preview = useTablaturePreview(enabled);
+function Harness({
+  enabled = true,
+  tuning,
+  tempo = 80
+}: {
+  enabled?: boolean;
+  tuning?: number[];
+  tempo?: number;
+}) {
+  preview = useTablaturePreview(enabled, tempo, tuning);
   return null;
 }
 async function render(enabled = true) {
@@ -119,13 +127,108 @@ test("a cold or evicted note waits for its physical-string sample before soundin
     440,
     expect.any(AbortSignal),
     1,
-    undefined
+    undefined,
+    true
   );
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   await act(async () => ready.resolve());
   expect(performanceAudio.guitarString).toHaveBeenCalledWith(
     "440:48:string1",
     1
+  );
+});
+
+test("a cancelled press discards its cold audition and releases its priority", async () => {
+  const ready = deferred<void>();
+  jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(false);
+  jest.mocked(warmGuitar).mockReturnValue(ready.promise);
+  await render();
+  let release: (() => void) | undefined;
+  await act(async () => {
+    release = preview.primePreview([note(9)]);
+  });
+  const signal = jest.mocked(warmGuitar).mock.calls[0][2];
+  await act(async () => release?.());
+  expect(signal.aborted).toBe(true);
+  await act(async () => ready.resolve());
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
+test("retuning during a held digit discards the old pitch and the release plays the new one", async () => {
+  await render();
+  await act(async () => {
+    preview.primePreview([note(7)]);
+  });
+  await act(async () =>
+    screen!.update(<Harness tuning={[38, 45, 50, 55, 59, 64]} />)
+  );
+  await act(async () => preview.preview(note(7)));
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    "440:45:string0",
+    0
+  );
+});
+
+test("a tempo change cancels the earlier expression while the key is held", async () => {
+  await render();
+  const expressive = { ...note(7), velocity: 85 };
+  const stalePreview = preview.preview;
+  await act(async () => {
+    preview.primePreview([expressive]);
+  });
+  await act(async () => screen!.update(<Harness tempo={120} />));
+  await act(async () => stalePreview(expressive));
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  await act(async () => preview.preview(expressive));
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    guitarNoteKey(expressive, 120),
+    0
+  );
+});
+
+test("losing the native player on a prepared key does not interrupt the edit or the next preview", async () => {
+  await render();
+  jest.mocked(performanceAudio.guitarString).mockImplementationOnce(() => {
+    throw new Error("disposed");
+  });
+  await act(async () => {
+    preview.primePreview([note(3)]);
+  });
+  await act(async () => preview.preview(note(3)));
+  await act(async () => preview.preview(note(7)));
+  expect(performanceAudio.guitarString).toHaveBeenLastCalledWith(
+    "440:47:string0",
+    0
+  );
+});
+
+test("a failed silent preparation can be retried when the edit succeeds", async () => {
+  await render();
+  jest
+    .mocked(performanceAudio.prepareFingering)
+    .mockRejectedValueOnce(new Error("disposed"));
+  await act(async () => {
+    preview.primePreview([note(3)]);
+  });
+  await act(async () => preview.preview(note(3)));
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    "440:43:string0",
+    0
+  );
+});
+
+test("a held digit that expires into a different fret only plays the accepted note", async () => {
+  await render();
+  await act(async () => {
+    preview.primePreview([note(12)]);
+  });
+  await act(async () => preview.preview(note(2)));
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    "440:42:string0",
+    0
   );
 });
 
@@ -306,7 +409,8 @@ test("legacy native modules await warmGuitar and invalid note data never starts 
     440,
     expect.any(AbortSignal),
     1,
-    undefined
+    undefined,
+    true
   );
   expect(performanceAudio.guitarString).toHaveBeenCalledWith(
     "440:48:string1",

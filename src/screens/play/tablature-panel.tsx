@@ -31,6 +31,7 @@ import {
   TAB_METERS,
   TAB_TUNING,
   tabBarTicks,
+  tabEventOffset,
   tabBeatTicks,
   tabNoteDuration,
   tabNoteSymbols,
@@ -2649,7 +2650,7 @@ export function TablaturePanel({
     if (readOnly || (selectedBar !== null && selectedBar >= bars))
       setSelectedBar(null);
   }, [readOnly, selectedBar, bars]);
-  const { preview, cancelPreview } = useTablaturePreview(
+  const { preview, cancelPreview, primePreview } = useTablaturePreview(
     visible && !readOnly && (full || expanded),
     tab.tempo,
     tab.tuning
@@ -2668,7 +2669,7 @@ export function TablaturePanel({
       );
   const hasEvents = tab.notes.length > 0 || !!tab.rests?.length;
   const chordAt = (notes: TabNote[], at: number) =>
-    notes.filter((note) => note.tick === at);
+    notes.slice(tabEventOffset(notes, at), tabEventOffset(notes, at, true));
   const cursor = selection ?? {
     string: 5,
     tick: restSelection ?? bar * barTicks
@@ -2972,9 +2973,16 @@ export function TablaturePanel({
     setRestSelection(null);
     return true;
   };
-  const enterFret = (digit: number) => {
-    const previous = fretInput.current;
-    const time = Date.now();
+  const primeNote = (note: TabNote | undefined) => {
+    if (readOnly || !note) return;
+    const chord = chordAt(tab.notes, note.tick).filter(
+      (entry) => entry.string !== note.string
+    );
+    chord.push(note);
+    return primePreview(chord.sort((a, b) => a.string - b.string));
+  };
+  const fretNote = (digit: number, time: number, recent = false): TabNote => {
+    const previous = recent ? null : fretInput.current;
     const combined =
       previous &&
       previous.string === cursor.string &&
@@ -2983,31 +2991,36 @@ export function TablaturePanel({
         ? previous.fret * 10 + digit
         : digit;
     const fret = combined <= 24 ? combined : digit;
-    if (
-      !enterNote({ ...(selected ?? insertSettings), ...cursor, fret, duration })
-    )
-      return;
+    return { ...(selected ?? insertSettings), ...cursor, fret, duration };
+  };
+  const enterFret = (digit: number) => {
+    const time = Date.now();
+    const note = fretNote(digit, time);
+    if (!enterNote(note)) return;
+    const { fret } = note;
     fretInput.current = { ...cursor, fret, time };
     setRecentFrets((values) =>
       [fret, ...values.filter((value) => value !== fret)].slice(0, 6)
     );
   };
-  const enterPitch = (pitch: number) => {
+  const pitchNote = (pitch: number): TabNote | undefined => {
     const midi = pitchOctave * 12 + pitch + accidentalAlter[pitchAlter];
     const choices = pitchFingerings(tab, cursor, midi, selected);
     const fingering =
       choices.find(({ string }) => string === cursor.string) ?? choices[0];
-    if (!fingering) {
-      setEditError("TabAccidentalOutsideFretboard");
-      return;
-    }
-    enterNote({
-      ...(selected ?? insertSettings),
-      ...cursor,
-      ...fingering,
-      duration,
-      accidental: pitchAlter
-    });
+    if (fingering)
+      return {
+        ...(selected ?? insertSettings),
+        ...cursor,
+        ...fingering,
+        duration,
+        accidental: pitchAlter
+      };
+  };
+  const enterPitch = (pitch: number) => {
+    const note = pitchNote(pitch);
+    if (note) enterNote(note);
+    else setEditError("TabAccidentalOutsideFretboard");
   };
   const pitchChoices =
     scoreMode === "notes" && selected
@@ -4259,6 +4272,9 @@ export function TablaturePanel({
                 )}
               />
               <TablatureKeypad
+                onPrepareFret={(digit, recent) =>
+                  primeNote(fretNote(digit, Date.now(), recent))
+                }
                 pitchInput={
                   scoreMode === "notes"
                     ? {
@@ -4267,6 +4283,7 @@ export function TablaturePanel({
                         onOctave: setPitchOctave,
                         onAccidental: setPitchAlter,
                         onPitch: enterPitch,
+                        onPreparePitch: (pitch) => primeNote(pitchNote(pitch)),
                         fingerings: pitchChoices.length > 1 ? pitchChoices : [],
                         selectedString: selected?.string,
                         onFingering: (fingering) => {

@@ -33,6 +33,8 @@ def main():
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar"])
     production += "\n" + method(source, "attackGuitarString", "private")
+    if "private func fadeGuitar(" in source:
+        production += "\n" + method(source, "fadeGuitar", "private")
     production += "\n" + method(source, "clearMetronomeBeats", "private")
     production += "\n" + method(source, "cacheGuitar", "private")
     eligibility = next((line for line in source.splitlines() if "private var canPlayInstrument:" in line), "")
@@ -87,8 +89,12 @@ final class DispatchQueue {
 }
 final class AVAudioPlayer {
     init() {}
-    init(data: Data) throws {}
-    func prepareToPlay() -> Bool { true }
+    var data: Data?
+    init(data: Data) throws { self.data = data }
+    var prepared = false
+    var coldStarts = 0
+    var pauses = 0
+    func prepareToPlay() -> Bool { prepared = true; return true }
     var currentTime = 0.0
     var volume: Float = 1
     var isPlaying = false
@@ -103,8 +109,12 @@ final class AVAudioPlayer {
             pendingFade = nil
         } else { pendingFade = target }
     }
-    @discardableResult func play() -> Bool { plays += 1; isPlaying = true; return true }
-    func stop() { stops += 1; isPlaying = false }
+    @discardableResult func play() -> Bool {
+        if !prepared { coldStarts += 1; prepared = true }
+        plays += 1; isPlaying = true; return true
+    }
+    func pause() { pauses += 1; isPlaying = false }
+    func stop() { stops += 1; isPlaying = false; prepared = false }
 }
 final class AudioEngine {
     var pauses = 0
@@ -156,7 +166,8 @@ final class StringPlayer {
     let control = DispatchQueue()
     var applicationActive: Bool { UIApplication.shared.applicationState == .active }
     var guitarStrings: [Int: AVAudioPlayer] = [:]
-    var stringGeneration: [Int: Int] = [:]
+    var guitarFadeGeneration: UInt64 = 0
+    var guitarFades: [ObjectIdentifier: UInt64] = [:]
     var stringSessionActive = false
     var instrumentInterrupted = false
     var events: [String] = []
@@ -228,7 +239,7 @@ do {
     let (player, first, second) = fresh()
     player.playGuitarString("first", index: 0)
     player.playGuitarString("first", index: 0)
-    precondition(first.plays == 2 && first.stops == 1)
+    precondition(first.plays == 2 && first.pauses == 1)
     player.playGuitarString("second", index: 0)
     player.control.advance(0.005)
     player.playGuitarString("first", index: 0)
@@ -237,6 +248,61 @@ do {
     precondition(first.plays == 3 && first.isPlaying && first.stops == stops)
     precondition(!second.isPlaying && player.guitarStrings[0] === first)
     precondition(AVAudioSession.instance.activations == 1)
+}
+// Exercise the real cache preparation, bridge attack and release methods. The
+// retired player must keep its prepared resources until the next rapid attack.
+do {
+    let (player, _, _) = fresh()
+    player.prepareFingering("pluck", wave: "AAAA", resolver: { precondition($0 as? Bool == true) }, rejecter: { _, _, _ in fatalError("Preparation failed") })
+    let first = player.preparedStrings["pluck"]!
+    let second = player.preparedAlternates["pluck"]!
+    for index in 0..<24 {
+        let current = index.isMultiple(of: 2) ? first : second
+        let previous = index.isMultiple(of: 2) ? second : first
+        player.playGuitarString("pluck", index: 2)
+        precondition(player.guitarStrings[2] === current && current.isPlaying)
+        if index > 0 { precondition(previous.fades.last?.1 == 0.008) }
+        player.control.advance(0.015)
+        precondition(current.isPlaying && !previous.isPlaying)
+    }
+    player.stopGuitarString(2)
+    player.control.advance(0.025)
+    precondition(first.plays == 12 && second.plays == 12)
+    precondition(first.coldStarts + second.coldStarts == 0)
+    precondition(first.stops + second.stops == 0)
+    precondition(!first.isPlaying && !second.isPlaying)
+    // Retire A twice within one fade window. Its first callback must not
+    // truncate its second release tail while B is sounding.
+    player.playGuitarString("pluck", index: 2) // A
+    player.control.advance(0.003)
+    player.playGuitarString("pluck", index: 2) // B, retire A
+    player.control.advance(0.003)
+    player.playGuitarString("pluck", index: 2) // A again
+    player.control.advance(0.003)
+    player.playGuitarString("pluck", index: 2) // B, retire A again
+    player.control.advance(0.006)
+    precondition(first.isPlaying && second.isPlaying, "Stale cleanup cut a new fade")
+    player.control.advance(0.006)
+    precondition(!first.isPlaying && second.isPlaying)
+}
+// A cue keeps its player while a string repeatedly uses the same WAV. The
+// same sample can also sound on a second physical string without stealing it.
+do {
+    let (player, _, _) = fresh()
+    player.prepareFingering("shared", wave: "AAAA", resolver: { precondition($0 as? Bool == true) }, rejecter: { _, _, _ in fatalError("Preparation failed") })
+    player.playPreparedGuitar("shared")
+    let cue = player.cue!
+    for _ in 0..<12 {
+        player.playGuitarString("shared", index: 2)
+        player.control.advance(0.015)
+        precondition(cue.isPlaying && cue.plays == 1 && player.guitarStrings[2] !== cue)
+    }
+    let string = player.guitarStrings[2]!
+    player.playGuitarString("shared", index: 3)
+    precondition(player.guitarStrings[3]?.isPlaying == true && player.guitarStrings[3] !== string)
+    player.stopGuitarString(3)
+    player.control.advance(0.025)
+    precondition(cue.isPlaying && string.isPlaying && cue.plays == 1 && string.plays == 12)
 }
 // Each physical string remains independent.
 do {
