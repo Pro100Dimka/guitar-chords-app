@@ -4,7 +4,47 @@
  */
 enum class LifecycleState { BEFORE_CREATE, BEFORE_RESUME, RESUMED }
 
+// Deterministic clocks and motor boundaries for the real UI-dispatch path.
+object SystemClock {
+    var now = 1000L
+    fun uptimeMillis() = now
+}
+object Settings {
+    object System {
+        const val HAPTIC_FEEDBACK_ENABLED = 1
+        fun getInt(resolver: Unit, key: Int, default: Int) = 1
+    }
+}
+object HapticFeedbackConstants {
+    const val SEGMENT_TICK = 1
+    const val SEGMENT_FREQUENT_TICK = 2
+    const val KEYBOARD_TAP = 3
+    const val CLOCK_TICK = 4
+}
+object VibrationEffect {
+    const val EFFECT_TICK = 1
+    const val DEFAULT_AMPLITUDE = -1
+    fun createOneShot(duration: Long, amplitude: Int) = amplitude
+}
+class Vibrator {
+    companion object { const val VIBRATION_EFFECT_SUPPORT_YES = 1 }
+    val amplitudes = mutableListOf<Int>()
+    fun hasVibrator() = true
+    var amplitudeControl = true
+    fun hasAmplitudeControl() = amplitudeControl
+    fun areAllEffectsSupported(effect: Int) = VIBRATION_EFFECT_SUPPORT_YES
+    fun vibrate(amplitude: Int, attributes: Unit) { amplitudes.add(amplitude) }
+    fun vibrate(duration: Long, attributes: Unit) { amplitudes.add(-1) }
+}
+class InstrumentActivity {
+    val window = this
+    val decorView = this
+    fun hasWindowFocus() = true
+    fun performHapticFeedback(effect: Int) = false
+}
 class InstrumentContext(var lifecycleState: LifecycleState = LifecycleState.RESUMED) {
+    val currentActivity = InstrumentActivity()
+    val contentResolver = Unit
     var connected = true
     var removed = false
     fun hasActiveReactInstance() = connected
@@ -35,6 +75,7 @@ class InstrumentWorker {
         submitted++
         pending.addLast(work)
     }
+    fun post(work: () -> Unit) = execute(work)
     fun shutdown() { closed = true }
     fun drain() { while (pending.isNotEmpty()) pending.removeFirst().invoke() }
 }
@@ -95,7 +136,12 @@ open class InstrumentModule(val context: InstrumentContext) {
     private val fades = ArrayDeque<() -> Unit>()
     fun emit(state: String) { events.add(state) }
     var guitarClickGeneration = 0L
-    fun guitarImpact(index: Int, intensity: Float, clickGeneration: Long? = null) {}
+    var directClickGeneration = 0L
+    val hapticHandler = InstrumentWorker()
+    val guitarVibrator = Vibrator()
+    val guitarTouchAttributes = Unit
+    var lastGuitarAttack = -100L
+    var lastGuitarImpact = -100L
     fun finishTake() { recorder = null }
     fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int): InstrumentTrack =
         InstrumentTrack(bytes).also { tracks.add(it) }
@@ -136,6 +182,50 @@ fun main() {
         check(answers.last() == true && module.guitarMixer.clickImpact == null)
         start()
         check(module.guitarMixer.clickSamples.all { it === pcm } && module.guitarMixer.clickImpact != null)
+        val downbeat = "metronome:wood:accent:guitar-click"
+        module.guitarPcm[downbeat] = pcm
+        fun direct() = module.playDynamicGuitarString(downbeat, 6, 0.0, 0.82)
+        fun pluck() = module.playDynamicGuitarString("click-0", 1, 0.2, 1.0)
+        for (amplitudeControl in listOf(true, false)) {
+            val motor = module.guitarVibrator
+            motor.amplitudeControl = amplitudeControl
+            motor.amplitudes.clear()
+            SystemClock.now += 1000
+            pluck()
+            module.hapticHandler.drain()
+            SystemClock.now += 5
+            direct()
+            start() // the synchronous handoff must retain the pending first beat
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 2 && (!amplitudeControl || motor.amplitudes.last() == 196)) {
+                "A recent string masked the directly dispatched downbeat"
+            }
+            SystemClock.now += 300
+            pluck()
+            module.hapticHandler.drain()
+            SystemClock.now += 5
+            val oldBeat = module.guitarMixer.clickImpact!!
+            oldBeat(0.48f)
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4 && (!amplitudeControl || motor.amplitudes.last() == 115)) {
+                "A recent string masked a native-clock main beat"
+            }
+            SystemClock.now += 46
+            pluck()
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "A string overrode the meter in the recovery window" }
+            direct()
+            oldBeat(0.48f)
+            module.stopGuitarClick()
+            start()
+            oldBeat(0.48f)
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "Stopped clicks reached the vibrator" }
+            module.guitarMixer.clickImpact!!(0.48f)
+            SystemClock.now += 41
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "A delayed UI callback replayed an expired beat" }
+        }
         module.guitarPcm.clear()
         check(module.guitarMixer.clickSamples.size == 3) { "Active clock lost its prepared PCM on eviction" }
         module.onHostPause()
