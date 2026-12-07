@@ -1775,6 +1775,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
               ))}
           </Svg>
         )}
+        {!notation && notationHeight > 0 && (
+          <View style={{ height: notationHeight }} />
+        )}
         {showMeter && onMeter && (
           <Pressable
             accessibilityRole="button"
