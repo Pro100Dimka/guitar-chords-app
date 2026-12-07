@@ -40,13 +40,20 @@ test("optional locale dictionaries retain keys and interpolation arguments", () 
   const source = strings(en);
   for (const load of Object.values(extraLocales)) {
     const translated = new Map(strings(load()));
-    // Newly added settings can use the English fallback until translated.
+    // New strings with a defined English fallback can ship before every translation.
     for (const key of [
       "GuitarHaptics",
       "GuitarFeel",
       "GuitarHapticStrength",
       "GuitarTension",
-      "GuitarSensitivity"
+      "GuitarSensitivity",
+      "LocalChordsFragmentTitle",
+      "LocalChordsFragmentHint",
+      "LocalChordsFragmentRange",
+      "LocalChordsFragmentStart",
+      "LocalChordsFragmentEnd",
+      "LocalChordsFragmentInvalid",
+      "LocalChordsFragmentOpen"
     ] as const) {
       if (!translated.has(`.${key}`)) translated.set(`.${key}`, en[key]);
     }

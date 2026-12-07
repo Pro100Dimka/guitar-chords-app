@@ -45,6 +45,7 @@ const Library: React.FC = () => {
   const [adding, setAdding] = useState(false);
   const [recognizingChords, setRecognizingChords] = useState(false);
   const [previewOnPC, setPreviewOnPC] = useState(false);
+  const [selectFragment, setSelectFragment] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -233,12 +234,14 @@ const Library: React.FC = () => {
       )}
       {adding && (
         <Sheet
-          compact={!recognizingChords}
+          compact={!recognizingChords || selectFragment}
           title={t(
             recognizingChords
               ? previewOnPC
                 ? "LocalChordsDevTitle"
-                : "LocalChordsTitle"
+                : selectFragment
+                  ? "LocalChordsFragmentTitle"
+                  : "LocalChordsTitle"
               : "AddSongTitle"
           )}
           onClose={() => {
@@ -249,6 +252,7 @@ const Library: React.FC = () => {
           {recognizingChords ? (
             <LocalSongChords
               previewOnPC={previewOnPC}
+              selectFragment={selectFragment}
               onEdit={(draft, notice) => {
                 setAdding(false);
                 setRecognizingChords(false);
@@ -273,6 +277,7 @@ const Library: React.FC = () => {
                       keepOpen: true,
                       onPress: () => {
                         setPreviewOnPC(true);
+                        setSelectFragment(false);
                         setRecognizingChords(true);
                       }
                     }
@@ -290,6 +295,18 @@ const Library: React.FC = () => {
                       keepOpen: true,
                       onPress: () => {
                         setPreviewOnPC(false);
+                        setSelectFragment(false);
+                        setRecognizingChords(true);
+                      }
+                    },
+                    {
+                      label: "LocalChordsFragmentTitle",
+                      hint: "LocalChordsFragmentHint",
+                      icon: "content-cut",
+                      keepOpen: true,
+                      onPress: () => {
+                        setPreviewOnPC(false);
+                        setSelectFragment(true);
                         setRecognizingChords(true);
                       }
                     }
