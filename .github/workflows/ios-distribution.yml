@@ -6,6 +6,10 @@ on:
         description: Successful ios-application device archive run on main
         required: true
         type: string
+      expected_source_commit:
+        description: Exact source SHA for an isolated codex-branch Dev archive; forbidden for App Store exports
+        type: string
+        default: ''
       upload_to_app_store:
         description: Validate and upload the signed IPA to App Store Connect
         type: boolean
@@ -34,20 +38,40 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          DEVICE_PREVIEW: ${{ inputs.device_preview }}
+          UPLOAD_TO_APP_STORE: ${{ inputs.upload_to_app_store }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
         run: |
           set -euo pipefail
           [[ "$ARCHIVE_RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARCHIVE_RUN_ID" > "$RUNNER_TEMP/source-run.json"
           python3 - <<'PY'
-          import json, os
+          import json, os, re, subprocess
           from pathlib import Path
           run = json.loads((Path(os.environ['RUNNER_TEMP']) / 'source-run.json').read_text())
           assert run['repository']['full_name'] == os.environ['GITHUB_REPOSITORY']
           assert run['head_branch'] == 'main' and run['event'] == 'workflow_dispatch'
           assert run['path'] == '.github/workflows/ios-application.yml'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          if os.environ.get('DEVICE_PREVIEW') == 'true':
+              assert os.environ.get('UPLOAD_TO_APP_STORE') != 'true'
+          expected = os.environ.get('EXPECTED_SOURCE_COMMIT', '')
+          title = run.get('display_title', '')
+          isolated_prefix = 'Isolated FreeTune Dev '
+          if expected:
+              assert title == isolated_prefix + expected, 'Archive request must identify the exact Dev source'
+              assert os.environ['DEVICE_PREVIEW'] == 'true'
+              assert os.environ['UPLOAD_TO_APP_STORE'] != 'true'
+              assert re.fullmatch(r'[0-9a-f]{40}', expected)
+              refs = json.loads(subprocess.check_output([
+                  'gh', 'api', 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/git/matching-refs/heads/codex/'
+              ]))
+              assert any(ref.get('ref', '').startswith('refs/heads/codex/') and ref['object']['sha'] == expected for ref in refs), 'Source must be a current codex branch head'
+          else:
+              assert not title.startswith(isolated_prefix), 'Isolated Dev archives require an explicit source and preview export'
+              expected = run['head_sha']
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('commit=' + run['head_sha'] + '\n')
+              output.write('commit=' + expected + '\n')
           PY
       - uses: actions/download-artifact@v4
         with:
