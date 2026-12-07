@@ -77,9 +77,11 @@ interface SelectedSong {
   title: string;
   artist: string;
   fileName?: string;
+  analysisUri?: string;
 }
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
+  pickSongForAnalysis?(uploadAudio: boolean): Promise<SelectedSong>;
   transcriptionClip?(token: string, start: number): Promise<string>;
   cancelSelection(): void;
   releaseSong(token: string): void;
@@ -281,7 +283,9 @@ export async function recognizeLocalSong(
   const temporaryClips: string[] = [];
   try {
     onPhase("selecting");
-    selected = await (source ? source.pickSong() : pickAndroidSong());
+    selected = await (source
+      ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
+      : pickAndroidSong());
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
@@ -297,7 +301,11 @@ export async function recognizeLocalSong(
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
-    const analysis = engine.analyzeFile(selected.uri).then((nativeResult) => {
+    const analysisUri =
+      source && selected.analysisUri?.startsWith("file://")
+        ? selected.analysisUri
+        : selected.uri;
+    const analysis = engine.analyzeFile(analysisUri).then((nativeResult) => {
       const raw: unknown =
         typeof nativeResult === "string"
           ? JSON.parse(nativeResult)

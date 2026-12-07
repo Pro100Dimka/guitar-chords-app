@@ -6,6 +6,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.CancellationSignal
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -157,6 +160,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var asset: android.content.res.AssetFileDescriptor? = null
+        var staged: File? = null
         var analyzer = 0L
         try {
             job.check()
@@ -164,8 +168,33 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                 ?: throw IllegalStateException("FileUnavailable")
             job.asset.set(asset)
             job.check()
-            if (asset.length >= 0) extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
-            else extractor.setDataSource(asset.fileDescriptor)
+            val seekable = try {
+                Os.lseek(asset.fileDescriptor, 0, OsConstants.SEEK_CUR)
+                true
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ESPIPE) throw error
+                false
+            }
+            if (!seekable) {
+                // Document providers may return a pipe. MediaExtractor seeks while sniffing.
+                staged = File.createTempFile("freetune-import-", ".audio", context.cacheDir)
+                asset.createInputStream().use { input ->
+                    staged.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            job.check()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                job.asset.compareAndSet(asset, null)
+                job.check()
+                staged.inputStream().use { extractor.setDataSource(it.fd) }
+            } else if (asset.length >= 0) {
+                extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
+            } else extractor.setDataSource(asset.fileDescriptor)
             job.check()
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
@@ -282,6 +311,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             runCatching { decoder?.release() }
             runCatching { extractor.release() }
             if (job.asset.compareAndSet(asset, null)) runCatching { asset?.close() }
+            staged?.delete()
         }
     }
 

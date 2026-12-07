@@ -1198,6 +1198,29 @@ test("cloud transcription is opt-in and retains chords when the service fails", 
   expect(picker.releaseSong).toHaveBeenCalledTimes(2);
 });
 
+test("analyzes the original stereo signal and uploads the compact copy only with consent", async () => {
+  const analysisUri = "file:///original-stereo.caf";
+  const pickSongForAnalysis = jest
+    .fn()
+    .mockResolvedValueOnce({ ...selected, uri: analysisUri })
+    .mockResolvedValueOnce({ ...selected, analysisUri });
+  NativeModules.LocalMusicPicker = { ...picker, pickSongForAnalysis };
+  const upload = jest
+    .spyOn(lyricsService, "transcribeSelectedSong")
+    .mockResolvedValue([]);
+
+  await recognizeLocalSong(jest.fn());
+  expect(pickSongForAnalysis).toHaveBeenNthCalledWith(1, false);
+  expect(analyzer.analyzeFile).toHaveBeenNthCalledWith(1, analysisUri);
+  expect(upload).not.toHaveBeenCalled();
+
+  await recognizeLocalSong(jest.fn(), true);
+  expect(pickSongForAnalysis).toHaveBeenNthCalledWith(2, true);
+  expect(analyzer.analyzeFile).toHaveBeenNthCalledWith(2, analysisUri);
+  expect(upload.mock.calls[0]?.[0]).toBe(selected.uri);
+  expect(picker.releaseSong).toHaveBeenCalledTimes(2);
+});
+
 test("starts cloud transcription before local chord analysis finishes", async () => {
   let finish!: (value: typeof result) => void;
   analyzer.analyzeFile.mockReturnValue(
