@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 import numpy as np
@@ -201,8 +202,12 @@ def main():
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--mono", action="store_true")
+    parser.add_argument("--vocal-model", type=Path,
+                        help="Measure note recognition after local vocal removal without changing the rhythm input")
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
+    if args.vocal_model and not args.vocal_model.is_file():
+        parser.error("Vocal separation model not found")
     tracks = read_json(args.manifest)
     ids = [track["id"] for track in tracks]
     if len(set(ids)) != len(ids) or any(not key.isascii() or not key.replace("-", "").isalnum() for key in ids):
@@ -212,6 +217,7 @@ def main():
         "librarySha256": sha256(args.library),
         "manifestSha256": sha256(args.manifest),
         "inputAdapter": "desktop mono" if args.mono else "desktop approximation of iOS stereo",
+        **({"vocalModelSha256": sha256(args.vocal_model)} if args.vocal_model else {}),
         "tolerancesSeconds": {
             "attack": ATTACK_TOLERANCE,
             "chordChange": CHORD_TOLERANCE,
@@ -233,6 +239,15 @@ def main():
                 raise ValueError("Source audio checksum mismatch")
             started = monotonic()
             raw = decode(audio, args.library, args.ffmpeg, args.ffprobe, not args.mono)
+            if args.vocal_model:
+                from separate_guitar import separate_guitar
+
+                with TemporaryDirectory(prefix="vocal-audit-", dir=args.output) as work:
+                    cleaned = Path(work) / "without-vocals.wav"
+                    separate_guitar(audio, args.vocal_model, cleaned, args.ffmpeg, without_vocals=True)
+                    raw["noteEvidenceWithoutVocals"] = decode(
+                        cleaned, args.library, args.ffmpeg, args.ffprobe, False
+                    )
             row["desktopNativeSeconds"] = round(monotonic() - started, 3)
             row["duration"] = raw["duration"]
             row["noteCoverageEnd"] = raw.get("noteEventsCoverageEnd")

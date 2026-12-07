@@ -132,6 +132,47 @@ test("imports separate guitar evidence on the song timeline", async () => {
   expect(fallback.tablature).toEqual(recordedGuitarTablature(raw, duration));
 });
 
+test("uses vocal-cleaned notes on the original import timeline", async () => {
+  const duration = 8;
+  const note = (midi: number) => ({
+    start: 1,
+    end: 1.25,
+    midi,
+    noteEvidence: 0.85,
+    onsetEvidence: 0.9
+  });
+  const raw = {
+    ...result,
+    duration,
+    tempo: 120,
+    segments: [{ start: 0, end: duration, chord: "N", confidence: 0 }],
+    noteEventsVersion: 1,
+    noteEvents: [note(45)]
+  };
+  const cleaned = {
+    duration,
+    tempo: 160,
+    noteEventsVersion: 1,
+    noteEvents: [note(40)]
+  };
+  analyzer.analyzeFile.mockResolvedValue({
+    ...raw,
+    noteEvidenceWithoutVocals: cleaned
+  });
+  const imported = await recognizeLocalSong(jest.fn());
+  expect(imported.tablature?.tempo).toBe(120);
+  expect(imported.tablature?.notes).toEqual([
+    { tick: 48, string: 0, fret: 0, duration: 12 }
+  ]);
+
+  analyzer.analyzeFile.mockResolvedValue({
+    ...raw,
+    noteEvidenceWithoutVocals: { ...cleaned, duration: 9 }
+  });
+  const fallback = await recognizeLocalSong(jest.fn());
+  expect(fallback.tablature).toEqual(recordedGuitarTablature(raw, duration));
+});
+
 test("writes a muted picking hit when a transient coincides with a joint release", () => {
   const evidence = {
     noteEventsVersion: 1,

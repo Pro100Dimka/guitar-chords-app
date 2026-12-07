@@ -78,6 +78,31 @@ export function recordedGuitarScore(
       }
     }
   }
+  const cleaned = record(raw) ? raw.noteEvidenceWithoutVocals : undefined;
+  if (
+    record(raw) &&
+    record(cleaned) &&
+    typeof cleaned.duration === "number" &&
+    Math.abs(cleaned.duration - duration) <= 0.08 &&
+    cleaned.noteEventsVersion === 1 &&
+    cleaned.noteEventsTruncated !== true &&
+    Array.isArray(cleaned.noteEvents) &&
+    cleaned.noteEvents.length > 0
+  ) {
+    const score = recordedGuitarTablature(
+      {
+        ...raw,
+        noteEvents: cleaned.noteEvents,
+        noteEventsVersion: cleaned.noteEventsVersion,
+        noteEventsTruncated: cleaned.noteEventsTruncated,
+        lowOctaveSupport: cleaned.lowOctaveSupport
+      },
+      duration,
+      segments,
+      accompaniment
+    );
+    if (score) return score;
+  }
   return recordedGuitarTablature(raw, duration, segments, accompaniment);
 }
 

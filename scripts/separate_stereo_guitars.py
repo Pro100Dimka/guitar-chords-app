@@ -4,8 +4,10 @@ import numpy as np
 from scipy import ndimage, signal
 
 RATE = 16000
-FFT_SIZE = 1024
-OVERLAP = 768
+# Resolve nearby lower guitar harmonics without slowing the tracking of attacks.
+FFT_SIZE = 2048
+HOP = 256
+OVERLAP = FFT_SIZE - HOP
 BLOCK = RATE * 8
 CROSSFADE = FFT_SIZE * 2
 

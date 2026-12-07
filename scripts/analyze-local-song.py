@@ -64,7 +64,7 @@ def analyze_pcm(decoded: bytes, library: Path, *, filtered=False, raw_output=Non
                 json.dump(raw, output, ensure_ascii=False)
         return {"engine": raw["engine"], "duration": raw["duration"], "key": raw.get("key"),
                 "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"],
-                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients") if key in raw}}
+                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients", "lowOctaveSupport") if key in raw}}
     finally:
         core.freetune_chords_free(handle)
 
