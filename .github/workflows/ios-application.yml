@@ -1,6 +1,6 @@
 name: ios-application
 concurrency:
-  group: ios-application-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}
+  group: ios-application-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.device_debug && inputs.dev_intel && '-intel' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   push:
@@ -22,6 +22,10 @@ on:
         description: Local Metro address for FreeTune Dev (host:port)
         type: string
         default: ''
+      dev_intel:
+        description: Use an Intel macOS runner for a Dev device build
+        type: boolean
+        default: false
       refresh_lock:
         description: Resolve native dependencies and upload updated lockfiles
         type: boolean
@@ -34,8 +38,8 @@ jobs:
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
           (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) ||
           (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    # Build natively on Apple Silicon; allow cold builds to finish caching.
-    runs-on: macos-15
+    # Intel can cross-compile the device target during Apple Silicon capacity shortages.
+    runs-on: ${{ inputs.device_ipa && inputs.device_debug && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
