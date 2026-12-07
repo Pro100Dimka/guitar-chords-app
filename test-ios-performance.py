@@ -31,8 +31,10 @@ def main():
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
-    production = "\n".join(method(source, name) for name in ["playGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString"])
+    production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
     production += "\n" + method(source, "attackGuitarString", "private")
+    production += "\n" + method(source, "guitarImpact", "private")
+    production += "\n" + method(source, "resetGuitarClick", "private")
     production += "\n" + method(source, "drainScoreEvents", "private")
     production += "\n" + method(source, "discardScoreSchedule", "private")
     score_state = source[source.index("    private var scoreSession"):source.index("    private var drumGroove")]
@@ -47,10 +49,16 @@ def main():
     bridge_queue = next(line for line in source.splitlines() if "override var methodQueue:" in line).replace("override ", "")
     swift = r'''
 import Foundation
+import Dispatch
 typealias RCTPromiseResolveBlock = (Any?) -> Void
 typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
 let AVAudioSessionInterruptionTypeKey = "type"
 let AVAudioSessionInterruptionWasSuspendedKey = "suspended"
+
+struct ProcessInfo {
+    static let processInfo = ProcessInfo()
+    var systemUptime: TimeInterval { DispatchQueue.clock }
+}
 
 struct DispatchTime: Comparable {
     let seconds: Double
@@ -66,6 +74,7 @@ final class DispatchQueue {
     static var current: DispatchQueue = main
     static var clock = 0.0
     var time = 0.0
+    private var pendingItems: [DispatchWorkItem] = []
     private var work: [(Double, Int, () -> Void)] = []
     private var serial = 0
     func asyncAfter(deadline: DispatchTime, execute: @escaping () -> Void) {
@@ -92,7 +101,13 @@ final class DispatchQueue {
         defer { Self.current = previous }
         execute()
     }
-    func reset() { work.removeAll(); time = 0; Self.clock = 0 }
+    func async(execute item: DispatchWorkItem) { pendingItems.append(item) }
+    func deliverItems() {
+        let items = pendingItems
+        pendingItems.removeAll()
+        for item in items { async { item.perform() } }
+    }
+    func reset() { work.removeAll(); pendingItems.removeAll(); time = 0; Self.clock = 0 }
 }
 enum DispatchTimeInterval { case microseconds(Int) }
 enum DispatchSource {
@@ -219,7 +234,13 @@ final class StringPlayer {
     var beatEngine: AudioEngine?
     var beatBuffers: [Int] = []
     func finishTake() { captureStops += 1 }
-    func guitarImpact(_ index: Int, intensity: Float) {}
+    var impacts: [Float] = []
+    var lastGuitarImpact: TimeInterval = -.infinity
+    var lastGuitarHapticPlayback: TimeInterval = -.infinity
+    func playGuitarImpact(_ index: Int, intensity: Float) {
+        precondition(DispatchQueue.current === DispatchQueue.main)
+        impacts.append(intensity)
+    }
     func emit(_ state: String) { events.append(state) }
 ''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }
@@ -234,6 +255,112 @@ func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     let second = AVAudioPlayer()
     player.preparedStrings = ["first": first, "second": second]
     return (player, first, second)
+}
+
+// Strokes and live fingerpicking share time with the click, never its voice.
+do {
+    let (player, down, up) = fresh()
+    let keys = ["metronome:wood:sub", "metronome:wood:beat", "metronome:wood:accent"]
+    let clicks = keys.map { _ in AVAudioPlayer() }
+    for i in keys.indices { player.preparedStrings[keys[i]] = clicks[i] }
+    let picked = (0..<6).map { _ in AVAudioPlayer() }
+    for i in picked.indices { player.preparedStrings["s" + String(i)] = picked[i] }
+    var accepted = false
+    player.startGuitarClick(keys, gains: [0.4, 0.6, 0.8], beatMs: 500, division: 2, beats: 4,
+                            accent: true, pulse: 0, delayMs: 0, vibration: true,
+                            resolver: { accepted = ($0 as? Bool) == true }, rejecter: { _, _, _ in })
+    precondition(accepted)
+    for key in keys { player.preparedStrings.removeValue(forKey: key) }
+    for n in 0..<32 {
+        player.control.advance(n == 0 ? 0 : 0.25)
+        DispatchQueue.main.deliverItems()
+        if n < 16 { player.playGuitarString(n % 2 == 0 ? "first" : "second", index: n % 2 == 0 ? 1 : 5) }
+        else {
+            let i = [1, 3, 4, 5, 4, 3, 2, 3][n % 8]
+            player.playGuitarString("s" + String(i), index: i)
+        }
+    }
+    precondition(down.plays == 8 && up.plays == 8 && picked.reduce(0) { $0 + $1.plays } == 16)
+    precondition(clicks[0].plays == 16 && clicks[1].plays == 12 && clicks[2].plays == 4)
+    let times = clicks.flatMap { $0.attackTimes }.sorted()
+    for (i, time) in times.enumerated() { precondition(abs(time - Double(i) * 0.25) < 0.000001) }
+    precondition(player.impacts.count == 16 && player.impacts.filter { $0 > 0.8 }.count == 4)
+    player.stopGuitarClick()
+    player.control.advance(2)
+    precondition(clicks.reduce(0) { $0 + $1.plays } == 32 && player.guitarStrings[3] === picked[3])
+}
+// A delayed native callback skips expired subdivisions. A global stop also
+// cancels a silent, haptic-only clock for which there is no sounding player.
+do {
+    let (player, click, _) = fresh()
+    let key = "metronome:wood:beat"
+    player.preparedStrings[key] = click
+    player.startGuitarClick([key,key,key], gains: [0,0,0], beatMs: 300, division: 4, beats: 3,
+                            accent: false, pulse: 1, delayMs: 75, vibration: true,
+                            resolver: { precondition(($0 as? Bool) == true) }, rejecter: { _,_,_ in })
+    player.control.stall(0.58)
+    player.control.advance(0.03)
+    DispatchQueue.main.deliverItems()
+    precondition(player.impacts.count == 1 && click.plays == 0)
+    player.stopPlayback()
+    player.control.advance(1)
+    DispatchQueue.main.deliverItems()
+    precondition(player.impacts.count == 1)
+}
+
+// A picked string immediately before each beat cannot swallow the beat. The
+// clock handoff preserves the direct downbeat; canceling the clock keeps touch feedback.
+do {
+    let (player, _, _) = fresh()
+    let key = "metronome:wood:beat"
+    player.preparedStrings[key] = AVAudioPlayer()
+    player.pluckGuitarString("first", index: 1)
+    player.pluckGuitarString("second", index: 5)
+    player.playDynamicGuitarString(key, index: 6, volume: 0, haptics: 0.82)
+    player.startGuitarClick([key,key,key], gains: [0,0,0], beatMs: 200, division: 2, beats: 3,
+                            accent: true, pulse: 1, delayMs: 100, vibration: true,
+                            resolver: { precondition(($0 as? Bool) == true) }, rejecter: { _,_,_ in })
+    DispatchQueue.main.deliverItems()
+    precondition(player.impacts == [1, 0.82])
+    for _ in 0..<2 {
+        player.control.advance(0.19)
+        player.pluckGuitarString("first", index: 1)
+        player.pluckGuitarString("second", index: 5)
+        DispatchQueue.main.deliverItems()
+        player.control.advance(0.01)
+        DispatchQueue.main.deliverItems()
+    }
+    precondition(player.impacts == [1, 0.82, 1, 0.48, 1, 0.48])
+    player.control.advance(0.199)
+    player.pluckGuitarString("first", index: 1)
+    player.control.advance(0.002)
+    player.stopGuitarClick()
+    DispatchQueue.main.deliverItems()
+    precondition(player.impacts == [1, 0.82, 1, 0.48, 1, 0.48, 1])
+    // An OS interruption also cancels touch and direct-beat feedback already on main.
+    player.control.advance(0.15)
+    player.pluckGuitarString("second", index: 5)
+    player.playDynamicGuitarString(key, index: 6, volume: 0, haptics: 0.82)
+    player.handleInterruption(Notification(name: Notification.Name("interruption"), userInfo: [AVAudioSessionInterruptionTypeKey: UInt(1)]))
+    DispatchQueue.main.deliverItems()
+    precondition(player.impacts.count == 7 && player.instrumentInterrupted)
+}
+// A physical string still sounds immediately after an accent. Its vibration
+// respects the last delivered beat so that it cannot mask the accent.
+do {
+    let (player, string, _) = fresh()
+    let key = "metronome:wood:accent"
+    player.preparedStrings[key] = AVAudioPlayer()
+    player.playDynamicGuitarString(key, index: 6, volume: 0, haptics: 0.82)
+    DispatchQueue.main.deliverItems()
+    player.control.advance(0.01)
+    player.pluckGuitarString("first", index: 1)
+    DispatchQueue.main.deliverItems()
+    precondition(string.plays == 1 && player.impacts == [0.82])
+    player.control.advance(0.13)
+    player.pluckGuitarString("first", index: 1)
+    DispatchQueue.main.deliverItems()
+    precondition(string.plays == 2 && player.impacts == [0.82, 1])
 }
 
 // The real bridge queue selection must keep audio activation off main.

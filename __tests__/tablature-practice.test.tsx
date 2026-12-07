@@ -105,6 +105,8 @@ const mockTransport = (patch: Partial<Transport> = {}): Transport => ({
   replaceTab: jest.fn(),
   setTab: jest.fn().mockReturnValue(true),
   play: jest.fn().mockResolvedValue(undefined),
+  primePlay: jest.fn(),
+  releasePlayPress: jest.fn(),
   pause: jest.fn(),
   rewind: jest.fn(),
   startRecording: jest.fn(),
@@ -205,6 +207,11 @@ test("fullscreen practice renders several readonly bars and tapping a bar only s
 test("transport controls change playback preferences without editing the score", async () => {
   const transport = mockTransport();
   await mount(transport);
+  button("TabPlay")!.props.onPressIn();
+  button("TabPlay")!.props.onPressOut();
+  expect(transport.primePlay).toHaveBeenCalledTimes(1);
+  expect(transport.releasePlayPress).toHaveBeenCalledTimes(1);
+  expect(transport.play).not.toHaveBeenCalled();
   await press("TabPlay");
   await press("TabRewind");
   await press("TabLoop");

@@ -15,7 +15,7 @@ class ReactApplicationContext {
     fun <T> getJSModule(type: Class<T>): T = type.cast(emitter)
 }
 interface Promise { fun resolve(value: Any); fun reject(code: String, error: Throwable) { throw error } }
-interface ReadableArray { fun size(): Int; fun getMap(index: Int): ReadableMap?; fun getDouble(index: Int): Double }
+interface ReadableArray { fun getString(index: Int): String? = null; fun size(): Int; fun getMap(index: Int): ReadableMap?; fun getDouble(index: Int): Double }
 interface ReadableMap {
     fun getString(key: String): String?; fun getInt(key: String): Int
     fun hasKey(key: String): Boolean; fun getDouble(key: String): Double; fun getArray(key: String): ReadableArray?

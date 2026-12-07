@@ -4,7 +4,47 @@
  */
 enum class LifecycleState { BEFORE_CREATE, BEFORE_RESUME, RESUMED }
 
+// Deterministic clocks and motor boundaries for the real UI-dispatch path.
+object SystemClock {
+    var now = 1000L
+    fun uptimeMillis() = now
+}
+object Settings {
+    object System {
+        const val HAPTIC_FEEDBACK_ENABLED = 1
+        fun getInt(resolver: Unit, key: Int, default: Int) = 1
+    }
+}
+object HapticFeedbackConstants {
+    const val SEGMENT_TICK = 1
+    const val SEGMENT_FREQUENT_TICK = 2
+    const val KEYBOARD_TAP = 3
+    const val CLOCK_TICK = 4
+}
+object VibrationEffect {
+    const val EFFECT_TICK = 1
+    const val DEFAULT_AMPLITUDE = -1
+    fun createOneShot(duration: Long, amplitude: Int) = amplitude
+}
+class Vibrator {
+    companion object { const val VIBRATION_EFFECT_SUPPORT_YES = 1 }
+    val amplitudes = mutableListOf<Int>()
+    fun hasVibrator() = true
+    var amplitudeControl = true
+    fun hasAmplitudeControl() = amplitudeControl
+    fun areAllEffectsSupported(effect: Int) = VIBRATION_EFFECT_SUPPORT_YES
+    fun vibrate(amplitude: Int, attributes: Unit) { amplitudes.add(amplitude) }
+    fun vibrate(duration: Long, attributes: Unit) { amplitudes.add(-1) }
+}
+class InstrumentActivity {
+    val window = this
+    val decorView = this
+    fun hasWindowFocus() = true
+    fun performHapticFeedback(effect: Int) = false
+}
 class InstrumentContext(var lifecycleState: LifecycleState = LifecycleState.RESUMED) {
+    val currentActivity = InstrumentActivity()
+    val contentResolver = Unit
     var connected = true
     var removed = false
     fun hasActiveReactInstance() = connected
@@ -35,6 +75,7 @@ class InstrumentWorker {
         submitted++
         pending.addLast(work)
     }
+    fun post(work: () -> Unit) = execute(work)
     fun shutdown() { closed = true }
     fun drain() { while (pending.isNotEmpty()) pending.removeFirst().invoke() }
 }
@@ -53,6 +94,15 @@ internal class InstrumentMixer {
     fun cancelScoreNotes(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) { canceled.add(id); kept = keepAtMs }
     fun releaseScoreString(id: Double, index: Int, atMs: Double) { transferred.add(Triple(id, index, atMs)) }
     fun stopString(index: Int) {}
+    var clickImpact: ((Float) -> Unit)? = null
+    var clickSamples = emptyList<ByteArray>()
+    fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
+                   accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?): Boolean {
+        clickSamples = samples.toList()
+        clickImpact = impact
+        return true
+    }
+    fun stopClick() { clickSamples = emptyList(); clickImpact = null }
     fun stopScore() { stops++ }
     fun close() {}
 }
@@ -85,7 +135,13 @@ open class InstrumentModule(val context: InstrumentContext) {
     val events = mutableListOf<String>()
     private val fades = ArrayDeque<() -> Unit>()
     fun emit(state: String) { events.add(state) }
-    fun guitarImpact(index: Int, intensity: Float) {}
+    var guitarClickGeneration = 0L
+    var directClickGeneration = 0L
+    val hapticHandler = InstrumentWorker()
+    val guitarVibrator = Vibrator()
+    val guitarTouchAttributes = Unit
+    var lastGuitarAttack = -100L
+    var lastGuitarImpact = -100L
     fun finishTake() { recorder = null }
     fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int): InstrumentTrack =
         InstrumentTrack(bytes).also { tracks.add(it) }
@@ -105,6 +161,78 @@ open class InstrumentModule(val context: InstrumentContext) {
 
 fun main() {
     checkGuitarMixer()
+    run {
+        val module = PerformanceAudio(InstrumentContext())
+        val pcm = byteArrayOf(1)
+        val keys = object : com.facebook.react.bridge.ReadableArray {
+            override fun size() = 3
+            override fun getString(index: Int) = "click-$index"
+            override fun getDouble(index: Int) = 1.0
+            override fun getMap(index: Int) = null
+        }
+        val answers = mutableListOf<Any>()
+        val promise = object : com.facebook.react.bridge.Promise {
+            override fun resolve(value: Any) { answers.add(value) }
+        }
+        fun start(vibration: Boolean = true) = module.startGuitarClick(keys, keys, 500.0, 2.0, 4.0, true, 0.0, 0.0, vibration, promise)
+        start()
+        check(answers.last() == false)
+        repeat(3) { module.guitarPcm["click-$it"] = pcm }
+        start(false)
+        check(answers.last() == true && module.guitarMixer.clickImpact == null)
+        start()
+        check(module.guitarMixer.clickSamples.all { it === pcm } && module.guitarMixer.clickImpact != null)
+        val downbeat = "metronome:wood:accent:guitar-click"
+        module.guitarPcm[downbeat] = pcm
+        fun direct() = module.playDynamicGuitarString(downbeat, 6, 0.0, 0.82)
+        fun pluck() = module.playDynamicGuitarString("click-0", 1, 0.2, 1.0)
+        for (amplitudeControl in listOf(true, false)) {
+            val motor = module.guitarVibrator
+            motor.amplitudeControl = amplitudeControl
+            motor.amplitudes.clear()
+            SystemClock.now += 1000
+            pluck()
+            module.hapticHandler.drain()
+            SystemClock.now += 5
+            direct()
+            start() // the synchronous handoff must retain the pending first beat
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 2 && (!amplitudeControl || motor.amplitudes.last() == 196)) {
+                "A recent string masked the directly dispatched downbeat"
+            }
+            SystemClock.now += 300
+            pluck()
+            module.hapticHandler.drain()
+            SystemClock.now += 5
+            val oldBeat = module.guitarMixer.clickImpact!!
+            oldBeat(0.48f)
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4 && (!amplitudeControl || motor.amplitudes.last() == 115)) {
+                "A recent string masked a native-clock main beat"
+            }
+            SystemClock.now += 46
+            pluck()
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "A string overrode the meter in the recovery window" }
+            direct()
+            oldBeat(0.48f)
+            module.stopGuitarClick()
+            start()
+            oldBeat(0.48f)
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "Stopped clicks reached the vibrator" }
+            module.guitarMixer.clickImpact!!(0.48f)
+            SystemClock.now += 41
+            module.hapticHandler.drain()
+            check(motor.amplitudes.size == 4) { "A delayed UI callback replayed an expired beat" }
+        }
+        module.guitarPcm.clear()
+        check(module.guitarMixer.clickSamples.size == 3) { "Active clock lost its prepared PCM on eviction" }
+        module.onHostPause()
+        check(module.guitarMixer.clickSamples.isEmpty())
+        start()
+        check(answers.last() == false)
+    }
     run {
         val module = PerformanceAudio(InstrumentContext())
         val bytes = byteArrayOf(1)
@@ -417,6 +545,78 @@ private fun checkGuitarMixer() {
     }
     for (invalid in listOf(ByteArray(44), wave().copyOf(47), wave(rate = 0))) {
         check(runCatching { com.freetune.GuitarVoice(com.freetune.GuitarMix(48000), invalid) }.isFailure)
+    }
+    // Overlapping six-string down/up strokes and isolated fingerpicks continue
+    // across beat boundaries without any more clock commands from JS. Subtract
+    // an identical guitar-only mix and check every stereo sample of every click.
+    for (rate in listOf(32000, 44100, 48000, 96000)) {
+        val mix = com.freetune.GuitarMix(rate)
+        val guitarOnly = com.freetune.GuitarMix(rate)
+        val clicks = Array(3) { kind -> wave(rate, 16, 2) { f, channel ->
+            if (f == 0) (kind + 1) * (if (channel == 0) 4000 else -3200) else 0
+        } }
+        val period = rate * 60.0 / (197 * 3)
+        val count = 24
+        val first = rate * 15.625 / 1000
+        val frameAt = { n: Int -> Math.round(first + n * period).toInt() }
+        val gains = floatArrayOf(0.25f, 0.5f, 0.75f)
+        val mainImpacts = mutableListOf<Float>()
+        check(mix.startClick(clicks, gains, 60000.0 / 197, 3, 4, true, 1.0, 15.625, mainImpacts::add))
+        val expected = (0 until count).associate { n ->
+            val pulse = n + 1
+            frameAt(n) to (if (pulse % 3 != 0) 0 else if (pulse % 12 == 0) 2 else 1)
+        }
+        val direction = listOf(0, 1, 2, 3, 4, 5, 5, 4, 3, 2, 1, 0, 5, 2, 4, 1)
+        val strings = Array(6) { index -> wave(rate, rate / 6, 2) { f, channel -> (f * (index + 3) % 400) - 200 + channel * 12 } }
+        var cursor = 0
+        var pick = 0
+        while (cursor < frameAt(count)) {
+            val string = direction[pick % direction.size]
+            com.freetune.GuitarVoice(mix, strings[string]).playOnString(string)
+            com.freetune.GuitarVoice(guitarOnly, strings[string]).playOnString(string)
+            val frames = minOf(rate / (if (pick % 16 < 12) 110 else 13) + 3, frameAt(count) - cursor)
+            val out = ShortArray(frames * 2)
+            val guitar = ShortArray(frames * 2)
+            mix.render(out)
+            guitarOnly.render(guitar)
+            for (i in out.indices) {
+                val kind = expected[cursor + i / 2]
+                val click = if (kind == null) 0 else ((kind + 1) * (if (i % 2 == 0) 4000 else -3200) * gains[kind]).toInt()
+                // Quantizing a sum that changes sign can differ by one PCM16 unit
+                // from summing two independently quantized samples.
+                val difference = out[i] - guitar[i]
+                check(kotlin.math.abs(difference - click) <= if (click == 0) 0 else 1) {
+                    "Expected click $click, got $difference at ${cursor + i / 2} ($rate Hz)"
+                }
+            }
+            cursor += frames
+            pick++
+        }
+        check(mainImpacts == (1..8).map { if (it % 4 == 0) 0.82f else 0.48f })
+        mix.stopClick()
+        val rest = ShortArray(rate * 2)
+        val live = ShortArray(rate * 2)
+        mix.render(rest)
+        guitarOnly.render(live)
+        check(rest.contentEquals(live)) { "Stopping clicks muted a ringing guitar string" }
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val direct = wave(frames = 32000) { _, _ -> 1000 }
+        val clicks = Array(3) { wave(frames = 8) { f, _ -> if (f == 0) 1200 else 0 } }
+        val haptics = mutableListOf<Float>()
+        com.freetune.GuitarVoice(mix, direct).playOnString(6)
+        check(mix.startClick(clicks, floatArrayOf(1f, 1f, 1f), 250.0, 2, 4, true, 1.0, 125.0, null))
+        val first = ShortArray(6000 * 2).also(mix::render)
+        check(first.all { it.toInt() == 1000 }) { "Starting the clock cut its directly played downbeat" }
+        val next = ShortArray(12000 * 2).also(mix::render)
+        check(next[0].toInt() == 2200 && next[2000].toInt() == 0)
+        check(mix.startClick(clicks, FloatArray(3), 200.0, 4, 3, true, 0.0, 0.0, haptics::add))
+        val muted = ShortArray(48000 * 2).also(mix::render)
+        check(muted.all { it.toInt() == 0 } && haptics == listOf(0.82f, 0.48f, 0.48f, 0.82f, 0.48f))
+        mix.clear()
+        mix.render(muted)
+        check(!mix.sounding() && haptics.size == 5)
     }
     // Submit 120 ms of score at a time, with the JS side unavailable for 80
     // ms between refills. Check the actual interleaved samples across bursts,

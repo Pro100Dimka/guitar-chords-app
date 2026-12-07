@@ -146,6 +146,7 @@ export class TablatureTransport {
   private active = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private controller: AbortController | undefined;
+  private pressController: AbortController | undefined;
   private generation = 0;
   private position = 0;
   private clock = { time: 0, tick: 0, performed: 0 };
@@ -277,6 +278,7 @@ export class TablatureTransport {
     return next && tick >= next.tick ? Math.max(0, next.tick - 1 / 960) : tick;
   }
   private cancel() {
+    this.cancelPlayPress();
     this.generation++;
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -575,6 +577,7 @@ export class TablatureTransport {
     this.update({ tick: this.position, completedLoops: 0 });
   };
   private rebasePlayback(patch: Partial<Snapshot>) {
+    this.cancelPlayPress();
     if (["countingIn", "preparing"].includes(this.state.status)) this.pause();
     if (this.state.status === "playing") {
       // Keep already sounding voices alive; only their musical release time
@@ -758,11 +761,15 @@ export class TablatureTransport {
     }
     return true;
   }
-  private window(latestAttack?: number) {
+  private window(
+    latestAttack?: number,
+    position = this.position,
+    cursor = this.cursor
+  ) {
     const { notes } = this.state.tab;
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();
-    this.heldNotes(this.position).forEach((note) =>
+    this.heldNotes(position).forEach((note) =>
       desired.set(this.keyFor(note), note)
     );
     const first = this.noteOffset(bounds.start);
@@ -780,9 +787,12 @@ export class TablatureTransport {
         this.indexedTab === this.state.tab &&
         this.indexedBpm === this.state.practiceBpm &&
         this.notesByKey.size <= WINDOW_KEYS;
-      const scanEnd = smallIndexReady
-        ? offset
-        : Math.min(limit, offset + WINDOW_KEYS * 4);
+      const scanEnd =
+        latestAttack !== undefined
+          ? limit
+          : smallIndexReady
+            ? offset
+            : Math.min(limit, offset + WINDOW_KEYS * 4);
       for (; offset < scanEnd && desired.size < WINDOW_KEYS; offset++) {
         const note = notes[offset];
         const key = this.keyFor(note);
@@ -804,7 +814,7 @@ export class TablatureTransport {
         desired.set(key, notes[index]);
       }
     };
-    add(this.cursor);
+    add(cursor);
     if (
       latestAttack === undefined &&
       this.state.loop &&
@@ -817,6 +827,61 @@ export class TablatureTransport {
       add(0);
     }
     return desired;
+  }
+  private warmNote(note: TabNote, bpm: number, signal: AbortSignal) {
+    return warmGuitar(
+      [(this.state.tab.tuning ?? TAB_TUNING)[note.string] + note.fret],
+      440,
+      signal,
+      note.string,
+      tabNoteExpression(note, bpm)
+    );
+  }
+  private cancelPlayPress() {
+    this.pressController?.abort();
+    this.pressController = undefined;
+  }
+  primePlay = () => {
+    if (!this.active || this.state.status !== "idle" || this.pressController)
+      return;
+    const bounds = this.bounds();
+    const restart = this.position < bounds.start || this.position >= bounds.end;
+    const position = restart ? bounds.start : this.position;
+    const cursor = restart
+      ? this.noteOffset(position)
+      : this.startCursor(position);
+    const opening = this.window(
+      position + STARTUP_LOOKAHEAD_MS * this.rate(),
+      position,
+      cursor
+    );
+    if (!opening.size) return;
+    const controller = new AbortController();
+    this.pressController = controller;
+    const bpm = this.state.practiceBpm;
+    const prime = async () => {
+      for (const note of opening.values()) {
+        if (this.pressController !== controller) return;
+        await this.warmNote(note, bpm, controller.signal);
+      }
+    };
+    // The confirmed Play path checks native residency, so eviction or a failed
+    // speculative decode during a long press cannot silently lose an attack.
+    void prime().catch(() => {});
+  };
+  releasePlayPress = () => {
+    const held = this.pressController;
+    if (!held) return;
+    // Pressability dispatches press-out before the accepted press on release.
+    queueMicrotask(() => {
+      if (this.pressController === held) this.cancelPlayPress();
+    });
+  };
+  private startCursor(position: number) {
+    return Math.max(
+      this.noteOffset(position),
+      this.noteOffset(this.consumedTick, true)
+    );
   }
   private prepare(signal: AbortSignal, generation: number, startup = false) {
     if (this.warming) return this.warming;
@@ -846,20 +911,22 @@ export class TablatureTransport {
     this.ready.forEach((key) => {
       if (!desired.has(key)) this.ready.delete(key);
     });
-    const work = (async () => {
-      for (const [key, note] of desired) {
+    const entries = desired.entries();
+    const warmNext = async () => {
+      for (const [key, note] of entries) {
         if (signal.aborted || generation !== this.generation) return;
         if (this.ready.has(key)) continue;
-        await warmGuitar(
-          [(this.state.tab.tuning ?? TAB_TUNING)[note.string] + note.fret],
-          440,
-          signal,
-          note.string,
-          tabNoteExpression(note, requested.bpm)
-        );
+        await this.warmNote(note, requested.bpm, signal);
         if (signal.aborted || generation !== this.generation) return;
         this.ready.add(key);
       }
+    };
+    const work = (async () => {
+      // Overlap one native decode/bridge round trip with the next voice.
+      // Background prefetch retains one renderer to leave time for gestures.
+      if (startup && desired.size > 1)
+        await Promise.all([warmNext(), warmNext()]);
+      else await warmNext();
       if (!startup && !signal.aborted && generation === this.generation)
         this.preparedWindow = requested;
     })();
@@ -995,17 +1062,19 @@ export class TablatureTransport {
       Math.min(25, Math.max(1, count.time + at + pulseMs - now()))
     );
   };
-  private primeScoreQueue(position: number) {
-    if (!performanceAudio.scoreSchedulingSupported) return;
+  private nextScoreBoundary() {
     const bounds = this.bounds();
     const repeat = this.nextRepeat(bounds);
-    const boundary = repeat
+    return repeat
       ? (repeat.endBar + 1) * tabBarTicks(this.state.tab)
       : bounds.end;
+  }
+  private primeScoreQueue(position: number) {
+    if (!performanceAudio.scoreSchedulingSupported) return;
     // A React subscriber may render synchronously as soon as Playing/BPM
     // changes. Hand the reachable score window to audio before publishing.
     try {
-      this.fillScoreQueue(position, boundary);
+      this.fillScoreQueue(position, this.nextScoreBoundary());
     } catch {
       this.fail();
     }
@@ -1018,31 +1087,28 @@ export class TablatureTransport {
       tick: position,
       performed: this.performanceTick(position)
     };
+    // Send the opening chord and its first release deadlines before React can
+    // spend a frame laying out the playing controls or the first visible staff.
     this.update({ status: "playing", countIn: null }, () => {
-      if (
-        performanceAudio.scoreSchedulingSupported &&
-        !this.heldNotes(position).length
-      )
-        this.primeScoreQueue(position);
+      const at = this.currentPosition();
+      if (!this.restoreHeld(at, position)) return;
+      const boundary = this.nextScoreBoundary();
+      if (this.soundUntil(at, boundary) && at < boundary)
+        this.clickUntil(at, boundary);
     });
-    if (
-      this.state.status !== "playing" ||
-      !this.restoreHeld(this.currentPosition(), position)
-    )
-      return;
-    this.advance();
+    // Indexing and warming the rest of the score can follow the control update.
+    if (this.state.status === "playing") this.advance();
   }
   private begin = async (position: number, countIn = false) => {
+    const pressed = this.pressController;
+    this.pressController = undefined;
     this.cancel();
     const generation = this.generation;
-    const controller = new AbortController();
+    const controller = pressed ?? new AbortController();
     this.controller = controller;
     this.position = position;
     // Fractional attacks can be less than one tick apart.
-    this.cursor = Math.max(
-      this.noteOffset(position),
-      this.noteOffset(this.consumedTick, true)
-    );
+    this.cursor = this.startCursor(position);
     this.ready.clear();
     this.update({
       status: "preparing",
@@ -1522,6 +1588,8 @@ export function useTablature(
     undo: transport.undo,
     redo: transport.redo,
     play: transport.play,
+    primePlay: transport.primePlay,
+    releasePlayPress: transport.releasePlayPress,
     pause: transport.pause,
     rewind: transport.rewind,
     startRecording: transport.startRecording,

@@ -88,7 +88,11 @@ export function TablaturePractice({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [size, setSize] = useState(1);
   const [laidOut, setLaidOut] = useState(false);
-  const { tab, status, practice, countIn, range } = transport;
+  const { tab, status, practice, countIn, range, releasePlayPress } = transport;
+  useEffect(
+    () => (active ? releasePlayPress : undefined),
+    [active, releasePlayPress]
+  );
   const scale = sizes[size] * (landscape ? 0.8 : 1) * fontScale;
   const barTicks = tabBarTicks(tab);
   const playbackBar = useTablaturePosition(transport, (tick) =>
@@ -386,6 +390,8 @@ export function TablaturePractice({
                   counting || preparing ? "stop" : running ? "pause" : "play"
                 }
                 label={playLabel}
+                onPressIn={running ? undefined : transport.primePlay}
+                onPressOut={transport.releasePlayPress}
                 primary
                 selected={running}
                 disabled={
@@ -637,6 +643,8 @@ function PracticeButton({
   primary = false,
   toggle = false,
   rail = false,
+  onPressIn,
+  onPressOut,
   onPress
 }: {
   label: string;
@@ -648,6 +656,8 @@ function PracticeButton({
   primary?: boolean;
   toggle?: boolean;
   rail?: boolean;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
   onPress: () => void;
 }) {
   return (
@@ -659,6 +669,8 @@ function PracticeButton({
         ...(toggle ? { checked: selected } : { selected })
       }}
       disabled={disabled}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onPress={onPress}
       style={[
         styles.button,

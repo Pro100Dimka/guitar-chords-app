@@ -17,7 +17,15 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     val lock = Object()
     private val voices = ArrayList<GuitarVoice>(14)
 
-    private val strings = arrayOfNulls<GuitarVoice>(6)
+    // Index six belongs to the metronome, including its first directly played beat.
+    private val strings = arrayOfNulls<GuitarVoice>(7)
+    private class Click(val cursors: Array<GuitarVoice>, val firstFrame: Double, val framesPerPulse: Double,
+                        val division: Int, val pulsesPerBar: Int, val accent: Boolean, var phase: Int,
+                        val impact: ((Float) -> Unit)?) {
+        var count = 0L
+        var nextFrame = firstFrame.roundToLong()
+    }
+    private var click: Click? = null
     private data class Event(val frame: Long, val attack: Boolean, val string: Int, val voice: GuitarVoice)
     private val events = PriorityQueue<Event> { a, b -> a.frame.compareTo(b.frame) }
     private var rendered = 0L
@@ -28,12 +36,48 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     private var receivedAt = 0L
     private var firstElapsed = 0.0
 
+    fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
+                   accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?): Boolean {
+        if (samples.size != 3 || gains.size != 3 || gains.any { it !in 0f..1f } ||
+            beatMs !in 100.0..4000.0 || division !in 1..4 || beats !in 1..32 ||
+            pulse !in 0.0..9e15 || pulse % 1.0 != 0.0 || delayMs !in 0.0..beatMs) return false
+        // Alternate cursors share PCM and retain the 16 ms release on repeated attacks.
+        val cursors = Array(6) { bank -> GuitarVoice(this, samples[bank % 3]).apply { gain = gains[bank % 3] } }
+        return synchronized(lock) {
+            stopClick()
+            if (gains.any { it > 0 } || impact != null) {
+                val pulsesPerBar = beats * division
+                click = Click(cursors, rendered + delayMs * rate / 1000, rate * beatMs / (1000 * division),
+                    division, pulsesPerBar, accent, (pulse.toLong() % pulsesPerBar).toInt(), impact)
+                lock.notifyAll()
+            }
+            true
+        }
+    }
+
+    fun stopClick() = synchronized(lock) {
+        val previous = click
+        click = null
+        if (previous != null && previous.cursors.any { it === strings[6] }) stopString(6)
+    }
+
+    private fun emitClick(clock: Click) {
+        val main = clock.phase % clock.division == 0
+        val kind = if (!main) 0 else if (clock.accent && clock.phase == 0) 2 else 1
+        val cursor = clock.cursors[kind + 3 * (clock.count % 2).toInt()]
+        if (cursor.gain > 0) playString(6, cursor) else stopString(6)
+        if (main) clock.impact?.invoke(if (kind == 2) 0.82f else 0.48f)
+        clock.phase = (clock.phase + 1) % clock.pulsesPerBar
+        clock.count++
+        clock.nextFrame = (clock.firstFrame + clock.count * clock.framesPerPulse).roundToLong()
+    }
+
     fun schedule(id: Double, elapsed: Double, notes: List<GuitarScoreNote>) {
         if (id !in 1.0..9e15 || id % 1 != 0.0 || elapsed !in 0.0..9e10 || notes.size > 256) return
         // Build independent cursors on the bridge thread, sharing the validated
         // cached PCM. Neither allocation nor sample lookup runs on the audio thread.
         val prepared = notes.mapNotNull { note ->
-            if (note.string !in strings.indices || !note.atMs.isFinite() || !note.endMs.isFinite() ||
+            if (note.string !in 0..5 || !note.atMs.isFinite() || !note.endMs.isFinite() ||
                 note.atMs < 0 || note.atMs > elapsed + 250 || note.endMs <= elapsed || note.endMs <= note.atMs ||
                 note.endMs - note.atMs > 250) return@mapNotNull null
             note to GuitarVoice(this, note.pcm, scoreSession = id, scoreAtMs = note.atMs).apply { gain = GUITAR_STRING_VOLUME }
@@ -129,12 +173,13 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         lock.notifyAll()
     }
 
-    fun sounding() = synchronized(lock) { voices.isNotEmpty() || events.isNotEmpty() }
+    fun sounding() = synchronized(lock) { voices.isNotEmpty() || events.isNotEmpty() || click != null }
 
     fun clear() = synchronized(lock) {
         voices.forEach { it.finished = true }
         voices.clear()
         strings.fill(null)
+        click = null
         cancel(session)
         park()
     }
@@ -144,12 +189,15 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         var offset = 0
         while (rendered < blockEnd) {
             val event = events.peek()
+            val clock = click
             if (event != null && event.frame <= rendered) {
                 events.remove()
                 if (event.attack) playString(event.string, event.voice)
                 else if (strings[event.string] === event.voice) stopString(event.string)
+            } else if (clock != null && clock.nextFrame <= rendered) {
+                emitClick(clock)
             } else {
-                val next = minOf(event?.frame ?: blockEnd, blockEnd)
+                val next = minOf(event?.frame ?: blockEnd, clock?.nextFrame ?: blockEnd, blockEnd)
                 val count = (next - rendered).toInt()
                 renderFrames(output, offset, offset + count)
                 rendered = next
@@ -161,6 +209,10 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     }
 
     private fun renderFrames(output: ShortArray, start: Int, end: Int) {
+        if (voices.isEmpty()) {
+            output.fill(0, start * 2, end * 2)
+            return
+        }
         for (frame in start until end) {
             var left = 0.0
             var right = 0.0
@@ -244,6 +296,11 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
         }
         return voice
     }
+
+    fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
+                   accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?) =
+        mix.startClick(samples, gains, beatMs, division, beats, accent, pulse, delayMs, impact)
+    fun stopClick() = mix.stopClick()
 
     fun scheduleScoreNotes(id: Double, elapsed: Double, notes: List<GuitarScoreNote>) = mix.schedule(id, elapsed, notes)
     fun cancelScoreNotes(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) = mix.cancel(id, keepAtMs)

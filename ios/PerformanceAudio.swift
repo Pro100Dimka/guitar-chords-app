@@ -38,6 +38,11 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var scoreEvents: [ScoreEvent] = []
     private var scoreTimer: DispatchSourceTimer?
     private var scoreDeadline: DispatchTime?
+    private var guitarClickTimer: DispatchSourceTimer?
+    private var guitarClickGeneration: UInt64 = 0
+    private var guitarClickVoice: AVAudioPlayer?
+    private var pendingBeatImpact: (work: DispatchWorkItem, fromClock: Bool)?
+    private var pendingStringImpact: DispatchWorkItem?
     private var drumGroove: AVAudioPlayer?
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
@@ -86,44 +91,58 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
     }
 
-    private func guitarImpact(_ index: Int, intensity: Float) {
+    private func guitarImpact(_ index: Int, intensity: Float, fromClock: Bool = false) {
+        let beat = index == 6
         let attack = ProcessInfo.processInfo.systemUptime
-        // String attacks are serialized on control. Keep dense strokes out of
-        // the main queue before dispatching work to the feedback generator.
-        guard attack - lastGuitarImpact >= 0.12 else { return }
-        lastGuitarImpact = attack
-        DispatchQueue.main.async { [weak self] in
-            let now = ProcessInfo.processInfo.systemUptime
-            guard let self, UIApplication.shared.applicationState == .active,
-                  now - attack < 0.04,
-                  now - self.lastGuitarHapticPlayback >= 0.12 else { return }
-            self.lastGuitarHapticPlayback = now
-            let bass = index < 3
-            if self.guitarHapticReady, let engine = self.guitarHapticEngine {
-                do {
-                    let treble = Float(index) / 5
-                    let peak = min(1, intensity * 1.5)
-                    let duration = 0.040 + 0.024 * Double(intensity) - 0.008 * Double(treble)
-                    let parameters = [
-                        CHHapticEventParameter(parameterID: .hapticIntensity, value: peak),
-                        CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55 + 0.4 * treble)
-                    ]
-                    let event = CHHapticEvent(eventType: .hapticContinuous, parameters: parameters,
-                                              relativeTime: 0, duration: duration)
-                    let pattern = try CHHapticPattern(events: [event], parameters: [])
-                    let player = try engine.makePlayer(with: pattern)
-                    try player.start(atTime: CHHapticTimeImmediate)
-                    return
-                } catch {
-                    self.guitarHapticReady = false
-                    self.guitarHapticEngine = nil
-                }
-            }
-            let generator = bass ? self.bassImpact : self.trebleImpact
-            generator?.impactOccurred(intensity: CGFloat(intensity))
-            generator?.prepare()
-            self.prepareGuitarHapticEngine()
+        // Manual strings share a rate limit. Each main metronome beat has its own deadline.
+        if !beat {
+            guard attack - lastGuitarImpact >= 0.12 else { return }
+            lastGuitarImpact = attack
         }
+        let work = DispatchWorkItem { [weak self] in
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let self, UIApplication.shared.applicationState == .active, now - attack < 0.04 else { return }
+            if !beat && now - self.lastGuitarHapticPlayback < 0.12 { return }
+            self.lastGuitarHapticPlayback = now
+            self.playGuitarImpact(beat ? 0 : index, intensity: intensity)
+        }
+        if beat {
+            pendingBeatImpact?.work.cancel()
+            pendingBeatImpact = (work, fromClock)
+        } else {
+            pendingStringImpact?.cancel()
+            pendingStringImpact = work
+        }
+        DispatchQueue.main.async(execute: work)
+    }
+
+    // Called only on main, which owns the generators and the haptic engine.
+    private func playGuitarImpact(_ index: Int, intensity: Float) {
+        let bass = index < 3
+        if guitarHapticReady, let engine = guitarHapticEngine {
+            do {
+                let treble = Float(index) / 5
+                let peak = min(1, intensity * 1.5)
+                let duration = 0.040 + 0.024 * Double(intensity) - 0.008 * Double(treble)
+                let parameters = [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: peak),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55 + 0.4 * treble)
+                ]
+                let event = CHHapticEvent(eventType: .hapticContinuous, parameters: parameters,
+                                          relativeTime: 0, duration: duration)
+                let pattern = try CHHapticPattern(events: [event], parameters: [])
+                let player = try engine.makePlayer(with: pattern)
+                try player.start(atTime: CHHapticTimeImmediate)
+                return
+            } catch {
+                guitarHapticReady = false
+                guitarHapticEngine = nil
+            }
+        }
+        let generator = bass ? bassImpact : trebleImpact
+        generator?.impactOccurred(intensity: CGFloat(intensity))
+        generator?.prepare()
+        prepareGuitarHapticEngine()
     }
     private var metronomeEngine: AVAudioEngine?
     private var metronomeNode: AVAudioPlayerNode?
@@ -427,6 +446,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { stopPlayback(); reject("PLAYBACK_FAILED", "Could not play recording", error) }
     }
     @objc func stopPlayback() {
+        stopGuitarClick()
+        pendingStringImpact?.cancel()
+        pendingStringImpact = nil
         discardScoreSchedule()
         scoreGates.removeAll()
         stopDrumGroove()
@@ -453,6 +475,74 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         cue?.volume = 0.3
         cue?.play()
     }
+    // Keep the exact prepared click sounds and dynamics used by the Play screen.
+    // Absolute monotonic deadlines prevent cumulative drift during manual strokes.
+    @objc func startGuitarClick(_ keys: [String], gains: [NSNumber], beatMs: Double, division: Int, beats: Int,
+                                accent: Bool, pulse: Double, delayMs: Double, vibration: Bool,
+                                resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        // JS has already dispatched the direct downbeat on voice 6.
+        resetGuitarClick(keepDirectBeat: true)
+        guard canPlayInstrument, recorder == nil, player == nil,
+              keys.count == 3, keys.allSatisfy({ $0.hasPrefix("metronome:wood:") }),
+              gains.count == 3, gains.allSatisfy({ (0...1).contains($0.doubleValue) }),
+              (100...4000).contains(beatMs), (1...4).contains(division), (1...32).contains(beats),
+              (0...9e15).contains(pulse), pulse == pulse.rounded(), (0...beatMs).contains(delayMs) else { resolve(false); return }
+        let voices = keys.compactMap { preparedStrings[$0] }
+        guard voices.count == 3 else { resolve(false); return }
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: control)
+        guitarClickTimer = timer
+        let generation = guitarClickGeneration
+        let first = DispatchTime.now() + delayMs / 1000
+        let interval = UInt64((beatMs * 1_000_000 / Double(division)).rounded())
+        let cycle = beats * division
+        let phase = Int(pulse) % cycle
+        var last: UInt64?
+        timer.setEventHandler { [weak self] in
+            guard let self, self.guitarClickGeneration == generation,
+                  let activeTimer = self.guitarClickTimer else { return }
+            guard self.canPlayInstrument, self.recorder == nil, self.player == nil else {
+                self.stopGuitarClick(); return
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            let origin = first.uptimeNanoseconds
+            guard now >= origin else {
+                activeTimer.schedule(deadline: first, leeway: .microseconds(200))
+                return
+            }
+            let elapsed = now - origin
+            let slot = elapsed / interval
+            if last != slot, elapsed % interval <= min(100_000_000, interval / 2) {
+                let at = (phase + Int(slot % UInt64(cycle))) % cycle
+                let main = at % division == 0
+                let kind = main ? (accent && at == 0 ? 2 : 1) : 0
+                let gain = gains[kind].floatValue
+                if gain > 0 {
+                    self.attackGuitarString(keys[kind], index: 6, volume: gain, intensity: 0, pinned: voices[kind])
+                    self.guitarClickVoice = self.guitarStrings[6]
+                }
+                if main && vibration { self.guitarImpact(6, intensity: kind == 2 ? 0.82 : 0.48, fromClock: true) }
+            }
+            last = slot
+            activeTimer.schedule(deadline: first + Double((slot + 1) * interval) / 1e9, leeway: .microseconds(200))
+        }
+        timer.schedule(deadline: first, leeway: .microseconds(200))
+        timer.resume()
+        resolve(true)
+    }
+    @objc func stopGuitarClick() {
+        resetGuitarClick(keepDirectBeat: false)
+    }
+    private func resetGuitarClick(keepDirectBeat: Bool) {
+        if !keepDirectBeat || pendingBeatImpact?.fromClock == true {
+            pendingBeatImpact?.work.cancel()
+            pendingBeatImpact = nil
+        }
+        guitarClickGeneration &+= 1
+        guitarClickTimer?.cancel()
+        guitarClickTimer = nil
+        if let voice = guitarClickVoice, guitarStrings[6] === voice { stopGuitarString(6) }
+        guitarClickVoice = nil
+    }
     @objc func startDrumGroove(_ wave: String, volume: Double) {
         stopDrumGroove()
         guard canPlayInstrument, recorder == nil,
@@ -477,7 +567,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     @objc func updateDrumGroove(_ volume: Double, haptics: Double) {
         guard volume.isFinite, haptics.isFinite, let drumGroove else { return }
         drumGroove.volume = Float(min(1, max(0, volume)))
-        if haptics > 0 { guitarImpact(0, intensity: Float(min(1, haptics))) }
+        if haptics > 0 { guitarImpact(6, intensity: Float(min(1, haptics))) }
     }
     @objc func stopDrumGroove() {
         drumGroove?.stop()
@@ -574,6 +664,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { clearMetronomeBeats() }
     }
     @objc func stopMetronomeBeats() {
+        if pendingBeatImpact?.fromClock == false {
+            pendingBeatImpact?.work.cancel()
+            pendingBeatImpact = nil
+        }
         beatNodes.forEach { $0.stop() }
         beatEngine?.pause()
     }
@@ -775,10 +869,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                            intensity: Float(max(0, min(1, haptics))))
     }
     private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float,
-                                   scheduled: ScoreAttack? = nil, token: UInt64? = nil) {
+                                   scheduled: ScoreAttack? = nil, token: UInt64? = nil, pinned: AVAudioPlayer? = nil) {
         let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
         guard canPlayInstrument, recorder == nil, (0..<6).contains(index) || metronomeVoice,
-              let primary = preparedStrings[key] ?? scheduled?.primary else { return }
+              let primary = preparedStrings[key] ?? scheduled?.primary ?? pinned else { return }
         func available(_ candidate: AVAudioPlayer) -> Bool {
             if cue === candidate {
                 if candidate.isPlaying { return false }
@@ -843,7 +937,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         if preparedStrings[key] === primary, audio === primary, let alternate {
             preparedStrings[key] = alternate; preparedAlternates[key] = audio
         }
-        if intensity > 0 { guitarImpact(metronomeVoice ? 0 : index, intensity: intensity) }
+        if intensity > 0 { guitarImpact(index, intensity: intensity) }
     }
     @objc func playGuitar(_ wave: String) {
         let key = "inline-preview"
