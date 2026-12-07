@@ -8,6 +8,7 @@ const {
   timedRhythmSlots
 } = require("../src/components/timed-accompaniment.ts");
 const tuning = [40, 45, 50, 55, 59, 64];
+const { tabNoteEnd, tabTickEnd } = require("../src/components/tablature.ts");
 function tabPreviewPlan(result, duration) {
   const {
     recordedGuitarTablature
@@ -21,14 +22,19 @@ function tabPreviewPlan(result, duration) {
   if (!tab) throw new Error("No recognized tablature");
   const secondsPerTick = 60 / (tab.tempo * 24);
   const events = new Map();
+  const previousByString = new Map();
   for (const note of tab.notes) {
-    const time = note.tick * secondsPerTick;
+    const previous = previousByString.get(note.string);
+    previousByString.set(note.string, note);
+    if (previous?.tie && previous.fret === note.fret &&
+        tabTickEnd(previous.tick, previous.duration) === note.tick) continue;
+    const time = (tab.audioOffset ?? 0) + note.tick * secondsPerTick;
     if (time >= duration) continue;
     if (!events.has(note.tick))
       events.set(note.tick, {
         time,
         chord: "tab",
-        hit: "S",
+        hit: note.accent === "dead" ? "X" : "S",
         position: 0,
         pattern: "123456",
         notes: []
@@ -36,7 +42,7 @@ function tabPreviewPlan(result, duration) {
     events.get(note.tick).notes.push({
       string: note.string,
       midi: tuning[note.string] + note.fret,
-      duration: Math.min(duration - time, note.duration * secondsPerTick)
+      duration: Math.min(duration - time, (tabNoteEnd(tab, note) - note.tick) * secondsPerTick)
     });
   }
   return { duration, events: [...events.values()] };

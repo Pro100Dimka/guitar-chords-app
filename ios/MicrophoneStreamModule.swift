@@ -21,6 +21,7 @@ class MicrophoneStream: RCTEventEmitter {
     private var inputNode: AVAudioInputNode?
     private var isRecording = false
     private var tapInstalled = false
+    private var restoreRecordingHaptics = false
 
     private var pitchHistory: [Float] = []
     private var harmonicCandidate = 0.0
@@ -108,6 +109,16 @@ class MicrophoneStream: RCTEventEmitter {
             return
         }
 
+        // iOS suppresses haptics with an active input unless this session opts in.
+        if #available(iOS 13.0, *), !session.allowHapticsAndSystemSoundsDuringRecording {
+            do {
+                try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                restoreRecordingHaptics = true
+            } catch {
+                print("Tuner haptics session error: \(error)")
+            }
+        }
+
         audioEngine = AVAudioEngine()
         inputNode = audioEngine?.inputNode
         guard let inputNode = inputNode else { stopRecording(); return }
@@ -188,8 +199,13 @@ class MicrophoneStream: RCTEventEmitter {
         processingLock.lock()
         resetPitch()
         processingLock.unlock()
+        let session = AVAudioSession.sharedInstance()
+        if #available(iOS 13.0, *), restoreRecordingHaptics {
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+            restoreRecordingHaptics = false
+        }
         do {
-            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
             print("Audio session stop error: \(error)")
         }

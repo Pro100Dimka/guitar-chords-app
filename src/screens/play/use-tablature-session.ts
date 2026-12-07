@@ -1,3 +1,7 @@
+import {
+  tablatureHasEvents,
+  tablatureTrack
+} from "../../components/tablature-tracks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -110,8 +114,7 @@ export function useTablatureSession(
     transport.setPractice(settings);
     setSong(stored.song);
     setSavedTab(stored.savedTab);
-    if (stored.tab.notes.length || stored.tab.rests?.length || stored.song)
-      setExpanded(true);
+    if (tablatureHasEvents(stored.tab) || stored.song) setExpanded(true);
   });
   useEffect(() => {
     const practice = JSON.stringify(transport.practice);
@@ -314,18 +317,18 @@ export function useTablatureSession(
       stop();
       setDialog("save");
     },
-    record: () => {
+    record: (track = 0) => {
       if (!workingCopy.ready || !mounted.current || !foreground.current) return;
       sessionRevision.current++;
       const start = scopedConfirmation(() => {
         stop();
-        transport.startRecording();
+        transport.startRecording(track);
         setExpanded(true);
       });
+      const part = tablatureTrack(transport.tab, track);
       if (
-        transport.tab.notes.length ||
-        transport.tab.rests?.length ||
-        (transport.tab.barCount ?? 1) > 1
+        tablatureHasEvents(part) ||
+        (!transport.tab.tracks?.length && (part.barCount ?? 1) > 1)
       )
         Alert.alert(t("TabTitle"), t("TabRecordingReplace"), [
           { text: t("Cancel"), style: "cancel" },

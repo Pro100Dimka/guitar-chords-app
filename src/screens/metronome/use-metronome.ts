@@ -3,12 +3,15 @@ import { Animated, AppState, Easing } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { performanceAudio } from "../../components/performance-audio";
 import {
+  metronomeBeatMs,
   metronomeDivision,
+  divisions,
   type MetronomeSettings
 } from "../../components/metronome-settings";
 import {
   playMetronomePulse,
   prepareMetronomeSounds,
+  prepareStandaloneDrumLoop,
   stopMetronomeSounds,
   type MetronomeVoice
 } from "../../components/metronome-audio";
@@ -20,14 +23,23 @@ export const metronomeNow = () => clock.performance.now();
 export function useMetronome(settings: MetronomeSettings) {
   const focused = useIsFocused();
   const [running, setRunning] = useState(false);
+  const activeRun = useRef<AbortController | null>(null);
   const swing = useRef(new Animated.Value(0)).current;
   const beatLight = useRef(new Animated.Value(0)).current;
+  const [beatCountLights] = useState(() =>
+    divisions.map(() => new Animated.Value(0))
+  );
   const voice = useRef<MetronomeVoice>({ standalone: true }).current;
   const drumLights = useDrumKitLights();
   const drumsSelected = settings.sound === "drums";
   const selectedGroove = drumsSelected ? settings.groove : null;
+  const legacyDrumAccent =
+    drumsSelected && !performanceAudio.drumGrooveLoopSupported
+      ? settings.accent
+      : undefined;
   const current = useRef(settings);
-  const { bpm, meter } = settings;
+  const { meter } = settings;
+  const beatMs = metronomeBeatMs(settings);
   const division = metronomeDivision(settings);
   const beats = Number(meter.split("/")[0]);
 
@@ -50,11 +62,44 @@ export function useMetronome(settings: MetronomeSettings) {
   }, [focused, voice]);
 
   useEffect(() => {
+    if (!focused || running || !selectedGroove) return;
+    const preparation = new AbortController();
+    // Let rapid tempo or preset changes settle before building the next loop.
+    const timer = setTimeout(() => {
+      void prepareStandaloneDrumLoop(
+        current.current,
+        beatMs,
+        beats,
+        preparation.signal
+      ).catch((error) => {
+        if (!preparation.signal.aborted)
+          console.warn("Could not warm metronome drums", error);
+      });
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      preparation.abort();
+    };
+  }, [
+    beatMs,
+    beats,
+    focused,
+    legacyDrumAccent,
+    meter,
+    running,
+    selectedGroove
+  ]);
+
+  useEffect(() => {
+    const stop = () => {
+      activeRun.current?.abort();
+      setRunning(false);
+    };
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") setRunning(false);
+      if (state !== "active") stop();
     });
     const audio = performanceAudio.listen((event) => {
-      if (event.state === "playbackInterrupted") setRunning(false);
+      if (event.state === "playbackInterrupted") stop();
     });
     return () => {
       subscription.remove();
@@ -64,25 +109,42 @@ export function useMetronome(settings: MetronomeSettings) {
 
   useLayoutEffect(() => {
     if (!running || !focused) return;
-    const origin = metronomeNow();
-    const beatMs = 60_000 / bpm;
+    const preparation = new AbortController();
+    activeRun.current = preparation;
+    let origin = 0;
     const pulseMs = beatMs / division;
     let last = -1;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
+      if (preparation.signal.aborted) return;
       const elapsed = metronomeNow() - origin;
       const index = Math.max(0, Math.floor(elapsed / pulseMs));
       if (index > last) {
         const beat = Math.floor(index / division);
-        playMetronomePulse(
-          current.current,
-          index,
-          beats,
-          voice,
-          beatMs,
-          elapsed - index * pulseMs
-        );
+        const lateness = elapsed - index * pulseMs;
+        // Drum loops use late ticks to update their phase and kit lights.
+        if (drumsSelected || lateness <= Math.min(100, pulseMs / 2)) {
+          playMetronomePulse(
+            current.current,
+            index,
+            beats,
+            voice,
+            beatMs,
+            lateness
+          );
+        }
         if (Math.floor(last / division) !== beat) {
+          const beatInBar = beat % beats;
+          const countLight = beatCountLights[beatInBar];
+          if (countLight && !drumsSelected) {
+            countLight.setValue(1);
+            Animated.timing(countLight, {
+              toValue: 0,
+              duration: Math.min(170, beatMs * 0.7),
+              useNativeDriver: true,
+              isInteraction: false
+            }).start();
+          }
           beatLight.setValue(beat % beats === 0 ? 1 : 0.55);
           Animated.timing(beatLight, {
             toValue: 0,
@@ -107,20 +169,58 @@ export function useMetronome(settings: MetronomeSettings) {
         Math.max(1, origin + (index + 1) * pulseMs - metronomeNow())
       );
     };
-    tick();
+    const start = () => {
+      if (preparation.signal.aborted) return;
+      origin = metronomeNow();
+      tick();
+    };
+    if (drumsSelected) {
+      const prepareCurrentLoop = async () => {
+        while (!preparation.signal.aborted) {
+          const snapshot = current.current;
+          await prepareStandaloneDrumLoop(
+            snapshot,
+            beatMs,
+            beats,
+            preparation.signal
+          );
+          // Older bridges bake the accent into the prepared audio.
+          if (
+            performanceAudio.drumGrooveLoopSupported ||
+            snapshot.accent === current.current.accent
+          )
+            return;
+        }
+      };
+      void prepareCurrentLoop()
+        .then(start)
+        .catch((error) => {
+          if (preparation.signal.aborted) return;
+          console.warn("Could not prepare metronome drums", error);
+          setRunning(false);
+        });
+    } else start();
     return () => {
+      preparation.abort();
+      if (activeRun.current === preparation) activeRun.current = null;
       clearTimeout(timer);
       swing.stopAnimation();
       swing.setValue(0);
       beatLight.stopAnimation();
       beatLight.setValue(0);
+      beatCountLights.forEach((light) => {
+        light.stopAnimation();
+        light.setValue(0);
+      });
       stopMetronomeSounds(voice);
     };
   }, [
     beatLight,
     beats,
-    bpm,
+    beatMs,
     division,
+    beatCountLights,
+    drumsSelected,
     focused,
     meter,
     running,
@@ -129,5 +229,5 @@ export function useMetronome(settings: MetronomeSettings) {
     voice
   ]);
 
-  return { running, setRunning, swing, beatLight, drumLights };
+  return { running, setRunning, swing, beatLight, drumLights, beatCountLights };
 }

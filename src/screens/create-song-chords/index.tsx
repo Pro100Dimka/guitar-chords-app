@@ -1,4 +1,10 @@
-import { songContentFromEditor, createSongEditorState } from "../song/chords";
+import {
+  chordNotationPattern,
+  createSongEditorState,
+  isChordLine,
+  isSectionBoundary,
+  songContentFromEditor
+} from "../song/chords";
 // src/screens/create-song-chords/index.tsx
 import {
   useFocusEffect,
@@ -29,6 +35,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Text as NativeText,
   TextInput,
   View,
   useWindowDimensions
@@ -144,32 +151,155 @@ export function SongEditorGuard({
   return null;
 }
 
-const LyricsPreview = memo(
-  ({ content, draft }: { content: string; draft?: string }) => {
-    const { t } = useTranslation();
-    const text = useMemo(
-      () => draft ?? createSongEditorState(content).text,
-      [content, draft]
-    );
-    return (
-      <Text
-        numberOfLines={6}
-        style={[styles.lyricsText, !content && styles.lyricsPlaceholder]}
-      >
-        {text || t("PasteSongHint")}
-      </Text>
-    );
-  }
-);
+const StyledLyricsInput = memo(function StyledLyricsInput({
+  value,
+  onChangeText,
+  onBlur,
+  editable,
+  expanded = false,
+  inputRef
+}: {
+  value: string;
+  onChangeText: (text: string) => void;
+  onBlur: () => void;
+  editable: boolean;
+  expanded?: boolean;
+  inputRef?: React.RefObject<TextInput | null>;
+}) {
+  const { t } = useTranslation();
+  const { height } = useWindowDimensions();
+  const styled =
+    value.length <= 50000 && value.split("\n", 2501).length <= 2500;
+  const highlighted = useMemo(
+    () =>
+      styled &&
+      value.split("\n").map((line, index) => {
+        const section = isSectionBoundary(line);
+        const chords = !section && isChordLine(line);
+        const parts = chords
+          ? line.split(/(\s+|[|:]+)/)
+          : line.split(/(\[[^\[\]]+\])/);
+        return (
+          <React.Fragment key={index}>
+            {index > 0 ? "\n" : ""}
+            {parts.map((part, partIndex) => {
+              const chord = chords
+                ? chordNotationPattern.test(part)
+                : !section &&
+                  /^\[.*\]$/.test(part) &&
+                  chordNotationPattern.test(part.slice(1, -1));
+              return chord ? (
+                <NativeText key={partIndex} style={styles.lyricsChord}>
+                  {part}
+                </NativeText>
+              ) : (
+                part
+              );
+            })}
+          </React.Fragment>
+        );
+      }),
+    [styled, value]
+  );
+  const input = (
+    <TextInput
+      ref={inputRef}
+      testID={expanded ? "lyrics-input" : "lyrics-inline-input"}
+      multiline
+      scrollEnabled={!styled}
+      disableFullscreenUI
+      accessibilityLabel={t("ChordsLyrics")}
+      value={value}
+      editable={editable}
+      onChangeText={onChangeText}
+      onBlur={onBlur}
+      placeholder={t("PasteSongHint")}
+      placeholderTextColor={palette.glass.muted}
+      selectionColor={palette.glass.accent}
+      cursorColor={palette.glass.accent}
+      underlineColorAndroid="transparent"
+      autoCorrect={false}
+      autoCapitalize="none"
+      keyboardAppearance="dark"
+      textAlignVertical="top"
+      textBreakStrategy="simple"
+      style={[
+        styles.lyricsText,
+        styled ? styles.lyricsInputOverlay : styles.lyricsInputPlain,
+        !styled && !expanded && { height: Math.min(360, height * 0.44) }
+      ]}
+    />
+  );
+  if (!styled) return input;
+  return (
+    <ScrollView
+      testID={expanded ? "lyrics-expanded-scroll" : "lyrics-inline-scroll"}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      style={
+        expanded
+          ? styles.flex
+          : [styles.lyricsPreview, { maxHeight: Math.min(360, height * 0.44) }]
+      }
+    >
+      <View style={styles.lyricsSurface}>
+        <View
+          pointerEvents="none"
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <NativeText textBreakStrategy="simple" style={styles.lyricsText}>
+            {highlighted}
+            {"\u200b"}
+          </NativeText>
+        </View>
+        {input}
+      </View>
+    </ScrollView>
+  );
+});
+
+function InlineLyricsInput({
+  content,
+  onChange,
+  onBlur,
+  editable
+}: {
+  content: string;
+  onChange: (text: string) => void;
+  onBlur: () => void;
+  editable: boolean;
+}) {
+  const previous = useRef<{
+    content: string;
+    state: ReturnType<typeof createSongEditorState>;
+  } | null>(null);
+  if (!previous.current || previous.current.content !== content)
+    previous.current = { content, state: createSongEditorState(content, true) };
+  const { state } = previous.current;
+  return (
+    <StyledLyricsInput
+      value={state.text}
+      onChangeText={(text) => {
+        const next = songContentFromEditor(content, text, state);
+        previous.current = { content: next, state };
+        onChange(next);
+      }}
+      onBlur={onBlur}
+      editable={editable}
+    />
+  );
+}
 
 const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
   ({ song, setIsEdit, exitAllowed }: ICreateChordSongProps) => {
     const route = useRoute<RouteProp<RootStackParamList, "createSong">>();
     const example = !song && route.params?.example;
     const { t } = useTranslation();
-    const [extras, setExtras] = useState(false);
     const [coverBusy, setCoverBusy] = useState(false);
     const coverPending = useRef(false);
+    const pendingSave = useRef<ReturnType<typeof onSubmit> | null>(null);
     const coverRequest = useRef<AbortController | null>(null);
     const cancelCover = () => {
       coverRequest.current?.abort();
@@ -243,11 +373,12 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
         }
       }, [song, example, route.params?.draft, t])
     );
-    const handleSubmit = async (
+    const handleSubmit = (
       values: FormValues,
       actions: FormikHelpers<FormValues>
     ) => {
-      if (coverPending.current) {
+      if (pendingSave.current) return pendingSave.current;
+      if (coverPending.current || allowLeave.current) {
         actions.setSubmitting(false);
         return;
       }
@@ -258,17 +389,18 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
         if (action) navigation.dispatch(action);
         else fallback();
       };
-      try {
-        await onSubmit(
-          actions,
-          values,
-          { replace: (...args) => finish(() => navigation.replace(...args)) },
-          () => finish(() => setIsEdit?.(false)),
-          initialValuesState
-        );
-      } finally {
+      const operation = onSubmit(
+        actions,
+        values,
+        { replace: (...args) => finish(() => navigation.replace(...args)) },
+        () => finish(() => setIsEdit?.(false)),
+        initialValuesState
+      ).finally(() => {
+        pendingSave.current = null;
         actions.setSubmitting(false);
-      }
+      });
+      pendingSave.current = operation;
+      return operation;
     };
 
     return (
@@ -430,39 +562,6 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                       />
                     </View>
                   </View>
-                  <View style={styles.details}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: extras }}
-                      style={styles.detailsToggle}
-                      onPress={() => setExtras(!extras)}
-                    >
-                      <Text style={styles.detailsTitle}>
-                        {t("OptionalSongDetails")}
-                      </Text>
-                      <MaterialCommunityIcons
-                        name={extras ? "chevron-up" : "chevron-down"}
-                        size={22}
-                        color={palette.glass.accent}
-                      />
-                    </Pressable>
-                    {extras && (
-                      <View style={styles.row}>
-                        <TextField
-                          label={`${t("SongLink")} · YouTube`}
-                          placeholder="https://youtu.be/…"
-                          formik={formik}
-                          name="youtube_music"
-                        />
-                        <TextField
-                          label={`${t("TrainingLink")} · YouTube`}
-                          placeholder="https://youtu.be/…"
-                          formik={formik}
-                          name="youtobe_lesson"
-                        />
-                      </View>
-                    )}
-                  </View>
                   {!song && route.params?.notice && (
                     <Text style={styles.importNotice}>
                       {t(route.params.notice)}
@@ -503,31 +602,24 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                       onPress={() => {
                         Keyboard.dismiss();
                         lyricsState.current = createSongEditorState(
-                          formik.values.content
+                          formik.values.content,
+                          true
                         );
                         setLyricsDraft(lyricsState.current.text);
                         setEditingLyrics(true);
                       }}
                     />
                   </View>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("EditLyrics")}
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      lyricsState.current = createSongEditorState(
-                        formik.values.content
-                      );
-                      setLyricsDraft(lyricsState.current.text);
-                      setEditingLyrics(true);
-                    }}
-                    style={styles.lyricsPreview}
-                  >
-                    <LyricsPreview
+                  {!editingLyrics && (
+                    <InlineLyricsInput
                       content={formik.values.content}
-                      draft={editingLyrics ? lyricsDraft : undefined}
+                      onChange={(content) =>
+                        void formik.setFieldValue("content", content)
+                      }
+                      onBlur={() => void formik.setFieldTouched("content")}
+                      editable={!formik.isSubmitting}
                     />
-                  </Pressable>
+                  )}
                   {!!formik.touched.content && !!formik.errors.content && (
                     <Text style={styles.fieldError}>
                       {formik.errors.content}
@@ -540,26 +632,6 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                     { paddingBottom: Math.max(insets.bottom, 12) }
                   ]}
                 >
-                  {!formik.isSubmitting &&
-                    !formik.isValidating &&
-                    formik.submitCount > 0 &&
-                    (formik.errors.youtube_music ||
-                      formik.errors.youtobe_lesson) && (
-                      <Text
-                        accessibilityRole="alert"
-                        style={styles.fieldError}
-                        onPress={() => setExtras(true)}
-                      >
-                        {[
-                          formik.errors.youtube_music &&
-                            `${t("SongLink")}: ${formik.errors.youtube_music}`,
-                          formik.errors.youtobe_lesson &&
-                            `${t("TrainingLink")}: ${formik.errors.youtobe_lesson}`
-                        ]
-                          .filter(Boolean)
-                          .join("\n")}
-                      </Text>
-                    )}
                   <Action
                     primary
                     label={t("SaveSong")}
@@ -610,12 +682,9 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                               }}
                             />
                           </View>
-                          <TextInput
-                            ref={lyricsInput}
-                            testID="lyrics-input"
-                            multiline
-                            disableFullscreenUI
-                            accessibilityLabel={t("ChordsLyrics")}
+                          <StyledLyricsInput
+                            inputRef={lyricsInput}
+                            expanded
                             value={lyricsDraft}
                             editable={!formik.isSubmitting}
                             onChangeText={(text) => {
@@ -631,19 +700,9 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                                 );
                               }
                             }}
-                            onBlur={() => formik.setFieldTouched("content")}
-                            placeholder={t("PasteSongHint")}
-                            placeholderTextColor={palette.glass.muted}
-                            selectionColor={palette.glass.accent}
-                            autoCorrect={false}
-                            autoCapitalize="none"
-                            keyboardAppearance="dark"
-                            textAlignVertical="top"
-                            style={[
-                              styles.lyricsText,
-                              styles.editorInput,
-                              width > height && styles.editorInputCompact
-                            ]}
+                            onBlur={() =>
+                              void formik.setFieldTouched("content")
+                            }
                           />
                         </KeyboardAvoidingView>
                       </SafeAreaView>
@@ -676,8 +735,6 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   editorHeaderCompact: { paddingVertical: 4 },
-  editorInputCompact: { paddingVertical: 4 },
-  editorInput: { flex: 1, minHeight: 0, padding: 20, color: palette.glass.ink },
   lyricsHeading: {
     flexDirection: "row",
     alignItems: "center",
@@ -686,20 +743,27 @@ const styles = StyleSheet.create({
   },
   lyricsLabel: { flex: 1, color: palette.glass.muted, fontSize: 14 },
   lyricsPreview: {
-    minHeight: 180,
-    padding: 16,
+    flexGrow: 0,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: palette.glass.surfaceEdge,
     backgroundColor: palette.glass.surface
   },
+  lyricsSurface: { minHeight: 100, padding: 16 },
+  lyricsInputOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    padding: 16,
+    color: palette.colors.transparent
+  },
+  lyricsChord: { color: palette.glass.play },
+  lyricsInputPlain: { flex: 1, minHeight: 100, padding: 16 },
   lyricsText: {
     color: palette.glass.ink,
     fontSize: 16,
     lineHeight: 26,
+    includeFontPadding: false,
     fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace"
   },
-  lyricsPlaceholder: { color: palette.glass.muted },
   fieldError: { color: palette.error.main, marginTop: 8, fontSize: 13 },
   identity: {
     flexDirection: "row",
@@ -742,33 +806,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
     marginBottom: 16
-  },
-  details: {
-    marginBottom: 16,
-    backgroundColor: palette.glass.surface,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: palette.glass.surfaceEdge
-  },
-  detailsToggle: {
-    minHeight: 52,
-    padding: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12
-  },
-  detailsTitle: {
-    flex: 1,
-    fontSize: 16,
-    fontWeight: "600",
-    color: palette.glass.ink
-  },
-  row: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    gap: 4,
-    borderTopWidth: 1,
-    borderColor: palette.glass.surfaceEdge
   },
   flex: { flex: 1, display: "flex", flexDirection: "column" },
   container: {

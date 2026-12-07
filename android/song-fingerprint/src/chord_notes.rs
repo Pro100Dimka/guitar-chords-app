@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
 use tract_nnef::prelude::*;
 
 pub const INPUT_SAMPLE_RATE: usize = 16_000;
@@ -22,7 +23,9 @@ const TRIM_FRAMES: usize = 15;
 const PREFIX_SAMPLES: usize = TRIM_FRAMES * FRAME_HOP;
 const WINDOW_HOP: usize = WINDOW_SAMPLES - 2 * PREFIX_SAMPLES;
 const RETAINED_FRAMES: usize = MODEL_FRAMES - 2 * TRIM_FRAMES;
-const MAX_FINISH_FRAMES: usize = 2 * RETAINED_FRAMES + 1;
+// One iOS import can run three analyzers (mix and two stereo views).
+const MAX_IN_FLIGHT: usize = if cfg!(target_os = "ios") { 2 } else { 3 };
+const MAX_FINISH_FRAMES: usize = (MAX_IN_FLIGHT + 1) * RETAINED_FRAMES + 1;
 const MODEL_BYTES: &[u8] = include_bytes!("../models/basic-pitch/nmp.nnef.tar");
 // NNEF-safe output labels, preserved by the pinned build-time converter.
 const OUTPUT_NAMES: [&str; 2] = ["StatefulPartitionedCall_1", "StatefulPartitionedCall_2"];
@@ -56,6 +59,8 @@ pub struct NoteAnalyzer {
     resampler: BandlimitedResampler,
     window: VecDeque<f32>,
     window_number: usize,
+    pending: VecDeque<(usize, JoinHandle<Prediction>)>,
+    window_limit: usize,
     last_frame: Option<NoteFrame>,
     finished: bool,
 }
@@ -72,14 +77,17 @@ impl NoteAnalyzer {
             resampler: BandlimitedResampler::new(),
             window: VecDeque::from(vec![0.0; PREFIX_SAMPLES]),
             window_number: 0,
+            pending: VecDeque::new(),
+            window_limit: thread::available_parallelism()
+                .map_or(1, |cores| cores.get().min(MAX_IN_FLIGHT)),
             last_frame: None,
             finished: false,
         }
     }
 
     /// Consume at most 16,384 signed PCM16 samples, matching the native ABI.
-    /// Larger callers must split their input; at most one model window completes
-    /// per call. Completed frames are returned, never accumulated in this object.
+    /// Larger callers must split their input. Each chunk submits at most one
+    /// model window. Pending predictions are bounded and collected in order.
     pub fn push16k(&mut self, pcm: &[i16]) -> Result<Vec<NoteFrame>, &'static str> {
         self.check_input(pcm.len())?;
         self.window.extend(self.resampler.push(pcm));
@@ -122,6 +130,7 @@ impl NoteAnalyzer {
             self.window.resize(WINDOW_SAMPLES, 0.0);
             self.extract_window(&mut output)?;
         }
+        self.flush_pending(&mut output)?;
         if let Some(mut last) = self.last_frame.take() {
             last.end = self.duration();
             if last.end > last.start {
@@ -153,15 +162,58 @@ impl NoteAnalyzer {
 
     fn extract_window(&mut self, output: &mut Vec<NoteFrame>) -> Result<(), &'static str> {
         let samples: Vec<f32> = self.window.iter().take(WINDOW_SAMPLES).copied().collect();
-        let (notes, onsets) = predict_window(&samples)?;
+        let number = self.window_number;
+        self.window.drain(..WINDOW_HOP);
+        self.window_number += 1;
+        if self.window_limit > 1 {
+            // Model windows are independent. Read results in submission order
+            // and keep only a bounded number of activations in flight.
+            let samples = Arc::new(samples);
+            let input = Arc::clone(&samples);
+            if let Ok(job) = thread::Builder::new().spawn(move || predict_window(&input)) {
+                self.pending.push_back((number, job));
+                if self.pending.len() == self.window_limit {
+                    self.append_pending(output)?;
+                }
+                return Ok(());
+            }
+            self.window_limit = 1;
+            self.flush_pending(output)?;
+            self.append_frames(number, predict_window(&samples)?, output);
+            return Ok(());
+        }
+        self.append_frames(number, predict_window(&samples)?, output);
+        Ok(())
+    }
+
+    fn append_pending(&mut self, output: &mut Vec<NoteFrame>) -> Result<(), &'static str> {
+        if let Some((number, job)) = self.pending.pop_front() {
+            let prediction = job.join().map_err(|_| "AudioAnalysisFailed")??;
+            self.append_frames(number, prediction, output);
+        }
+        Ok(())
+    }
+
+    fn flush_pending(&mut self, output: &mut Vec<NoteFrame>) -> Result<(), &'static str> {
+        while !self.pending.is_empty() {
+            self.append_pending(output)?;
+        }
+        Ok(())
+    }
+
+    fn append_frames(
+        &mut self,
+        number: usize,
+        (notes, onsets): (Activations, Activations),
+        output: &mut Vec<NoteFrame>,
+    ) {
         for local_frame in TRIM_FRAMES..MODEL_FRAMES - TRIM_FRAMES {
             // CQT centers advance 256 samples within each actual input window.
             // Initial zero padding equals 15 hops, so both cancel here. The
             // 36164-sample window hop is NOT 142*256: seams have a 68-sample
             // center spacing, represented explicitly rather than accumulating
             // a global time correction over a long recording.
-            let position =
-                self.window_number * WINDOW_HOP + (local_frame - TRIM_FRAMES) * FRAME_HOP;
+            let position = number * WINDOW_HOP + (local_frame - TRIM_FRAMES) * FRAME_HOP;
             if !self.frame_is_in_audio(position) {
                 break;
             }
@@ -180,15 +232,21 @@ impl NoteAnalyzer {
             }
             self.last_frame = Some(next);
         }
-        self.window.drain(..WINDOW_HOP);
-        self.window_number += 1;
-        Ok(())
+    }
+}
+
+impl Drop for NoteAnalyzer {
+    fn drop(&mut self) {
+        for (_, job) in self.pending.drain(..) {
+            let _ = job.join();
+        }
     }
 }
 
 type Activations = Vec<[f32; NOTE_COUNT]>;
+type Prediction = Result<(Activations, Activations), &'static str>;
 
-fn predict_window(samples: &[f32]) -> Result<(Activations, Activations), &'static str> {
+fn predict_window(samples: &[f32]) -> Prediction {
     if samples.len() != WINDOW_SAMPLES {
         return Err("AudioAnalysisFailed");
     }
@@ -392,8 +450,13 @@ mod tests {
         output
     }
 
-    fn analyze(pcm: &[i16], chunk_size: usize) -> Vec<NoteFrame> {
+    fn analyze_with_window_limit(
+        pcm: &[i16],
+        chunk_size: usize,
+        window_limit: usize,
+    ) -> Vec<NoteFrame> {
         let mut analyzer = NoteAnalyzer::new();
+        analyzer.window_limit = window_limit;
         let mut frames = Vec::new();
         for chunk in pcm.chunks(chunk_size) {
             let batch = analyzer.push16k(chunk).unwrap();
@@ -403,6 +466,10 @@ mod tests {
         }
         frames.extend(analyzer.finish().unwrap());
         frames
+    }
+
+    fn analyze(pcm: &[i16], chunk_size: usize) -> Vec<NoteFrame> {
+        analyze_with_window_limit(pcm, chunk_size, MAX_IN_FLIGHT)
     }
 
     #[test]
@@ -439,8 +506,8 @@ mod tests {
 
     #[test]
     fn streaming_frames_are_chunk_invariant_and_cover_exact_duration() {
-        let pcm = tone(INPUT_SAMPLE_RATE * 4 + 37, 220.0);
-        let large = analyze(&pcm, MAX_INPUT_CHUNK);
+        let pcm = tone(INPUT_SAMPLE_RATE * 8 + 37, 220.0);
+        let large = analyze_with_window_limit(&pcm, MAX_INPUT_CHUNK, 1);
         let small = analyze(&pcm, 719);
         assert_eq!(large.len(), small.len());
         assert_eq!(large.first().unwrap().start, 0.0);

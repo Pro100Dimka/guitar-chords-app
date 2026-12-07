@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { GuitarZoom } from "../src/screens/play/guitar-zoom";
 import { playControlsLayout } from "../src/screens/play/controls-layout";
 import {
@@ -121,12 +121,28 @@ test("short-screen zoom keeps bounded buttons and settles a removed drag", async
         typeof node.props.onPress === "function"
     )[0];
   for (let index = 0; index < 5; index++)
-    await act(async () => button("GuitarZoomIn").props.onPress());
+    await act(async () =>
+      button("GuitarZoom").props.onAccessibilityAction({
+        nativeEvent: { actionName: "increment" }
+      })
+    );
   expect(committed).toHaveBeenLastCalledWith(1.5);
-  expect(button("GuitarZoomIn").props.disabled).toBe(true);
+  const label = (value: string) =>
+    screen!.root
+      .findAllByType(Text)
+      .find((node) => node.props.children === value);
+  expect(label("MAX")).toBeDefined();
+  expect(label("MIN")).toBeUndefined();
+  expect(button("GuitarZoom").props.accessibilityActions).not.toContainEqual({
+    name: "increment"
+  });
   await act(async () => button("GuitarZoomReset").props.onPress());
   expect(committed).toHaveBeenLastCalledWith(1);
-  expect(button("GuitarZoomOut").props.disabled).toBe(true);
+  expect(label("MIN")).toBeDefined();
+  expect(label("MAX")).toBeUndefined();
+  expect(button("GuitarZoom").props.accessibilityActions).not.toContainEqual({
+    name: "decrement"
+  });
 });
 
 test.each([

@@ -21,7 +21,10 @@ import {
 } from "react-native-safe-area-context";
 import { SystemBars } from "react-native-edge-to-edge";
 import Router from "./router";
-import backgroundImage from "../assets/images/gold-background.webp";
+import {
+  pageBackground,
+  pageBackgroundImageStyle
+} from "./components/page-background";
 import palette from "./theme/palette";
 import { initLanguage, t } from "./locales";
 import { initDatabase } from "./components/database";
@@ -151,6 +154,15 @@ const App: FC = () => {
     (artReady &&
       (failed || (ready && navigationReady && (!waitForTuner || tunerReady))));
   const launchOpacity = useRef(new Animated.Value(1)).current;
+  const reduceLaunchMotion = useRef(true);
+  useEffect(() => {
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (reduce) => {
+        reduceLaunchMotion.current = reduce;
+      },
+      () => {}
+    );
+  }, []);
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -175,37 +187,49 @@ const App: FC = () => {
   useEffect(() => {
     // Never persist the empty startup store over unread or damaged data.
     if (!ready) return;
+    let active = AppState.currentState === "active";
+    let backgroundSave: Promise<void> | undefined;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") flushPreferences();
+      active = state === "active";
+      if (!active) {
+        const save = flushPreferences();
+        if (backgroundSave === save) return;
+        backgroundSave = save;
+        void save.then(() => {
+          if (backgroundSave !== save) return;
+          backgroundSave = undefined;
+          if (active && usePreferences.getState().saveError)
+            void flushPreferences();
+        });
+      } else if (!backgroundSave && usePreferences.getState().saveError) {
+        void flushPreferences();
+      }
     });
-    return () => subscription.remove();
+    return () => {
+      backgroundSave = undefined;
+      subscription.remove();
+    };
   }, [ready]);
   useEffect(() => {
-    if (!launching || (!ready && !failed)) return;
-    // Once data initialization settles, an absent graphics callback must not
-    // trap the user behind the native or JS splash.
+    if (!launching) return;
+    // Let the in-app loading state appear even if initialization stalls.
     const timeout = setTimeout(() => setLaunchExpired(true), 10000);
     return () => clearTimeout(timeout);
-  }, [failed, launching, ready]);
+  }, [launching]);
   useEffect(() => {
     if (!launching || !canReveal) return;
     let active = true;
     let animation: Animated.CompositeAnimation | undefined;
     const frame = requestAnimationFrame(() => {
       if (Platform.OS === "android") SplashScreen.hide();
-      void AccessibilityInfo.isReduceMotionEnabled()
-        .catch(() => false)
-        .then((reduce) => {
-          if (!active) return;
-          animation = Animated.timing(launchOpacity, {
-            toValue: 0,
-            duration: reduce ? 0 : 150,
-            useNativeDriver: true
-          });
-          animation.start(({ finished }) => {
-            if (finished && active) setLaunching(false);
-          });
-        });
+      animation = Animated.timing(launchOpacity, {
+        toValue: 0,
+        duration: reduceLaunchMotion.current ? 0 : 150,
+        useNativeDriver: true
+      });
+      animation.start(({ finished }) => {
+        if (finished && active) setLaunching(false);
+      });
     });
     return () => {
       active = false;
@@ -220,9 +244,9 @@ const App: FC = () => {
       <GestureHandlerRootView style={styles.flex}>
         <TunerReadyContext.Provider value={markTunerReady}>
           <ImageBackground
-            source={backgroundImage}
+            source={pageBackground}
             style={[styles.flex, styles.background]}
-            imageStyle={styles.backgroundImage}
+            imageStyle={pageBackgroundImageStyle}
             resizeMode="stretch"
             onLoadEnd={() =>
               setLoadedArt((value) => ({ ...value, background: true }))
@@ -300,8 +324,6 @@ const styles = StyleSheet.create({
   brandCrop: { overflow: "hidden" },
   brandImage: { position: "absolute" },
   background: { overflow: "hidden" },
-  // Crop the decorative frame baked into the shared background artwork.
-  backgroundImage: { transform: [{ scale: 1.04 }] },
   launch: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: palette.splash.background

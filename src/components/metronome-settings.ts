@@ -11,13 +11,16 @@ export const meters = [
   "12/8"
 ] as const;
 export const divisions = [1, 2, 3, 4] as const;
+type MetronomeDivision = (typeof divisions)[number];
 export const sounds = ["click", "wood", "electric", "drums"] as const;
 export const drumGrooves = ["original", "1", "2", "3", "4"] as const;
+export type PlaybackMeter = `${number}/${2 | 4 | 8}`;
 
 export interface MetronomeSettings {
   bpm: number;
   meter: (typeof meters)[number];
-  division: (typeof divisions)[number];
+  division: MetronomeDivision;
+  accentBeats?: MetronomeDivision[];
   sound: (typeof sounds)[number];
   groove: (typeof drumGrooves)[number];
   accent: boolean;
@@ -36,8 +39,28 @@ export const defaultMetronome: MetronomeSettings = {
   vibration: false
 };
 
+const defaultAccentBeats = [1] as const;
+
+export function metronomeAccentBeats(
+  settings: MetronomeSettings
+): readonly MetronomeDivision[] {
+  return settings.accentBeats ?? defaultAccentBeats;
+}
+
 export function metronomeDivision(settings: MetronomeSettings) {
-  return settings.sound === "drums" ? 1 : settings.division;
+  return settings.sound === "drums" || settings.accentBeats !== undefined
+    ? 1
+    : settings.division;
+}
+
+export function metronomeBeatMs(
+  settings: Pick<MetronomeSettings, "bpm" | "sound"> & { meter: PlaybackMeter }
+) {
+  const quarterMs = 60_000 / settings.bpm;
+  // Drum events count the denominator of the measure. BPM counts quarters.
+  return settings.sound === "drums"
+    ? (quarterMs * 4) / Number(settings.meter.split("/")[1])
+    : quarterMs;
 }
 
 export function clampBpm(value: number) {
@@ -48,7 +71,10 @@ export function clampBpm(value: number) {
 }
 
 export function normalizeMetronome(value: unknown): MetronomeSettings {
-  const settings = (value ?? {}) as Partial<MetronomeSettings>;
+  const settings = (value ?? {}) as Partial<MetronomeSettings> & {
+    selectedDivisions?: unknown;
+  };
+  const savedAccentBeats = settings.accentBeats ?? settings.selectedDivisions;
   const sound = (value as { sound?: unknown } | null)?.sound;
   return {
     bpm: Number.isFinite(settings.bpm)
@@ -62,6 +88,13 @@ export function normalizeMetronome(value: unknown): MetronomeSettings {
       settings.division && divisions.includes(settings.division)
         ? settings.division
         : defaultMetronome.division,
+    ...(Array.isArray(savedAccentBeats)
+      ? {
+          accentBeats: divisions.filter((beat) =>
+            savedAccentBeats.includes(beat)
+          )
+        }
+      : {}),
     sound:
       sound === "kick"
         ? "electric"

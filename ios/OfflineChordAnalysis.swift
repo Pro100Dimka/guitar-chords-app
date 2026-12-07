@@ -202,6 +202,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
           "noteEvents": noteEvents, "noteEventsVersion": version, "noteEventsTruncated": truncated
         ]
         sideMetrics["transients"] = evidence["transients"]
+        sideMetrics["lowOctaveSupport"] = evidence["lowOctaveSupport"]
         result["stereoNoteEvidence"] = sideMetrics
         if let filteredAnalyzer = filteredAnalyzer, !filteredFailed,
            let filtered = try? analysisJSON(filteredAnalyzer),
@@ -214,6 +215,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
             "noteEventsTruncated": filteredTruncated
           ]
           metrics["transients"] = filtered["transients"]
+          metrics["lowOctaveSupport"] = filtered["lowOctaveSupport"]
           result[key] = metrics
         }
       }

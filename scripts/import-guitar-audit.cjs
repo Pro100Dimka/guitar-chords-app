@@ -23,32 +23,48 @@ Module._load = function (id, parent, ...args) {
 };
 const { recognizeLocalSong } = require("../src/components/local-song-chords.ts");
 Module._load = originalLoad;
-const { TAB_TUNING, TAB_TICKS_PER_BEAT } = require("../src/components/tablature.ts");
+const { TAB_TUNING, TAB_TICKS_PER_BEAT, tabNoteEnd, tabTickEnd } = require("../src/components/tablature.ts");
 
-async function main() {
-  const start = performance.now();
-  const result = await recognizeLocalSong(() => {});
-  const elapsedSeconds = (performance.now() - start) / 1000;
+function collectEvents(tab, duration) {
   const events = new Map();
-  const tab = result.tablature;
   if (tab) {
     const secondsPerTick = 60 / (tab.tempo * TAB_TICKS_PER_BEAT);
+    const previousByString = new Map();
     for (const note of tab.notes) {
-      const time = note.tick * secondsPerTick;
-      if (time >= result.duration) continue;
+      const previous = previousByString.get(note.string);
+      previousByString.set(note.string, note);
+      if (previous?.tie && previous.fret === note.fret &&
+          tabTickEnd(previous.tick, previous.duration) === note.tick) continue;
+      const time = (tab.audioOffset ?? 0) + note.tick * secondsPerTick;
+      if (time >= duration) continue;
       if (!events.has(note.tick)) {
-        events.set(note.tick, { time, hit: "S", chord: "tab", pattern: "123456", position: 0, notes: [] });
+        events.set(note.tick, { time, hit: note.accent === "dead" ? "X" : "S", chord: "tab", pattern: "123456", position: 0, notes: [] });
       }
       events.get(note.tick).notes.push({
         string: note.string,
         fret: note.fret,
         midi: TAB_TUNING[note.string] + note.fret,
-        duration: Math.min(result.duration - time, note.duration * secondsPerTick)
+        duration: Math.min(duration - time, (tabNoteEnd(tab, note) - note.tick) * secondsPerTick),
+        ...(note.accent ? { accent: note.accent } : {})
       });
     }
   }
+  return [...events.values()];
+}
+
+async function main() {
+  const start = performance.now();
+  const result = await recognizeLocalSong(() => {});
+  const elapsedSeconds = (performance.now() - start) / 1000;
+  const tab = result.tablature;
+  const events = collectEvents(tab, result.duration);
+  const trackEvents = tab ? [
+    events,
+    ...(tab.tracks ?? []).map((track) =>
+      collectEvents({ ...tab, notes: track.notes }, result.duration))
+  ] : [];
   fs.writeFileSync(process.argv[3], JSON.stringify({
-    ...result, elapsedSeconds, events: [...events.values()]
+    ...result, elapsedSeconds, events, trackEvents
   }), { flag: "wx" });
 }
 main().catch((error) => {

@@ -565,7 +565,13 @@ export async function warmGuitar(
 export async function playGuitar(
   notes: number[],
   reference = 440,
-  signal = new AbortController().signal
+  signal = new AbortController().signal,
+  attack?: {
+    string: number;
+    gain: number;
+    haptics: number;
+    onAttack?: () => void;
+  }
 ) {
   if (!notes.length || signal.aborted) return;
   const key = `${reference}:${notes.join(",")}`;
@@ -583,7 +589,17 @@ export async function playGuitar(
     else if (performanceAudio.preparedFingeringSupported)
       await prepareNativeGuitar(key, wave);
     else performanceAudio.prepareGuitar(key, wave);
-    if (!signal.aborted && wave) performanceAudio.guitar(wave, key);
+    if (!signal.aborted && wave) {
+      if (attack) {
+        performanceAudio.dynamicGuitarString(
+          key,
+          attack.string,
+          attack.gain,
+          attack.haptics
+        );
+        attack.onAttack?.();
+      } else performanceAudio.guitar(wave, key);
+    }
   } catch {
     // Preview callers are fire-and-forget; a disposed native player must not
     // leave an unhandled rejection after navigation.

@@ -15,7 +15,7 @@ export default function ReorderableChord({
   children,
   onLayout,
   onStart,
-  onMove,
+  dragX,
   onDrop,
   onFinish,
   scrollDelta
@@ -25,7 +25,7 @@ export default function ReorderableChord({
   children: React.ReactNode;
   onLayout: (event: LayoutChangeEvent) => void;
   onStart: (index: number) => void;
-  onMove?: (x: number) => void;
+  dragX?: SharedValue<number>;
   onDrop: (x: number, y: number) => void;
   onFinish: () => void;
   scrollDelta: SharedValue<number>;
@@ -45,12 +45,13 @@ export default function ReorderableChord({
         .onStart(() => {
           active.value = true;
           translation.value = { x: 0, y: 0 };
+          if (dragX) dragX.value = 0;
           runOnJS(onStart)(index);
         })
         .onUpdate((event) => {
           const x = event.absoluteX - origin.value.x;
           translation.value = { x, y: event.absoluteY - origin.value.y };
-          if (onMove) runOnJS(onMove)(x);
+          if (dragX) dragX.value = x;
         })
         .onEnd((event, success) => {
           if (success)
@@ -65,7 +66,7 @@ export default function ReorderableChord({
           translation.value = { x: 0, y: 0 };
           runOnJS(onFinish)();
         }),
-    [index, onStart, onMove, onDrop, onFinish, active, origin, translation]
+    [index, onStart, dragX, onDrop, onFinish, active, origin, translation]
   );
   const animated = useAnimatedStyle(() => ({
     zIndex: active.value ? 10 : 0,

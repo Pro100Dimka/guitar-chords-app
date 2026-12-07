@@ -20,7 +20,7 @@ jest.mock("react-native-iap", () => ({
   useIAP: (options: NonNullable<Parameters<typeof useIAP>[0]>) => {
     mockCallbacks = options;
     return {
-      connected: true,
+      connected: mockConnected,
       products: mockAvailable ? mockProducts : [],
       requestPurchase: mockRequestPurchase,
       fetchProducts: mockFetchProducts,
@@ -46,6 +46,7 @@ jest.mock("react-native-safe-area-context", () => ({
 
 let mockCallbacks: NonNullable<Parameters<typeof useIAP>[0]>;
 let mockAvailable = true;
+let mockConnected = true;
 let mockProducts = [{ id: "freetune_support", displayPrice: "€1.99" }];
 let mockTranslate: (key: string) => string = String;
 let screen: Renderer.ReactTestRenderer;
@@ -73,6 +74,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.replaceProperty(Platform, "OS", "android");
   mockAvailable = true;
+  mockConnected = true;
   mockProducts = [{ id: "freetune_support", displayPrice: "€1.99" }];
   mockTranslate = String;
   useSupport.setState({ visible: true });
@@ -218,6 +220,32 @@ function observeAppState() {
   return (state: AppStateStatus) =>
     listeners.forEach((listener) => listener(state));
 }
+
+test("foreground does not retry a disconnected store until the support sheet opens", async () => {
+  const emit = observeAppState();
+  mockConnected = false;
+  useSupport.setState({ visible: false });
+  await open();
+  await emit("background");
+  await emit("active");
+  expect(mockReconnect).not.toHaveBeenCalled();
+  await act(async () => useSupport.setState({ visible: true }));
+  expect(mockReconnect).toHaveBeenCalledTimes(1);
+});
+
+test("Android dev startup leaves billing idle and opening support recovers purchases", async () => {
+  useSupport.setState({ visible: false });
+  jest.mocked(getAvailablePurchases).mockResolvedValue([purchase]);
+  await open();
+  expect(getAvailablePurchases).not.toHaveBeenCalled();
+  expect(mockFetchProducts).not.toHaveBeenCalled();
+
+  await act(async () => useSupport.setState({ visible: true }));
+  expect(finishTransaction).toHaveBeenCalledWith({
+    purchase,
+    isConsumable: true
+  });
+});
 
 test("foreground alone reconciles missed purchases while support stays closed", async () => {
   const emit = observeAppState();
@@ -498,6 +526,23 @@ test("automatic iOS refreshes do not treat an absent Ask to Buy transaction as a
   expect(payButton().props.disabled).toBe(true);
   expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
   expect(finishTransaction).not.toHaveBeenCalled();
+});
+
+test("cached prices stay disabled until the store confirms outstanding transactions", async () => {
+  jest
+    .mocked(getAvailablePurchases)
+    .mockRejectedValueOnce(new Error("offline"));
+  await open();
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+  await act(async () =>
+    screen.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "Retry")!
+      .props.onPress()
+  );
+  expect(payButton().props.disabled).toBe(false);
 });
 
 test("iOS retry keeps payment blocked if the transaction query fails", async () => {

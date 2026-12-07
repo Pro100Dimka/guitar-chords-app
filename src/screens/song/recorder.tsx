@@ -55,6 +55,7 @@ export default function SongRecorder({
   const playingRef = useRef("");
   const playbackRequest = useRef<AbortController | null>(null);
   const recordingRef = useRef(false);
+  const recordingStop = useRef<Promise<void> | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const visibleRef = useRef(visible);
@@ -69,6 +70,9 @@ export default function SongRecorder({
   const opening = useRef<AbortController | null>(null);
   const pendingStart = useRef<AbortController | null>(null);
   const listRequest = useRef(0);
+  const listRead = useRef<{ request: number; result: Promise<void> } | null>(
+    null
+  );
   const stopOwnedPlayback = useCallback(() => {
     const pending = playbackRequest.current;
     pending?.abort();
@@ -76,6 +80,21 @@ export default function SongRecorder({
     if (pending || playingRef.current) performanceAudio.stopPlayback();
     playingRef.current = "";
     if (mounted.current) setPlaying("");
+  }, []);
+  const stopOwnedRecording = useCallback(() => {
+    if (recordingStop.current) return recordingStop.current;
+    if (!recordingRef.current) return Promise.resolve();
+    const stop = performanceAudio
+      .stop()
+      .then(() => {
+        recordingRef.current = false;
+        if (mounted.current) setRecording(false);
+      })
+      .finally(() => {
+        recordingStop.current = null;
+      });
+    recordingStop.current = stop;
+    return stop;
   }, []);
   const reportListError = useCallback(() => {
     if (
@@ -88,19 +107,41 @@ export default function SongRecorder({
   }, [t]);
   useEffect(() => {
     listRequest.current++;
+    listDirty.current = true;
     setTakes([]);
   }, [songId]);
-  const load = useCallback(async () => {
-    listDirty.current = false;
-    const request = ++listRequest.current;
-    try {
-      const files = await performanceAudio.list(songId);
-      if (mounted.current && request === listRequest.current) setTakes(files);
-    } catch (error) {
-      if (!mounted.current || request !== listRequest.current) return;
+  const load = useCallback(() => {
+    if (listRead.current?.request === listRequest.current) {
       listDirty.current = true;
-      throw error;
+      return listRead.current.result;
     }
+    const request = ++listRequest.current;
+    const isCurrent = () => mounted.current && request === listRequest.current;
+    const needsRefresh = () =>
+      listDirty.current &&
+      activeRef.current &&
+      visibleRef.current &&
+      foreground.current;
+    const read = async () => {
+      do {
+        listDirty.current = false;
+        try {
+          const files = await performanceAudio.list(songId);
+          if (!isCurrent()) return;
+          if (!needsRefresh()) setTakes(files);
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (needsRefresh()) continue;
+          listDirty.current = true;
+          throw error;
+        }
+      } while (needsRefresh());
+    };
+    const result = read().finally(() => {
+      if (listRead.current?.request === request) listRead.current = null;
+    });
+    listRead.current = { request, result };
+    return result;
   }, [songId]);
   useEffect(() => {
     if (!open || !active) return;
@@ -163,7 +204,12 @@ export default function SongRecorder({
         ].includes(event.state)
       ) {
         listDirty.current = true;
-        if (activeRef.current && visibleRef.current && foreground.current)
+        if (
+          activeRef.current &&
+          visibleRef.current &&
+          foreground.current &&
+          listRead.current?.request !== listRequest.current
+        )
           void load().catch(reportListError);
         if (activeRef.current) {
           if (event.state === "error")
@@ -180,8 +226,7 @@ export default function SongRecorder({
       if (state !== "active") {
         opening.current?.abort();
         stopOwnedPlayback();
-        if (recordingRef.current)
-          void performanceAudio.stop().catch(() => undefined);
+        void stopOwnedRecording().catch(() => undefined);
       } else if (activeRef.current && visibleRef.current && listDirty.current) {
         void load().catch(reportListError);
       }
@@ -193,20 +238,18 @@ export default function SongRecorder({
       listener.remove();
       background.remove();
       stopOwnedPlayback();
-      if (recordingRef.current)
-        void performanceAudio.stop().catch(() => undefined);
+      void stopOwnedRecording().catch(() => undefined);
     };
-  }, [load, reportListError, songId, stopOwnedPlayback, t]);
+  }, [load, reportListError, songId, stopOwnedPlayback, stopOwnedRecording, t]);
   useEffect(() => {
     if (!active) {
       opening.current?.abort();
       pendingStart.current?.abort();
       setVisible(false);
       stopOwnedPlayback();
-      if (recordingRef.current)
-        void performanceAudio.stop().catch(() => undefined);
+      void stopOwnedRecording().catch(() => undefined);
     }
-  }, [active, stopOwnedPlayback]);
+  }, [active, stopOwnedPlayback, stopOwnedRecording]);
   useEffect(() => {
     if (!recording) return;
     const started = Date.now();
@@ -225,87 +268,69 @@ export default function SongRecorder({
     void run(async () => {
       const request = new AbortController();
       opening.current = request;
-      if (recording) {
-        await performanceAudio.stop();
-        recordingRef.current = false;
-        setRecording(false);
-      }
+      await stopOwnedRecording();
       await load();
       if (mounted.current && activeRef.current && !request.signal.aborted)
         setVisible(true);
     });
   const recordControl = (
-    <View style={[styles.recordStage, takes.length > 0 && styles.compactStage]}>
-      {!takes.length && (
-        <View pointerEvents="none" style={styles.wave}>
-          {Array.from({ length: 39 }, (_, index) => (
-            <View
-              key={index}
-              style={[
-                styles.waveBar,
-                { height: 8 + Math.abs(Math.sin(index * 1.9)) * 54 }
-              ]}
-            />
-          ))}
-        </View>
-      )}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("StartRecording")}
-        disabled={busy}
-        style={[styles.recordRing, takes.length > 0 && styles.compactRing]}
-        onPress={() =>
-          void run(async () => {
-            const controller = new AbortController();
-            pendingStart.current = controller;
-            const granted = await checkMicPermission(true);
-            if (controller.signal.aborted) return;
-            if (!granted) {
-              Alert.alert(t("ErrorMicAccess"), t("ConfigurePermissions"), [
-                { text: t("Cancel"), style: "cancel" },
-                {
-                  text: t("ConfigurePermissions"),
-                  onPress: () => void Linking.openSettings()
-                }
-              ]);
-              return;
-            }
-            await waitForAppActive(controller.signal);
-            if (
-              controller.signal.aborted ||
-              !mounted.current ||
-              !activeRef.current ||
-              AppState.currentState !== "active"
-            )
-              return;
-            performanceAudio.stopPlayback();
-            await performanceAudio.start(songId);
-            recordingRef.current = true;
-            if (
-              controller.signal.aborted ||
-              !mounted.current ||
-              !activeRef.current ||
-              AppState.currentState !== "active"
-            ) {
-              await performanceAudio.stop();
-              recordingRef.current = false;
-              return;
-            }
-            setRecording(true);
-            setVisible(false);
-            onStart();
-          })
-        }
-      >
-        <Image
-          source={require("../../../assets/images/gold-record-button.webp")}
-          style={styles.recordImage}
-        />
-      </Pressable>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("StartRecording")}
+      disabled={busy}
+      style={styles.recordControl}
+      onPress={() =>
+        void run(async () => {
+          const controller = new AbortController();
+          pendingStart.current = controller;
+          if (recordingStop.current) await recordingStop.current;
+          if (controller.signal.aborted) return;
+          const granted = await checkMicPermission(true);
+          if (controller.signal.aborted) return;
+          if (!granted) {
+            Alert.alert(t("ErrorMicAccess"), t("ConfigurePermissions"), [
+              { text: t("Cancel"), style: "cancel" },
+              {
+                text: t("ConfigurePermissions"),
+                onPress: () => void Linking.openSettings()
+              }
+            ]);
+            return;
+          }
+          await waitForAppActive(controller.signal);
+          if (
+            controller.signal.aborted ||
+            !mounted.current ||
+            !activeRef.current ||
+            AppState.currentState !== "active"
+          )
+            return;
+          performanceAudio.stopPlayback();
+          await performanceAudio.start(songId);
+          recordingRef.current = true;
+          if (
+            controller.signal.aborted ||
+            !mounted.current ||
+            !activeRef.current ||
+            AppState.currentState !== "active"
+          ) {
+            await stopOwnedRecording();
+            return;
+          }
+          setRecording(true);
+          setVisible(false);
+          onStart();
+        })
+      }
+    >
+      <Image
+        source={require("../../../assets/images/gold-record-button.webp")}
+        style={styles.recordImage}
+      />
       <Text style={styles.recordCaption}>
         {t(busy ? "FileLoading" : "StartRecording")}
       </Text>
-    </View>
+    </Pressable>
   );
   return (
     <View>
@@ -336,8 +361,9 @@ export default function SongRecorder({
       )}
       {visible && active && (
         <Sheet
-          musical
+          compact
           scrollable={false}
+          footer={browseOnly ? undefined : recordControl}
           title={t(takes.length ? "MyRecordings" : "RecordPerformance")}
           onClose={() => {
             if (!busy) {
@@ -346,126 +372,132 @@ export default function SongRecorder({
             }
           }}
         >
-          <FlatList
-            data={takes}
-            keyExtractor={(take) => take.path}
-            initialNumToRender={6}
-            maxToRenderPerBatch={6}
-            windowSize={5}
-            contentContainerStyle={styles.takes}
-            ListFooterComponent={browseOnly ? null : recordControl}
-            renderItem={({ item: take }) => (
-              <View key={take.path} style={styles.card}>
-                <Text style={styles.title}>
-                  {new Date(take.date).toLocaleString(
-                    i18n.language === "ua" ? "uk" : i18n.language
-                  )}
-                </Text>
-                {take.interrupted && (
-                  <Text style={styles.hint}>{t("RecordingInterrupted")}</Text>
-                )}
-                {take.processing && (
-                  <Text style={styles.hint}>{t("RecordingProcessing")}</Text>
-                )}
-                <View style={styles.row}>
-                  <Action
-                    glass
-                    label={playing === take.path ? "■" : "▶"}
-                    icon={playing === take.path ? "stop" : "play"}
-                    accessibilityLabel={t(
-                      playing === take.path ? "StopPlayback" : "ListenTake"
+          {takes.length ? (
+            <FlatList
+              data={takes}
+              keyExtractor={(take) => take.path}
+              initialNumToRender={6}
+              maxToRenderPerBatch={6}
+              windowSize={5}
+              style={styles.takeList}
+              contentContainerStyle={styles.takes}
+              renderItem={({ item: take }) => (
+                <View key={take.path} style={styles.card}>
+                  <Text style={styles.title}>
+                    {new Date(take.date).toLocaleString(
+                      i18n.language === "ua" ? "uk" : i18n.language
                     )}
-                    selected={playing === take.path}
-                    disabled={busy || take.processing}
-                    onPress={() =>
-                      void run(async () => {
-                        if (playingRef.current === take.path) {
-                          stopOwnedPlayback();
-                          return;
-                        }
-                        const request = new AbortController();
-                        playbackRequest.current = request;
-                        try {
-                          await performanceAudio.play(take.path);
-                          if (
-                            request.signal.aborted ||
-                            !mounted.current ||
-                            !activeRef.current ||
-                            AppState.currentState !== "active"
-                          ) {
-                            // Native playTake starts on its serial queue before
-                            // resolving. A cancelled request has already issued
-                            // its stop; a late response must not stop new audio.
-                            if (playbackRequest.current === request)
-                              stopOwnedPlayback();
+                  </Text>
+                  {take.interrupted && (
+                    <Text style={styles.hint}>{t("RecordingInterrupted")}</Text>
+                  )}
+                  {take.processing && (
+                    <Text style={styles.hint}>{t("RecordingProcessing")}</Text>
+                  )}
+                  <View style={styles.row}>
+                    <Action
+                      glass
+                      label={playing === take.path ? "■" : "▶"}
+                      icon={playing === take.path ? "stop" : "play"}
+                      accessibilityLabel={t(
+                        playing === take.path ? "StopPlayback" : "ListenTake"
+                      )}
+                      selected={playing === take.path}
+                      disabled={busy || take.processing}
+                      onPress={() =>
+                        void run(async () => {
+                          if (playingRef.current === take.path) {
+                            stopOwnedPlayback();
                             return;
                           }
-                          playingRef.current = take.path;
-                          setPlaying(take.path);
-                        } catch (error) {
-                          if (!request.signal.aborted) throw error;
-                        } finally {
-                          if (playbackRequest.current === request)
-                            playbackRequest.current = null;
-                        }
-                      })
-                    }
-                  />
-                  <Action
-                    glass
-                    label="↗"
-                    icon="export-variant"
-                    accessibilityLabel={t("SaveRecordingFile")}
-                    disabled={busy || take.processing}
-                    onPress={() =>
-                      void run(async () => {
-                        stopOwnedPlayback();
-                        const result = await saveDocuments({
-                          sourceUris: [encodeURI(`file://${take.path}`)],
-                          mimeType: take.path.endsWith(".wav")
-                            ? "audio/wav"
-                            : "audio/mp4",
-                          fileName: take.path.split(/[\\/]/).pop(),
-                          copy: true
-                        });
-                        if (result.some((file) => file.error))
-                          throw new Error("Save failed");
-                      })
-                    }
-                  />
-                  <Action
-                    glass
-                    label="×"
-                    icon="trash-can-outline"
-                    accessibilityLabel={t("DeleteTake")}
-                    disabled={busy || take.processing}
-                    onPress={() =>
-                      Alert.alert(t("DeleteTake"), t("DeleteTakeHint"), [
-                        { text: t("Cancel"), style: "cancel" },
-                        {
-                          text: t("DeleteTake"),
-                          style: "destructive",
-                          onPress: () =>
-                            void run(async () => {
-                              if (!(await performanceAudio.remove(take.path)))
-                                throw new Error("RecordingDeleteFailed");
-                              await load();
-                            })
-                        }
-                      ])
-                    }
-                  />
+                          const request = new AbortController();
+                          playbackRequest.current = request;
+                          try {
+                            await performanceAudio.play(take.path);
+                            if (
+                              request.signal.aborted ||
+                              !mounted.current ||
+                              !activeRef.current ||
+                              AppState.currentState !== "active"
+                            ) {
+                              // Native playTake starts on its serial queue before
+                              // resolving. A cancelled request has already issued
+                              // its stop; a late response must not stop new audio.
+                              if (playbackRequest.current === request)
+                                stopOwnedPlayback();
+                              return;
+                            }
+                            playingRef.current = take.path;
+                            setPlaying(take.path);
+                          } catch (error) {
+                            if (!request.signal.aborted) throw error;
+                          } finally {
+                            if (playbackRequest.current === request)
+                              playbackRequest.current = null;
+                          }
+                        })
+                      }
+                    />
+                    <Action
+                      glass
+                      label="↗"
+                      icon="export-variant"
+                      accessibilityLabel={t("SaveRecordingFile")}
+                      disabled={busy || take.processing}
+                      onPress={() =>
+                        void run(async () => {
+                          stopOwnedPlayback();
+                          const result = await saveDocuments({
+                            sourceUris: [encodeURI(`file://${take.path}`)],
+                            mimeType: take.path.endsWith(".wav")
+                              ? "audio/wav"
+                              : "audio/mp4",
+                            fileName: take.path.split(/[\\/]/).pop(),
+                            copy: true
+                          });
+                          if (result.some((file) => file.error))
+                            throw new Error("Save failed");
+                        })
+                      }
+                    />
+                    <Action
+                      glass
+                      label="×"
+                      icon="trash-can-outline"
+                      accessibilityLabel={t("DeleteTake")}
+                      disabled={busy || take.processing}
+                      onPress={() =>
+                        Alert.alert(t("DeleteTake"), t("DeleteTakeHint"), [
+                          { text: t("Cancel"), style: "cancel" },
+                          {
+                            text: t("DeleteTake"),
+                            style: "destructive",
+                            onPress: () =>
+                              void run(async () => {
+                                if (!(await performanceAudio.remove(take.path)))
+                                  throw new Error("RecordingDeleteFailed");
+                                await load();
+                              })
+                          }
+                        ])
+                      }
+                    />
+                  </View>
                 </View>
-              </View>
-            )}
-          />
+              )}
+            />
+          ) : browseOnly ? (
+            <Text style={[styles.hint, styles.empty]}>{t("NoRecordings")}</Text>
+          ) : null}
         </Sheet>
       )}
     </View>
   );
 }
 const styles = StyleSheet.create({
-  takes: { gap: 12, padding: 16, paddingBottom: 24 },
+  takeList: { flexGrow: 0, flexShrink: 1 },
+  takes: { gap: 8, padding: 12 },
+  empty: { padding: 16 },
   elapsed: {
     color: palette.glass.ink,
     fontSize: 12,
@@ -473,36 +505,14 @@ const styles = StyleSheet.create({
     marginTop: 4,
     fontVariant: ["tabular-nums"]
   },
-  recordImage: { width: "100%", height: "100%" },
-  wave: {
-    position: "absolute",
-    top: 83,
-    left: 0,
-    right: 0,
-    height: 80,
+  recordImage: { width: 48, height: 48 },
+  recordControl: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between"
+    padding: 12,
+    gap: 10
   },
-  waveBar: {
-    width: 3,
-    borderRadius: 2,
-    backgroundColor: palette.gold.top,
-    shadowColor: palette.gold.glow,
-    shadowOpacity: 1,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 0 }
-  },
-  compactStage: {
-    flexDirection: "row",
-    justifyContent: "center",
-    paddingVertical: 6,
-    gap: 12
-  },
-  compactRing: { width: 52, height: 52 },
-  recordStage: { alignItems: "center", gap: 20, paddingVertical: 18 },
-  recordRing: { width: 210, height: 210 },
-  recordCaption: { color: palette.glass.ink, fontSize: 16 },
+  recordCaption: { flexShrink: 1, color: palette.glass.ink, fontSize: 16 },
   hint: { fontSize: 14, lineHeight: 21, color: palette.glass.muted },
   card: {
     padding: 12,

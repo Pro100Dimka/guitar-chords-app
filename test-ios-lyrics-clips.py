@@ -30,12 +30,14 @@ final class Probe: NSObject {
 var current: Request?
 var files: [String: URL] = [:]
 var originals: [String: URL] = [:]
+var analysisFiles: [String: URL] = [:]
 var clips: [String: [URL]] = [:]
 var invalidated = false
 let preparations = OperationQueue()
 '''
     for marker in ["  private final class Request", "  @objc func transcriptionClip(",
-                   "  private static func makeTranscriptionClip(", "  private func fail(",
+                   "  private static func makeTranscriptionClip(",
+                   "  private static func prepareAnalysisAudio(", "  private func fail(",
                    "  @objc func releaseSong("]:
         probe += extract(source, marker) + "\n"
     probe += "}\n" + r'''
@@ -68,6 +70,26 @@ do {
   }
 }
 let original = try Data(contentsOf: input)
+let analysisURL = directory.appendingPathComponent("analysis.caf")
+try Probe.prepareAnalysisAudio(input, output: analysisURL, request: Probe.Request({ _ in }, { _, _, _ in }))
+do {
+  let source = try AVAudioFile(forReading: input, commonFormat: .pcmFormatFloat32, interleaved: false)
+  let copy = try AVAudioFile(forReading: analysisURL, commonFormat: .pcmFormatFloat32, interleaved: false)
+  precondition(copy.length == source.length && copy.processingFormat.sampleRate == 44100)
+  precondition(copy.processingFormat.channelCount == 2)
+  let sourceBuffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 4096)!
+  let copyBuffer = AVAudioPCMBuffer(pcmFormat: copy.processingFormat, frameCapacity: 4096)!
+  while source.framePosition < source.length {
+    try source.read(into: sourceBuffer)
+    try copy.read(into: copyBuffer)
+    precondition(sourceBuffer.frameLength == copyBuffer.frameLength)
+    for channel in 0..<2 {
+      for frame in 0..<Int(sourceBuffer.frameLength) {
+        precondition(sourceBuffer.floatChannelData![channel][frame] == copyBuffer.floatChannelData![channel][frame])
+      }
+    }
+  }
+}
 var outputs: [URL] = []
 for start in [0.0, 15.0] {
   let output = directory.appendingPathComponent("clip-\(start).wav")
@@ -104,8 +126,10 @@ try Data([1, 2, 3]).write(to: owned)
 probe.files["owned"] = owned
 probe.originals["owned"] = input
 probe.clips["owned"] = outputs
+probe.analysisFiles["owned"] = analysisURL
 probe.releaseSong("owned")
 precondition(!FileManager.default.fileExists(atPath: owned.path))
+precondition(!FileManager.default.fileExists(atPath: analysisURL.path))
 precondition(outputs.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
 let localCopy = directory.appendingPathComponent("local-copy.wav")
 try FileManager.default.copyItem(at: input, to: localCopy)

@@ -12,6 +12,7 @@ import {
   StyleSheet
 } from "react-native";
 import { Formik, FormikProps } from "formik";
+import palette from "../src/theme/palette";
 import Editor, { FormValues } from "../src/screens/create-song-chords";
 import initialValues from "../src/screens/create-song-chords/formik/initial-values";
 import { db } from "../src/components/database";
@@ -215,30 +216,40 @@ test.each(["GO_BACK", "POP", "POP_TO_TOP"])(
     expect(mockNavigation.dispatch).toHaveBeenCalledWith(action);
   }
 );
-test("failed video link validation remains visible even when optional fields are collapsed", async () => {
+test("inline lyrics are editable and hide raw section markers without losing them on save", async () => {
   await change();
+  const source = "{start_of_verse:Вступление}\nAm G\nWords\n{end_of_verse}";
   await act(async () => {
-    await values.setFieldValue("youtube_music", "https://example.com/no-video");
+    await values.setFieldValue("content", source);
   });
-  const form = screen.root.findAll(
-    (node) => node.props.formik && node.props.name === "title"
-  )[0].props.formik;
-  jest.mocked(db.transaction).mockClear();
-  await act(async () => form.submitForm());
-  expect(db.transaction).not.toHaveBeenCalled();
-  const error = screen.root.findAll(
-    (node) =>
-      node.props.accessibilityRole === "alert" &&
-      node.props.children === "SongLink: InvalidUrl" &&
-      typeof node.props.onPress === "function"
-  )[0];
-  expect(error).toBeDefined();
-  await act(async () => error.props.onPress());
+  const input = () =>
+    screen.root
+      .findAllByType(TextInput)
+      .find((node) => node.props.testID === "lyrics-inline-input")!;
+  expect(input().props.value).toBe("[Вступление]\nAm G\nWords\n");
   expect(
-    screen.root.findAll(
-      (node) => node.props.formik && node.props.name === "youtube_music"
-    ).length
+    screen.root.findAllByProps({ testID: "lyrics-inline-scroll" }).length
   ).toBeGreaterThan(0);
+  expect(
+    screen.root
+      .findAllByType(Text)
+      .some(
+        (node) =>
+          node.props.children === "Am" &&
+          StyleSheet.flatten(node.props.style)?.color === palette.glass.play
+      )
+  ).toBe(true);
+  await act(async () =>
+    input().props.onChangeText(
+      input().props.value.replace("Words", "New words")
+    )
+  );
+  const saved = screen.root.findAll(
+    (node) => node.props.formik && node.props.name === "title"
+  )[0].props.formik.values.content;
+  expect(saved).toContain("{start_of_verse:Вступление}");
+  expect(saved).toContain("{end_of_verse}");
+  expect(saved).toContain("New words");
 });
 
 test("save-and-leave waits for successful persistence; failure preserves the edited text", async () => {
@@ -265,9 +276,13 @@ test.each(["missing", "0", "-1", "1.5", "999999"])(
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
-    const favorite = screen.root.findAllByType(Action).find((node) =>
-      ["FavoritesAdd", "FavoritesRemove"].includes(node.props.accessibilityLabel)
-    )!;
+    const favorite = screen.root
+      .findAllByType(Action)
+      .find((node) =>
+        ["FavoritesAdd", "FavoritesRemove"].includes(
+          node.props.accessibilityLabel
+        )
+      )!;
     expect(favorite.props.disabled).toBe(true);
     expect(screen.root.findByType(Menu).props.disabled).toBe(true);
     await act(async () => favorite.props.onPress());
@@ -276,11 +291,49 @@ test.each(["missing", "0", "-1", "1.5", "999999"])(
   }
 );
 
+test("the song reader renders section headings without raw markers", async () => {
+  await act(async () => screen.unmount());
+  mockParams = { id: "1" };
+  jest.mocked(getAllItems).mockResolvedValue([
+    {
+      id: 1,
+      title: "Song",
+      band_name: "Нервы - Всё, Что Вокруг (2012)",
+      content:
+        "{start_of_verse:Вступление}\nAm G\n\n\n\n" +
+        "{start_of_verse:Вступление 2}\nDm C\n\n\n\n" +
+        "{start_of_verse:Куплет}\nEm\n\n\n\nWords\n{end_of_verse}"
+    }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const document = JSON.stringify(screen.toJSON());
+  expect(document).toContain("Вступление");
+  expect(document).not.toContain("Вступление 2");
+  expect(document).toContain("Куплет");
+  expect(document).not.toContain("Всё, Что Вокруг");
+  expect(document).not.toContain("start_of_verse");
+  expect(document).not.toContain("end_of_verse");
+  expect(
+    screen.root.findAllByProps({ testID: "song-chord-row" }).length
+  ).toBeGreaterThan(0);
+  expect(
+    screen.root
+      .findAllByType(Text)
+      .filter((row) => row.props.testID === "song-lyric-row")
+  ).toHaveLength(3);
+});
+
 test("reusing a song route cannot carry a dirty editor into another song", async () => {
   await act(async () => screen.unmount());
   mockParams = { id: "1" };
   jest.mocked(getAllItems).mockImplementation(async (query) => [
-    { id: Number(query.parameters?.[0]), title: "Song " + query.parameters?.[0], content: "Am\nWords" }
+    {
+      id: Number(query.parameters?.[0]),
+      title: "Song " + query.parameters?.[0],
+      content: "Am\nWords"
+    }
   ]);
   await act(async () => {
     screen = Renderer.create(<Song />);
@@ -937,8 +990,8 @@ test.each([
     const rows = list.props.data
       .flat()
       .map((row: { line: string }) => row.line);
-    if (content.startsWith("x")) expect(rows.join("\n")).toBe(content);
-    else expect(rows).toHaveLength(601);
+    if (content.startsWith("x")) expect(rows.join("\n")).toBe(content.trimEnd());
+    else expect(rows).toHaveLength(600);
   } finally {
     await act(async () => screen.unmount());
     jest.clearAllTimers();

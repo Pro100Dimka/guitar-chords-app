@@ -3,11 +3,15 @@ import { Platform, Vibration } from "react-native";
 import { decodeAudioAsset } from "./audio-asset-codec";
 import { performanceAudio } from "./performance-audio";
 import {
+  metronomeBeatMs,
   metronomeDivision,
+  metronomeAccentBeats,
+  type PlaybackMeter,
   type MetronomeSettings
 } from "./metronome-settings";
 import recordedElectric from "../../assets/metronome/recorded-electric.json";
 import {
+  prepareYamahaGrooveWave,
   yamahaGrooveWave,
   yamahaHitMask,
   yamahaPattern
@@ -26,9 +30,16 @@ export type MetronomeVoice = {
   onDrumHit?: (beat: number, part: "beat" | "offbeat", hits?: number) => void;
 };
 let activeVoice: MetronomeVoice | undefined;
+let freePlayRun: { voice: MetronomeVoice; cancel: () => void } | undefined;
 let drumTimers: ReturnType<typeof setTimeout>[] = [];
 let grooveStart:
-  | { groove: MetronomeSettings["groove"]; pulse: number; beatMs: number }
+  | {
+      key: string;
+      pulse: number;
+      offset: number;
+      beatMs: number;
+      pattern: ReturnType<typeof yamahaPattern>;
+    }
   | undefined;
 let nativeDrumsRunning = false;
 let guitarClickOwner: MetronomeVoice | undefined;
@@ -107,15 +118,18 @@ function prepareWood(
   wav.setUint16(34, 16, true);
   wav.setUint32(40, frames * 2, true);
   const frequency = clearAttack
-    ? [1400, 1800, 2250][kind]
+    ? [900, 1350, 1800][kind]
     : [640, 770, 1050][kind];
   const peak = clearAttack ? [0.3, 0.43, 0.5][kind] * 32767 : 13000;
   for (let i = 0; i < frames; i++) {
     const time = i / rate;
     const phase = 2 * Math.PI * frequency * time;
-    const tone = Math.sin(phase) * 0.7 + Math.sin(phase * 1.78) * 0.24;
-    const onset = clearAttack ? Math.min(1, time / 0.001) : 1;
-    const envelope = onset * Math.exp(-time * 135) * (1 - i / frames);
+    const tone = clearAttack
+      ? Math.sin(phase)
+      : Math.sin(phase) * 0.7 + Math.sin(phase * 1.78) * 0.24;
+    const onset = clearAttack ? 1 - Math.exp(-3000 * time) : 1;
+    const envelope =
+      onset * Math.exp(-time * (clearAttack ? 180 : 135)) * (1 - i / frames);
     wav.setInt16(44 + i * 2, Math.round(tone * envelope * peak), true);
   }
   const wave = fromByteArray(bytes);
@@ -187,7 +201,8 @@ function playDrumPulse(
   beatsPerBar: number,
   controller: MetronomeVoice,
   beatMs: number,
-  latenessMs: number
+  latenessMs: number,
+  meter: PlaybackMeter
 ) {
   const voice = performanceAudio.hasMetronomeVoice
     ? 6
@@ -199,23 +214,39 @@ function playDrumPulse(
     return;
   }
   const groove = settings.groove;
+  const grooveKey = `${groove}:${meter}:${beatsPerBar}`;
   const restart =
-    grooveStart?.groove !== groove ||
+    grooveStart?.key !== grooveKey ||
     grooveStart.beatMs !== beatMs ||
     pulse < grooveStart.pulse;
-  if (restart) {
-    grooveStart = { groove, pulse, beatMs };
+  if (restart || !grooveStart) {
+    const pattern = yamahaPattern(groove, meter, beatsPerBar);
+    grooveStart = {
+      key: grooveKey,
+      pulse,
+      offset: pulse % pattern.beats,
+      beatMs,
+      pattern
+    };
     controller.prepared?.clear();
   }
-  const grooveBeat = pulse - (grooveStart?.pulse ?? pulse);
+  const grooveBeat = grooveStart.offset + pulse - grooveStart.pulse;
   const gain = settings.volume * (settings.accent && kind !== 2 ? 0.85 : 1);
   const haptics = settings.vibration ? (kind === 2 ? 0.82 : 0.48) : 0;
-  const pattern = yamahaPattern(groove);
+  const pattern = grooveStart.pattern;
   const beat = grooveBeat % pattern.beats;
   if (performanceAudio.drumGrooveLoopSupported) {
     if (restart || !nativeDrumsRunning) {
       performanceAudio.startDrumGroove(
-        yamahaGrooveWave(groove, beatMs, Boolean(controller.guitarMix)),
+        yamahaGrooveWave(
+          groove,
+          beatMs,
+          Boolean(controller.guitarMix),
+          undefined,
+          meter,
+          beatsPerBar,
+          beat
+        ),
         gain
       );
       nativeDrumsRunning = true;
@@ -233,13 +264,20 @@ function playDrumPulse(
       if (settings.volume > 0) {
         const barPhase = pulse % beatsPerBar;
         const guitarMix = Boolean(controller.guitarMix);
-        const wave = yamahaGrooveWave(groove, beatMs, guitarMix, {
-          offset: beat,
-          beatsPerBar,
-          barPhase,
-          accent: settings.accent
-        });
-        const key = `metronome:wood:yamaha-loop:${groove}:${beatMs}:${guitarMix}:${beat}:${beatsPerBar}:${settings.accent ? barPhase : "-"}`;
+        const wave = yamahaGrooveWave(
+          groove,
+          beatMs,
+          guitarMix,
+          {
+            offset: beat,
+            beatsPerBar,
+            barPhase,
+            accent: settings.accent
+          },
+          meter,
+          beatsPerBar
+        );
+        const key = `metronome:wood:yamaha-loop:${groove}:${beatMs}:${guitarMix}:${beat}:${beatsPerBar}:${settings.accent ? barPhase : "-"}${meter === "4/4" ? "" : `:${meter}`}`;
         performanceAudio.prepareGuitar(key, wave);
         performanceAudio.dynamicGuitarString(
           key,
@@ -287,6 +325,25 @@ export function prepareMetronomeSounds(voice?: MetronomeVoice) {
   }
 }
 
+export function prepareStandaloneDrumLoop(
+  settings: MetronomeSettings,
+  beatMs: number,
+  beats: number,
+  signal: AbortSignal
+) {
+  return prepareYamahaGrooveWave(
+    signal,
+    settings.groove,
+    beatMs,
+    false,
+    performanceAudio.drumGrooveLoopSupported
+      ? undefined
+      : { offset: 0, beatsPerBar: beats, barPhase: 0, accent: settings.accent },
+    settings.meter,
+    beats
+  );
+}
+
 function playMetronomeSound(
   kind: number,
   volume: number,
@@ -299,7 +356,7 @@ function playMetronomeSound(
     : controller.standalone
       ? 0
       : null;
-  if (sound === "click" && controller.guitarMix && voice === 6) {
+  if (sound === "click" && voice === 6) {
     if (volume > 0 || vibration) {
       // Refresh this short PCM click so chord cache eviction never skips a beat.
       const key = prepareWood(kind, undefined, true);
@@ -339,26 +396,43 @@ export function playMetronomePulse(
   pulse: number,
   beats: number,
   voice: MetronomeVoice,
-  beatMs = 60_000 / settings.bpm,
-  latenessMs = 0
+  beatMs = metronomeBeatMs(settings),
+  latenessMs = 0,
+  meter: PlaybackMeter = settings.meter
 ) {
+  const division = metronomeDivision(settings);
+  const main = pulse % division === 0;
   if (activeVoice && activeVoice !== voice) stopMetronomeSounds(activeVoice);
   clearDrumTimers();
   activeVoice = voice;
-  const division = metronomeDivision(settings);
-  const main = pulse % division === 0;
   const first = pulse % (beats * division) === 0;
   const kind = main ? (settings.accent && first ? 2 : 1) : 0;
   if (settings.sound === "drums") {
-    playDrumPulse(settings, pulse, kind, beats, voice, beatMs, latenessMs);
+    playDrumPulse(
+      settings,
+      pulse,
+      kind,
+      beats,
+      voice,
+      beatMs,
+      latenessMs,
+      meter
+    );
     return;
   }
   stopNativeDrums();
   stopLegacyLoop();
   grooveStart = undefined;
+  const customAccents = settings.accentBeats !== undefined;
+  const beat = Math.floor(pulse / division) % beats;
+  const accentBeats = metronomeAccentBeats(settings);
+  const accented =
+    settings.accent && accentBeats.some((number) => number === beat + 1);
   playMetronomeSound(
-    kind,
-    settings.volume,
+    customAccents ? (accented ? 2 : 1) : kind,
+    customAccents && settings.accent && accentBeats.length > 0 && !accented
+      ? settings.volume * 0.72
+      : settings.volume,
     settings.sound,
     settings.vibration && main,
     voice
@@ -375,14 +449,24 @@ export function startFreePlayMetronome(
   origin: number,
   downbeat: boolean,
   voice: MetronomeVoice,
-  now: () => number
+  now: () => number,
+  meter: PlaybackMeter = settings.meter
 ) {
+  if (freePlayRun) stopMetronomeSounds(freePlayRun.voice);
   if (activeVoice && activeVoice !== voice) stopMetronomeSounds(activeVoice);
   activeVoice = voice;
   const division = metronomeDivision(settings);
   const interval = beatMs / division;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  const run = {
+    voice,
+    cancel: () => {
+      stopped = true;
+      clearTimeout(timer);
+    }
+  };
+  freePlayRun = run;
   const nextPulse = () =>
     Math.max(0, Math.floor((now() - origin) / interval) + 1);
   const delay = (pulse: number) =>
@@ -396,7 +480,7 @@ export function startFreePlayMetronome(
         const due = Math.floor(elapsed / interval);
         const late = elapsed - due * interval;
         if (due >= pulse && late <= Math.min(100, interval / 2))
-          playMetronomePulse(settings, due, beats, voice, beatMs, late);
+          playMetronomePulse(settings, due, beats, voice, beatMs, late, meter);
         scheduleFallback();
       },
       Math.max(1, Math.ceil(delay(pulse)))
@@ -406,11 +490,13 @@ export function startFreePlayMetronome(
   const audible =
     settings.volume > 0 || settings.vibration || settings.sound === "drums";
   if (downbeat && audible)
-    playMetronomePulse(settings, 0, beats, voice, beatMs);
+    playMetronomePulse(settings, 0, beats, voice, beatMs, 0, meter);
   if (
     performanceAudio.guitarClickSupported &&
     performanceAudio.hasMetronomeVoice &&
-    settings.sound !== "drums"
+    settings.sound !== "drums" &&
+    // The native clock can accent only the first beat.
+    settings.accentBeats === undefined
   ) {
     if (settings.volume > 0 || settings.vibration) {
       const keys = woodKeys.map((_, kind) =>
@@ -453,14 +539,15 @@ export function startFreePlayMetronome(
     }
   } else if (audible) scheduleFallback();
   return () => {
-    if (stopped) return;
-    stopped = true;
-    clearTimeout(timer);
-    stopMetronomeSounds(voice);
+    if (freePlayRun === run) stopMetronomeSounds(voice);
   };
 }
 
 export function stopMetronomeSounds(voice: MetronomeVoice) {
+  if (freePlayRun?.voice === voice) {
+    freePlayRun.cancel();
+    freePlayRun = undefined;
+  }
   if (activeVoice !== voice) return;
   activeVoice = undefined;
   if (guitarClickOwner === voice) {

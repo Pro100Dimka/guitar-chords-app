@@ -71,6 +71,12 @@ const pitchAccidentals = [
 ] as const;
 const MARK_KEY_WIDTH = 54;
 const MARK_KEY_GAP = 4;
+const digitDirections: Partial<Record<number, TablatureDirection>> = {
+  2: "up",
+  4: "left",
+  6: "right",
+  8: "down"
+};
 const directionControls = {
   left: { icon: "chevron-left", label: "TabPreviousPosition" },
   right: { icon: "chevron-right", label: "TabNextPosition" },
@@ -447,6 +453,12 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
         ) : mode === "frets" ? (
           <View style={styles.grid}>
             {keys.map((key) => {
+              const direction =
+                typeof key === "number" ? digitDirections[key] : undefined;
+              const fretHold =
+                typeof key === "number"
+                  ? hold(key, () => onPrepareFret(key))
+                  : undefined;
               const unavailable =
                 disabled ||
                 (key === "delete" && !canDelete) ||
@@ -462,8 +474,16 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                   }
                   accessibilityState={{ disabled: unavailable }}
                   disabled={unavailable}
-                  {...(typeof key === "number" &&
-                    hold(key, () => onPrepareFret(key)))}
+                  {...fretHold}
+                  onLongPress={
+                    direction
+                      ? () => {
+                          fretHold?.onPressOut();
+                          if (!navigationDisabled[direction])
+                            onNavigate(direction);
+                        }
+                      : undefined
+                  }
                   onPress={() =>
                     key === "next" ? onNavigate("right") : onKey(key)
                   }
@@ -474,7 +494,17 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                   ]}
                 >
                   {typeof key === "number" ? (
-                    <Text style={styles.digit}>{key}</Text>
+                    <>
+                      <Text style={styles.digit}>{key}</Text>
+                      {direction && (
+                        <MaterialCommunityIcons
+                          name={directionControls[direction].icon}
+                          size={15}
+                          color={palette.playPanel.highlight}
+                          style={styles.digitArrow}
+                        />
+                      )}
+                    </>
                   ) : (
                     <MaterialCommunityIcons
                       name={
@@ -602,6 +632,7 @@ const styles = StyleSheet.create({
     borderColor: palette.glass.accent
   },
   disabled: { opacity: 0.4 },
+  digitArrow: { position: "absolute", right: 8 },
   digit: {
     fontSize: 20,
     color: palette.glass.ink,

@@ -41,7 +41,7 @@ import {
 } from "../src/components/library-files";
 import { deleteItem } from "../src/components/database/crud";
 import { performanceAudio } from "../src/components/performance-audio";
-import { usePreferences } from "../src/components/preferences";
+import { flushPreferences, usePreferences } from "../src/components/preferences";
 jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
@@ -348,6 +348,40 @@ test("recordings remain accessible until the owner explicitly deletes both", asy
   expect(done).toHaveBeenCalledTimes(1);
   expect(usePreferences.getState().songs[7]).toBeUndefined();
 });
+test("deleting a recording file does not block unrelated preference writes", async () => {
+  const takes = [{ path: "song-7-123.m4a", bytes: 100, date: 123 }];
+  jest.mocked(performanceAudio.list).mockResolvedValue(takes);
+  let finishRemoval!: (removed: boolean) => void;
+  jest.mocked(performanceAudio.remove).mockReturnValue(
+    new Promise((resolve) => {
+      finishRemoval = resolve;
+    })
+  );
+  const done = jest.fn();
+  try {
+    requestSongDeletion(7, done, jest.fn());
+    await pressAlert("Delete");
+    await pressAlert("DeleteSongAndRecordings");
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.remove).toHaveBeenCalledWith(takes[0].path);
+
+    usePreferences.getState().updateSong(8, { tempo: 127 });
+    await flushPreferences();
+    expect(await getAllItems({ tableName: "settings" })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "song:8:0",
+          value: expect.stringContaining('"tempo":127')
+        })
+      ])
+    );
+  } finally {
+    jest.mocked(performanceAudio.list).mockResolvedValue([]);
+    finishRemoval(true);
+    await finishPendingRecordingDeletions();
+  }
+});
+
 test("recording read failures preserve the song and post-commit file failures retain a cleanup journal", async () => {
   jest
     .mocked(performanceAudio.list)
@@ -464,7 +498,7 @@ test("a failed database deletion never destroys any recorded take", async () => 
   expect(performanceAudio.remove).not.toHaveBeenCalled();
 });
 
-test("post-commit cleanup retries remaining files without deleting the first take twice", async () => {
+test("a failed first take does not block cleanup of other takes from the same song", async () => {
   const files = new Map(
     [1, 2].map((i) => [
       `/OLD/Documents/performances/song-7-${i}.m4a`,
@@ -480,7 +514,7 @@ test("post-commit cleanup retries remaining files without deleting the first tak
     .mocked(performanceAudio.list)
     .mockImplementation(async () => [...files.values()]);
   jest.mocked(performanceAudio.remove).mockImplementation(async (path) => {
-    if (path.endsWith("-2.m4a") && fail) return false;
+    if (path.endsWith("-1.m4a") && fail) throw new Error("File busy");
     return files.delete(path);
   });
   const done = jest.fn();
@@ -489,6 +523,7 @@ test("post-commit cleanup retries remaining files without deleting the first tak
   await pressAlert("DeleteSongAndRecordings");
   expect(done).toHaveBeenCalledTimes(1);
   expect(files.size).toBe(1);
+  expect([...files.keys()][0]).toMatch(/-1\.m4a$/);
   expect(await getAllItems({ tableName: "settings" })).toEqual(
     expect.arrayContaining([
       {
@@ -503,7 +538,7 @@ test("post-commit cleanup retries remaining files without deleting the first tak
   expect(
     jest
       .mocked(performanceAudio.remove)
-      .mock.calls.filter(([path]) => path.endsWith("-1.m4a"))
+      .mock.calls.filter(([path]) => path.endsWith("-2.m4a"))
   ).toHaveLength(1);
 });
 

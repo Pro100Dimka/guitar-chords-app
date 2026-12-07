@@ -16,6 +16,8 @@ const HOP: usize = 1024;
 const CONTEXT_RADIUS: usize = 6;
 const ENVELOPE_HOP: usize = 256;
 const NOTE_BLOCK: usize = 4096;
+const LOW_GUITAR_MIDI: usize = 40;
+const LOW_GUITAR_PITCHES: usize = 8;
 // The native model emits one observation per 256 source samples. Actual frame
 // times come from NoteFrame; this nominal step only sizes local evidence windows.
 const NOTE_STEP: f64 = 256.0 / 22_050.0;
@@ -48,6 +50,7 @@ struct Feature {
     bass: [f32; 12],
     rms: f32,
     tonal: f32,
+    low_guitar: [(f32, f32); LOW_GUITAR_PITCHES],
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +69,7 @@ pub struct Analysis {
     pub tempo: Option<f64>,
     pub note_events: NoteEvents,
     pub transients: Vec<f64>,
+    low_octave_support: Vec<(f64, usize)>,
 }
 
 impl Analysis {
@@ -128,7 +132,18 @@ impl Analysis {
             }
             let _ = write!(out, "{time:.6}");
         }
-        out.push_str("]}");
+        out.push(']');
+        if !self.low_octave_support.is_empty() {
+            out.push_str(",\"lowOctaveSupport\":[");
+            for (i, (start, midi)) in self.low_octave_support.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "[{start:.6},{midi}]");
+            }
+            out.push(']');
+        }
+        out.push('}');
         out
     }
 }
@@ -337,11 +352,27 @@ impl ChordAnalyzer {
             }
             let width = (last - first) as f32;
             let flatness = (logarithm / width).exp() / (energy / width).max(1e-12);
+            let power_at = |midi: usize| {
+                let hz = 440.0 * 2.0_f32.powf((midi as f32 - 69.0) / 12.0);
+                let bin = hz * WINDOW as f32 / SAMPLE_RATE as f32;
+                let lower = bin.floor() as usize;
+                let fraction = bin.fract();
+                spectrum[lower].norm_sqr() * (1.0 - fraction)
+                    + spectrum[lower + 1].norm_sqr() * fraction
+            };
+            let low_guitar = std::array::from_fn(|index| {
+                let midi = LOW_GUITAR_MIDI + index;
+                (
+                    power_at(midi),
+                    power_at(midi - 1).max(power_at(midi + 1)),
+                )
+            });
             self.frames.push(Feature {
                 chroma: [0.0; 12],
                 bass: [0.0; 12],
                 rms,
                 tonal: (1.0 - flatness).clamp(0.0, 1.0),
+                low_guitar,
             });
             offset += HOP;
         }
@@ -418,6 +449,7 @@ impl ChordAnalyzer {
         // Neither its events nor any inferred playing style affect chord labels.
         let mut note_events = note_events::decode(&self.notes, duration);
         trim_notes_at_silence(&mut note_events, &self.envelope);
+        let low_octave_support = low_octave_support(&self.frames, &note_events.events);
         let recognized: f64 = segments
             .iter()
             .filter(|s| s.chord != "N")
@@ -428,6 +460,7 @@ impl ChordAnalyzer {
             duration,
             segments,
             note_events,
+            low_octave_support,
             transients: if musical {
                 strum_transients(&self.transient_envelope, &self.envelope)
             } else {
@@ -445,6 +478,33 @@ impl ChordAnalyzer {
             },
         })
     }
+}
+
+// The model can hear the second harmonic without emitting its fundamental.
+// Export only newly rising, locally resolved fundamentals below model notes.
+fn low_octave_support(
+    frames: &[Feature],
+    notes: &[note_events::NoteEvent],
+) -> Vec<(f64, usize)> {
+    let frame_at = |time: f64| (time * SAMPLE_RATE as f64 / HOP as f64).round() as usize;
+    notes
+        .iter()
+        .filter_map(|note| {
+            let midi = note.midi.checked_sub(12)?;
+            let band = midi.checked_sub(LOW_GUITAR_MIDI)?;
+            if band >= LOW_GUITAR_PITCHES || note.onset_evidence < 0.5 || note.start < 0.2 {
+                return None;
+            }
+            let before = frames.get(frame_at(note.start - 0.15))?.low_guitar[band].0;
+            let supporting = [0.095, 0.16, 0.22].iter().filter(|&&delta| {
+                frames.get(frame_at(note.start + delta)).is_some_and(|frame| {
+                    let (power, neighbor) = frame.low_guitar[band];
+                    power >= 4.0 && power >= 3.0 * neighbor && power >= 9.0 * before
+                })
+            }).count();
+            (supporting >= 2).then_some((note.start, midi))
+        })
+        .collect()
 }
 
 fn treble_weight(midi: usize) -> f32 {
@@ -1550,6 +1610,7 @@ mod tests {
     fn analysis_json_preserves_chord_fields_and_exposes_note_event_coverage() {
         let result = Analysis {
             transients: vec![0.25],
+            low_octave_support: Vec::new(),
             duration: 1.0,
             segments: vec![Segment {
                 start: 0.0,

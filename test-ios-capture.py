@@ -34,6 +34,7 @@ enum Route {
     static func reset() {
         hardware = valid; tap = valid; available = true; active = false
         failActivation = false; failStart = false; taps = 0; removals = 0; starts = 0
+        try! CaptureSession.shared.setAllowHapticsAndSystemSoundsDuringRecording(false)
     }
 }
 final class CaptureSession {
@@ -48,6 +49,10 @@ final class CaptureSession {
     static let shared = CaptureSession()
     static func sharedInstance() -> CaptureSession { shared }
     var isInputAvailable: Bool { Route.available }
+    private(set) var allowHapticsAndSystemSoundsDuringRecording = false
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ allowed: Bool) throws {
+        allowHapticsAndSystemSoundsDuringRecording = allowed
+    }
     func setCategory(_ category: Category, mode: Mode, options: Options) throws {}
     func setActive(_ active: Bool, options: Options = []) throws {
         if active && Route.failActivation { Route.active = true; throw NSError(domain: "route", code: 1) }
@@ -80,6 +85,7 @@ final class CaptureProbe {
     var sampleRate = 44100.0
     var audioEngine: CaptureEngine?, inputNode: CaptureInput?
     var isRecording = false, tapInstalled = false
+    private var restoreRecordingHaptics = false
     let processingLock = NSLock()
     let targetNotes: [Int] = []
     func resetPitch() {}
@@ -134,11 +140,13 @@ for activation in [true, false] {
 Route.reset()
 let recovery = CaptureProbe()
 recovery.startRecording()
+precondition(CaptureSession.shared.allowHapticsAndSystemSoundsDuringRecording)
 recovery.restartRecording({ precondition(($0 as? Bool) == true) }, rejecter: { _, _, _ in preconditionFailure() })
 precondition(Route.removals == 1 && Route.taps == 2 && Route.starts == 2)
 Route.available = false
 recovery.restartRecording({ precondition(($0 as? Bool) == false) }, rejecter: { _, _, _ in preconditionFailure() })
 assertStopped(recovery)
+precondition(!CaptureSession.shared.allowHapticsAndSystemSoundsDuringRecording)
 print("Production Swift capture methods passed unavailable/invalid routes, acknowledged recovery, repeated start/stop, activation failure and engine failure using route fixtures.")
 print("No physical microphone, full iOS app or real AVAudioSession integration was tested.")
 '''

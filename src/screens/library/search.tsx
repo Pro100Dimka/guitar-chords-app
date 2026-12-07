@@ -41,8 +41,9 @@ const SearchBar = ({
           autoCorrect={false}
           autoCapitalize="none"
           returnKeyType="search"
-          onSubmitEditing={() => {
-            setFilters(query.trim());
+          onSubmitEditing={({ nativeEvent: { text } }) => {
+            setQuery(text);
+            setFilters(text.trim());
             Keyboard.dismiss();
           }}
         />

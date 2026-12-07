@@ -1,5 +1,9 @@
 import { emptyTablature } from "../src/components/tablature";
-import { indexStaffRows } from "../src/screens/play/tablature-rows";
+import {
+  indexStaffRows,
+  staffNotes,
+  staffRests
+} from "../src/screens/play/tablature-rows";
 
 test("off-grid chords, rests and blank positions keep their place when bars split or share a row", () => {
   const tab = {
@@ -37,4 +41,21 @@ test("the smallest supported duration allows direct access to the last row of a 
     expect(rows.atTick(row.end - 1 / 960)).toBe(i);
   }
   expect(rows.get(rows.count - 1).end).toBe(256 * 96);
+});
+
+test("a row carries only the most recent ringing note per string and overlapping rests", () => {
+  const notes = [
+    { string: 0, fret: 4, tick: 0, duration: 192 },
+    { string: 1, fret: 5, tick: 24, duration: 120 },
+    { string: 0, fret: 7, tick: 72, duration: 12 },
+    { string: 0, fret: 5, tick: 96, duration: 24 },
+    { string: 0, fret: 6, tick: 192, duration: 24 }
+  ];
+  expect(staffNotes(notes, 96, 192)).toEqual([notes[1], notes[3]]);
+  const rests = [
+    { tick: 72, duration: 24 },
+    { tick: 96, duration: 24 },
+    { tick: 144, duration: 48 }
+  ];
+  expect(staffRests(rests, 108, 144)).toEqual([rests[1]]);
 });

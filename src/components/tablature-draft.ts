@@ -15,8 +15,12 @@ export interface TablatureDraft {
 
 const PREFIX = "tablature-draft:";
 const CHUNK_SIZE = 65536;
-const MAX_CHUNKS = 16;
+const CHUNKS_PER_INSERT = 4;
+// The draft holds two scores, each with up to four tracks and expressive notes.
+// Limit individual SQLite rows separately from the full document.
+const MAX_CHUNKS = 1024;
 const MAX_DRAFT_LENGTH = CHUNK_SIZE * MAX_CHUNKS;
+const MAX_LEGACY_TITLE_LENGTH = CHUNK_SIZE * 16;
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const invalid = () => new Error("TabDraftInvalid");
@@ -39,7 +43,7 @@ function normalizeDraft(value: unknown): TablatureDraft {
       !song.title.trim() ||
       // This is an existing song's label, not a new title input. Legacy
       // libraries may exceed today's creation limit; retain their draft too.
-      song.title.length > MAX_DRAFT_LENGTH
+      song.title.length > MAX_LEGACY_TITLE_LENGTH
     )
       throw invalid();
     link = { id: song.id, title: song.title };
@@ -174,12 +178,20 @@ export async function writeTablatureDraft(
                 })
               ]
             );
-            chunks.forEach((chunk, part) =>
+            for (
+              let first = 0;
+              first < chunks.length;
+              first += CHUNKS_PER_INSERT
+            ) {
+              const batch = chunks.slice(first, first + CHUNKS_PER_INSERT);
               tx.executeSql(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                [`${PREFIX}${part}`, chunk]
-              )
-            );
+                `INSERT OR REPLACE INTO settings (key, value) VALUES ${batch.map(() => "(?, ?)").join(", ")}`,
+                batch.flatMap((chunk, index) => [
+                  `${PREFIX}${first + index}`,
+                  chunk
+                ])
+              );
+            }
           },
           reject,
           resolve

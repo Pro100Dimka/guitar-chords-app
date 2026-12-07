@@ -4,7 +4,7 @@ export function wrapSongLines(
   columns: number
 ): string[][] {
   const width = Math.max(8, Math.floor(columns));
-  const length = Math.max(0, ...lines.map((line) => line.length));
+  const length = Math.max(0, ...lines.map((line) => line.trimEnd().length));
   const chunks: string[][] = [];
   const lyric = lines.at(-1) ?? "";
   const chordRows =
@@ -38,8 +38,47 @@ export function wrapSongLines(
       }
     }
     if (end <= start) end = Math.min(length, start + width);
-    chunks.push(lines.map((line) => line.slice(start, end).trimEnd()));
+    const chunk = lines.map((line) => line.slice(start, end).trimEnd());
+    const leading = chunk.reduce(
+      (offset, line) =>
+        line ? Math.min(offset, line.length - line.trimStart().length) : offset,
+      Infinity
+    );
+    if (Number.isFinite(leading))
+      chunks.push(
+        leading === 0 ? chunk : chunk.map((line) => line.slice(leading))
+      );
     start = end;
   }
   return chunks.length ? chunks : [lines.map(() => "")];
+}
+
+/** Replace colliding vertical chord labels with their playback order. */
+export function compactStackedChords(
+  rows: readonly string[],
+  columns: number
+): string[] | undefined {
+  if (rows.filter(Boolean).length < 2) return;
+  const tokens = rows.flatMap((row) =>
+    Array.from(row.matchAll(/\S+/g), (match) => ({
+      text: match[0],
+      start: match.index!,
+      end: match.index! + match[0].length
+    }))
+  );
+  const positions = [...tokens].sort((left, right) => left.start - right.start);
+  if (
+    !positions.some(
+      (token, index) => index > 0 && token.start < positions[index - 1].end
+    )
+  )
+    return;
+  const parts = tokens.flatMap(({ text }, index) =>
+    index === 0 ? [text] : ["/", text]
+  );
+  const indent = Math.min(
+    positions[0].start,
+    Math.max(0, columns - parts.join("").length)
+  );
+  return indent ? [" ".repeat(indent), ...parts] : parts;
 }

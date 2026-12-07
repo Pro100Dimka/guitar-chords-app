@@ -9,6 +9,7 @@ RCT_EXTERN_METHOD(cancel:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRej
 
 @interface RCT_EXTERN_MODULE(LocalMusicPicker, NSObject)
 RCT_EXTERN_METHOD(pickSong:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(pickSongForAnalysis:(BOOL)uploadAudio resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(transcriptionClip:(NSString *)token start:(NSNumber *)start resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(cancelSelection)
 RCT_EXTERN_METHOD(releaseSong:(NSString *)token)

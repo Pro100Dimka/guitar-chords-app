@@ -663,6 +663,7 @@ function* anchoredRowsWork(parsed: AnchoredLine): ParserWork<string[]> {
 type SongEditorState = {
   text: string;
   groups: { start: number; end: number }[];
+  sectionMarkers?: { start: number; end: number; source: string }[];
 };
 type EditorCache = {
   folded: Map<string, string | null>;
@@ -677,12 +678,27 @@ type EditorCache = {
 const editorCaches = new WeakMap<SongEditorState, EditorCache>();
 
 // Only rows expanded by the editor may be folded back into inline chord anchors.
-export function createSongEditorState(content: string): SongEditorState {
+export function createSongEditorState(
+  content: string,
+  readableSections = false
+): SongEditorState {
   const normalized = expandTabs(content);
   if (normalized.includes("\t")) return { text: content, groups: [] };
   let text = "";
-  const groups: { start: number; end: number }[] = [];
+  const groups: SongEditorState["groups"] = [];
+  const sectionMarkers: NonNullable<SongEditorState["sectionMarkers"]> = [];
   for (const line of normalized.split("\n")) {
+    const heading = readableSections ? chordProSectionHeading(line) : undefined;
+    if (heading !== undefined) {
+      const display = heading === null ? "" : `[${heading}]`;
+      sectionMarkers.push({
+        start: text.length,
+        end: text.length + display.length,
+        source: line
+      });
+      text += display + "\n";
+      continue;
+    }
     const display = chordsAboveLyrics(line);
     if (text.length + display.length > 200000)
       return { text: content, groups: [] };
@@ -694,7 +710,11 @@ export function createSongEditorState(content: string): SongEditorState {
       });
     text += display + "\n";
   }
-  return { text: text.slice(0, -1), groups };
+  return {
+    text: text.slice(0, -1),
+    groups,
+    ...(sectionMarkers.length ? { sectionMarkers } : {})
+  };
 }
 
 export function songContentFromEditor(
@@ -738,6 +758,21 @@ export function songContentFromEditor(
     else if (prefix >= start && oldEnd <= end && rowDelta === 0)
       groups.push({ start, end: end + delta });
   }
+  state.sectionMarkers = state.sectionMarkers?.flatMap((marker) => {
+    if (
+      oldEnd <= marker.start &&
+      (prefix < marker.start || inserted.includes("\n"))
+    )
+      return [
+        { ...marker, start: marker.start + delta, end: marker.end + delta }
+      ];
+    if (
+      prefix > marker.end ||
+      (prefix === marker.end && inserted.startsWith("\n"))
+    )
+      return [marker];
+    return [];
+  });
   state.groups = groups;
   state.text = edited;
   const nextCache: EditorCache | undefined =
@@ -752,6 +787,20 @@ export function songContentFromEditor(
   const cache = nextCache ? editorCaches.get(state) : undefined;
   const rowAnchors = new Map<string, AnchoredLine["anchors"] | null>();
   const parts: string[] = [];
+  const markers = state.sectionMarkers ?? [];
+  let nextMarker = 0;
+  const originalSlice = (start: number, end: number, includeEnd = false) => {
+    let text = "";
+    while (nextMarker < markers.length) {
+      const marker = markers[nextMarker];
+      if (marker.start > end || (!includeEnd && marker.start === end)) break;
+      nextMarker++;
+      if (marker.start < start || marker.end > end) continue;
+      text += edited.slice(start, marker.start) + marker.source;
+      start = marker.end;
+    }
+    return text + edited.slice(start, end);
+  };
   let previousEnd = 0;
   for (const { start, end } of state.groups) {
     if ((start > 0 && edited[start - 1] !== "\n") || edited[end - 1] !== "\n")
@@ -794,10 +843,10 @@ export function songContentFromEditor(
     }
     nextCache?.folded.set(group, folded);
     if (folded === null) continue;
-    parts.push(edited.slice(previousEnd, start), folded);
+    parts.push(originalSlice(previousEnd, start), folded);
     previousEnd = lyricEnd;
   }
-  parts.push(edited.slice(previousEnd));
+  parts.push(originalSlice(previousEnd, edited.length, true));
   const content = transposeContent(parts.join(""), 0, cache, nextCache);
   if (nextCache) editorCaches.set(state, nextCache);
   else editorCaches.delete(state);
@@ -935,10 +984,11 @@ export function songPlaybackLines(text: string) {
 }
 
 export function songPlaybackChunks(chunks: readonly (readonly string[])[]) {
-  // Stacked chord rows share one lyric line. Playback crosses all rows in
-  // the first visible chunk before moving to the next wrapped chunk.
-  return chunks.flatMap((lines, index) =>
-    lines.flatMap((line) => songChordSequence(line).map(() => index))
+  // Wrapping changes the layout. Playback still reads each source row in order.
+  return (chunks[0] ?? []).flatMap((_, row) =>
+    chunks.flatMap((lines, chunk) =>
+      songChordSequence(lines[row] ?? "").map(() => chunk)
+    )
   );
 }
 
@@ -988,27 +1038,34 @@ export function timedSongContent(content: string, score?: Tablature) {
     .join("\n");
 }
 
+export function chordProSectionHeading(
+  line: string
+): string | null | undefined {
+  if (/^\s*\{(?:end_of_(?:verse|chorus|bridge)|eov|eoc|eob)\}\s*$/i.test(line))
+    return null;
+  const directive =
+    /^\{(start_of_verse|start_of_chorus|start_of_bridge|sov|soc|sob)(?::\s*([^{}]+))?\}$/i.exec(
+      line.trim()
+    );
+  if (directive)
+    return (
+      directive[2]?.trim() || chordProSectionTitles[directive[1].toLowerCase()]
+    );
+}
+
 export function songSections(content: string) {
   const sections = [{ id: "", title: "", content: "" }];
   for (const line of content.split(/\r?\n/)) {
-    if (
-      /^\s*\{(?:end_of_(?:verse|chorus|bridge)|eov|eoc|eob)\}\s*$/i.test(line)
-    ) {
+    const directive = chordProSectionHeading(line);
+    if (directive === null) {
       sections.push({ id: "", title: "", content: "" });
       continue;
     }
-    const directive = line
-      .trim()
-      .match(
-        /^\{(start_of_verse|start_of_chorus|start_of_bridge|sov|soc|sob)(?::\s*([^{}]+))?\}$/i
-      );
     const bracket = line.match(sectionPattern)?.[0];
     const plain = sectionHeading.exec(line.trim());
-    const heading = directive
-      ? (directive[2] ?? chordProSectionTitles[directive[1].toLowerCase()])
-      : bracket && line.trimStart().startsWith(bracket)
-        ? bracket
-        : plain?.[1];
+    const heading =
+      directive ??
+      (bracket && line.trimStart().startsWith(bracket) ? bracket : plain?.[1]);
     if (heading && heading.length <= 100) {
       const title = heading.replace(/^[\[{]|[\]}:]$/g, "").trim();
       sections.push({

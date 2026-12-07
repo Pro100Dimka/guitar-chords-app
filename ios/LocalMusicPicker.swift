@@ -16,6 +16,8 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     var exporter: AVAssetExportSession?
     var timeout: DispatchWorkItem?
     var output: URL?
+    var analysisOutput: URL?
+    var needsUploadCopy = true
     var preparing = false
     var owner: String?
     private let lock = NSLock()
@@ -43,6 +45,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
   private weak var picker: MPMediaPickerController?
   private var files: [String: URL] = [:]
   private var originals: [String: URL] = [:]
+  private var analysisFiles: [String: URL] = [:]
   private var clips: [String: [URL]] = [:]
   private var invalidated = false
   private let preparations: OperationQueue = {
@@ -53,9 +56,18 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
   }()
 
   @objc func pickSong(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    beginSelection(uploadAudio: true, resolve: resolve, reject: reject)
+  }
+
+  @objc func pickSongForAnalysis(_ uploadAudio: Bool, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    beginSelection(uploadAudio: uploadAudio, resolve: resolve, reject: reject)
+  }
+
+  private func beginSelection(uploadAudio: Bool, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
     guard !invalidated else { reject("AnalysisUnsupported", "Module unavailable", nil); return }
     guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Selection already active", nil); return }
     let request = Request(resolve, reject)
+    request.needsUploadCopy = uploadAudio
     current = request
     let present = { [weak self, weak request] in
       DispatchQueue.main.async {
@@ -118,11 +130,16 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     let artist = item.artist ?? ""
     let token = UUID().uuidString
     let output = FileManager.default.temporaryDirectory.appendingPathComponent("freetune-chords-\(token).m4a")
-    export(request, source: source, output: output) { [weak self] in
+    export(request, source: source, output: output) { [weak self] prepared, analysis in
       guard let self = self else { return }
-      self.files[token] = output
+      self.files[token] = prepared
       self.originals[token] = source
-      request.resolve(["token": token, "uri": output.absoluteString, "title": title, "artist": artist])
+      var selection = ["token": token, "uri": prepared.absoluteString, "title": title, "artist": artist]
+      if let analysis = analysis {
+        self.analysisFiles[token] = analysis
+        selection["analysisUri"] = analysis.absoluteString
+      }
+      request.resolve(selection)
     }
   }
 
@@ -221,8 +238,74 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     try request.check()
   }
 
-  private func export(_ request: Request, source: URL, output: URL, onSuccess: @escaping () -> Void) {
+  // Keep stereo and the original sample rate for chord analysis. The compact
+  // AAC copy is still available for the existing opt-in lyrics upload.
+  private static func prepareAnalysisAudio(_ source: URL, output: URL, request: Request) throws {
+    try request.check()
+    let asset = AVURLAsset(url: source)
+    guard let track = asset.tracks(withMediaType: .audio).first else {
+      throw NSError(domain: "AudioDecodeFailed", code: 1)
+    }
+    let reader = try AVAssetReader(asset: asset)
+    try request.attach(reader)
+    defer { reader.cancelReading() }
+    let audio = AVAssetReaderTrackOutput(track: track, outputSettings: [
+      AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+      AVLinearPCMIsNonInterleaved: false
+    ])
+    audio.alwaysCopiesSampleData = false
+    guard reader.canAdd(audio) else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    reader.add(audio)
+    guard reader.startReading() else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
+    var file: AVAudioFile?
+    var writtenFrames: AVAudioFramePosition = 0
+    while let sample = audio.copyNextSampleBuffer() {
+      try request.check()
+      guard let description = CMSampleBufferGetFormatDescription(sample),
+            let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description),
+            stream.pointee.mFormatID == kAudioFormatLinearPCM,
+            stream.pointee.mBitsPerChannel == 32,
+            let format = AVAudioFormat(streamDescription: stream),
+            format.commonFormat == .pcmFormatFloat32, format.isInterleaved,
+            let block = CMSampleBufferGetDataBuffer(sample) else {
+        throw NSError(domain: "UnsupportedPcmFormat", code: 1)
+      }
+      let frames = CMSampleBufferGetNumSamples(sample)
+      guard frames > 0 else { continue }
+      if file == nil {
+        file = try AVAudioFile(forWriting: output, settings: format.settings,
+                               commonFormat: .pcmFormatFloat32, interleaved: true)
+      }
+      guard let file = file, file.processingFormat.channelCount == format.channelCount,
+            file.processingFormat.sampleRate == format.sampleRate,
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(frames)) else {
+        throw NSError(domain: "UnsupportedPcmFormat", code: 1)
+      }
+      writtenFrames += AVAudioFramePosition(frames)
+      guard Double(writtenFrames) <= format.sampleRate * 900 else {
+        throw NSError(domain: "AudioTooLong", code: 1)
+      }
+      buffer.frameLength = AVAudioFrameCount(frames)
+      let storage = buffer.mutableAudioBufferList.pointee.mBuffers
+      let count = frames * Int(stream.pointee.mBytesPerFrame)
+      guard count == CMBlockBufferGetDataLength(block), count <= Int(storage.mDataByteSize),
+            let destination = storage.mData,
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count, destination: destination) == kCMBlockBufferNoErr else {
+        throw NSError(domain: "AudioDecodeFailed", code: 1)
+      }
+      try file.write(from: buffer)
+    }
+    try request.check()
+    guard reader.status == .completed, writtenFrames > 0 else {
+      throw NSError(domain: "AudioDecodeFailed", code: 1)
+    }
+  }
+
+  private func export(_ request: Request, source: URL, output: URL, onSuccess: @escaping (URL, URL?) -> Void) {
     request.output = output
+    let analysis = output.deletingPathExtension().appendingPathExtension("caf")
+    request.analysisOutput = analysis
     let timeout = DispatchWorkItem { [weak self, weak request] in
       guard let self = self, let request = request else { return }
       self.fail(request, "FileReadTimeout")
@@ -231,10 +314,28 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
     // Metadata loading and export preparation must not stall the picker/main thread.
     preparations.addOperation { [weak self, weak request] in
-      guard request != nil else { return }
-      let exporter = AVAssetExportSession(asset: AVURLAsset(url: source), presetName: AVAssetExportPresetAppleM4A)
-      DispatchQueue.main.async {
-        guard let self = self, let request = request, self.current === request else { return }
+      guard let request = request else { return }
+      var prepared: URL?
+      do {
+        try Self.prepareAnalysisAudio(source, output: analysis, request: request)
+        prepared = analysis
+      } catch {
+        try? FileManager.default.removeItem(at: analysis)
+      }
+      let needsAAC = request.needsUploadCopy || prepared == nil
+      let exporter = needsAAC
+        ? AVAssetExportSession(asset: AVURLAsset(url: source), presetName: AVAssetExportPresetAppleM4A)
+        : nil
+      DispatchQueue.main.async { [prepared] in
+        guard let self = self, self.current === request else {
+          try? FileManager.default.removeItem(at: analysis); return
+        }
+        if !needsAAC, let prepared = prepared {
+          request.timeout?.cancel()
+          self.current = nil
+          onSuccess(prepared, nil)
+          return
+        }
         guard let exporter = exporter else { self.fail(request, "UnsupportedAudio"); return }
         request.exporter = exporter
         exporter.outputURL = output
@@ -248,7 +349,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
             guard exporter.status == .completed else { self.fail(request, "AudioDecodeFailed"); return }
             request.timeout?.cancel()
             self.current = nil
-            onSuccess()
+            onSuccess(output, prepared)
           }
         }
       }
@@ -262,6 +363,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     request.stop()
     request.exporter?.cancelExport()
     if let output = request.output { try? FileManager.default.removeItem(at: output) }
+    if let output = request.analysisOutput { try? FileManager.default.removeItem(at: output) }
     request.reject(code, code, nil)
   }
 
@@ -278,6 +380,7 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     // Tokens only: callers cannot supply a path to delete or touch the Music library.
     if let request = current, request.owner == token { fail(request, "Cancelled") }
     originals.removeValue(forKey: token)
+    if let output = analysisFiles.removeValue(forKey: token) { try? FileManager.default.removeItem(at: output) }
     for clip in clips.removeValue(forKey: token) ?? [] { try? FileManager.default.removeItem(at: clip) }
     if let output = files.removeValue(forKey: token) { try? FileManager.default.removeItem(at: output) }
   }

@@ -11,7 +11,8 @@ async function main() {
   } = require("../src/components/song-accompaniment.ts");
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
-  const { guitarEvidence, ...result } = JSON.parse(input);
+  const raw = JSON.parse(input);
+  const { guitarEvidence, guitarParts, ...result } = raw;
   const segments = recoverRecurringChordChanges(
     result,
     theoryChordDraft(result.segments, result.key ?? null),
@@ -45,6 +46,10 @@ async function main() {
       observedSegments: result.segments,
       segments,
       accompaniment,
+      ...(guitarParts && {
+        tablature: require("../src/components/recorded-guitar-tablature.ts")
+          .recordedGuitarScore(raw, result.duration, segments, accompaniment)
+      }),
       variant: guitarEvidence
         ? "theory accompaniment draft using isolated guitar"
         : "theory accompaniment draft"

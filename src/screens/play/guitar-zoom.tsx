@@ -7,6 +7,7 @@ import {
 } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
+import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import palette from "../../theme/palette";
 import { MIN_GUITAR_ZOOM } from "../tuner/guitar-layout";
@@ -82,37 +83,14 @@ export function GuitarZoom({
       ? (value - MIN_GUITAR_ZOOM) / (maximum - MIN_GUITAR_ZOOM)
       : 0;
   const thumb = inset + Math.max(0, width - inset * 2) * progress;
-  const step = (direction: number) => {
-    const next = clamp(value + direction * 0.05);
-    onChange(next);
-    onCommit(next);
-  };
-  const stepButton = (direction: number) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={t(direction > 0 ? "GuitarZoomIn" : "GuitarZoomOut")}
-      disabled={direction > 0 ? value >= maximum : value <= MIN_GUITAR_ZOOM}
-      onPress={() => step(direction)}
-      style={[
-        styles.step,
-        (direction > 0 ? value >= maximum : value <= MIN_GUITAR_ZOOM) &&
-          styles.disabled
-      ]}
-    >
-      <MaterialCommunityIcons
-        name={direction > 0 ? "plus" : "minus"}
-        size={24}
-        color={palette.finish.highlight}
-      />
-    </Pressable>
-  );
 
   return (
     <View
       style={[
         styles.row,
         compact && styles.compact,
-        vertical && styles.vertical
+        vertical && styles.vertical,
+        vertical && compact && styles.verticalCompact
       ]}
     >
       {!vertical && (
@@ -125,7 +103,23 @@ export function GuitarZoom({
           <Text style={styles.value}>{percent}%</Text>
         </View>
       )}
-      {vertical && stepButton(1)}
+      {vertical && compact && (
+        <View style={styles.zoomWheel}>
+          <ValueWheel
+            label={t("GuitarZoom")}
+            value={percent}
+            min={Math.round(MIN_GUITAR_ZOOM * 100)}
+            max={Math.round(maximum * 100)}
+            step={5}
+            unit="%"
+            onChange={(value) => {
+              const next = clamp(value / 100);
+              onChange(next);
+              onCommit(next);
+            }}
+          />
+        </View>
+      )}
       {!(vertical && compact) && (
         <View
           accessible
@@ -200,7 +194,6 @@ export function GuitarZoom({
           />
         </View>
       )}
-      {vertical && stepButton(-1)}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("GuitarZoomReset")}
@@ -271,13 +264,9 @@ const styles = StyleSheet.create({
     backgroundColor: palette.playPanel.accent
   },
   verticalReset: { position: "absolute", top: 6, minWidth: 44, minHeight: 48 },
-  step: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: "center",
-    justifyContent: "center"
-  },
+  verticalCompact: { flex: 0, paddingBottom: 6 },
+  zoomWheel: { width: 116, flexDirection: "row" },
+
   row: {
     minHeight: 48,
     flexDirection: "row",

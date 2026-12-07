@@ -10,6 +10,7 @@ import {
   View,
   useWindowDimensions
 } from "react-native";
+import { ValueWheel } from "../components/value-wheel";
 import Text from "../components/styled-text";
 import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
@@ -65,7 +66,11 @@ const Settings: React.FC = () => {
     try {
       await action(task.controller?.signal);
     } catch (error) {
-      if (operation.current === task && !fileCanceled(error))
+      if (
+        operation.current === task &&
+        !task.controller?.signal.aborted &&
+        !fileCanceled(error)
+      )
         Alert.alert(
           t("LibraryFileError"),
           t(
@@ -220,43 +225,17 @@ const Settings: React.FC = () => {
           ).map(([label, key, value]) => (
             <View key={key} style={[styles.settingRow, styles.rowDivider]}>
               <Text style={[styles.rowWords, styles.rowLabel]}>{t(label)}</Text>
-              {([-1, 1] as const).map((direction) => (
-                <React.Fragment key={direction}>
-                  {direction > 0 && (
-                    <Text style={styles.value}>{Math.round(value * 100)}%</Text>
-                  )}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      t(label) + (direction < 0 ? " −" : " +")
-                    }
-                    disabled={direction < 0 ? value <= 0 : value >= 1}
-                    onPress={() =>
-                      updatePreferences({
-                        [key]:
-                          Math.max(
-                            0,
-                            Math.min(
-                              100,
-                              Math.round(value * 100) + direction * 5
-                            )
-                          ) / 100
-                      })
-                    }
-                    style={({ pressed }) => [
-                      styles.rowIcon,
-                      styles.guitarAdjustment,
-                      pressed && styles.pressed
-                    ]}
-                  >
-                    <MaterialCommunityIcons
-                      name={direction < 0 ? "minus" : "plus"}
-                      size={20}
-                      color={palette.glass.accent}
-                    />
-                  </Pressable>
-                </React.Fragment>
-              ))}
+              <View style={styles.guitarAdjustment}>
+                <ValueWheel
+                  label={t(label)}
+                  value={Math.round(value * 100)}
+                  min={0}
+                  max={100}
+                  step={5}
+                  unit="%"
+                  onChange={(next) => updatePreferences({ [key]: next / 100 })}
+                />
+              </View>
             </View>
           ))}
         </View>
@@ -472,8 +451,6 @@ const Settings: React.FC = () => {
           onClose={() => {
             if (busy && !operation.current?.controller) return;
             operation.current?.controller?.abort();
-            operation.current = null;
-            setBusy(false);
             setBackup(false);
             setPending(null);
           }}
@@ -521,10 +498,10 @@ const Settings: React.FC = () => {
                 label={t(busy ? "FileLoading" : "ExportLibrary")}
                 disabled={busy}
                 onPress={() =>
-                  void fileAction(async () => {
-                    await exportLibrary();
-                    Alert.alert(t("BackupSaved"));
-                  })
+                  void fileAction(async (signal) => {
+                    await exportLibrary(signal);
+                    if (!signal?.aborted) Alert.alert(t("BackupSaved"));
+                  }, true)
                 }
               />
               <Action
@@ -668,7 +645,7 @@ const styles = StyleSheet.create({
   rowWords: { flex: 1, minWidth: 0, gap: 4 },
   rowHint: { color: palette.glass.muted, fontSize: 12, lineHeight: 18 },
   rowDivider: { borderTopWidth: 1, borderTopColor: palette.glass.surfaceEdge },
-  guitarAdjustment: { width: 44, height: 44, borderRadius: 22 },
+  guitarAdjustment: { width: 128, flexDirection: "row" },
   supportCard: {
     padding: 18,
     borderRadius: 22,

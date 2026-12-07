@@ -11,7 +11,8 @@ import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
 import { theoryChordDraft } from "./chord-theory";
-import { recordedGuitarTablature } from "./recorded-guitar-tablature";
+import { recordedGuitarScore } from "./recorded-guitar-tablature";
+import { normalizedTablatureText } from "./tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
@@ -77,9 +78,11 @@ interface SelectedSong {
   title: string;
   artist: string;
   fileName?: string;
+  analysisUri?: string;
 }
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
+  pickSongForAnalysis?(uploadAudio: boolean): Promise<SelectedSong>;
   transcriptionClip?(token: string, start: number): Promise<string>;
   cancelSelection(): void;
   releaseSong(token: string): void;
@@ -281,7 +284,9 @@ export async function recognizeLocalSong(
   const temporaryClips: string[] = [];
   try {
     onPhase("selecting");
-    selected = await (source ? source.pickSong() : pickAndroidSong());
+    selected = await (source
+      ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
+      : pickAndroidSong());
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
@@ -297,7 +302,11 @@ export async function recognizeLocalSong(
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
-    const analysis = engine.analyzeFile(selected.uri).then((nativeResult) => {
+    const analysisUri =
+      source && selected.analysisUri?.startsWith("file://")
+        ? selected.analysisUri
+        : selected.uri;
+    const analysis = engine.analyzeFile(analysisUri).then((nativeResult) => {
       const raw: unknown =
         typeof nativeResult === "string"
           ? JSON.parse(nativeResult)
@@ -508,7 +517,7 @@ export async function recognizeLocalSong(
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
-      tablature: recordedGuitarTablature(
+      tablature: recordedGuitarScore(
         raw,
         result.duration,
         segments,
@@ -775,6 +784,8 @@ export function localChordDraft(
       })
       .join("\n\n");
   } else content = contentFor(0, result.duration);
+  if (!content.trim() && result.tablature)
+    content = normalizedTablatureText(result.tablature);
   const chordTiming =
     tempo && tempo >= 40 && tempo <= 200 && cues.length
       ? {
@@ -855,7 +866,7 @@ export async function recognizeDevSong(
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),
-      tablature: recordedGuitarTablature(
+      tablature: recordedGuitarScore(
         raw,
         result.duration,
         segments,

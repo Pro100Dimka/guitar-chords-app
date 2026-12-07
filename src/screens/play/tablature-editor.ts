@@ -7,6 +7,7 @@ import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   tabBarTicks,
+  tabEventOffset,
   tabNoteDuration,
   roundTabTick,
   tabTickEnd,
@@ -25,6 +26,9 @@ export type TabEditResult =
 
 export interface TabBarClipboard {
   ticks: number;
+  barCount?: number;
+  chords?: Tablature["chords"];
+  emptyPositions?: Tablature["emptyPositions"];
   notes: TabNote[];
   rests: TabRest[];
 }
@@ -73,6 +77,36 @@ export function durationLabel(ticks: number) {
 const sameNote = (a: Pick<TabNote, "tick" | "string">, b: TabNote) =>
   roundTabTick(a.tick) === roundTabTick(b.tick) && a.string === b.string;
 
+const dottedDurations = new Set(
+  durationChoices.flatMap((value) => [
+    durationTicks(value, "dotted"),
+    durationTicks(value, "doubleDotted")
+  ])
+);
+
+/** A dotted sustain reserves its string until the exact release tick. */
+export function dottedNoteEnd(note: TabNote): number | undefined {
+  const duration = tabNoteDuration(note);
+  if (!note.tuplet && dottedDurations.has(duration))
+    return tabTickEnd(note.tick, duration);
+}
+
+export function reservedDottedEnd(
+  notes: readonly TabNote[],
+  position: Pick<TabNote, "tick" | "string">
+) {
+  for (
+    let index = tabEventOffset(notes, position.tick) - 1;
+    index >= 0;
+    index--
+  ) {
+    const note = notes[index];
+    if (note.string === position.string)
+      return Math.max(position.tick, dottedNoteEnd(note) ?? position.tick);
+  }
+  return position.tick;
+}
+
 function result(
   finish: FinishTabEdit = normalizeTablature,
   value: Tablature
@@ -89,6 +123,7 @@ function result(
     return { error: "TabEditLimit" };
   const expressive =
     value.version === 3 ||
+    value.chords?.some(({ tick }) => !Number.isInteger(tick)) ||
     value.notes.some(
       (note) =>
         Object.keys(note).some(
@@ -117,7 +152,11 @@ export function putTabNote(
   const notes = tab.notes.filter(
     (entry) => !previous || !sameNote(previous, entry)
   );
-  if (notes.some((entry) => sameNote(note, entry)))
+  if (
+    notes.some((entry) => sameNote(note, entry)) ||
+    ((!previous || !sameNote(previous, note)) &&
+      reservedDottedEnd(notes, note) > note.tick)
+  )
     return { error: "TabNoteCollision" };
   return result(finish, {
     ...tab,
@@ -144,7 +183,9 @@ export function pitchFingerings(
             note !== previous &&
             note.string === string &&
             note.tick === position.tick
-        )
+        ) &&
+        reservedDottedEnd(tab.notes, { tick: position.tick, string }) ===
+          position.tick
         ? [{ string, fret }]
         : [];
     })
@@ -265,36 +306,73 @@ export function changeTabMeter(
   return result(finish, {
     ...next,
     barCount: Math.ceil(previousLength / newTicks),
+    tracks: tab.tracks?.map((track) => ({
+      ...track,
+      beatsPerBar,
+      beatUnit,
+      barCount: Math.ceil(
+        tablatureLength({
+          ...track,
+          beatsPerBar: tab.beatsPerBar,
+          beatUnit: tab.beatUnit
+        }) / newTicks
+      )
+    })),
     repeats
   });
 }
 
 /** Copy attacks in this bar. Sustain is cropped at its right boundary. */
 export function copyTabBar(tab: Tablature, bar: number): TabBarClipboard {
+  return copyTabBars(tab, bar, bar);
+}
+
+function copyRests(rests: TabRest[], start: number, end: number): TabRest[] {
+  let first = tabEventOffset(rests, start);
+  const previous = rests[first - 1];
+  if (previous && tabTickEnd(previous.tick, previous.duration) > start) first--;
+  return rests.slice(first, tabEventOffset(rests, end)).map((rest) => {
+    const from = Math.max(start, rest.tick);
+    const to = Math.min(end, tabTickEnd(rest.tick, rest.duration));
+    return {
+      tick: roundTabTick(from - start),
+      duration: roundTabTick(to - from)
+    };
+  });
+}
+
+export function copyTabBars(
+  tab: Tablature,
+  first: number,
+  last: number
+): TabBarClipboard {
   const ticks = tabBarTicks(tab);
-  const start = bar * ticks;
-  const end = start + ticks;
+  const start = first * ticks;
+  const end = (last + 1) * ticks;
   return {
     ticks,
+    ...(last > first ? { barCount: last - first + 1 } : {}),
+    chords: tab.chords
+      ?.slice(
+        tabEventOffset(tab.chords, start),
+        tabEventOffset(tab.chords, end)
+      )
+      .map((chord) => ({ ...chord, tick: roundTabTick(chord.tick - start) })),
+    emptyPositions: tab.emptyPositions
+      ?.filter(({ tick }) => tick >= start && tick < end)
+      .map((entry) => ({
+        ...entry,
+        tick: roundTabTick(entry.tick - start),
+        duration: roundTabTick(Math.min(entry.duration, end - entry.tick))
+      })),
     notes: tab.notes
-      .filter((note) => note.tick >= start && note.tick < end)
+      .slice(tabEventOffset(tab.notes, start), tabEventOffset(tab.notes, end))
       .map((note) => ({
         ...note,
         tick: roundTabTick(note.tick - start),
         duration: roundTabTick(Math.min(tabNoteDuration(note), end - note.tick))
       })),
-    rests: (tab.rests ?? [])
-      .filter(
-        (rest) =>
-          rest.tick < end && tabTickEnd(rest.tick, rest.duration) > start
-      )
-      .map((rest) => ({
-        tick: roundTabTick(Math.max(start, rest.tick) - start),
-        duration: roundTabTick(
-          Math.min(end, tabTickEnd(rest.tick, rest.duration)) -
-            Math.max(start, rest.tick)
-        )
-      }))
+    rests: copyRests(tab.rests ?? [], start, end)
   };
 }
 
@@ -302,7 +380,7 @@ const clipNote = (note: TabNote, end: number): TabNote => ({
   ...note,
   duration: roundTabTick(Math.min(tabNoteDuration(note), end - note.tick))
 });
-const clipRest = (rest: TabRest, end: number): TabRest => ({
+const clipRest = <T extends TabRest>(rest: T, end: number): T => ({
   ...rest,
   duration: Math.min(rest.duration, end - rest.tick)
 });
@@ -324,16 +402,30 @@ export function insertTabBar(
   return result(finish, {
     ...tab,
     barCount: count + 1,
-    emptyPositions: tab.emptyPositions?.map((entry) =>
-      entry.tick >= start ? { ...entry, tick: entry.tick + ticks } : entry
-    ),
+    emptyPositions: [
+      ...(tab.emptyPositions ?? []).map((entry) =>
+        entry.tick >= start
+          ? { ...entry, tick: entry.tick + ticks }
+          : clipRest(entry, start)
+      ),
+      ...(clipboard?.emptyPositions ?? []).map((entry) => ({
+        ...entry,
+        tick: entry.tick + start
+      }))
+    ],
     repeats: tab.repeats?.map(({ startBar, endBar }) => ({
       startBar: startBar + Number(bar <= startBar),
       endBar: endBar + Number(bar <= endBar)
     })),
-    chords: tab.chords?.map((chord) =>
-      chord.tick >= start ? { ...chord, tick: chord.tick + ticks } : chord
-    ),
+    chords: [
+      ...(tab.chords ?? []).map((chord) =>
+        chord.tick >= start ? { ...chord, tick: chord.tick + ticks } : chord
+      ),
+      ...(clipboard?.chords ?? []).map((chord) => ({
+        ...chord,
+        tick: chord.tick + start
+      }))
+    ].sort((a, b) => a.tick - b.tick),
     notes: [
       ...tab.notes.map((note) =>
         note.tick >= start
@@ -375,7 +467,7 @@ export function deleteTabBar(
     barCount: Math.max(1, count - 1),
     emptyPositions: tab.emptyPositions?.flatMap((entry) =>
       entry.tick < start
-        ? [{ ...entry, duration: Math.min(entry.duration, start - entry.tick) }]
+        ? [clipRest(entry, start)]
         : entry.tick >= end
           ? [{ ...entry, tick: entry.tick - ticks }]
           : []
@@ -418,14 +510,30 @@ export function pasteTabBar(
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
   if (clipboard.ticks !== ticks) return { error: "TabClipboardMeter" };
-  if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
+  const stop = bar + (clipboard.barCount ?? 1);
+  if (bar < 0 || bar >= count || stop > TAB_MAX_BARS)
+    return { error: "TabEditLimit" };
   const start = bar * ticks;
-  const end = start + ticks;
+  const end = stop * ticks;
   return result(finish, {
     ...tab,
-    emptyPositions: tab.emptyPositions?.filter(
-      ({ tick }) => tick < start || tick >= end
-    ),
+    barCount: Math.max(count, stop),
+    emptyPositions: [
+      ...(tab.emptyPositions ?? [])
+        .filter(({ tick }) => tick < start || tick >= end)
+        .map((entry) => (entry.tick < start ? clipRest(entry, start) : entry)),
+      ...(clipboard.emptyPositions ?? []).map((entry) => ({
+        ...entry,
+        tick: entry.tick + start
+      }))
+    ],
+    chords: [
+      ...(tab.chords ?? []).filter(({ tick }) => tick < start || tick >= end),
+      ...(clipboard.chords ?? []).map((chord) => ({
+        ...chord,
+        tick: chord.tick + start
+      }))
+    ].sort((a, b) => a.tick - b.tick),
     notes: [
       ...tab.notes
         .filter((note) => note.tick < start || note.tick >= end)
@@ -477,16 +585,17 @@ export function copyTabSelection(
   tab: Tablature,
   start: number,
   end: number,
-  only?: Pick<TabNote, "tick" | "string">
+  only?: Pick<TabNote, "tick"> & Partial<Pick<TabNote, "string">>
 ): TabBarClipboard {
   return {
     ticks: roundTabTick(end - start),
     notes: tab.notes
+      .slice(tabEventOffset(tab.notes, start), tabEventOffset(tab.notes, end))
       .filter(
         (note) =>
-          note.tick >= start &&
-          note.tick < end &&
-          (!only || sameNote(only, note))
+          !only ||
+          (note.tick === only.tick &&
+            (only.string === undefined || note.string === only.string))
       )
       .map((note) => ({
         ...note,
@@ -497,20 +606,7 @@ export function copyTabSelection(
         ...(note.techniques ? { techniques: [...note.techniques] } : {}),
         ...(note.tuplet ? { tuplet: { ...note.tuplet } } : {})
       })),
-    rests: only
-      ? []
-      : (tab.rests ?? [])
-          .filter(
-            (rest) =>
-              rest.tick < end && tabTickEnd(rest.tick, rest.duration) > start
-          )
-          .map((rest) => ({
-            tick: roundTabTick(Math.max(start, rest.tick) - start),
-            duration: roundTabTick(
-              Math.min(end, tabTickEnd(rest.tick, rest.duration)) -
-                Math.max(start, rest.tick)
-            )
-          }))
+    rests: only ? [] : copyRests(tab.rests ?? [], start, end)
   };
 }
 

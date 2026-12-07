@@ -4,6 +4,15 @@ import {
   reorderChords
 } from "../src/screens/play/chord-order";
 
+test("dropping a chord on its original slot keeps the same progression", () => {
+  const progression = ["Am", "C", "Am"];
+  const pattern = { 0: 0, 4: 2 };
+  const next = reorderChords(progression, 2, pattern, 0, 0);
+  expect(next.chords).toBe(progression);
+  expect(next.pattern).toBe(pattern);
+  expect(next.selected).toBe(2);
+});
+
 test("reorders duplicate names by identity and remaps the selected chord and recorded rhythm", () => {
   expect(
     reorderChords(["Am", "C", "Am", "G"], 2, { 0: 0, 4: 2, 8: 3 }, 0, 3)

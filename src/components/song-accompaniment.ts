@@ -1437,12 +1437,17 @@ export async function inferSongAccompanimentAsync(
   duration: number,
   cancelled: () => boolean
 ): Promise<SongAccompaniment | undefined> {
+  if (cancelled()) throw new Error("Cancelled");
   const work = accompanimentWork(value, duration);
+  let deadline = 0;
   let step = work.next();
   while (!step.done) {
     if (cancelled()) throw new Error("Cancelled");
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    if (cancelled()) throw new Error("Cancelled");
+    if (performance.now() >= deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (cancelled()) throw new Error("Cancelled");
+      deadline = performance.now() + 6;
+    }
     step = work.next();
   }
   if (cancelled()) throw new Error("Cancelled");

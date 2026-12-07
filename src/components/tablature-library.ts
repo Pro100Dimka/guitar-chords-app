@@ -1,3 +1,4 @@
+import { tablatureHasEvents } from "./tablature-tracks";
 import { songFieldLimits } from "../@interfaces";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
@@ -37,10 +38,7 @@ export async function listTablatureSongs(
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new Error("Invalid pagination");
   const ids = Object.entries(usePreferences.getState().songs)
-    .filter(
-      ([, song]) =>
-        !!(song.tablature?.notes.length || song.tablature?.rests?.length)
-    )
+    .filter(([, song]) => tablatureHasEvents(song.tablature))
     .map(([id]) => Number(id))
     .filter(validId);
   if (onlyTabs && !ids.length) return [];

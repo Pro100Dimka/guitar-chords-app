@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import json
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 import time
@@ -63,9 +64,33 @@ def analyze_pcm(decoded: bytes, library: Path, *, filtered=False, raw_output=Non
                 json.dump(raw, output, ensure_ascii=False)
         return {"engine": raw["engine"], "duration": raw["duration"], "key": raw.get("key"),
                 "elapsedSeconds": round(time.monotonic() - started, 3), "segments": raw["segments"],
-                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients") if key in raw}}
+                **{key: raw[key] for key in ("tempo", "noteEventsVersion", "noteEvents", "noteEventsTruncated", "noteEventsCoverageEnd", "transients", "lowOctaveSupport") if key in raw}}
     finally:
         core.freetune_chords_free(handle)
+
+
+def analyze_stereo_guitars(audio, library, ffmpeg):
+    import numpy as np
+    from separate_stereo_guitars import RATE, separate_stereo_guitars
+
+    decoded = subprocess.run(
+        [ffmpeg, "-nostdin", "-v", "error", "-i", str(audio.resolve()),
+         "-t", "901", "-vn", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "pipe:1"],
+        capture_output=True, check=True, timeout=60,
+    ).stdout
+    stereo = np.frombuffer(decoded, dtype="<f4").reshape(-1, 2).T
+    if not RATE <= stereo.shape[1] <= 900 * RATE:
+        raise ValueError("Choose audio between 1 second and 15 minutes")
+    parts = []
+    for part in separate_stereo_guitars(stereo):
+        candidate = analyze_pcm(np.clip(np.rint(part * 32768), -32768, 32767)
+                                .astype("<i2").tobytes(), library)
+        evidence = [note.get("noteEvidence", 0) for note in candidate.get("noteEvents", ())]
+        # A stable stereo position can belong to percussion. Require sustained
+        # pitch evidence across the candidate's notes before returning a part.
+        if evidence and median(evidence) >= .60:
+            parts.append(candidate)
+    return parts if len(parts) >= 2 else []
 
 
 def main():
@@ -79,6 +104,8 @@ def main():
     guitar_input = parser.add_mutually_exclusive_group()
     guitar_input.add_argument("--guitar-audio", type=Path, help="Rank accompaniment from a local guitar stem on the same timeline")
     guitar_input.add_argument("--guitar-model", type=Path, help="Automatically extract the guitar with a local six-source HT-Demucs ONNX model")
+    guitar_input.add_argument("--stereo-guitars", action="store_true",
+                              help="Experimentally separate guitar parts with distinct stereo positions")
     parser.add_argument("--defer-theory", action="store_true", help="Return raw guitar evidence for the app to interpret")
     parser.add_argument("--preview-audio", type=Path, help="Also create an MP3 audition with the shared theory and automatic accompaniment")
     args = parser.parse_args()
@@ -110,7 +137,11 @@ def main():
             )
             if key in guitar
         }
-    if not args.defer_theory and (args.theory or args.preview_audio or guitar is not None):
+    if args.stereo_guitars:
+        result["guitarParts"] = analyze_stereo_guitars(
+            args.audio, args.library, args.ffmpeg
+        )
+    if not args.defer_theory and (args.theory or args.preview_audio or guitar is not None or args.stereo_guitars):
         process = subprocess.run(["node", "--experimental-strip-types", str(Path(__file__).with_name("apply-chord-theory.cjs"))], input=json.dumps(result), text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
         result = json.loads(process.stdout)
     with args.output.open("x", encoding="utf-8") as output:
