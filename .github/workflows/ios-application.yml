@@ -1,4 +1,5 @@
 name: ios-application
+run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || 'ios-application' }}
 concurrency:
   group: ios-application-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.device_debug && inputs.dev_intel && '-intel' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -26,6 +27,10 @@ on:
         description: Use an Intel macOS runner for a Dev device build
         type: boolean
         default: false
+      source_ref:
+        description: Optional 40-character commit SHA from a codex branch (Dev device builds only)
+        type: string
+        default: ''
       refresh_lock:
         description: Resolve native dependencies and upload updated lockfiles
         type: boolean
@@ -44,19 +49,39 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
+      - name: Validate isolated Dev source
+        env:
+          DEV_SOURCE_REF: ${{ inputs.source_ref }}
+          GH_TOKEN: ${{ github.token }}
+          DEVICE_IPA: ${{ inputs.device_ipa }}
+          DEVICE_DEBUG: ${{ inputs.device_debug }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DEV_SOURCE_REF" ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$DEVICE_IPA" = true
+            test "$DEVICE_DEBUG" = true
+            [[ "$DEV_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+            gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/codex/" \
+              --jq ".[].object.sha" > "$RUNNER_TEMP/dev-source-heads.txt"
+            grep -Fxq "$DEV_SOURCE_REF" "$RUNNER_TEMP/dev-source-heads.txt"
+          fi
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.device_ipa && 'aarch64-apple-ios' || 'aarch64-apple-ios-sim' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
+          cache: ${{ !inputs.source_ref && 'npm' || '' }}
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3.13'
           bundler: '2.5.23'
-          bundler-cache: true
+          bundler-cache: ${{ !inputs.source_ref }}
       - name: Identify compatible native build caches
         id: native-context
         env:
@@ -92,6 +117,7 @@ jobs:
           identity=$(shasum -a 256 "$RUNNER_TEMP/ios-cache-context.txt" | awk '{print $1}')
           echo "key=v1-$RUNNER_ARCH-$mode-$identity-$NATIVE_INPUT_HASH" >> "$GITHUB_OUTPUT"
       - name: Cache locked Cargo downloads
+        if: ${{ !inputs.source_ref }}
         uses: actions/cache@v4
         with:
           path: |
@@ -102,7 +128,7 @@ jobs:
       # Skia's pod prepare copies 64 framework files outside Pods. A cached
       # installation skips that preparation, so restore both after npm ci.
       - name: Cache exact native dependencies
-        if: ${{ !inputs.refresh_lock }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         uses: actions/cache@v4
         with:
           path: |
@@ -110,7 +136,7 @@ jobs:
             node_modules/@shopify/react-native-skia/libs
           key: ios-pods-${{ steps.native-context.outputs.key }}
       - name: Restore compatible Xcode and Rust build products
-        if: ${{ !inputs.refresh_lock }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         id: native-build-cache
         uses: actions/cache/restore@v4
         with:
@@ -158,7 +184,7 @@ jobs:
       - name: Verify incremental cache safety rules
         run: python3 scripts/test-ios-build-cache.py
       - name: Restore timestamps only for identical native inputs
-        if: ${{ !inputs.refresh_lock }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         run: |
           if ! python3 scripts/ios-build-cache.py restore \
             --workspace "$GITHUB_WORKSPACE" \
@@ -235,7 +261,7 @@ jobs:
           xcrun vtool -show-build "$app/freetune" | tee "$RUNNER_TEMP/ios-device-platform.txt"
           grep -Eq 'platform IOS$' "$RUNNER_TEMP/ios-device-platform.txt"
           {
-            echo "source=$GITHUB_SHA"
+            echo "source=$(git rev-parse HEAD)"
             echo 'signing=unsigned; distribution export and validation required'
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
@@ -291,7 +317,7 @@ jobs:
           fi
           du -sh "$IOS_DERIVED_DATA" ios/Pods "$HOME/.cargo/registry" | tee "$RUNNER_TEMP/ios-cache-sizes.txt"
       - name: Save verified Xcode and Rust build products
-        if: ${{ success() && !inputs.refresh_lock && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.IOS_DERIVED_DATA }}

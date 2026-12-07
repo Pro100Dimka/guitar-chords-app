@@ -1,6 +1,6 @@
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
-import { NativeModules, Platform } from "react-native";
+import { NativeModules, Platform, TextInput } from "react-native";
 import {
   cancelLocalSong,
   devChordPreviewURL,
@@ -15,6 +15,11 @@ import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
 import { usePreferences } from "../src/components/preferences";
 import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
+import {
+  chordSection,
+  parseChordRange
+} from "../src/components/offline-chord-section";
+import { localSongFragment } from "../src/components/local-song-fragment";
 import { TAB_TUNING } from "../src/components/tablature";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
@@ -2133,4 +2138,110 @@ test("cancelling a desktop preview aborts transport and rejects a late result", 
   } finally {
     NativeModules.SourceCode = source;
   }
+});
+
+test("the fragment path validates the range and opens only its chords without another audio request", async () => {
+  analyzer.analyzeFile.mockResolvedValueOnce({
+    ...result,
+    segments: [
+      { start: 0, end: 2, chord: "Am", confidence: 0.9 },
+      { start: 2, end: 4, chord: "C", confidence: 0.9 }
+    ]
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} selectFragment />);
+  });
+  const inputs = screen!.root.findAllByType(TextInput);
+  const open = () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "LocalChordsFragmentOpen")!;
+  expect(edit).not.toHaveBeenCalled();
+  await act(async () => inputs[0].props.onChangeText("4"));
+  expect(open().props.disabled).toBe(true);
+  await act(async () => inputs[0].props.onChangeText("0:02.5"));
+  expect(open().props.disabled).toBe(false);
+  await act(async () => open().props.onPress());
+  expect(edit).toHaveBeenCalledWith(
+    expect.objectContaining({ content: expect.stringContaining("[C]") }),
+    undefined
+  );
+  expect(edit.mock.calls[0][0].content).not.toContain("[Am]");
+  expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
+});
+
+test("fragment boundaries preserve source timestamps for preview and trim aligned editor data", () => {
+  const data = {
+    title: "Song",
+    artist: "",
+    duration: 4.004,
+    segments: [
+      { start: 0, end: 2, chord: "Am", confidence: 1 },
+      { start: 3, end: 4.004, chord: "C", confidence: 1 }
+    ],
+    lyricWords: [
+      { start: 0, end: 1.5, word: "before" },
+      { start: 2.25, end: 3.75, word: "inside" }
+    ],
+    accompaniment: {
+      tempo: 60,
+      sections: [
+        {
+          start: 1,
+          end: 4,
+          phase: 1,
+          preset: "preset",
+          kind: "strum" as const,
+          fit: 1
+        }
+      ]
+    },
+    tablature: {
+      version: 3 as const,
+      tempo: 60,
+      beatsPerBar: 4,
+      notes: [{ tick: 24, duration: 48, string: 5, fret: 3 }],
+      rests: [{ tick: 72, duration: 24 }],
+      chords: [{ tick: 72, name: "C" }]
+    }
+  };
+  expect(parseChordRange("0:00", "0:04.00", data.duration)).toEqual({
+    start: 0,
+    end: data.duration
+  });
+  expect(parseChordRange("2", "1", data.duration)).toBeNull();
+  const range = { start: 1.5, end: 3.5 };
+  expect(chordSection(data, range).rows).toMatchObject([
+    {
+      kind: "chord",
+      chord: "Am",
+      start: 1.5,
+      end: 2,
+      sourceStart: 0,
+      startClipped: true
+    },
+    { kind: "gap", start: 2, end: 3 },
+    { kind: "chord", chord: "C", start: 3, end: 3.5, endClipped: true }
+  ]);
+  const fragment = localSongFragment(data, range);
+  expect(fragment.duration).toBe(2);
+  expect(fragment.segments).toMatchObject([
+    { start: 0, end: 0.5, chord: "Am" },
+    { start: 1.5, end: 2, chord: "C" }
+  ]);
+  expect(fragment.lyricWords).toEqual([
+    { start: 0.75, end: 2, word: "inside" }
+  ]);
+  expect(fragment.accompaniment?.sections[0]).toMatchObject({
+    start: 0,
+    end: 2,
+    phase: -0.5
+  });
+  expect(fragment.tablature).toMatchObject({
+    notes: [{ tick: 0, duration: 36, string: 5, fret: 3 }],
+    rests: [{ tick: 36, duration: 12 }],
+    chords: [{ tick: 36, name: "C" }]
+  });
+  expect(data.tablature.notes[0].tick).toBe(24);
 });

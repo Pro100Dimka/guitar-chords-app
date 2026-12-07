@@ -19,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
-import { localSongChordsSupported } from "../../components/local-song-chords";
+import {
+  devChordPreviewURL,
+  localSongChordsSupported
+} from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -44,6 +47,8 @@ const Library: React.FC = () => {
   const [recognizingChords, setRecognizingChords] = useState(false);
   const [importedDraft, setImportedDraft] =
     useState<RootStackParamList["createSong"]>();
+  const [previewOnPC, setPreviewOnPC] = useState(false);
+  const [selectFragment, setSelectFragment] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -281,8 +286,16 @@ const Library: React.FC = () => {
       {(adding || importedDraft) && (
         <Sheet
           visible={adding}
-          compact
-          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
+          compact={!previewOnPC}
+          title={t(
+            recognizingChords
+              ? previewOnPC
+                ? "LocalChordsDevTitle"
+                : selectFragment
+                  ? "LocalChordsFragmentTitle"
+                  : "LocalChordsTitle"
+              : "AddSongTitle"
+          )}
           onClose={() => {
             setAdding(false);
             setRecognizingChords(false);
@@ -296,6 +309,8 @@ const Library: React.FC = () => {
         >
           {recognizingChords ? (
             <LocalSongChords
+              previewOnPC={previewOnPC}
+              selectFragment={selectFragment}
               onEdit={(draft, notice) => {
                 setAdding(false);
                 if (Platform.OS === "ios") {
@@ -315,6 +330,21 @@ const Library: React.FC = () => {
                 keepOpen: false,
                 onPress: () => navigation.navigate("createSong")
               },
+              ...(devChordPreviewURL()
+                ? [
+                    {
+                      label: "LocalChordsDevTitle",
+                      hint: "LocalChordsDevHint",
+                      icon: "flask-outline",
+                      keepOpen: true,
+                      onPress: () => {
+                        setPreviewOnPC(true);
+                        setSelectFragment(false);
+                        setRecognizingChords(true);
+                      }
+                    }
+                  ]
+                : []),
               ...(localSongChordsSupported()
                 ? [
                     {
@@ -326,6 +356,19 @@ const Library: React.FC = () => {
                       icon: "music-note-search",
                       keepOpen: true,
                       onPress: () => {
+                        setPreviewOnPC(false);
+                        setSelectFragment(false);
+                        setRecognizingChords(true);
+                      }
+                    },
+                    {
+                      label: "LocalChordsFragmentTitle",
+                      hint: "LocalChordsFragmentHint",
+                      icon: "content-cut",
+                      keepOpen: true,
+                      onPress: () => {
+                        setPreviewOnPC(false);
+                        setSelectFragment(true);
                         setRecognizingChords(true);
                       }
                     }

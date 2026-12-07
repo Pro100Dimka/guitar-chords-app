@@ -103,12 +103,14 @@ $dispatch
     if ($sessionStart -lt 0) { throw 'Recognition session class not found' }
     Set-Content -LiteralPath (Join-Path $OutputDirectory 'RecognitionSession.kt') -Encoding utf8 -Value ("package com.freetune`nimport java.util.concurrent.*`nimport java.util.concurrent.atomic.*`nimport android.os.CancellationSignal`nimport java.io.Closeable`n" + $recognition.Substring($sessionStart))
     $separator = [IO.Path]::PathSeparator
-    & java -cp "$KotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$standardLibrary$separator$annotations" -d $artifact @sources (Join-Path $OutputDirectory 'RecognitionSession.kt') $filesProbe $instrumentProbe $recorderFile "$PSScriptRoot/android/app/src/main/java/com/freetune/GuitarMixer.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/MicrophoneStreamModule.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/RecordingPolish.kt"
+    & java -cp "$KotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$standardLibrary$separator$annotations" -d $artifact @sources (Join-Path $OutputDirectory 'RecognitionSession.kt') $filesProbe $instrumentProbe $recorderFile "$PSScriptRoot/android/app/src/main/java/com/freetune/GuitarMixer.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/MicrophoneStreamModule.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/RecordingPolish.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/ChordPcmStream.kt"
     if ($LASTEXITCODE -ne 0) { throw 'Kotlin compilation failed' }
     & java -cp "$artifact$separator$standardLibrary" CheckKt "$PSScriptRoot/assets/notebooks" $OutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Native regression checks failed' }
     & java -cp "$artifact$separator$standardLibrary" InstrumentPlaybackCheckKt
     if ($LASTEXITCODE -ne 0) { throw 'Native instrument regression checks failed' }
+    & java -cp "$artifact$separator$standardLibrary" ChordPcmStreamCheckKt
+    if ($LASTEXITCODE -ne 0) { throw 'Android PCM resampling checks failed' }
 } finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
