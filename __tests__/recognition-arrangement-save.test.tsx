@@ -350,7 +350,7 @@ test.each(["recognized", "looked up"])(
     expect(
       writes.find((write) => write.sql.startsWith("INSERT INTO songs"))
     ).toMatchObject({
-      args: ["Track", arrangementText, 11, "", "", "track"]
+      args: ["Track", arrangementText, 11, "track"]
     });
     expect(lookupSongTempo).toHaveBeenCalledTimes(
       fallback === "recognized" ? 0 : 1

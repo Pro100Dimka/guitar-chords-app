@@ -4,6 +4,7 @@ import {
   TAB_DEFAULT_TEMPO,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
+  TAB_MAX_TRACKS,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   type TabNote
@@ -37,6 +38,43 @@ type DetectedPitch = {
   midi: number;
   string?: number;
 };
+
+export function recordedGuitarScore(
+  raw: unknown,
+  duration: number,
+  segments: readonly ChordSegment[],
+  accompaniment?: SongAccompaniment
+) {
+  if (record(raw) && Array.isArray(raw.guitarParts)) {
+    const sources = raw.guitarParts;
+    if (sources.length >= 2 && sources.length <= TAB_MAX_TRACKS) {
+      const parts = sources.flatMap((source) => {
+        if (
+          !record(source) ||
+          typeof source.duration !== "number" ||
+          !(Math.abs(source.duration - duration) <= 0.08)
+        )
+          return [];
+        const part = recordedGuitarTablature(
+          {
+            tempo: raw.tempo,
+            noteEvents: source.noteEvents,
+            noteEventsVersion: source.noteEventsVersion,
+            noteEventsTruncated: source.noteEventsTruncated
+          },
+          duration
+        );
+        return part ? [part] : [];
+      });
+      if (parts.length >= 2) {
+        const [first, ...tracks] = parts;
+        const score = normalizeTablature({ ...first, tracks });
+        if (score) return score;
+      }
+    }
+  }
+  return recordedGuitarTablature(raw, duration, segments, accompaniment);
+}
 
 export function recordedGuitarTablature(
   raw: unknown,
@@ -225,14 +263,19 @@ function assignMelodyPositions(events: DetectedPitch[]) {
         const note = events[index];
         const previousNote = events[index - 1];
         const previous = positions.at(-1);
+        // As a melody climbs, allow a higher hand position instead of
+        // always pulling the phrase back toward the lowest available fret.
+        const preferredFret = Math.max(
+          2,
+          Math.min(7, (note.midi - TAB_TUNING[1]) / 3)
+        );
         const options: Position[] = [];
         TAB_TUNING.forEach((open, string) => {
           const fret = note.midi - open;
           if (fret < 0 || fret > 24) return;
           const positionCost =
-            fret * 0.14 +
-            Math.max(0, fret - 15) * 0.4 +
-            (fret === 0 ? 0.75 : 0);
+            (fret === 0 ? 0.5 : Math.abs(fret - preferredFret) * 0.28) +
+            Math.max(0, fret - 15) * 0.4;
           let cost = previous ? Infinity : positionCost;
           let from = -1;
           previous?.forEach((last, i) => {
@@ -900,13 +943,31 @@ function replaceStrumRuns(
             (channel) =>
               channel.length && channel.every(({ midi }) => midi === pitch)
           ) &&
-          !inVoicing(pitch)
+          (!inVoicing(pitch) ||
+            !pitchEvidence
+              .slice(1)
+              .some(({ pitches, times }) =>
+                pitches
+                  .slice(
+                    firstAtOrAfter(times, time - 1.5 * step),
+                    firstAtOrAfter(times, time + radius)
+                  )
+                  .some(
+                    ({ midi, end }) =>
+                      midi < pitch && inVoicing(midi) && end > time + radius
+                  )
+              ))
         ) {
-          // All views agree on one pitch outside the selected voicing. A
-          // continuing pitch supplies no evidence of a new sweep or pluck.
-          if (heard.flat().some(({ continuing }) => !continuing))
-            run.push({ start: time, end: stop, midi: pitch });
-          else extendPreviousStroke();
+          // A pitch that stands alone does not establish a sweep. A lower,
+          // ringing chord tone makes the singleton reading inconclusive.
+          const onsets = heard.flat().filter(({ continuing }) => !continuing);
+          if (onsets.length) {
+            const end = Math.min(
+              stop,
+              Math.max(...onsets.map((note) => note.end))
+            );
+            if (end > time) run.push({ start: time, end, midi: pitch });
+          } else extendPreviousStroke();
           continue;
         }
         // A re-segmented tail in one view and the same singleton in the
@@ -938,6 +999,28 @@ function replaceStrumRuns(
           }
           continue;
         }
+        const freshSideOnsets = sideOnsets.filter(
+          ({ continuing }) => !continuing
+        );
+        const earlySidePitch = freshSideOnsets[0]?.midi;
+        if (
+          !mixedOnsets.length &&
+          !pannedOnsets.length &&
+          earlySidePitch !== undefined &&
+          freshSideOnsets.every(({ midi }) => midi === earlySidePitch) &&
+          freshSideOnsets[0].start < time - step / 20 &&
+          !measuredAt(sideTransients, time, radius)
+        ) {
+          // A pitch already started in the side signal, with no new side
+          // impact or fresh pitch in the mix, cannot confirm a chord sweep.
+          const end = Math.min(
+            stop,
+            ...freshSideOnsets.map((note) => note.end)
+          );
+          runChords.push({ time, chord });
+          if (end > time) run.push({ start: time, end, midi: earlySidePitch });
+          continue;
+        }
         if (!narrow && /^[A-G]#?m?$/.test(chord)) {
           if (!alternateShapes.has(chord))
             alternateShapes.set(chord, chordShapes(chord));
@@ -955,6 +1038,37 @@ function replaceStrumRuns(
             fingeringEvidence[0],
             fingeringEvidence[1]
           );
+        }
+        if (!narrow) {
+          const voicing = frets.flatMap((fret, string) =>
+            fret === null ? [] : [TAB_TUNING[string] + fret]
+          );
+          const [mix, panned, side] = heard.map((channel) =>
+            channel.filter(({ continuing }) => !continuing)
+          );
+          const pitch = panned[0]?.midi;
+          // A new upper note can interrupt the strum. A low note may
+          // reinforce the harmony even when it falls outside this voicing.
+          if (
+            voicing.length >= 3 &&
+            pitch !== undefined &&
+            pitch > Math.min(...voicing) &&
+            !voicing.includes(pitch) &&
+            side.length &&
+            [...panned, ...side].every(({ midi }) => midi === pitch) &&
+            !mix.some(({ midi }) => voicing.includes(midi)) &&
+            (mix.some(({ midi }) => midi === pitch) ||
+              !measuredAt(stereoTransients, time, step / 7) ||
+              !measuredAt(sideTransients, time, step / 7))
+          ) {
+            const end = Math.min(
+              stop,
+              Math.max(...[...panned, ...side].map(({ end }) => end))
+            );
+            runChords.push({ time, chord });
+            if (end > time) run.push({ start: time, end, midi: pitch });
+            continue;
+          }
         }
       }
       runChords.push({ time, chord });

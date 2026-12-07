@@ -24,12 +24,14 @@ import Svg, {
   Stop,
   Text as SvgText
 } from "react-native-svg";
+import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { usePreferences } from "../../components/preferences";
 import {
   clampBpm,
   divisions,
   drumGrooves,
+  metronomeAccentBeats,
   meters,
   sounds,
   MIN_METRONOME_BPM,
@@ -51,6 +53,7 @@ const swingAngles = swingPhases.map(
 const colors = {
   background: "#240D08",
   dark: "#181408",
+  beatFlash: "#FFFFFF",
   menu: "#241A11",
   menuEdge: "#846A3B",
   outline: "#5A472E",
@@ -82,8 +85,9 @@ export default function Metronome() {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const settings = usePreferences((state) => state.metronome);
-  const { running, setRunning, swing, beatLight, drumLights } =
+  const { running, setRunning, swing, beatLight, drumLights, beatCountLights } =
     useMetronome(settings);
+  const enabledAccents = metronomeAccentBeats(settings);
   const drumsSelected = settings.sound === "drums";
   const root = useRef<View>(null);
   const anchors = useRef<Partial<Record<Menu, View | null>>>({});
@@ -302,30 +306,15 @@ export default function Metronome() {
                 <>
                   <DrumKit lights={drumLights} />
                   <View style={[styles.controlRow, styles.drumTransport]}>
-                    <View style={[styles.outlined, styles.drumTempo]}>
-                      {([-1, 1] as const).map((step) => (
-                        <React.Fragment key={step}>
-                          {step === 1 && (
-                            <Text style={styles.drumTempoReadout}>
-                              {settings.bpm} BPM
-                            </Text>
-                          )}
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={`${step < 0 ? "−" : "+"} ${t("Tempo")}`}
-                            onPress={() =>
-                              change({ bpm: clampBpm(settings.bpm + step) })
-                            }
-                            style={styles.drumTempoStep}
-                          >
-                            <Icon
-                              name={step < 0 ? "minus" : "plus"}
-                              size={23}
-                              color={ink}
-                            />
-                          </Pressable>
-                        </React.Fragment>
-                      ))}
+                    <View style={styles.drumTempo}>
+                      <ValueWheel
+                        label={t("Tempo")}
+                        value={settings.bpm}
+                        min={MIN_METRONOME_BPM}
+                        max={MAX_METRONOME_BPM}
+                        unit="BPM"
+                        onChange={(bpm) => change({ bpm })}
+                      />
                     </View>
                     <Pressable
                       accessibilityRole="button"
@@ -334,7 +323,10 @@ export default function Metronome() {
                       )}
                       testID="metronome-start"
                       onPress={() => setRunning((value) => !value)}
-                      style={styles.drumStart}
+                      style={({ pressed }) => [
+                        styles.drumStart,
+                        pressed && styles.drumStartPressed
+                      ]}
                     >
                       <Icon
                         name={running ? "stop" : "play"}
@@ -753,42 +745,53 @@ export default function Metronome() {
                   </View>
 
                   <View style={styles.controlRow}>
-                    <Text
-                      style={[styles.settingText, styles.divisionLabel]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                    >
-                      {t(
-                        drumsSelected ? "MetronomeGroove" : "MetronomeDivision"
-                      )}
-                    </Text>
+                    {!drumsSelected && (
+                      <Text
+                        style={[styles.settingText, styles.divisionLabel]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {t("MetronomeAccentShort")}
+                      </Text>
+                    )}
                     {drumsSelected ? (
                       dropdown(
                         "groove",
                         t("MetronomeGroove"),
                         grooveLabel,
-                        <DrumGroovePattern groove={settings.groove} />
+                        <DrumGroovePattern
+                          groove={settings.groove}
+                          meter={settings.meter}
+                        />
                       )
                     ) : (
                       <View
                         style={[styles.outlined, styles.segments]}
-                        accessibilityRole="radiogroup"
-                        accessibilityLabel={t("MetronomeDivision")}
+                        accessibilityLabel={t("MetronomeAccentShort")}
                       >
                         {divisions.map((division, index) => {
-                          const selected = settings.division === division;
+                          const selected = enabledAccents.includes(division);
                           return (
                             <Pressable
                               key={division}
-                              accessibilityRole="radio"
+                              accessibilityRole="checkbox"
                               accessibilityState={{ checked: selected }}
-                              accessibilityLabel={`${t("MetronomeDivision")}, ${division}`}
+                              accessibilityLabel={`${t("MetronomeAccentShort")}, ${division}`}
                               style={[
                                 styles.segment,
                                 index > 0 && styles.segmentBorder,
                                 selected && styles.activeSegment
                               ]}
-                              onPress={() => change({ division })}
+                              onPress={() =>
+                                change({
+                                  accent: true,
+                                  accentBeats: selected
+                                    ? enabledAccents.filter(
+                                        (value) => value !== division
+                                      )
+                                    : [...enabledAccents, division]
+                                })
+                              }
                             >
                               <Text
                                 style={[
@@ -798,6 +801,19 @@ export default function Metronome() {
                               >
                                 {division}
                               </Text>
+                              <Animated.View
+                                pointerEvents="none"
+                                accessibilityElementsHidden
+                                importantForAccessibility="no-hide-descendants"
+                                style={[
+                                  styles.divisionFlash,
+                                  { opacity: beatCountLights[index] }
+                                ]}
+                              >
+                                <Text style={[styles.segmentText, styles.dark]}>
+                                  {division}
+                                </Text>
+                              </Animated.View>
                             </Pressable>
                           );
                         })}
@@ -937,6 +953,7 @@ const styles = StyleSheet.create({
     borderWidth: 0.8
   },
   header: {
+    alignSelf: "flex-start",
     marginHorizontal: 14,
     height: 40,
     borderRadius: 20,
@@ -947,29 +964,22 @@ const styles = StyleSheet.create({
   },
   headerLabel: { color: ink, fontSize: 19, fontWeight: "600" },
   art: { flexGrow: 1, justifyContent: "center", marginTop: 8 },
-  drumTransport: { marginHorizontal: 20, marginTop: 12 },
-  drumTempo: {
-    flex: 1,
-    minHeight: 44,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center"
+  drumTransport: {
+    justifyContent: "center",
+    marginHorizontal: 20,
+    marginTop: 12,
+    gap: 14
   },
-  drumTempoStep: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  drumTempoReadout: { color: ink, fontSize: 18, fontWeight: "700" },
+  drumTempo: { width: 148, flexShrink: 1, flexDirection: "row" },
   drumStart: {
-    width: 56,
-    height: 46,
-    borderRadius: 12,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: gold,
     alignItems: "center",
     justifyContent: "center"
   },
+  drumStartPressed: { opacity: 0.7 },
   cabinetArtwork: { position: "absolute", top: 0, left: 0 },
   controls: {
     marginHorizontal: 12,
@@ -1043,12 +1053,12 @@ const styles = StyleSheet.create({
   },
   settingText: { color: ink, fontSize: 15, fontWeight: "600", flexShrink: 1 },
   divisionLabel: { flex: 1.35, paddingLeft: 3 },
-  grooveAnchor: { width: "63%" },
+  grooveAnchor: { flex: 1 },
   groovePattern: {
-    minHeight: 38,
+    minHeight: 70,
     justifyContent: "center",
     paddingHorizontal: 9,
-    paddingTop: 4
+    paddingVertical: 6
   },
   dropdownLabel: {
     flexDirection: "row",
@@ -1090,6 +1100,12 @@ const styles = StyleSheet.create({
   segmentText: { color: ink, fontSize: 18, fontWeight: "700" },
   segmentBorder: { borderLeftWidth: 0.85, borderLeftColor: gold },
   activeSegment: { backgroundColor: gold },
+  divisionFlash: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.beatFlash
+  },
   volumeGroup: { flex: 1, flexDirection: "row", alignItems: "center", gap: 9 },
   volume: {
     flex: 1,

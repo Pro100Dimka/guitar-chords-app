@@ -680,6 +680,16 @@ private fun checkGuitarMixer() {
         mix.schedule(2.0, 50.0, listOf(event(1, 51.0, 75.0)))
         check(render(2400).all { it == 1000.toShort() }) { "Stopped native session was revived" }
     }
+    run {
+        val mix = com.freetune.GuitarMix(48000) { 0L }
+        val pcm = wave(frames = 9600)
+        fun note(slot: Int, duration: Double) = com.freetune.GuitarScoreNote(slot, 0.0, duration, pcm)
+        fun render(frames: Int) = ShortArray(2 * frames).also { mix.render(it) }
+        mix.schedule(1.0, 0.0, listOf(note(0, 100.0), note(7, 30.0), note(6, 100.0)))
+        check(render(192).first() in 438..442) { "Two guitar tracks did not mix independently" }
+        render(2304)
+        check(render(1).first() in 218..221) { "A release stopped the other guitar or occupied the click slot" }
+    }
     // The JS rebase can land on either side of the render cursor. Handoff is
     // only valid for the exact attack still in the output, even on one string.
     run {

@@ -3,7 +3,9 @@ import { Animated, AppState, Easing } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { performanceAudio } from "../../components/performance-audio";
 import {
+  metronomeBeatMs,
   metronomeDivision,
+  divisions,
   type MetronomeSettings
 } from "../../components/metronome-settings";
 import {
@@ -22,12 +24,16 @@ export function useMetronome(settings: MetronomeSettings) {
   const [running, setRunning] = useState(false);
   const swing = useRef(new Animated.Value(0)).current;
   const beatLight = useRef(new Animated.Value(0)).current;
+  const [beatCountLights] = useState(() =>
+    divisions.map(() => new Animated.Value(0))
+  );
   const voice = useRef<MetronomeVoice>({ standalone: true }).current;
   const drumLights = useDrumKitLights();
   const drumsSelected = settings.sound === "drums";
   const selectedGroove = drumsSelected ? settings.groove : null;
   const current = useRef(settings);
-  const { bpm, meter } = settings;
+  const { meter } = settings;
+  const beatMs = metronomeBeatMs(settings);
   const division = metronomeDivision(settings);
   const beats = Number(meter.split("/")[0]);
 
@@ -65,7 +71,6 @@ export function useMetronome(settings: MetronomeSettings) {
   useLayoutEffect(() => {
     if (!running || !focused) return;
     const origin = metronomeNow();
-    const beatMs = 60_000 / bpm;
     const pulseMs = beatMs / division;
     let last = -1;
     let timer: ReturnType<typeof setTimeout>;
@@ -83,6 +88,17 @@ export function useMetronome(settings: MetronomeSettings) {
           elapsed - index * pulseMs
         );
         if (Math.floor(last / division) !== beat) {
+          const beatInBar = beat % beats;
+          const countLight = beatCountLights[beatInBar];
+          if (countLight && !drumsSelected) {
+            countLight.setValue(1);
+            Animated.timing(countLight, {
+              toValue: 0,
+              duration: Math.min(170, beatMs * 0.7),
+              useNativeDriver: true,
+              isInteraction: false
+            }).start();
+          }
           beatLight.setValue(beat % beats === 0 ? 1 : 0.55);
           Animated.timing(beatLight, {
             toValue: 0,
@@ -114,13 +130,19 @@ export function useMetronome(settings: MetronomeSettings) {
       swing.setValue(0);
       beatLight.stopAnimation();
       beatLight.setValue(0);
+      beatCountLights.forEach((light) => {
+        light.stopAnimation();
+        light.setValue(0);
+      });
       stopMetronomeSounds(voice);
     };
   }, [
     beatLight,
     beats,
-    bpm,
+    beatMs,
     division,
+    beatCountLights,
+    drumsSelected,
     focused,
     meter,
     running,
@@ -129,5 +151,5 @@ export function useMetronome(settings: MetronomeSettings) {
     voice
   ]);
 
-  return { running, setRunning, swing, beatLight, drumLights };
+  return { running, setRunning, swing, beatLight, drumLights, beatCountLights };
 }

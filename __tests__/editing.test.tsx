@@ -19,10 +19,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
 import { TablatureBar } from "../src/screens/play/tablature-panel";
-import { emptyTablature } from "../src/components/tablature";
+import { emptyTablature, tabBarTicks } from "../src/components/tablature";
 import Editor from "../src/screens/create-song-chords";
 import Menu from "../src/screens/song/header-modal";
 import SongRecorder from "../src/screens/song/recorder";
+import SongTabStrip from "../src/screens/song/tab-strip";
 import {
   Action,
   SongTools,
@@ -239,21 +240,30 @@ test("disabled line autoplay selects a position and the note button starts there
       }
     }
   });
-  jest
-    .mocked(crud.getAllItems)
-    .mockResolvedValue([
-      { id: 1, title: "Selection", content: "[Am]First line\n[C]Second line" }
-    ]);
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    {
+      id: 1,
+      title: "Selection",
+      content: "[Am]First line\n\n\n[C]Second line"
+    }
+  ]);
   await act(async () => {
     screen = Renderer.create(<Song />);
   });
   const rows = screen!.root
     .findAllByType(Text)
     .filter(
-      (node) => node.props.accessibilityHint === "SongSelectPlaybackLine"
+      (node) =>
+        node.props.testID === "song-lyric-row" &&
+        node.props.accessibilityHint === "SongSelectPlaybackLine"
     );
   await act(async () => rows[1].props.onPress());
   expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+  expect(
+    screen!.root
+      .findByProps({ testID: "song-playback-cursor" })
+      .parent?.findAll((node) => node.children.includes("Second line")).length
+  ).toBeGreaterThan(0);
   await act(async () =>
     screen!.root
       .findAllByType(Action)
@@ -313,7 +323,7 @@ test.each([false, true])(
     expect(
       screen!.root
         .findAllByType(Action)
-        .some((node) => node.props.label === "TabOpenInPlay")
+        .some((node) => node.props.label === "TabEditSongScore")
     ).toBe(false);
     await act(async () =>
       screen!.root
@@ -337,7 +347,7 @@ test.each([false, true])(
     expect(
       screen!.root
         .findAllByType(Action)
-        .some((node) => node.props.label === "TabOpenInPlay")
+        .some((node) => node.props.label === "TabEditSongScore")
     ).toBe(true);
     await flushPreferences();
   }
@@ -491,13 +501,7 @@ test("independent chord runs produce bounded virtualized items", async () => {
   expect(ending[ending.length - 2].line).toBe("C");
 });
 
-test.each([
-  "title",
-  "content",
-  "band_name",
-  "youtube_music",
-  "youtobe_lesson"
-] as const)(
+test.each(["title", "content", "band_name"] as const)(
   "legacy %s is accepted unchanged but an oversized replacement is rejected",
   async (key) => {
     const {
@@ -1286,8 +1290,7 @@ test.each([
 
 test.each([
   ["title", 1001],
-  ["content", 200001],
-  ["youtube_music", 4001]
+  ["content", 200001]
 ])("editor rejects oversized %s before storage", async (key, length) => {
   const {
     validationSchema
@@ -1296,10 +1299,7 @@ test.each([
     await validationSchema(String).isValid({
       title: "Title",
       content: "Am\nWords",
-      [key]:
-        key === "youtube_music"
-          ? "https://youtube.com/watch?v=" + "a".repeat(length)
-          : "a".repeat(length)
+      [key]: "a".repeat(length)
     })
   ).toBe(false);
 });
@@ -1314,37 +1314,20 @@ test.each([
   ).toBe("dQw4w9WgXcQ");
 });
 
-test.each(["youtube_music", "youtobe_lesson"] as const)(
-  "%s rejects links that cannot identify a playable YouTube video",
-  async (key) => {
-    const {
-      validationSchema
-    } = require("../src/screens/create-song-chords/formik/validation-schema");
-    const values = { ...initialSong, title: "Title", content: "Am\nWords" };
-    const schema = validationSchema(String);
-    for (const link of [
-      "https://example.com/?v=dQw4w9WgXcQ",
-      "https://www.youtube.com/playlist?list=PL1234567890",
-      "https://www.youtube.com/watch?v=short",
-      "ftp://youtube.com/watch?v=dQw4w9WgXcQ"
-    ]) {
-      expect(await schema.isValid({ ...values, [key]: link })).toBe(false);
-    }
-    for (const link of [
-      "",
-      "https://youtu.be/dQw4w9WgXcQ?t=12",
-      "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
-    ]) {
-      expect(await schema.isValid({ ...values, [key]: link })).toBe(true);
-    }
-    const legacy = {
-      ...values,
-      id: 1,
-      [key]: "https://example.com/legacy"
-    };
-    expect(await validationSchema(String, legacy).isValid(legacy)).toBe(true);
-  }
-);
+test("legacy video fields do not affect song validation", async () => {
+  const {
+    validationSchema
+  } = require("../src/screens/create-song-chords/formik/validation-schema");
+  expect(
+    await validationSchema(String).isValid({
+      ...initialSong,
+      title: "Title",
+      content: "Am\nWords",
+      youtube_music: "old broken link",
+      youtobe_lesson: "old broken link"
+    })
+  ).toBe(true);
+});
 
 test("non-HTTP video links are not embedded", () => {
   expect(
@@ -1493,6 +1476,130 @@ test("the song screen renders compact saved tab text as notation", async () => {
   expect(
     screen!.root.findAllByProps({ testID: "song-lyric-row" })
   ).toHaveLength(0);
+});
+
+test("the song reader's tab strip starts open and can be collapsed", async () => {
+  const { usePreferences } = require("../src/components/preferences");
+  const tab = emptyTablature();
+  usePreferences.getState().updateSong(1, {
+    tablature: {
+      ...tab,
+      barCount: 2,
+      notes: [
+        { string: 5, fret: 1, tick: 0, duration: 24 },
+        { string: 5, fret: 3, tick: tabBarTicks(tab), duration: 24 }
+      ]
+    }
+  });
+  jest
+    .mocked(crud.getAllItems)
+    .mockResolvedValue([
+      { id: 1, title: "Song", content: "[C]First line\n[G]Second line" }
+    ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const toggle = () =>
+    screen!.root.findAllByProps({ testID: "song-tab-strip-toggle" })[0];
+  expect(screen!.root.findByType(TablatureBar).props).toMatchObject({
+    bar: 0,
+    readOnly: true,
+    plainPreview: true
+  });
+  expect(
+    screen!.root.findAllByProps({ accessibilityLabel: "TabNextBar" })
+  ).toHaveLength(0);
+  await act(async () => toggle().props.onPress());
+  expect(screen!.root.findAllByType(TablatureBar)).toHaveLength(0);
+  await act(async () => toggle().props.onPress());
+  expect(screen!.root.findByType(TablatureBar).props.bar).toBe(0);
+});
+
+test.each([400, 440])(
+  "song autoscroll moves through tabs silently with content height %s",
+  async (height) => {
+    jest.useFakeTimers();
+    const { usePreferences } = require("../src/components/preferences");
+    const tab = emptyTablature();
+    usePreferences.getState().updateSong(1, {
+      speed: 18,
+      tablature: {
+        ...tab,
+        barCount: 2,
+        notes: [
+          { string: 5, fret: 1, tick: 0, duration: 24 },
+          { string: 5, fret: 3, tick: tabBarTicks(tab), duration: 24 }
+        ]
+      }
+    });
+    jest
+      .mocked(crud.getAllItems)
+      .mockResolvedValue([
+        { id: 1, title: "Song", content: "[C]First line\n[G]Second line" }
+      ]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    const scroll = screen!.root
+      .findAllByType(ScrollView)
+      .find((node) => node.props.onContentSizeChange)!;
+    const autoScroll = () =>
+      screen!.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "ScrollLyrics")!;
+    const cursor = () =>
+      screen!.root.findByType(TablatureBar).props.positionSource.getSnapshot();
+    await act(async () => {
+      scroll.props.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      scroll.props.onContentSizeChange(360, height);
+      autoScroll().props.onPress();
+    });
+    expect(cursor()).toBe(0);
+    await act(async () => jest.advanceTimersByTime(800));
+    const position = cursor();
+    expect(position).toBeGreaterThan(0);
+    expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+    await act(async () => autoScroll().props.onPress());
+    await act(async () => jest.advanceTimersByTime(500));
+    expect(cursor()).toBe(position);
+  }
+);
+
+test("the expanded song tab strip follows the actual score playhead", async () => {
+  const tab = { ...emptyTablature(), barCount: 2 };
+  let tick = 0;
+  const listeners = new Set<() => void>();
+  const source = {
+    getSnapshot: () => tick,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    }
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <SongTabStrip
+        tab={tab}
+        width={320}
+        paddingLeft={12}
+        paddingRight={12}
+        selectedIndex={0}
+        positionSource={source}
+      />
+    );
+  });
+  expect(screen!.root.findByType(TablatureBar).props).toMatchObject({
+    bar: 0,
+    positionSource: source,
+    smoothPlayback: true
+  });
+  await act(async () => {
+    tick = tabBarTicks(tab);
+    listeners.forEach((listener) => listener());
+  });
+  expect(screen!.root.findByType(TablatureBar).props.bar).toBe(1);
 });
 
 test("the song screen transposes chord and lyric rows together", async () => {
@@ -2113,7 +2220,8 @@ test.each([16, 32])(
     ).toBe(true);
     const text = rows.map((row) => textContent(row.props.children));
     const g = text.findIndex(
-      (line, index) => index % 2 === 0 && line.includes("G")
+      (line, index) =>
+        rows[index].props.testID === "song-chord-row" && line.includes("G")
     );
     expect(g).toBeGreaterThanOrEqual(0);
     expect(text[g].indexOf("G")).toBe(text[g + 1].indexOf("услышать"));

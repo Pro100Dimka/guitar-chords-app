@@ -1,3 +1,4 @@
+import { dottedNoteEnd } from "./tablature-editor";
 import {
   tabBarTicks,
   tabBeatTicks,
@@ -47,7 +48,11 @@ export function indexStaffRows(
     }
     ticks.add(offset);
   };
-  tab.notes.forEach(add);
+  tab.notes.forEach((note) => {
+    add(note);
+    const release = dottedNoteEnd(note);
+    if (release !== undefined && release < length) add({ tick: release });
+  });
   tab.rests?.forEach(add);
   tab.emptyPositions?.forEach(add);
   const groups: { bar: number; first: number; extra: number[] }[] = [];

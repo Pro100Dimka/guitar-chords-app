@@ -26,6 +26,12 @@ import { guitarLayout } from "./guitar-layout";
 import NoteIndicator from "./note-indicator";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS } from "react-native-worklets";
+import {
+  stringAttackStrength,
+  stringHapticIntensity,
+  stringReleaseDistance,
+  stringSweepStrength
+} from "../play/string-touch";
 import { INote, ITunerConfig } from "@/@interfaces";
 import {
   Dimensions,
@@ -115,7 +121,13 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const autoDetect = usePreferences((state) => state.autoDetect);
   const { width, height } = Dimensions.get("window");
   const [layout, setLayout] = useState({ width, height });
+  const guitarHaptics = usePreferences((state) => state.guitarHaptics);
+  const hapticStrength = usePreferences((state) => state.guitarHapticStrength);
+  const tension = usePreferences((state) => state.guitarTension);
+  const sensitivity = usePreferences((state) => state.guitarSensitivity);
   const rms = useSharedValue(0);
+  const pluckLevels = useSharedValue<number[]>([]);
+  const stringBends = useSharedValue<number[]>([]);
   const plucks = useSharedValue<number[]>([]);
   const note = useSharedValue<INote | null>(null);
   const [readings] = useState(() => createStore<INote | null>(() => null));
@@ -538,12 +550,25 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     setAccessibleReading
   ]);
   const previewUntil = useRef(0);
-  const selectString = (index: number) => {
+  const lastPreviewedString = useRef<number | undefined>(undefined);
+  const stringTouch = useSharedValue<{
+    id: number;
+    index: number;
+    x: number;
+    lastX: number;
+    time: number;
+    played: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (active && !isChromatic && guitarHaptics)
+      performanceAudio.prepareGuitarHaptics();
+  }, [active, isChromatic, guitarHaptics]);
+  const selectString = (
+    index: number,
+    strength = stringAttackStrength(0.65, sensitivity)
+  ) => {
     const string = strings?.[index];
     if (!string) return;
-    const next = [...plucks.value];
-    next[index] = (next[index] ?? 0) + 1;
-    plucks.value = next;
     note.value = null;
     setAccessibleReading(null);
     rms.value = 0;
@@ -552,28 +577,122 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     pendingPreview.current?.abort();
     const preview = new AbortController();
     pendingPreview.current = preview;
+    if (
+      lastPreviewedString.current !== undefined &&
+      lastPreviewedString.current !== index
+    )
+      performanceAudio.stopGuitarString(lastPreviewedString.current);
+    lastPreviewedString.current = index;
     playGuitar(
       [(string.octave + 1) * 12 + noteNames.indexOf(string.name)],
       440,
-      preview.signal
+      preview.signal,
+      {
+        string: index,
+        gain: 0.24 + 0.76 * Math.pow(strength, 0.7),
+        onAttack: () => {
+          const counts = [...plucks.value];
+          const levels = [...pluckLevels.value];
+          counts[index] = (counts[index] ?? 0) + 1;
+          levels[index] = 0.4 + 0.6 * strength;
+          pluckLevels.value = levels;
+          plucks.value = counts;
+        },
+        haptics: guitarHaptics
+          ? stringHapticIntensity(
+              hapticStrength,
+              strength,
+              Platform.OS === "ios"
+            )
+          : 0
+      }
     );
     referenceWarmup.current?.abort();
     usePreferences.getState().update({ stringIndex: index, autoDetect: false });
   };
-  const tapGesture = Gesture.Tap().onBegin((e) => {
-    if (!strings?.length || isChromatic) return;
-    const { x, y } = e;
-    const spacing = guitar.stringWidth / Math.max(1, strings.length - 1);
-    const index = Math.round((x - guitar.stringLeft) / spacing);
-    if (
-      index >= 0 &&
-      index < strings.length &&
-      Math.abs(x - guitar.stringLeft - index * spacing) <= spacing / 2 &&
-      y >= 0 &&
-      y <= Math.min(layout.height, guitar.stringBottom + 10)
-    )
-      runOnJS(selectString)(index);
-  });
+  const stringCount = strings?.length ?? 0;
+  const spacing = guitar.stringWidth / Math.max(1, stringCount - 1);
+  const pluckGesture = Gesture.Manual()
+    .enabled(active && !isChromatic)
+    .onTouchesDown(({ changedTouches }, manager) => {
+      "worklet";
+      if (stringTouch.value) return;
+      const touch = changedTouches[0];
+      if (!touch || !stringCount) return;
+      const index = Math.round((touch.x - guitar.stringLeft) / spacing);
+      if (
+        index < 0 ||
+        index >= stringCount ||
+        touch.y < 0 ||
+        touch.y > Math.min(layout.height, guitar.stringBottom + 10)
+      ) {
+        manager.fail();
+        return;
+      }
+      stringTouch.value = {
+        id: touch.id,
+        index,
+        x: touch.x,
+        lastX: touch.x,
+        time: Date.now(),
+        played: false
+      };
+      manager.begin();
+      manager.activate();
+    })
+    .onTouchesMove(({ changedTouches }) => {
+      "worklet";
+      const start = stringTouch.value;
+      if (!start || start.played) return;
+      const touch = changedTouches.find(({ id }) => id === start.id);
+      if (!touch) return;
+      const distance = touch.x - start.x;
+      const time = Date.now();
+      if (Math.abs(distance) < spacing * stringReleaseDistance(tension)) {
+        const offsets = [...stringBends.value];
+        offsets[start.index] = Math.max(-16, Math.min(16, distance));
+        stringBends.value = offsets;
+        stringTouch.value = { ...start, lastX: touch.x, time };
+        return;
+      }
+      stringBends.value = [];
+      stringTouch.value = { ...start, played: true };
+      runOnJS(selectString)(
+        start.index,
+        stringSweepStrength(
+          touch.x - start.lastX,
+          time - start.time,
+          sensitivity
+        )
+      );
+    })
+    .onTouchesUp(({ changedTouches }, manager) => {
+      "worklet";
+      const start = stringTouch.value;
+      if (!start) return;
+      const touch = changedTouches.find(({ id }) => id === start.id);
+      if (!touch) return;
+      stringBends.value = [];
+      if (!start.played) {
+        const distance = touch.x - start.x;
+        const strength =
+          Math.abs(distance) >= spacing * stringReleaseDistance(tension)
+            ? stringSweepStrength(
+                touch.x - start.lastX,
+                Date.now() - start.time,
+                sensitivity
+              )
+            : undefined;
+        runOnJS(selectString)(start.index, strength);
+      }
+      stringTouch.value = null;
+      manager.end();
+    })
+    .onFinalize(() => {
+      "worklet";
+      stringTouch.value = null;
+      stringBends.value = [];
+    });
 
   const currString = stringNotes?.length === 1 ? stringNotes[0] : null;
   const octaveLayout = chromaticLayout(stageWidth, chromaticHeight);
@@ -686,7 +805,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             isChromatic && { top: contentTop, bottom: navigationHeight + 8 }
           ]}
         >
-          <GestureDetector gesture={tapGesture}>
+          <GestureDetector gesture={pluckGesture}>
             <Canvas
               key={renderAttempt}
               ref={canvas}
@@ -711,6 +830,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
                     height={layout.height}
                     rms={rms}
                     plucks={plucks}
+                    pluckLevels={pluckLevels}
+                    bends={stringBends}
                     fill={fill}
                     fillKey={fillKey}
                     note={note}

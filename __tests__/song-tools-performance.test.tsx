@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   FlatList,
+  Switch,
   Text,
   type AppStateStatus
 } from "react-native";
@@ -14,6 +15,7 @@ import {
   SongPlayback
 } from "../src/screens/song/tools";
 import { emptyTablature } from "../src/components/tablature";
+import { TablatureBar } from "../src/screens/play/tablature-panel";
 import { WebView } from "react-native-webview";
 import SongRecorder from "../src/screens/song/recorder";
 import { defaultSongPreferences } from "../src/components/preferences";
@@ -269,7 +271,7 @@ test.each(["rhythm", "reading"])(
         />
       );
     });
-    if (tab === "reading")
+    if (tab === "reading") {
       await act(async () => {
         screen!.root
           .findAll(
@@ -280,6 +282,11 @@ test.each(["rhythm", "reading"])(
                 .some((text) => text.props.children === "Reading")
           )[0]
           .props.onPress();
+      });
+      expect(screen!.root.findByType(Switch).props.accessibilityLabel).toBe(
+        "SongPlayOnLineSelect"
+      );
+      await act(async () => {
         screen!.root
           .findAll(
             (node) =>
@@ -293,6 +300,15 @@ test.each(["rhythm", "reading"])(
           )[0]
           .props.onPress();
       });
+    }
+    expect(screen!.root.findAllByType(Switch)).toHaveLength(0);
+    expect(screen!.root.findByType(TablatureBar).props.plainPreview).toBe(true);
+    expect(
+      screen!.root.findAll((node) =>
+        node.props.testID?.startsWith("tab-rhythm-stem-")
+      ).length
+    ).toBeGreaterThan(0);
+    expect(JSON.stringify(screen!.toJSON())).not.toContain("SongTabNoteCount");
     const controls = screen!.root
       .findAllByType(Action)
       .filter((node) => node.props.label === "TabPlay");

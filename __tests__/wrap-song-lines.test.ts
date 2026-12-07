@@ -1,4 +1,7 @@
-import { wrapSongLines } from "../src/components/wrap-song-lines";
+import {
+  compactStackedChords,
+  wrapSongLines
+} from "../src/components/wrap-song-lines";
 import {
   songPlaybackChunks,
   songPlaybackLines
@@ -9,7 +12,23 @@ test("stacked chords keep cursor chunks in left-to-right order", () => {
     ["Am          C", "F", "A long lyric that wraps"],
     11
   );
-  expect(songPlaybackChunks(chunks)).toEqual([0, 0, 1]);
+  expect(songPlaybackChunks(chunks)).toEqual([0, 1, 0]);
+});
+
+test("crowded chords display as an ordered strip without affecting spaced chords", () => {
+  expect(
+    compactStackedChords(
+      ["   Gsus2", "     G", "     A", "     Dm7", "     Dsus2"],
+      19
+    )?.join("")
+  ).toBe("Gsus2/G/A/Dm7/Dsus2");
+  expect(compactStackedChords(["Am", "        C"], 20)).toBeUndefined();
+  expect(compactStackedChords(["   C/G", "   E"], 20)).toEqual([
+    "   ",
+    "C/G",
+    "/",
+    "E"
+  ]);
 });
 
 test("wraps lyrics and chord rows at matching columns without losing words", () => {
@@ -32,6 +51,19 @@ test("long words also fit without requiring horizontal scrolling", () => {
   const chunks = wrapSongLines(["", word], 10);
   expect(chunks.every((chunk) => chunk[1].length <= 10)).toBe(true);
   expect(chunks.map((chunk) => chunk[1]).join("")).toBe(word);
+});
+
+test("timed alignment skips completely empty wrapped slices before lyrics", () => {
+  const padding = " ".repeat(90);
+  const chunks = wrapSongLines(
+    [`E Amaj7${padding}G`, `${" ".repeat(97)}Words`],
+    20
+  );
+  expect(chunks).toEqual([
+    ["E Amaj7", ""],
+    ["G", "Words"]
+  ]);
+  expect(songPlaybackChunks(chunks)).toEqual([0, 0, 1]);
 });
 
 test("consecutive chord rows target their lyric or the last chord before a boundary", () => {

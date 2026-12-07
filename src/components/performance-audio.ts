@@ -122,6 +122,7 @@ export const performanceAudio = {
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
+  multiTrackScoreSupported: native.hasMultiTrackScore === true,
   scoreSchedulingSupported:
     typeof native.scheduleScoreNotes === "function" &&
     typeof native.cancelScoreNotes === "function" &&

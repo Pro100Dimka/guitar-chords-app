@@ -46,7 +46,20 @@ test("optional locale dictionaries retain keys and interpolation arguments", () 
       "GuitarFeel",
       "GuitarHapticStrength",
       "GuitarTension",
-      "GuitarSensitivity"
+      "GuitarSensitivity",
+      "TabAddTrack",
+      "TabChooseTrack",
+      "TabTrackPlaybackUpdate",
+      "TabSelectBarRange",
+      "TabChooseLastBar",
+      "TabBarRangeCount",
+      "TabRepeatSelectedBars",
+      "TabEditSongScore",
+      "LocalChordsCloudSummary",
+      "LocalChordsCloudDetails",
+      "LocalChordsOnDeviceChoose",
+      "LocalChordsPreparingAudio",
+      "LocalChordsFindingChords"
     ] as const) {
       if (!translated.has(`.${key}`)) translated.set(`.${key}`, en[key]);
     }

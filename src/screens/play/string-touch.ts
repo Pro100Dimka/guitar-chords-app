@@ -60,6 +60,17 @@ export function stringAttackStrength(attack: number, sensitivity: number) {
   return Math.pow(attack, 1 + (0.75 - sensitivity) * 2.4);
 }
 
+export function stringSweepStrength(
+  distance: number,
+  elapsed: number,
+  sensitivity: number
+) {
+  "worklet";
+  const speed = Math.abs(distance) / Math.max(elapsed, 8);
+  const attack = 0.22 + 0.78 * (speed / (speed + 0.38));
+  return stringAttackStrength(attack, sensitivity);
+}
+
 export function sweepStrings(
   from: number,
   to: number,
@@ -72,9 +83,11 @@ export function sweepStrings(
   "worklet";
   if (from === to) return [];
   const direction = to > from ? 1 : -1;
-  const speed = (Math.abs(to - from) * spacing) / Math.max(elapsed, 8);
-  const attack = 0.22 + 0.78 * (speed / (speed + 0.38));
-  const strength = stringAttackStrength(attack, sensitivity);
+  const strength = stringSweepStrength(
+    (to - from) * spacing,
+    elapsed,
+    sensitivity
+  );
   const attacks: StringAttack[] = [];
   for (let step = 0; step < 6; step++) {
     const index = direction === 1 ? step : 5 - step;

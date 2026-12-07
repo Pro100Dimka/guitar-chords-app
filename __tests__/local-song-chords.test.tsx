@@ -94,6 +94,44 @@ test("imports an isolated rhythm while keeping the original chart and tempo", as
     expect(note.tick).toBeCloseTo(0.96);
 });
 
+test("imports separate guitar evidence on the song timeline", async () => {
+  const duration = 8;
+  const evidence = (
+    midi: number,
+    start: number,
+    sourceDuration = duration
+  ) => ({
+    duration: sourceDuration,
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start, end: start + 0.25, midi, noteEvidence: 0.85, onsetEvidence: 0.9 }
+    ]
+  });
+  const raw = {
+    ...result,
+    ...evidence(48, 1),
+    segments: [{ start: 0, end: duration, chord: "N", confidence: 0 }]
+  };
+  analyzer.analyzeFile.mockResolvedValue({
+    ...raw,
+    guitarParts: [evidence(40, 1), evidence(64, 1), evidence(45, 2, 9)]
+  });
+  const found = await recognizeLocalSong(jest.fn());
+  const tab = localChordDraft(found, "Untitled").tablature;
+  expect(tab?.notes).toEqual([{ tick: 48, string: 0, fret: 0, duration: 12 }]);
+  expect(tab?.tracks).toHaveLength(1);
+  expect(tab?.tracks?.[0].notes).toEqual([
+    { tick: 48, string: 5, fret: 0, duration: 12 }
+  ]);
+
+  analyzer.analyzeFile.mockResolvedValue({
+    ...raw,
+    guitarParts: [evidence(40, 1), evidence(45, 2, 9)]
+  });
+  const fallback = await recognizeLocalSong(jest.fn());
+  expect(fallback.tablature).toEqual(recordedGuitarTablature(raw, duration));
+});
+
 test("imports measured notes and trailing silence when tempo is unavailable", async () => {
   const { tempo: _tempo, ...withoutTempo } = result;
   analyzer.analyzeFile.mockResolvedValue({
@@ -102,7 +140,13 @@ test("imports measured notes and trailing silence when tempo is unavailable", as
     segments: [{ start: 0, end: 900, chord: "N", confidence: 0 }],
     noteEventsVersion: 1,
     noteEvents: [
-      { start: 890.5, end: 891, midi: 52, noteEvidence: 0.85, onsetEvidence: 0.9 }
+      {
+        start: 890.5,
+        end: 891,
+        midi: 52,
+        noteEvidence: 0.85,
+        onsetEvidence: 0.9
+      }
     ]
   });
   const found = await recognizeLocalSong(jest.fn());
@@ -238,9 +282,9 @@ test("does not expand a ringing stereo pitch and unrelated mix onset to a chord"
     stereoNoteEvidence: { ...raw.stereoNoteEvidence, transients }
   });
   expect(pluck).toHaveLength(1);
-  expect((pluck ?? []).map(({ string, fret }) => TAB_TUNING[string] + fret)).toEqual([
-    47
-  ]);
+  expect(
+    (pluck ?? []).map(({ string, fret }) => TAB_TUNING[string] + fret)
+  ).toEqual([47]);
   expect(
     render({
       ...raw,
@@ -253,9 +297,7 @@ test("keeps a recurring rest unless a new pitch confirms a variation", () => {
   const tempo = 120;
   const step = 0.125;
   const played = Array.from({ length: 5 }, (_, bar) =>
-    [0, 2, 4, 6, 7, 8, 10, 12, 14, 15].map(
-      (slot) => 1 + bar * 2 + slot * step
-    )
+    [0, 2, 4, 6, 7, 8, 10, 12, 14, 15].map((slot) => 1 + bar * 2 + slot * step)
   ).flat();
   const extra = 5 + 5 * step;
   const note = (start: number) => ({
@@ -301,7 +343,9 @@ test("keeps a recurring rest unless a new pitch confirms a variation", () => {
   const tab = render(stereo.noteEvents);
   expect(played.every((time) => hasAttack(tab, time))).toBe(true);
   expect(hasAttack(tab, extra)).toBe(false);
-  expect(hasAttack(render([...stereo.noteEvents, note(extra)]), extra)).toBe(true);
+  expect(hasAttack(render([...stereo.noteEvents, note(extra)]), extra)).toBe(
+    true
+  );
 });
 
 test("recovers supported pitches around a chord gap without filling the gap", () => {
@@ -337,12 +381,20 @@ test("recovers supported pitches around a chord gap without filling the gap", ()
     {
       tempo,
       sections: [
-        { start: 1, end: 6, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+        {
+          start: 1,
+          end: 6,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.8,
+          phase: 1
+        }
       ]
     }
   );
   const pitchesAt = (time: number) =>
-    tab?.notes.filter(({ tick }) => tick === time * 48)
+    tab?.notes
+      .filter(({ tick }) => tick === time * 48)
       .map(({ string, fret }) => TAB_TUNING[string] + fret);
   expect(pitchesAt(1.5)).toEqual([52]);
   expect(pitchesAt(2.25)).toEqual([]);
@@ -382,7 +434,14 @@ test("uses repeated chord quality for a masked third but keeps an audible minor 
       {
         tempo,
         sections: [
-          { start: 1, end: 13, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+          {
+            start: 1,
+            end: 13,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 1
+          }
         ]
       }
     );
@@ -423,7 +482,10 @@ test("joins split note activity only when both stereo views sustain the original
   ).toHaveLength(2);
   expect(
     recordedGuitarTablature(
-      { ...input, stereoNoteEvidence: { ...held, noteEvents: [note(1.08, 1.45)] } },
+      {
+        ...input,
+        stereoNoteEvidence: { ...held, noteEvents: [note(1.08, 1.45)] }
+      },
       3
     )?.notes
   ).toHaveLength(2);
@@ -446,9 +508,13 @@ test("keeps a run of single plucks inside an estimated strumming section", () =>
       transients,
       noteEventsVersion: 1,
       noteEvents: [
-        pitch(1, 40), pitch(1, 47), pitch(1, 52),
+        pitch(1, 40),
+        pitch(1, 47),
+        pitch(1, 52),
         ...melody.map((midi, index) => pitch(2 + index / 4, midi)),
-        pitch(4, 40), pitch(4, 47), pitch(4, 52)
+        pitch(4, 40),
+        pitch(4, 47),
+        pitch(4, 52)
       ]
     },
     8,
@@ -456,20 +522,36 @@ test("keeps a run of single plucks inside an estimated strumming section", () =>
     {
       tempo,
       sections: [
-        { start: 1, end: 8, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+        {
+          start: 1,
+          end: 8,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.8,
+          phase: 1
+        }
       ]
     }
   );
   const notesAt = (time: number) =>
     tab?.notes.filter(({ tick }) => tick === time * 48) ?? [];
   for (const [index, midi] of melody.entries())
-    expect(notesAt(2 + index / 4).map(({ string, fret }) => TAB_TUNING[string] + fret)).toEqual([midi]);
+    expect(
+      notesAt(2 + index / 4).map(
+        ({ string, fret }) => TAB_TUNING[string] + fret
+      )
+    ).toEqual([midi]);
   expect(notesAt(4).length).toBeGreaterThan(1);
 });
 
 test("groups staggered pitches under one impact without merging two plucks", () => {
   const tempo = 120;
-  const pitches = [[1.01, 50], [1.022, 57], [2.01, 52], [2.032, 59]];
+  const pitches = [
+    [1.01, 50],
+    [1.022, 57],
+    [2.01, 52],
+    [2.032, 59]
+  ];
   const tab = recordedGuitarTablature(
     {
       tempo,
@@ -488,13 +570,72 @@ test("groups staggered pitches under one impact without merging two plucks", () 
     {
       tempo,
       sections: [
-        { start: 0, end: 4, kind: "strum", preset: "eighth", fit: 0.8, phase: 0 }
+        {
+          start: 0,
+          end: 4,
+          kind: "strum",
+          preset: "eighth",
+          fit: 0.8,
+          phase: 0
+        }
       ]
     }
   );
   const ticks = tab?.notes.map(({ tick }) => tick);
   expect(ticks?.[0]).toBe(ticks?.[1]);
   expect(ticks?.[2]).not.toBe(ticks?.[3]);
+});
+
+test("keeps an agreed upper note without replacing a sweep for lower bass evidence", () => {
+  const tempo = 120;
+  const attack = 2.25;
+  const transients = Array.from({ length: 17 }, (_, index) => 2 + index / 8);
+  const pitch = (start: number, midi: number) => ({
+    start,
+    end: start + 0.1,
+    midi,
+    noteEvidence: 0.85,
+    onsetEvidence: 0.85
+  });
+  const pitchesAtAttack = (midi: number) =>
+    recordedGuitarTablature(
+      {
+        tempo,
+        transients,
+        noteEventsVersion: 1,
+        noteEvents: [pitch(2, 45)],
+        pannedChannelNoteEvidence: {
+          transients,
+          noteEventsVersion: 1,
+          noteEvents: [pitch(attack, midi)]
+        },
+        stereoNoteEvidence: {
+          transients: transients.filter((time) => time !== attack),
+          noteEventsVersion: 1,
+          noteEvents: [pitch(attack, midi)]
+        }
+      },
+      4.25,
+      [{ start: 0, end: 4.25, chord: "A", confidence: 0.8 }],
+      {
+        tempo,
+        sections: [
+          {
+            start: 2,
+            end: 4.25,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 2
+          }
+        ]
+      }
+    )
+      ?.notes.filter(({ tick }) => tick === attack * 48)
+      .map(({ string, fret }) => TAB_TUNING[string] + fret);
+
+  expect(pitchesAtAttack(66)).toEqual([66]);
+  expect(pitchesAtAttack(43)).toEqual([45, 52, 57, 61, 64]);
 });
 
 test("uses the shared impact when the pitches of a new sweep arrive late", () => {
@@ -509,7 +650,11 @@ test("uses the shared impact when the pitches of a new sweep arrive late", () =>
     onsetEvidence: 0.8,
     noteEvidence: 0.8
   });
-  const noteEvents = [pitch(change + 0.05, 52), pitch(delayed, 45), pitch(delayed, 57)];
+  const noteEvents = [
+    pitch(change + 0.05, 52),
+    pitch(delayed, 45),
+    pitch(delayed, 57)
+  ];
   const stereo = {
     transients: transients.filter((time) => time !== delayed),
     noteEventsVersion: 1,
@@ -532,7 +677,14 @@ test("uses the shared impact when the pitches of a new sweep arrive late", () =>
       {
         tempo,
         sections: [
-          { start: 1, end: 6, kind: "strum", preset: "eighth", fit: 0.8, phase: 1 }
+          {
+            start: 1,
+            end: 6,
+            kind: "strum",
+            preset: "eighth",
+            fit: 0.8,
+            phase: 1
+          }
         ]
       }
     );
@@ -553,7 +705,13 @@ test("changes a strum voicing on a sustained bass note supported by guitar", () 
       filteredStereoNoteEvidence: {
         noteEventsVersion: 1,
         noteEvents: [
-          { start: 2.25, end: 2.8, midi: 48, noteEvidence: 0.8, onsetEvidence: 0.8 }
+          {
+            start: 2.25,
+            end: 2.8,
+            midi: 48,
+            noteEvidence: 0.8,
+            onsetEvidence: 0.8
+          }
         ]
       },
       noteEvents: [
@@ -614,7 +772,13 @@ test("uses a new bass note to recover a gap in an otherwise repeating strum", ()
       filteredStereoNoteEvidence: {
         noteEventsVersion: 1,
         noteEvents: [
-          { start: 3.65, end: 3.94, midi: 47, noteEvidence: 0.8, onsetEvidence: 0.8 }
+          {
+            start: 3.65,
+            end: 3.94,
+            midi: 47,
+            noteEvidence: 0.8,
+            onsetEvidence: 0.8
+          }
         ]
       },
       noteEvents: [
@@ -790,6 +954,30 @@ test("recovers a masked strumming passage from agreeing stereo attacks", () => {
     expect(result?.notes.filter(({ tick }) => tick === time * 48)).toHaveLength(
       5
     );
+
+  const pluck = opening[12];
+  const singlePitch = {
+    ...stereo,
+    noteEvents: stereo.noteEvents.filter(
+      ({ start, midi }) => start !== pluck || midi === 48
+    )
+  };
+  const withPluck = recordedGuitarTablature(
+    {
+      ...input,
+      noteEvents: singlePitch.noteEvents,
+      pannedChannelNoteEvidence: singlePitch,
+      stereoNoteEvidence: singlePitch
+    },
+    19,
+    segments,
+    accompaniment
+  );
+  expect(
+    withPluck?.notes
+      .filter(({ tick }) => tick === pluck * 48)
+      .map(({ string, fret }) => [40, 45, 50, 55, 59, 64][string] + fret)
+  ).toEqual([48]);
 });
 
 test("restores a repeated transition when stereo corroborates the root and fifth", () => {
@@ -918,7 +1106,9 @@ test("does not create a guitar chord from mono transients and one bass pitch", (
     ]
   };
   const mono = recordedGuitarTablature(input, 5, segments, accompaniment);
-  expect(mono?.notes).toEqual([{ tick: 48, duration: expect.closeTo(9.6, 2), string: 0, fret: 0 }]);
+  expect(mono?.notes).toEqual([
+    { tick: 48, duration: expect.closeTo(9.6, 2), string: 0, fret: 0 }
+  ]);
   const stereo = recordedGuitarTablature(
     {
       ...input,
@@ -1244,6 +1434,53 @@ test("starts cloud transcription before local chord analysis finishes", async ()
   });
 });
 
+test("allows import on device without giving audio-upload consent", async () => {
+  jest
+    .spyOn(lyricsService, "lyricsServiceURL")
+    .mockReturnValue("http://localhost/transcribe");
+  const upload = jest.spyOn(lyricsService, "transcribeSelectedSong");
+  const initialConsent = usePreferences.getState().lyricsCloudConsent;
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  const choose = screen!.root
+    .findAllByType(Action)
+    .find((node) => node.props.label === "LocalChordsOnDeviceChoose")!;
+  await act(async () => {
+    choose.props.onPress();
+  });
+  expect(analyzer.analyzeFile).toHaveBeenCalledWith(selected.uri);
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(upload).not.toHaveBeenCalled();
+  expect(usePreferences.getState().lyricsCloudConsent).toBe(initialConsent);
+});
+
+test("recognition shows its current stage without the upload explanation", async () => {
+  let finish!: (value: typeof result) => void;
+  analyzer.analyzeFile.mockReturnValueOnce(
+    new Promise<typeof result>((resolve) => {
+      finish = resolve;
+    })
+  );
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  const progress = screen!.root.findAllByProps({
+    accessibilityRole: "progressbar"
+  })[0];
+  expect(progress.props.accessibilityLabel).toBe("LocalChordsFindingChords");
+  expect(progress.props.accessibilityValue.text).toBe("2 / 2");
+  expect(
+    screen!.root.findAll(
+      (node) => node.props.children === "LocalChordsCloudHint"
+    )
+  ).toHaveLength(0);
+  await act(async () => finish(result));
+  expect(edit).toHaveBeenCalledTimes(1);
+});
+
 test("import waits for audio-upload consent instead of opening the picker", async () => {
   jest
     .spyOn(lyricsService, "lyricsServiceURL")
@@ -1461,7 +1698,7 @@ test("an unknown-only chart offers another song instead of saving invented chord
   ).toBe(true);
 });
 
-test("the Dev preview uses only the desktop endpoint and opens the editor directly", async () => {
+test("the Dev analysis helper uses only the desktop endpoint", async () => {
   const source = NativeModules.SourceCode;
   NativeModules.SourceCode = {
     scriptURL: "http://192.168.0.234:8081/index.bundle?dev=true"
@@ -1480,20 +1717,14 @@ test("the Dev preview uses only the desktop endpoint and opens the editor direct
     expect(devChordPreviewURL()).toBe(
       "http://192.168.0.234:8081/__freetune_chords/analyze-local"
     );
-    const edit = jest.fn();
-    await act(async () => {
-      screen = Renderer.create(<LocalSongChords previewOnPC onEdit={edit} />);
-    });
+    const analysis = await recognizeDevSong(jest.fn());
     expect(request).toHaveBeenCalledWith(
       expect.stringContaining("/__freetune_chords/analyze-local"),
       expect.objectContaining({ method: "POST", credentials: "omit" })
     );
     expect(picker.pickSong).not.toHaveBeenCalled();
     expect(analyzer.analyzeFile).not.toHaveBeenCalled();
-    expect(edit).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Desktop song" }),
-      undefined
-    );
+    expect(analysis.title).toBe("Desktop song");
   } finally {
     NativeModules.SourceCode = source;
   }

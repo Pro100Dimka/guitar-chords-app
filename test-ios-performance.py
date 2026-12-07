@@ -543,6 +543,18 @@ do {
     player.control.advance(0.030)
     precondition(!first.isPlaying && player.guitarStrings.isEmpty)
 }
+// The same physical string can sound on separate guitar tracks.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [
+        score("first", 0, 0, 100), score("second", 7, 0, 30),
+        score("second", 6, 0, 30)
+    ])
+    precondition(player.guitarStrings[0] === first && player.guitarStrings[7] === second)
+    precondition(player.guitarStrings[6] == nil)
+    player.control.advance(0.050)
+    precondition(first.isPlaying && !second.isPlaying && player.guitarStrings[7] == nil)
+}
 // A transferred gate remains trackable through a new session on another string.
 // Its delayed JS release must ignore a replacement score or live attack.
 do {

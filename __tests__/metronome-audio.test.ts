@@ -8,8 +8,15 @@ import {
 } from "../src/components/metronome-audio";
 import {
   defaultMetronome,
-  drumGrooves
+  drumGrooves,
+  meters
 } from "../src/components/metronome-settings";
+import {
+  yamahaGrooveWave,
+  yamahaPattern
+} from "../src/components/yamaha-groove";
+import { metronomeBeatMs } from "../src/components/metronome-settings";
+import recordedGrooves from "../assets/metronome/yamaha-groove-events.json";
 
 jest.mock("../src/components/performance-audio", () => ({
   performanceAudio: {
@@ -74,6 +81,232 @@ test("Yamaha groove mixes one continuous loop and updates gain without restartin
     jest.clearAllMocks();
   }
 });
+
+test("drum arrangements follow each meter and changing meter restarts the loop", () => {
+  for (const meter of meters.filter((meter) => meter !== "4/4")) {
+    const beats = Number(meter.split("/")[0]);
+    const arrangements = drumGrooves.map((groove) =>
+      yamahaPattern(groove, meter)
+    );
+    expect(
+      new Set(arrangements.map(({ hits }) => JSON.stringify(hits))).size
+    ).toBe(drumGrooves.length);
+    for (const [index, arrangement] of arrangements.entries()) {
+      const bars = recordedGrooves[drumGrooves[index]].beats / 4;
+      expect(arrangement.beats).toBe(beats * bars);
+      expect(
+        arrangement.hits.every(
+          ([position]) => position >= 0 && position < arrangement.beats
+        )
+      ).toBe(true);
+    }
+  }
+  performanceAudio.drumGrooveLoopSupported = true;
+  const voice = {};
+  const settings = { ...defaultMetronome, sound: "drums" } as const;
+  try {
+    playMetronomePulse(settings, 0, 4, voice, 500);
+    playMetronomePulse({ ...settings, meter: "7/8" }, 0, 7, voice, 500);
+    const calls = jest.mocked(performanceAudio.startDrumGroove).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(toByteArray(calls[1][0])).toHaveLength(44 + 14 * 0.5 * 22050 * 4);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    jest.clearAllMocks();
+  }
+});
+
+test("6/8 rock plays six eighths with kick on one and backbeat on four", () => {
+  const hits = yamahaPattern("original", "6/8").hits.filter(
+    ([pulse]) => pulse < 6
+  );
+  const cymbals = hits.filter(([, instrument]) =>
+    ["hat", "hatOpen", "cymbal"].includes(instrument)
+  );
+  expect(cymbals.map(([position]) => position)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(cymbals.map(([, instrument]) => instrument)).toContain("hat");
+  expect(
+    hits
+      .filter(([, instrument]) => instrument === "kick")
+      .map(([position]) => Math.floor(position))
+  ).toEqual([0]);
+  expect(
+    hits
+      .filter(([, instrument]) => instrument === "snare")
+      .map(([position]) => Math.floor(position))
+  ).toEqual([3]);
+});
+
+test.each([
+  ["2/4", 2, 8],
+  ["3/4", 3, 12],
+  // The recorded 4/4 rock loop spans two bars.
+  ["4/4", 4, 16],
+  ["5/4", 5, 20],
+  ["6/8", 6, 12],
+  ["7/8", 7, 14],
+  ["9/8", 9, 18],
+  ["12/8", 12, 24]
+] as const)(
+  "at 120 BPM the %s drum audio has an eighth every 250 ms",
+  (meter, beats, eighths) => {
+    performanceAudio.drumGrooveLoopSupported = true;
+    const voice = {};
+    const settings = {
+      ...defaultMetronome,
+      bpm: 120,
+      sound: "drums",
+      meter
+    } as const;
+    try {
+      jest.clearAllMocks();
+      playMetronomePulse(settings, 0, beats, voice);
+      const [wave] = jest.mocked(performanceAudio.startDrumGroove).mock
+        .calls[0];
+      const bytes = toByteArray(wave);
+      const wav = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      const seconds = wav.getUint32(40, true) / (wav.getUint32(24, true) * 4);
+      expect(seconds / eighths).toBeCloseTo(0.25, 5);
+    } finally {
+      stopMetronomeSounds(voice);
+      performanceAudio.drumGrooveLoopSupported = false;
+      jest.clearAllMocks();
+    }
+  }
+);
+
+test.each(drumGrooves)(
+  "4/4 keeps the original recording events for %s",
+  (groove) => {
+    expect(yamahaPattern(groove, "4/4")).toEqual(recordedGrooves[groove]);
+  }
+);
+
+test.each(meters)(
+  "all five %s audio loops retain every recorded bar at 121 BPM",
+  (meter) => {
+    const beats = Number(meter.split("/")[0]);
+    const beatMs = metronomeBeatMs({ meter, sound: "drums", bpm: 121 });
+    for (const groove of drumGrooves) {
+      const bars = recordedGrooves[groove].beats / 4;
+      const bytes = toByteArray(
+        yamahaGrooveWave(groove, beatMs, false, undefined, meter)
+      );
+      const wav = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      const sampleRate = wav.getUint32(24, true);
+      const frames = wav.getUint32(40, true) / 4;
+      expect(frames).toBe(
+        Math.round((bars * beats * beatMs * sampleRate) / 1000)
+      );
+      const fingerprints = new Set<number>();
+      for (let bar = 0; bar < bars; bar++) {
+        const start = Math.round((bar * frames) / bars);
+        const end = Math.round(((bar + 1) * frames) / bars);
+        let fingerprint = 0;
+        let peak = 0;
+        for (let frame = start; frame < end; frame += 97) {
+          const sample = wav.getInt16(44 + frame * 4, true);
+          peak = Math.max(peak, Math.abs(sample));
+          fingerprint = Math.imul(fingerprint, 31) + sample;
+        }
+        expect(peak).toBeGreaterThan(1000);
+        fingerprints.add(fingerprint);
+      }
+      expect(fingerprints.size).toBeGreaterThan(1);
+    }
+  }
+);
+
+test("the longest adapted phrase fits the native audio limit at minimum tempo", () => {
+  const wave = yamahaGrooveWave("1", 1000, false, undefined, "12/8");
+  expect(wave.length).toBeLessThanOrEqual(8_000_000);
+  const bytes = toByteArray(wave);
+  const wav = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeCloseTo(96);
+});
+
+test("every adapted groove keeps its eighth-note cymbal pulse", () => {
+  for (const meter of meters.filter((meter) => meter !== "4/4")) {
+    const spacing = meter.endsWith("/8") ? 1 : 0.5;
+    for (const groove of drumGrooves) {
+      const pattern = yamahaPattern(groove, meter);
+      const cymbals = pattern.hits.filter(([, instrument]) =>
+        ["hat", "hatOpen", "cymbal"].includes(instrument)
+      );
+      const count = pattern.beats / spacing;
+      expect(
+        cymbals
+          .map(([position]) => position)
+          .filter((position) => Number.isInteger(position / spacing))
+      ).toEqual(Array.from({ length: count }, (_, index) => index * spacing));
+    }
+  }
+});
+
+test.each([
+  ["1", 0.5, 0.6],
+  ["2", 0.125, 0.4],
+  ["3", 0.125, 0.4],
+  ["4", 0.125, 0.4]
+] as const)(
+  "%s keeps its recorded opening figure when adapting a quarter to two eighths",
+  (groove, start, end) => {
+    const original = yamahaPattern(groove, "4/4");
+    const adapted = yamahaPattern(groove, "6/8");
+    const openingFigure = original.hits.filter(
+      ([position, instrument]) =>
+        position >= start &&
+        position < end &&
+        (instrument === "kick" ||
+          instrument === "snare" ||
+          instrument === "snareSoft")
+    );
+    expect(openingFigure.length).toBeGreaterThan(0);
+    for (const [position, instrument, gain] of openingFigure) {
+      expect(adapted.hits).toContainEqual([position * 2, instrument, gain]);
+    }
+  }
+);
+
+test.each([
+  ["2/4", [0], [1]],
+  ["3/4", [0], [1]],
+  ["5/4", [0, 3], [2, 4]],
+  ["7/8", [0, 4], [2, 6]],
+  ["9/8", [0, 6], [3]],
+  ["12/8", [0, 6], [3, 9]]
+] as const)(
+  "rock uses the expected kick and backbeat in %s",
+  (meter, kick, snare) => {
+    const { hits } = yamahaPattern("original", meter);
+    const strikes = (drum: "kick" | "snare") =>
+      hits
+        .filter(
+          ([position, instrument]) =>
+            instrument === drum &&
+            Math.abs(position - Math.round(position)) < 0.125
+        )
+        .map(([position]) => Math.round(position));
+    const beats = Number(meter.split("/")[0]);
+    expect(strikes("kick")).toEqual([
+      ...kick,
+      ...kick.map((beat) => beats + beat)
+    ]);
+    expect(strikes("snare")).toEqual([
+      ...snare,
+      ...snare.map((beat) => beats + beat)
+    ]);
+  }
+);
 
 test.each(drumGrooves)(
   "groove %s uses the supplied kit on an older bridge and stops pending lights",
@@ -166,6 +399,49 @@ test("older audio bridges play a full Yamaha phrase without restarting on subdiv
   }
 });
 
+test.each(["click", "wood", "electric"] as const)(
+  "%s uses the same sample and gain in the guitar and metronome",
+  (sound) => {
+    const settings = { ...defaultMetronome, sound };
+    const standalone = { standalone: true };
+    const guitar = {};
+    const play = jest.mocked(performanceAudio.dynamicGuitarString);
+    performanceAudio.hasMetronomeVoice = true;
+    try {
+      playMetronomePulse(settings, 0, 4, standalone);
+      const first = play.mock.lastCall;
+      expect(first).toBeDefined();
+      playMetronomePulse(settings, 0, 4, guitar);
+      expect(play.mock.lastCall).toEqual(first);
+    } finally {
+      stopMetronomeSounds(guitar);
+      jest.clearAllMocks();
+    }
+  }
+);
+
+test("beats one and three each play one distinct accent click", () => {
+  const settings = { ...defaultMetronome, accentBeats: [1, 3] as (1 | 3)[] };
+  const voice = { standalone: true };
+  const play = jest.mocked(performanceAudio.dynamicGuitarString);
+  play.mockClear();
+  try {
+    for (let pulse = 0; pulse < 5; pulse++)
+      playMetronomePulse(settings, pulse, 4, voice);
+    expect(play.mock.calls).toEqual(
+      [true, false, true, false, true].map((accent) => [
+        `metronome:wood:${accent ? "accent" : "beat"}:guitar-click`,
+        6,
+        settings.volume * (accent ? 1 : 0.72),
+        0
+      ])
+    );
+  } finally {
+    stopMetronomeSounds(voice);
+    jest.clearAllMocks();
+  }
+});
+
 test("wood and vibration use the dedicated voice alongside all six guitar strings", () => {
   const settings = {
     ...defaultMetronome,
@@ -195,9 +471,9 @@ test("wood and vibration use the dedicated voice alongside all six guitar string
     4,
     voice
   );
-  expect(performanceAudio.metronomeBeat).toHaveBeenCalledWith(1, 0);
+  expect(performanceAudio.metronomeBeat).not.toHaveBeenCalled();
   expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
-    "metronome:wood:beat",
+    "metronome:wood:beat:guitar-click",
     6,
     0,
     0.48

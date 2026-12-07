@@ -1,3 +1,4 @@
+import { GestureDetector } from "react-native-gesture-handler";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
@@ -463,6 +464,24 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
   }
 });
 
+test("automatic chord changes let the previous strings ring", async () => {
+  await render();
+  const selectButton = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const stop = jest.mocked(performanceAudio.stopGuitarString);
+  await act(async () => selectButton("AutoChords").props.onPress());
+  stop.mockClear();
+  await act(async () => jest.advanceTimersByTime(3_000));
+  expect(selectButton("C").props.accessibilityState.selected).toBe(true);
+  expect(stop).not.toHaveBeenCalled();
+  await act(async () => selectButton("Am").props.onPress());
+  expect(stop).toHaveBeenCalled();
+});
+
 test("a selected measure splits in place, plays each part and merges after deleting a part", async () => {
   await render();
   const button = (label: string) =>
@@ -478,6 +497,7 @@ test("a selected measure splits in place, plays each part and merges after delet
   await press("PlayChooseScale");
   await press("PlayScaleNaturalMinor");
   await press("Close");
+  await press("Am");
   await press("SplitChordMeasure");
   expect(screen!.root.findByProps({ testID: "chord-dropdown" })).toBeDefined();
   expect(screen!.root.findAllByType(Sheet)).toHaveLength(0);
@@ -503,6 +523,7 @@ test("a selected measure splits in place, plays each part and merges after delet
   expect(
     screen!.root.findAllByProps({ testID: "chord-dropdown" })
   ).toHaveLength(0);
+  await press("Am");
   await press("SplitChordMeasure");
   await choose("F");
   expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
@@ -515,13 +536,18 @@ test("a selected measure splits in place, plays each part and merges after delet
   expect(button("C").props.accessibilityState.selected).toBe(true);
   await press("Pause");
   await press("F");
+  await press("F");
   await press("SplitChordMeasure");
   await choose("Dm");
   expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
+  await press("Dm");
   expect(button("SplitChordMeasure")).toBeUndefined();
+  await press("Close");
   await press("Delete F");
   expect(button("Dm").props.accessibilityState.selected).toBe(true);
+  await press("Dm");
   expect(button("SplitChordMeasure")).toBeDefined();
+  await press("Close");
   await press("Delete Dm");
   expect(button("Am").props.accessibilityState.selected).toBe(true);
   expect(screen!.root.findAllByType(ReorderableChord)).toHaveLength(4);
@@ -545,9 +571,7 @@ test("Play has a separate time signature button and tempo controls", async () =>
   expect(
     settings.findAll((node) => node.props.accessibilityLabel === "Metronome")
   ).toHaveLength(0);
-  expect(
-    settings.findAllByType(Action).map((node) => node.props.label)
-  ).toEqual(["−", "+"]);
+  expect(settings.findAllByType(Action)).toHaveLength(0);
   await act(async () => settings.props.onClose());
   const meter = screen!.root.findAll(
     (node) =>
@@ -2246,10 +2270,17 @@ test("overflowing chord rows can collapse and expand while keeping the add butto
       .find((view) => view.props.testID === "play-chord-rail")!
       .props.onLayout({ nativeEvent: { layout: { width } } });
   await act(async () => {
-    layoutRail(390);
+    layoutRail(324);
     screen!.root.findAllByType(ReorderableChord).forEach((card, index) =>
       card.props.onLayout({
-        nativeEvent: { layout: { x: index * 76, y: 0, width: 70, height: 44 } }
+        nativeEvent: {
+          layout: {
+            x: index ? 85 + (index - 1) * 61 : 0,
+            y: 0,
+            width: index ? 56 : 80,
+            height: 44
+          }
+        }
       })
     );
   });
@@ -2273,6 +2304,59 @@ test("overflowing chord rows can collapse and expand while keeping the add butto
     screen!.root.findAllByProps({ testID: "play-chord-strip" })
   ).toHaveLength(0);
   expect(button("AddChord")).toBeDefined();
+});
+
+test("five measured chords fit when there is space and selection never adds width", async () => {
+  await render();
+  const button = (label: string) =>
+    screen!.root.findAll(
+      (node) =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function"
+    )[0];
+  const press = (label: string) =>
+    act(async () => button(label).props.onPress());
+  await press("AddChord");
+  const dropdown = screen!.root.findByProps({ testID: "chord-dropdown-list" });
+  await act(async () =>
+    dropdown
+      .findAll(
+        (node) =>
+          node.props.accessibilityLabel === "Cm" &&
+          typeof node.props.onPress === "function"
+      )[0]
+      .props.onPress()
+  );
+  const rail = screen!.root
+    .findAllByType(View)
+    .find((view) => view.props.testID === "play-chord-rail")!;
+  const widths = [56, 56, 56, 60, 62];
+  const layoutRail = (width: number) =>
+    act(async () =>
+      rail.props.onLayout({ nativeEvent: { layout: { width } } })
+    );
+  await layoutRail(359);
+  await act(async () => {
+    screen!.root.findAllByType(ReorderableChord).forEach((card, index) =>
+      card.props.onLayout({
+        nativeEvent: {
+          layout: {
+            x: widths.slice(0, index).reduce((x, item) => x + item + 5, 0),
+            y: 0,
+            width: widths[index],
+            height: 44
+          }
+        }
+      })
+    );
+  });
+  for (const chord of ["Am", "C", "G", "Em", "Cm"]) {
+    await press(chord);
+    expect(button("PlayCollapseChords")).toBeUndefined();
+    expect(button("SplitChordMeasure")).toBeUndefined();
+  }
+  await layoutRail(358);
+  expect(button("PlayCollapseChords")).toBeDefined();
 });
 
 test("the outer plus sets or clears the scale and fits existing chords", async () => {
@@ -2320,6 +2404,19 @@ test("the arrows change the fingering of the selected chord", async () => {
   expect(frets()).toEqual(original);
 });
 
+const swipeTempo = async (translationX: number, success = true) => {
+  const wheel = screen!.root
+    .findAllByType(GestureDetector)
+    .find((node) => node.props.children.props.testID === "play-tempo-wheel")!;
+  const { onStart, onUpdate, onEnd, onFinalize } = wheel.props.gesture.handlers;
+  await act(async () => {
+    onStart();
+    onUpdate({ translationX });
+    onEnd({ translationX }, success);
+    onFinalize();
+  });
+};
+
 test("the Play transport adjusts tempo and always loops after the last measure", async () => {
   await render();
   const button = (label: string) =>
@@ -2328,9 +2425,11 @@ test("the Play transport adjusts tempo and always loops after the last measure",
         node.props.accessibilityLabel === label &&
         typeof node.props.onPress === "function"
     )[0];
-  await act(async () => button("+ Tempo").props.onPress());
+  await swipeTempo(-25);
   expect(button("85 BPM, TabTempoShort")).toBeDefined();
-  await act(async () => button("− Tempo").props.onPress());
+  await swipeTempo(-25, false);
+  expect(button("85 BPM, TabTempoShort")).toBeDefined();
+  await swipeTempo(25);
   expect(button("80 BPM, TabTempoShort")).toBeDefined();
   expect(button("TabLoop")).toBeUndefined();
   await act(async () => button("AutoChords").props.onPress());
@@ -2359,15 +2458,23 @@ test("the Play recording control offers audio and note recording", async () => {
   expect(button).toBeDefined();
   await act(async () => button.props.onPress());
   const actions = screen!.root.findAllByType(Action);
-  expect(actions.some((node) => node.props.label === "PlayRecordAudio")).toBe(
-    true
-  );
-  expect(actions.some((node) => node.props.label === "PlayRecordTabs")).toBe(
-    true
-  );
+  expect(
+    actions.find((node) => node.props.accessibilityLabel === "PlayRecordAudio")
+      ?.props
+  ).toMatchObject({
+    label: "guitar",
+    showLabel: true
+  });
+  expect(
+    actions.find((node) => node.props.accessibilityLabel === "PlayRecordTabs")
+      ?.props
+  ).toMatchObject({
+    label: "PlayTabs",
+    showLabel: true
+  });
   await act(async () =>
     actions
-      .find((node) => node.props.label === "PlayRecordAudio")!
+      .find((node) => node.props.accessibilityLabel === "PlayRecordAudio")!
       .props.onPress()
   );
   // This note already lives in native's free-play cache. A new recording
@@ -2523,6 +2630,23 @@ test("manual down/up strokes and a fingerpicked Am pattern leave the free-play m
   }
 });
 
+test("a tempo changed in metronome preferences is reflected in Play", async () => {
+  const settings = usePreferences.getState().metronome;
+  try {
+    await render();
+    await act(async () =>
+      usePreferences.getState().update({ metronome: { ...settings, bpm: 225 } })
+    );
+    expect(
+      screen!.root.findAllByProps({
+        accessibilityLabel: "225 BPM, TabTempoShort"
+      }).length
+    ).toBeGreaterThan(0);
+  } finally {
+    await act(async () => usePreferences.setState({ metronome: settings }));
+  }
+});
+
 test("enabling the click mid-measure and changing tempo preserve the phase of the auto chords", async () => {
   performanceAudio.guitarClickSupported = true;
   performanceAudio.hasMetronomeVoice = true;
@@ -2548,7 +2672,8 @@ test("enabling the click mid-measure and changing tempo preserve the phase of th
     expect(start.mock.lastCall?.slice(2, 8)).toEqual([750, 1, 4, true, 2, 375]);
     const sound = jest.mocked(performanceAudio.dynamicGuitarString);
     expect(sound).not.toHaveBeenCalled();
-    await act(async () => button("+ Tempo").props.onPress());
+    await swipeTempo(-25);
+    expect(usePreferences.getState().metronome.bpm).toBe(85);
     const newBeat = 60000 / 85;
     const call = start.mock.lastCall!;
     expect(call.slice(2, 7)).toEqual([newBeat, 1, 4, true, 2]);
@@ -2565,12 +2690,12 @@ test("enabling the click mid-measure and changing tempo preserve the phase of th
         .props.onPress()
     );
     expect(start.mock.lastCall?.slice(2, 8)).toEqual([
-      newBeat / 2,
+      newBeat,
       1,
       6,
       true,
       1,
-      newBeat / 2
+      newBeat
     ]);
     expect(sound.mock.lastCall?.[0]).toBe("metronome:wood:accent:guitar-click");
   } finally {

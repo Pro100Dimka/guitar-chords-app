@@ -108,6 +108,14 @@ mod android {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_createFilteredSide(
+        _env: JNIEnv<'_>,
+        _object: JObject<'_>,
+    ) -> jlong {
+        freetune_chords_new_filtered_side() as jlong
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_push(
         env: JNIEnv<'_>,
         _object: JObject<'_>,

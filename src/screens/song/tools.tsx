@@ -1,3 +1,4 @@
+import { tablatureNoteCount } from "../../components/tablature-tracks";
 import React, {
   useCallback,
   useEffect,
@@ -30,6 +31,7 @@ import {
   View,
   ViewStyle
 } from "react-native";
+import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import {
   SafeAreaView,
@@ -54,10 +56,17 @@ import {
   transferAcousticInstrument
 } from "../../components/acoustic-instrument";
 import { performanceAudio } from "../../components/performance-audio";
-import { useTablature, useTablaturePosition } from "../play/use-tablature";
+import {
+  useTablature,
+  useTablaturePosition,
+  type PositionSource
+} from "../play/use-tablature";
 import { tabBarTicks, tablatureLength } from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
-import guitarBackground from "../../../assets/images/gold-background.webp";
+import {
+  pageBackground,
+  pageBackgroundImageStyle
+} from "../../components/page-background";
 import {
   chordShapeOptions,
   easierPositionsAsync,
@@ -221,52 +230,21 @@ export function TempoControl({
 }) {
   return (
     <View style={styles.tempoControl}>
-      <Action
-        glass
-        compact
-        icon="chevron-left"
-        label="−"
-        accessibilityLabel={`${accessibilityLabel}: −`}
-        disabled={disabled || value <= 40}
-        onPress={() => {
-          if (!disabled && value > 40) onChange(Math.max(40, value - 5));
-        }}
-      />
-      <View
-        accessible
-        accessibilityRole="text"
-        accessibilityLabel={`${accessibilityLabel}: ${value} BPM`}
-        style={styles.tempoReadout}
-      >
-        <Text
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          style={styles.tempoLabel}
-        >
-          {label}
-        </Text>
-        <Text
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          style={styles.tempoValue}
-        >
-          {value}
-          <Text style={styles.tempoUnit}> BPM</Text>
-        </Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.tempoLabel}>
+        {label}
+      </Text>
+      <View style={styles.stepper}>
+        <ValueWheel
+          value={value}
+          label={accessibilityLabel}
+          min={40}
+          max={200}
+          step={5}
+          unit="BPM"
+          disabled={disabled}
+          onChange={onChange}
+        />
       </View>
-      <Action
-        glass
-        compact
-        icon="chevron-right"
-        label="+"
-        accessibilityLabel={`${accessibilityLabel}: +`}
-        disabled={disabled || value >= 200}
-        onPress={() => {
-          if (!disabled && value < 200) onChange(Math.min(200, value + 5));
-        }}
-      />
     </View>
   );
 }
@@ -274,6 +252,7 @@ export function TempoControl({
 export function Sheet({
   title,
   onClose,
+  onDismiss,
   children,
   musical = false,
   compact = false,
@@ -288,8 +267,9 @@ export function Sheet({
   scrollKey,
   headerAccessory
 }: {
-  title: string;
+  title?: string;
   onClose: () => void;
+  onDismiss?: () => void;
   children: React.ReactNode;
   musical?: boolean;
   compact?: boolean;
@@ -319,6 +299,7 @@ export function Sheet({
       }
       animationType="slide"
       onRequestClose={onClose}
+      onDismiss={onDismiss}
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -334,17 +315,29 @@ export function Sheet({
           onPress={onClose}
         />
         <SafeAreaView
-          edges={["bottom", "left", "right"]}
+          edges={compact ? [] : ["bottom", "left", "right"]}
           style={[
             styles.sheet,
             !compact && styles.fullSheet,
             plainCompact && styles.compactPanel,
-            { width: Math.min(width - 16, maxWidth) }
+            compact && styles.floatingSheet,
+            {
+              width: Math.min(
+                width - 16 - (compact ? insets.left + insets.right : 0),
+                maxWidth
+              )
+            },
+            compact && {
+              marginBottom: insets.bottom,
+              marginLeft: insets.left,
+              marginRight: insets.right
+            }
           ]}
         >
           {musical && (
             <ImageBackground
-              source={guitarBackground}
+              source={pageBackground}
+              imageStyle={pageBackgroundImageStyle}
               resizeMode="stretch"
               blurRadius={0}
               style={StyleSheet.absoluteFillObject}
@@ -361,38 +354,43 @@ export function Sheet({
               style={StyleSheet.absoluteFillObject}
             />
           )}
-          <View
-            style={[
-              styles.sheetHeader,
-              plainCompact && styles.compactPanelHeader,
-              dense && styles.denseSheetHeader
-            ]}
-          >
-            <Text
-              accessibilityRole="header"
-              style={[styles.sheetTitle, dense && styles.notationTitle]}
+          {(title || subtitle || headerAccessory) && (
+            <View
+              style={[
+                styles.sheetHeader,
+                plainCompact && styles.compactPanelHeader,
+                dense && styles.denseSheetHeader
+              ]}
             >
-              {title}
-            </Text>
-            {!!subtitle && (
               <Text
-                numberOfLines={1}
-                style={[styles.sheetSubtitle, dense && styles.notationSubtitle]}
+                accessibilityRole="header"
+                style={[styles.sheetTitle, dense && styles.notationTitle]}
               >
-                {subtitle}
+                {title}
               </Text>
-            )}
-            {headerAccessory}
-            <Action
-              compact
-              notation={dense}
-              style={dense ? styles.notationClose : undefined}
-              icon="close"
-              testID="sheet-close"
-              label={t("Close")}
-              onPress={onClose}
-            />
-          </View>
+              {!!subtitle && (
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.sheetSubtitle,
+                    dense && styles.notationSubtitle
+                  ]}
+                >
+                  {subtitle}
+                </Text>
+              )}
+              {headerAccessory}
+              <Action
+                compact
+                notation={dense}
+                style={dense ? styles.notationClose : undefined}
+                icon="close"
+                testID="sheet-close"
+                label={t("Close")}
+                onPress={onClose}
+              />
+            </View>
+          )}
           {toolbar}
           {scrollable ? (
             <ScrollView
@@ -807,8 +805,8 @@ export function SongTools({
   const { t } = useTranslation();
   const [tab, setTab] = useState<"reading" | "rhythm">(initialTab);
   const [easier, setEasier] = useState(false);
-  const manualRhythm =
-    value.accompaniment === "pattern" || !value.tablature?.notes.length;
+  const hasTabNotes = tablatureNoteCount(value.tablature) > 0;
+  const manualRhythm = value.accompaniment === "pattern" || !hasTabNotes;
   const controls: {
     key: "fontSize" | "transpose" | "capo" | "speed" | "tempo";
     label: string;
@@ -825,7 +823,7 @@ export function SongTools({
     <Sheet
       title={t(easier && tab === "reading" ? "PlayEasier" : "SongTools")}
       onClose={onClose}
-      musical
+      compact
     >
       <View style={styles.segments}>
         {(["reading", "rhythm"] as const).map((key) => (
@@ -836,14 +834,6 @@ export function SongTools({
             style={[styles.segment, tab === key && styles.segmentSelected]}
             onPress={() => setTab(key)}
           >
-            {tab === key && (
-              <LinearGradient
-                pointerEvents="none"
-                colors={palette.finish.goldColors}
-                locations={palette.finish.locations}
-                style={styles.actionGradient}
-              />
-            )}
             <Text style={[styles.segmentText, tab === key && styles.goldText]}>
               {t(
                 { reading: "Reading", rhythm: "SongAccompanimentSettings" }[key]
@@ -852,7 +842,7 @@ export function SongTools({
           </Pressable>
         ))}
       </View>
-      {tab === "rhythm" && (
+      {tab === "reading" && !easier && (
         <View style={styles.controlRow}>
           <Text style={styles.label}>{t("SongPlayOnLineSelect")}</Text>
           <Switch
@@ -867,30 +857,28 @@ export function SongTools({
           />
         </View>
       )}
-      {tab === "rhythm" && !!value.tablature?.notes.length && (
-        <>
-          <Text style={styles.label}>{t("AccompanimentSource")}</Text>
-          <View style={styles.row}>
-            {(
-              [
-                {
-                  mode: "tabs",
-                  label: "SongTablature",
-                  selected: !manualRhythm
-                },
-                { mode: "pattern", label: "Rhythm", selected: manualRhythm }
-              ] as const
-            ).map((item) => (
-              <Action
-                key={item.mode}
-                glass
-                label={t(item.label)}
-                selected={item.selected}
-                onPress={() => onChange({ accompaniment: item.mode })}
-              />
-            ))}
-          </View>
-        </>
+      {tab === "rhythm" && hasTabNotes && (
+        <View style={styles.segments} accessibilityRole="tablist">
+          {(
+            [
+              { mode: "tabs", label: "SongTablature", selected: !manualRhythm },
+              { mode: "pattern", label: "Rhythm", selected: manualRhythm }
+            ] as const
+          ).map(({ mode, label, selected }) => (
+            <Pressable
+              key={mode}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel={t(label)}
+              onPress={() => onChange({ accompaniment: mode })}
+              style={[styles.segment, selected && styles.segmentSelected]}
+            >
+              <Text style={[styles.segmentText, selected && styles.goldText]}>
+                {t(label)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       )}
       {tab === "reading" ? (
         <>
@@ -900,26 +888,13 @@ export function SongTools({
                 <View key={key} style={styles.controlRow}>
                   <Text style={styles.label}>{label}</Text>
                   <View style={styles.stepper}>
-                    <Action
-                      glass
-                      icon="minus"
-                      label="−"
-                      accessibilityLabel={`${label}: −`}
-                      disabled={value[key] <= min}
-                      onPress={() =>
-                        onChange({ [key]: Math.max(min, value[key] - step) })
-                      }
-                    />
-                    <Text style={styles.value}>{value[key]}</Text>
-                    <Action
-                      glass
-                      icon="plus"
-                      label="+"
-                      accessibilityLabel={`${label}: +`}
-                      disabled={value[key] >= max}
-                      onPress={() =>
-                        onChange({ [key]: Math.min(max, value[key] + step) })
-                      }
+                    <ValueWheel
+                      label={label}
+                      value={value[key]}
+                      min={min}
+                      max={max}
+                      step={step}
+                      onChange={(next) => onChange({ [key]: next })}
                     />
                   </View>
                 </View>
@@ -936,7 +911,7 @@ export function SongTools({
             <EasierChords content={content} value={value} onChange={onChange} />
           )}
         </>
-      ) : value.tablature?.notes.length && !manualRhythm ? (
+      ) : hasTabNotes && value.tablature && !manualRhythm ? (
         <SongTablature
           value={value}
           onChange={onChange}
@@ -961,6 +936,8 @@ function SongTablature({
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const transport = useTablature(true, () => {}, false);
+  const previewScroll = useRef<ScrollView>(null);
+  const previewOffset = useRef({ bar: -1, x: 0 });
   const { replaceTab } = transport;
   const score = value.tablature;
   useEffect(() => {
@@ -975,25 +952,61 @@ function SongTablature({
   const bar = useTablaturePosition(transport, (tick) =>
     Math.min(bars - 1, Math.floor(tick / barTicks))
   );
-  if (!score) return null;
-  const columns = Math.max(
-    1,
-    Math.min(
-      2,
-      Math.floor(
-        Math.min(width - 48, 728) /
-          tablatureSystemLayout(transport.tab, bar, 1, 1).minimumWidth
-      )
-    )
+  const availableWidth = Math.max(1, Math.min(width - 56, 720));
+  const pairStart = bar - (bar % 2);
+  const columns =
+    pairStart + 1 < bars &&
+    tablatureSystemLayout(tab, pairStart, 2, 1).minimumWidth <= availableWidth
+      ? 2
+      : 1;
+  const previewBar = columns === 2 ? pairStart : bar;
+  const previewWidth = Math.max(
+    availableWidth,
+    tablatureSystemLayout(tab, previewBar, columns, 1).minimumWidth
   );
   const running = ["playing", "preparing", "countingIn"].includes(
     transport.status
   );
+  const followPreview = useCallback(
+    (x: number) => {
+      if (previewOffset.current.bar !== previewBar)
+        previewOffset.current = { bar: previewBar, x: 0 };
+      if (transport.status !== "playing") return;
+      const cursor = x + 32; // String labels sit before the first column.
+      const offset = previewOffset.current.x;
+      if (cursor >= offset && cursor < offset + availableWidth * 0.82) return;
+      const next = Math.max(
+        0,
+        Math.min(previewWidth - availableWidth, cursor - availableWidth * 0.25)
+      );
+      if (next === offset) return;
+      previewOffset.current.x = next;
+      previewScroll.current?.scrollTo({ x: next, animated: true });
+    },
+    [availableWidth, previewBar, previewWidth, transport.status]
+  );
+  if (!score) return null;
+  const seek = (position: number) => {
+    transport.seek(position);
+    if (running) void transport.play();
+  };
+  const preview = (
+    <TablatureBar
+      tab={tab}
+      bar={previewBar}
+      barCount={columns}
+      initialWidth={previewWidth}
+      tick={transport.tick}
+      positionSource={transport.positionSource}
+      smoothPlayback={transport.status === "playing"}
+      onPlayheadPosition={followPreview}
+      readOnly
+      plainPreview
+      onSeek={seek}
+    />
+  );
   return (
     <>
-      <Text style={styles.description}>
-        {t("SongTabNoteCount", { count: score.notes.length })}
-      </Text>
       {score.arrangementSource && (
         <Text
           accessibilityRole="link"
@@ -1006,75 +1019,101 @@ function SongTablature({
           {score.arrangementSource.name}
         </Text>
       )}
-      <TempoControl
-        label={t("Tempo")}
-        value={value.tempo}
-        onChange={(tempo) =>
-          onChange({ tempo, tablature: { ...score, tempo } })
-        }
-      />
-      <TablatureBar
-        tab={transport.tab}
-        bar={Math.floor(bar / columns) * columns}
-        barCount={Math.min(columns, bars - Math.floor(bar / columns) * columns)}
-        tick={transport.tick}
-        positionSource={transport.positionSource}
-        readOnly
-        notation
-        readingScale={1}
-        onSeek={(position) => {
-          transport.seek(position);
-          if (running) void transport.play();
-        }}
-      />
-      <View style={[styles.row, styles.barNavigation]}>
-        <Action
-          glass
-          compact
-          icon="chevron-left"
-          label={t("TabPreviousBar")}
-          disabled={bar === 0}
-          onPress={() => transport.seek((bar - 1) * barTicks)}
-        />
-        <Text style={styles.description}>
-          {t("TabBarOf", { current: bar + 1, total: bars })}
-        </Text>
-        <Action
-          glass
-          compact
-          icon="chevron-right"
-          label={t("TabNextBar")}
-          disabled={bar >= bars - 1}
-          onPress={() => transport.seek((bar + 1) * barTicks)}
-        />
-      </View>
-      <View style={styles.row}>
-        <Action
-          primary
-          showLabel
-          label={t(running ? "Pause" : "TabPlay")}
-          onPressIn={running ? undefined : transport.primePlay}
-          onPressOut={transport.releasePlayPress}
-          icon={running ? "pause" : "play"}
-          onPress={() => {
-            if (running) transport.pause();
-            else void transport.play();
-          }}
-        />
-        <Action label={t("TabRewind")} onPress={transport.rewind} />
-        <Action
-          glass
-          icon="repeat"
-          showLabel
-          label={t("TabLoop")}
-          selected={transport.loop}
-          onPress={() => transport.setLoop(!transport.loop)}
-        />
+      <View style={styles.tabPreview}>
+        <View style={[styles.row, styles.barNavigation]}>
+          <Action
+            glass
+            compact
+            icon="chevron-left"
+            label={t("TabPreviousBar")}
+            disabled={bar === 0}
+            onPress={() => seek((bar - 1) * barTicks)}
+          />
+          <Text style={styles.segmentText}>
+            {t("TabBarOf", { current: bar + 1, total: bars })}
+          </Text>
+          <Action
+            glass
+            compact
+            icon="chevron-right"
+            label={t("TabNextBar")}
+            disabled={bar >= bars - 1}
+            onPress={() => seek((bar + 1) * barTicks)}
+          />
+        </View>
+        {previewWidth > availableWidth ? (
+          <ScrollView
+            key={previewBar}
+            ref={previewScroll}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            onScrollEndDrag={({ nativeEvent }) => {
+              previewOffset.current = {
+                bar: previewBar,
+                x: nativeEvent.contentOffset.x
+              };
+            }}
+          >
+            <View style={{ width: previewWidth }}>{preview}</View>
+          </ScrollView>
+        ) : (
+          preview
+        )}
+        <View style={styles.tabTransport}>
+          <Action
+            primary
+            compact
+            label={t(running ? "Pause" : "TabPlay")}
+            onPressIn={running ? undefined : transport.primePlay}
+            onPressOut={transport.releasePlayPress}
+            icon={running ? "pause" : "play"}
+            onPress={() => {
+              if (running) transport.pause();
+              else void transport.play();
+            }}
+          />
+          <Action
+            glass
+            compact
+            icon="skip-backward"
+            label={t("TabRewind")}
+            onPress={transport.rewind}
+          />
+          <Action
+            glass
+            compact
+            icon="repeat"
+            label={t("TabLoop")}
+            selected={transport.loop}
+            onPress={() => transport.setLoop(!transport.loop)}
+          />
+          <View style={styles.tabTempoWheel}>
+            <ValueWheel
+              label={t("Tempo")}
+              value={value.tempo}
+              min={40}
+              max={200}
+              step={5}
+              unit="BPM"
+              onChange={(tempo) =>
+                onChange({ tempo, tablature: { ...score, tempo } })
+              }
+            />
+          </View>
+        </View>
       </View>
       {transport.error && (
         <Text style={styles.description}>{t(transport.error)}</Text>
       )}
-      {onOpenTabs && <Action label={t("TabOpenInPlay")} onPress={onOpenTabs} />}
+      {onOpenTabs && (
+        <Action
+          glass
+          icon="pencil-outline"
+          showLabel
+          label={t("TabEditSongScore")}
+          onPress={onOpenTabs}
+        />
+      )}
     </>
   );
 }
@@ -1084,13 +1123,15 @@ export function SongPlayback({
   value,
   startIndex = 0,
   onPosition,
-  onStopped
+  onStopped,
+  onTabPlayback
 }: {
   content: string;
   value: SongPreferences;
   startIndex?: number;
   onPosition: (index: number, lineProgress?: number) => void;
   onStopped: () => void;
+  onTabPlayback?: (source: PositionSource | undefined) => void;
 }) {
   const score = value.accompaniment === "pattern" ? undefined : value.tablature;
   const cursor = useMemo(
@@ -1107,7 +1148,12 @@ export function SongPlayback({
   const started = useRef(false);
   const transport = useTablature(!!score, () => {}, false);
   const tick = useTablaturePosition(transport);
-  const { replaceTab, seek, play, status, error } = transport;
+  const { replaceTab, seek, play, status, error, positionSource } = transport;
+  useEffect(() => {
+    if (!score || status !== "playing" || !onTabPlayback) return;
+    onTabPlayback(positionSource);
+    return () => onTabPlayback(undefined);
+  }, [score, status, positionSource, onTabPlayback]);
   useEffect(() => {
     if (score && status === "playing") {
       if (cursor) onPosition(...cursor(tick));
@@ -2382,25 +2428,14 @@ export const styles = StyleSheet.create({
     width: 148,
     minHeight: 44,
     flexShrink: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4
+    alignItems: "center"
   },
-  tempoReadout: { flex: 1, minWidth: 0, alignItems: "center" },
   tempoLabel: {
     color: palette.glass.muted,
     fontSize: 10,
     lineHeight: 12,
     textAlign: "center"
   },
-  tempoValue: {
-    fontSize: 17,
-    lineHeight: 21,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-    textAlign: "center"
-  },
-  tempoUnit: { color: palette.glass.muted, fontSize: 9 },
   sectionChoices: { flexWrap: "nowrap", paddingBottom: 8 },
   iconAction: {
     width: 48,
@@ -2436,8 +2471,8 @@ export const styles = StyleSheet.create({
     gap: 4,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: palette.glass.surfaceEdge,
-    backgroundColor: palette.glass.surface
+    borderColor: palette.playPanel.divider,
+    backgroundColor: palette.playPanel.surface
   },
   segment: {
     flex: 1,
@@ -2447,22 +2482,16 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 4,
     borderRadius: 14
   },
-  segmentSelected: { backgroundColor: palette.gold.center },
+  segmentSelected: { backgroundColor: palette.playPanel.accent },
   segmentText: {
     fontSize: 14,
     fontWeight: "600",
     color: palette.glass.muted,
     textAlign: "center"
   },
-  controlList: { gap: 18 },
+  controlList: { gap: 8 },
   controlRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  stepper: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    borderRadius: 28,
-    backgroundColor: palette.glass.card
-  },
+  stepper: { width: 128, flexDirection: "row" },
   goldText: { color: palette.gold.ink },
   compactAction: { paddingHorizontal: 9 },
   compactActionText: { fontSize: 14 },
@@ -2580,6 +2609,7 @@ export const styles = StyleSheet.create({
   shapeGradient: { ...StyleSheet.absoluteFillObject, borderRadius: 14 },
   glassText: { color: palette.glass.ink },
   fullSheet: { height: "100%" },
+  floatingSheet: { flexShrink: 1 },
   compactPanel: {
     backgroundColor: palette.playPanel.background,
     borderColor: palette.playPanel.divider
@@ -2624,6 +2654,21 @@ export const styles = StyleSheet.create({
   beatPlayed: { backgroundColor: palette.colors.transparent },
   activeBeat: { borderLeftWidth: 3, borderLeftColor: palette.glass.play },
   barNavigation: { justifyContent: "space-between" },
+  tabPreview: {
+    gap: 6,
+    padding: 8,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.playPanel.divider,
+    backgroundColor: palette.paper.background
+  },
+  tabTransport: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap"
+  },
+  tabTempoWheel: { flexDirection: "row", marginLeft: "auto", width: 118 },
   beatCount: { fontSize: 11, color: palette.glass.muted },
   beatSymbol: {
     fontSize: 32,
@@ -2703,13 +2748,7 @@ export const styles = StyleSheet.create({
     color: palette.chromatic.ink
   },
   label: { flex: 1, fontSize: 16, lineHeight: 23, color: palette.glass.ink },
-  value: {
-    minWidth: 30,
-    textAlign: "center",
-    color: palette.glass.ink,
-    fontSize: 19,
-    fontVariant: ["tabular-nums"]
-  },
+
   description: { color: palette.glass.muted, fontSize: 15, lineHeight: 23 },
   divider: { height: 1, backgroundColor: palette.glass.edge },
   preview: { height: 78, backgroundColor: palette.colors.transparent },

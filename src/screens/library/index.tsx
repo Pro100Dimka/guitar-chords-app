@@ -19,17 +19,14 @@ import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
-import {
-  localSongChordsSupported,
-  devChordPreviewURL
-} from "../../components/local-song-chords";
+import { localSongChordsSupported } from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
 import { usePreferences } from "@/components/preferences";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { Sheet, Action } from "../song/tools";
-import { NavigationProp } from "@/router";
+import { NavigationProp, RootStackParamList } from "@/router";
 import {
   libraryQuery,
   recentSongPage,
@@ -44,7 +41,8 @@ const Library: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const [adding, setAdding] = useState(false);
   const [recognizingChords, setRecognizingChords] = useState(false);
-  const [previewOnPC, setPreviewOnPC] = useState(false);
+  const [importedDraft, setImportedDraft] =
+    useState<RootStackParamList["createSong"]>();
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -231,28 +229,32 @@ const Library: React.FC = () => {
           />
         </Sheet>
       )}
-      {adding && (
+      {(adding || importedDraft) && (
         <Sheet
-          compact={!recognizingChords}
-          title={t(
-            recognizingChords
-              ? previewOnPC
-                ? "LocalChordsDevTitle"
-                : "LocalChordsTitle"
-              : "AddSongTitle"
-          )}
+          visible={adding}
+          compact
+          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
           onClose={() => {
             setAdding(false);
+            setRecognizingChords(false);
+          }}
+          onDismiss={() => {
+            if (!importedDraft) return;
+            navigation.navigate("createSong", importedDraft);
+            setImportedDraft(undefined);
             setRecognizingChords(false);
           }}
         >
           {recognizingChords ? (
             <LocalSongChords
-              previewOnPC={previewOnPC}
               onEdit={(draft, notice) => {
                 setAdding(false);
-                setRecognizingChords(false);
-                navigation.navigate("createSong", { draft, notice });
+                if (Platform.OS === "ios") {
+                  setImportedDraft({ draft, notice });
+                } else {
+                  setRecognizingChords(false);
+                  navigation.navigate("createSong", { draft, notice });
+                }
               }}
             />
           ) : (
@@ -264,20 +266,6 @@ const Library: React.FC = () => {
                 keepOpen: false,
                 onPress: () => navigation.navigate("createSong")
               },
-              ...(devChordPreviewURL()
-                ? [
-                    {
-                      label: "LocalChordsDevTitle",
-                      hint: "LocalChordsDevHint",
-                      icon: "flask-outline",
-                      keepOpen: true,
-                      onPress: () => {
-                        setPreviewOnPC(true);
-                        setRecognizingChords(true);
-                      }
-                    }
-                  ]
-                : []),
               ...(localSongChordsSupported()
                 ? [
                     {
@@ -289,7 +277,6 @@ const Library: React.FC = () => {
                       icon: "music-note-search",
                       keepOpen: true,
                       onPress: () => {
-                        setPreviewOnPC(false);
                         setRecognizingChords(true);
                       }
                     }

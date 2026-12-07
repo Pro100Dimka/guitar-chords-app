@@ -30,6 +30,7 @@ jest.mock("../src/components/guitar-audio", () => ({
 jest.mock("../src/components/performance-audio", () => ({
   performanceAudio: {
     scoreSchedulingSupported: false,
+    multiTrackScoreSupported: false,
     scheduleScoreNotes: jest.fn(),
     cancelScoreNotes: jest.fn(),
     releaseScoreString: jest.fn(),
@@ -59,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   transport.setActive(false);
   performanceAudio.scoreSchedulingSupported = false;
+  performanceAudio.multiTrackScoreSupported = false;
   jest.mocked(performanceAudio.scheduleScoreNotes).mockReset();
   jest.restoreAllMocks();
   jest.useRealTimers();
@@ -2278,4 +2280,48 @@ test("count-in and recording use live shared subdivisions, accent and volume", (
   expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(0, 0.42);
   jest.advanceTimersByTime(750);
   expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(2, 0.42);
+});
+
+test.each([false, true])("two guitars play the same string independently (native scheduling %s)", async (scheduled) => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = scheduled;
+  const first = { string: 0, fret: 0, tick: 0, duration: 3 };
+  const second = { string: 0, fret: 2, tick: 0, duration: 3 };
+  expect(transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [first],
+    tracks: [{ ...emptyTablature(120), notes: [second] }]
+  })).toBe(true);
+  await transport.play();
+  if (scheduled) {
+    expect(jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls
+      .flatMap(([, , notes]) => notes)
+      .map(({ string, key }) => [string, key])
+    ).toEqual([[0, "440:40:string0"], [7, "440:42:string0"]]);
+  } else {
+    expect(jest.mocked(performanceAudio.guitarString).mock.calls.slice(-2))
+      .toEqual([["440:40:string0", 0], ["440:42:string0", 7]]);
+  }
+  transport.pause();
+  expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(7);
+  expect(performanceAudio.stopGuitarString).not.toHaveBeenCalledWith(6);
+});
+
+test("recording the second guitar replaces only that track and is undoable", () => {
+  const first = { string: 1, fret: 2, tick: 0, duration: 24 };
+  const second = { string: 3, fret: 4, tick: 0, duration: 24 };
+  transport.replaceTab({
+    ...emptyTablature(),
+    notes: [first],
+    tracks: [{ ...emptyTablature(), notes: [second] }]
+  });
+  transport.startRecording(1);
+  transport.capture([{ string: 5, fret: 7 }]);
+  transport.stopRecording();
+  expect(transport.getSnapshot().tab.notes).toEqual([first]);
+  expect(transport.getSnapshot().tab.tracks?.[0].notes).toEqual([
+    { string: 5, fret: 7, tick: 0, duration: 24 }
+  ]);
+  transport.undo();
+  expect(transport.getSnapshot().tab.tracks?.[0].notes).toEqual([second]);
 });

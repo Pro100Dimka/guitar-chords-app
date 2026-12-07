@@ -17,6 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
+import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { usePreferences } from "../../components/preferences";
 import {
@@ -729,22 +730,18 @@ function PracticeStepper({
   return (
     <View style={styles.stepper}>
       <Text style={styles.stepperLabel}>{label}</Text>
-      <PracticeButton
-        label="−"
-        accessibilityLabel={`${label}: −`}
-        disabled={disabled || value <= min}
-        onPress={() => onChange(Math.max(min, value - step))}
-      />
-      <Text style={styles.stepperValue}>
-        {value}
-        {suffix}
-      </Text>
-      <PracticeButton
-        label="+"
-        accessibilityLabel={`${label}: +`}
-        disabled={disabled || value >= max}
-        onPress={() => onChange(Math.min(max, value + step))}
-      />
+      <View style={styles.stepperWheel}>
+        <ValueWheel
+          label={label}
+          value={value}
+          min={min}
+          max={max}
+          step={step}
+          unit={suffix}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      </View>
     </View>
   );
 }
@@ -887,5 +884,5 @@ const styles = StyleSheet.create({
   options: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   stepper: { flexDirection: "row", alignItems: "center", gap: 8 },
   stepperLabel: { flex: 1, fontSize: 13 },
-  stepperValue: { minWidth: 40, textAlign: "center", fontSize: 16 }
+  stepperWheel: { width: 128, flexDirection: "row" }
 });

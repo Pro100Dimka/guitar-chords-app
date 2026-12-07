@@ -1,3 +1,4 @@
+import { tablatureTrack } from "./tablature-tracks";
 import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
@@ -133,7 +134,7 @@ function noteType(ticks: number, tuplet?: TabNote["tuplet"]) {
 }
 
 /** A pitched score, with no TAB staff or string/fret instructions. */
-export function tablatureMusicXml(tab: Tablature, title: string): string {
+function tablatureMusicXmlMeasures(tab: Tablature): string {
   const barTicks = tabBarTicks(tab);
   const tuning = tab.tuning ?? TAB_TUNING;
   const notesAt = new Map(
@@ -292,5 +293,17 @@ export function tablatureMusicXml(tab: Tablature, title: string): string {
       return `<measure number="${bar + 1}">${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
     }
   );
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>\n`;
+  return bars.join("\n");
+}
+
+export function tablatureMusicXml(tab: Tablature, title: string): string {
+  const count = (tab.tracks?.length ?? 0) + 1;
+  const parts = Array.from({ length: count }, (_, index) => ({
+    id: `P${index + 1}`,
+    name: count === 1 ? "Guitar" : `Guitar ${index + 1}`,
+    measures: tablatureMusicXmlMeasures(
+      count === 1 ? tab : tablatureTrack(tab, index)
+    )
+  }));
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name }) => `<score-part id="${id}"><part-name>${name}</part-name></score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
 }

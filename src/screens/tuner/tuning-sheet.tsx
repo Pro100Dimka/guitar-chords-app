@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { StyleSheet, TextInput, View } from "react-native";
+import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { useTranslation } from "react-i18next";
 import { Action, Sheet } from "../song/tools";
@@ -35,27 +36,20 @@ export default function TuningSheet({ onClose }: { onClose: () => void }) {
               <Text style={styles.label}>
                 {t("StringNumber", { number: 6 - index })}
               </Text>
-              <Action
-                glass
-                label="−"
-                disabled={note <= 28}
-                onPress={() =>
-                  setDraft(
-                    draft.map((value, i) => (i === index ? value - 1 : value))
-                  )
-                }
-              />
-              <Text style={styles.note}>{noteLabel(note)}</Text>
-              <Action
-                glass
-                label="+"
-                disabled={note >= 88}
-                onPress={() =>
-                  setDraft(
-                    draft.map((value, i) => (i === index ? value + 1 : value))
-                  )
-                }
-              />
+              <View style={styles.noteWheel}>
+                <ValueWheel
+                  label={t("StringNumber", { number: 6 - index })}
+                  value={note}
+                  min={28}
+                  max={88}
+                  format={noteLabel}
+                  onChange={(next) =>
+                    setDraft((current) =>
+                      current.map((value, i) => (i === index ? next : value))
+                    )
+                  }
+                />
+              </View>
             </View>
           ))}
           <Action
@@ -104,13 +98,7 @@ export default function TuningSheet({ onClose }: { onClose: () => void }) {
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   label: { flex: 1, color: palette.glass.ink, fontSize: 16 },
-  note: {
-    minWidth: 40,
-    textAlign: "center",
-    color: palette.glass.ink,
-    fontSize: 18,
-    fontWeight: "600"
-  },
+  noteWheel: { width: 144, flexDirection: "row" },
   hint: { color: palette.glass.muted, fontSize: 14, lineHeight: 21 },
   search: {
     fontFamily: palette.typography.body,

@@ -36,7 +36,8 @@ const Header: React.FC<HeaderProps> = ({
         styles.container,
         glass && styles.glass,
         {
-          marginTop: insets.top,
+          paddingTop: insets.top + 4,
+          minHeight: insets.top + 52,
           paddingLeft: insets.left + 12,
           paddingRight: insets.right + 12
         }

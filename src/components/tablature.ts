@@ -72,6 +72,10 @@ export interface TabRest {
   duration: number;
 }
 
+export const TAB_MAX_TRACKS = 4;
+export const TAB_METRONOME_SLOT = 6;
+export const TAB_SCORE_SLOTS = TAB_MAX_TRACKS * 6 + 1;
+
 export interface Tablature {
   /** Version 3 adds expression and fractional ticks; old documents retain their timing. */
   version: 1 | 2 | 3;
@@ -90,6 +94,7 @@ export interface Tablature {
   arrangementSource?: { name: string; url: string };
   keySignature?: TabKey;
   repeats?: TabRepeat[];
+  tracks?: Omit<Tablature, "tracks">[];
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -456,6 +461,24 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       ? { sourceText: value.sourceText }
       : {})
   };
+  if (value.tracks !== undefined) {
+    if (!Array.isArray(value.tracks) || value.tracks.length >= TAB_MAX_TRACKS)
+      return undefined;
+    const tracks = [];
+    for (const entry of value.tracks) {
+      if (!record(entry) || entry.tracks !== undefined) return undefined;
+      const track = normalizeTablature({
+        ...entry,
+        tempo: tab.tempo,
+        beatsPerBar: tab.beatsPerBar,
+        beatUnit: tab.beatUnit,
+        repeats: undefined
+      });
+      if (!track) return undefined;
+      tracks.push(track);
+    }
+    if (tracks.length) tab.tracks = tracks;
+  }
   tab.barCount = tablatureLength(tab) / barTicks;
   if (Array.isArray(value.emptyPositions)) {
     const occupied = new Set(
@@ -526,6 +549,15 @@ export function emptyTablature(
 export function tablatureLength(tab: Tablature): number {
   const barTicks = tabBarTicks(tab);
   let lastEnd = 0;
+  for (const track of tab.tracks ?? [])
+    lastEnd = Math.max(
+      lastEnd,
+      tablatureLength({
+        ...track,
+        beatsPerBar: tab.beatsPerBar,
+        beatUnit: tab.beatUnit
+      })
+    );
   for (const note of tab.notes)
     lastEnd = Math.max(lastEnd, tabTickEnd(note.tick, tabNoteDuration(note)));
   for (const rest of tab.rests ?? [])

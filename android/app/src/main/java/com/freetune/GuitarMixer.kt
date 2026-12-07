@@ -9,16 +9,18 @@ import java.util.PriorityQueue
 import kotlin.math.roundToLong
 
 internal const val GUITAR_STRING_VOLUME = 0.22f
+internal const val GUITAR_SCORE_SLOTS = 25
+private const val MAX_GUITAR_VOICES = 2 * GUITAR_SCORE_SLOTS
 
 internal data class GuitarScoreNote(val string: Int, val atMs: Double, val endMs: Double, val pcm: ByteArray)
 
 // Cached voices own PCM only. All sounding guitar voices share one hardware track.
 internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = System::nanoTime) {
     val lock = Object()
-    private val voices = ArrayList<GuitarVoice>(14)
+    private val voices = ArrayList<GuitarVoice>(MAX_GUITAR_VOICES)
 
     // Index six belongs to the metronome, including its first directly played beat.
-    private val strings = arrayOfNulls<GuitarVoice>(7)
+    private val strings = arrayOfNulls<GuitarVoice>(GUITAR_SCORE_SLOTS)
     private class Click(val cursors: Array<GuitarVoice>, val firstFrame: Double, val framesPerPulse: Double,
                         val division: Int, val pulsesPerBar: Int, val accent: Boolean, var phase: Int,
                         val impact: ((Float) -> Unit)?) {
@@ -77,7 +79,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         // Build independent cursors on the bridge thread, sharing the validated
         // cached PCM. Neither allocation nor sample lookup runs on the audio thread.
         val prepared = notes.mapNotNull { note ->
-            if (note.string !in 0..5 || !note.atMs.isFinite() || !note.endMs.isFinite() ||
+            if (note.string !in strings.indices || note.string == 6 || !note.atMs.isFinite() || !note.endMs.isFinite() ||
                 note.atMs < 0 || note.atMs > elapsed + 250 || note.endMs <= elapsed || note.endMs <= note.atMs ||
                 note.endMs - note.atMs > 250) return@mapNotNull null
             note to GuitarVoice(this, note.pcm, scoreSession = id, scoreAtMs = note.atMs).apply { gain = GUITAR_STRING_VOLUME }
@@ -160,8 +162,10 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
 
     fun play(voice: GuitarVoice) = synchronized(lock) {
         voices.remove(voice)
-        // Six strings, one preview and at most one release tail per voice.
-        while (voices.size >= 14) {
+        // Keep the original bound for single-guitar use. Grow only for the
+        // independently sounding strings in a multi-track score.
+        val limit = maxOf(14, 2 * strings.count { it != null })
+        while (voices.size >= limit) {
             val tail = voices.firstOrNull { it.fading } ?: voices.first()
             voices.remove(tail)
             tail.finished = true

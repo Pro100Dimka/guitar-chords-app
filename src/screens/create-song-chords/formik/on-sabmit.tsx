@@ -40,8 +40,6 @@ const onSabmit = async (
   let snapshot: SongPreferences | undefined;
   let savedId = id;
   try {
-    values.youtube_music = values.youtube_music ?? "";
-    values.youtobe_lesson = values.youtobe_lesson ?? "";
     const performer = fk_band?.name.trim() ?? "";
     await validationSchema(
       t,
@@ -86,13 +84,11 @@ const onSabmit = async (
               values.title,
               values.content,
               bandId,
-              values.youtube_music,
-              values.youtobe_lesson,
               values.title.toLowerCase()
             ];
             if (id)
               tx.executeSql(
-                "UPDATE songs SET title = ?, content = ?, band_id = ?, youtube_music = ?, youtobe_lesson = ?, search_text_lower = ? WHERE id = ?",
+                "UPDATE songs SET title = ?, content = ?, band_id = ?, search_text_lower = ? WHERE id = ?",
                 [...data, id],
                 (_, result) => {
                   if (result.rowsAffected !== 1) throw new Error("SongMissing");
@@ -101,7 +97,7 @@ const onSabmit = async (
               );
             else
               tx.executeSql(
-                "INSERT INTO songs (title, content, band_id, youtube_music, youtobe_lesson, search_text_lower) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO songs (title, content, band_id, search_text_lower) VALUES (?, ?, ?, ?)",
                 data,
                 (_, result) => saveMetadata(result.insertId)
               );

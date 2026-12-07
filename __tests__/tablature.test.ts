@@ -567,3 +567,22 @@ test("preview retains a rest spanning several bars without repeating note attack
   expect(preview.match(/R~@1=1/g)).toHaveLength(2);
   expect(preview.match(/e7@1=1\/4/g)).toHaveLength(1);
 });
+
+test("saved guitar tracks retain independent parts and share the score length", () => {
+  const first = { string: 5, fret: 0, tick: 0, duration: 24 };
+  const second = { string: 4, fret: 3, tick: 96, duration: 24 };
+  const legacy = { version: 2 as const, tempo: 80, beatsPerBar: 4, notes: [first] };
+  const normalized = normalizeTablature({
+    ...legacy,
+    tracks: [{ ...legacy, notes: [second] }]
+  })!;
+  expect(normalized.barCount).toBe(2);
+  expect(normalizeTablature(JSON.parse(JSON.stringify(normalized)))).toEqual(normalized);
+  expect(normalizeTablature(legacy)?.tracks).toBeUndefined();
+  const xml = tablatureMusicXml(normalized, "Two guitars");
+  expect(xml).toContain('<score-part id="P1"><part-name>Guitar 1</part-name>');
+  expect(xml).toContain('<score-part id="P2"><part-name>Guitar 2</part-name>');
+  const [partOne, partTwo] = xml.split(/<part id="P[12]">/).slice(1);
+  expect(partOne).toContain("<step>E</step>");
+  expect(partTwo).toContain("<step>D</step>");
+});

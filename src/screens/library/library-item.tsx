@@ -1,3 +1,4 @@
+import { tablatureHasEvents } from "../../components/tablature-tracks";
 import { useNavigation } from "@react-navigation/native";
 import React, { memo } from "react";
 import { Image, Pressable, StyleSheet, View } from "react-native";
@@ -16,12 +17,8 @@ const LibraryItem: React.FC<{
   const { t } = useTranslation();
   const favorite = usePreferences((state) => state.songs[song.id]?.favorite);
   const cover = usePreferences((state) => state.songs[song.id]?.cover);
-  const hasTablature = usePreferences(
-    (state) =>
-      !!(
-        state.songs[song.id]?.tablature?.notes.length ||
-        state.songs[song.id]?.tablature?.rests?.length
-      )
+  const hasTablature = usePreferences((state) =>
+    tablatureHasEvents(state.songs[song.id]?.tablature)
   );
   return (
     <Pressable

@@ -84,7 +84,11 @@ jest.mock("react-native-reanimated", () => ({
 jest.mock("react-native-worklets", () => ({ runOnJS: (fn: unknown) => fn }));
 jest.mock("react-native-gesture-handler", () => ({
   GestureDetector: "GestureDetector",
-  Gesture: { Tap: jest.fn(() => ({ onBegin: jest.fn() })) }
+  Gesture: {
+    Manual: jest.fn(() =>
+      jest.requireActual("react-native-gesture-handler").Gesture.Manual()
+    )
+  }
 }));
 jest.mock("../src/screens/tuner/strings", () => ({
   __esModule: true,
@@ -859,18 +863,15 @@ test("selecting a new string clears the previous measurement during reference pl
     instrument: "guitar",
     autoDetect: true,
     stringIndex: 0,
-    tuning: "standard"
+    tuning: "standard",
+    guitarTension: 1,
+    guitarSensitivity: 1,
+    guitarHaptics: true,
+    guitarHapticStrength: 0.85
   });
-  let tap!: (point: { x: number; y: number }) => void;
-  jest
-    .spyOn(require("react-native-gesture-handler").Gesture, "Tap")
-    .mockImplementation(() => ({
-      onBegin: (callback: typeof tap) => {
-        tap = callback;
-        return {};
-      }
-    }));
-  jest.spyOn(guitarAudio, "playGuitar").mockResolvedValue(undefined);
+  const play = jest
+    .spyOn(guitarAudio, "playGuitar")
+    .mockResolvedValue(undefined);
   try {
     await act(async () => {
       screen = Renderer.create(<Tuner active />);
@@ -896,8 +897,28 @@ test("selecting a new string clears the previous measurement during reference pl
       width,
       height
     );
-    await act(async () =>
-      tap({ x: guitar.stringLeft + guitar.stringWidth, y: 10 })
+    const { onTouchesDown, onTouchesMove, onTouchesUp } = jest
+      .mocked(Gesture.Manual)
+      .mock.results.at(-1)!.value.handlers;
+    const manager = {
+      begin: jest.fn(),
+      activate: jest.fn(),
+      end: jest.fn(),
+      fail: jest.fn()
+    };
+    const touch = (x: number) => ({
+      changedTouches: [{ x, y: 10, id: 1 }]
+    });
+    const x = guitar.stringLeft + guitar.stringWidth;
+    await act(async () => {
+      onTouchesDown(touch(x), manager);
+      onTouchesUp(touch(x), manager);
+    });
+    expect(play).toHaveBeenCalledWith(
+      [45],
+      440,
+      expect.anything(),
+      expect.objectContaining({ string: 1 })
     );
     expect(screen.root.findByType(NoteIndicator).props.currString.name).toBe(
       "A"
@@ -917,6 +938,40 @@ test("selecting a new string clears the previous measurement during reference pl
     expect(
       screen.root.findByType(NoteIndicator).props.note.value
     ).toMatchObject({ name: "A", pitch: 110 });
+    play.mockClear();
+    await act(async () => {
+      onTouchesDown(touch(x), manager);
+      onTouchesMove(touch(x - guitar.stringWidth * 0.2));
+    });
+    expect(play).not.toHaveBeenCalled();
+    await act(async () => {
+      onTouchesMove(touch(x - guitar.stringWidth * 0.45));
+      onTouchesUp(touch(x - guitar.stringWidth * 0.45), manager);
+    });
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play.mock.lastCall?.[3]?.haptics).toBeGreaterThan(0);
+    const strongGain = play.mock.lastCall?.[3]?.gain ?? 0;
+    play.mockClear();
+    await act(async () =>
+      usePreferences.setState({
+        guitarTension: 0,
+        guitarSensitivity: 0,
+        guitarHaptics: false
+      })
+    );
+    const lighter = jest.mocked(Gesture.Manual).mock.results.at(-1)!.value
+      .handlers;
+    await act(async () => {
+      lighter.onTouchesDown(touch(x), manager);
+      lighter.onTouchesMove(touch(x - guitar.stringWidth * 0.2));
+    });
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play.mock.lastCall?.[3]?.gain).toBeLessThan(strongGain);
+    expect(play.mock.lastCall?.[3]?.haptics).toBe(0);
+    await act(async () =>
+      lighter.onTouchesUp(touch(x - guitar.stringWidth * 0.2), manager)
+    );
+    expect(play).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => screen.unmount());
     config.instruments.guitar.stringNotes = strings;
@@ -941,7 +996,7 @@ test.each(["guitar", "chromatic"] as const)(
       const listener = jest
         .mocked(MicrophoneStream.addListener)
         .mock.calls.at(-1)![0];
-      const buildGesture = jest.mocked(Gesture.Tap);
+      const buildGesture = jest.mocked(Gesture.Manual);
       buildGesture.mockClear();
       for (const pitch of [110, 111, 112, 146.83, 148, 149]) {
         jest.setSystemTime(Date.now() + 1001);

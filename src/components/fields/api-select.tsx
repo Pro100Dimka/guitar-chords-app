@@ -1,4 +1,4 @@
-import backgroundImage from "../../../assets/images/gold-background.webp";
+import { pageBackground, pageBackgroundImageStyle } from "../page-background";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -202,7 +202,8 @@ function SearchableSelect<T extends Record<string, unknown>>({
         onRequestClose={closeModal}
       >
         <ImageBackground
-          source={backgroundImage}
+          source={pageBackground}
+          imageStyle={pageBackgroundImageStyle}
           style={styles.background}
           resizeMode="stretch"
         >
@@ -274,7 +275,7 @@ export default SearchableSelect;
 
 const styles = StyleSheet.create({
   text: { color: palette.glass.ink, fontSize: 16 },
-  background: { flex: 1 },
+  background: { flex: 1, overflow: "hidden" },
   container: { marginBottom: 16, width: "100%" },
 
   input: {

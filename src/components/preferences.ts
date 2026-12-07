@@ -98,15 +98,19 @@ let saving: Promise<void> | undefined;
 let revision = 0;
 let savedRevision = 0;
 let savedSongs: Record<string, SongPreferences> = {};
+const defaultGuitarFeel = {
+  guitarHaptics: true,
+  guitarHapticStrength: 0.85,
+  guitarTension: 1,
+  guitarSensitivity: 1
+};
+
 export const usePreferences = create<PreferencesStore>((set, get) => ({
   instrument: "guitar",
   tuning: "standard",
   customTuning: standardTuning,
   tunerSound: true,
-  guitarHaptics: true,
-  guitarHapticStrength: 0.85,
-  guitarTension: 0.35,
-  guitarSensitivity: 0.75,
+  ...defaultGuitarFeel,
   lyricsCloudConsent: 0,
   tunerReference: 440,
   tunerSpectrum: false,
@@ -529,10 +533,28 @@ export async function loadPreferences() {
           )
         : standardTuning,
     tunerSound: data.tunerSound !== false,
-    guitarHaptics: data.guitarHaptics !== false,
-    guitarHapticStrength: number(data.guitarHapticStrength, 0.85, 0, 1),
-    guitarTension: number(data.guitarTension, 0.35, 0, 1),
-    guitarSensitivity: number(data.guitarSensitivity, 0.75, 0, 1),
+    guitarHaptics:
+      typeof data.guitarHaptics === "boolean"
+        ? data.guitarHaptics
+        : defaultGuitarFeel.guitarHaptics,
+    guitarHapticStrength: number(
+      data.guitarHapticStrength,
+      defaultGuitarFeel.guitarHapticStrength,
+      0,
+      1
+    ),
+    guitarTension: number(
+      data.guitarTension,
+      defaultGuitarFeel.guitarTension,
+      0,
+      1
+    ),
+    guitarSensitivity: number(
+      data.guitarSensitivity,
+      defaultGuitarFeel.guitarSensitivity,
+      0,
+      1
+    ),
     lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,

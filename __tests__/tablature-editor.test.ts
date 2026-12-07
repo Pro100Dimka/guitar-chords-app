@@ -437,3 +437,16 @@ test("fractional range deletion does not insert an unplayable zero-length rest",
   expect(deleted.rests).toEqual([]);
   expect(deleted.emptyPositions).toEqual([{ string: 2, tick: 48, duration: 9.6 }]);
 });
+
+test("dotted sustains reject new attacks inside their duration on the same string", () => {
+  const dotted = { string: 5, fret: 3, tick: 0, duration: 36 };
+  const tab = score({ notes: [dotted] });
+  const attack = { string: 5, fret: 5, tick: 24, duration: 12 };
+  expect(putTabNote(tab, attack).error).toBe("TabNoteCollision");
+  expect(putTabNote(tab, { ...attack, tick: 36 }).tab?.notes).toEqual([
+    dotted, { ...attack, tick: 36 }
+  ]);
+  expect(putTabNote(tab, { ...attack, string: 4 }).tab?.notes).toEqual([
+    dotted, { ...attack, string: 4 }
+  ]);
+});

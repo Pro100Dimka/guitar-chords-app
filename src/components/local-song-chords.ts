@@ -11,7 +11,7 @@ import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
 import { theoryChordDraft } from "./chord-theory";
-import { recordedGuitarTablature } from "./recorded-guitar-tablature";
+import { recordedGuitarScore } from "./recorded-guitar-tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
@@ -516,7 +516,7 @@ export async function recognizeLocalSong(
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
-      tablature: recordedGuitarTablature(
+      tablature: recordedGuitarScore(
         raw,
         result.duration,
         segments,
@@ -863,7 +863,7 @@ export async function recognizeDevSong(
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),
-      tablature: recordedGuitarTablature(
+      tablature: recordedGuitarScore(
         raw,
         result.duration,
         segments,

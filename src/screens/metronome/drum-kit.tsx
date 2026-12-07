@@ -64,30 +64,43 @@ export function lightDrumHit(
 }
 
 export function DrumGroovePattern({
-  groove
+  groove,
+  meter
 }: {
   groove: MetronomeSettings["groove"];
+  meter: MetronomeSettings["meter"];
 }) {
-  const steps = grooveSteps.map((_, step) =>
-    yamahaPattern(groove)
-      .hits.filter(([position]) => Math.round(position * 2) === step)
-      .flatMap(([, instrument]) => padsForHits(yamahaHitMask(instrument)))
+  const pattern = yamahaPattern(groove, meter);
+  const beatsPerBar = Number(meter.split("/")[0]);
+  const displayedBeats = Math.min(pattern.beats, beatsPerBar * 2);
+  const subdivisions = meter.endsWith("/8") ? 1 : 2;
+  const steps: Pad[][] = Array.from(
+    { length: displayedBeats * subdivisions },
+    () => []
   );
+  for (const [position, instrument] of pattern.hits) {
+    const step = steps[Math.floor(position * subdivisions + 0.125)];
+    if (step) step.push(...padsForHits(yamahaHitMask(instrument)));
+  }
+  const stepWidth = 160 / steps.length;
   return (
     <Svg
       width="100%"
-      height="28"
+      height="42"
       viewBox="0 0 168 34"
+      preserveAspectRatio="none"
       testID="metronome-groove-pattern"
     >
-      <Line x1={84} x2={84} y1={3} y2={31} stroke="#A97A44" />
+      {displayedBeats > beatsPerBar && (
+        <Line x1={84} x2={84} y1={3} y2={31} stroke="#A97A44" />
+      )}
       {steps.flatMap((hits, step) =>
         grooveRows.map((row, lane) => (
           <Rect
             key={`${step}-${lane}`}
-            x={4 + step * 10 + (step >= 8 ? 4 : 0)}
+            x={4 + (step + 0.2) * stepWidth}
             y={4 + lane * 9}
-            width={6}
+            width={stepWidth * 0.6}
             height={5}
             rx={1.5}
             fill={

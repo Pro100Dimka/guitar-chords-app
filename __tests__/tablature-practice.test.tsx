@@ -240,7 +240,11 @@ test("settings expose count-in, click volume, progressive tempo, manual speeds a
     ...transport.practice,
     countInBars: 2
   });
-  await press("TabMetronomeVolume: +");
+  await act(async () =>
+    button("TabMetronomeVolume").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(usePreferences.getState().metronome.volume).toBe(0.79);
   expect(transport.setPractice).toHaveBeenCalledTimes(1);
   await press("TabCountInBetweenLoops");
@@ -253,29 +257,49 @@ test("settings expose count-in, click volume, progressive tempo, manual speeds a
     ...transport.practice,
     trainer: { ...transport.practice.trainer, enabled: true }
   });
-  await press("TabTrainerStart: +");
+  await act(async () =>
+    button("TabTrainerStart").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
     trainer: { ...transport.practice.trainer, startBpm: 65 }
   });
-  await press("TabTrainerTarget: +");
+  await act(async () =>
+    button("TabTrainerTarget").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
     trainer: { ...transport.practice.trainer, targetBpm: 105 }
   });
-  await press("TabTrainerStep: +");
+  await act(async () =>
+    button("TabTrainerStep").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
     trainer: { ...transport.practice.trainer, stepBpm: 6 }
   });
-  await press("TabTrainerRepeats: +");
+  await act(async () =>
+    button("TabTrainerRepeats").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
     trainer: { ...transport.practice.trainer, repeats: 4 }
   });
   await press(label("TabSpeedPercent", { percent: 75 }));
   expect(transport.setSpeed).toHaveBeenCalledWith(0.75);
-  await press("TabRangeFrom: +");
+  await act(async () =>
+    button("TabRangeFrom").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
   expect(transport.setRange).toHaveBeenCalledWith({ start: 96, end: 768 });
   expect(transport.setLoop).toHaveBeenCalledWith(true);
   await press("TabWholePiece");
@@ -341,7 +365,7 @@ test("6/8 count-in shows six beats, locks settings and can be cancelled before r
   await press("TabPracticeSettings");
   expect(button("TabCountInTwo").props.disabled).toBe(true);
   expect(button("TabTrainerEnabled").props.disabled).toBe(true);
-  expect(button("TabMetronomeVolume: +").props.disabled).toBe(false);
+  expect(button("TabMetronomeVolume").props.disabled).toBe(false);
 });
 
 test("preparing audio keeps Cancel accessible and native back closes settings before practice", async () => {
@@ -387,7 +411,10 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
     "TabRangeFrom: +",
     "TabRangeTo: −"
   ]) {
-    expect(button(name).props.disabled).toBe(true);
+    const [label, direction] = name.split(": ");
+    expect(button(label).props.accessibilityActions).not.toContainEqual({
+      name: direction === "+" ? "increment" : "decrement"
+    });
   }
   expect(button("TabCountInBetweenLoops").props.disabled).toBe(true);
 });

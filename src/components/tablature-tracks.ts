@@ -1,0 +1,79 @@
+import { TAB_TUNING, type TabNote, type Tablature } from "./tablature";
+
+export function tablatureTrack(tab: Tablature, index: number): Tablature {
+  if (!index || !tab.tracks?.[index - 1]) {
+    const { tracks: _, ...first } = tab;
+    return first;
+  }
+  return {
+    ...tab.tracks[index - 1],
+    tempo: tab.tempo,
+    beatsPerBar: tab.beatsPerBar,
+    beatUnit: tab.beatUnit,
+    barCount: tab.barCount,
+    repeats: tab.repeats
+  };
+}
+
+export function replaceTablatureTrack(
+  score: Tablature,
+  index: number,
+  track: Tablature
+): Tablature {
+  const { tracks: _, ...part } = track;
+  if (!index || !score.tracks?.[index - 1])
+    return { ...part, tracks: score.tracks };
+  const tracks = [...score.tracks];
+  tracks[index - 1] = part;
+  return {
+    ...score,
+    tempo: part.tempo,
+    beatsPerBar: part.beatsPerBar,
+    beatUnit: part.beatUnit,
+    barCount: part.barCount,
+    repeats: part.repeats,
+    tracks
+  };
+}
+
+/** Channel 6 belongs to the metronome. Extra parts have independent string voices. */
+export const scoreStringSlot = (part: number, string: number) =>
+  part ? part * 6 + 1 + string : string;
+
+export const physicalScoreString = (slot: number) =>
+  slot < 6 ? slot : (slot - 1) % 6;
+
+export function scorePlaybackTab(tab: Tablature): Tablature {
+  if (!tab.tracks?.length) return tab;
+  const tuning = [...(tab.tuning ?? TAB_TUNING), 0];
+  const notes: TabNote[] = [...tab.notes];
+  tab.tracks.forEach((track, index) => {
+    tuning.push(...(track.tuning ?? TAB_TUNING));
+    notes.push(
+      ...track.notes.map((note) => ({
+        ...note,
+        string: scoreStringSlot(index + 1, note.string)
+      }))
+    );
+  });
+  return {
+    ...tab,
+    tuning,
+    notes: notes.sort((a, b) => a.tick - b.tick || a.string - b.string)
+  };
+}
+
+export function tablatureHasEvents(tab?: Tablature | null) {
+  if (!tab) return false;
+  const hasEvents = (part: Tablature) =>
+    part.notes.length > 0 || !!part.rests?.length;
+  return hasEvents(tab) || !!tab.tracks?.some(hasEvents);
+}
+
+export function tablatureNoteCount(tab?: Tablature | null) {
+  if (!tab) return 0;
+  return (
+    tab.notes.length +
+    (tab.tracks?.reduce((count, part) => count + part.notes.length, 0) ?? 0)
+  );
+}

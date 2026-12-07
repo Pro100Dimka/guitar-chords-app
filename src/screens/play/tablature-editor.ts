@@ -7,6 +7,7 @@ import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   tabBarTicks,
+  tabEventOffset,
   tabNoteDuration,
   roundTabTick,
   tabTickEnd,
@@ -25,6 +26,7 @@ export type TabEditResult =
 
 export interface TabBarClipboard {
   ticks: number;
+  barCount?: number;
   notes: TabNote[];
   rests: TabRest[];
 }
@@ -73,6 +75,36 @@ export function durationLabel(ticks: number) {
 const sameNote = (a: Pick<TabNote, "tick" | "string">, b: TabNote) =>
   roundTabTick(a.tick) === roundTabTick(b.tick) && a.string === b.string;
 
+const dottedDurations = new Set(
+  durationChoices.flatMap((value) => [
+    durationTicks(value, "dotted"),
+    durationTicks(value, "doubleDotted")
+  ])
+);
+
+/** A dotted sustain reserves its string until the exact release tick. */
+export function dottedNoteEnd(note: TabNote): number | undefined {
+  const duration = tabNoteDuration(note);
+  if (!note.tuplet && dottedDurations.has(duration))
+    return tabTickEnd(note.tick, duration);
+}
+
+export function reservedDottedEnd(
+  notes: readonly TabNote[],
+  position: Pick<TabNote, "tick" | "string">
+) {
+  for (
+    let index = tabEventOffset(notes, position.tick) - 1;
+    index >= 0;
+    index--
+  ) {
+    const note = notes[index];
+    if (note.string === position.string)
+      return Math.max(position.tick, dottedNoteEnd(note) ?? position.tick);
+  }
+  return position.tick;
+}
+
 function result(
   finish: FinishTabEdit = normalizeTablature,
   value: Tablature
@@ -117,7 +149,11 @@ export function putTabNote(
   const notes = tab.notes.filter(
     (entry) => !previous || !sameNote(previous, entry)
   );
-  if (notes.some((entry) => sameNote(note, entry)))
+  if (
+    notes.some((entry) => sameNote(note, entry)) ||
+    ((!previous || !sameNote(previous, note)) &&
+      reservedDottedEnd(notes, note) > note.tick)
+  )
     return { error: "TabNoteCollision" };
   return result(finish, {
     ...tab,
@@ -144,7 +180,9 @@ export function pitchFingerings(
             note !== previous &&
             note.string === string &&
             note.tick === position.tick
-        )
+        ) &&
+        reservedDottedEnd(tab.notes, { tick: position.tick, string }) ===
+          position.tick
         ? [{ string, fret }]
         : [];
     })
@@ -271,11 +309,20 @@ export function changeTabMeter(
 
 /** Copy attacks in this bar. Sustain is cropped at its right boundary. */
 export function copyTabBar(tab: Tablature, bar: number): TabBarClipboard {
+  return copyTabBars(tab, bar, bar);
+}
+
+export function copyTabBars(
+  tab: Tablature,
+  first: number,
+  last: number
+): TabBarClipboard {
   const ticks = tabBarTicks(tab);
-  const start = bar * ticks;
-  const end = start + ticks;
+  const start = first * ticks;
+  const end = (last + 1) * ticks;
   return {
     ticks,
+    ...(last > first ? { barCount: last - first + 1 } : {}),
     notes: tab.notes
       .filter((note) => note.tick >= start && note.tick < end)
       .map((note) => ({
@@ -418,11 +465,14 @@ export function pasteTabBar(
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
   if (clipboard.ticks !== ticks) return { error: "TabClipboardMeter" };
-  if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
+  const stop = bar + (clipboard.barCount ?? 1);
+  if (bar < 0 || bar >= count || stop > TAB_MAX_BARS)
+    return { error: "TabEditLimit" };
   const start = bar * ticks;
-  const end = start + ticks;
+  const end = stop * ticks;
   return result(finish, {
     ...tab,
+    barCount: Math.max(count, stop),
     emptyPositions: tab.emptyPositions?.filter(
       ({ tick }) => tick < start || tick >= end
     ),
@@ -477,7 +527,7 @@ export function copyTabSelection(
   tab: Tablature,
   start: number,
   end: number,
-  only?: Pick<TabNote, "tick" | "string">
+  only?: Pick<TabNote, "tick"> & Partial<Pick<TabNote, "string">>
 ): TabBarClipboard {
   return {
     ticks: roundTabTick(end - start),
@@ -486,7 +536,9 @@ export function copyTabSelection(
         (note) =>
           note.tick >= start &&
           note.tick < end &&
-          (!only || sameNote(only, note))
+          (!only ||
+            (note.tick === only.tick &&
+              (only.string === undefined || note.string === only.string)))
       )
       .map((note) => ({
         ...note,

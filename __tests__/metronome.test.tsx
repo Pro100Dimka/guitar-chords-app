@@ -1,10 +1,14 @@
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
+import { Rect } from "react-native-svg";
 import {
   defaultMetronome,
+  drumGrooves,
+  meters,
   normalizeMetronome
 } from "../src/components/metronome-settings";
 import { useMetronome } from "../src/screens/metronome/use-metronome";
+import { DrumGroovePattern } from "../src/screens/metronome/drum-kit";
 import {
   playMetronomePulse,
   stopMetronomeSounds
@@ -22,6 +26,27 @@ jest.mock("../src/components/metronome-audio", () => ({
   playMetronomePulse: jest.fn(),
   stopMetronomeSounds: jest.fn()
 }));
+
+test.each(meters)(
+  "drum preview draws two complete %s bars for every groove",
+  (meter) => {
+    const beats = Number(meter.split("/")[0]);
+    const eighths = meter.endsWith("/8") ? beats : beats * 2;
+    for (const groove of drumGrooves) {
+      let renderer!: Renderer.ReactTestRenderer;
+      act(() => {
+        renderer = Renderer.create(
+          <DrumGroovePattern groove={groove} meter={meter} />
+        );
+      });
+      try {
+        expect(renderer.root.findAllByType(Rect)).toHaveLength(eighths * 2 * 3);
+      } finally {
+        act(() => renderer.unmount());
+      }
+    }
+  }
+);
 
 test("keeps subdivisions on the beat clock and stops the old screen on blur", () => {
   jest.useFakeTimers();
@@ -89,6 +114,53 @@ test("keeps subdivisions on the beat clock and stops the old screen on blur", ()
   } finally {
     if (renderer) act(() => renderer.unmount());
     mockFocused = true;
+    jest.useRealTimers();
+  }
+});
+
+test("legacy multiple selections become accents and only main beats are played", () => {
+  jest.useFakeTimers();
+  jest.mocked(playMetronomePulse).mockClear();
+  let renderer!: Renderer.ReactTestRenderer;
+  let transport!: ReturnType<typeof useMetronome>;
+  const settings = normalizeMetronome({
+    bpm: 100,
+    division: 1,
+    selectedDivisions: [3, 2, 99, 3]
+  });
+  expect(settings.accentBeats).toEqual([2, 3]);
+  expect(normalizeMetronome({ selectedDivisions: [] }).accentBeats).toEqual([]);
+  function Harness() {
+    transport = useMetronome(settings);
+    return null;
+  }
+  try {
+    act(() => {
+      renderer = Renderer.create(<Harness />);
+    });
+    const lights = transport.beatCountLights.map((light) =>
+      jest.spyOn(light, "setValue")
+    );
+    act(() => transport.setRunning(true));
+    expect(lights[0]).toHaveBeenCalledWith(1);
+    expect(lights[1]).not.toHaveBeenCalledWith(1);
+    lights.forEach((light) => light.mockClear());
+    act(() => jest.advanceTimersByTime(599));
+    lights.forEach((light) => expect(light).not.toHaveBeenCalledWith(1));
+    act(() => jest.advanceTimersByTime(1));
+    expect(lights[1]).toHaveBeenCalledWith(1);
+    expect(lights[2]).not.toHaveBeenCalledWith(1);
+    expect(
+      jest.mocked(playMetronomePulse).mock.calls.map((call) => call[1])
+    ).toEqual([0, 1]);
+    act(() => jest.advanceTimersByTime(600));
+    expect(lights[2]).toHaveBeenCalledWith(1);
+    act(() => jest.advanceTimersByTime(600));
+    expect(lights[3]).toHaveBeenCalledWith(1);
+    act(() => jest.advanceTimersByTime(600));
+    expect(lights[0]).toHaveBeenCalledWith(1);
+  } finally {
+    if (renderer) act(() => renderer.unmount());
     jest.useRealTimers();
   }
 });

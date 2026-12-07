@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
+  Pressable,
   AppState,
   Linking,
   Platform,
@@ -16,7 +16,6 @@ import {
   localChordDraft,
   localChordError,
   recognizeLocalSong,
-  recognizeDevSong,
   type LocalLyricsError
 } from "../../components/local-song-chords";
 import palette from "../../theme/palette";
@@ -40,15 +39,13 @@ const knownErrors = new Set([
 ]);
 
 export default function LocalSongChords({
-  onEdit,
-  previewOnPC = false
+  onEdit
 }: {
   onEdit: (draft: Partial<FormValues>, notice?: LocalLyricsError) => void;
-  previewOnPC?: boolean;
 }) {
   const { t } = useTranslation();
   const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
-  const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
+  const cloudAvailable = !!lyricsServiceURL();
   const [phase, setPhase] = useState<
     "selecting" | "analyzing" | "transcribing" | null
   >(null);
@@ -60,6 +57,7 @@ export default function LocalSongChords({
   );
   const [error, setError] = useState("");
   const [legal, setLegal] = useState(false);
+  const [showCloudDetails, setShowCloudDetails] = useState(false);
   const generation = useRef(0);
   const pending = useRef(false);
   const selecting = useRef(false);
@@ -71,13 +69,10 @@ export default function LocalSongChords({
     const request = ++generation.current;
     setError("");
     try {
-      const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
-        (nextPhase) => {
-          selecting.current = nextPhase === "selecting";
-          if (request === generation.current) setPhase(nextPhase);
-        },
-        uploadAudio
-      );
+      const next = await recognizeLocalSong((nextPhase) => {
+        selecting.current = nextPhase === "selecting";
+        if (request === generation.current) setPhase(nextPhase);
+      }, uploadAudio);
       if (request !== generation.current) return;
       if (
         !next.segments.some((segment) => segment.chord !== "N") &&
@@ -149,21 +144,30 @@ export default function LocalSongChords({
         ))}
       </>
     );
+  const stage = phase === "selecting" ? 0 : phase === "analyzing" ? 1 : 2;
+  const stages = uploadChoice.current ? 3 : 2;
+  const status =
+    phase === "selecting"
+      ? "LocalChordsPreparingAudio"
+      : phase === "transcribing"
+        ? "LocalChordsTranscribing"
+        : "LocalChordsFindingChords";
   return (
     <>
-      <Text style={s.detail}>
-        {t(
-          previewOnPC
-            ? "LocalChordsDevHint"
-            : uploadChoice.current || awaitingChoice
-              ? "LocalChordsCloudHint"
-              : Platform.OS === "android"
-                ? "LocalChordsAndroidHint"
-                : "LocalChordsHint"
-        )}
-      </Text>
       {awaitingChoice && (
         <>
+          <Text style={s.detail}>{t("LocalChordsCloudSummary")}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showCloudDetails }}
+            onPress={() => setShowCloudDetails(!showCloudDetails)}
+            style={s.detailsButton}
+          >
+            <Text style={s.detailsLabel}>{t("LocalChordsCloudDetails")}</Text>
+          </Pressable>
+          {showCloudDetails && (
+            <Text style={s.detail}>{t("LocalChordsCloudHint")}</Text>
+          )}
           <Action
             glass
             primary
@@ -175,22 +179,33 @@ export default function LocalSongChords({
               void start(true);
             }}
           />
+          <Action
+            glass
+            label={t("LocalChordsOnDeviceChoose")}
+            onPress={() => void start(false)}
+          />
         </>
       )}
       {phase && (
         <View style={s.progress} accessibilityLiveRegion="polite">
-          <ActivityIndicator color={palette.glass.accent} size="large" />
-          <Text style={s.detail}>
-            {t(
-              phase === "selecting"
-                ? Platform.OS === "android"
-                  ? "LocalChordsAndroidSelecting"
-                  : "LocalChordsSelecting"
-                : phase === "transcribing"
-                  ? "LocalChordsTranscribing"
-                  : "LocalChordsAnalyzing"
-            )}
-          </Text>
+          <Text style={s.status}>{t(status)}</Text>
+          <View
+            accessibilityRole="progressbar"
+            accessibilityLabel={t(status)}
+            accessibilityValue={{ text: `${stage + 1} / ${stages}` }}
+            style={s.stageTrack}
+          >
+            {Array.from({ length: stages }, (_, index) => (
+              <View
+                key={index}
+                style={[
+                  s.stage,
+                  index < stage && s.stageDone,
+                  index === stage && s.stageActive
+                ]}
+              />
+            ))}
+          </View>
           <Action
             glass
             label={t("Cancel")}
@@ -237,12 +252,27 @@ export default function LocalSongChords({
   );
 }
 const s = StyleSheet.create({
-  progress: { alignItems: "center", gap: 12, paddingVertical: 20 },
+  progress: { alignItems: "stretch", gap: 12 },
+  status: { color: palette.glass.ink, fontSize: 15, fontWeight: "600" },
+  stageTrack: { flexDirection: "row", gap: 5 },
+  stage: {
+    flex: 1,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: palette.playPanel.divider
+  },
+  stageDone: { backgroundColor: palette.playPanel.accent },
+  stageActive: { backgroundColor: palette.finish.highlight },
+  detailsButton: {
+    minHeight: 40,
+    justifyContent: "center",
+    alignSelf: "flex-start"
+  },
+  detailsLabel: { color: palette.playPanel.highlight, fontSize: 14 },
   detail: {
     color: palette.glass.muted,
     fontSize: 14,
-    lineHeight: 22,
-    marginBottom: 12
+    lineHeight: 21
   },
   license: {
     color: palette.glass.muted,

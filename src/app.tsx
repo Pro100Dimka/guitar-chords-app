@@ -21,7 +21,10 @@ import {
 } from "react-native-safe-area-context";
 import { SystemBars } from "react-native-edge-to-edge";
 import Router from "./router";
-import backgroundImage from "../assets/images/gold-background.webp";
+import {
+  pageBackground,
+  pageBackgroundImageStyle
+} from "./components/page-background";
 import palette from "./theme/palette";
 import { initLanguage, t } from "./locales";
 import { initDatabase } from "./components/database";
@@ -220,9 +223,9 @@ const App: FC = () => {
       <GestureHandlerRootView style={styles.flex}>
         <TunerReadyContext.Provider value={markTunerReady}>
           <ImageBackground
-            source={backgroundImage}
+            source={pageBackground}
             style={[styles.flex, styles.background]}
-            imageStyle={styles.backgroundImage}
+            imageStyle={pageBackgroundImageStyle}
             resizeMode="stretch"
             onLoadEnd={() =>
               setLoadedArt((value) => ({ ...value, background: true }))
@@ -300,8 +303,6 @@ const styles = StyleSheet.create({
   brandCrop: { overflow: "hidden" },
   brandImage: { position: "absolute" },
   background: { overflow: "hidden" },
-  // Crop the decorative frame baked into the shared background artwork.
-  backgroundImage: { transform: [{ scale: 1.04 }] },
   launch: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: palette.splash.background

@@ -6,12 +6,13 @@ import {
   FlatList,
   NativeModules,
   Platform,
+  StyleSheet,
   TextInput,
   Text
 } from "react-native";
 import Library from "../src/screens/library";
 import SearchBar from "../src/screens/library/search";
-import { Action } from "../src/screens/song/tools";
+import { Action, Sheet } from "../src/screens/song/tools";
 import { getAllItems } from "../src/components/database/crud";
 import { requestSongDeletion } from "../src/components/library-files";
 import * as lyricsService from "../src/components/song-lyrics-service";
@@ -46,6 +47,31 @@ const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
   title: `Song ${id}`
 }));
+
+test("a compact library sheet keeps its frame above the home indicator", async () => {
+  const safeArea = jest
+    .spyOn(require("react-native-safe-area-context"), "useSafeAreaInsets")
+    .mockReturnValue({ top: 59, right: 0, bottom: 34, left: 0 });
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <Sheet compact title="AddSongTitle" onClose={jest.fn()}>
+          <Text>Manual</Text>
+        </Sheet>
+      );
+    });
+    const panel = screen.root.findAll((node) =>
+      Array.isArray(node.props.edges)
+    )[0];
+    expect(panel.props.edges).toEqual([]);
+    expect(StyleSheet.flatten(panel.props.style)).toMatchObject({
+      marginBottom: 34,
+      flexShrink: 1
+    });
+  } finally {
+    safeArea.mockRestore();
+  }
+});
 
 test.each(["Favorites", "RecentSongs"])(
   "large %s collections work with a 999-parameter SQLite limit",
@@ -188,6 +214,7 @@ test.each(["ios", "android"] as const)(
             typeof node.props.onPress === "function"
         )[0];
       expect(button("AddSongManual")).toBeDefined();
+      expect(button("LocalChordsDevTitle")).toBeUndefined();
       await act(async () => button("LocalChordsTitle").props.onPress());
       if (platform === "android") {
         expect(pick).toHaveBeenCalledWith({
@@ -202,6 +229,10 @@ test.each(["ios", "android"] as const)(
         expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(
           1
         );
+        expect(mockNavigate).not.toHaveBeenCalled();
+        const importSheet = screen.root.findByType(Sheet);
+        expect(importSheet.props.visible).toBe(false);
+        await act(async () => importSheet.props.onDismiss());
       }
       expect(mockNavigate).toHaveBeenCalledWith("createSong", {
         draft: expect.objectContaining({
