@@ -26,7 +26,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToInt
 
 /** File decoding and analysis stay on the worker; only the chord timeline crosses the bridge. */
 class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
@@ -347,42 +346,6 @@ private class ChordAnalysisJob {
             throw IllegalStateException("Cancelled")
         if (expired.get()) throw IllegalStateException("FileReadTimeout")
     }
-}
-
-/** Continuous box averaging before downsampling; boundaries never reset the sample clock. */
-internal class ChordPcmStream(private var rate: Int, private val push: (ShortArray, Int) -> Unit) {
-    private val buffer = ShortArray(4096)
-    private var count = 0
-    private var sourceFrames = 0L
-    private var sum = 0.0
-    private var averaged = 0
-    var outputFrames = 0L
-        private set
-
-    fun setRate(value: Int) {
-        if (sourceFrames != 0L) throw IllegalStateException("UnsupportedAudio")
-        rate = value
-    }
-
-    fun append(sample: Double) {
-        sourceFrames++
-        if (sourceFrames > rate.toLong() * 900L) throw IllegalStateException("AudioTooLong")
-        sum += sample
-        averaged++
-        val target = sourceFrames * 16000L / rate
-        if (target > outputFrames) {
-            val value = (sum / averaged).coerceIn(-32768.0, 32767.0).roundToInt().toShort()
-            while (outputFrames < target) {
-                buffer[count++] = value
-                outputFrames++
-                if (count == buffer.size) { push(buffer, count); count = 0 }
-            }
-            sum = 0.0
-            averaged = 0
-        }
-    }
-
-    fun finish() { if (count > 0) { push(buffer, count); count = 0 } }
 }
 
 internal object OfflineChordAnalyzer {
