@@ -154,6 +154,15 @@ const App: FC = () => {
     (artReady &&
       (failed || (ready && navigationReady && (!waitForTuner || tunerReady))));
   const launchOpacity = useRef(new Animated.Value(1)).current;
+  const reduceLaunchMotion = useRef(true);
+  useEffect(() => {
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (reduce) => {
+        reduceLaunchMotion.current = reduce;
+      },
+      () => {}
+    );
+  }, []);
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -178,37 +187,49 @@ const App: FC = () => {
   useEffect(() => {
     // Never persist the empty startup store over unread or damaged data.
     if (!ready) return;
+    let active = AppState.currentState === "active";
+    let backgroundSave: Promise<void> | undefined;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") flushPreferences();
+      active = state === "active";
+      if (!active) {
+        const save = flushPreferences();
+        if (backgroundSave === save) return;
+        backgroundSave = save;
+        void save.then(() => {
+          if (backgroundSave !== save) return;
+          backgroundSave = undefined;
+          if (active && usePreferences.getState().saveError)
+            void flushPreferences();
+        });
+      } else if (!backgroundSave && usePreferences.getState().saveError) {
+        void flushPreferences();
+      }
     });
-    return () => subscription.remove();
+    return () => {
+      backgroundSave = undefined;
+      subscription.remove();
+    };
   }, [ready]);
   useEffect(() => {
-    if (!launching || (!ready && !failed)) return;
-    // Once data initialization settles, an absent graphics callback must not
-    // trap the user behind the native or JS splash.
+    if (!launching) return;
+    // Let the in-app loading state appear even if initialization stalls.
     const timeout = setTimeout(() => setLaunchExpired(true), 10000);
     return () => clearTimeout(timeout);
-  }, [failed, launching, ready]);
+  }, [launching]);
   useEffect(() => {
     if (!launching || !canReveal) return;
     let active = true;
     let animation: Animated.CompositeAnimation | undefined;
     const frame = requestAnimationFrame(() => {
       if (Platform.OS === "android") SplashScreen.hide();
-      void AccessibilityInfo.isReduceMotionEnabled()
-        .catch(() => false)
-        .then((reduce) => {
-          if (!active) return;
-          animation = Animated.timing(launchOpacity, {
-            toValue: 0,
-            duration: reduce ? 0 : 150,
-            useNativeDriver: true
-          });
-          animation.start(({ finished }) => {
-            if (finished && active) setLaunching(false);
-          });
-        });
+      animation = Animated.timing(launchOpacity, {
+        toValue: 0,
+        duration: reduceLaunchMotion.current ? 0 : 150,
+        useNativeDriver: true
+      });
+      animation.start(({ finished }) => {
+        if (finished && active) setLaunching(false);
+      });
     });
     return () => {
       active = false;

@@ -46,6 +46,7 @@ export function useTablatureDraft(
   const request = useRef(0);
   const write = useRef(0);
   const savedWrite = useRef(0);
+  const deferredWrite = useRef(false);
   const inFlight = useRef<{
     draft: TablatureDraft;
     result: Promise<void>;
@@ -56,45 +57,60 @@ export function useTablatureDraft(
     pending.current = undefined;
   }, []);
 
-  const flush = useCallback((): Promise<void> => {
-    clearPending();
-    if (!hydrated.current) return Promise.resolve();
-    const value = current.current.draft;
-    if (inFlight.current && sameDraft(inFlight.current.draft, value))
-      return inFlight.current.result;
-    if (!inFlight.current && sameDraft(saved.current, value)) {
-      firstUnsavedAt.current = null;
-      if (mounted.current)
-        setStatus((value) =>
-          value === "saving" || value === "writeError" ? "saved" : value
-        );
-      return Promise.resolve();
-    }
-    const generation = ++write.current;
-    firstUnsavedAt.current = null;
-    if (mounted.current) setStatus("saving");
-    const result = writeTablatureDraft(value).then(
-      () => {
-        // An earlier queued write can commit even when a newer one fails.
-        // Track what is actually on disk before updating the latest UI status.
-        if (generation >= savedWrite.current) {
-          savedWrite.current = generation;
-          saved.current = value;
+  const flush = useCallback(
+    (immediate = false): Promise<void> => {
+      clearPending();
+      if (!hydrated.current) return Promise.resolve();
+      const value = current.current.draft;
+      if (inFlight.current && sameDraft(inFlight.current.draft, value))
+        return inFlight.current.result;
+      if (inFlight.current && !immediate) {
+        if (!deferredWrite.current) {
+          deferredWrite.current = true;
+          void inFlight.current.result.then(() => {
+            if (!deferredWrite.current) return;
+            deferredWrite.current = false;
+            void flush();
+          });
         }
-        if (generation !== write.current) return;
-        inFlight.current = null;
-        if (mounted.current && sameDraft(value, current.current.draft))
-          setStatus("saved");
-      },
-      () => {
-        if (generation !== write.current) return;
-        inFlight.current = null;
-        if (mounted.current) setStatus("writeError");
+        return inFlight.current.result;
       }
-    );
-    inFlight.current = { draft: value, result };
-    return result;
-  }, [clearPending]);
+      if (!inFlight.current && sameDraft(saved.current, value)) {
+        firstUnsavedAt.current = null;
+        if (mounted.current)
+          setStatus((value) =>
+            value === "saving" || value === "writeError" ? "saved" : value
+          );
+        return Promise.resolve();
+      }
+      deferredWrite.current = false;
+      const generation = ++write.current;
+      firstUnsavedAt.current = null;
+      if (mounted.current) setStatus("saving");
+      const result = writeTablatureDraft(value).then(
+        () => {
+          // An earlier queued write can commit even when a newer one fails.
+          // Track what is actually on disk before updating the latest UI status.
+          if (generation >= savedWrite.current) {
+            savedWrite.current = generation;
+            saved.current = value;
+          }
+          if (generation !== write.current) return;
+          inFlight.current = null;
+          if (mounted.current && sameDraft(value, current.current.draft))
+            setStatus("saved");
+        },
+        () => {
+          if (generation !== write.current) return;
+          inFlight.current = null;
+          if (mounted.current) setStatus("writeError");
+        }
+      );
+      inFlight.current = { draft: value, result };
+      return result;
+    },
+    [clearPending]
+  );
 
   const restore = useCallback(() => {
     const generation = ++request.current;
@@ -140,12 +156,14 @@ export function useTablatureDraft(
     mounted.current = true;
     restore();
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") void flush();
+      if (state !== "active") void flush(true);
     });
     return () => {
       mounted.current = false;
       subscription.remove();
-      void flush();
+      // Queue the final snapshot before a new editor can queue its restore.
+      deferredWrite.current = false;
+      void flush(true);
     };
   }, [flush, restore]);
 

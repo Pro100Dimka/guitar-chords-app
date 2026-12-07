@@ -38,10 +38,14 @@ jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mockNavigate }),
   useFocusEffect: (callback: () => void) =>
-    require("react").useEffect(callback, [callback])
+    require("react").useEffect(
+      () => (mockFocused ? callback() : undefined),
+      [callback, mockFocused]
+    )
 }));
 
 let screen: Renderer.ReactTestRenderer;
+let mockFocused = true;
 const mockNavigate = jest.fn();
 const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
@@ -314,6 +318,7 @@ afterEach(async () => {
   jest.resetAllMocks();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  mockFocused = true;
 });
 
 test("failed new filter retries page zero without mixing old results", async () => {
@@ -361,6 +366,30 @@ test("last page stays appended without reloading page zero", async () => {
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
 });
 
+test("a queued scroll cannot retry a failed page or change its cursor", async () => {
+  const last = { id: 10, title: "Last" };
+  const fetch = jest
+    .mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockRejectedValueOnce(new Error("SQLite unavailable"))
+    .mockResolvedValueOnce([last]);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  const queuedEnd = screen.root.findByType(FlatList).props.onEndReached;
+  await act(async () => queuedEnd());
+  await act(async () => queuedEnd());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.root.findByType(FlatList).props.data).toEqual(songs);
+
+  const retry = screen.root
+    .findAllByType(Action)
+    .find((action) => action.props.label === "Retry")!;
+  await act(async () => retry.props.onPress());
+  expect(fetch.mock.calls[2]).toEqual(fetch.mock.calls[1]);
+  expect(screen.root.findByType(FlatList).props.data).toEqual([...songs, last]);
+});
+
 test("empty search keeps the search bar and starts only one request", async () => {
   jest.mocked(getAllItems).mockResolvedValueOnce(songs).mockResolvedValue([]);
   await act(async () => {
@@ -386,6 +415,32 @@ test("the native result list preserves handled taps while search has keyboard fo
   expect(screen.root.findByType(FlatList).props.keyboardShouldPersistTaps).toBe(
     "handled"
   );
+});
+
+test("submitting the keyboard searches the latest native text before debounce", async () => {
+  jest.useFakeTimers();
+  try {
+    const fetch = jest.mocked(getAllItems).mockResolvedValue([]);
+    await act(async () => {
+      screen = Renderer.create(<Library />);
+    });
+    await act(async () =>
+      screen.root.findByType(TextInput).props.onChangeText("old")
+    );
+    await act(async () =>
+      screen.root.findByType(TextInput).props.onSubmitEditing({
+        nativeEvent: { text: "  new song  " }
+      })
+    );
+    expect(fetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ parameters: ["%new song%"] })
+    );
+    const requests = fetch.mock.calls.length;
+    await act(async () => jest.advanceTimersByTimeAsync(250));
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("live search joins bands and binds apostrophes as data", async () => {
@@ -429,6 +484,112 @@ test("repeated end events share one pending page request", async () => {
   expect(getAllItems).toHaveBeenCalledTimes(2);
   await act(async () => finish([{ id: 10, title: "Last" }]));
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
+});
+
+test("refocusing the library refreshes the already loaded window without trimming it", async () => {
+  const second = songs.map(({ id }) => ({
+    id: id + 10,
+    title: `Song ${id + 10}`
+  }));
+  const refreshed = [
+    { ...songs[0], title: "Updated" },
+    { ...songs[1], band_name: "Updated artist" },
+    ...songs.slice(2),
+    ...second
+  ];
+  const fetch = jest
+    .mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockResolvedValueOnce(second)
+    .mockImplementation(async ({ limit }) =>
+      refreshed.slice(0, limit).map((song) => ({ ...song }))
+    );
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+  const before = screen.root.findByType(FlatList).props.data;
+  expect(before).toHaveLength(20);
+  mockFocused = false;
+  await act(async () => screen.update(<Library />));
+  mockFocused = true;
+  await act(async () => screen.update(<Library />));
+  expect(fetch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ limit: 20 })
+  );
+  expect(screen.root.findByType(FlatList).props.data).toEqual(refreshed);
+  const after = screen.root.findByType(FlatList).props.data;
+  expect(after[0]).not.toBe(before[0]);
+  expect(after[1]).not.toBe(before[1]);
+  expect(after[2]).toBe(before[2]);
+});
+
+test("refreshes a large loaded library in bounded, ordered batches", async () => {
+  const catalog = Array.from({ length: 60 }, (_, index) => ({
+    id: index + 1,
+    title: `Song ${String(index + 1).padStart(2, "0")}`
+  }));
+  const fetch = jest.mocked(getAllItems).mockImplementation(
+    async ({ limit, parameters }) => {
+      const offset = Number(parameters?.at(-1) ?? 0);
+      return catalog.slice(offset, offset + (limit ?? catalog.length));
+    }
+  );
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  for (let page = 1; page < 6; page++) {
+    await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+  }
+  expect(screen.root.findByType(FlatList).props.data).toEqual(catalog);
+
+  mockFocused = false;
+  await act(async () => screen.update(<Library />));
+  fetch.mockClear();
+  mockFocused = true;
+  await act(async () => screen.update(<Library />));
+
+  expect(fetch.mock.calls.map(([query]) => [query.limit, query.parameters]))
+    .toEqual([[40, []], [20, [catalog[39].title, 40]]]);
+  expect(screen.root.findByType(FlatList).props.data).toEqual(catalog);
+});
+
+test("a queued end event cannot load another library page after blur", async () => {
+  jest.mocked(getAllItems).mockResolvedValue(songs);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  const queuedEnd = screen.root.findByType(FlatList).props.onEndReached;
+  mockFocused = false;
+  await act(async () => screen.update(<Library />));
+  await act(async () => queuedEnd());
+  expect(getAllItems).toHaveBeenCalledTimes(1);
+  mockFocused = true;
+  await act(async () => screen.update(<Library />));
+  expect(getAllItems).toHaveBeenCalledTimes(2);
+});
+
+test("a queued end event from old search results cannot append to the new search", async () => {
+  const newest = songs.map(({ id }) => ({ id: id + 20, title: `New ${id}` }));
+  jest
+    .mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockResolvedValueOnce(newest)
+    .mockResolvedValue(songs);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  const queuedEnd = screen.root.findByType(FlatList).props.onEndReached;
+  await act(async () =>
+    screen.root.findByType(SearchBar).props.setFilters("new")
+  );
+  await act(async () => queuedEnd());
+  expect(getAllItems).toHaveBeenCalledTimes(2);
+  expect(screen.root.findByType(FlatList).props.data).toEqual(newest);
+  await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+  expect(getAllItems).toHaveBeenLastCalledWith(
+    expect.objectContaining({ parameters: ["%new%", "New 9", 29] })
+  );
 });
 
 test("old search results cannot replace a newer search", async () => {

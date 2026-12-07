@@ -2,6 +2,8 @@ import { fromByteArray } from "base64-js";
 import { tablatureMusicXml } from "./tablature-score";
 import type { Tablature } from "./tablature";
 
+let exportSequence = 0;
+
 async function renderPdf(tab: Tablature, title: string) {
   const { Skia, ImageFormat } = await import("@shopify/react-native-skia");
   const { scorePages, scorePdf } = await import("./tablature-score-pdf");
@@ -45,15 +47,16 @@ export async function saveTablatureScore(
   format: "pdf" | "musicxml" = "pdf"
 ) {
   const { saveDocuments, isErrorWithCode, errorCodes } =
-    await import("@react-native-documents/picker");
-  const { Dirs, FileSystem } = await import("react-native-file-access");
+    require("@react-native-documents/picker") as typeof import("@react-native-documents/picker");
+  const { Dirs, FileSystem } =
+    require("react-native-file-access") as typeof import("react-native-file-access");
   const name = `${
     title
       .trim()
       .replace(/[^\p{L}\p{N} _-]/gu, "_")
       .slice(0, 80) || "FreeTune"
   }.${format}`;
-  const path = `${Dirs.CacheDir}/score-${Date.now()}-${name}`;
+  const path = `${Dirs.CacheDir}/score-${Date.now()}-${++exportSequence}-${name}`;
   try {
     if (format === "pdf")
       await FileSystem.writeFile(path, await renderPdf(tab, title), "base64");

@@ -14,6 +14,7 @@ export const divisions = [1, 2, 3, 4] as const;
 type MetronomeDivision = (typeof divisions)[number];
 export const sounds = ["click", "wood", "electric", "drums"] as const;
 export const drumGrooves = ["original", "1", "2", "3", "4"] as const;
+export type PlaybackMeter = `${number}/${2 | 4 | 8}`;
 
 export interface MetronomeSettings {
   bpm: number;
@@ -53,12 +54,12 @@ export function metronomeDivision(settings: MetronomeSettings) {
 }
 
 export function metronomeBeatMs(
-  settings: Pick<MetronomeSettings, "bpm" | "meter" | "sound">
+  settings: Pick<MetronomeSettings, "bpm" | "sound"> & { meter: PlaybackMeter }
 ) {
   const quarterMs = 60_000 / settings.bpm;
   // Drum events count the denominator of the measure. BPM counts quarters.
-  return settings.sound === "drums" && settings.meter.endsWith("/8")
-    ? quarterMs / 2
+  return settings.sound === "drums"
+    ? (quarterMs * 4) / Number(settings.meter.split("/")[1])
     : quarterMs;
 }
 

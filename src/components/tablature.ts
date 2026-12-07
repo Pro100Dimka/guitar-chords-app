@@ -85,6 +85,8 @@ export interface Tablature {
   beatUnit?: 2 | 4 | 8;
   /** Retains intentionally empty final bars. */
   barCount?: number;
+  /** Source audio time, in seconds, corresponding to score tick zero. */
+  audioOffset?: number;
   notes: TabNote[];
   tuning?: number[];
   rests?: TabRest[];
@@ -243,8 +245,12 @@ const noteFields = [
   )
 ];
 
-/** Reject a damaged document instead of silently losing individual events. */
-export function normalizeTablature(value: unknown): Tablature | undefined {
+/** Reject a damaged document instead of silently losing individual events.
+ * `previous` is the editor's immutable, already normalized snapshot. */
+export function normalizeTablature(
+  value: unknown,
+  previous?: Tablature
+): Tablature | undefined {
   if (
     !record(value) ||
     ![1, 2, 3].includes(value.version as number) ||
@@ -436,6 +442,11 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
     beatsPerBar: value.beatsPerBar,
     beatUnit,
     barCount: (value.barCount as number | undefined) ?? 1,
+    ...(typeof value.audioOffset === "number" &&
+    value.audioOffset > 0 &&
+    value.audioOffset < 1.5
+      ? { audioOffset: value.audioOffset }
+      : {}),
     notes,
     ...(Array.isArray(value.tuning) ? { tuning: [...value.tuning] } : {}),
     rests,
@@ -461,12 +472,25 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       ? { sourceText: value.sourceText }
       : {})
   };
+  // Each normalized track already records how many bars its notes and rests span.
+  let barCount = tablatureLength(tab) / barTicks;
   if (value.tracks !== undefined) {
     if (!Array.isArray(value.tracks) || value.tracks.length >= TAB_MAX_TRACKS)
       return undefined;
     const tracks = [];
-    for (const entry of value.tracks) {
+    for (const [index, entry] of value.tracks.entries()) {
       if (!record(entry) || entry.tracks !== undefined) return undefined;
+      const unchanged = previous?.tracks?.[index];
+      if (
+        unchanged === entry &&
+        unchanged.tempo === tab.tempo &&
+        unchanged.beatsPerBar === tab.beatsPerBar &&
+        unchanged.beatUnit === tab.beatUnit
+      ) {
+        tracks.push(unchanged);
+        barCount = Math.max(barCount, unchanged.barCount ?? 1);
+        continue;
+      }
       const track = normalizeTablature({
         ...entry,
         tempo: tab.tempo,
@@ -476,10 +500,11 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       });
       if (!track) return undefined;
       tracks.push(track);
+      barCount = Math.max(barCount, track.barCount ?? 1);
     }
     if (tracks.length) tab.tracks = tracks;
   }
-  tab.barCount = tablatureLength(tab) / barTicks;
+  tab.barCount = barCount;
   if (Array.isArray(value.emptyPositions)) {
     const occupied = new Set(
       notes.map(({ string, tick }) => `${string}:${tick}`)
@@ -519,14 +544,31 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
 /** Transport and editor snapshots are immutable. Common edits can be distinguished
  * before traversing the score; independently restored copies still compare by value. */
 export function sameTablature(left: Tablature, right: Tablature): boolean {
-  return (
-    left === right ||
-    (left.notes.length === right.notes.length &&
-      left.rests?.length === right.rests?.length &&
-      left.barCount === right.barCount &&
-      left.tempo === right.tempo &&
-      JSON.stringify(left) === JSON.stringify(right))
-  );
+  if (left === right) return true;
+  if (
+    left.notes.length !== right.notes.length ||
+    left.rests?.length !== right.rests?.length ||
+    left.barCount !== right.barCount ||
+    left.tempo !== right.tempo ||
+    left.tracks?.length !== right.tracks?.length
+  )
+    return false;
+  if (
+    left.tracks !== right.tracks &&
+    !left.tracks?.every((track, index) =>
+      sameTablature(track, right.tracks![index])
+    )
+  )
+    return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  keys.delete("tracks");
+  for (const field of keys) {
+    const key = field as keyof Tablature;
+    const a = left[key];
+    const b = right[key];
+    if (a !== b && JSON.stringify(a) !== JSON.stringify(b)) return false;
+  }
+  return true;
 }
 
 export function emptyTablature(

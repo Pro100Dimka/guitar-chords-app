@@ -61,7 +61,11 @@ import {
   useTablaturePosition,
   type PositionSource
 } from "../play/use-tablature";
-import { tabBarTicks, tablatureLength } from "../../components/tablature";
+import {
+  sameTablature,
+  tabBarTicks,
+  tablatureLength
+} from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import {
   pageBackground,
@@ -938,12 +942,34 @@ function SongTablature({
   const transport = useTablature(true, () => {}, false);
   const previewScroll = useRef<ScrollView>(null);
   const previewOffset = useRef({ bar: -1, x: 0 });
-  const { replaceTab } = transport;
+  const { replaceTab, setPlaybackTempo, play } = transport;
   const score = value.tablature;
+  const loaded = useRef<typeof score>(undefined);
+  const previewStatus = useRef(transport.status);
+  previewStatus.current = transport.status;
   useEffect(() => {
-    if (score) replaceTab({ ...score, tempo: value.tempo });
-  }, [score, value.tempo, replaceTab]);
-  const { tab } = transport;
+    const previous = loaded.current;
+    if (!score) {
+      loaded.current = undefined;
+      return;
+    }
+    const next = { ...score, tempo: value.tempo };
+    const sameMusic =
+      previous && sameTablature(previous, { ...next, tempo: previous.tempo });
+    if (sameMusic) {
+      if (previous.tempo === next.tempo) return;
+      const resume = ["preparing", "countingIn"].includes(
+        previewStatus.current
+      );
+      setPlaybackTempo(next.tempo);
+      if (resume) void play();
+    } else if (!replaceTab(next)) return;
+    loaded.current = next;
+  }, [score, value.tempo, replaceTab, setPlaybackTempo, play]);
+  const tab = useMemo(
+    () => ({ ...transport.tab, tempo: value.tempo }),
+    [transport.tab, value.tempo]
+  );
   const barTicks = tabBarTicks(tab);
   const bars = useMemo(
     () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
@@ -993,6 +1019,7 @@ function SongTablature({
   const preview = (
     <TablatureBar
       tab={tab}
+      scoreBars={bars}
       bar={previewBar}
       barCount={columns}
       initialWidth={previewWidth}
@@ -1122,6 +1149,7 @@ export function SongPlayback({
   content,
   value,
   startIndex = 0,
+  startTick,
   onPosition,
   onStopped,
   onTabPlayback
@@ -1129,6 +1157,7 @@ export function SongPlayback({
   content: string;
   value: SongPreferences;
   startIndex?: number;
+  startTick?: number;
   onPosition: (index: number, lineProgress?: number) => void;
   onStopped: () => void;
   onTabPlayback?: (source: PositionSource | undefined) => void;
@@ -1146,14 +1175,27 @@ export function SongPlayback({
     [score, content]
   );
   const started = useRef(false);
+  const loaded = useRef<{
+    score: NonNullable<typeof score>;
+    start: number;
+  } | null>(null);
   const transport = useTablature(!!score, () => {}, false);
   const tick = useTablaturePosition(transport);
-  const { replaceTab, seek, play, status, error, positionSource } = transport;
+  const {
+    replaceTab,
+    setPlaybackTempo,
+    seek,
+    play,
+    status,
+    error,
+    positionSource
+  } = transport;
+  const hasScore = !!score;
   useEffect(() => {
-    if (!score || status !== "playing" || !onTabPlayback) return;
+    if (!hasScore || status !== "playing" || !onTabPlayback) return;
     onTabPlayback(positionSource);
     return () => onTabPlayback(undefined);
-  }, [score, status, positionSource, onTabPlayback]);
+  }, [hasScore, status, positionSource, onTabPlayback]);
   useEffect(() => {
     if (score && status === "playing") {
       if (cursor) onPosition(...cursor(tick));
@@ -1162,11 +1204,40 @@ export function SongPlayback({
   }, [tick, score, cursor, status, onPosition]);
   useEffect(() => {
     if (score) {
-      replaceTab({ ...score, tempo: value.tempo });
-      seek(score.chords?.[startIndex]?.tick ?? startIndex * tabBarTicks(score));
+      const start =
+        startTick ??
+        score.chords?.[startIndex]?.tick ??
+        startIndex * tabBarTicks(score);
+      const next = { ...score, tempo: value.tempo };
+      const previous = loaded.current;
+      const sameMusic =
+        previous &&
+        previous.start === start &&
+        sameTablature(previous.score, { ...next, tempo: previous.score.tempo });
+      if (sameMusic) {
+        if (previous.score.tempo === next.tempo) return;
+        loaded.current = { score: next, start };
+        setPlaybackTempo(next.tempo);
+        if (status === "preparing" || status === "countingIn") void play();
+        return;
+      }
+      if (!replaceTab(next)) return;
+      loaded.current = { score: next, start };
+      started.current = false;
+      seek(start);
       void play();
-    }
-  }, [score, value.tempo, replaceTab, seek, play, startIndex]);
+    } else loaded.current = null;
+  }, [
+    score,
+    value.tempo,
+    replaceTab,
+    seek,
+    play,
+    setPlaybackTempo,
+    status,
+    startIndex,
+    startTick
+  ]);
   useEffect(() => {
     if (status === "playing") started.current = true;
     if (error || (started.current && status === "idle")) onStopped();

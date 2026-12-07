@@ -22,13 +22,20 @@ def positions(stereo):
         if block.shape[1] < FFT_SIZE:
             break
         freqs, _, (left, right) = spectrum(block)
-        energy = abs(left) ** 2 + abs(right) ** 2
-        coherence = (left * right.conj()).real / (abs(left) * abs(right) + 1e-12)
+        left_magnitude, right_magnitude = abs(left), abs(right)
+        energy = left_magnitude ** 2 + right_magnitude ** 2
+        coherence = ((left * right.conj()).real
+                     / (left_magnitude * right_magnitude + 1e-12))
+        # Interchannel phase carries no spatial evidence when one side is silent.
+        one_sided = (np.minimum(left_magnitude, right_magnitude)
+                     <= .01 * np.maximum(left_magnitude, right_magnitude))
         selected = ((freqs[:, None] >= 85) & (freqs[:, None] <= 5000)
-                    & (coherence > .85) & (energy > energy.max() * 1e-5))
-        angles = np.arctan2(abs(right[selected]), abs(left[selected]))
+                    & ((coherence > .85) | one_sided)
+                    & (energy > energy.max() * 1e-5))
+        angles = np.arctan2(right_magnitude[selected], left_magnitude[selected])
+        # Compress peak energy so loud attacks do not hide quieter positions.
         histogram += np.histogram(angles, bins=180, range=(0, np.pi / 2),
-                                  weights=energy[selected])[0]
+                                  weights=energy[selected] ** .75)[0]
     histogram = ndimage.gaussian_filter1d(histogram, 1.6)
     peak = histogram.max()
     if peak <= 0:

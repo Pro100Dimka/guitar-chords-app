@@ -299,6 +299,7 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
     const { t } = useTranslation();
     const [coverBusy, setCoverBusy] = useState(false);
     const coverPending = useRef(false);
+    const pendingSave = useRef<ReturnType<typeof onSubmit> | null>(null);
     const coverRequest = useRef<AbortController | null>(null);
     const cancelCover = () => {
       coverRequest.current?.abort();
@@ -372,11 +373,12 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
         }
       }, [song, example, route.params?.draft, t])
     );
-    const handleSubmit = async (
+    const handleSubmit = (
       values: FormValues,
       actions: FormikHelpers<FormValues>
     ) => {
-      if (coverPending.current) {
+      if (pendingSave.current) return pendingSave.current;
+      if (coverPending.current || allowLeave.current) {
         actions.setSubmitting(false);
         return;
       }
@@ -387,17 +389,18 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
         if (action) navigation.dispatch(action);
         else fallback();
       };
-      try {
-        await onSubmit(
-          actions,
-          values,
-          { replace: (...args) => finish(() => navigation.replace(...args)) },
-          () => finish(() => setIsEdit?.(false)),
-          initialValuesState
-        );
-      } finally {
+      const operation = onSubmit(
+        actions,
+        values,
+        { replace: (...args) => finish(() => navigation.replace(...args)) },
+        () => finish(() => setIsEdit?.(false)),
+        initialValuesState
+      ).finally(() => {
+        pendingSave.current = null;
         actions.setSubmitting(false);
-      }
+      });
+      pendingSave.current = operation;
+      return operation;
     };
 
     return (

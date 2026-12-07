@@ -7,7 +7,10 @@ import {
   TAB_MAX_TRACKS,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
-  type TabNote
+  tabNoteDuration,
+  tabTickEnd,
+  type TabNote,
+  type TabRest
 } from "./tablature";
 import { selectedChordShape } from "./acoustic-player";
 import { rhythms } from "./accompaniment-patterns";
@@ -36,6 +39,8 @@ type DetectedPitch = {
   start: number;
   end: number;
   midi: number;
+  onset?: number;
+  strength?: number;
   string?: number;
 };
 
@@ -113,7 +118,7 @@ export function recordedGuitarTablature(
 
   const ticksPerSecond = (tempo * TAB_TICKS_PER_BEAT) / 60;
   const barTicks = TAB_TICKS_PER_BEAT * 4;
-  const barCount = Math.ceil((duration * ticksPerSecond) / barTicks);
+  let barCount = Math.ceil((duration * ticksPerSecond) / barTicks);
   if (barCount < 1 || barCount > TAB_MAX_BARS) return;
 
   const events: DetectedPitch[] = [];
@@ -136,7 +141,13 @@ export function recordedGuitarTablature(
       !(event.onsetEvidence >= 0 && event.onsetEvidence <= 1)
     )
       continue;
-    const note = { start: event.start, end: event.end, midi: event.midi };
+    const note = {
+      start: event.start,
+      end: event.end,
+      midi: event.midi,
+      onset: event.onsetEvidence,
+      strength: event.noteEvidence
+    };
     if (event.onsetEvidence >= 0.48) events.push(note);
     if (
       event.midi >= 28 &&
@@ -162,6 +173,13 @@ export function recordedGuitarTablature(
     record(stereo) ? stereo.transients : undefined,
     duration
   );
+  if (evidence === raw && accompaniment)
+    recoverPickingFundamentals(
+      events,
+      raw.lowOctaveSupport,
+      stereo,
+      accompaniment
+    );
   if (evidence === raw && filteredNotes.length && sideNotes.length)
     joinSustainedNoteFragments(
       events,
@@ -191,6 +209,13 @@ export function recordedGuitarTablature(
       duration
     );
   }
+  if (accompaniment && bass.length && filteredNotes.length && sideNotes.length)
+    suppressPickingSubharmonics(
+      events,
+      bass,
+      [filteredNotes, sideNotes],
+      accompaniment
+    );
   events.sort((a, b) => a.start - b.start || a.midi - b.midi);
   assignMelodyPositions(events);
 
@@ -223,13 +248,546 @@ export function recordedGuitarTablature(
   }
 
   if (!notes.length) return;
+  const offset = accompaniment ? openingScoreOffset(notes) : 0;
+  if (accompaniment && filteredTransients.length && sideTransients.length)
+    addMutedPickingStrokes(
+      notes,
+      accompaniment,
+      ticksPerSecond,
+      sortedTransientTimes(transients, duration),
+      filteredTransients,
+      sideTransients
+    );
+  if (offset) {
+    barCount = Math.ceil((duration * ticksPerSecond - offset) / barTicks);
+    for (const note of notes) note.tick = roundTabTick(note.tick - offset);
+  }
+  let scoreNotes = notateMutedPickingBars(notes, ticksPerSecond, barTicks);
+  const channels = [events, filteredNotes, sideNotes];
+  if (scoreNotes !== notes) {
+    tiePickingBarContinuations(scoreNotes, channels, {
+      offset,
+      ticksPerSecond,
+      barTicks
+    });
+    scoreNotes = dropPickingOctaveShadows(
+      scoreNotes,
+      channels,
+      offset,
+      ticksPerSecond
+    );
+  }
   return normalizeTablature({
     version: 3,
     tempo,
     beatsPerBar: 4,
     barCount,
-    notes
+    ...(offset ? { audioOffset: offset / ticksPerSecond } : {}),
+    notes: scoreNotes,
+    rests: recordedRests(scoreNotes, barCount * barTicks, barTicks)
   });
+}
+
+function readLowOctaveSupport(value: unknown) {
+  if (!Array.isArray(value) || value.length > TAB_MAX_NOTES) return [];
+  return value
+    .flatMap((entry) => {
+      if (!Array.isArray(entry) || entry.length !== 2) return [];
+      const [start, midi] = entry;
+      return typeof start === "number" &&
+        Number.isFinite(start) &&
+        typeof midi === "number" &&
+        Number.isInteger(midi)
+        ? [{ start, midi }]
+        : [];
+    })
+    .sort((a, b) => a.start - b.start);
+}
+
+function recoverPickingFundamentals(
+  events: DetectedPitch[],
+  spectralSupport: unknown,
+  side: unknown,
+  accompaniment: SongAccompaniment
+) {
+  const mixSupport = readLowOctaveSupport(spectralSupport);
+  const sideSupport = readLowOctaveSupport(
+    record(side) ? side.lowOctaveSupport : null
+  );
+  if (!mixSupport.length || !sideSupport.length) return;
+  const sideTimes = sideSupport.map(({ start }) => start);
+  const picking = accompaniment.sections.filter(
+    ({ kind }) => kind === "picking"
+  );
+  const pitchEvents = new Map<number, DetectedPitch[]>();
+  for (const note of events) {
+    const pitches = pitchEvents.get(note.midi) ?? [];
+    pitches.push(note);
+    pitchEvents.set(note.midi, pitches);
+  }
+  for (const { start, midi } of mixSupport) {
+    if (midi < TAB_TUNING[0] || midi >= TAB_TUNING[0] + 8) continue;
+    if (!picking.some(({ start: from, end }) => start >= from && start < end))
+      continue;
+    const octave = pitchEvents.get(midi + 12) ?? [];
+    const index = octave.findIndex(
+      (pitch) => Math.abs(pitch.start - start) < 0.015
+    );
+    const harmonic = octave[index];
+    const pluck = octave[index + 1];
+    if (
+      !harmonic ||
+      !pluck ||
+      (harmonic.onset ?? 1) > 0.81 ||
+      (pluck.onset ?? 0) < 0.83 ||
+      (pluck.strength ?? 0) - (harmonic.strength ?? 1) < 0.065 ||
+      Math.abs(harmonic.end - pluck.start) > 0.035 ||
+      pluck.start - start < 0.14 ||
+      pluck.start - start > 0.4
+    )
+      continue;
+    const heardOnSide = sideSupport
+      .slice(
+        firstAtOrAfter(sideTimes, start - 0.035),
+        firstAtOrAfter(sideTimes, start + 0.035)
+      )
+      .some((pitch) => pitch.midi === midi);
+    if (
+      !heardOnSide ||
+      pitchEvents
+        .get(midi)
+        ?.some((pitch) => pitch.start < pluck.start && pitch.end > start - 0.05)
+    )
+      continue;
+    harmonic.midi = midi;
+    harmonic.end = pluck.end;
+    const fundamentals = pitchEvents.get(midi) ?? [];
+    fundamentals.push(harmonic);
+    pitchEvents.set(midi, fundamentals);
+  }
+}
+
+function suppressPickingSubharmonics(
+  events: DetectedPitch[],
+  bass: readonly DetectedPitch[],
+  views: readonly (readonly DetectedPitch[])[],
+  accompaniment: SongAccompaniment
+) {
+  const bassTimes = bass.map(({ start }) => start);
+  const viewTimes = views.map((view) => view.map(({ start }) => start));
+  const picking = accompaniment.sections.filter(
+    ({ kind }) => kind === "picking"
+  );
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { midi, start, onset } = events[i];
+    if (
+      midi < TAB_TUNING[0] ||
+      midi >= TAB_TUNING[1] ||
+      (onset ?? 1) >= 0.62 ||
+      !picking.some(({ start: from, end }) => start >= from && start < end)
+    )
+      continue;
+    const otherBass = bass.slice(
+      firstAtOrAfter(bassTimes, start - 0.045),
+      firstAtOrAfter(bassTimes, start + 0.045)
+    );
+    if (
+      views.every((view, index) => {
+        const window = view.slice(
+          firstAtOrAfter(viewTimes[index], start - 0.075),
+          firstAtOrAfter(viewTimes[index], start + 0.06)
+        );
+        return (
+          !window.some((pitch) => pitch.midi === midi) &&
+          window.some(
+            (pitch) => pitch.midi === midi + 12 && (pitch.onset ?? 0) >= 0.76
+          ) &&
+          otherBass.some((fundamental) =>
+            window.some(
+              (pitch) =>
+                pitch.midi === fundamental.midi + 12 &&
+                (pitch.onset ?? 0) >= 0.72
+            )
+          )
+        );
+      })
+    )
+      events.splice(i, 1);
+  }
+}
+
+function dropPickingOctaveShadows(
+  notes: readonly TabNote[],
+  channels: readonly (readonly DetectedPitch[])[],
+  offset: number,
+  ticksPerSecond: number
+) {
+  const eighth = TAB_TICKS_PER_BEAT / 2;
+  const notePitch = (note: TabNote) => TAB_TUNING[note.string] + note.fret;
+  const byTick = new Map<number, TabNote[]>();
+  for (const note of notes) {
+    const group = byTick.get(note.tick) ?? [];
+    group.push(note);
+    byTick.set(note.tick, group);
+  }
+  const times = channels.map((channel) => channel.map(({ start }) => start));
+  return notes.filter((note) => {
+    if (note.accent || note.tie || note.tick % eighth !== 0) return true;
+    const midi = notePitch(note);
+    const tiedFromPrevious = byTick
+      .get(note.tick - eighth)
+      ?.some(
+        (prior) =>
+          prior.tie && prior.string === note.string && prior.fret === note.fret
+      );
+    if (tiedFromPrevious) return true;
+    const bass = byTick
+      .get(note.tick)
+      ?.find(
+        (candidate) => candidate.tie && notePitch(candidate) === midi - 12
+      );
+    const repeated = byTick
+      .get(note.tick + eighth)
+      ?.some(
+        (candidate) =>
+          candidate.string === note.string &&
+          candidate.fret === note.fret &&
+          !candidate.accent
+      );
+    if (!bass || notePitch(bass) > 45 || !repeated) return true;
+    if (
+      !byTick
+        .get(note.tick + 2 * eighth)
+        ?.some(({ accent }) => accent === "dead")
+    )
+      return true;
+    const onset = (note.tick + offset) / ticksPerSecond;
+    const repeat = (note.tick + eighth + offset) / ticksPerSecond;
+    // An octave of the ringing bass is a candidate harmonic. Preserve the
+    // upper pitch if any view hears two comparable, independent attacks.
+    return !channels.every((channel, i) => {
+      const candidates = channel.slice(
+        firstAtOrAfter(times[i], onset - 0.055),
+        firstAtOrAfter(times[i], repeat + 0.09)
+      );
+      const early = candidates.find(
+        (event) => event.midi === midi && Math.abs(event.start - onset) < 0.055
+      );
+      const later = candidates.find(
+        (event) =>
+          event.midi === midi &&
+          Math.abs(event.start - repeat) < 0.09 &&
+          (event.onset ?? 0) > 0.83
+      );
+      return (
+        early &&
+        later &&
+        (early.onset ?? 1) < 0.82 &&
+        (later.strength ?? 0) - (early.strength ?? 1) >= 0.07
+      );
+    });
+  });
+}
+
+function tiePickingBarContinuations(
+  notes: readonly TabNote[],
+  channels: readonly (readonly DetectedPitch[])[],
+  {
+    offset,
+    ticksPerSecond,
+    barTicks
+  }: { offset: number; ticksPerSecond: number; barTicks: number }
+) {
+  const mutedBars = new Set(
+    notes
+      .filter(({ accent }) => accent === "dead")
+      .map(({ tick }) => Math.floor(tick / barTicks))
+  );
+  const times = channels.map((channel) => channel.map(({ start }) => start));
+  const previousByString = new Map<number, TabNote>();
+  for (const note of notes) {
+    const previous = previousByString.get(note.string);
+    previousByString.set(note.string, note);
+    if (
+      !previous ||
+      previous.accent === "dead" ||
+      note.accent === "dead" ||
+      note.tick === 0 ||
+      note.tick % barTicks !== 0 ||
+      !mutedBars.has(note.tick / barTicks - 1) ||
+      previous.fret !== note.fret ||
+      tabTickEnd(previous.tick, tabNoteDuration(previous)) !== note.tick
+    )
+      continue;
+    const midi = TAB_TUNING[note.string] + note.fret;
+    const time = (note.tick + offset) / ticksPerSecond;
+    const onset = (previous.tick + offset) / ticksPerSecond;
+    const sustained = channels.every((channel, i) => {
+      const window = channel.slice(
+        firstAtOrAfter(times[i], onset - 0.075),
+        firstAtOrAfter(times[i], time + 0.075)
+      );
+      const before = window.find(
+        (event) =>
+          event.midi === midi &&
+          Math.abs(event.start - onset) < 0.075 &&
+          (event.onset ?? 0) >= 0.85
+      );
+      if (!before) return false;
+      return (
+        window.some(
+          (event) =>
+            event.midi === midi &&
+            Math.abs(event.start - time) < 0.065 &&
+            Math.abs(before.end - event.start) < 0.016 &&
+            (event.onset ?? 1) <= 0.79 &&
+            (before.onset ?? 0) - (event.onset ?? 1) >= 0.11
+        ) &&
+        window.some(
+          (event) =>
+            event.midi !== midi &&
+            Math.abs(event.start - time) < 0.065 &&
+            (event.onset ?? 0) >= 0.88
+        )
+      );
+    });
+    if (sustained) previous.tie = true;
+  }
+}
+
+function notateMutedPickingBars(
+  notes: readonly TabNote[],
+  ticksPerSecond: number,
+  barTicks: number
+) {
+  const eighth = TAB_TICKS_PER_BEAT / 2;
+  const tolerance = Math.min(eighth / 3, 0.075 * ticksPerSecond);
+  const gridTick = (tick: number) => Math.round(tick / eighth) * eighth;
+  const nearGrid = (tick: number) =>
+    Math.abs(gridTick(tick) - tick) <= tolerance;
+  const bars = new Map<number, Set<number>>();
+  const muted = new Set<number>();
+  for (const note of notes) {
+    const bar = Math.floor(note.tick / barTicks);
+    const times = bars.get(bar) ?? new Set<number>();
+    times.add(note.tick);
+    bars.set(bar, times);
+    if (note.accent === "dead") muted.add(bar);
+  }
+  if (!muted.size) return notes;
+  const regularBars = new Set(
+    [...muted].filter((bar) => {
+      const times = [...(bars.get(bar) ?? [])];
+      return (
+        new Set(times.map(gridTick)).size >= 5 &&
+        times.filter(nearGrid).length >= 0.8 * times.length
+      );
+    })
+  );
+  if (!regularBars.size) return notes;
+
+  const snap = (note: TabNote) => {
+    const end = tabTickEnd(note.tick, tabNoteDuration(note));
+    const tick = gridTick(note.tick);
+    const release = gridTick(end);
+    return regularBars.has(Math.floor(note.tick / barTicks)) &&
+      nearGrid(note.tick) &&
+      nearGrid(end) &&
+      release > tick
+      ? { ...note, tick, duration: release - tick }
+      : note;
+  };
+  const proposed = notes.map(snap);
+  const byString = new Map<number, number>();
+  const collisions = new Set<number>();
+  for (let i = 0; i < proposed.length; i++) {
+    const note = proposed[i];
+    const previous = byString.get(note.string);
+    if (
+      previous !== undefined &&
+      Math.max(proposed[previous].tick, notes[previous].tick) >=
+        Math.min(note.tick, notes[i].tick)
+    ) {
+      collisions.add(previous);
+      collisions.add(i);
+    }
+    byString.set(note.string, i);
+  }
+  for (const i of collisions) proposed[i] = notes[i];
+  const attacks = [
+    ...new Set(
+      proposed.map(({ tick }) => tick).filter((tick) => tick % eighth === 0)
+    )
+  ].sort((a, b) => a - b);
+  const score = proposed.flatMap((note, i) => {
+    if (note === notes[i] || note.accent === "dead") return [note];
+    const release = tabTickEnd(note.tick, tabNoteDuration(note));
+    const cuts = attacks.slice(
+      firstAtOrAfter(attacks, note.tick + eighth),
+      firstAtOrAfter(attacks, release)
+    );
+    return [...cuts, release].map((end, index) => {
+      const tick = cuts[index - 1] ?? note.tick;
+      return {
+        ...note,
+        tick,
+        duration: end - tick,
+        ...(index < cuts.length ? { tie: true } : {})
+      };
+    });
+  });
+  return score.length <= TAB_MAX_NOTES
+    ? score.sort((a, b) => a.tick - b.tick || a.string - b.string)
+    : notes;
+}
+
+function addMutedPickingStrokes(
+  notes: TabNote[],
+  accompaniment: SongAccompaniment,
+  ticksPerSecond: number,
+  mix: readonly number[],
+  filtered: readonly number[],
+  side: readonly number[]
+) {
+  const tickTimes = notes.map(({ tick }) => tick / ticksPerSecond);
+  const beat = 60 / accompaniment.tempo;
+  const picking = accompaniment.sections.filter(
+    ({ kind }) => kind === "picking"
+  );
+  const attacks = [...new Set([...mix, ...filtered, ...side])].sort(
+    (a, b) => a - b
+  );
+  const candidates: {
+    time: number;
+    shared: boolean;
+    tight: boolean;
+    strings: TabNote[];
+  }[] = [];
+  for (const time of attacks) {
+    if (!picking.some(({ start, end }) => time >= start && time < end))
+      continue;
+    if (time - (candidates.at(-1)?.time ?? -Infinity) < 0.05) continue;
+    const before = firstAtOrAfter(tickTimes, time - 0.065);
+    if (tickTimes[before] <= time + 0.065) continue;
+    const releases = new Map<number, TabNote>();
+    for (let i = firstAtOrAfter(tickTimes, time - 0.9); i < before; i++) {
+      const note = notes[i];
+      const end = tabTickEnd(note.tick, tabNoteDuration(note)) / ticksPerSecond;
+      if (end > time - 0.075 && end < time + 0.11)
+        releases.set(note.string, note);
+    }
+    const strings = [...releases.values()];
+    const near = (note: TabNote, window: number) =>
+      Math.abs(
+        tabTickEnd(note.tick, tabNoteDuration(note)) / ticksPerSecond - time
+      ) < window;
+    const tightStrings = strings.filter((note) => near(note, 0.04));
+    const tight = tightStrings.length >= 2;
+    const shared =
+      [mix, filtered, side].filter((channel) =>
+        measuredAt(channel, time, 0.027)
+      ).length >= 2;
+    if (!tight && (!shared || tightStrings.length === 0 || strings.length < 2))
+      continue;
+    candidates.push({
+      time,
+      shared,
+      tight,
+      strings: tight ? strings.filter((note) => near(note, 0.075)) : strings
+    });
+  }
+  const anchors = candidates.filter(({ shared, tight }) => shared && tight);
+  for (const { time, shared, tight, strings } of candidates) {
+    // Recurring mutes corroborate a quiet click or a shared click whose
+    // release was smeared by pitch analysis.
+    if (
+      !(shared && tight) &&
+      anchors.filter(({ time: other }) =>
+        [4, 8, 12, 16].some(
+          (beats) => Math.abs(Math.abs(other - time) - beats * beat) < 0.055
+        )
+      ).length < 2
+    )
+      continue;
+    if (notes.length + strings.length > TAB_MAX_NOTES) break;
+    const tick = roundTabTick(time * ticksPerSecond);
+    for (const note of strings) {
+      const { string, fret } = note;
+      if (!tight && tabTickEnd(note.tick, tabNoteDuration(note)) > tick)
+        note.duration = roundTabTick(tick - note.tick);
+      notes.push({
+        string,
+        fret,
+        tick,
+        duration: TAB_TICKS_PER_BEAT / 2,
+        accent: "dead"
+      });
+    }
+  }
+  notes.sort((a, b) => a.tick - b.tick || a.string - b.string);
+}
+
+function openingScoreOffset(notes: readonly TabNote[]) {
+  const eighth = TAB_TICKS_PER_BEAT / 2;
+  const firstTick = notes[0].tick;
+  if (firstTick < eighth / 2 || firstTick > eighth * 1.5) return 0;
+  const attacks: number[] = [];
+  for (const { tick } of notes) {
+    if (tick > 16 * TAB_TICKS_PER_BEAT) break;
+    if (tick - (attacks.at(-1) ?? -Infinity) > 1) attacks.push(tick);
+  }
+  if (attacks.length < 16) return 0;
+  const error = (phase: number) =>
+    attacks.reduce((sum, tick) => {
+      const relative = tick - phase;
+      return (
+        sum +
+        Math.min(2, Math.abs(relative - eighth * Math.round(relative / eighth)))
+      );
+    }, 0);
+  const originalError = error(0);
+  const shiftedError = Math.min(
+    error(firstTick - 0.5),
+    error(firstTick),
+    error(firstTick + 0.5)
+  );
+  return shiftedError < 0.88 * originalError ? firstTick : 0;
+}
+
+function recordedRests(
+  notes: readonly TabNote[],
+  end: number,
+  barTicks: number
+) {
+  const rests: TabRest[] = [];
+  const eighth = TAB_TICKS_PER_BEAT / 2;
+  const durations = [barTicks, barTicks / 2, TAB_TICKS_PER_BEAT, eighth];
+  let soundingUntil = 0;
+  const appendGap = (until: number) => {
+    // Only write complete grid-aligned rests within a gap. Measured releases
+    // and attacks keep their original timing, including rings across barlines.
+    let tick = Math.ceil(soundingUntil / eighth) * eighth;
+    while (
+      tick + eighth <= until &&
+      notes.length + rests.length < TAB_MAX_NOTES
+    ) {
+      const duration =
+        durations.find(
+          (value) => tick % value === 0 && tick + value <= until
+        ) ?? eighth;
+      rests.push({ tick, duration });
+      tick += duration;
+    }
+  };
+  for (const note of notes) {
+    appendGap(note.tick);
+    soundingUntil = Math.max(
+      soundingUntil,
+      tabTickEnd(note.tick, tabNoteDuration(note))
+    );
+  }
+  appendGap(end);
+  return rests;
 }
 
 function assignMelodyPositions(events: DetectedPitch[]) {
@@ -397,24 +955,132 @@ function joinSustainedNoteFragments(
     return pitches;
   });
   events.sort((a, b) => a.start - b.start);
+  const attacks = [...events];
+  const attackTimes = attacks.map(({ start }) => start);
+  const following: (DetectedPitch | undefined)[] = [];
+  const nextByPitch = new Map<number, DetectedPitch>();
+  for (let i = attacks.length - 1; i >= 0; i--) {
+    const note = attacks[i];
+    following[i] = nextByPitch.get(note.midi);
+    nextByPitch.set(note.midi, note);
+  }
+  const weakSplit = (
+    before: DetectedPitch,
+    after: DetectedPitch | undefined,
+    beforeMin = 0.32,
+    afterMax = 0.33
+  ) =>
+    after !== undefined &&
+    before.onset !== undefined &&
+    after.onset !== undefined &&
+    after.onset <= 0.67 &&
+    before.onset - after.onset >= 0.12 &&
+    before.end - before.start >= beforeMin &&
+    after.end - after.start <= afterMax &&
+    Math.abs(before.end - after.start) <= 0.016;
   const previousByPitch = new Map<number, DetectedPitch>();
   let kept = 0;
-  for (const note of events) {
+  for (let i = 0; i < attacks.length; i++) {
+    const note = attacks[i];
     const previous = previousByPitch.get(note.midi);
+    const next = following[i];
+    const octave = previousByPitch.get(note.midi + 12);
+    if (
+      note.midi <= 47 &&
+      next &&
+      octave &&
+      octave.start <= note.start - 0.07 &&
+      octave.end >= note.end - 0.013 &&
+      note.end - note.start <= 0.14 &&
+      Math.abs(note.end - next.start) <= 0.016 &&
+      (note.onset ?? 1) <= 0.64 &&
+      (next.onset ?? 0) >= 0.78 &&
+      transients.every(
+        (channel) =>
+          !measuredAt(channel, note.start, 0.038) &&
+          measuredAt(channel, next.start, 0.04)
+      )
+    )
+      continue;
     if (
       previous &&
       Math.abs(note.start - previous.end) <= 0.015 &&
-      transients.every((channel) => !measuredAt(channel, note.start, 0.04)) &&
-      indexed.every((channel) => {
-        const track = channel.get(note.midi);
-        if (!track) return false;
-        const index = firstAtOrAfter(track.times, note.start - context) - 1;
-        const held = track.notes[index];
-        return (
-          held?.end >= note.start + context &&
-          Math.abs(held.start - previous.start) <= 0.02
-        );
-      })
+      ((transients.every((channel) => !measuredAt(channel, note.start, 0.04)) &&
+        indexed.every((channel) => {
+          const track = channel.get(note.midi);
+          if (!track) return false;
+          const index = firstAtOrAfter(track.times, note.start - context) - 1;
+          const held = track.notes[index];
+          return (
+            held?.end >= note.start + context &&
+            Math.abs(held.start - previous.start) <= 0.02
+          );
+        })) ||
+        // When a higher string is plucked over a sustained bass, the pitch
+        // tracker can split the bass at the shared transient in every view.
+        (note.midi <= 47 &&
+          weakSplit(previous, note) &&
+          attacks
+            .slice(
+              firstAtOrAfter(attackTimes, note.start - 0.024),
+              firstAtOrAfter(attackTimes, note.start + 0.024)
+            )
+            .some(
+              ({ midi, onset }) => midi > note.midi && (onset ?? 0) >= 0.8
+            ) &&
+          indexed.every((channel) => {
+            const track = channel.get(note.midi);
+            if (!track) return false;
+            const next = firstAtOrAfter(track.times, note.start - 0.024);
+            const before = track.notes[next - 1];
+            const after = track.notes[next];
+            return (
+              before &&
+              after &&
+              Math.abs(before.start - previous.start) <= 0.024 &&
+              Math.abs(after.start - note.start) <= 0.024 &&
+              weakSplit(before, after)
+            );
+          })) ||
+        // One view can hear the bass continuously even when the mix and
+        // the other view split its decay at a new upper-string attack.
+        (note.midi <= 47 &&
+          weakSplit(previous, note, 0.2, 0.4) &&
+          attacks
+            .slice(
+              firstAtOrAfter(attackTimes, note.start - 0.024),
+              firstAtOrAfter(attackTimes, note.start + 0.024)
+            )
+            .some(
+              ({ midi, onset }) => midi > note.midi && (onset ?? 0) >= 0.85
+            ) &&
+          indexed.some((channel) => {
+            const track = channel.get(note.midi);
+            if (!track) return false;
+            const next = firstAtOrAfter(track.times, note.start - 0.024);
+            const held = track.notes[next - 1];
+            return (
+              held &&
+              Math.abs(held.start - previous.start) <= 0.024 &&
+              held.end >= note.start + 0.15 &&
+              !measuredAt(track.times, note.start, 0.04)
+            );
+          }) &&
+          indexed.every((channel) => {
+            const track = channel.get(note.midi);
+            if (!track) return false;
+            const next = firstAtOrAfter(track.times, note.start - 0.024);
+            const before = track.notes[next - 1];
+            const after = track.notes[next];
+            return (
+              before &&
+              Math.abs(before.start - previous.start) <= 0.024 &&
+              (before.end >= note.start + 0.15 ||
+                (after &&
+                  Math.abs(after.start - note.start) <= 0.024 &&
+                  weakSplit(before, after, 0.2, 0.4)))
+            );
+          })))
     ) {
       previous.end = Math.max(previous.end, note.end);
       continue;
@@ -2552,7 +3218,8 @@ function stereoGuitarNotes(
                   ? note.end
                   : note.start,
               midi: note.midi,
-              onset: note.onsetEvidence
+              onset: note.onsetEvidence,
+              strength: note.noteEvidence
             }
           ]
         : []

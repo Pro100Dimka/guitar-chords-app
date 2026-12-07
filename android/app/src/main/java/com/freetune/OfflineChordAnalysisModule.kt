@@ -17,11 +17,13 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.ArrayDeque
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -445,11 +447,8 @@ internal object OfflineChordAnalyzer {
 
 /** Optional side views use the same clock and low-frequency rejection as the iOS importer. */
 private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Closeable {
-    private var side = 0L
-    private var filtered = 0L
-    private var sideValid = false
-    private var filteredValid = false
-    private var started = false
+    private var side: StereoAnalyzerWorker? = null
+    private var filtered: StereoAnalyzerWorker? = null
     private var quietFrames = 0L
     private val highPass = -expm1(-2 * Math.PI * 140 / rate)
     private var lowSide = 0.0
@@ -459,20 +458,17 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
 
     private fun push(samples: ShortArray, count: Int) {
         check()
-        if (!started) {
+        if (side == null) {
             if (peak < minimumPeak) {
                 quietFrames += count
                 return
             }
-            started = true
-            side = OfflineChordAnalyzer.create()
-            filtered = OfflineChordAnalyzer.createFilteredSide()
-            sideValid = side != 0L
-            filteredValid = filtered != 0L
+            side = StereoAnalyzerWorker(OfflineChordAnalyzer::create)
+            filtered = StereoAnalyzerWorker(OfflineChordAnalyzer::createFilteredSide)
             // Keep the source timeline if the first audible side signal starts later.
             if (quietFrames > 0) {
                 val zeros = ShortArray(samples.size)
-                while (quietFrames > 0 && sideValid) {
+                while (quietFrames > 0) {
                     check()
                     val padding = minOf(quietFrames, zeros.size.toLong()).toInt()
                     pushToAnalyzers(zeros, padding)
@@ -484,8 +480,10 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
     }
 
     private fun pushToAnalyzers(samples: ShortArray, count: Int) {
-        if (sideValid) sideValid = OfflineChordAnalyzer.push(side, samples, count) == 0
-        if (filteredValid) filteredValid = OfflineChordAnalyzer.push(filtered, samples, count) == 0
+        // The resampler reuses its buffer, so both workers read the same copy.
+        val chunk = samples.copyOf(count)
+        side?.push(chunk)
+        filtered?.push(chunk)
     }
 
     fun append(sample: Double) {
@@ -499,18 +497,53 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
         if (peak < minimumPeak) return mix
         stream.finish()
         check()
-        if (!sideValid) return mix
-        val sideEvidence = noteEvidence(side) ?: return mix
+        val sideEvidence = side?.finish() ?: return mix
         val result = JSONObject(mix).put("stereoNoteEvidence", sideEvidence)
         check()
-        if (filteredValid) {
-            noteEvidence(filtered)?.let { result.put("filteredStereoNoteEvidence", it) }
-        }
+        filtered?.finish()?.let { result.put("filteredStereoNoteEvidence", it) }
         check()
         return result.toString()
     }
 
+    override fun close() {
+        side?.close()
+        filtered?.close()
+    }
+}
+
+/** Each native handle stays on one worker and processes queued PCM in order. */
+private class StereoAnalyzerWorker(create: () -> Long) : Closeable {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val handle = executor.submit<Long> { create() }
+    private val pending = ArrayDeque<Future<*>>()
+    private var valid = true
+
+    fun push(samples: ShortArray) {
+        // A native inference window spans several PCM blocks. Allow other
+        // analyzers to continue decoding while this worker processes a window.
+        if (pending.size >= 32) drainNextBlock()
+        pending.addLast(executor.submit {
+            if (valid) {
+                val native = handle.get()
+                valid = native != 0L && OfflineChordAnalyzer.push(native, samples, samples.size) == 0
+            }
+        })
+    }
+
+    fun finish(): JSONObject? {
+        while (pending.isNotEmpty()) drainNextBlock()
+        return executor.submit<JSONObject?> {
+            if (valid) noteEvidence(handle.get()) else null
+        }.get()
+    }
+
+    private fun drainNextBlock() {
+        pending.getFirst().get()
+        pending.removeFirst()
+    }
+
     private fun noteEvidence(handle: Long): JSONObject? {
+        if (handle == 0L) return null
         val json = OfflineChordAnalyzer.finish(handle) ?: return null
         val raw = JSONObject(json)
         val notes = raw.optJSONArray("noteEvents") ?: return null
@@ -519,10 +552,29 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
             .put("noteEventsVersion", raw.getInt("noteEventsVersion"))
             .put("noteEventsTruncated", raw.getBoolean("noteEventsTruncated"))
             .put("transients", raw.optJSONArray("transients"))
+            .put("lowOctaveSupport", raw.optJSONArray("lowOctaveSupport"))
     }
 
     override fun close() {
-        if (filtered != 0L) OfflineChordAnalyzer.destroy(filtered)
-        if (side != 0L) OfflineChordAnalyzer.destroy(side)
+        pending.forEach { it.cancel(false) }
+        pending.clear()
+        executor.execute {
+            val native = handle.get()
+            if (native != 0L) OfflineChordAnalyzer.destroy(native)
+        }
+        executor.shutdown()
+        // Cancellation can interrupt the caller while a native push is still running.
+        var interrupted = false
+        try {
+            while (!executor.isTerminated) {
+                try {
+                    executor.awaitTermination(1, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
     }
 }

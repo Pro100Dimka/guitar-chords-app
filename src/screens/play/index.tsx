@@ -70,6 +70,7 @@ import {
 } from "../../components/metronome-audio";
 import {
   clampBpm,
+  metronomeBeatMs,
   MIN_METRONOME_BPM,
   MAX_METRONOME_BPM
 } from "../../components/metronome-settings";
@@ -173,6 +174,7 @@ export default function PlayGuitar() {
   const [foreground, setForeground] = useState(
     AppState.currentState === "active"
   );
+  const foregroundAudio = useRef(foreground);
   const [layout, setLayout] = useState({ width: 0, height: 0 });
   const [dockHeight, setDockHeight] = useState(168);
   const controlsLayout = playControlsLayout(
@@ -320,7 +322,8 @@ export default function PlayGuitar() {
   const scrollChords = canCollapseChords && chordsCollapsed;
   const chordStrip = useRef<ScrollView>(null);
   const stripViewport = useRef({ width: 0, contentWidth: 0, offset: 0 });
-  const dragScroll = useRef({ startOffset: 0, x: 0 });
+  const dragStartOffset = useRef(0);
+  const dragX = useSharedValue(0);
   const scrollDelta = useSharedValue(0);
   const revealSelectedChord = (contentWidth: number) => {
     stripViewport.current.contentWidth = contentWidth;
@@ -340,6 +343,7 @@ export default function PlayGuitar() {
       from,
       to
     );
+    if (next.chords === current.progression) return;
     setProgression(next.chords);
     setSelected(next.selected);
 
@@ -347,7 +351,7 @@ export default function PlayGuitar() {
   }, []);
   const beginChordDrag = useCallback((from: number) => {
     chordDrag.current = from;
-    dragScroll.current = { startOffset: stripViewport.current.offset, x: 0 };
+    dragStartOffset.current = stripViewport.current.offset;
     setDraggingChord(true);
     setPlaying(false);
   }, []);
@@ -356,9 +360,6 @@ export default function PlayGuitar() {
     scrollDelta.value = 0;
     setDraggingChord(false);
   }, [scrollDelta]);
-  const updateChordDrag = useCallback((x: number) => {
-    dragScroll.current.x = x;
-  }, []);
   const dropChord = useCallback(
     (x: number, y = 0) => {
       const from = chordDrag.current;
@@ -379,8 +380,8 @@ export default function PlayGuitar() {
       const frame = from === null ? undefined : chordFrames.current[from];
       if (!frame) return;
       const viewport = stripViewport.current;
-      const { startOffset, x } = dragScroll.current;
-      const position = frame.x + frame.width / 2 + x - startOffset;
+      const startOffset = dragStartOffset.current;
+      const position = frame.x + frame.width / 2 + dragX.value - startOffset;
       const direction =
         position < 32 ? -1 : position > viewport.width - 32 ? 1 : 0;
       const offset = Math.max(
@@ -396,7 +397,7 @@ export default function PlayGuitar() {
       chordStrip.current?.scrollTo({ x: offset, animated: false });
     }, 32);
     return () => clearInterval(timer);
-  }, [draggingChord, scrollChords, scrollDelta]);
+  }, [draggingChord, scrollChords, dragX, scrollDelta]);
   useEffect(() => {
     if (!focused || !foreground) finishChordDrag();
   }, [focused, foreground, finishChordDrag]);
@@ -433,11 +434,17 @@ export default function PlayGuitar() {
   >({});
   const chord =
     progression[selected]?.[selectedPart] ?? progression[selected]?.[0] ?? "";
-  const shapeIndex = shapes[chord];
-  const activeShape = useMemo(
-    () => selectedChordShape(chord, shapeIndex),
-    [chord, shapeIndex]
-  );
+  const shapeForChord = useMemo(() => {
+    const names = new Set(progression.flat());
+    const cached = new Map<string, ReturnType<typeof selectedChordShape>>();
+    return (name: string) => {
+      if (!names.has(name)) return selectedChordShape(name, shapes[name]);
+      if (!cached.has(name))
+        cached.set(name, selectedChordShape(name, shapes[name]));
+      return cached.get(name);
+    };
+  }, [progression, shapes]);
+  const activeShape = shapeForChord(chord);
   const frets = useMemo(
     () => activeShape?.frets ?? [0, 0, 0, 0, 0, 0],
     [activeShape]
@@ -505,13 +512,13 @@ export default function PlayGuitar() {
       progression[selected]?.[selectedPart + 1] ??
       progression[(selected + 1) % progression.length]?.[0];
     if (!next) return;
-    const shape = selectedChordShape(next, shapes[next])?.frets;
+    const shape = shapeForChord(next)?.frets;
     if (!shape || !liveStrokeChord(next, shape)) return;
     return {
       chord: next,
       voicing: guitarVoicing(shape).join(",")
     };
-  }, [playing, progression, selected, selectedPart, shapes]);
+  }, [playing, progression, selected, selectedPart, shapeForChord]);
   const recordedStrokes = useRef(
     new Map<string, { key: string; wave: string; voicing: string }>()
   );
@@ -549,6 +556,7 @@ export default function PlayGuitar() {
     origin: 0,
     beatMs: 0,
     beats: 4,
+    beatUnit: 4,
     playing: false,
     firstChord: 0
   });
@@ -746,9 +754,10 @@ export default function PlayGuitar() {
   }, [active, practiceOpen]);
 
   useEffect(() => {
-    const listener = AppState.addEventListener("change", (state) =>
-      setForeground(state === "active")
-    );
+    const listener = AppState.addEventListener("change", (state) => {
+      foregroundAudio.current = state === "active";
+      setForeground(foregroundAudio.current);
+    });
     return () => listener.remove();
   }, []);
   useEffect(() => {
@@ -759,7 +768,7 @@ export default function PlayGuitar() {
       setMetronome(false);
       linkedMetronome.current = false;
       plucks.value = [];
-      performanceAudio.stopPlayback();
+      return;
     }
     return () => {
       performanceAudio.stopPlayback();
@@ -767,6 +776,12 @@ export default function PlayGuitar() {
   }, [active, plucks]);
   const runClick = active && metronome && !tabOwnsAudio;
   const runChords = active && playing && !!progression.length && !tabOwnsAudio;
+  const playMeter = `${beats}/${beatUnit}` as const;
+  const measureBeatMs = metronomeBeatMs({
+    bpm: tempo,
+    meter: playMeter,
+    sound: clickSettings.sound
+  });
   useEffect(() => {
     const transport = clock.current;
     if (!runClick && !runChords) {
@@ -775,11 +790,12 @@ export default function PlayGuitar() {
       return;
     }
     const now = playClockNow();
-    const beatMs = 60000 / tempo;
+    const beatMs = measureBeatMs;
     const restart =
       !transport.beatMs ||
       (runChords && !transport.playing) ||
-      transport.beats !== beats;
+      transport.beats !== beats ||
+      transport.beatUnit !== beatUnit;
     if (restart) {
       transport.origin = now;
       transport.firstChord = selection.current.index;
@@ -789,6 +805,7 @@ export default function PlayGuitar() {
     }
     transport.beatMs = beatMs;
     transport.beats = beats;
+    transport.beatUnit = beatUnit;
     transport.playing = runChords;
     const origin = transport.origin;
     return runClick
@@ -799,10 +816,20 @@ export default function PlayGuitar() {
           origin,
           restart,
           metronomeVoice,
-          playClockNow
+          playClockNow,
+          playMeter
         )
       : undefined;
-  }, [runClick, runChords, beats, tempo, clickSettings, metronomeVoice]);
+  }, [
+    runClick,
+    runChords,
+    beats,
+    beatUnit,
+    playMeter,
+    measureBeatMs,
+    clickSettings,
+    metronomeVoice
+  ]);
 
   useEffect(() => {
     if (!runChords) return;
@@ -824,7 +851,7 @@ export default function PlayGuitar() {
     };
     advance();
     return () => clearTimeout(timer);
-  }, [runChords, tempo, beats, progression]);
+  }, [runChords, measureBeatMs, beats, beatUnit, progression]);
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       warmingChord.value = false;
@@ -852,30 +879,35 @@ export default function PlayGuitar() {
     });
     previousPitches.current = notes;
     void (async () => {
-      for (let index = 0; index < notes.length; index++) {
-        if (controller.signal.aborted) break;
-        const midi = notes[index];
-        if (
-          midi !== null &&
-          !prepared.current.has(`440:${midi}:string${index}`)
-        ) {
-          await warmGuitar(
-            [midi],
-            440,
-            controller.signal,
-            index,
-            undefined,
-            false,
-            !guitarTake.current
-          );
-          if (!controller.signal.aborted)
-            prepared.current.add(`440:${midi}:string${index}`);
+      try {
+        for (let index = 0; index < notes.length; index++) {
+          if (controller.signal.aborted) break;
+          const midi = notes[index];
+          if (
+            midi === null ||
+            prepared.current.has(`440:${midi}:string${index}`)
+          )
+            continue;
+          try {
+            await warmGuitar(
+              [midi],
+              440,
+              controller.signal,
+              index,
+              undefined,
+              false,
+              !guitarTake.current
+            );
+            if (!controller.signal.aborted)
+              prepared.current.add(`440:${midi}:string${index}`);
+          } catch {
+            // A later touch can retry this string. Keep warming the other ones.
+          }
         }
+      } finally {
+        if (!controller.signal.aborted) warmingChord.value = false;
       }
-      if (!controller.signal.aborted) warmingChord.value = false;
-    })().catch(() => {
-      // A later contact can prepare a sample that failed to warm.
-    });
+    })();
     return () => controller.abort();
   }, [active, pitchKey, tabPlayback, tabWindowOpen, warmingChord]);
   useEffect(() => {
@@ -996,6 +1028,7 @@ export default function PlayGuitar() {
       )
         .then(() => {
           if (
+            !foregroundAudio.current ||
             controller.signal.aborted ||
             (liveTouchContext.current !== touchContext &&
               strumTouchContext.current !== touchContext)
@@ -1037,6 +1070,7 @@ export default function PlayGuitar() {
       if (
         (liveTouchContext.current !== touchContext &&
           strumTouchContext.current !== touchContext) ||
+        !foregroundAudio.current ||
         !touchContext.active ||
         touchContext.tabWindowOpen ||
         touchContext.zoomAdjusting
@@ -1862,7 +1896,7 @@ export default function PlayGuitar() {
       key={index}
       index={index}
       onStart={beginChordDrag}
-      onMove={scrollChords ? updateChordDrag : undefined}
+      dragX={scrollChords ? dragX : undefined}
       onDrop={dropChord}
       onFinish={finishChordDrag}
       scrollDelta={scrollDelta}

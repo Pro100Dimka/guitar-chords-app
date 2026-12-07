@@ -66,7 +66,11 @@ const Settings: React.FC = () => {
     try {
       await action(task.controller?.signal);
     } catch (error) {
-      if (operation.current === task && !fileCanceled(error))
+      if (
+        operation.current === task &&
+        !task.controller?.signal.aborted &&
+        !fileCanceled(error)
+      )
         Alert.alert(
           t("LibraryFileError"),
           t(
@@ -447,8 +451,6 @@ const Settings: React.FC = () => {
           onClose={() => {
             if (busy && !operation.current?.controller) return;
             operation.current?.controller?.abort();
-            operation.current = null;
-            setBusy(false);
             setBackup(false);
             setPending(null);
           }}
@@ -496,10 +498,10 @@ const Settings: React.FC = () => {
                 label={t(busy ? "FileLoading" : "ExportLibrary")}
                 disabled={busy}
                 onPress={() =>
-                  void fileAction(async () => {
-                    await exportLibrary();
-                    Alert.alert(t("BackupSaved"));
-                  })
+                  void fileAction(async (signal) => {
+                    await exportLibrary(signal);
+                    if (!signal?.aborted) Alert.alert(t("BackupSaved"));
+                  }, true)
                 }
               />
               <Action

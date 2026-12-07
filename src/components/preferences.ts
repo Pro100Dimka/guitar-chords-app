@@ -98,6 +98,8 @@ let saving: Promise<void> | undefined;
 let revision = 0;
 let savedRevision = 0;
 let savedSongs: Record<string, SongPreferences> = {};
+const committedSongParts = new Map<string, string[]>();
+let serializedTab: { tab: Tablature; text: string | undefined } | undefined;
 const defaultGuitarFeel = {
   guitarHaptics: true,
   guitarHapticStrength: 0.85,
@@ -171,6 +173,7 @@ export function suspendPreferenceSaving() {
   savingPaused++;
   return (persistedSongs?: Record<string, SongPreferences>) => {
     if (persistedSongs) savedSongs = { ...savedSongs, ...persistedSongs };
+    committedSongParts.clear();
     savingPaused--;
     flushPreferences();
   };
@@ -189,21 +192,31 @@ export function flushPreferences() {
     finish = resolve;
   });
   saving = result;
+  const changedParts = new Map<string, string[]>();
   const failed = () => {
     if (saving !== result) return;
     saving = undefined;
     usePreferences.setState({ saveError: true });
-    finish();
+    // A newer edit may have already used up its debounce while this write ran.
+    if (savingRevision !== revision) void flushPreferences().then(finish);
+    else finish();
   };
   try {
     db.transaction(
-      (tx) => writePreferences(tx, state),
+      (tx) => writePreferenceRows(tx, state, changedParts),
       failed,
       () => {
         if (saving !== result) return;
         saving = undefined;
         savedRevision = savingRevision;
         savedSongs = state.songs;
+        // Use chunks as a baseline only after SQLite has committed them.
+        for (const [id, parts] of changedParts) {
+          committedSongParts.delete(id);
+          if (parts.length > 1) committedSongParts.set(id, parts);
+        }
+        while (committedSongParts.size > 4)
+          committedSongParts.delete(committedSongParts.keys().next().value!);
         if (savingRevision === revision) {
           usePreferences.setState({ saveError: false });
           finish();
@@ -216,6 +229,33 @@ export function flushPreferences() {
   return result;
 }
 export function writePreferences(tx: SQLTransaction, state: Preferences) {
+  // Import and editor transactions can replace rows outside the save queue.
+  committedSongParts.clear();
+  writePreferenceRows(tx, state);
+}
+
+function songPreferenceText(song: SongPreferences) {
+  const metadata = JSON.stringify(
+    normalizeSongPreferences({ ...song, tablature: undefined })
+  );
+  if (!song.tablature) return metadata;
+  if (serializedTab?.tab !== song.tablature) {
+    serializedTab = {
+      tab: song.tablature,
+      text: JSON.stringify(normalizeTablature(song.tablature))
+    };
+  }
+  // Store the score first so changes to reading settings leave its chunks intact.
+  return serializedTab.text
+    ? `{"tablature":${serializedTab.text},${metadata.slice(1)}`
+    : metadata;
+}
+
+function writePreferenceRows(
+  tx: SQLTransaction,
+  state: Preferences,
+  changedParts?: Map<string, string[]>
+) {
   const { songs } = state;
   const settings = Object.fromEntries(
     Object.entries(state).filter(
@@ -230,22 +270,35 @@ export function writePreferences(tx: SQLTransaction, state: Preferences) {
   if (songs === savedSongs) return;
   for (const [id, song] of Object.entries(songs)) {
     if (savedSongs[id] === song) continue;
-    tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
-    const text = JSON.stringify(normalizeSongPreferences(song));
-    let part = 0;
+    const previous = changedParts && committedSongParts.get(id);
+    if (!previous)
+      tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
+    const text = songPreferenceText(song);
+    const parts: string[] = [];
     for (let start = 0; start < text.length; ) {
       let end = Math.min(text.length, start + 65536);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-      tx.executeSql(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-        [`song:${id}:${part++}`, text.slice(start, end)]
-      );
+      const part = parts.length;
+      const value = text.slice(start, end);
+      if (previous?.[part] !== value)
+        tx.executeSql(
+          "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+          [`song:${id}:${part}`, value]
+        );
+      parts.push(value);
       start = end;
     }
+    for (let part = parts.length; part < (previous?.length ?? 0); part++)
+      tx.executeSql("DELETE FROM settings WHERE key = ?", [
+        `song:${id}:${part}`
+      ]);
+    changedParts?.set(id, parts);
   }
   for (const id of Object.keys(savedSongs)) {
-    if (!(id in songs))
+    if (!(id in songs)) {
       tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
+      changedParts?.set(id, []);
+    }
   }
 }
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -584,5 +637,6 @@ export async function loadPreferences() {
     );
   }
   savedSongs = songs;
+  committedSongParts.clear();
   usePreferences.setState(state);
 }

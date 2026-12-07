@@ -2,11 +2,69 @@ import { dottedNoteEnd } from "./tablature-editor";
 import {
   tabBarTicks,
   tabBeatTicks,
+  tabEventOffset,
+  tabNoteDuration,
+  tabTickEnd,
   tablatureLength,
+  type TabNote,
+  type TabRest,
   type Tablature
 } from "../../components/tablature";
 
 export type StaffRow = { bar: number; start: number; end: number };
+
+const staffNotesByString = new WeakMap<Tablature["notes"], TabNote[][]>();
+type EmptyPositions = NonNullable<Tablature["emptyPositions"]>;
+const orderedEmptyPositions = new WeakMap<EmptyPositions, EmptyPositions>();
+
+export function sortedEmptyPositions(entries?: EmptyPositions): EmptyPositions {
+  if (!entries?.length) return [];
+  let ordered = orderedEmptyPositions.get(entries);
+  if (!ordered) {
+    ordered = [...entries].sort((a, b) => a.tick - b.tick);
+    orderedEmptyPositions.set(entries, ordered);
+    orderedEmptyPositions.set(ordered, ordered);
+  }
+  return ordered;
+}
+
+export function staffNotes(
+  notes: Tablature["notes"],
+  start: number,
+  end: number
+) {
+  const first = tabEventOffset(notes, start);
+  const visible = notes.slice(first, tabEventOffset(notes, end));
+  if (first === 0) return visible;
+  let strings = staffNotesByString.get(notes);
+  if (!strings) {
+    strings = Array.from({ length: 6 }, () => []);
+    for (const note of notes) strings[note.string].push(note);
+    staffNotesByString.set(notes, strings);
+  }
+  const carried: TabNote[] = [];
+  for (const string of strings) {
+    const note = string[tabEventOffset(string, start) - 1];
+    if (note && tabTickEnd(note.tick, tabNoteDuration(note)) > start)
+      carried.push(note);
+  }
+  carried.sort(
+    (left, right) => left.tick - right.tick || left.string - right.string
+  );
+  return [...carried, ...visible];
+}
+
+export function staffRests(
+  rests: TabRest[] | undefined,
+  start: number,
+  end: number
+) {
+  if (!rests?.length) return rests;
+  let first = tabEventOffset(rests, start);
+  const carried = rests[first - 1];
+  if (carried && tabTickEnd(carried.tick, carried.duration) > start) first--;
+  return rests.slice(first, tabEventOffset(rests, end));
+}
 
 function upperBound(
   count: number,
@@ -28,11 +86,11 @@ function upperBound(
 export function indexStaffRows(
   tab: Tablature,
   width: number,
-  grid = tabBeatTicks(tab)
+  grid = tabBeatTicks(tab),
+  length = tablatureLength(tab)
 ) {
   const step = Math.max(1, Math.round(grid * 960));
   const barSize = tabBarTicks(tab) * 960;
-  const length = tablatureLength(tab);
   const bars = (length * 960) / barSize;
   const capacity = Math.max(6, Math.floor((width - 64) / 22));
   const extraByBar = new Map<number, Set<number>>();

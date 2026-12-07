@@ -117,6 +117,7 @@ export function TablaturePractice({
     Math.min(4, Math.floor((width - (landscape ? 124 : 0) - 20) / barWidth))
   );
   const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
+  const currentRow = Math.floor(currentBar / columns);
   const rows = useMemo(
     () =>
       Array.from({ length: Math.ceil(bars / columns) }, (_, row) =>
@@ -167,11 +168,11 @@ export function TablaturePractice({
   useEffect(() => {
     if (!active || !following || !laidOut) return;
     list.current?.scrollToIndex({
-      index: Math.floor(currentBar / columns),
+      index: currentRow,
       animated: true,
       viewPosition: 0
     });
-  }, [active, currentBar, columns, following, laidOut, layouts]);
+  }, [active, currentRow, following, laidOut, layouts]);
 
   const updatePractice = (patch: Partial<TabPracticeSettings>) => {
     if (!settingsLocked) transport.setPractice({ ...practice, ...patch });
@@ -350,6 +351,7 @@ export function TablaturePractice({
                       barCount={item.length}
                       tick={transport.tick}
                       positionSource={transport.positionSource}
+                      smoothPlayback={status === "playing"}
                       readOnly
                       notation
                       readingScale={scale}

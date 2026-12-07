@@ -179,6 +179,7 @@ export class TablatureTransport {
   private readonly metronomeVoice: MetronomeVoice = {};
   private trainerBpm = 60;
   private completeLoop = true;
+  private playbackTempo: number | undefined;
   private playedRepeats = new Set<number>();
 
   constructor(private onNotes: (notes: TabNote[]) => void) {}
@@ -250,7 +251,7 @@ export class TablatureTransport {
         ? this.state.tab.tempo
         : this.state.practice.trainer.enabled
           ? this.trainerBpm
-          : this.state.tab.tempo * this.state.speed;
+          : (this.playbackTempo ?? this.state.tab.tempo) * this.state.speed;
     if (Object.keys(patch).some((key) => key !== "tick"))
       this.controls = this.state;
     beforeNotify?.();
@@ -525,6 +526,7 @@ export class TablatureTransport {
   };
   private applyTab(tab: Tablature) {
     this.cancel();
+    this.playbackTempo = undefined;
     this.playedRepeats.clear();
     this.position = 0;
     this.consumedTick = -1;
@@ -551,7 +553,7 @@ export class TablatureTransport {
     this.redoStack = [];
   }
   commitEditorTab = (value: Tablature): Tablature | undefined => {
-    const tab = normalizeTablature(value);
+    const tab = normalizeTablature(value, this.state.tab);
     if (!tab) return undefined;
     this.stopRecording();
     if (sameTablature(tab, this.state.tab)) {
@@ -602,7 +604,11 @@ export class TablatureTransport {
       return;
     }
     const bounds = this.bounds();
-    const position = this.currentPosition();
+    let position = this.currentPosition();
+    const repeat =
+      this.state.status === "playing" ? this.nextRepeat(bounds) : undefined;
+    if (repeat && position >= (repeat.endBar + 1) * tabBarTicks(this.state.tab))
+      position = this.consumeRepeat(repeat.startBar);
     this.position =
       this.state.loop && position >= bounds.end
         ? bounds.start +
@@ -625,9 +631,9 @@ export class TablatureTransport {
     this.seek(this.bounds().start);
   };
   seek = (tick: number) => {
-    this.playedRepeats.clear();
     if (!Number.isFinite(tick)) return;
     this.pause();
+    this.playedRepeats.clear();
     const bounds = this.bounds();
     this.position = Math.max(
       bounds.start,
@@ -649,7 +655,9 @@ export class TablatureTransport {
       const performed = this.performedAt(time);
       const position = this.scoreTick(performed);
       this.position = position;
-      this.clock = { time, tick: position, performed };
+      // The repeat search still starts where this pass began. A delayed
+      // timer may not have processed the boundary reached before retiming.
+      this.clock = { ...this.clock, time, performed };
       const gates = [
         ...this.gates.values(),
         ...this.cancelScoreQueue(position)
@@ -666,6 +674,12 @@ export class TablatureTransport {
     }
     this.update(patch);
   }
+  setPlaybackTempo = (tempo: number) => {
+    if (!Number.isFinite(tempo) || tempo < 40 || tempo > 200) return;
+    if (tempo === (this.playbackTempo ?? this.state.tab.tempo)) return;
+    this.playbackTempo = tempo;
+    this.rebasePlayback({ practiceBpm: tempo });
+  };
   setSpeed = (speed: number) => {
     if (!Number.isFinite(speed) || speed < 0.25 || speed > 2) return;
     if (speed === this.state.speed && !this.state.practice.trainer.enabled)
@@ -1015,14 +1029,16 @@ export class TablatureTransport {
     beatMs: number,
     latenessMs: number
   ): boolean {
+    const { beatsPerBar, beatUnit } = this.state.tab;
     try {
       playMetronomePulse(
         settings,
         pulse,
-        this.state.tab.beatsPerBar,
+        beatsPerBar,
         this.metronomeVoice,
         beatMs,
-        latenessMs
+        latenessMs,
+        `${beatsPerBar}/${beatUnit ?? 4}`
       );
       return true;
     } catch {
@@ -1311,14 +1327,34 @@ export class TablatureTransport {
     return true;
   }
   private nextRepeat(bounds: TabRange) {
+    const { repeats } = this.state.tab;
+    if (!repeats?.length) return;
     const barTicks = tabBarTicks(this.state.tab);
-    return this.state.tab.repeats?.find(
-      ({ startBar, endBar }) =>
-        !this.playedRepeats.has(startBar) &&
-        startBar * barTicks >= bounds.start &&
-        (endBar + 1) * barTicks <= bounds.end &&
-        this.clock.tick < (endBar + 1) * barTicks
-    );
+    // Normalized repeat ranges are ordered and never overlap.
+    let first = 0;
+    let end = repeats.length;
+    while (first < end) {
+      const middle = (first + end) >>> 1;
+      const { startBar, endBar } = repeats[middle];
+      if (
+        startBar * barTicks < bounds.start ||
+        (endBar + 1) * barTicks <= this.clock.tick
+      ) {
+        first = middle + 1;
+      } else end = middle;
+    }
+    for (let index = first; index < repeats.length; index++) {
+      const repeat = repeats[index];
+      if ((repeat.endBar + 1) * barTicks > bounds.end) return;
+      if (!this.playedRepeats.has(repeat.startBar)) return repeat;
+    }
+  }
+  private consumeRepeat(startBar: number) {
+    const start = startBar * tabBarTicks(this.state.tab);
+    this.playedRepeats.add(startBar);
+    this.consumedTick = start - 1;
+    this.lastClickTick = start - 1 / 960;
+    return start;
   }
   private advance = () => {
     if (!this.active || this.state.status !== "playing") return;
@@ -1329,11 +1365,7 @@ export class TablatureTransport {
     let boundary = repeat ? (repeat.endBar + 1) * barTicks : bounds.end;
     if (!this.soundUntil(position, boundary)) return;
     if (repeat && position >= boundary) {
-      this.playedRepeats.add(repeat.startBar);
-      const start = repeat.startBar * barTicks;
-      this.consumedTick = start - 1;
-      this.lastClickTick = start - 1 / 960;
-      void this.begin(start);
+      void this.begin(this.consumeRepeat(repeat.startBar));
       return;
     }
     // At a loop boundary only the new downbeat may sound. A late old beat
@@ -1363,9 +1395,11 @@ export class TablatureTransport {
       this.consumedTick = bounds.start - 1;
       this.lastClickTick = bounds.start - 1 / 960;
       this.cancelScoreQueue();
-      this.clearGates();
-      for (let string = 0; string < 6; string++)
+      // Only JS-owned gates still need to be stopped here. This includes
+      // additional guitar tracks, whose release timers may have missed the loop.
+      for (const string of this.gates.keys())
         performanceAudio.stopGuitarString(string);
+      this.clearGates();
       if (
         this.state.practice.countInBetweenLoops &&
         this.state.practice.countInBars > 0
@@ -1694,6 +1728,7 @@ export function useTablature(
     stopRecording: transport.stopRecording,
     capture: transport.capture,
     setSpeed: transport.setSpeed,
+    setPlaybackTempo: transport.setPlaybackTempo,
     setLoop: transport.setLoop,
     setRange: transport.setRange,
     setPractice: transport.setPractice,

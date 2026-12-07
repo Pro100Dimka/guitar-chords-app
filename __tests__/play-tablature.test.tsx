@@ -1,4 +1,5 @@
 import { GestureDetector } from "react-native-gesture-handler";
+import { toByteArray } from "base64-js";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
@@ -167,6 +168,10 @@ jest.mock("../src/components/performance-audio", () => {
       stopGuitarClick: jest.fn(),
       metronome: jest.fn(),
       metronomeBeat: jest.fn(),
+      drumGrooveLoopSupported: false,
+      startDrumGroove: jest.fn(),
+      updateDrumGroove: jest.fn(),
+      stopDrumGroove: jest.fn(),
       stopMetronomeBeats: jest.fn(),
       stopPlayback: jest.fn(),
       listen: jest.fn(() => ({ remove: jest.fn() }))
@@ -442,11 +447,16 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
         typeof node.props.onPress === "function"
     )[0];
   const positions = jest.spyOn(measures, "measurePosition");
+  const shapes = jest.spyOn(
+    require("../src/components/acoustic-player"),
+    "selectedChordShape"
+  );
   try {
     await act(async () => button("AutoChords").props.onPress());
     await act(async () => jest.advanceTimersByTime(60_000));
     expect(positions).toHaveBeenCalledTimes(21);
     expect(button("Am").props.accessibilityState.selected).toBe(true);
+    expect(shapes.mock.calls.filter(([name]) => name === "Am")).toHaveLength(0);
     const elapsedNow = performance.now.bind(performance);
     jest
       .spyOn(performance, "now")
@@ -461,6 +471,7 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
     expect(positions).not.toHaveBeenCalled();
   } finally {
     positions.mockRestore();
+    shapes.mockRestore();
   }
 });
 
@@ -918,6 +929,26 @@ test.each([true, false])(
     ]);
   }
 );
+
+test("Play stops shared audio once on blur and never while already inactive", async () => {
+  const stop = jest.mocked(performanceAudio.stopPlayback);
+  stop.mockClear();
+  mockFocused = false;
+  await render();
+  expect(stop).not.toHaveBeenCalled();
+
+  mockFocused = true;
+  await act(async () => screen!.update(<PlayGuitar />));
+  expect(stop).not.toHaveBeenCalled();
+
+  mockFocused = false;
+  await act(async () => screen!.update(<PlayGuitar />));
+  expect(stop).toHaveBeenCalledTimes(1);
+
+  await act(async () => screen!.unmount());
+  screen = undefined;
+  expect(stop).toHaveBeenCalledTimes(1);
+});
 
 test("returning to Play checks native stroke residency and restores an evicted direction", async () => {
   performanceAudio.preparedFingeringSupported = true;
@@ -2116,6 +2147,25 @@ test("an old cold preparation cannot play or remove the new chord's pending pluc
   );
 });
 
+test("one failed string preparation does not leave the other strings cold", async () => {
+  jest
+    .mocked(warmGuitar)
+    .mockRejectedValueOnce(new Error("Sampler refused a voice"));
+  await render();
+  expect(jest.mocked(warmGuitar).mock.calls.map((call) => call[3])).toContain(
+    5
+  );
+  jest.mocked(warmGuitar).mockClear();
+  await pluck(5);
+  expect(warmGuitar).not.toHaveBeenCalled();
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledWith(
+    expect.stringContaining(":string5"),
+    5,
+    expect.any(Number),
+    expect.any(Number)
+  );
+});
+
 test("changing chords keeps unchanged strings ready while new notes prepare", async () => {
   await render();
   jest.mocked(warmGuitar).mockClear();
@@ -2140,9 +2190,15 @@ test("changing chords keeps unchanged strings ready while new notes prepare", as
   );
 });
 
-test.each(["blur", "record", "editor", "unmount"] as const)(
+test.each(["blur", "background", "record", "editor", "unmount"] as const)(
   "a cold string cannot sound after %s supersedes its touch",
   async (transition) => {
+    const listeners: ((state: "background") => void)[] = [];
+    if (transition === "background")
+      jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+        listeners.push(listener);
+        return { remove: jest.fn() };
+      });
     let finish!: () => void;
     jest.mocked(warmGuitar).mockImplementation(
       (_notes, _a, _signal, string) =>
@@ -2156,6 +2212,10 @@ test.each(["blur", "record", "editor", "unmount"] as const)(
       if (transition === "blur") {
         mockFocused = false;
         screen!.update(<PlayGuitar />);
+      } else if (transition === "background") {
+        listeners.forEach((listener) => listener("background"));
+        finish();
+        await Promise.resolve();
       } else if (transition === "record") {
         transport().startRecording();
       } else if (transition === "editor") {
@@ -2171,7 +2231,7 @@ test.each(["blur", "record", "editor", "unmount"] as const)(
         screen = undefined;
       }
     });
-    await act(async () => finish());
+    if (transition !== "background") await act(async () => finish());
     expect(performanceAudio.guitarString).not.toHaveBeenCalled();
   }
 );
@@ -2256,7 +2316,8 @@ test("dragging a chord changes the visible order while preserving the selected c
   expect(button("G").props.accessibilityState.selected).toBe(true);
 });
 
-test("overflowing chord rows can collapse and expand while keeping the add button", async () => {
+test("overflowing chords keep the add button and account for edge scrolling on drop", async () => {
+  jest.useFakeTimers();
   await render();
   const button = (label: string) =>
     screen!.root.findAll(
@@ -2299,6 +2360,27 @@ test("overflowing chord rows can collapse and expand while keeping the add butto
     screen!.root.findAllByProps({ testID: "play-chord-strip" })
   ).not.toHaveLength(0);
   expect(button("AddChord")).toBeDefined();
+  const strip = screen!.root.findAllByProps({ testID: "play-chord-strip" })[0];
+  const [first] = screen!.root.findAllByType(ReorderableChord);
+  await act(async () => {
+    strip.props.onLayout({ nativeEvent: { layout: { width: 100 } } });
+    strip.props.onContentSizeChange(300);
+    first.props.onStart(0);
+    first.props.dragX.value = 60;
+  });
+  await act(async () => jest.advanceTimersByTime(256));
+  expect(first.props.scrollDelta.value).toBe(64);
+  await act(async () => {
+    first.props.onDrop(60);
+    first.props.onFinish();
+  });
+  const order = screen!.root.findAllByType(ReorderableChord).map((chip) =>
+    chip.findAll((node) => typeof node.props.accessibilityHint === "string")[0]
+      .props.accessibilityLabel
+  );
+  expect(order).toEqual(["C", "G", "Am", "Em"]);
+  await act(async () => jest.advanceTimersByTime(256));
+  expect(first.props.scrollDelta.value).toBe(0);
   await act(async () => button("PlayExpandChords").props.onPress());
   expect(
     screen!.root.findAllByProps({ testID: "play-chord-strip" })
@@ -2396,9 +2478,12 @@ test("the arrows change the fingering of the selected chord", async () => {
         typeof node.props.onPress === "function"
     )[0];
   const frets = () => screen!.root.findByType(Diagram).props.frets;
+  const artwork = () => screen!.root.findByType(ImageBackground).props;
+  const originalArtwork = artwork();
   const original = frets();
   await act(async () => button("PlayNextShape").props.onPress());
   expect(frets()).not.toEqual(original);
+  expect(artwork()).toBe(originalArtwork);
   expect(button("Am").props.accessibilityState.selected).toBe(true);
   await act(async () => button("PlayPreviousShape").props.onPress());
   expect(frets()).toEqual(original);
@@ -2416,6 +2501,111 @@ const swipeTempo = async (translationX: number, success = true) => {
     onFinalize();
   });
 };
+
+test("a value-wheel gesture uses the latest bounds and callback after a parent update", async () => {
+  const { ValueWheel } = require("../src/components/value-wheel");
+  const original = jest.fn();
+  const updated = jest.fn();
+  const wheel = (
+    max: number,
+    onChange: (value: number) => void,
+    disabled = false
+  ) => (
+    <ValueWheel
+      value={80}
+      label="Tempo"
+      min={40}
+      max={max}
+      onChange={onChange}
+      disabled={disabled}
+    />
+  );
+  await act(async () => {
+    screen = Renderer.create(wheel(200, original));
+  });
+  const gesture = () => screen!.root.findByType(GestureDetector).props.gesture;
+  const active = gesture();
+  await act(async () => active.handlers.onStart());
+  await act(async () => screen!.update(wheel(83, updated)));
+  expect(gesture()).toBe(active);
+  await act(async () => active.handlers.onEnd({ translationX: -25 }, true));
+  expect(original).not.toHaveBeenCalled();
+  expect(updated).toHaveBeenCalledWith(83);
+  await act(async () => screen!.update(wheel(82, updated, true)));
+  await act(async () => active.handlers.onEnd({ translationX: -25 }, true));
+  expect(updated).toHaveBeenCalledTimes(1);
+  await act(async () => screen!.update(wheel(82, updated)));
+  await act(async () => {
+    active.handlers.onUpdate({ translationX: -25 });
+    active.handlers.onEnd({ translationX: -25 }, true);
+  });
+  expect(updated).toHaveBeenCalledTimes(1);
+  const replacement = gesture();
+  await act(async () => {
+    replacement.handlers.onStart();
+    replacement.handlers.onEnd({ translationX: -25 }, true);
+  });
+  expect(updated).toHaveBeenLastCalledWith(82);
+});
+
+test("a vertical swipe on the tempo wheel does not open the tempo picker", async () => {
+  const { ValueWheel } = require("../src/components/value-wheel");
+  const open = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <ValueWheel
+        value={80}
+        label="Tempo"
+        min={40}
+        max={200}
+        onPress={open}
+        onChange={jest.fn()}
+      />
+    );
+  });
+  const wheel = screen!.root.findAllByProps({
+    accessibilityRole: "adjustable"
+  })[0];
+  await act(async () => {
+    wheel.props.onPressIn({ nativeEvent: { pageX: 50, pageY: 50 } });
+    wheel.props.onTouchMove?.({ nativeEvent: { pageX: 50, pageY: 75 } });
+    wheel.props.onPress();
+  });
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => {
+    wheel.props.onPressIn({ nativeEvent: { pageX: 50, pageY: 50 } });
+    wheel.props.onPress();
+  });
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("value-wheel drags reuse the static artwork while the displayed value changes", async () => {
+  const { ValueWheel } = require("../src/components/value-wheel");
+  const { SvgXml } = require("react-native-svg");
+  await act(async () => {
+    screen = Renderer.create(
+      <ValueWheel
+        value={80}
+        label="Tempo"
+        min={40}
+        max={200}
+        onChange={jest.fn()}
+      />
+    );
+  });
+  const artwork = () => screen!.root.findByType(SvgXml).props;
+  const previous = artwork();
+  const gesture = screen!.root.findByType(GestureDetector).props.gesture;
+  await act(async () => {
+    gesture.handlers.onStart();
+    gesture.handlers.onUpdate({ translationX: -25 });
+  });
+  expect(
+    screen!.root.findAllByProps({ accessibilityRole: "adjustable" })[0].props
+      .accessibilityValue.now
+  ).toBe(85);
+  expect(artwork() === previous).toBe(true);
+});
 
 test("the Play transport adjusts tempo and always loops after the last measure", async () => {
   await render();
@@ -2644,6 +2834,59 @@ test("a tempo changed in metronome preferences is reflected in Play", async () =
     ).toBeGreaterThan(0);
   } finally {
     await act(async () => usePreferences.setState({ metronome: settings }));
+  }
+});
+
+test("free play uses its own 6/8 drum arrangement and keeps its eighths at the shared tempo", async () => {
+  const state = usePreferences.getState().metronome;
+  performanceAudio.drumGrooveLoopSupported = true;
+  performanceAudio.hasMetronomeVoice = true;
+  try {
+    usePreferences.setState({
+      metronome: {
+        ...state,
+        sound: "drums",
+        bpm: 120,
+        meter: "4/4",
+        groove: "original"
+      }
+    });
+    await render();
+    const button = (label: string, selected?: boolean) =>
+      screen!.root.findAll(
+        (node) =>
+          node.props.accessibilityLabel === label &&
+          (selected === undefined ||
+            node.props.accessibilityState?.selected === selected) &&
+          typeof node.props.onPress === "function"
+      )[0];
+    await act(async () => button("TabMeterValue").props.onPress());
+    await act(async () =>
+      screen!.root
+        .findAllByProps({ testID: "meter-option-6/8" })[0]
+        .props.onPress()
+    );
+    await act(async () => button("Metronome", false).props.onPress());
+    await act(async () => button("AutoChords").props.onPress());
+    const [wave] = jest.mocked(performanceAudio.startDrumGroove).mock.lastCall!;
+    const bytes = toByteArray(wave);
+    const header = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength
+    );
+    expect(header.getUint32(40, true) / header.getUint32(28, true)).toBeCloseTo(
+      3
+    );
+    await act(async () => jest.advanceTimersByTime(1499));
+    expect(button("Am", true)).toBeDefined();
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(button("C", true)).toBeDefined();
+    expect(usePreferences.getState().metronome.meter).toBe("4/4");
+  } finally {
+    performanceAudio.drumGrooveLoopSupported = false;
+    performanceAudio.hasMetronomeVoice = false;
+    usePreferences.setState({ metronome: state });
   }
 });
 

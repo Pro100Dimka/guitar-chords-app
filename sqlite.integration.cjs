@@ -335,9 +335,35 @@ async function main() {
   preferences.usePreferences.getState().updateSong(144,{cover:"data:image/jpeg;base64,"+"z".repeat(290000)});
   preferences.flushPreferences();
   await new Promise((resolve,reject)=>db.transaction(()=>{},reject,resolve));
+  observedQueries = [];
+  preferences.usePreferences.getState().updateSong(144, { position: 420 });
+  await preferences.flushPreferences();
+  const updatedChunks = observedQueries.filter(({ args, sql }) =>
+    sql.startsWith("INSERT") && /^song:144:\d+$/.test(args?.[0])
+  );
+  observedQueries = undefined;
+  assert.equal(updatedChunks.length, 1, "A reading position should update one SQLite chunk");
+  const loadSong144 = () => JSON.parse(sqlite.prepare(
+    "SELECT value FROM settings WHERE key LIKE 'song:144:%' ORDER BY CAST(substr(key, 10) AS INTEGER)"
+  ).all().map(({ value }) => value).join(""));
+  failure = "END;";
+  preferences.usePreferences.getState().updateSong(144, { position: 600 });
+  await preferences.flushPreferences();
+  assert.equal(preferences.usePreferences.getState().saveError, true);
+  assert.equal(loadSong144().position, 420);
+  failure = undefined;
+  await preferences.flushPreferences();
+  assert.equal(loadSong144().position, 600);
   preferences.usePreferences.setState({songs:{}});
   await preferences.loadPreferences();
   assert.equal(preferences.usePreferences.getState().songs[144].cover.length,290023);
+  assert.equal(preferences.usePreferences.getState().songs[144].position,600);
+  preferences.usePreferences.getState().updateSong(144, { position: 610 });
+  await preferences.flushPreferences();
+  preferences.usePreferences.getState().updateSong(144, { cover: "" });
+  await preferences.flushPreferences();
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'song:144:%'").get().n, 1);
+  assert.equal(loadSong144().position, 610);
   assert.equal(preferences.usePreferences.getState().songs[1].favorite,true);
   console.log("SQLite preference migration passed: oversized legacy read reproduced, rollback preserved legacy data, chunked migration and multi-part cover reload passed.");
   const reviewFailures=[];
@@ -364,7 +390,7 @@ async function main() {
     const submit=load("src/screens/create-song-chords/formik/on-sabmit.tsx").default;
     await submit({}, {...legacy,title:"Edited legacy",fk_band:{id:"",name:"",search_text_lower:""},cover:""},{replace(){}});
     const edited=(await read({tableName:"songs",filters:"id = ?",parameters:[saved.insertId]}))[0];
-    assert.equal(edited.title,"Edited legacy");assert.equal(edited.youtube_music,"");assert.equal(edited.youtobe_lesson,"");
+    assert.equal(edited.title,"Edited legacy");assert.equal(edited.youtube_music,null);assert.equal(edited.youtobe_lesson,null);
   } catch(error) {reviewFailures.push(`nullable edit: ${error.message}`);}
   try {
     const name="x".repeat(1001);

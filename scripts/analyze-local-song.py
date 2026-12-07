@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import json
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 import time
@@ -80,11 +81,16 @@ def analyze_stereo_guitars(audio, library, ffmpeg):
     stereo = np.frombuffer(decoded, dtype="<f4").reshape(-1, 2).T
     if not RATE <= stereo.shape[1] <= 900 * RATE:
         raise ValueError("Choose audio between 1 second and 15 minutes")
-    return [
-        analyze_pcm(np.clip(np.rint(part * 32768), -32768, 32767)
-                    .astype("<i2").tobytes(), library)
-        for part in separate_stereo_guitars(stereo)
-    ]
+    parts = []
+    for part in separate_stereo_guitars(stereo):
+        candidate = analyze_pcm(np.clip(np.rint(part * 32768), -32768, 32767)
+                                .astype("<i2").tobytes(), library)
+        evidence = [note.get("noteEvidence", 0) for note in candidate.get("noteEvents", ())]
+        # A stable stereo position can belong to percussion. Require sustained
+        # pitch evidence across the candidate's notes before returning a part.
+        if evidence and median(evidence) >= .60:
+            parts.append(candidate)
+    return parts if len(parts) >= 2 else []
 
 
 def main():

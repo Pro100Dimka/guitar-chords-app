@@ -4,6 +4,31 @@ import LinearGradient from "react-native-linear-gradient";
 import palette from "../theme/palette";
 import { guitarLayout } from "../screens/tuner/guitar-layout";
 
+type GuitarArtworkProps = {
+  artwork: ReturnType<typeof guitarLayout>["artwork"];
+  imageKey?: string;
+  onBackgroundLoad?: () => void;
+  onBackgroundError?: () => void;
+};
+
+const GuitarArtwork = React.memo(function GuitarArtwork({
+  artwork,
+  imageKey,
+  onBackgroundLoad,
+  onBackgroundError
+}: GuitarArtworkProps) {
+  return (
+    <ImageBackground
+      key={imageKey}
+      source={require("../../assets/images/screen-background/tuner-grand-auditorium.webp")}
+      resizeMode="stretch"
+      style={[styles.artwork, artwork]}
+      onLoad={onBackgroundLoad}
+      onError={onBackgroundError}
+    />
+  );
+});
+
 // Both modes keep artwork and strings in the same coordinate space. Only
 // their controls and audio behavior belong to the individual screens.
 export default function GuitarSurface({
@@ -17,26 +42,21 @@ export default function GuitarSurface({
   children,
   style,
   ...props
-}: ViewProps & {
-  artwork: ReturnType<typeof guitarLayout>["artwork"];
-  hidden?: boolean;
-  chromatic?: boolean;
-  topInset?: number;
-  imageKey?: string;
-  onBackgroundLoad?: () => void;
-  onBackgroundError?: () => void;
-}) {
+}: ViewProps &
+  GuitarArtworkProps & {
+    hidden?: boolean;
+    chromatic?: boolean;
+    topInset?: number;
+  }) {
   if (hidden) return null;
 
   return (
     <View {...props} style={[styles.surface, style]}>
-      <ImageBackground
-        key={imageKey}
-        source={require("../../assets/images/screen-background/tuner-grand-auditorium.webp")}
-        resizeMode="stretch"
-        style={[styles.artwork, artwork]}
-        onLoad={onBackgroundLoad}
-        onError={onBackgroundError}
+      <GuitarArtwork
+        artwork={artwork}
+        imageKey={imageKey}
+        onBackgroundLoad={onBackgroundLoad}
+        onBackgroundError={onBackgroundError}
       />
       {chromatic && (
         <LinearGradient

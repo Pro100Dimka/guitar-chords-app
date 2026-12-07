@@ -17,6 +17,7 @@ jest.mock("../src/components/database", () => ({
 
 let rows: Map<string, string>;
 let autoCommit: boolean;
+let insertStatements: number;
 let commits: Array<{ commit: () => void; fail: () => void }>;
 const draft = (fret = 3): TablatureDraft => ({
   version: 1,
@@ -42,6 +43,7 @@ const tick = async () => {
 beforeEach(() => {
   rows = new Map();
   autoCommit = true;
+  insertStatements = 0;
   commits = [];
   jest.mocked(db.transaction).mockReset();
   jest.mocked(db.transaction).mockImplementation((body, error, success) => {
@@ -63,7 +65,9 @@ beforeEach(() => {
           for (const key of transactionRows.keys())
             if (key.startsWith("tablature-draft:")) transactionRows.delete(key);
         } else if (sql.startsWith("INSERT")) {
-          transactionRows.set(String(args[0]), String(args[1]));
+          insertStatements++;
+          for (let index = 0; index < args.length; index += 2)
+            transactionRows.set(String(args[index]), String(args[index + 1]));
         }
         callback?.(tx, {
           insertId: 0,
@@ -131,6 +135,27 @@ test("existing legacy song titles do not prevent autosaving musical edits", asyn
   };
   expect(value.song!.title.length).toBeGreaterThan(1000);
   await writeTablatureDraft(value);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
+});
+
+test("a long four-track draft preserves both the edited and saved score", async () => {
+  const part = {
+    ...draft().tab,
+    notes: Array.from({ length: 4096 }, (_, tick) => ({
+      string: tick % 6,
+      fret: tick % 25,
+      tick,
+      duration: 1,
+      velocity: 90
+    }))
+  };
+  const savedTab = { ...part, tracks: [part, part, part] };
+  const tab = { ...savedTab, tempo: 95 };
+  const value = { ...draft(), tab, savedTab };
+  await writeTablatureDraft(value);
+  const chunks = rows.size - 1;
+  expect(chunks).toBeGreaterThan(16);
+  expect(insertStatements).toBe(1 + Math.ceil(chunks / 4));
   await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
 });
 
@@ -225,7 +250,10 @@ test.each([
     data.set("tablature-draft:0", "x".repeat(65537)),
   (data: Map<string, string>) => {
     const header = JSON.parse(data.get("tablature-draft:meta")!);
-    data.set("tablature-draft:meta", JSON.stringify({ ...header, parts: 17 }));
+    data.set(
+      "tablature-draft:meta",
+      JSON.stringify({ ...header, parts: 1025 })
+    );
   }
 ])(
   "rejects incomplete or oversized stored drafts without deleting them (%#)",

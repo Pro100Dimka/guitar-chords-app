@@ -18,6 +18,7 @@ export function reorderChords<T>(
   to: number
 ) {
   if (
+    from === to ||
     ![from, to].every(
       (index) => Number.isInteger(index) && index >= 0 && index < chords.length
     )

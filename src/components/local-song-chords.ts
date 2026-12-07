@@ -12,6 +12,7 @@ import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
 import { theoryChordDraft } from "./chord-theory";
 import { recordedGuitarScore } from "./recorded-guitar-tablature";
+import { normalizedTablatureText } from "./tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
@@ -783,6 +784,8 @@ export function localChordDraft(
       })
       .join("\n\n");
   } else content = contentFor(0, result.duration);
+  if (!content.trim() && result.tablature)
+    content = normalizedTablatureText(result.tablature);
   const chordTiming =
     tempo && tempo >= 40 && tempo <= 200 && cues.length
       ? {

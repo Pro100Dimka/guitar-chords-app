@@ -6,7 +6,14 @@ import Router from "../src/router";
 import { initDatabase } from "../src/components/database";
 import { initLanguage } from "../src/locales";
 import SplashScreen from "react-native-splash-screen";
-import { AppState, Platform, Text, type AppStateStatus } from "react-native";
+import {
+  AccessibilityInfo,
+  AppState,
+  ImageBackground,
+  Platform,
+  Text,
+  type AppStateStatus
+} from "react-native";
 import {
   flushPreferences,
   loadPreferences
@@ -18,6 +25,7 @@ jest.mock("@shopify/react-native-skia", () => {
 jest.mock("../assets/fonts", () => ({}));
 
 let mockTunerReady: (() => void) | undefined;
+let mockSaveError = false;
 jest.mock("@react-navigation/native", () => ({
   useNavigationContainerRef: () => ({
     current: { getCurrentRoute: () => ({ name: "tuner" }) }
@@ -33,9 +41,12 @@ jest.mock("../src/components/support", () => () => null);
 jest.mock("../src/components/database", () => ({ initDatabase: jest.fn() }));
 jest.mock("../src/components/preferences", () => ({
   loadPreferences: jest.fn().mockResolvedValue(undefined),
-  flushPreferences: jest.fn(),
-  usePreferences: (selector: (state: { saveError: boolean }) => unknown) =>
-    selector({ saveError: false })
+  flushPreferences: jest.fn().mockResolvedValue(undefined),
+  usePreferences: Object.assign(
+    (selector: (state: { saveError: boolean }) => unknown) =>
+      selector({ saveError: mockSaveError }),
+    { getState: () => ({ saveError: mockSaveError }) }
+  )
 }));
 jest.mock("../src/locales", () => ({ initLanguage: jest.fn(), t: String }));
 jest.mock("react-native-splash-screen", () => ({ hide: jest.fn() }));
@@ -200,6 +211,49 @@ test("backgrounding during a failed preference load never overwrites storage", a
   }
 });
 
+test.each([false, true])(
+  "returning to the app retries a background write even when failure arrives later (%s)",
+  async (lateFailure) => {
+    let onChange!: (state: AppStateStatus) => void;
+    const subscription = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation((_event, listener) => {
+        onChange = listener;
+        return { remove: jest.fn() };
+      });
+    jest.mocked(flushPreferences).mockClear();
+    let finishSave!: () => void;
+    jest.mocked(flushPreferences).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishSave = resolve;
+      })
+    );
+    let screen: ReactTestRenderer.ReactTestRenderer | undefined;
+    try {
+      await ReactTestRenderer.act(async () => {
+        screen = ReactTestRenderer.create(<App />);
+      });
+      onChange("active");
+      expect(flushPreferences).not.toHaveBeenCalled();
+      onChange("background");
+      expect(flushPreferences).toHaveBeenCalledTimes(1);
+      if (lateFailure) {
+        onChange("active");
+        expect(flushPreferences).toHaveBeenCalledTimes(1);
+      }
+      mockSaveError = true;
+      finishSave();
+      await Promise.resolve();
+      if (!lateFailure) onChange("active");
+      expect(flushPreferences).toHaveBeenCalledTimes(2);
+    } finally {
+      mockSaveError = false;
+      if (screen) await ReactTestRenderer.act(() => screen!.unmount());
+      subscription.mockRestore();
+    }
+  }
+);
+
 test("missing splash art and tuner callbacks cannot block an initialized application forever", async () => {
   jest.useFakeTimers();
   jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
@@ -223,6 +277,40 @@ test("missing splash art and tuner callbacks cannot block an initialized applica
   } finally {
     if (screen) await ReactTestRenderer.act(async () => screen!.unmount());
     Platform.OS = originalOS;
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  }
+});
+
+test("slow storage and accessibility bridges cannot trap the app behind the splash", async () => {
+  jest.useFakeTimers();
+  const platform = jest.replaceProperty(Platform, "OS", "android");
+  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockReturnValue(
+    new Promise(() => {})
+  );
+  jest.mocked(SplashScreen.hide).mockClear();
+  let finishDatabase!: () => void;
+  jest.mocked(initDatabase).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishDatabase = resolve;
+    })
+  );
+  let screen: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      screen = ReactTestRenderer.create(<App />);
+    });
+    expect(screen!.root.findAllByType(ImageBackground)).toHaveLength(2);
+    await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(10000));
+    await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(32));
+    expect(SplashScreen.hide).toHaveBeenCalledTimes(1);
+    expect(screen!.root.findAllByType(ImageBackground)).toHaveLength(1);
+    expect(screen!.root.findAllByType(Router)).toHaveLength(0);
+    await ReactTestRenderer.act(async () => finishDatabase());
+    expect(screen!.root.findAllByType(Router)).toHaveLength(1);
+  } finally {
+    if (screen) await ReactTestRenderer.act(() => screen!.unmount());
+    platform.restore();
     jest.restoreAllMocks();
     jest.useRealTimers();
   }

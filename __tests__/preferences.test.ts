@@ -990,7 +990,71 @@ test("modern backups enforce each field limit and legacy oversized records remai
   ).toHaveLength(1001);
 });
 
-test("a failed pending preference save remains retryable with the newest values", async () => {
+test("saving the reading position rewrites only the changed chunk of a long score", async () => {
+  const executeSql = jest.fn();
+  let rejectWrite = false;
+  jest.mocked(db.transaction).mockImplementation((body, error, success) => {
+    body({ executeSql });
+    if (rejectWrite)
+      error?.(Object.assign(new Error("disk full"), { code: 1 }));
+    else success?.();
+  });
+  const score: Tablature = {
+    ...tablature,
+    barCount: 256,
+    notes: Array.from({ length: 8192 }, (_, index) => ({
+      tick: index * 3,
+      string: index % 6,
+      fret: index % 20,
+      duration: 3
+    }))
+  };
+  const writes = () =>
+    executeSql.mock.calls
+      .filter(
+        ([sql, args]) =>
+          sql.startsWith("INSERT") && String(args[0]).startsWith("song:629:")
+      )
+      .map(([, args]) => args as [string, string]);
+  usePreferences.getState().updateSong(629, { tablature: score });
+  await flushPreferences();
+  const original = writes();
+  expect(original.length).toBeGreaterThan(4);
+  executeSql.mockClear();
+  usePreferences.getState().updateSong(629, { position: 240 });
+  await flushPreferences();
+  expect(writes()).toHaveLength(1);
+  expect(executeSql.mock.calls.some(([sql]) => sql.startsWith("DELETE"))).toBe(
+    false
+  );
+  const result = new Map(original);
+  for (const [key, text] of writes()) result.set(key, text);
+  expect(JSON.parse([...result.values()].join(""))).toMatchObject({
+    position: 240,
+    tablature: { notes: score.notes }
+  });
+  executeSql.mockClear();
+  rejectWrite = true;
+  usePreferences.getState().updateSong(629, { position: 555 });
+  await flushPreferences();
+  expect(usePreferences.getState().saveError).toBe(true);
+  executeSql.mockClear();
+  rejectWrite = false;
+  await flushPreferences();
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0][1]).toContain('"position":555');
+
+  executeSql.mockClear();
+  usePreferences.getState().updateSong(629, { tablature });
+  await flushPreferences();
+  expect(writes()).toHaveLength(1);
+  const deleted = executeSql.mock.calls
+    .filter(([sql]) => sql === "DELETE FROM settings WHERE key = ?")
+    .map(([, args]) => args[0]);
+  expect(deleted).toEqual(original.slice(1).map(([key]) => key));
+});
+
+test("a failed preference write immediately drains a newer revision and remains retryable", async () => {
   const calls: Parameters<typeof db.transaction>[] = [];
   jest.mocked(db.transaction).mockImplementation((...args) => {
     calls.push(args);
@@ -1001,18 +1065,21 @@ test("a failed pending preference save remains retryable with the newest values"
   flushPreferences();
   expect(calls).toHaveLength(1);
   calls[0][1]?.(Object.assign(new Error("disk full"), { code: 1 }));
-  await first;
+  expect(calls).toHaveLength(2);
   expect(usePreferences.getState().saveError).toBe(true);
-  const second = flushPreferences();
+  calls[1][1]?.(Object.assign(new Error("disk full"), { code: 1 }));
+  await first;
+  expect(calls).toHaveLength(2);
+  const retry = flushPreferences();
   const writes: string[] = [];
-  calls[1][0]({
+  calls[2][0]({
     executeSql: (_sql, args) => {
       if (args?.[1]) writes.push(String(args[1]));
     }
   });
   expect(writes.some((text) => text.includes('"tempo":123'))).toBe(true);
-  calls[1][2]?.();
-  await second;
+  calls[2][2]?.();
+  await retry;
   expect(usePreferences.getState().saveError).toBe(false);
 });
 
@@ -1505,6 +1572,63 @@ test("closing the backup sheet stays blocked during the restore transaction", as
   }
 });
 
+test("reopening an interrupted backup waits for the old temp file before exporting again", async () => {
+  jest.mocked(getAllItems).mockResolvedValue([]);
+  jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
+  jest.mocked(FileSystem.stat).mockResolvedValue({
+    size: 1000
+  } as Awaited<ReturnType<typeof FileSystem.stat>>);
+  jest.mocked(saveDocuments).mockResolvedValue([
+    { uri: "content://backup/library.json", name: "library.json", error: null }
+  ]);
+  let finishWrite!: () => void;
+  jest
+    .mocked(FileSystem.writeFile)
+    .mockResolvedValue(undefined)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishWrite = resolve;
+      })
+    );
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(React.createElement(Settings));
+  });
+  const open = () =>
+    screen.root.findAll(
+      (node) =>
+        typeof node.props.onPress === "function" &&
+        node.findAll((child) => child.props.children === "LibraryBackup").length > 0
+    )[0].props.onPress();
+  const action = (name: string) =>
+    screen.root.findAllByType(Action).find((node) => node.props.label === name)!;
+  try {
+    await act(async () => open());
+    await act(async () => action("ExportLibrary").props.onPress());
+    expect(FileSystem.writeFile).toHaveBeenCalledTimes(1);
+    await act(async () => action("Close").props.onPress());
+    expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
+    await act(async () => open());
+    const busy = action("FileLoading");
+    expect(busy.props.disabled).toBe(true);
+    await act(async () => busy.props.onPress());
+    expect(FileSystem.writeFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishWrite());
+    expect(saveDocuments).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    await act(async () => action("ExportLibrary").props.onPress());
+    expect(FileSystem.writeFile).toHaveBeenCalledTimes(2);
+    expect(saveDocuments).toHaveBeenCalledTimes(1);
+    expect(alert).toHaveBeenCalledWith("BackupSaved");
+  } finally {
+    finishWrite?.();
+    await act(async () => screen.unmount());
+    alert.mockRestore();
+  }
+});
+
 test("unchanged preferences do not notify screens or rewrite stored songs", async () => {
   const state = usePreferences.getState();
   state.updateSong(17, { tempo: 92, position: 125 });
@@ -1668,6 +1792,26 @@ test("large startup preference loads yield without publishing a partial library"
   } finally {
     unsubscribe();
   }
+});
+
+test("cancelling an export during a pending file write cleans up before opening a picker", async () => {
+  const controller = new AbortController();
+  let finishWrite!: () => void;
+  jest.mocked(getAllItems).mockResolvedValue([]);
+  jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
+  jest.mocked(FileSystem.writeFile).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishWrite = resolve;
+    })
+  );
+  const exporting = exportLibrary(controller.signal).catch((error) => error);
+  await Promise.resolve();
+  const path = jest.mocked(FileSystem.writeFile).mock.calls.at(-1)![0];
+  controller.abort();
+  finishWrite();
+  expect(await exporting).toMatchObject({ code: "cancelled" });
+  expect(saveDocuments).not.toHaveBeenCalled();
+  expect(FileSystem.unlink).toHaveBeenCalledWith(path);
 });
 
 test("export normalizes stable preferences once and captures edits made while yielding", async () => {

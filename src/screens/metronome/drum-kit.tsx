@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { memo, useState } from "react";
 import { Animated, Image, StyleSheet, View } from "react-native";
 import Svg, { Ellipse, Line, Rect } from "react-native-svg";
 import type { MetronomeVoice } from "../../components/metronome-audio";
@@ -30,12 +30,13 @@ const padsForHits = (hits: number) =>
   recordedHitPads.filter(([, bit]) => hits & bit).map(([pad]) => pad);
 
 export function useDrumKitLights() {
-  return useRef({
+  const [lights] = useState(() => ({
     kick: new Animated.Value(0),
     snare: new Animated.Value(0),
     hat: new Animated.Value(0),
     crash: new Animated.Value(0)
-  }).current;
+  }));
+  return lights;
 }
 
 type Lights = ReturnType<typeof useDrumKitLights>;
@@ -63,7 +64,7 @@ export function lightDrumHit(
   });
 }
 
-export function DrumGroovePattern({
+export const DrumGroovePattern = memo(function DrumGroovePattern({
   groove,
   meter
 }: {
@@ -115,7 +116,7 @@ export function DrumGroovePattern({
       )}
     </Svg>
   );
-}
+});
 
 export function clearDrumKitLights(lights: Lights) {
   padNames.forEach((pad) => {
@@ -124,7 +125,7 @@ export function clearDrumKitLights(lights: Lights) {
   });
 }
 
-export function DrumKit({ lights }: { lights: Lights }) {
+export const DrumKit = memo(function DrumKit({ lights }: { lights: Lights }) {
   return (
     <View style={styles.kit} testID="metronome-drum-kit">
       <Image
@@ -157,7 +158,7 @@ export function DrumKit({ lights }: { lights: Lights }) {
       ))}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   kit: { width: "100%", aspectRatio: 768 / 512 },

@@ -6,6 +6,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -34,6 +35,7 @@ import {
 } from "../play/string-touch";
 import { INote, ITunerConfig } from "@/@interfaces";
 import {
+  AppState,
   Dimensions,
   Platform,
   View,
@@ -85,6 +87,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const markChromaticReady = useCallback(() => setChromaticReady(true), []);
   const markControlsReady = useCallback(() => setControlsReady(true), []);
   const chromaticOctave = usePreferences((state) => state.chromaticOctave);
+  const octaveRef = useRef(chromaticOctave);
+  octaveRef.current = chromaticOctave;
   const tunerReference = usePreferences((state) => state.tunerReference);
   const tunerSpectrum = usePreferences((state) => state.tunerSpectrum);
   const referenceRef = useRef(tunerReference);
@@ -97,6 +101,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const [referenceNote, setReferenceNote] = useState("A");
   const [referencePlaying, setReferencePlaying] = useState(false);
   const pendingPreview = useRef<AbortController | null>(null);
+  const tunerForeground = useRef(true);
   const referenceWarmup = useRef<AbortController | null>(null);
   const referenceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined
@@ -198,25 +203,25 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     // The visible watchdog must not discard a valid native frame that
     // completes late. Bound further retries separately from the UI timeout.
     const retryDeadline = Date.now() + 120000;
+    const hole = (
+      isChromatic
+        ? chromaticLayout(layout.width, chromaticHeight)
+        : guitarLayout(layout.width, layout.height)
+    ).hole;
+    const probe = {
+      x: hole.x + hole.width / 2,
+      y: hole.y + hole.height / 2,
+      width: 1,
+      height: 1
+    };
     const capture = async () => {
       try {
         if (!canvas.current) throw new Error("Tuner canvas unavailable");
-        const image = await canvas.current.makeImageSnapshotAsync();
+        // Read back only the region used to validate the first frame.
+        const image = await canvas.current.makeImageSnapshotAsync(probe);
         let visible = false;
         try {
-          const hole = (
-            isChromatic
-              ? chromaticLayout(layout.width, chromaticHeight)
-              : guitarLayout(layout.width, layout.height)
-          ).hole;
-          const x = Math.floor(
-            ((hole.x + hole.width / 2) * image.width()) / layout.width
-          );
-          const y = Math.floor(
-            ((hole.y + hole.height / 2) * image.height()) /
-              (isChromatic ? chromaticHeight : layout.height)
-          );
-          const pixels = image.readPixels(x, y, {
+          const pixels = image.readPixels(0, 0, {
             width: 1,
             height: 1,
             colorType: ColorType.RGBA_8888,
@@ -270,8 +275,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     MicrophoneStream.setKeepAwake(true, "tuner");
     return () => {
       MicrophoneStream.setKeepAwake(false, "tuner");
-      pendingPreview.current?.abort();
-      performanceAudio.stopPlayback();
     };
   }, [active]);
   const strings = useMemo(() => {
@@ -287,6 +290,34 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       octave: Math.floor(selected[index] / 12) - 1
     }));
   }, [config.selectedInstrument, config.instruments, tuning, customTuning]);
+  // A queued gesture may still refer to a previous visit or tuning.
+  const previewContext = useMemo(
+    () =>
+      active
+        ? {
+            strings,
+            isChromatic,
+            chromaticOctave,
+            referenceNote,
+            tunerReference
+          }
+        : null,
+    [
+      active,
+      strings,
+      isChromatic,
+      chromaticOctave,
+      referenceNote,
+      tunerReference
+    ]
+  );
+  const committedPreviewContext = useRef<typeof previewContext>(null);
+  useLayoutEffect(() => {
+    committedPreviewContext.current = previewContext;
+    return () => {
+      committedPreviewContext.current = null;
+    };
+  }, [previewContext]);
   const stringNotes = useMemo(
     () =>
       config.autoDetect || !strings?.length
@@ -356,6 +387,12 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     MicrophoneStream.setTargetNotes(stringNotes ?? []);
   }, [active, stringNotes]);
   useEffect(() => {
+    if (!isChromatic) return;
+    note.value = null;
+    readingUpdatedAt.current = 0;
+    setAccessibleReading(null);
+  }, [chromaticOctave, isChromatic, note, setAccessibleReading]);
+  useEffect(() => {
     setCaptureFailed(false);
     if (!active) {
       setAccessibleReading(null);
@@ -375,8 +412,29 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       "running";
     let attempts = 0;
     let nextAttemptAt = 0;
+    let lastSignalAt = -Infinity;
+    let lastSpectrum = spectrumRef.current;
+    let queuedSignal: AudioBufferEvent | undefined;
+    let signalTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearQueuedSignal = () => {
+      clearTimeout(signalTimer);
+      signalTimer = undefined;
+      queuedSignal = undefined;
+    };
+    const drawSignal = (input: AudioBufferEvent, now: number) => {
+      clearQueuedSignal();
+      if (captureState === "stopped" || !tunerForeground.current) return;
+      lastSignalAt = now;
+      lastSpectrum = spectrumRef.current;
+      signal.value = signalLevels(
+        input.samples ?? [],
+        input.sampleRate ?? 44100,
+        lastSpectrum
+      );
+    };
     const id = MicrophoneStream.addListener((input: AudioBufferEvent) => {
-      if (captureState === "stopped") return;
+      if (captureState === "stopped" || !tunerForeground.current) return;
+      const now = Date.now();
       if (captureState === "failed") {
         captureState = "running";
         attempts = 0;
@@ -395,21 +453,27 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             direction: calibrated?.direction ?? ("=" as const)
           }
         : input;
-      if (isChromatic)
-        signal.value = signalLevels(
-          input.samples ?? [],
-          input.sampleRate ?? 44100,
-          spectrumRef.current
-        );
-      lastBufferAt = Date.now();
+      if (isChromatic) {
+        const wait = 16 - (now - lastSignalAt);
+        if (
+          spectrumRef.current !== lastSpectrum ||
+          now < lastSignalAt ||
+          wait <= 0
+        ) {
+          drawSignal(input, now);
+        } else {
+          queuedSignal = input;
+          signalTimer ??= setTimeout(() => {
+            if (queuedSignal) drawSignal(queuedSignal, Date.now());
+          }, wait);
+        }
+      }
+      lastBufferAt = now;
       if (captureState === "running" && lastBufferAt - nextAttemptAt > 10000)
         attempts = 0;
       rms.value = buffer.rms;
-      if (
-        isChromatic &&
-        chromaticOctave !== null &&
-        buffer.octave !== chromaticOctave
-      ) {
+      const octave = octaveRef.current;
+      if (isChromatic && octave !== null && buffer.octave !== octave) {
         note.value = null;
         setAccessibleReading(null);
         return;
@@ -419,7 +483,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
           ? 1200 * Math.log2(buffer.pitch / buffer.refFreq)
           : NaN;
       const key = `${buffer.note}${buffer.octave}`;
-      const now = Date.now();
       const state = tuningState.current;
       if (now < Math.max(state.ignoreUntil, previewUntil.current)) return;
       const valid = Number.isFinite(cents) && buffer.rms > 0.003;
@@ -458,10 +521,9 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             usePreferences.getState().tunerSound
           ) {
             state.ignoreUntil = now + 950;
-            cueTimer.current = setTimeout(
-              () => performanceAudio.success(),
-              110
-            );
+            cueTimer.current = setTimeout(() => {
+              if (tunerForeground.current) performanceAudio.success();
+            }, 110);
           }
         }
       } else {
@@ -490,6 +552,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       const now = Date.now();
       if (
         captureState !== "running" ||
+        !tunerForeground.current ||
         now - lastBufferAt < 3000 ||
         now < nextAttemptAt
       )
@@ -505,16 +568,27 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       attempts++;
       note.value = null;
       rms.value = 0;
+      signal.value = [];
+      clearQueuedSignal();
+      fill.value = 0;
+      fillKey.value = "";
+      tuningState.current.key = "";
+      readingUpdatedAt.current = 0;
+      setAccessibleReading(null);
       void Promise.resolve()
         .then(() =>
-          captureState === "stopped"
-            ? false
+          captureState === "stopped" || !tunerForeground.current
+            ? undefined
             : MicrophoneStream.restartRecording()
         )
         .then(
           (started) => {
             if (captureState === "stopped") return;
             captureState = "running";
+            if (started === undefined) {
+              attempts--;
+              return;
+            }
             lastBufferAt = Date.now();
             nextAttemptAt = lastBufferAt + 1500 * 2 ** (attempts - 1);
             if (!started)
@@ -531,8 +605,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     return () => {
       captureState = "stopped";
       clearInterval(recoveryTimer);
+      clearQueuedSignal();
       if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
-      performanceAudio.stopPlayback();
       MicrophoneStream.removeListener(id);
       MicrophoneStream.stopRecording();
     };
@@ -545,7 +619,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fillKey,
     signal,
     isChromatic,
-    chromaticOctave,
     captureAttempt,
     setAccessibleReading
   ]);
@@ -567,6 +640,12 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     index: number,
     strength = stringAttackStrength(0.65, sensitivity)
   ) => {
+    if (
+      !tunerForeground.current ||
+      !previewContext ||
+      committedPreviewContext.current !== previewContext
+    )
+      return;
     const string = strings?.[index];
     if (!string) return;
     note.value = null;
@@ -726,11 +805,27 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     if (preview) performanceAudio.stopPlayback();
     setReferencePlaying(false);
   }, []);
-  useEffect(() => {
+  const previewReference = isChromatic ? tunerReference : 440;
+  useLayoutEffect(() => {
     stopReference();
-  }, [chromaticOctave, tuning, customTuning, stopReference]);
+  }, [chromaticOctave, tuning, customTuning, previewReference, stopReference]);
+  useEffect(() => {
+    if (!active) return;
+    tunerForeground.current = true;
+    const subscription = AppState.addEventListener("change", (state) => {
+      tunerForeground.current = state === "active";
+      if (!tunerForeground.current) stopReference();
+    });
+    return () => subscription.remove();
+  }, [active, stopReference]);
   const playReference = () => {
-    if (referencePlaying) {
+    if (
+      !tunerForeground.current ||
+      !previewContext ||
+      committedPreviewContext.current !== previewContext
+    )
+      return;
+    if (referenceTimer.current !== undefined) {
       stopReference();
       return;
     }
@@ -748,7 +843,9 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     );
     referenceWarmup.current?.abort();
     setReferencePlaying(true);
-    referenceTimer.current = setTimeout(stopReference, 3100);
+    referenceTimer.current = setTimeout(() => {
+      if (pendingPreview.current === preview) stopReference();
+    }, 3100);
   };
   const applyReference = (value: number) => {
     if (!Number.isInteger(value) || value < 400 || value > 480) return;

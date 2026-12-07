@@ -12,6 +12,7 @@ import {
   meters
 } from "../src/components/metronome-settings";
 import {
+  prepareYamahaGrooveWave,
   yamahaGrooveWave,
   yamahaPattern
 } from "../src/components/yamaha-groove";
@@ -139,6 +140,7 @@ test("6/8 rock plays six eighths with kick on one and backbeat on four", () => {
 });
 
 test.each([
+  ["2/2", 2, 16],
   ["2/4", 2, 8],
   ["3/4", 3, 12],
   // The recorded 4/4 rock loop spans two bars.
@@ -157,11 +159,19 @@ test.each([
       ...defaultMetronome,
       bpm: 120,
       sound: "drums",
-      meter
+      meter: meter === "2/2" ? "4/4" : meter
     } as const;
     try {
       jest.clearAllMocks();
-      playMetronomePulse(settings, 0, beats, voice);
+      playMetronomePulse(
+        settings,
+        0,
+        beats,
+        voice,
+        metronomeBeatMs({ ...settings, meter }),
+        0,
+        meter
+      );
       const [wave] = jest.mocked(performanceAudio.startDrumGroove).mock
         .calls[0];
       const bytes = toByteArray(wave);
@@ -234,6 +244,58 @@ test("the longest adapted phrase fits the native audio limit at minimum tempo", 
   expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeCloseTo(96);
 });
 
+test("starting drums at a score position preserves the phase of audio and drum lights", () => {
+  performanceAudio.drumGrooveLoopSupported = true;
+  const voice = { onDrumHit: jest.fn() };
+  const settings = { ...defaultMetronome, sound: "drums", bpm: 120 } as const;
+  try {
+    jest.clearAllMocks();
+    playMetronomePulse(settings, 3, 6, voice, 250, 0, "6/8");
+    const [wave] = jest.mocked(performanceAudio.startDrumGroove).mock.lastCall!;
+    const standard = toByteArray(
+      yamahaGrooveWave("original", 250, false, undefined, "6/8")
+    );
+    const restarted = toByteArray(wave);
+    const split = 44 + Math.round(3 * 0.25 * 22050) * 4;
+    expect(restarted.length).toBe(standard.length);
+    const expected = Buffer.concat([
+      standard.subarray(split),
+      standard.subarray(44, split)
+    ]);
+    expect(Buffer.from(restarted.subarray(44)).equals(expected)).toBe(true);
+    expect(voice.onDrumHit).toHaveBeenCalledWith(3, "beat", 2);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+  }
+});
+
+test("interruptible drum rendering matches the synchronous waveform and honors cancellation", async () => {
+  const original = yamahaGrooveWave("2", 400, false, undefined, "6/8");
+  yamahaGrooveWave("original", 300, false);
+  const controller = new AbortController();
+  const rendering = prepareYamahaGrooveWave(
+    controller.signal,
+    "2",
+    400,
+    false,
+    undefined,
+    "6/8"
+  );
+  await expect(rendering).resolves.toBe(original);
+  const aborted = new AbortController();
+  const stale = prepareYamahaGrooveWave(
+    aborted.signal,
+    "1",
+    1000,
+    false,
+    undefined,
+    "12/8"
+  );
+  aborted.abort();
+  await expect(stale).rejects.toHaveProperty("name", "AbortError");
+});
+
 test("every adapted groove keeps its eighth-note cymbal pulse", () => {
   for (const meter of meters.filter((meter) => meter !== "4/4")) {
     const spacing = meter.endsWith("/8") ? 1 : 0.5;
@@ -278,6 +340,7 @@ test.each([
 );
 
 test.each([
+  ["2/2", [0], [1]],
   ["2/4", [0], [1]],
   ["3/4", [0], [1]],
   ["5/4", [0, 3], [2, 4]],
@@ -350,7 +413,7 @@ test.each(drumGrooves)(
   }
 );
 
-test("older audio bridges play a full Yamaha phrase without restarting on subdivisions", () => {
+test("older audio bridges play the remaining phrase and restart at its real loop boundary", () => {
   jest.useFakeTimers();
   const voice = {};
   const settings = {
@@ -362,7 +425,7 @@ test("older audio bridges play a full Yamaha phrase without restarting on subdiv
     jest.clearAllMocks();
     playMetronomePulse(settings, 4, 4, voice, 500);
     expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
-      "metronome:wood:yamaha-loop:3:500:false:0:4:0",
+      "metronome:wood:yamaha-loop:3:500:false:4:4:0",
       6,
       settings.volume,
       0
@@ -376,18 +439,18 @@ test("older audio bridges play a full Yamaha phrase without restarting on subdiv
       bytes.byteOffset,
       bytes.byteLength
     );
-    expect(header.getUint32(40, true)).toBe(16 * 0.5 * 22050 * 4);
-    playMetronomePulse(settings, 19, 4, voice, 500);
+    expect(header.getUint32(40, true)).toBe(12 * 0.5 * 22050 * 4);
+    playMetronomePulse(settings, 15, 4, voice, 500);
     expect(
       jest.mocked(performanceAudio.dynamicGuitarString).mock.lastCall?.[0]
-    ).toBe("metronome:wood:yamaha-loop:3:500:false:0:4:0");
+    ).toBe("metronome:wood:yamaha-loop:3:500:false:4:4:0");
     expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
-    playMetronomePulse(settings, 20, 4, voice, 500);
+    playMetronomePulse(settings, 16, 4, voice, 500);
     expect(
       jest.mocked(performanceAudio.dynamicGuitarString).mock.lastCall?.[0]
     ).toBe("metronome:wood:yamaha-loop:3:500:false:0:4:0");
     expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(2);
-    playMetronomePulse({ ...settings, volume: 0.5 }, 21, 4, voice, 500);
+    playMetronomePulse({ ...settings, volume: 0.5 }, 17, 4, voice, 500);
     const [, suffix] = jest.mocked(performanceAudio.prepareGuitar).mock
       .lastCall!;
     const remaining = toByteArray(suffix);
@@ -481,6 +544,37 @@ test("wood and vibration use the dedicated voice alongside all six guitar string
   stopMetronomeSounds(voice);
   expect(performanceAudio.stopGuitarString).toHaveBeenCalledTimes(1);
   expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(6);
+});
+
+test("switching the native drum loop to a click cancels pending kit lights", () => {
+  jest.useFakeTimers();
+  performanceAudio.drumGrooveLoopSupported = true;
+  const voice = { standalone: true, onDrumHit: jest.fn() };
+  const drums = { ...defaultMetronome, sound: "drums" } as const;
+  try {
+    jest.clearAllMocks();
+    playMetronomePulse(drums, 0, 4, voice, 750);
+    jest.advanceTimersByTime(375);
+    expect(voice.onDrumHit).toHaveBeenCalledWith(
+      0,
+      "offbeat",
+      expect.any(Number)
+    );
+
+    playMetronomePulse(drums, 1, 4, voice, 750);
+    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    voice.onDrumHit.mockClear();
+    playMetronomePulse({ ...drums, sound: "click" }, 1, 4, voice, 750);
+    jest.advanceTimersByTime(750);
+    expect(voice.onDrumHit).not.toHaveBeenCalled();
+    expect(performanceAudio.stopDrumGroove).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  }
 });
 
 test("leaving an old transport does not stop the new transport's pulse", () => {
@@ -814,6 +908,34 @@ describe("free-play guitar metronome", () => {
       expect(play).toHaveBeenCalledTimes(4);
     }
   );
+
+  test("replacing a fallback clock on the same guitar invalidates the old stop callback", () => {
+    performanceAudio.guitarClickSupported = false;
+    const stopOld = startFreePlayMetronome(
+      defaultMetronome,
+      4,
+      500,
+      0,
+      true,
+      voice,
+      Date.now
+    );
+    const stopNew = startFreePlayMetronome(
+      defaultMetronome,
+      4,
+      500,
+      0,
+      false,
+      voice,
+      Date.now
+    );
+    stopOld();
+    jest.advanceTimersByTime(500);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(2);
+    stopNew();
+    jest.advanceTimersByTime(500);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(2);
+  });
 
   test("a late native startup failure cannot revive a stopped clock after restarting on the same guitar", async () => {
     let finishStart!: (ready: boolean) => void;

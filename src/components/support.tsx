@@ -45,11 +45,23 @@ const purchaseKey = (purchase: Purchase) =>
     : purchase.id;
 
 export default function Support() {
-  const { t } = useTranslation();
   const visible = useSupport((state) => state.visible);
+  const [opened, setOpened] = useState(visible);
+  useEffect(() => {
+    if (visible) setOpened(true);
+  }, [visible]);
+  // Android dev APKs may be sideloaded without a working Play Billing service.
+  // Keep the session mounted after opening so in-flight payments can finish.
+  if (__DEV__ && Platform.OS === "android" && !visible && !opened) return null;
+  return <SupportSession visible={visible} />;
+}
+
+function SupportSession({ visible }: { visible: boolean }) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("SupportUnavailable");
+  const [storeChecked, setStoreChecked] = useState(false);
   const processing = useRef(new Map<string, Promise<void>>());
   const completed = useRef(new Set<string>());
   const unfinished = useRef(new Map<string, Purchase>());
@@ -58,6 +70,7 @@ export default function Support() {
   const deferred = useRef(false);
   const pendingPurchases = useRef(new Set<string>());
   const refreshOperation = useRef<Promise<boolean> | null>(null);
+  const previouslyConnected = useRef(false);
   const updateState = useCallback((message?: string) => {
     setBusy(
       refreshing.current > 0 ||
@@ -124,6 +137,7 @@ export default function Support() {
     if (refreshOperation.current) return refreshOperation.current;
     const task = (async () => {
       refreshing.current++;
+      setStoreChecked(false);
       updateState();
       setStatus("SupportLoading");
       try {
@@ -158,6 +172,7 @@ export default function Support() {
           ...processing.current.values(),
           ...purchases.map(complete)
         ]);
+        setStoreChecked(true);
         setStatus((current) =>
           current === "SupportLoading" ? "SupportUnavailable" : current
         );
@@ -176,7 +191,9 @@ export default function Support() {
     return task;
   }, [connected, reconnect, fetchProducts, complete, updateState]);
   useEffect(() => {
-    if (connected) void refresh();
+    if (!connected) return;
+    previouslyConnected.current = true;
+    void refresh();
   }, [connected, refresh]);
   useEffect(() => {
     if (visible) void refresh();
@@ -184,11 +201,20 @@ export default function Support() {
   useEffect(() => {
     let previous = AppState.currentState;
     const listener = AppState.addEventListener("change", (next) => {
-      if (next === "active" && previous !== "active") void refresh();
+      if (
+        next === "active" &&
+        previous !== "active" &&
+        (visible ||
+          previouslyConnected.current ||
+          deferred.current ||
+          pendingPurchases.current.size > 0 ||
+          unfinished.current.size > 0)
+      )
+        void refresh();
       previous = next;
     });
     return () => listener.remove();
-  }, [refresh]);
+  }, [refresh, visible]);
   const retry = async () => {
     const checked = await refresh();
     if (
@@ -206,6 +232,7 @@ export default function Support() {
   const purchase = async (productId: string) => {
     if (
       busy ||
+      !storeChecked ||
       pending ||
       requesting.current ||
       refreshing.current ||
@@ -241,7 +268,9 @@ export default function Support() {
   };
   const { height } = useWindowDimensions();
   const feedback =
-    availableProducts.length && status === "SupportUnavailable" ? "" : status;
+    storeChecked && availableProducts.length && status === "SupportUnavailable"
+      ? ""
+      : status;
   const message = feedback || (busy || pending ? "SupportPending" : "");
   if (!visible) return null;
   return (
@@ -266,7 +295,7 @@ export default function Support() {
             label={product.displayPrice}
             accessibilityLabel={`${t("SupportDeveloper")} · ${product.displayPrice}`}
             style={supportStyles.amount}
-            disabled={busy || pending || !connected}
+            disabled={busy || pending || !connected || !storeChecked}
             onPress={() => void purchase(product.id)}
           />
         ))}
@@ -274,6 +303,7 @@ export default function Support() {
       {!!message && <Text style={styles.glassText}>{t(message)}</Text>}
       {!busy &&
         (!availableProducts.length ||
+          !storeChecked ||
           !connected ||
           pending ||
           ["SupportError", "SupportFinishError"].includes(status)) && (
@@ -307,3 +337,4 @@ const supportStyles = StyleSheet.create({
     height: 168
   }
 });
+/* global __DEV__ */

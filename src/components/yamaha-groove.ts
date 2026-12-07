@@ -1,8 +1,9 @@
 import { fromByteArray } from "base64-js";
 import { decodeAudioAsset } from "./audio-asset-codec";
+import { finishParser, finishParserAsync } from "./cooperative-work";
 import hits from "../../assets/metronome/yamaha-kit-hits.json";
 import patterns from "../../assets/metronome/yamaha-groove-events.json";
-import type { MetronomeSettings } from "./metronome-settings";
+import type { MetronomeSettings, PlaybackMeter } from "./metronome-settings";
 
 type Instrument = keyof typeof hits;
 type Groove = MetronomeSettings["groove"];
@@ -31,10 +32,10 @@ let lastLoop:
     }
   | undefined;
 
-const meterAccents: Record<
-  MetronomeSettings["meter"],
-  { kick: readonly number[]; snare: readonly number[] }
+const meterAccents: Partial<
+  Record<PlaybackMeter, { kick: readonly number[]; snare: readonly number[] }>
 > = {
+  "2/2": { kick: [0], snare: [1] },
   "2/4": { kick: [0], snare: [1] },
   "3/4": { kick: [0], snare: [1] },
   "4/4": { kick: [0, 2], snare: [1, 3] },
@@ -79,7 +80,7 @@ function fillEighthCymbals(
 
 export function yamahaPattern(
   groove: Groove,
-  meter: MetronomeSettings["meter"] = "4/4",
+  meter: PlaybackMeter = "4/4",
   beats = Number(meter.split("/")[0])
 ): Pattern {
   const original = patterns[groove] as Pattern;
@@ -87,12 +88,10 @@ export function yamahaPattern(
   const timekeepingHit =
     original.hits.find((hit) => hit[1] === "hat" || hit[1] === "hatOpen") ??
     original.hits.find((hit) => hit[1] === "cymbal");
-  const eighthMeter = meter.endsWith("/8");
-  const spacing = eighthMeter ? 1 : 0.5;
-  const accents =
-    Number(meter.split("/")[0]) === beats
-      ? meterAccents[meter]
-      : { kick: [0], snare: beats > 1 ? [beats - 1] : [] };
+  const spacing = Number(meter.split("/")[1]) / 8;
+  const accents = (Number(meter.split("/")[0]) === beats
+    ? meterAccents[meter]
+    : undefined) ?? { kick: [0], snare: beats > 1 ? [beats - 1] : [] };
   const quarterPerBar = 4;
   const bars = original.beats / quarterPerBar;
   const hits: Hit[] = [];
@@ -165,14 +164,15 @@ function stereoHit(instrument: Instrument) {
   return result;
 }
 
-export function yamahaGrooveWave(
+function* renderYamahaGroove(
   groove: Groove,
   beatMs: number,
   guitarMix: boolean,
   legacy?: LegacyPlayback,
-  meter: MetronomeSettings["meter"] = "4/4",
-  beats = Number(meter.split("/")[0])
-) {
+  meter: PlaybackMeter = "4/4",
+  beats = Number(meter.split("/")[0]),
+  loopOffset = 0
+): Generator<void, string> {
   const meterKey = `${meter}:${beats}`;
   const pattern = yamahaPattern(groove, meter, beats);
   const seconds = (pattern.beats * beatMs) / 1000;
@@ -181,7 +181,7 @@ export function yamahaGrooveWave(
   const frames = Math.round(seconds * outputRate);
   const playbackKey = legacy
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
-    : "";
+    : String(loopOffset);
   if (
     lastLoop?.groove === groove &&
     lastLoop.meterKey === meterKey &&
@@ -217,6 +217,7 @@ export function yamahaGrooveWave(
           (pcm[left * 2 + 1] * (1 - part) + pcm[right * 2 + 1] * part) * gain;
       }
     }
+    yield;
   }
   if (guitarMix) {
     const markerFrames = Math.round(outputRate * 0.018);
@@ -234,11 +235,17 @@ export function yamahaGrooveWave(
         mix[offset] += level;
         mix[offset + 1] += level;
       }
+      yield;
     }
   }
   // Wrap reverb and cymbal tails into the next cycle rather than cutting them at the seam.
   let peak = 32767;
-  for (let i = 0; i < mix.length; i++) peak = Math.max(peak, Math.abs(mix[i]));
+  const samplesPerChunk = 16384;
+  for (let start = 0; start < mix.length; start += samplesPerChunk) {
+    const end = Math.min(mix.length, start + samplesPerChunk);
+    for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(mix[i]));
+    yield;
+  }
   const scale = 32767 / peak;
   const firstFrame = Math.round(
     ((legacy?.offset ?? 0) * frames) / pattern.beats
@@ -258,7 +265,10 @@ export function yamahaGrooveWave(
   wav.setUint16(34, 16, true);
   wav.setUint32(40, bytes.length - 44, true);
   let index = 44;
-  for (let beat = legacy?.offset ?? 0; beat < pattern.beats; beat++) {
+  const firstBeat = legacy?.offset ?? loopOffset;
+  const lastBeat = legacy ? pattern.beats : firstBeat + pattern.beats;
+  for (let step = firstBeat; step < lastBeat; step++) {
+    const beat = step % pattern.beats;
     const start = Math.round((beat * frames) / pattern.beats) * 2;
     const end = Math.round(((beat + 1) * frames) / pattern.beats) * 2;
     const accentGain =
@@ -266,12 +276,23 @@ export function yamahaGrooveWave(
       (beat - legacy.offset + legacy.barPhase) % legacy.beatsPerBar !== 0
         ? 0.85
         : 1;
-    for (let i = start; i < end; i++) {
-      wav.setInt16(index, Math.round(mix[i] * scale * accentGain), true);
-      index += 2;
+    for (let chunk = start; chunk < end; chunk += samplesPerChunk) {
+      const limit = Math.min(end, chunk + samplesPerChunk);
+      for (let i = chunk; i < limit; i++) {
+        wav.setInt16(index, Math.round(mix[i] * scale * accentGain), true);
+        index += 2;
+      }
+      yield;
     }
   }
-  const wave = fromByteArray(bytes);
+  // Non-final chunks must end on complete base64 groups.
+  const encoded: string[] = [];
+  const bytesPerChunk = 49152;
+  for (let start = 0; start < bytes.length; start += bytesPerChunk) {
+    encoded.push(fromByteArray(bytes.subarray(start, start + bytesPerChunk)));
+    yield;
+  }
+  const wave = encoded.join("");
   lastLoop = {
     groove,
     meterKey,
@@ -282,6 +303,19 @@ export function yamahaGrooveWave(
     wave
   };
   return wave;
+}
+
+export function yamahaGrooveWave(
+  ...args: Parameters<typeof renderYamahaGroove>
+) {
+  return finishParser(renderYamahaGroove(...args));
+}
+
+export function prepareYamahaGrooveWave(
+  signal: AbortSignal,
+  ...args: Parameters<typeof renderYamahaGroove>
+) {
+  return finishParserAsync(renderYamahaGroove(...args), signal);
 }
 
 export function yamahaHitMask(instrument: Instrument) {

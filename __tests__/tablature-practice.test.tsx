@@ -419,6 +419,27 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
   expect(button("TabCountInBetweenLoops").props.disabled).toBe(true);
 });
 
+test("practice follows a new row without restarting scroll at each bar inside it", async () => {
+  jest.mocked(useWindowDimensions).mockReturnValue({
+    width: 844,
+    height: 390,
+    scale: 1,
+    fontScale: 1
+  });
+  const transport = mockTransport({ status: "playing", tick: 0 });
+  await mount(transport);
+  await act(async () => screen!.root.findByType(FlatList).props.onLayout());
+  followScroll.mockClear();
+  await update({ ...transport, tick: 96 });
+  expect(followScroll).not.toHaveBeenCalled();
+  expect(screen!.root.findAllByType(TablatureBar)[0].props.smoothPlayback).toBe(
+    true
+  );
+  await update({ ...transport, tick: 384 });
+  expect(followScroll).toHaveBeenCalledTimes(1);
+  expect(followScroll.mock.lastCall?.[0]).toMatchObject({ index: 1 });
+});
+
 test("landscape packs compact bars into systems and follows the final system", async () => {
   jest
     .mocked(useWindowDimensions)

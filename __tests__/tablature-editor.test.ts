@@ -12,6 +12,7 @@ import {
   deleteTabSelection,
   pasteTabSelection,
   copyTabBar,
+  copyTabBars,
   deleteTabBar,
   durationLabel,
   durationTicks,
@@ -137,6 +138,82 @@ test("deleting bars keeps later timing relative and leaves one empty bar at mini
   ).toEqual(emptyTablature());
 });
 
+test("copying late bars and selections only reads nearby notes and overlapping rests", () => {
+  const notes = Array.from({ length: 4096 }, (_, index) => ({
+    string: 0,
+    fret: 2,
+    tick: index * 2,
+    duration: 1
+  }));
+  let reads = 0;
+  const tab = {
+    ...emptyTablature(),
+    notes: new Proxy(notes, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      }
+    }),
+    rests: [{ tick: 8158, duration: 2 }]
+  };
+  const copied = copyTabBars(tab, 85, 85);
+  const selection = copyTabSelection(tab, 8160, 8192);
+  expect(copied.notes).toHaveLength(16);
+  expect(selection.notes).toEqual(copied.notes);
+  expect(copied.rests).toEqual([]);
+  expect(copyTabSelection(tab, 8159, 8162).rests).toEqual([
+    { tick: 0, duration: 1 }
+  ]);
+  expect(reads).toBeLessThan(200);
+});
+
+test("bar insert and paste truncate an earlier empty position at the edit boundary", () => {
+  const empty = { string: 1, tick: 84, duration: 36 };
+  const tab = score({ barCount: 3, emptyPositions: [empty] });
+  const source = score({
+    notes: [{ string: 1, tick: 0, fret: 2, duration: 24 }]
+  });
+  const clipboard = copyTabBar(source, 0);
+  const expected = [{ ...empty, duration: 12 }];
+  expect(insertTabBar(tab, 1, clipboard).tab?.emptyPositions).toEqual(expected);
+  expect(pasteTabBar(tab, 1, clipboard).tab?.emptyPositions).toEqual(expected);
+});
+
+test("pasting several bars retains chord labels and empty positions on the copied timeline", () => {
+  const tab = score({
+    barCount: 5,
+    chords: [
+      { tick: 0, name: "Am" },
+      { tick: 105, name: "C" },
+      { tick: 205, name: "D" },
+      { tick: 400, name: "G" }
+    ],
+    emptyPositions: [
+      { tick: 98, string: 2, duration: 6 },
+      { tick: 207, string: 1, duration: 6 }
+    ]
+  });
+  const pasted = pasteTabBar(tab, 2, copyTabBars(tab, 0, 1)).tab!;
+  expect(pasted.chords).toEqual([
+    { tick: 0, name: "Am" },
+    { tick: 105, name: "C" },
+    { tick: 192, name: "Am" },
+    { tick: 297, name: "C" },
+    { tick: 400, name: "G" }
+  ]);
+  expect(pasted.emptyPositions).toEqual([
+    { tick: 98, string: 2, duration: 6 },
+    { tick: 290, string: 2, duration: 6 }
+  ]);
+  const duplicate = insertTabBar(tab, 2, copyTabBar(tab, 1)).tab!;
+  expect(duplicate.chords).toContainEqual({ tick: 201, name: "C" });
+  expect(duplicate.emptyPositions).toContainEqual({
+    tick: 194,
+    string: 2,
+    duration: 6
+  });
+});
+
 test("pasting replaces only the chosen bar without shifting subsequent attacks", () => {
   const tab = score({
     barCount: 3,
@@ -193,9 +270,9 @@ test("combined note and rest capacity reports a limit without changing the sourc
     "TabEditLimit"
   );
   expect(tab.notes).toHaveLength(TAB_MAX_NOTES);
-  expect(insertTabBar(score({ barCount: TAB_MAX_BARS }), TAB_MAX_BARS).error).toBe(
-    "TabEditLimit"
-  );
+  expect(
+    insertTabBar(score({ barCount: TAB_MAX_BARS }), TAB_MAX_BARS).error
+  ).toBe("TabEditLimit");
 });
 
 test("duplet and triplet durations fit their distinct rhythmic ratios", () => {
@@ -275,9 +352,9 @@ test("a tied string cannot hide overflow from a different string in the same cho
     ]
   });
   expect(tabBarCoverage(tab, 0).overflow).toBe(true);
-  expect(
-    tabBarCoverage({ ...tab, notes: [tab.notes[0]] }, 0).overflow
-  ).toBe(false);
+  expect(tabBarCoverage({ ...tab, notes: [tab.notes[0]] }, 0).overflow).toBe(
+    false
+  );
 });
 
 test("deleting a chord pitch retains the other strings and adds no global rest", () => {
@@ -387,7 +464,9 @@ test("conflicting or oversized paste is atomic and leaves the original score unc
   const before = JSON.stringify(tab),
     copied = copyTabSelection(tab, 0, 24);
   expect(pasteTabSelection(tab, 0, copied).error).toBe("TabNoteCollision");
-  expect(pasteTabSelection(tab, TAB_MAX_BARS * 96, copied).error).toBe("TabEditLimit");
+  expect(pasteTabSelection(tab, TAB_MAX_BARS * 96, copied).error).toBe(
+    "TabEditLimit"
+  );
   expect(JSON.stringify(tab)).toBe(before);
 });
 
@@ -435,7 +514,9 @@ test("fractional range deletion does not insert an unplayable zero-length rest",
   }).tab!;
   expect(deleted.notes).toEqual([tab.notes[0]]);
   expect(deleted.rests).toEqual([]);
-  expect(deleted.emptyPositions).toEqual([{ string: 2, tick: 48, duration: 9.6 }]);
+  expect(deleted.emptyPositions).toEqual([
+    { string: 2, tick: 48, duration: 9.6 }
+  ]);
 });
 
 test("dotted sustains reject new attacks inside their duration on the same string", () => {
@@ -444,9 +525,11 @@ test("dotted sustains reject new attacks inside their duration on the same strin
   const attack = { string: 5, fret: 5, tick: 24, duration: 12 };
   expect(putTabNote(tab, attack).error).toBe("TabNoteCollision");
   expect(putTabNote(tab, { ...attack, tick: 36 }).tab?.notes).toEqual([
-    dotted, { ...attack, tick: 36 }
+    dotted,
+    { ...attack, tick: 36 }
   ]);
   expect(putTabNote(tab, { ...attack, string: 4 }).tab?.notes).toEqual([
-    dotted, { ...attack, string: 4 }
+    dotted,
+    { ...attack, string: 4 }
   ]);
 });

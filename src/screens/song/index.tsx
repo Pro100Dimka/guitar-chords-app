@@ -10,7 +10,9 @@ import {
   AppState,
   Animated,
   FlatList,
+  VirtualizedList,
   Modal,
+  PixelRatio,
   Platform,
   ScrollView,
   type ScrollViewProps,
@@ -72,12 +74,18 @@ import { db } from "../../components/database";
 import {
   TAB_TICKS_PER_BEAT,
   tabBarTicks,
+  tabEventOffset,
   tablatureLength,
   isTablaturePreview
 } from "../../components/tablature";
-import { TablatureBar, tablatureRows } from "../play/tablature-panel";
-import { type PositionSource } from "../play/use-tablature";
+import { TablatureBar } from "../play/tablature-panel";
+import { indexStaffRows, type StaffRow } from "../play/tablature-rows";
+import {
+  useTablaturePosition,
+  type PositionSource
+} from "../play/use-tablature";
 import SongTabStrip from "./tab-strip";
+import { useListJump } from "../../components/use-list-jump";
 import {
   compactStackedChords,
   wrapSongLines
@@ -104,7 +112,11 @@ const SongDetail: React.FC = () => {
   const deletedSong = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [accompaniment, setAccompaniment] = useState(false);
-  const [playbackStart, setPlaybackStart] = useState({ index: 0, request: 0 });
+  const [playbackStart, setPlaybackStart] = useState<{
+    index: number;
+    request: number;
+    tick?: number;
+  }>({ index: 0, request: 0 });
   const [tabPlayback, setTabPlayback] = useState<PositionSource>();
   const [showScrollCursor, setShowScrollCursor] = useState(false);
   const scrollCursor = useRef({
@@ -136,6 +148,10 @@ const SongDetail: React.FC = () => {
     (state) => state.songs[songId] ?? defaultSongPreferences
   );
   const updateSong = usePreferences((state) => state.updateSong);
+  const [verifiedTabPreview, setVerifiedTabPreview] = useState<{
+    song: ISong;
+    tab: NonNullable<typeof preferences.tablature>;
+  }>();
   const scrollScoreEnd = useMemo(
     () =>
       preferences.tablature?.notes.length
@@ -147,10 +163,12 @@ const SongDetail: React.FC = () => {
     () =>
       preferences.tablature &&
       song &&
-      isTablaturePreview(song.content, preferences.tablature)
+      ((verifiedTabPreview?.song === song &&
+        verifiedTabPreview.tab === preferences.tablature) ||
+        isTablaturePreview(song.content, preferences.tablature))
         ? preferences.tablature
         : null,
-    [preferences.tablature, song]
+    [preferences.tablature, song, verifiedTabPreview]
   );
   const scoreWidth = screenWidth - insets.left - insets.right - 40;
   const scoreBarTicks = savedTabPreview ? tabBarTicks(savedTabPreview) : 0;
@@ -162,18 +180,30 @@ const SongDetail: React.FC = () => {
   const savedTabRows = useMemo(
     () =>
       savedTabPreview
-        ? tablatureRows(
+        ? indexStaffRows(
             savedTabPreview,
             screenWidth - insets.left - insets.right - 24
           )
-        : [],
+        : null,
     [savedTabPreview, screenWidth, insets.left, insets.right]
   );
   const scroll = useRef<ScrollView>(null);
   const list = useRef<FlatList>(null);
+  const scoreList = useRef<VirtualizedList<StaffRow>>(null);
+  const followBlockedUntil = useRef(0);
+  const getReadingList = useCallback(
+    () => scoreList.current ?? list.current,
+    []
+  );
+  const {
+    scroll: jumpToRow,
+    cancel: cancelRowJump,
+    onScrollToIndexFailed
+  } = useListJump(getReadingList);
   const scrollTo = useCallback((position: number) => {
-    if (list.current)
-      list.current.scrollToOffset({ offset: position, animated: false });
+    const virtualList = scoreList.current ?? list.current;
+    if (virtualList)
+      virtualList.scrollToOffset({ offset: position, animated: false });
     else scroll.current?.scrollTo({ y: position, animated: false });
   }, []);
   const metrics = useRef({
@@ -187,6 +217,7 @@ const SongDetail: React.FC = () => {
   const hasSong = !loading && song?.id === songId;
   const stopAccompaniment = useCallback(() => setAccompaniment(false), []);
   useEffect(() => {
+    if (!focused) setPlaying(false);
     if (!focused || tuner || tools || chord || isEdit || loading)
       setAccompaniment(false);
   }, [focused, tuner, tools, chord, isEdit, loading]);
@@ -247,6 +278,19 @@ const SongDetail: React.FC = () => {
               return;
             }
             const saved = usePreferences.getState().songs[songId];
+            if (
+              saved?.tablature &&
+              isTablaturePreview(found.content ?? "", saved.tablature)
+            ) {
+              setVerifiedTabPreview({
+                song: found,
+                tab: saved.tablature
+              });
+              setSong(found);
+              updateSong(songId, { opened: Date.now() });
+              setLoading(false);
+              return;
+            }
             const arrangement = matchedSongArrangement(
               found.title,
               found.band_name ?? ""
@@ -418,7 +462,12 @@ const SongDetail: React.FC = () => {
       return;
     let frame: number;
     let previous = 0;
+    let position: number | undefined;
+    let sentOffset: number | undefined;
+    const pixel = 1 / PixelRatio.get();
     const tick = (time: number) => {
+      // A drag can start before React commits the stopped playback state.
+      if (followBlockedUntil.current === Infinity) return;
       const bounds = metrics.current;
       if (!bounds.restored) {
         previous = 0;
@@ -427,29 +476,36 @@ const SongDetail: React.FC = () => {
       }
       const end = Math.max(0, bounds.content - bounds.viewport);
       const elapsed = previous ? Math.min(time - previous, 100) / 1000 : 0;
-      if (elapsed)
-        bounds.position = Math.min(
-          end,
-          bounds.position + elapsed * preferences.speed
-        );
+      position = Math.min(
+        end,
+        (position ?? bounds.position) + elapsed * preferences.speed
+      );
       previous = time;
-      scrollTo(bounds.position);
+      if (
+        sentOffset === undefined ||
+        Math.abs(position - sentOffset) >= pixel ||
+        (position === end && position !== sentOffset)
+      ) {
+        sentOffset = position;
+        bounds.position = position;
+        scrollTo(position);
+      }
       const silentTabs = showScrollCursor && scrollScoreEnd > 0;
       const lastTick = Math.max(0, scrollScoreEnd - 1 / 960);
       if (silentTabs) {
-        const position =
+        const scorePosition =
           end > 0
-            ? (bounds.position / end) * scrollScoreEnd
+            ? (position / end) * scrollScoreEnd
             : scrollCursor.tick +
               (elapsed * preferences.tempo * TAB_TICKS_PER_BEAT) / 60;
-        const next = Math.min(lastTick, position);
+        const next = Math.min(lastTick, scorePosition);
         if (next !== scrollCursor.tick) {
           scrollCursor.tick = next;
           scrollCursor.listeners.forEach((listener) => listener());
         }
       }
       if (
-        bounds.position >= end &&
+        position >= end &&
         (end > 0 || !silentTabs || scrollCursor.tick >= lastTick)
       ) {
         setPlaying(false);
@@ -486,11 +542,13 @@ const SongDetail: React.FC = () => {
         bounds.target,
         Math.max(0, bounds.content - bounds.viewport)
       );
-      bounds.restored = !content.virtualized || bounds.target === 0;
+      bounds.restored =
+        (!savedTabRows && !content.virtualized) || bounds.target === 0;
       scrollTo(bounds.position);
     }
   };
   const startScrolling = () => {
+    followBlockedUntil.current = 0;
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
     if (bounds.restored && end > 0 && bounds.position >= end - 1) {
@@ -500,47 +558,44 @@ const SongDetail: React.FC = () => {
     setPlaying(true);
   };
   const startSilentScrolling = () => {
+    startScrolling();
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
-    if (
-      !showScrollCursor ||
-      (end > 0 && bounds.position >= end - 1) ||
-      scrollCursor.tick >= scrollScoreEnd - 1 / 960
-    ) {
-      scrollCursor.tick = 0;
+    const lastTick = Math.max(0, scrollScoreEnd - 1 / 960);
+    const tick =
+      end > 0
+        ? Math.min(lastTick, (bounds.position / end) * scrollScoreEnd)
+        : !showScrollCursor || scrollCursor.tick >= lastTick
+          ? 0
+          : scrollCursor.tick;
+    if (tick !== scrollCursor.tick) {
+      scrollCursor.tick = tick;
+      scrollCursor.listeners.forEach((listener) => listener());
     }
     setAccompaniment(false);
     setShowScrollCursor(true);
-    startScrolling();
   };
   const openTools = () => {
     setPlaying(false);
     setTools("reading");
   };
+  const textScore =
+    preferences.accompaniment === "pattern" ? undefined : preferences.tablature;
+  const textScoreEnd = textScore ? scrollScoreEnd : 0;
+  const { strum, rhythmSections } = preferences;
+  const songText = song?.content ?? "";
+  const timedText = useMemo(
+    () => timedSongContent(songText, textScore),
+    [songText, textScore]
+  );
+  const semitones = preferences.transpose - preferences.capo;
   const display = useMemo(
-    () =>
-      createSongEditorState(
-        transposeSong(
-          timedSongContent(
-            song?.content ?? "",
-            preferences.accompaniment === "pattern"
-              ? undefined
-              : preferences.tablature
-          ),
-          preferences.transpose - preferences.capo
-        )
-      ),
-    [
-      song?.content,
-      preferences.transpose,
-      preferences.capo,
-      preferences.accompaniment,
-      preferences.tablature
-    ]
+    () => createSongEditorState(transposeSong(timedText, semitones)),
+    [timedText, semitones]
   );
   const playbackLines = useMemo(
-    () => songPlaybackLines(display.text),
-    [display.text]
+    () => (savedTabPreview ? [] : songPlaybackLines(display.text)),
+    [display.text, savedTabPreview]
   );
   const playbackRanges = useMemo(
     () => indexRanges(playbackLines),
@@ -564,40 +619,38 @@ const SongDetail: React.FC = () => {
     [playbackLines, playbackRanges, playhead]
   );
   const startAccompaniment = useCallback(
-    (index = 0) => {
-      const score =
-        preferences.accompaniment === "pattern"
-          ? undefined
-          : preferences.tablature;
+    (index = 0, tick?: number) => {
       if (
-        !score?.notes.length &&
-        !preferences.strum &&
-        !Object.values(preferences.rhythmSections).some(
-          (section) => section.strum
-        )
+        !textScore?.notes.length &&
+        !strum &&
+        !Object.values(rhythmSections).some((section) => section.strum)
       ) {
         setTools("rhythm");
         return;
       }
       if (
-        score?.notes.length &&
-        (score.chords?.length
-          ? index >= score.chords.length
-          : index * tabBarTicks(score) >= tablatureLength(score))
+        textScore?.notes.length &&
+        (tick !== undefined
+          ? tick < 0 || tick >= textScoreEnd
+          : textScore.chords?.length
+            ? index >= textScore.chords.length
+            : index * tabBarTicks(textScore) >= textScoreEnd)
       ) {
         Alert.alert(t("SongLineWithoutTabs"));
         return;
       }
       setPlaying(false);
       setShowScrollCursor(false);
+      followBlockedUntil.current = 0;
       playbackPosition(index);
       setPlaybackStart((previous) => ({
         index,
+        tick,
         request: previous.request + 1
       }));
       setAccompaniment(true);
     },
-    [preferences, playbackPosition, t]
+    [textScore, textScoreEnd, strum, rhythmSections, playbackPosition, t]
   );
   useEffect(() => {
     if (accompaniment) return;
@@ -611,21 +664,28 @@ const SongDetail: React.FC = () => {
     playbackPosition
   ]);
   const selectPlaybackLine = useCallback(
-    (index: number) => {
+    (index: number, tick?: number) => {
       setPlaying(false);
       setShowScrollCursor(false);
+      followBlockedUntil.current = 0;
       if (preferences.playOnLineSelect !== false) {
-        startAccompaniment(index);
+        startAccompaniment(index, tick);
         return;
       }
       setAccompaniment(false);
-      setPlaybackStart((previous) => ({ ...previous, index }));
+      setPlaybackStart((previous) => ({ ...previous, index, tick }));
     },
     [preferences.playOnLineSelect, startAccompaniment]
   );
   const seekScore = useCallback(
-    (tick: number) => selectPlaybackLine(Math.floor(tick / scoreBarTicks)),
-    [selectPlaybackLine, scoreBarTicks]
+    (tick: number) => {
+      const cues = savedTabPreview?.chords;
+      const index = cues?.length
+        ? Math.max(0, tabEventOffset(cues, tick + 1 / 960) - 1)
+        : Math.floor(tick / scoreBarTicks);
+      selectPlaybackLine(index, tick);
+    },
+    [savedTabPreview, selectPlaybackLine, scoreBarTicks]
   );
   const introLabel = t("LocalChordsIntro");
   const content = useMemo(() => {
@@ -751,12 +811,33 @@ const SongDetail: React.FC = () => {
       onLayout={measureBlock}
     />
   );
+  const playingScoreRow = useTablaturePosition(
+    { tick: -1, positionSource: savedTabRows ? tabPlayback : undefined },
+    (tick) => savedTabRows?.atTick(tick) ?? -1
+  );
   useEffect(() => {
+    if (
+      !focused ||
+      playingScoreRow < 0 ||
+      Date.now() < followBlockedUntil.current
+    )
+      return;
+    jumpToRow({
+      index: playingScoreRow,
+      viewPosition: 0.3,
+      animated: true
+    });
+    return cancelRowJump;
+  }, [focused, playingScoreRow, savedTabRows, jumpToRow, cancelRowJump]);
+  useEffect(() => {
+    if (!focused || savedTabRows || Date.now() < followBlockedUntil.current)
+      return;
     const index = activeBlock;
     if (index === undefined || index < 0) return;
-    if (list.current)
-      list.current.scrollToIndex({ index, viewPosition: 0.3, animated: true });
-    else {
+    if (list.current) {
+      jumpToRow({ index, viewPosition: 0.3, animated: true });
+      return cancelRowJump;
+    } else {
       const y = blockPositions.current.get(content.blocks[index][0].index);
       if (y !== undefined)
         scroll.current?.scrollTo({
@@ -764,9 +845,16 @@ const SongDetail: React.FC = () => {
           animated: true
         });
     }
-  }, [activeBlock, content.blocks]);
+  }, [
+    focused,
+    activeBlock,
+    content.blocks,
+    savedTabRows,
+    jumpToRow,
+    cancelRowJump
+  ]);
   const lastBlock = useRef(0);
-  lastBlock.current = content.blocks.length - 1;
+  lastBlock.current = (savedTabRows?.count ?? content.blocks.length) - 1;
   const viewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
       metrics.current.endVisible = viewableItems.some(
@@ -775,6 +863,14 @@ const SongDetail: React.FC = () => {
       finishRestoration();
     }
   ).current;
+  const updateScrollPosition: NonNullable<ScrollViewProps["onScroll"]> = ({
+    nativeEvent
+  }) => {
+    metrics.current.position = Math.max(0, nativeEvent.contentOffset.y);
+    if (Math.abs(metrics.current.position - metrics.current.target) < 1)
+      metrics.current.restored = true;
+    finishRestoration();
+  };
   const scrollEvents: Pick<
     ScrollViewProps,
     | "onLayout"
@@ -783,6 +879,7 @@ const SongDetail: React.FC = () => {
     | "onScroll"
     | "onScrollBeginDrag"
     | "onScrollEndDrag"
+    | "onMomentumScrollBegin"
     | "onMomentumScrollEnd"
   > = {
     onLayout: ({ nativeEvent }) => {
@@ -794,18 +891,27 @@ const SongDetail: React.FC = () => {
       restorePosition();
     },
     scrollEventThrottle: 32,
-    onScroll: ({ nativeEvent }) => {
-      metrics.current.position = Math.max(0, nativeEvent.contentOffset.y);
-      if (Math.abs(metrics.current.position - metrics.current.target) < 1)
-        metrics.current.restored = true;
-      finishRestoration();
-    },
+    onScroll: updateScrollPosition,
     onScrollBeginDrag: () => {
+      followBlockedUntil.current = Infinity;
+      cancelRowJump();
       metrics.current.restored = true;
       setPlaying(false);
     },
-    onScrollEndDrag: savePosition,
-    onMomentumScrollEnd: savePosition
+    onScrollEndDrag: (event) => {
+      followBlockedUntil.current = Date.now() + 750;
+      updateScrollPosition(event);
+      savePosition();
+    },
+    onMomentumScrollBegin: () => {
+      if (Date.now() < followBlockedUntil.current)
+        followBlockedUntil.current = Infinity;
+    },
+    onMomentumScrollEnd: (event) => {
+      followBlockedUntil.current = 0;
+      updateScrollPosition(event);
+      savePosition();
+    }
   };
   const hasReadingMetadata =
     preferences.transpose !== 0 ||
@@ -901,12 +1007,16 @@ const SongDetail: React.FC = () => {
         </>
       ) : (
         <>
-          {savedTabPreview ? (
-            <FlatList
-              ref={list}
+          {savedTabPreview && savedTabRows ? (
+            <VirtualizedList<StaffRow>
+              ref={scoreList}
               {...scrollEvents}
               contentContainerStyle={readingStyle}
               data={savedTabRows}
+              getItemCount={(rows) => rows.count}
+              getItem={(rows, index) => rows.get(index)}
+              onViewableItemsChanged={viewableItemsChanged}
+              onScrollToIndexFailed={onScrollToIndexFailed}
               keyExtractor={(row) => `${row.bar}:${row.start}`}
               initialNumToRender={4}
               maxToRenderPerBatch={4}
@@ -923,11 +1033,12 @@ const SongDetail: React.FC = () => {
                   toTick={item.end}
                   readOnly
                   notation
-                  tick={-1}
+                  tick={playbackStart.tick ?? -1}
                   positionSource={
-                    showScrollCursor ? scrollPositionSource : undefined
+                    tabPlayback ??
+                    (showScrollCursor ? scrollPositionSource : undefined)
                   }
-                  smoothPlayback={showScrollCursor}
+                  smoothPlayback={!!tabPlayback || showScrollCursor}
                   onSeek={seekScore}
                 />
               )}
@@ -937,6 +1048,7 @@ const SongDetail: React.FC = () => {
               ref={list}
               {...scrollEvents}
               data={content.blocks}
+              onScrollToIndexFailed={onScrollToIndexFailed}
               onViewableItemsChanged={viewableItemsChanged}
               keyExtractor={(block) => String(block[0].index)}
               renderItem={({ item, index }) => renderBlock(item, index)}
@@ -997,7 +1109,7 @@ const SongDetail: React.FC = () => {
                   setAccompaniment(false);
                   return;
                 }
-                startAccompaniment(playbackStart.index);
+                startAccompaniment(playbackStart.index, playbackStart.tick);
               }}
             />
             <Action
@@ -1042,6 +1154,7 @@ const SongDetail: React.FC = () => {
               content={song.content}
               value={preferences}
               startIndex={playbackStart.index}
+              startTick={playbackStart.tick}
               onPosition={playbackPosition}
               onStopped={stopAccompaniment}
               onTabPlayback={setTabPlayback}

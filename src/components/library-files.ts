@@ -31,11 +31,12 @@ const maxBytes = 5 * 1024 * 1024;
 export const fileCanceled = (error: unknown) =>
   isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED;
 
+const cancelled = () =>
+  Object.assign(new Error("Cancelled"), {
+    code: errorCodes.OPERATION_CANCELED
+  });
+
 function fileRead(signal?: AbortSignal) {
-  const cancelled = () =>
-    Object.assign(new Error("Cancelled"), {
-      code: errorCodes.OPERATION_CANCELED
-    });
   if (signal?.aborted) throw cancelled();
   let stopped: Error | undefined;
   let reject!: (error: Error) => void;
@@ -466,14 +467,23 @@ async function utf8Length(
   return bytes;
 }
 
-export async function exportLibrary() {
+export async function exportLibrary(signal?: AbortSignal) {
+  const checkCanceled = () => {
+    if (signal?.aborted) throw cancelled();
+  };
+  checkCanceled();
   const songs = await getAllItems<BackupSong & { id: number }>({
     tableName: "songs",
     fields:
       "songs.id, songs.title, songs.content, songs.youtube_music, songs.youtobe_lesson, COALESCE(bands.name, '') AS band_name",
     joins: ["LEFT JOIN bands ON songs.band_id = bands.id"]
   });
-  const checkpoint = cooperativeWork();
+  checkCanceled();
+  const yieldWork = cooperativeWork();
+  const checkpoint = () => {
+    checkCanceled();
+    return yieldWork()?.then(checkCanceled);
+  };
   const normalized = new Map<SongPreferences | undefined, SongPreferences>();
   const normalize = (value: SongPreferences | undefined) => {
     let saved = normalized.get(value);
@@ -572,6 +582,7 @@ export async function exportLibrary() {
     if (pause) await pause;
   }
   for (const [index, songs] of parts.entries()) {
+    checkCanceled();
     const text = prefix + songs.join(",") + "]}";
     const suffix =
       parts.length > 1 ? `-part-${index + 1}-of-${parts.length}` : "";
@@ -579,14 +590,17 @@ export async function exportLibrary() {
     const path = `${Dirs.CacheDir}/${name}`;
     try {
       await FileSystem.writeFile(path, text, "utf8");
+      checkCanceled();
       if ((await FileSystem.stat(path)).size > maxBytes)
         throw new Error("FileTooLarge");
+      checkCanceled();
       const results = await saveDocuments({
         sourceUris: [encodeURI(`file://${path}`)],
         fileName: name,
         mimeType: "application/json",
         copy: true
       });
+      checkCanceled();
       if (results.some((result) => result.error))
         throw new Error("FileSaveError");
     } finally {
@@ -757,21 +771,20 @@ export function finishPendingRecordingDeletions(): Promise<void> {
               !paths.every((path) => typeof path === "string")
             )
               throw new Error("RecordingDeleteFailed");
-            const names = paths.map((path) => recordingFileName(path, songId));
+            const names = new Set(
+              paths.map((path) => recordingFileName(path, songId))
+            );
             const remaining = await performanceAudio.list(songId);
             for (const take of remaining.filter((take) =>
-              names.includes(recordingFileName(take.path, songId))
+              names.has(recordingFileName(take.path, songId))
             )) {
-              if (
-                take.processing ||
-                !(await performanceAudio.remove(take.path))
-              )
-                throw new Error("RecordingDeleteFailed");
+              if (!take.processing)
+                await performanceAudio.remove(take.path).catch(() => false);
             }
             const after = await performanceAudio.list(songId);
             if (
               after.some((take) =>
-                names.includes(recordingFileName(take.path, songId))
+                names.has(recordingFileName(take.path, songId))
               )
             )
               throw new Error("RecordingDeleteFailed");
@@ -810,40 +823,44 @@ export function requestSongDeletion(
   const remove = async (
     takes: Awaited<ReturnType<typeof performanceAudio.list>>
   ) => {
-    const resumeSaving = suspendPreferenceSaving();
     try {
       if (takes.some((take) => take.processing))
         throw new Error("RecordingBusy");
       performanceAudio.stopPlayback();
-      await new Promise<void>((resolve, reject) =>
-        db.transaction(
-          (tx) => {
-            if (takes.length)
+      const resumeSaving = suspendPreferenceSaving();
+      try {
+        await new Promise<void>((resolve, reject) =>
+          db.transaction(
+            (tx) => {
+              if (takes.length)
+                tx.executeSql(
+                  "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                  [
+                    `recording-delete:${songId}`,
+                    JSON.stringify(
+                      takes.map((take) => recordingFileName(take.path, songId))
+                    )
+                  ]
+                );
               tx.executeSql(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                [
-                  `recording-delete:${songId}`,
-                  JSON.stringify(
-                    takes.map((take) => recordingFileName(take.path, songId))
-                  )
-                ]
+                "DELETE FROM songs WHERE id = ?",
+                [songId],
+                (_, result) => {
+                  if (result.rowsAffected !== 1) throw new Error("SongMissing");
+                }
               );
-            tx.executeSql(
-              "DELETE FROM songs WHERE id = ?",
-              [songId],
-              (_, result) => {
-                if (result.rowsAffected !== 1) throw new Error("SongMissing");
-              }
-            );
-            tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [
-              `song:${songId}:%`
-            ]);
-          },
-          reject,
-          resolve
-        )
-      );
-      usePreferences.getState().removeSong(songId);
+              tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [
+                `song:${songId}:%`
+              ]);
+            },
+            reject,
+            resolve
+          )
+        );
+        usePreferences.getState().removeSong(songId);
+      } finally {
+        resumeSaving();
+      }
       onDeleted();
       if (takes.length)
         await finishPendingRecordingDeletions().catch(() =>
@@ -851,8 +868,6 @@ export function requestSongDeletion(
         );
     } catch {
       fail();
-    } finally {
-      resumeSaving();
     }
   };
   Alert.alert(t("Delete"), t("DeleteSongConfirm"), [

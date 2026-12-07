@@ -165,25 +165,17 @@ test.each([
       readPixels.mockReturnValueOnce(new Uint8Array([0, 0, 0, 0]));
     }
     const dispose = jest.fn();
+    const snapshot = jest.fn(async () => {
+      if (delay)
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      return { readPixels, dispose };
+    });
     try {
       await act(async () => {
         screen = Renderer.create(<Tuner active />, {
           createNodeMock: (element) =>
             element.type === "Canvas"
-              ? {
-                  makeImageSnapshotAsync: async () => {
-                    if (delay)
-                      await new Promise<void>((resolve) =>
-                        setTimeout(resolve, delay)
-                      );
-                    return {
-                      width: () => 1000,
-                      height: () => 2000,
-                      readPixels,
-                      dispose
-                    };
-                  }
-                }
+              ? { makeImageSnapshotAsync: snapshot }
               : null
         });
       });
@@ -204,9 +196,15 @@ test.each([
         jest.advanceTimersByTimeAsync(delay + emptyFrames * 250 + 100)
       );
       expect(readPixels).toHaveBeenCalledTimes(emptyFrames + 1);
+      expect(snapshot).toHaveBeenCalledWith({
+        x: expect.any(Number),
+        y: expect.any(Number),
+        width: 1,
+        height: 1
+      });
       expect(jest.mocked(readPixels).mock.calls[0]).toEqual([
-        expect.any(Number),
-        expect.any(Number),
+        0,
+        0,
         { width: 1, height: 1, colorType: 4, alphaType: 3 }
       ]);
       expect(dispose).toHaveBeenCalledTimes(emptyFrames + 1);
@@ -383,6 +381,14 @@ test("calibration updates live readings and reference playback without restartin
     await act(async () => screen.root.findByType(Buttons).props.onReference());
     expect(play).toHaveBeenCalledWith([69], 442, expect.anything());
     expect(wheel.props.note.value).toBeNull();
+    const previousTone = play.mock.lastCall![2]!;
+    await act(async () =>
+      usePreferences.getState().update({ tunerReference: 444 })
+    );
+    expect(previousTone.aborted).toBe(true);
+    await act(async () => screen.root.findByType(Buttons).props.onReference());
+    expect(play).toHaveBeenLastCalledWith([69], 444, expect.anything());
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
     await act(async () => screen.update(<Tuner active={false} />));
     expect(screen.root.findByType(Buttons).props.referencePlaying).toBe(false);
   } finally {
@@ -420,6 +426,7 @@ test.each([432, 440, 442])(
 );
 
 test("spectrum follows microphone samples and visual mode does not restart capture", async () => {
+  jest.useFakeTimers();
   const samples = Array.from(
     { length: 256 },
     (_, i) => 0.25 * Math.sin((2 * Math.PI * 440 * i) / 11025)
@@ -434,18 +441,49 @@ test("spectrum follows microphone samples and visual mode does not restart captu
   ).toBe(true);
   const previous = usePreferences.getState().instrument;
   usePreferences.setState({ instrument: "chromatic" });
+  const visualize = jest.spyOn(
+    require("../src/screens/tuner/chromatic-signal"),
+    "signalLevels"
+  );
   try {
     await act(async () => {
       screen = Renderer.create(<Tuner active />);
     });
     const starts = jest.mocked(MicrophoneStream.startRecording).mock.calls
       .length;
+    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const sample = {
+      note: "A",
+      octave: 4,
+      pitch: 440,
+      refFreq: 440,
+      direction: "=" as const,
+      rms: 0.1,
+      diff: 0,
+      samples,
+      sampleRate: 11025
+    };
+    await act(async () => {
+      for (let i = 0; i < 10; i++) receive(sample);
+      receive({ ...sample, samples: [] });
+    });
+    expect(visualize).toHaveBeenCalledTimes(1);
+    await act(async () => jest.advanceTimersByTimeAsync(16));
+    expect(visualize).toHaveBeenCalledTimes(2);
+    expect(visualize.mock.lastCall?.[0]).toEqual([]);
     await act(async () =>
       screen.root.findByType(Buttons).props.onVisualization()
     );
+    await act(async () => receive(sample));
+    expect(visualize).toHaveBeenCalledTimes(3);
     expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(starts);
     expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
+    await act(async () => receive(sample));
+    await act(async () => screen.update(<Tuner active={false} />));
+    await act(async () => jest.advanceTimersByTimeAsync(16));
+    expect(visualize).toHaveBeenCalledTimes(3);
   } finally {
+    visualize.mockRestore();
     await act(async () =>
       usePreferences.setState({ instrument: previous, tunerSpectrum: false })
     );
@@ -453,6 +491,7 @@ test("spectrum follows microphone samples and visual mode does not restart captu
 });
 beforeEach(() => {
   AppState.currentState = "active";
+  jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
 });
 afterEach(async () => {
   if (screen) await act(async () => screen.unmount());
@@ -504,6 +543,34 @@ test("a stalled microphone restarts after three seconds and stops recovery when 
   const starts = jest.mocked(MicrophoneStream.startRecording).mock.calls.length;
   await act(async () => jest.advanceTimersByTime(6000));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(starts);
+});
+
+test("microphone recovery clears a stale pitch and announces the first fresh sample", async () => {
+  jest.useFakeTimers();
+  await act(async () => {
+    screen = Renderer.create(<Tuner active />);
+  });
+  const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+  const reading = () =>
+    screen.root
+      .findAllByType(View)
+      .find((node) => node.props.accessibilityLabel === "TunerMeasurement")!
+      .props.accessibilityValue.text;
+  const sample = {
+    note: "A",
+    octave: 2,
+    pitch: 110,
+    refFreq: 110,
+    direction: "=" as const,
+    rms: 0.1,
+    diff: 0
+  };
+  await act(async () => receive(sample));
+  expect(reading()).toEqual(expect.stringContaining("110.0"));
+  await act(async () => jest.advanceTimersByTimeAsync(3000));
+  expect(reading()).toBe("TunerListening");
+  await act(async () => receive({ ...sample, pitch: 111 }));
+  expect(reading()).toEqual(expect.stringContaining("111.0"));
 });
 
 test("a synchronous microphone bridge error does not permanently lock recovery", async () => {
@@ -594,6 +661,25 @@ test("microphone recovery is bounded when no buffers ever arrive", async () => {
   for (let i = 0; i < 30; i++)
     await act(async () => jest.advanceTimersByTime(1500));
   expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(3);
+});
+
+test("backgrounding cancels microphone recovery queued before the next JS turn", async () => {
+  jest.useFakeTimers();
+  const appState = jest.spyOn(AppState, "addEventListener");
+  await act(async () => {
+    screen = Renderer.create(<Tuner active />);
+  });
+  const change = appState.mock.calls.at(-1)![1];
+  await act(async () => {
+    jest.advanceTimersByTime(3000);
+    change("background");
+  });
+  expect(MicrophoneStream.restartRecording).not.toHaveBeenCalled();
+  await act(async () => {
+    change("active");
+    await jest.advanceTimersByTimeAsync(1500);
+  });
+  expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(1);
 });
 
 test("pending native recovery cannot overlap or restart after unmount", async () => {
@@ -763,6 +849,7 @@ test("an inactive tuner keeps its view without capturing or restarting the micro
   await act(async () => screen.update(<Tuner active={false} />));
   expect(screen.root.findByType(Buttons)).toBe(controls);
   expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.stopPlayback).toHaveBeenCalledTimes(1);
   await act(async () => jest.advanceTimersByTime(6000));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
   await act(async () => screen.update(<Tuner active />));
@@ -777,13 +864,14 @@ test("backgrounding stops capture and returning checks permission before restart
     screen = Renderer.create(<RequireMicAccess />);
   });
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
-  const onChange = listener.mock.calls.find(
-    ([event]) => event === "change"
-  )?.[1];
-  await act(async () => onChange?.("background"));
+  const dispatch = (state: "background" | "active") =>
+    listener.mock.calls
+      .filter(([event]) => event === "change")
+      .forEach(([, onChange]) => onChange(state));
+  await act(async () => dispatch("background"));
   expect(screen.root.findByType(Tuner).props.active).toBe(false);
   expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
-  await act(async () => onChange?.("active"));
+  await act(async () => dispatch("active"));
   expect(checkMicPermission).toHaveBeenLastCalledWith(false);
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(2);
 });
@@ -800,6 +888,14 @@ test("reference playback stops on a second tap or at its natural timeout", async
       screen = Renderer.create(<Tuner active />);
     });
     const buttons = () => screen.root.findByType(Buttons).props;
+    await act(async () => {
+      const press = buttons().onReference;
+      press();
+      press();
+    });
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(buttons().referencePlaying).toBe(false);
+    await act(async () => jest.advanceTimersByTimeAsync(100));
     await act(async () => buttons().onReference());
     expect(buttons().referencePlaying).toBe(true);
     const signal = play.mock.calls.at(-1)![2]!;
@@ -815,6 +911,43 @@ test("reference playback stops on a second tap or at its natural timeout", async
     await act(async () => jest.advanceTimersByTimeAsync(1));
     expect(buttons().referencePlaying).toBe(false);
     expect(nextSignal.aborted).toBe(true);
+  } finally {
+    await act(async () => usePreferences.setState(previous));
+  }
+});
+
+test("changing chromatic octave updates the filter without restarting the microphone", async () => {
+  const previous = usePreferences.getState();
+  usePreferences.setState({ instrument: "chromatic", chromaticOctave: 4 });
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Tuner active />);
+    });
+    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const reading = () =>
+      screen.root
+        .findAllByType(View)
+        .find((node) => node.props.accessibilityLabel === "TunerMeasurement")!
+        .props.accessibilityValue.text;
+    const sample = {
+      note: "A",
+      octave: 4,
+      pitch: 440,
+      refFreq: 440,
+      direction: "=" as const,
+      rms: 0.1,
+      diff: 0
+    };
+    await act(async () => receive(sample));
+    expect(reading()).toContain("A4");
+    await act(async () => usePreferences.setState({ chromaticOctave: 5 }));
+    expect(reading()).toBe("TunerListening");
+    await act(async () => receive(sample));
+    expect(reading()).toBe("TunerListening");
+    await act(async () => receive({ ...sample, octave: 5, pitch: 880 }));
+    expect(reading()).toContain("A5");
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+    expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
   } finally {
     await act(async () => usePreferences.setState(previous));
   }
@@ -979,6 +1112,41 @@ test("selecting a new string clears the previous measurement during reference pl
   }
 });
 
+test("leaving the foreground immediately aborts the pending tuner preview", async () => {
+  const previous = usePreferences.getState();
+  usePreferences.setState({ instrument: "chromatic" });
+  let background!: () => void;
+  const subscription = jest.spyOn(AppState, "addEventListener")
+    .mockImplementation((_event, listener) => {
+      background = () => listener("background");
+      return { remove: jest.fn() };
+    });
+  const play = jest.spyOn(guitarAudio, "playGuitar").mockResolvedValue(undefined);
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Tuner active />);
+    });
+    const press = screen.root.findByType(Buttons).props.onReference;
+    await act(async () => press());
+    const signal = play.mock.calls[0][2]!;
+    await act(async () => {
+      background();
+      expect(signal.aborted).toBe(true);
+      press();
+    });
+    expect(play).toHaveBeenCalledTimes(1);
+    await act(async () => screen.update(<Tuner active={false} />));
+    await act(async () => screen.update(<Tuner active />));
+    await act(async () => screen.root.findByType(Buttons).props.onReference());
+    expect(play).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => screen.unmount());
+    usePreferences.setState(previous);
+    subscription.mockRestore();
+    play.mockRestore();
+  }
+});
+
 test.each(["guitar", "chromatic"] as const)(
   "changing %s readings update the measurement without rebuilding the tuner gesture",
   async (instrument) => {
@@ -1078,24 +1246,34 @@ test.each(["guitar", "chromatic"] as const)(
       await act(async () => {
         screen = Renderer.create(<Tuner active />);
       });
-      const press = () =>
+      const getPress = () =>
         instrument === "chromatic"
-          ? screen.root.findByType(Buttons).props.onReference()
-          : screen.root
-              .findAll((node) => node.props.accessibilityRole === "radio", {
+          ? screen.root.findByType(Buttons).props.onReference
+          : screen.root.findAll(
+              (node) => node.props.accessibilityRole === "radio",
+              {
                 deep: false
-              })[0]
-              .props.onPress();
+              }
+            )[0].props.onPress;
+      const press = () => getPress()();
       await act(async () => press());
       const first = play.mock.calls[0][2]!;
       expect(first.aborted).toBe(false);
       await act(async () => press());
       expect(first.aborted).toBe(true);
+      const queuedPress = getPress();
       if (instrument === "chromatic") await act(async () => press());
       const second = play.mock.calls.at(-1)![2]!;
       expect(second.aborted).toBe(false);
+      const playsBeforeExit = play.mock.calls.length;
       await act(async () => screen.update(<Tuner active={false} />));
       expect(second.aborted).toBe(true);
+      await act(async () => queuedPress());
+      await act(async () => screen.update(<Tuner active />));
+      await act(async () => queuedPress());
+      expect(play).toHaveBeenCalledTimes(playsBeforeExit);
+      await act(async () => press());
+      expect(play).toHaveBeenCalledTimes(playsBeforeExit + 1);
     } finally {
       await act(async () => screen.unmount());
       usePreferences.setState(previous);

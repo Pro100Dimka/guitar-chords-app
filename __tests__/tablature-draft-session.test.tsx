@@ -160,12 +160,40 @@ test("an undo during a slow write is saved even if it matches the previously sav
   await advance(500);
   await act(async () => edit(empty()));
   await advance(500);
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
   expect(
     jest.mocked(writeTablatureDraft).mock.calls.map(([value]) => value)
   ).toEqual([riff(), empty()]);
-  await act(async () => finish());
   expect(document).toEqual(empty());
   expect(state.status).toBe("saved");
+});
+
+test("a slow save coalesces intermediate snapshots and flushes the final edit after unmount", async () => {
+  await render();
+  let finish!: () => void;
+  jest.mocked(writeTablatureDraft).mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+  );
+  await act(async () => edit(riff()));
+  await advance(500);
+  for (const tempo of [100, 110, 120]) {
+    await act(async () =>
+      edit((draft) => ({ ...draft, tab: { ...draft.tab, tempo } }))
+    );
+    if (tempo !== 120) await advance(500);
+  }
+  const latest = document;
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(1);
+  await act(async () => screen!.unmount());
+  screen = undefined;
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
+  await act(async () => finish());
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(latest);
 });
 
 test("failed writes keep edits and offer retry without reloading old data", async () => {

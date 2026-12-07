@@ -132,6 +132,216 @@ test("imports separate guitar evidence on the song timeline", async () => {
   expect(fallback.tablature).toEqual(recordedGuitarTablature(raw, duration));
 });
 
+test("writes a muted picking hit when a transient coincides with a joint release", () => {
+  const evidence = {
+    noteEventsVersion: 1,
+    transients: [0.1, 0.6],
+    noteEvents: [40, 56, 64].map((midi) => ({
+      start: 0.1,
+      end: 0.6,
+      midi,
+      noteEvidence: 0.9,
+      onsetEvidence: 0.9
+    }))
+  };
+  const input = {
+    ...evidence,
+    tempo: 120,
+    pannedChannelNoteEvidence: evidence,
+    stereoNoteEvidence: evidence
+  };
+  const accompaniment = {
+    tempo: 120,
+    sections: [{
+      start: 0,
+      end: 2,
+      preset: "pick-four",
+      kind: "picking" as const,
+      phase: 0.1,
+      fit: 0.8
+    }]
+  };
+  const tab = recordedGuitarTablature(input, 2, [], accompaniment);
+  expect(tab?.notes.filter(({ accent }) => accent === "dead")).toEqual([
+    { string: 0, fret: 0, tick: 28.8, duration: 12, accent: "dead" },
+    { string: 3, fret: 1, tick: 28.8, duration: 12, accent: "dead" },
+    { string: 5, fret: 0, tick: 28.8, duration: 12, accent: "dead" }
+  ]);
+  const unconfirmed = recordedGuitarTablature(
+    { ...input, stereoNoteEvidence: { ...evidence, transients: [0.1] },
+      pannedChannelNoteEvidence: { ...evidence, transients: [0.1] } },
+    2,
+    [],
+    accompaniment
+  );
+  expect(unconfirmed?.notes.some(({ accent }) => accent === "dead")).toBe(false);
+});
+
+test("writes a regular muted picking bar with exact values and tied held strings", () => {
+  const evidence = {
+    noteEventsVersion: 1,
+    transients: [0, 0.505, 1.505],
+    noteEvents: [
+      [0.01, 0.52, 40],
+      [0.009, 0.52, 56],
+      [0.26, 0.514, 52],
+      [0.765, 1.514, 43],
+      [0.77, 1.509, 59],
+      [1.26, 1.51, 55],
+      [1.76, 1.999, 57]
+    ].map(([start, end, midi]) => ({
+      start,
+      end,
+      midi,
+      noteEvidence: 0.9,
+      onsetEvidence: 0.9
+    }))
+  };
+  const score = recordedGuitarTablature(
+    {
+      ...evidence,
+      tempo: 120,
+      pannedChannelNoteEvidence: evidence,
+      stereoNoteEvidence: evidence
+    },
+    2,
+    [],
+    {
+      tempo: 120,
+      sections: [
+        { start: 0, end: 2, preset: "pick-four", kind: "picking", phase: 0, fit: 0.8 }
+      ]
+    }
+  );
+  expect(score?.notes.filter(({ tie }) => tie).map(({ tick, string }) => [tick, string]))
+    .toEqual([[0, 0], [0, 3], [36, 0], [36, 4]]);
+  expect(score?.notes.every(({ tick, duration }) =>
+    tick % 12 === 0 && (duration === 12 || duration === 24)
+  )).toBe(true);
+});
+
+test.each([
+  [0.74, 0.7, false],
+  [0.94, 0.9, true]
+])("distinguishes a weak octave shadow from a played octave (%s)", (onset, strength, played) => {
+  const evidence = {
+    noteEventsVersion: 1,
+    transients: [0.01, 0.26, 0.505, 1.505],
+    noteEvents: [
+      [0.01, 0.52, 40],
+      [0.009, 0.52, 56],
+      [0.26, 0.514, 52],
+      [0.765, 1.514, 43],
+      [0.77, 1.509, 59],
+      [1.26, 1.51, 55],
+      [1.76, 1.999, 57]
+    ].map(([start, end, midi]) => ({
+      start,
+      end,
+      midi,
+      noteEvidence: 0.9,
+      onsetEvidence: 0.9
+    }))
+  };
+  evidence.noteEvents.push({
+    start: 0.01, end: 0.26, midi: 52, noteEvidence: strength, onsetEvidence: onset
+  });
+  const score = recordedGuitarTablature(
+    {
+      ...evidence,
+      tempo: 120,
+      pannedChannelNoteEvidence: evidence,
+      stereoNoteEvidence: evidence
+    },
+    2,
+    [],
+    {
+      tempo: 120,
+      sections: [
+        { start: 0, end: 2, preset: "pick-four", kind: "picking", phase: 0, fit: 0.8 }
+      ]
+    }
+  );
+  expect(score?.notes.some(({ tick, string, fret }) => tick === 0 && string === 2 && fret === 2)).toBe(played);
+  expect(score?.notes.some(({ tick, string, fret }) => tick === 12 && string === 2 && fret === 2)).toBe(true);
+});
+
+test("preserves a ringing bass through a higher onset but keeps a strong bass reattack", () => {
+  const analyze = (bassOnset: number) => {
+    const evidence = {
+      noteEventsVersion: 1,
+      transients: [0.1, 0.6],
+      noteEvents: [
+        { start: 0.1, end: 0.6, midi: 43, noteEvidence: 0.9, onsetEvidence: 0.86 },
+        { start: 0.6, end: 0.85, midi: 43, noteEvidence: 0.8, onsetEvidence: bassOnset },
+        { start: 0.6, end: 0.85, midi: 55, noteEvidence: 0.9, onsetEvidence: 0.91 }
+      ]
+    };
+    return recordedGuitarTablature(
+      {
+        ...evidence,
+        tempo: 120,
+        pannedChannelNoteEvidence: evidence,
+        stereoNoteEvidence: evidence
+      },
+      2
+    )?.notes.filter(({ string }) => string === 0);
+  };
+  expect(analyze(0.6)).toEqual([{ string: 0, fret: 3, tick: 4.8, duration: 36 }]);
+  expect(analyze(0.85)).toHaveLength(2);
+});
+
+test("starts a consistently delayed opening on the score and keeps its audio time", () => {
+  const result = recordedGuitarTablature(
+    {
+      tempo: 120,
+      noteEventsVersion: 1,
+      noteEvents: Array.from({ length: 24 }, (_, index) => {
+        const start = 0.225 + index / 4;
+        return {
+          start,
+          end: start + 0.125,
+          midi: 52,
+          noteEvidence: 0.9,
+          onsetEvidence: 0.9
+        };
+      })
+    },
+    6.25,
+    [],
+    { tempo: 120, sections: [] }
+  );
+  expect(result?.audioOffset).toBeCloseTo(0.225);
+  expect(result?.notes[0]).toMatchObject({ tick: 0, duration: 6 });
+  expect(result?.notes[8]).toMatchObject({ tick: 96, duration: 6 });
+});
+
+test("writes rests in complete gaps without cutting a note at a bar line", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      noteEventsVersion: 1,
+      noteEvents: [
+        { start: 1.75, end: 2.25, midi: 52, noteEvidence: 0.9, onsetEvidence: 0.9 },
+        { start: 2.75, end: 3, midi: 55, noteEvidence: 0.9, onsetEvidence: 0.9 }
+      ]
+    },
+    4
+  );
+  expect(tab?.notes.map(({ tick, duration }) => [tick, duration])).toEqual([
+    [84, 24],
+    [132, 12]
+  ]);
+  expect(tab?.rests).toEqual([
+    { tick: 0, duration: 48 },
+    { tick: 48, duration: 24 },
+    { tick: 72, duration: 12 },
+    { tick: 108, duration: 12 },
+    { tick: 120, duration: 12 },
+    { tick: 144, duration: 48 }
+  ]);
+});
+
 test("imports measured notes and trailing silence when tempo is unavailable", async () => {
   const { tempo: _tempo, ...withoutTempo } = result;
   analyzer.analyzeFile.mockResolvedValue({
@@ -489,6 +699,83 @@ test("joins split note activity only when both stereo views sustain the original
       3
     )?.notes
   ).toHaveLength(2);
+});
+
+test("recovers a low guitar fundamental with stereo spectral support while keeping the later octave pluck", () => {
+  const noteEvents = [
+    { start: 1, end: 1.25, midi: 52, noteEvidence: 0.73, onsetEvidence: 0.74 },
+    { start: 1.25, end: 1.55, midi: 52, noteEvidence: 0.85, onsetEvidence: 0.89 }
+  ];
+  const lowOctaveSupport = [[1, 40]];
+  const input = {
+    noteEventsVersion: 1,
+    tempo: 120,
+    noteEvents,
+    transients: [1, 1.25],
+    lowOctaveSupport,
+    stereoNoteEvidence: { lowOctaveSupport }
+  };
+  const accompaniment = {
+    tempo: 120,
+    sections: [{
+      start: 0,
+      end: 2,
+      preset: "pick-four",
+      kind: "picking" as const,
+      phase: 0,
+      fit: 0.8
+    }]
+  };
+  const notes = (raw: Omit<typeof input, "stereoNoteEvidence"> & {
+    stereoNoteEvidence?: typeof input.stereoNoteEvidence;
+  }) =>
+    recordedGuitarTablature(raw, 2, [], accompaniment)?.notes.map(
+      ({ string, fret, tick }) => [TAB_TUNING[string] + fret, tick]
+    );
+  expect(notes(input)).toEqual([[40, 48], [52, 60]]);
+  expect(notes({ ...input, stereoNoteEvidence: undefined })).toEqual([[52, 48], [52, 60]]);
+  expect(notes({
+    ...input,
+    noteEvents: [{ ...noteEvents[0], onsetEvidence: 0.9 }, noteEvents[1]]
+  })).toEqual([[52, 48], [52, 60]]);
+});
+
+test("keeps a held bass under a new treble pluck when one stereo view hears no bass reattack", () => {
+  const pitch = (midi: number, start: number, end: number, onsetEvidence: number) => ({
+    midi,
+    start,
+    end,
+    noteEvidence: 0.85,
+    onsetEvidence
+  });
+  const first = pitch(45, 1, 1.25, 0.85);
+  const reattack = pitch(45, 1.25, 1.51, 0.55);
+  const treble = pitch(57, 1.25, 1.52, 0.9);
+  const evidence = {
+    noteEventsVersion: 1,
+    transients: [1, 1.25],
+    noteEvents: [first, reattack, treble]
+  };
+  const inspectBass = (side: typeof evidence) =>
+    recordedGuitarTablature(
+      {
+        ...evidence,
+        tempo: 120,
+        pannedChannelNoteEvidence: evidence,
+        stereoNoteEvidence: side
+      },
+      3
+    )?.notes.filter(({ string, fret }) => TAB_TUNING[string] + fret === 45);
+  expect(inspectBass({
+    ...evidence,
+    noteEvents: [pitch(45, 1, 1.51, 0.9), treble]
+  })).toEqual([
+    { tick: 48, duration: expect.closeTo(24.48, 2), string: 1, fret: 0 }
+  ]);
+  expect(inspectBass({
+    ...evidence,
+    noteEvents: [first, { ...reattack, onsetEvidence: 0.9 }, treble]
+  })).toHaveLength(2);
 });
 
 test("keeps a run of single plucks inside an estimated strumming section", () => {
@@ -1454,6 +1741,39 @@ test("allows import on device without giving audio-upload consent", async () => 
   expect(edit).toHaveBeenCalledTimes(1);
   expect(upload).not.toHaveBeenCalled();
   expect(usePreferences.getState().lyricsCloudConsent).toBe(initialConsent);
+});
+
+test("opens the editor for a note-only multipart import without a chord chart", async () => {
+  const duration = 8;
+  const part = (midi: number) => ({
+    duration,
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start: 1, end: 1.25, midi, noteEvidence: 0.85, onsetEvidence: 0.9 }
+    ]
+  });
+  analyzer.analyzeFile.mockResolvedValue({
+    ...result,
+    ...part(48),
+    segments: [{ start: 0, end: duration, chord: "N", confidence: 0 }],
+    guitarParts: [part(40), part(64), part(45)]
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  expect(edit).toHaveBeenCalledTimes(1);
+  const [draft] = edit.mock.calls[0];
+  expect(draft.content).toMatch(/^TAB · /);
+  expect(draft.tablature.notes).toEqual([
+    { tick: 48, string: 0, fret: 0, duration: 12 }
+  ]);
+  expect(
+    draft.tablature.tracks.map(({ notes }: { notes: unknown }) => notes)
+  ).toEqual([
+    [{ tick: 48, string: 5, fret: 0, duration: 12 }],
+    [{ tick: 48, string: 1, fret: 0, duration: 12 }]
+  ]);
 });
 
 test("recognition shows its current stage without the upload explanation", async () => {

@@ -76,7 +76,8 @@ export default function LocalSongChords({
       if (request !== generation.current) return;
       if (
         !next.segments.some((segment) => segment.chord !== "N") &&
-        !next.lyricWords?.length
+        !next.lyricWords?.length &&
+        !next.tablature
       ) {
         setError("NoChords");
         return;

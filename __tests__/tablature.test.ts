@@ -3,6 +3,7 @@ import {
   isTablaturePreview,
   legacyTablatureText,
   normalizeTablature,
+  sameTablature,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
   TAB_TICKS_PER_BEAT,
@@ -16,6 +17,168 @@ import {
   scorePitch,
   tablatureMusicXml
 } from "../src/components/tablature-score";
+
+test("score comparison skips shared notes when another track changes", () => {
+  const part = {
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 0, tick: 0 }]
+  };
+  const score = { ...part, tracks: [part, part, part] };
+  const edited = { ...score, tracks: [part, part, { ...part, tempo: 120 }] };
+  const restored = JSON.parse(JSON.stringify(score));
+  const stringify = jest.spyOn(JSON, "stringify");
+  let equal: boolean;
+  let calls: number;
+  try {
+    equal = sameTablature(score, edited);
+    calls = stringify.mock.calls.length;
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(equal).toBe(false);
+  expect(calls).toBe(0);
+  expect(sameTablature(score, restored)).toBe(true);
+});
+
+test("extra parts extend the normalized score in the shared meter", () => {
+  const base = emptyTablature(80, 3);
+  const part = {
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 1, tick: 130, duration: 15 }]
+  };
+  const tab = normalizeTablature({ ...base, tracks: [part] })!;
+  expect(tab.barCount).toBe(3);
+  expect(tablatureLength(tab)).toBe(216);
+  const shortened = normalizeTablature({
+    ...base,
+    tracks: [{ ...part, notes: [{ ...part.notes[0], duration: 14 }] }]
+  })!;
+  expect(shortened.barCount).toBe(2);
+});
+
+test("MusicXML gives each guitar the full score and the same repeat boundaries", () => {
+  const first = {
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 0, tick: 0, duration: 24 }]
+  };
+  const second = {
+    ...first,
+    barCount: 3,
+    notes: [{ string: 0, fret: 2, tick: 96, duration: 24 }]
+  };
+  const xml = tablatureMusicXml(
+    { ...first, tracks: [second], repeats: [{ startBar: 0, endBar: 2 }] },
+    "Duet"
+  );
+  for (const part of xml.split(/<part id="P[12]">/).slice(1)) {
+    expect(part.match(/<measure number=/g)).toHaveLength(3);
+    expect(part).toContain('<repeat direction="backward" times="2"/>');
+  }
+});
+
+test("MusicXML uses the same pitch spelling across an explicit tie", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      {
+        string: 0,
+        fret: 2,
+        tick: 0,
+        duration: 24,
+        tie: true,
+        accidental: "sharp"
+      },
+      { string: 0, fret: 2, tick: 24, duration: 24, accidental: "flat" },
+      { string: 0, fret: 2, tick: 48, duration: 24, accidental: "flat" }
+    ]
+  })!;
+  const xml = tablatureMusicXml(tab, "Enharmonic tie");
+  expect(
+    [...xml.matchAll(/<pitch><step>(\w)<\/step><alter>(-?\d)<\/alter>/g)].map(
+      ([, step, alter]) => [step, alter]
+    )
+  ).toEqual([
+    ["F", "1"],
+    ["F", "1"],
+    ["G", "-1"]
+  ]);
+  expect(xml).toContain('<tie type="stop"/>');
+});
+
+test("MusicXML preserves an explicit second voice when the first is silent", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    barCount: 2,
+    notes: [
+      { string: 0, fret: 0, tick: 0, duration: 24, voice: 1 },
+      { string: 5, fret: 0, tick: 108, duration: 24, voice: 2 }
+    ]
+  })!;
+  const measure = tablatureMusicXml(tab, "Two voices").split(
+    '<measure number="2">'
+  )[1];
+  expect(measure).toContain(
+    "<backup><duration>92160</duration></backup><forward><duration>11520</duration><voice>2</voice></forward>"
+  );
+  expect(measure).toMatch(
+    /<pitch>.*?<\/pitch><duration>23040<\/duration><voice>2<\/voice>/
+  );
+});
+
+test("MusicXML writes ordinary rests for a composite gap and marks an empty 5/4 bar", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(80, 5),
+    barCount: 2,
+    notes: [{ string: 0, fret: 0, tick: 30, duration: 24 }]
+  })!;
+  const xml = tablatureMusicXml(tab, "Rests");
+  expect(xml).toContain(
+    "<rest/><duration>23040</duration><voice>1</voice><type>quarter</type>"
+  );
+  expect(xml).toContain(
+    "<rest/><duration>5760</duration><voice>1</voice><type>16th</type>"
+  );
+  expect(xml).toContain('<rest measure="yes"/><duration>115200</duration>');
+});
+
+test("a chord crossing a bar splits its composite duration into tied written values", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [0, 1].map((string) => ({ string, fret: 0, tick: 66, duration: 42 }))
+  })!;
+  const xml = tablatureMusicXml(tab, "Tied chord");
+  const pitched = [
+    ...xml.matchAll(/<note>((?:(?!<\/note>).)*<pitch>.*?)<\/note>/g)
+  ].map((match) => match[1]);
+  expect(
+    pitched.map((note) => Number(/<duration>(\d+)<\/duration>/.exec(note)?.[1]))
+  ).toEqual([23040, 23040, 5760, 5760, 11520, 11520]);
+  expect(pitched.filter((note) => note.includes("<chord/>"))).toHaveLength(3);
+  expect(pitched[2]).toContain('<tie type="stop"/><tie type="start"/>');
+  expect(pitched[4]).toContain('<tie type="stop"/>');
+});
+
+test("MusicXML retains a fractional tuplet that begins after the start of a measure", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      {
+        string: 0,
+        fret: 0,
+        tick: 24,
+        duration: 4.8,
+        tuplet: { actual: 5, normal: 4, denominator: 16 }
+      }
+    ]
+  })!;
+  const xml = tablatureMusicXml(tab, "Tuplet");
+  expect(xml).toContain(
+    "<duration>4608</duration><voice>1</voice><type>16th</type><time-modification><actual-notes>5</actual-notes><normal-notes>4</normal-notes></time-modification>"
+  );
+});
 
 test("notation metadata round-trips and exports pitched MusicXML with cross-bar ties and repeats", () => {
   const tab = normalizeTablature({
@@ -444,9 +607,9 @@ test("preview includes empty bars and remains within song content bounds at capa
     }))
   };
   const text = tablatureText(tab);
-  expect(
-    text.split("\n").filter((line) => /^\d+$/.test(line))
-  ).toHaveLength(TAB_MAX_BARS);
+  expect(text.split("\n").filter((line) => /^\d+$/.test(line))).toHaveLength(
+    TAB_MAX_BARS
+  );
   expect(text.length).toBeLessThan(200000);
   expect(isTablaturePreview(text, tab)).toBe(true);
 });
@@ -571,13 +734,20 @@ test("preview retains a rest spanning several bars without repeating note attack
 test("saved guitar tracks retain independent parts and share the score length", () => {
   const first = { string: 5, fret: 0, tick: 0, duration: 24 };
   const second = { string: 4, fret: 3, tick: 96, duration: 24 };
-  const legacy = { version: 2 as const, tempo: 80, beatsPerBar: 4, notes: [first] };
+  const legacy = {
+    version: 2 as const,
+    tempo: 80,
+    beatsPerBar: 4,
+    notes: [first]
+  };
   const normalized = normalizeTablature({
     ...legacy,
     tracks: [{ ...legacy, notes: [second] }]
   })!;
   expect(normalized.barCount).toBe(2);
-  expect(normalizeTablature(JSON.parse(JSON.stringify(normalized)))).toEqual(normalized);
+  expect(normalizeTablature(JSON.parse(JSON.stringify(normalized)))).toEqual(
+    normalized
+  );
   expect(normalizeTablature(legacy)?.tracks).toBeUndefined();
   const xml = tablatureMusicXml(normalized, "Two guitars");
   expect(xml).toContain('<score-part id="P1"><part-name>Guitar 1</part-name>');

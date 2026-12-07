@@ -55,6 +55,7 @@ export default function SongRecorder({
   const playingRef = useRef("");
   const playbackRequest = useRef<AbortController | null>(null);
   const recordingRef = useRef(false);
+  const recordingStop = useRef<Promise<void> | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const visibleRef = useRef(visible);
@@ -69,6 +70,9 @@ export default function SongRecorder({
   const opening = useRef<AbortController | null>(null);
   const pendingStart = useRef<AbortController | null>(null);
   const listRequest = useRef(0);
+  const listRead = useRef<{ request: number; result: Promise<void> } | null>(
+    null
+  );
   const stopOwnedPlayback = useCallback(() => {
     const pending = playbackRequest.current;
     pending?.abort();
@@ -76,6 +80,21 @@ export default function SongRecorder({
     if (pending || playingRef.current) performanceAudio.stopPlayback();
     playingRef.current = "";
     if (mounted.current) setPlaying("");
+  }, []);
+  const stopOwnedRecording = useCallback(() => {
+    if (recordingStop.current) return recordingStop.current;
+    if (!recordingRef.current) return Promise.resolve();
+    const stop = performanceAudio
+      .stop()
+      .then(() => {
+        recordingRef.current = false;
+        if (mounted.current) setRecording(false);
+      })
+      .finally(() => {
+        recordingStop.current = null;
+      });
+    recordingStop.current = stop;
+    return stop;
   }, []);
   const reportListError = useCallback(() => {
     if (
@@ -88,19 +107,41 @@ export default function SongRecorder({
   }, [t]);
   useEffect(() => {
     listRequest.current++;
+    listDirty.current = true;
     setTakes([]);
   }, [songId]);
-  const load = useCallback(async () => {
-    listDirty.current = false;
-    const request = ++listRequest.current;
-    try {
-      const files = await performanceAudio.list(songId);
-      if (mounted.current && request === listRequest.current) setTakes(files);
-    } catch (error) {
-      if (!mounted.current || request !== listRequest.current) return;
+  const load = useCallback(() => {
+    if (listRead.current?.request === listRequest.current) {
       listDirty.current = true;
-      throw error;
+      return listRead.current.result;
     }
+    const request = ++listRequest.current;
+    const isCurrent = () => mounted.current && request === listRequest.current;
+    const needsRefresh = () =>
+      listDirty.current &&
+      activeRef.current &&
+      visibleRef.current &&
+      foreground.current;
+    const read = async () => {
+      do {
+        listDirty.current = false;
+        try {
+          const files = await performanceAudio.list(songId);
+          if (!isCurrent()) return;
+          if (!needsRefresh()) setTakes(files);
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (needsRefresh()) continue;
+          listDirty.current = true;
+          throw error;
+        }
+      } while (needsRefresh());
+    };
+    const result = read().finally(() => {
+      if (listRead.current?.request === request) listRead.current = null;
+    });
+    listRead.current = { request, result };
+    return result;
   }, [songId]);
   useEffect(() => {
     if (!open || !active) return;
@@ -163,7 +204,12 @@ export default function SongRecorder({
         ].includes(event.state)
       ) {
         listDirty.current = true;
-        if (activeRef.current && visibleRef.current && foreground.current)
+        if (
+          activeRef.current &&
+          visibleRef.current &&
+          foreground.current &&
+          listRead.current?.request !== listRequest.current
+        )
           void load().catch(reportListError);
         if (activeRef.current) {
           if (event.state === "error")
@@ -180,8 +226,7 @@ export default function SongRecorder({
       if (state !== "active") {
         opening.current?.abort();
         stopOwnedPlayback();
-        if (recordingRef.current)
-          void performanceAudio.stop().catch(() => undefined);
+        void stopOwnedRecording().catch(() => undefined);
       } else if (activeRef.current && visibleRef.current && listDirty.current) {
         void load().catch(reportListError);
       }
@@ -193,20 +238,18 @@ export default function SongRecorder({
       listener.remove();
       background.remove();
       stopOwnedPlayback();
-      if (recordingRef.current)
-        void performanceAudio.stop().catch(() => undefined);
+      void stopOwnedRecording().catch(() => undefined);
     };
-  }, [load, reportListError, songId, stopOwnedPlayback, t]);
+  }, [load, reportListError, songId, stopOwnedPlayback, stopOwnedRecording, t]);
   useEffect(() => {
     if (!active) {
       opening.current?.abort();
       pendingStart.current?.abort();
       setVisible(false);
       stopOwnedPlayback();
-      if (recordingRef.current)
-        void performanceAudio.stop().catch(() => undefined);
+      void stopOwnedRecording().catch(() => undefined);
     }
-  }, [active, stopOwnedPlayback]);
+  }, [active, stopOwnedPlayback, stopOwnedRecording]);
   useEffect(() => {
     if (!recording) return;
     const started = Date.now();
@@ -225,11 +268,7 @@ export default function SongRecorder({
     void run(async () => {
       const request = new AbortController();
       opening.current = request;
-      if (recording) {
-        await performanceAudio.stop();
-        recordingRef.current = false;
-        setRecording(false);
-      }
+      await stopOwnedRecording();
       await load();
       if (mounted.current && activeRef.current && !request.signal.aborted)
         setVisible(true);
@@ -244,6 +283,8 @@ export default function SongRecorder({
         void run(async () => {
           const controller = new AbortController();
           pendingStart.current = controller;
+          if (recordingStop.current) await recordingStop.current;
+          if (controller.signal.aborted) return;
           const granted = await checkMicPermission(true);
           if (controller.signal.aborted) return;
           if (!granted) {
@@ -273,8 +314,7 @@ export default function SongRecorder({
             !activeRef.current ||
             AppState.currentState !== "active"
           ) {
-            await performanceAudio.stop();
-            recordingRef.current = false;
+            await stopOwnedRecording();
             return;
           }
           setRecording(true);

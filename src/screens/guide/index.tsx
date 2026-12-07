@@ -142,24 +142,27 @@ export default function Guide() {
   const [query, setQuery] = useState("");
   const [section, setSection] = useState("all");
   const words = normalize(query).trim().split(/\s+/).filter(Boolean);
-  const searchText = useMemo(
-    () =>
-      articles.map((article) => {
-        const steps = t(`GuideArticles.${article.id}.steps`, {
-          returnObjects: true
-        });
-        return normalize(
-          ["title", "summary", "tip", "keywords"]
-            .map((field) => t(`GuideArticles.${article.id}.${field}`))
-            .concat(Array.isArray(steps) ? steps : [])
-            .join(" ")
-        );
-      }),
-    [t]
-  );
-  const filtered = articles.filter((article, index) => {
+  const articleSearchText = useMemo(() => {
+    const byArticle = new Map<string, string>();
+    return (id: string) => {
+      const cached = byArticle.get(id);
+      if (cached !== undefined) return cached;
+      const steps = t(`GuideArticles.${id}.steps`, { returnObjects: true });
+      const text = normalize(
+        ["title", "summary", "tip", "keywords"]
+          .map((field) => t(`GuideArticles.${id}.${field}`))
+          .concat(Array.isArray(steps) ? steps : [])
+          .join(" ")
+      );
+      byArticle.set(id, text);
+      return text;
+    };
+  }, [t]);
+  const filtered = articles.filter((article) => {
     if (section !== "all" && article.section !== section) return false;
-    return words.every((word) => searchText[index].includes(word));
+    if (!words.length) return true;
+    const text = articleSearchText(article.id);
+    return words.every((word) => text.includes(word));
   });
   const open = (id: string) => {
     Keyboard.dismiss();

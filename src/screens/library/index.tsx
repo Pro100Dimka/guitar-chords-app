@@ -34,6 +34,7 @@ import {
 } from "./recent-songs";
 
 const PAGE_LIMIT = 10;
+const LIBRARY_READ_LIMIT = 40;
 
 const Library: React.FC = () => {
   const { t } = useTranslation();
@@ -55,13 +56,16 @@ const Library: React.FC = () => {
   const [loading, setLoading] = useState(true); // для первой загрузки
   const [loadingMore, setLoadingMore] = useState(false); // для подгрузки
   const loadedQuery = useRef("");
+  const focused = useRef(false);
   const recentCursor = useRef<RecentSongsCursor>({ offset: 0, buffered: [] });
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
     page: 0,
+    loadedCount: 0,
     after: undefined as ISong | undefined,
     hasMore: true,
     pending: false,
+    failed: false,
     requestId: 0
   });
   const [filters, setFilters] = useState("");
@@ -87,6 +91,7 @@ const Library: React.FC = () => {
   );
   const loadSongs = useCallback(
     async (pageNumber: number = 0) => {
+      if (!focused.current) return;
       if (
         pageNumber > 0 &&
         (!pagination.current.hasMore || pagination.current.pending)
@@ -94,13 +99,20 @@ const Library: React.FC = () => {
         return;
       const requestId = ++pagination.current.requestId;
       pagination.current.pending = true;
+      pagination.current.failed = false;
       setLoadError(false);
+      let limit = PAGE_LIMIT;
       if (pageNumber === 0) {
         pagination.current.page = 0;
         pagination.current.after = undefined;
         pagination.current.hasMore = true;
         const query = `${filters}:${collection}:${selection}`;
-        if (loadedQuery.current !== query) setSongs([]);
+        if (loadedQuery.current !== query) {
+          pagination.current.loadedCount = 0;
+          setSongs([]);
+        } else {
+          limit = Math.max(limit, pagination.current.loadedCount);
+        }
         loadedQuery.current = query;
         setLoading(true);
       } else setLoadingMore(true);
@@ -113,30 +125,65 @@ const Library: React.FC = () => {
             pageNumber === 0
               ? { offset: 0, buffered: [] }
               : recentCursor.current,
-            PAGE_LIMIT,
+            limit,
             () => requestId === pagination.current.requestId
           );
           if (!page || requestId !== pagination.current.requestId) return;
           data = page.songs;
           recentCursor.current = page.cursor;
         } else {
-          data = await getAllItems<ISong>({
-            ...libraryQuery(filters, pagination.current.after),
-            limit: PAGE_LIMIT,
-            ids: collection === "AllSongs" ? undefined : selectedIds,
-            orderBy: "s.title COLLATE NOCASE, s.id"
-          });
+          data = [];
+          let after = pagination.current.after;
+          while (data.length < limit) {
+            const batchLimit = Math.min(
+              LIBRARY_READ_LIMIT,
+              limit - data.length
+            );
+            const batch = await getAllItems<ISong>({
+              ...libraryQuery(filters, after),
+              limit: batchLimit,
+              ids: collection === "AllSongs" ? undefined : selectedIds,
+              orderBy: "s.title COLLATE NOCASE, s.id"
+            });
+            if (requestId !== pagination.current.requestId) return;
+            data.push(...batch);
+            if (batch.length < batchLimit) break;
+            after = batch.at(-1);
+          }
         }
 
         if (requestId !== pagination.current.requestId) return;
-        if (pageNumber === 0) setSongs(data);
-        else setSongs((prev) => [...prev, ...data]);
+        if (pageNumber === 0) {
+          pagination.current.loadedCount = data.length;
+          setSongs((previous) => {
+            if (!previous.length) return data;
+            const byId = new Map(previous.map((song) => [song.id, song]));
+            // The library query projects only the ID, title and artist.
+            const rows = data.map((song) => {
+              const old = byId.get(song.id);
+              return old?.title === song.title &&
+                old.band_name === song.band_name
+                ? old
+                : song;
+            });
+            return rows.length === previous.length &&
+              rows.every((song, index) => song === previous[index])
+              ? previous
+              : rows;
+          });
+        } else {
+          pagination.current.loadedCount += data.length;
+          setSongs((prev) => [...prev, ...data]);
+        }
         pagination.current.after = data.at(-1);
         pagination.current.page = pageNumber + 1;
-        pagination.current.hasMore = data.length === PAGE_LIMIT;
+        pagination.current.hasMore = data.length === limit;
       } catch (error) {
         console.info("Error fetching songs:", error);
-        if (requestId === pagination.current.requestId) setLoadError(true);
+        if (requestId === pagination.current.requestId) {
+          pagination.current.failed = true;
+          setLoadError(true);
+        }
       } finally {
         if (requestId === pagination.current.requestId) {
           pagination.current.pending = false;
@@ -151,8 +198,10 @@ const Library: React.FC = () => {
   latestLoadSongs.current = loadSongs;
   useFocusEffect(
     useCallback(() => {
+      focused.current = true;
       loadSongs(0);
       return () => {
+        focused.current = false;
         pagination.current.requestId++;
         pagination.current.pending = false;
       };
@@ -344,7 +393,11 @@ const Library: React.FC = () => {
           <Action
             glass
             label={t("Retry")}
-            onPress={() => void loadSongs(pagination.current.page)}
+            onPress={() => {
+              const { page, failed } = pagination.current;
+              if (failed && loadSongs === latestLoadSongs.current)
+                void loadSongs(page);
+            }}
           />
         </View>
       )}
@@ -368,8 +421,16 @@ const Library: React.FC = () => {
           style={styles.list}
           renderItem={renderSong}
           onEndReached={() => {
-            if (!loadError && !pagination.current.pending)
-              loadSongs(pagination.current.page);
+            const { page, pending, hasMore, failed } = pagination.current;
+            // A queued scroll event can still carry the previous search's callback.
+            if (
+              loadSongs === latestLoadSongs.current &&
+              page > 0 &&
+              !failed &&
+              !pending &&
+              hasMore
+            )
+              void loadSongs(page);
           }}
           onEndReachedThreshold={0.5}
           contentContainerStyle={styles.listContent}

@@ -1,4 +1,10 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
@@ -33,8 +39,12 @@ export default React.memo(function SongTabStrip({
   const [expanded, setExpanded] = useState(true);
   const scroll = useRef<ScrollView>(null);
   const offset = useRef(0);
+  const manuallyScrolling = useRef(false);
   const beatTicks = tabBarTicks(tab);
-  const total = Math.max(1, Math.ceil(tablatureLength(tab) / beatTicks));
+  const total = useMemo(
+    () => Math.max(1, Math.ceil(tablatureLength(tab) / beatTicks)),
+    [tab, beatTicks]
+  );
   const selectedTick =
     tab.chords?.[selectedIndex]?.tick ?? selectedIndex * beatTicks;
   const source = expanded ? positionSource : undefined;
@@ -42,12 +52,16 @@ export default React.memo(function SongTabStrip({
     { tick: selectedTick, positionSource: source },
     (tick) => Math.max(0, Math.min(total - 1, Math.floor(tick / beatTicks)))
   );
+  useLayoutEffect(() => {
+    manuallyScrolling.current = false;
+  }, [bar, source]);
   const viewport = Math.max(1, width);
   const previewWidth = expanded
     ? Math.max(viewport, tablatureSystemLayout(tab, bar, 1, 1).minimumWidth)
     : viewport;
   const follow = useCallback(
     (x: number) => {
+      if (manuallyScrolling.current) return;
       const next = Math.max(
         0,
         Math.min(previewWidth - viewport, x - viewport * 0.55)
@@ -61,6 +75,7 @@ export default React.memo(function SongTabStrip({
   const staff = expanded ? (
     <TablatureBar
       tab={tab}
+      scoreBars={total}
       bar={bar}
       initialWidth={previewWidth}
       tick={source ? bar * beatTicks : -1}
@@ -107,6 +122,9 @@ export default React.memo(function SongTabStrip({
             }}
             onScroll={({ nativeEvent }) => {
               offset.current = nativeEvent.contentOffset.x;
+            }}
+            onScrollBeginDrag={() => {
+              manuallyScrolling.current = true;
             }}
             scrollEventThrottle={32}
           >
