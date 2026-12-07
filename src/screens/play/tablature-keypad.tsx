@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React from "react";
 import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
   Pressable,
+  type LayoutChangeEvent,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -17,301 +16,587 @@ export const TABLATURE_KEYPAD_WIDTH = 174;
 export const TABLATURE_KEYPAD_TAB_WIDTH = 44;
 export const TABLATURE_KEYPAD_EXPANDED_WIDTH =
   TABLATURE_KEYPAD_WIDTH + TABLATURE_KEYPAD_TAB_WIDTH;
-
-export type TablatureKeypadKey = number | "delete" | "next";
+type TablatureKeypadKey = number | "delete";
+export type TablatureKeypadMode = "frets" | "marks" | "library";
+export type TablatureDirection = "left" | "right" | "up" | "down";
+type ReleasePreparation = (() => void) | undefined;
 interface Props {
+  onPrepareFret: (digit: number, recent?: boolean) => ReleasePreparation;
+  pitchInput?: {
+    octave: number;
+    accidental: "flat" | "natural" | "sharp";
+    onOctave: (octave: number) => void;
+    onAccidental: (accidental: "flat" | "natural" | "sharp") => void;
+    onPitch: (pitch: number) => void;
+    onPreparePitch: (pitch: number) => ReleasePreparation;
+    fingerings: { string: number; fret: number }[];
+    selectedString?: number;
+    onFingering: (fingering: { string: number; fret: number }) => void;
+    error?: string;
+  };
   expanded: boolean;
+  mode: TablatureKeypadMode;
+  onMode: (mode: TablatureKeypadMode) => void;
   onToggle: () => void;
-  caption: string;
+  onLayout: (event: LayoutChangeEvent) => void;
   disabled: boolean;
   canDelete: boolean;
-  canAdvance: boolean;
   onKey: (key: TablatureKeypadKey) => void;
+  onNavigate: (direction: TablatureDirection) => void;
+  navigationDisabled: Record<TablatureDirection, boolean>;
+  recentFrets?: number[];
+  recentFretLabel?: (fret: number) => string;
+  onRecent?: (fret: number) => void;
+  onPaste?: () => void;
+  rhythm: React.ReactElement[];
+  library: React.ReactNode;
+  markRows: ReadonlyArray<
+    ReadonlyArray<React.ReactElement | TablatureDirection>
+  >;
 }
 const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, "delete", 0, "next"] as const;
+const pitches = [
+  ["C", 0],
+  ["D", 2],
+  ["E", 4],
+  ["F", 5],
+  ["G", 7],
+  ["A", 9],
+  ["B", 11]
+] as const;
+const pitchAccidentals = [
+  ["flat", "♭"],
+  ["natural", "♮"],
+  ["sharp", "♯"]
+] as const;
+const MARK_KEY_WIDTH = 54;
+const MARK_KEY_GAP = 4;
+const directionControls = {
+  left: { icon: "chevron-left", label: "TabPreviousPosition" },
+  right: { icon: "chevron-right", label: "TabNextPosition" },
+  up: { icon: "chevron-up", label: "TabString", suffix: " ↑" },
+  down: { icon: "chevron-down", label: "TabString", suffix: " ↓" }
+} as const;
 
-/** Reserve score space once per toggle; animate only the native drawer track. */
+/** Overlay keyboard: opening it never narrows or reflows the score. */
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
+  pitchInput,
+  onPrepareFret,
+  mode,
+  onMode,
   onToggle,
-  caption,
+  onLayout,
   disabled,
   canDelete,
-  canAdvance,
-  onKey
+  onKey,
+  onNavigate,
+  navigationDisabled,
+  recentFrets = [],
+  recentFretLabel,
+  onRecent,
+  onPaste,
+  rhythm,
+  library,
+  markRows
 }: Props) {
   const { t } = useTranslation();
-  const [progress] = useState(() => new Animated.Value(expanded ? 1 : 0));
-  const [reduceMotion, setReduceMotion] = useState(true);
-  const [retained, setRetained] = useState(expanded);
-  const [panelHeight, setPanelHeight] = useState(0);
-  const transition = useRef(0);
-  const fullExtent = expanded || retained;
-  const slide = useMemo(
-    () =>
-      progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [TABLATURE_KEYPAD_WIDTH, 0]
-      }),
-    [progress]
+  const { height, width } = useWindowDimensions();
+  const [octavesOpen, setOctavesOpen] = React.useState(false);
+  const hasPitchInput = !!pitchInput;
+  React.useEffect(() => {
+    if (!expanded || !hasPitchInput || mode !== "frets") setOctavesOpen(false);
+  }, [expanded, hasPitchInput, mode]);
+  const held = React.useRef<{
+    id: string | number;
+    release: ReleasePreparation;
+  } | null>(null);
+  React.useEffect(
+    () => () => {
+      held.current?.release?.();
+      held.current = null;
+    },
+    [expanded, mode, hasPitchInput]
   );
-
-  useEffect(() => {
-    let mounted = true;
-    let changed = false;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .catch(() => true)
-      .then((value) => {
-        if (mounted && !changed) setReduceMotion(value);
-      });
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      (value) => {
-        changed = true;
-        if (mounted) setReduceMotion(value);
-      }
-    );
-    return () => {
-      mounted = false;
-      subscription.remove();
-    };
-  }, []);
-
-  useEffect(() => {
-    const sequence = ++transition.current;
-    if (expanded) setRetained(true);
-    progress.stopAnimation();
-    const finish = () => {
-      if (sequence === transition.current && !expanded) setRetained(false);
-    };
-    if (reduceMotion) {
-      progress.setValue(expanded ? 1 : 0);
-      finish();
-      return () => {
-        transition.current = sequence + 1;
-      };
+  const hold = (id: string | number, prepare: () => ReleasePreparation) => ({
+    onPressIn: () => {
+      held.current = { id, release: prepare() };
+    },
+    onPressOut: () => {
+      if (held.current?.id !== id) return;
+      held.current.release?.();
+      held.current = null;
     }
-    const animation = Animated.timing(progress, {
-      toValue: expanded ? 1 : 0,
-      duration: 180,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true
-    });
-    animation.start(({ finished }) => {
-      if (finished) finish();
-    });
-    return () => {
-      transition.current = sequence + 1;
-      animation.stop();
-    };
-  }, [expanded, progress, reduceMotion]);
-
-  return (
-    <View
-      pointerEvents="box-none"
+  });
+  if (!expanded) return null;
+  const modes = [
+    {
+      key: "frets",
+      label: pitchInput ? "TabViewNotes" : "TabKeypadFrets",
+      icon: pitchInput ? "music-note" : "dialpad"
+    },
+    { key: "marks", label: "TabKeypadMarks", icon: "music-note-eighth-dotted" },
+    {
+      key: "library",
+      label: "TabScoreLibrary",
+      icon: "music-box-multiple-outline"
+    }
+  ] as const;
+  const pitchButton = (
+    key: string,
+    label: string,
+    onPress: () => void,
+    selected = false,
+    unavailable = disabled,
+    accessibilityLabel = label,
+    prepare?: () => ReleasePreparation
+  ) => (
+    <Pressable
+      key={key}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected, disabled: unavailable }}
+      disabled={unavailable}
+      onPress={onPress}
+      {...(prepare && hold(key, prepare))}
       style={[
-        styles.dock,
-        {
-          width: fullExtent
-            ? TABLATURE_KEYPAD_EXPANDED_WIDTH
-            : TABLATURE_KEYPAD_TAB_WIDTH
-        }
+        styles.pitchKey,
+        selected && styles.pitchSelected,
+        unavailable && styles.disabled
       ]}
     >
-      <Animated.View
-        pointerEvents="box-none"
-        style={[
-          styles.track,
-          {
-            // Retain layout space through the exit, then release it once.
-            transform: [{ translateX: slide }]
-          }
-        ]}
-      >
-        <View pointerEvents="box-none" style={styles.rail}>
-          <Pressable
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={t(expanded ? "TabHideKeypad" : "TabShowKeypad")}
-            accessibilityState={{ expanded }}
-            onPress={onToggle}
-            style={({ pressed }) => [styles.tab, pressed && styles.pressed]}
-          >
-            <MaterialCommunityIcons
-              accessible={false}
-              name={expanded ? "chevron-right" : "chevron-left"}
-              size={20}
-              color={palette.glass.accent}
-            />
-            <View pointerEvents="none" style={styles.verticalLabel}>
-              <Text
-                accessible={false}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.7}
-                style={styles.tabText}
-              >
-                {t("TabFret")}
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-        <Animated.View
-          pointerEvents={expanded ? "auto" : "none"}
-          accessibilityElementsHidden={!expanded}
-          importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
-          style={[styles.panel, { opacity: progress }]}
-          onLayout={(event) => setPanelHeight(event.nativeEvent.layout.height)}
+      <Text style={[styles.digit, selected && styles.pitchSelectedText]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+  const panelHeight =
+    mode !== "frets"
+      ? Math.min(520, height * 0.68)
+      : Math.min(372, height * 0.55);
+  const marksWidth = Math.max(0, width - 34);
+  const arrowWidth = Math.max(0, (marksWidth - 4 * MARK_KEY_GAP) / 5);
+  const marksPerRow = Math.max(
+    1,
+    Math.floor((marksWidth + MARK_KEY_GAP) / (MARK_KEY_WIDTH + MARK_KEY_GAP))
+  );
+  const packMarks = (rows: Props["markRows"]) => {
+    const cells = rows.flat();
+    return Array.from(
+      { length: Math.ceil(cells.length / marksPerRow) },
+      (_, index) => cells.slice(index * marksPerRow, (index + 1) * marksPerRow)
+    );
+  };
+  const packedMarks = packMarks([
+    rhythm,
+    ...markRows.slice(0, 2),
+    ...markRows.slice(5)
+  ]);
+  const centerRow = Math.floor(packedMarks.length / 2);
+  const markWidth = Math.min(MARK_KEY_WIDTH, arrowWidth);
+  const rowWidth = Math.max(
+    marksPerRow * (MARK_KEY_WIDTH + MARK_KEY_GAP) - MARK_KEY_GAP,
+    3 * markWidth + 2 * arrowWidth + 4 * MARK_KEY_GAP
+  );
+  const denseColumns = mode === "frets" ? rhythm.length : 8;
+  const denseMarkWidth = Math.min(
+    MARK_KEY_WIDTH,
+    (marksWidth - (denseColumns - 1) * MARK_KEY_GAP) / denseColumns
+  );
+  const [upRow, acrossRow, downRow] = markRows.slice(2, 5);
+  const looseMarks = [...markRows.slice(0, 2), ...markRows.slice(5)].flat();
+  const outerMarks = [...rhythm, ...looseMarks.slice(7)];
+  const denseRows = [
+    outerMarks.slice(0, 8),
+    [looseMarks[0], ...upRow, looseMarks[1]],
+    [
+      acrossRow[0],
+      looseMarks[2],
+      acrossRow[1],
+      acrossRow[2],
+      looseMarks[3],
+      acrossRow[3],
+      acrossRow[4],
+      looseMarks[4]
+    ],
+    [looseMarks[5], ...downRow, looseMarks[6]],
+    outerMarks.slice(8, 16),
+    ...packMarks([outerMarks.slice(16)])
+  ];
+  const renderMarkRows = (rows: Props["markRows"], dense = false) => (
+    <View style={styles.markGrid}>
+      {rows.map((row, rowIndex) => (
+        <View
+          key={rowIndex}
+          style={[
+            styles.markRow,
+            dense ? styles.denseMarkRow : { width: rowWidth },
+            !dense &&
+              (row.length === marksPerRow ||
+                row.some((cell) => typeof cell === "string")) &&
+              styles.fullMarkRow
+          ]}
         >
-          {fullExtent && (
-            <ScrollView
-              bounces={false}
-              contentContainerStyle={styles.content}
-              showsVerticalScrollIndicator={false}
+          {row.map((cell, index) => {
+            if (typeof cell !== "string") {
+              return (
+                <View
+                  key={index}
+                  style={{ width: dense ? denseMarkWidth : markWidth }}
+                >
+                  {cell}
+                </View>
+              );
+            }
+            const direction = cell;
+            const control = directionControls[direction];
+            const unavailable = disabled || navigationDisabled[direction];
+            return (
+              <Pressable
+                key={direction}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  t(control.label) + ("suffix" in control ? control.suffix : "")
+                }
+                accessibilityState={{ disabled: unavailable }}
+                disabled={unavailable}
+                onPress={() => onNavigate(direction)}
+                style={({ pressed }) => [
+                  styles.arrowKey,
+                  { width: dense ? denseMarkWidth : arrowWidth },
+                  pressed && styles.arrowPressed,
+                  unavailable && styles.disabled
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={control.icon}
+                  size={26}
+                  color={palette.gold.ink}
+                />
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+  return (
+    <View onLayout={onLayout} style={[styles.dock, { maxHeight: panelHeight }]}>
+      <ScrollView
+        key={mode}
+        contentContainerStyle={styles.content}
+        stickyHeaderIndices={
+          mode !== "frets" && panelHeight >= 340 ? [0] : undefined
+        }
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.keypadHeader}>
+          <View style={styles.modeTabs}>
+            {mode === "frets" && onPaste && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("TabPasteNotes")}
+                onPress={onPaste}
+                style={styles.close}
+              >
+                <MaterialCommunityIcons
+                  name="content-paste"
+                  size={22}
+                  color={palette.glass.accent}
+                />
+              </Pressable>
+            )}
+            {modes.map(({ key, label, icon }) => {
+              const active = mode === key;
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="tab"
+                  accessibilityLabel={t(label)}
+                  accessibilityState={{ selected: active, disabled }}
+                  disabled={disabled}
+                  onPress={() => onMode(key)}
+                  style={[styles.close, active && styles.activeModeTab]}
+                >
+                  <MaterialCommunityIcons
+                    name={icon}
+                    size={23}
+                    color={active ? palette.gold.ink : palette.glass.accent}
+                  />
+                </Pressable>
+              );
+            })}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("TabHideKeypad")}
+              onPress={onToggle}
+              style={styles.close}
             >
-              <Text numberOfLines={1} style={styles.caption}>
-                {caption}
-              </Text>
-              <View style={styles.grid}>
-                {keys.map((key) => {
-                  const unavailable =
-                    !expanded ||
-                    disabled ||
-                    (key === "delete" && !canDelete) ||
-                    (key === "next" && !canAdvance);
-                  return (
-                    <Pressable
-                      key={key}
-                      accessible
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        typeof key === "number"
-                          ? `${t("TabFret")}: ${key}`
-                          : t(
-                              key === "delete"
-                                ? "TabDeleteNote"
-                                : "TabNextPosition"
-                            )
-                      }
-                      accessibilityState={{ disabled: unavailable }}
-                      disabled={unavailable}
-                      onPress={() => {
-                        if (!unavailable) onKey(key);
-                      }}
-                      style={({ pressed }) => [
-                        styles.key,
-                        panelHeight > 0 && {
-                          minHeight: Math.max(
-                            28,
-                            Math.min(44, (panelHeight - 50) / 4)
-                          )
-                        },
-                        pressed && styles.pressed,
-                        unavailable && styles.disabled
-                      ]}
-                    >
-                      {typeof key === "number" ? (
-                        <Text accessible={false} style={styles.digit}>
-                          {key}
-                        </Text>
-                      ) : (
-                        <MaterialCommunityIcons
-                          accessible={false}
-                          name={
-                            key === "delete"
-                              ? "backspace-outline"
-                              : "arrow-right"
-                          }
-                          size={22}
-                          color={palette.glass.accent}
-                        />
-                      )}
-                    </Pressable>
-                  );
-                })}
+              <MaterialCommunityIcons
+                name="keyboard-close"
+                size={23}
+                color={palette.glass.accent}
+              />
+            </Pressable>
+          </View>
+          {mode === "frets" &&
+            (denseMarkWidth >= 40
+              ? renderMarkRows([rhythm], true)
+              : renderMarkRows(packMarks([rhythm])))}
+        </View>
+        {mode === "frets" && !pitchInput && !!recentFrets.length && (
+          <View style={styles.recent}>
+            <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
+            {recentFrets.map((fret) => (
+              <Pressable
+                key={fret}
+                disabled={disabled}
+                accessibilityRole="button"
+                accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
+                {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
+                onPress={() => onRecent?.(fret)}
+                style={styles.recentKey}
+              >
+                <Text style={styles.digit}>
+                  {recentFretLabel?.(fret) ?? fret}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {mode === "frets" && pitchInput ? (
+          <View style={styles.pitchPad}>
+            <View style={styles.pitchRow}>
+              {pitches.map(([letter, pitch]) =>
+                pitchButton(
+                  letter,
+                  letter,
+                  () => pitchInput.onPitch(pitch),
+                  false,
+                  disabled,
+                  letter,
+                  () => pitchInput.onPreparePitch(pitch)
+                )
+              )}
+            </View>
+            <View style={styles.pitchRow}>
+              {pitchAccidentals.map(([key, glyph]) =>
+                pitchButton(
+                  key,
+                  glyph,
+                  () => pitchInput.onAccidental(key),
+                  pitchInput.accidental === key
+                )
+              )}
+              {pitchButton(
+                "octave",
+                t("OctaveButton", { value: pitchInput.octave }),
+                () => setOctavesOpen(!octavesOpen),
+                octavesOpen
+              )}
+              {pitchButton(
+                "delete",
+                "⌫",
+                () => onKey("delete"),
+                false,
+                disabled || !canDelete,
+                t("TabDeleteNote")
+              )}
+              {pitchButton(
+                "next",
+                "→",
+                () => onNavigate("right"),
+                false,
+                disabled || navigationDisabled.right,
+                t("TabNextPosition")
+              )}
+            </View>
+            {octavesOpen && (
+              <View style={styles.pitchRow}>
+                {[3, 4, 5, 6, 7].map((octave) =>
+                  pitchButton(
+                    String(octave),
+                    String(octave),
+                    () => {
+                      pitchInput.onOctave(octave);
+                      setOctavesOpen(false);
+                    },
+                    pitchInput.octave === octave
+                  )
+                )}
               </View>
-            </ScrollView>
-          )}
-        </Animated.View>
-      </Animated.View>
+            )}
+            {!!pitchInput.fingerings.length && (
+              <View style={styles.pitchRow}>
+                {pitchInput.fingerings.map((fingering) =>
+                  pitchButton(
+                    String(fingering.string),
+                    `${6 - fingering.string} / ${fingering.fret}`,
+                    () => pitchInput.onFingering(fingering),
+                    pitchInput.selectedString === fingering.string,
+                    disabled,
+                    `${t("TabString")} ${6 - fingering.string}, ${t("TabFret")} ${fingering.fret}`
+                  )
+                )}
+              </View>
+            )}
+            {!!pitchInput.error && (
+              <Text style={styles.caption}>{pitchInput.error}</Text>
+            )}
+          </View>
+        ) : mode === "frets" ? (
+          <View style={styles.grid}>
+            {keys.map((key) => {
+              const unavailable =
+                disabled ||
+                (key === "delete" && !canDelete) ||
+                (key === "next" && navigationDisabled.right);
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    typeof key === "number"
+                      ? `${t("TabFret")}: ${key}`
+                      : t(key === "next" ? "TabNextPosition" : "TabDeleteNote")
+                  }
+                  accessibilityState={{ disabled: unavailable }}
+                  disabled={unavailable}
+                  {...(typeof key === "number" &&
+                    hold(key, () => onPrepareFret(key)))}
+                  onPress={() =>
+                    key === "next" ? onNavigate("right") : onKey(key)
+                  }
+                  style={({ pressed }) => [
+                    styles.key,
+                    pressed && styles.pressed,
+                    unavailable && styles.disabled
+                  ]}
+                >
+                  {typeof key === "number" ? (
+                    <Text style={styles.digit}>{key}</Text>
+                  ) : (
+                    <MaterialCommunityIcons
+                      name={
+                        key === "next" ? "arrow-right" : "backspace-outline"
+                      }
+                      size={22}
+                      color={palette.glass.accent}
+                    />
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : mode === "library" ? (
+          library
+        ) : denseMarkWidth >= 40 ? (
+          renderMarkRows(denseRows, true)
+        ) : (
+          renderMarkRows([
+            ...packedMarks.slice(0, centerRow),
+            ...markRows.slice(2, 5),
+            ...packedMarks.slice(centerRow)
+          ])
+        )}
+      </ScrollView>
     </View>
   );
 });
-
 const styles = StyleSheet.create({
-  dock: { alignSelf: "stretch", flexShrink: 0, overflow: "hidden" },
-  track: {
+  dock: {
     position: "absolute",
-    right: 0,
-    top: 0,
-    bottom: 0,
-    width: TABLATURE_KEYPAD_EXPANDED_WIDTH,
-    flexDirection: "row"
-  },
-  rail: {
-    width: TABLATURE_KEYPAD_TAB_WIDTH,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  tab: {
-    width: TABLATURE_KEYPAD_TAB_WIDTH,
-    minHeight: 120,
-    paddingVertical: 8,
-    gap: 4,
-    alignItems: "center",
-    justifyContent: "center",
-    borderTopLeftRadius: 12,
-    borderBottomLeftRadius: 12,
+    bottom: 4,
+    left: 8,
+    right: 8,
+    zIndex: 10,
+    elevation: 16,
+    borderRadius: 18,
     borderWidth: 1,
-    borderRightWidth: 0,
     borderColor: palette.glass.edge,
-    backgroundColor: palette.glass.control
+    backgroundColor: palette.playPanel.background,
+    overflow: "hidden"
   },
-  verticalLabel: {
-    width: 24,
-    height: 76,
+  caption: { fontSize: 11, color: palette.glass.muted, flexShrink: 1 },
+  close: {
+    width: 44,
+    height: 44,
     alignItems: "center",
     justifyContent: "center"
   },
-  tabText: {
-    width: 80,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "600",
-    color: palette.glass.accent,
-    textAlign: "center",
-    transform: [{ rotate: "-90deg" }]
+  modeTabs: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+    paddingVertical: 2
   },
-  panel: {
-    width: TABLATURE_KEYPAD_WIDTH,
-    borderLeftWidth: 1,
-    borderLeftColor: palette.glass.edge,
-    backgroundColor: palette.glass.control
+  activeModeTab: {
+    borderRadius: 10,
+    backgroundColor: palette.playPanel.accent
   },
-  content: { flexGrow: 1, padding: 8, gap: 6 },
-  caption: {
-    fontSize: 11,
-    color: palette.glass.muted,
-    textAlign: "center"
+  content: { padding: 8, paddingTop: 0, gap: 4 },
+  keypadHeader: {
+    gap: 4,
+    paddingBottom: 4,
+    backgroundColor: palette.playPanel.background
   },
-  grid: {
-    flexGrow: 1,
+  recent: {
     flexDirection: "row",
     flexWrap: "wrap",
-    alignContent: "stretch",
-    gap: 4
+    alignItems: "center",
+    gap: 6
   },
+  recentKey: {
+    minWidth: 38,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+    backgroundColor: palette.playPanel.surface
+  },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  pitchPad: { gap: 4 },
+  pitchRow: { flexDirection: "row", gap: 4 },
+  pitchKey: {
+    flexGrow: 1,
+    minHeight: 44,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: palette.glass.edge,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  pitchSelected: { backgroundColor: palette.glass.accent },
+  pitchSelectedText: { color: palette.playPanel.background },
   key: {
     width: "31%",
     minHeight: 44,
     flexGrow: 1,
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: palette.glass.edge,
-    backgroundColor: palette.paper.background,
+    borderColor: palette.playPanel.divider,
+    backgroundColor: palette.playPanel.surface,
     alignItems: "center",
     justifyContent: "center"
   },
+  markGrid: { gap: 4 },
+  markRow: {
+    flexDirection: "row",
+    alignSelf: "center",
+    gap: MARK_KEY_GAP
+  },
+  fullMarkRow: { justifyContent: "space-between" },
+  denseMarkRow: { justifyContent: "center" },
+  arrowKey: {
+    minWidth: 0,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: palette.playPanel.accent,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  arrowPressed: { backgroundColor: palette.playPanel.highlight },
   pressed: {
     backgroundColor: palette.glass.cell,
     borderColor: palette.glass.accent

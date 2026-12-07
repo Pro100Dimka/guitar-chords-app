@@ -1,0 +1,296 @@
+import {
+  TAB_TICKS_PER_BEAT,
+  TAB_TUNING,
+  tabBarTicks,
+  tabNoteDuration,
+  tabTickEnd,
+  tablatureLength,
+  type TabAccidental,
+  type TabKey,
+  type TabNote,
+  type Tablature
+} from "./tablature";
+
+export const pitchLetters = ["C", "D", "E", "F", "G", "A", "B"];
+const naturalPitches = [0, 2, 4, 5, 7, 9, 11];
+export const scoreRoot = (name: string) =>
+  (naturalPitches[pitchLetters.indexOf(name[0])] +
+    (name[1] === "#" ? 1 : name[1] === "b" ? -1 : 0) +
+    12) %
+  12;
+const sharpOrder = [3, 0, 4, 1, 5, 2, 6];
+const flatOrder = [...sharpOrder].reverse();
+const majorKeys = [
+  "C♭",
+  "G♭",
+  "D♭",
+  "A♭",
+  "E♭",
+  "B♭",
+  "F",
+  "C",
+  "G",
+  "D",
+  "A",
+  "E",
+  "B",
+  "F♯",
+  "C♯"
+];
+const minorKeys = [
+  "A♭",
+  "E♭",
+  "B♭",
+  "F",
+  "C",
+  "G",
+  "D",
+  "A",
+  "E",
+  "B",
+  "F♯",
+  "C♯",
+  "G♯",
+  "D♯",
+  "A♯"
+];
+export const tabKeys: TabKey[] = majorKeys.flatMap((_, index) => [
+  { fifths: index - 7, mode: "major" },
+  { fifths: index - 7, mode: "minor" }
+]);
+export const tabKeyName = ({ fifths, mode }: TabKey) =>
+  (mode === "major" ? majorKeys : minorKeys)[fifths + 7];
+export const keyAccidental = (letter: number, key?: TabKey) => {
+  const fifths = key?.fifths ?? 0;
+  return (fifths < 0 ? flatOrder : sharpOrder)
+    .slice(0, Math.abs(fifths))
+    .includes(letter)
+    ? Math.sign(fifths)
+    : 0;
+};
+export const accidentalAlter = { sharp: 1, flat: -1, natural: 0 } as const;
+export const accidentalSign = { [-1]: "♭", 0: "♮", 1: "♯" } as const;
+
+export function scorePitch(
+  midi: number,
+  key?: TabKey,
+  accidental?: TabAccidental
+) {
+  const candidates = naturalPitches.flatMap((pitch, letter) =>
+    ([-1, 0, 1] as const).flatMap((alter) =>
+      (midi - pitch - alter) % 12 === 0
+        ? [{ letter, alter, octave: (midi - pitch - alter) / 12 - 1 }]
+        : []
+    )
+  );
+  const preferred = accidental ? accidentalAlter[accidental] : undefined;
+  return (
+    candidates.find(({ alter }) => alter === preferred) ??
+    candidates.find(
+      ({ letter, alter }) => alter === keyAccidental(letter, key)
+    ) ??
+    candidates.find(
+      ({ alter }) => alter === (key && key.fifths < 0 ? -1 : 1)
+    ) ??
+    candidates[0]
+  );
+}
+
+const escapeXml = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&apos;"
+      })[char]!
+  );
+const durationTypes = [
+  "whole",
+  "half",
+  "quarter",
+  "eighth",
+  "16th",
+  "32nd",
+  "64th",
+  "128th"
+];
+const xmlDuration = (ticks: number) => Math.round(ticks * 960);
+function noteType(ticks: number, tuplet?: TabNote["tuplet"]) {
+  for (const [index, type] of durationTypes.entries()) {
+    const length = (TAB_TICKS_PER_BEAT * 4) / 2 ** index;
+    const writtenTicks = tuplet
+      ? (ticks * tuplet.actual) / tuplet.normal
+      : ticks;
+    if (Math.abs(length - writtenTicks) < 0.001) return `<type>${type}</type>`;
+    if (Math.abs(length * 1.5 - writtenTicks) < 0.001)
+      return `<type>${type}</type><dot/>`;
+  }
+  return "";
+}
+
+/** A pitched score, with no TAB staff or string/fret instructions. */
+export function tablatureMusicXml(tab: Tablature, title: string): string {
+  const barTicks = tabBarTicks(tab);
+  const tuning = tab.tuning ?? TAB_TUNING;
+  const notesAt = new Map(
+    tab.notes.map((note) => [`${note.string}:${note.tick}`, note])
+  );
+  const endsAt = new Map(
+    tab.notes.map((note) => [
+      `${note.string}:${tabTickEnd(note.tick, tabNoteDuration(note))}`,
+      note
+    ])
+  );
+  type Group = { start: number; end: number; notes: TabNote[] };
+  const groups = new Map<string, Group>();
+  for (const note of tab.notes) {
+    const end = tabTickEnd(note.tick, tabNoteDuration(note));
+    const key = `${note.tick}:${end}:${note.voice ?? 1}`;
+    const group = groups.get(key) ?? { start: note.tick, end, notes: [] };
+    group.notes.push(note);
+    groups.set(key, group);
+  }
+  // Allocate each voice before splitting it into measures, so a sustain
+  // crossing a bar line keeps the same voice on both sides of its tie.
+  const voices: { end: number; groups: Group[] }[] = [{ end: 0, groups: [] }];
+  for (const group of [...groups.values()].sort(
+    (a, b) => a.start - b.start || b.end - a.end
+  )) {
+    let voice = voices.find((line) => line.end <= group.start);
+    if (!voice) {
+      voice = { end: 0, groups: [] };
+      voices.push(voice);
+    }
+    voice.groups.push(group);
+    voice.end = group.end;
+  }
+  const groupOffsets = voices.map(() => 0);
+  const rests = tab.rests ?? [];
+  let restOffset = 0;
+  const bars = Array.from(
+    { length: tablatureLength(tab) / barTicks },
+    (_, bar) => {
+      const start = bar * barTicks;
+      const end = start + barTicks;
+      const data = voices
+        .map((voice, index) => {
+          const groups = voice.groups;
+          while (
+            groupOffsets[index] < groups.length &&
+            groups[groupOffsets[index]].end <= start
+          )
+            groupOffsets[index]++;
+          let limit = groupOffsets[index];
+          while (limit < groups.length && groups[limit].start < end) limit++;
+          const measureGroups = groups
+            .slice(groupOffsets[index], limit)
+            .map((group) => ({
+              ...group,
+              start: Math.max(start, group.start),
+              end: Math.min(end, group.end)
+            }));
+          if (index > 0 && !measureGroups.length) return "";
+          let cursor = start;
+          const voiceNumber = index + 1;
+          const silence = (ticks: number) => {
+            if (ticks <= 0) return "";
+            const duration = `<duration>${xmlDuration(ticks)}</duration>`;
+            if (index > 0)
+              return `<forward>${duration}<voice>${voiceNumber}</voice></forward>`;
+            return `<note><rest${ticks === barTicks ? ' measure="yes"' : ""}/>${duration}<voice>${voiceNumber}</voice>${noteType(ticks)}</note>`;
+          };
+          const gap = (until: number) => {
+            if (index > 0) return silence(until - cursor);
+            let at = cursor;
+            let output = "";
+            while (restOffset < rests.length) {
+              const rest = rests[restOffset];
+              if (rest.tick >= until) break;
+              const release = tabTickEnd(rest.tick, rest.duration);
+              const restStart = Math.max(at, rest.tick);
+              const restEnd = Math.min(until, release);
+              if (restEnd > restStart) {
+                output +=
+                  silence(restStart - at) + silence(restEnd - restStart);
+                at = restEnd;
+              }
+              // Leave a rest that crosses the bar for the next measure.
+              if (release > until) break;
+              restOffset++;
+            }
+            return output + silence(until - at);
+          };
+          const attacks = measureGroups
+            .map((group) => {
+              const prefix = gap(group.start);
+              cursor = group.end;
+              return (
+                prefix +
+                group.notes
+                  .map((note, chordIndex) => {
+                    const pitch = scorePitch(
+                      tuning[note.string] + note.fret + 12,
+                      tab.keySignature,
+                      note.accidental
+                    );
+                    const noteEnd = tabTickEnd(
+                      note.tick,
+                      tabNoteDuration(note)
+                    );
+                    const prev = endsAt.get(`${note.string}:${note.tick}`);
+                    const next = notesAt.get(`${note.string}:${noteEnd}`);
+                    const tiedFrom =
+                      note.tick < start ||
+                      (prev?.tie && prev.fret === note.fret);
+                    const tiedTo =
+                      noteEnd > end || (note.tie && next?.fret === note.fret);
+                    const ties = [
+                      ...(tiedFrom ? ["stop"] : []),
+                      ...(tiedTo ? ["start"] : [])
+                    ];
+                    const ticks = group.end - group.start;
+                    const tuplet =
+                      ticks === tabNoteDuration(note) ? note.tuplet : undefined;
+                    const timeModification = tuplet
+                      ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
+                      : "";
+                    return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification}${ties.length ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}</notations>` : ""}</note>`;
+                  })
+                  .join("")
+              );
+            })
+            .join("");
+          return (
+            (index
+              ? `<backup><duration>${xmlDuration(barTicks)}</duration></backup>`
+              : "") +
+            attacks +
+            gap(end)
+          );
+        })
+        .join("");
+      const attributes =
+        bar === 0
+          ? `<attributes><divisions>${xmlDuration(TAB_TICKS_PER_BEAT)}</divisions>${tab.keySignature ? `<key><fifths>${tab.keySignature.fifths}</fifths><mode>${tab.keySignature.mode}</mode></key>` : ""}<time><beats>${tab.beatsPerBar}</beats><beat-type>${tab.beatUnit ?? 4}</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose></attributes>`
+          : "";
+      const startRepeat = tab.repeats?.some(
+        (repeat) => repeat.startBar === bar
+      );
+      const endRepeat = tab.repeats?.some((repeat) => repeat.endBar === bar);
+      const symbols =
+        tab.chords
+          ?.filter(({ tick }) => tick >= start && tick < end)
+          .map(
+            ({ name, tick }) =>
+              `<direction placement="above"><direction-type><words>${escapeXml(name)}</words></direction-type><offset>${xmlDuration(tick - start)}</offset></direction>`
+          )
+          .join("") ?? "";
+      return `<measure number="${bar + 1}">${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
+    }
+  );
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list><part id="P1">${bars.join("\n")}</part></score-partwise>\n`;
+}

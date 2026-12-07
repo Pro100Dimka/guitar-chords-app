@@ -518,17 +518,16 @@ export async function exportLibrary() {
         )
       );
       committed = true;
-      usePreferences.setState((current) => ({
-        songs: {
-          ...current.songs,
-          ...Object.fromEntries(
-            Object.entries(identities).map(([id, song]) => [
-              id,
-              { ...current.songs[id], backupId: song.backupId }
-            ])
-          )
+      usePreferences.setState((current) => {
+        const songs = { ...current.songs };
+        for (const [id, persisted] of Object.entries(identities)) {
+          const latest = current.songs[id];
+          if (latest === state.songs[id]) songs[id] = persisted;
+          else if (latest)
+            songs[id] = { ...latest, backupId: persisted.backupId };
         }
-      }));
+        return { songs };
+      });
     } finally {
       resume(committed ? preferences : undefined);
     }
@@ -607,6 +606,7 @@ export async function restoreLibrary(songs: BackupSong[]) {
     await new Promise<void>((resolve, reject) =>
       db.transaction(
         (tx) => {
+          const bandIds = new Map<string, number>();
           const insertNext = (index: number) => {
             const song = songs[index];
             if (!song) {
@@ -666,16 +666,25 @@ export async function restoreLibrary(songs: BackupSong[]) {
                   insertSong(null);
                   return;
                 }
+                const knownBand = bandIds.get(band_name);
+                if (knownBand !== undefined) {
+                  insertSong(knownBand);
+                  return;
+                }
+                const useBand = (id: number) => {
+                  bandIds.set(band_name, id);
+                  insertSong(id);
+                };
                 tx.executeSql(
                   "SELECT id FROM bands WHERE name = ? LIMIT 1",
                   [band_name],
                   (_tx, bands) => {
-                    if (bands.rows.length) insertSong(bands.rows.item(0).id);
+                    if (bands.rows.length) useBand(bands.rows.item(0).id);
                     else
                       tx.executeSql(
                         "INSERT INTO bands (name, search_text_lower) VALUES (?, ?)",
                         [band_name, band_name.toLowerCase()],
-                        (_insertTx, result) => insertSong(result.insertId)
+                        (_insertTx, result) => useBand(result.insertId)
                       );
                   }
                 );
@@ -689,21 +698,25 @@ export async function restoreLibrary(songs: BackupSong[]) {
       )
     );
     committed = true;
-    usePreferences.setState((state) => ({
-      songs: {
-        ...state.songs,
-        ...Object.fromEntries(
-          Object.entries(addedPreferences).map(([id, preferences]) => [
-            id,
-            preserveSongPreferenceChanges(
-              preferences,
-              snapshot[id],
-              state.songs[id]
-            )
-          ])
-        )
+    usePreferences.setState((state) => {
+      const songs = { ...state.songs };
+      for (const [id, persisted] of Object.entries(addedPreferences)) {
+        const current = state.songs[id];
+        // Keep a concurrent deletion in the store. The resumed save removes
+        // the chunks just written by this transaction.
+        if (!current && snapshot[id]) continue;
+        const merged = preserveSongPreferenceChanges(
+          persisted,
+          snapshot[id],
+          current
+        );
+        songs[id] = merged;
+        // The database contains these normalized values. Only edits that arrived
+        // during the transaction need a separate write on the next flush.
+        if (current === snapshot[id]) addedPreferences[id] = merged;
       }
-    }));
+      return { songs };
+    });
     return { added, skipped: songs.length - added };
   } finally {
     resumeSaving(committed ? addedPreferences : undefined);
@@ -713,7 +726,7 @@ export async function restoreLibrary(songs: BackupSong[]) {
 let recordingCleanup: Promise<void> | undefined;
 function recordingFileName(path: string, songId: number) {
   const name = path.split(/[\\/]/).pop() ?? "";
-  if (!new RegExp(`^song-${songId}-[0-9]+\\.m4a$`).test(name))
+  if (!new RegExp(`^song-${songId}-[0-9]+\\.(?:m4a|wav)$`).test(name))
     throw new Error("RecordingDeleteFailed");
   return name;
 }

@@ -1,18 +1,39 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
-import { StyleSheet, useWindowDimensions, View } from "react-native";
-import { G, Path } from "react-native-svg";
+import {
+  VirtualizedList,
+  Modal,
+  StyleSheet,
+  useWindowDimensions,
+  View
+} from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
+import { Ellipse, G, Path } from "react-native-svg";
 import {
   TablatureBar,
+  tablatureRows,
   TablaturePanel
 } from "../src/screens/play/tablature-panel";
 import {
   TAB_MAX_NOTES,
+  TAB_TUNING,
   Tablature,
   emptyTablature,
   normalizeTablature
 } from "../src/components/tablature";
 import { defaultTabPractice } from "../src/components/tablature-practice";
+import Text from "../src/components/styled-text";
+import palette from "../src/theme/palette";
+import {
+  scoreRoot,
+  tabKeyName,
+  tabKeys
+} from "../src/components/tablature-score";
+import { scoreChordFrets } from "../src/screens/play/tablature-editor";
+import { useTablature } from "../src/screens/play/use-tablature";
+import * as score from "../src/components/tablature";
+import * as audition from "../src/screens/play/use-tablature-preview";
+import { performanceAudio } from "../src/components/performance-audio";
 
 jest.mock(
   "react-native-safe-area-context",
@@ -22,6 +43,7 @@ jest.mock(
 const mockPreview = jest.fn();
 const mockCancelPreview = jest.fn();
 jest.mock("../src/screens/play/use-tablature-preview", () => ({
+  __esModule: true,
   useTablaturePreview: () => ({
     preview: mockPreview,
     cancelPreview: mockCancelPreview
@@ -42,11 +64,21 @@ jest.mock("../src/screens/song/tools", () => {
   const React = require("react");
   const Native = require("react-native");
   return {
-    Action: ({ label, accessibilityLabel, onPress, disabled, selected }: any) =>
+    Action: ({
+      label,
+      accessibilityLabel,
+      onPress,
+      onPressIn,
+      onPressOut,
+      disabled,
+      selected
+    }: any) =>
       React.createElement(Native.Pressable, {
         accessibilityLabel: accessibilityLabel ?? label,
         accessibilityState: { disabled, selected },
         onPress,
+        onPressIn,
+        onPressOut,
         disabled
       }),
     Sheet: ({ children, toolbar, footer, headerAccessory }: any) =>
@@ -111,6 +143,8 @@ const mockTransport = (tab = example): Transport => ({
   replaceTab: jest.fn(),
   setTab: jest.fn().mockReturnValue(true),
   play: jest.fn().mockResolvedValue(undefined),
+  primePlay: jest.fn(),
+  releasePlayPress: jest.fn(),
   pause: jest.fn(),
   rewind: jest.fn(),
   startRecording: jest.fn(),
@@ -135,23 +169,104 @@ const button = (screen: Renderer.ReactTestRenderer, label: string) =>
   screen.root
     .findAll((node) => typeof node.props.onPress === "function")
     .find((node) => node.props.accessibilityLabel === label)!;
+
+test("notation views use the same document and leave its notes untouched", async () => {
+  const transport = mockTransport();
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(
+      <TablaturePanel {...props(transport)} standalone />
+    );
+  });
+  const rows = () => screen.root.findAllByType(TablatureBar);
+  expect(rows().length).toBeGreaterThan(0);
+  expect(
+    rows().every((row) => row.props.notation && !row.props.notesOnly)
+  ).toBe(true);
+  await act(async () => button(screen, "TabViewNotes").props.onPress());
+  expect(rows().every((row) => row.props.notation && row.props.notesOnly)).toBe(
+    true
+  );
+  expect(
+    screen.root.findAllByProps({ testID: "tablature-string-5" })
+  ).toHaveLength(0);
+  await act(async () => button(screen, "TabViewTabs").props.onPress());
+  expect(
+    rows().every((row) => !row.props.notation && !row.props.notesOnly)
+  ).toBe(true);
+  expect(rows().every((row) => row.props.tab === transport.tab)).toBe(true);
+  expect(transport.setTab).not.toHaveBeenCalled();
+  await act(async () => screen.unmount());
+});
 const press = async (screen: Renderer.ReactTestRenderer, label: string) => {
   if (label === "TabAddNote") label = "TabFret: 0";
   if (!button(screen, label)) {
     if (button(screen, "TabFullView"))
       await act(async () => button(screen, "TabFullView").props.onPress());
-    if (/^TabFret: \d+$/.test(label) && button(screen, "TabShowKeypad"))
-      await act(async () => button(screen, "TabShowKeypad").props.onPress());
+    const rare =
+      /^(Tab(?:Technique_|VelocityValue:|Triplet$|Duplet$|DeadNote$)|[\d.]+ TabTone$)/.test(
+        label
+      );
+    const marks =
+      /^Tab(?:NextPosition|PreviousPosition|String [↑↓])$/.test(label) ||
+      rare ||
+      /^Tab(?:KeypadMarks|Accidental_|Dotted|Tie|KeypadMore)/.test(label);
+    if (
+      (marks ||
+        /^Tab(?:Keypad(?:Frets|Marks)|NextPosition|PreviousPosition|String [↑↓]|DurationChoice:.*|AddRest)$/.test(
+          label
+        )) &&
+      !button(screen, "TabKeypadMarks")
+    ) {
+      const cell = screen.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          /^Tab(?:EmptyCell|NoteDescription):/.test(
+            node.props.accessibilityLabel ?? ""
+          ) &&
+          node.props.accessibilityState?.selected
+      )[0];
+      if (cell) await act(async () => cell.props.onPress());
+    }
+    if (marks && !button(screen, label)) {
+      await act(async () => button(screen, "TabKeypadMarks").props.onPress());
+    }
+    if (/^TabFret: \d+$/.test(label) && button(screen, "TabKeypadFrets")) {
+      await act(async () => button(screen, "TabKeypadFrets").props.onPress());
+    }
+    if (/^TabFret: \d+$/.test(label) && !button(screen, label)) {
+      const cell = screen.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.startsWith("TabEmptyCell:") &&
+          node.props.accessibilityState?.selected
+      )[0];
+      if (cell) await act(async () => cell.props.onPress());
+    }
+    if (
+      /^Tab(CopyNotes|CutNotes|PasteNotes|DuplicateNotes|DeleteNote)$/.test(
+        label
+      ) &&
+      !button(screen, label)
+    ) {
+      const note = screen.root.findAll(
+        (node) =>
+          typeof node.props.onLongPress === "function" &&
+          node.props.accessibilityLabel?.startsWith("TabNoteDescription") &&
+          node.props.accessibilityState?.selected
+      )[0];
+      if (note) await act(async () => note.props.onLongPress());
+    }
     if (!button(screen, label)) {
+      if (label === "TabBars") {
+        await act(async () => button(screen, "TabActionsMenu").props.onPress());
+      }
       if (/^Tab(MeterValue|Meter)$/.test(label.split(":")[0])) {
-        if (!button(screen, "TabMeter"))
-          await act(async () => button(screen, "TabScore").props.onPress());
+        if (!button(screen, "TabMeter")) await press(screen, "TabBars");
         await act(async () => button(screen, "TabMeter").props.onPress());
       } else {
-        const section = /^Tab(InsertBar|AppendBar)$/.test(label)
-          ? "TabBars"
-          : "TabScore";
-        await act(async () => button(screen, section).props.onPress());
+        if (/^Tab(InsertBar|AppendBar)$/.test(label))
+          await press(screen, "TabBars");
       }
     }
   }
@@ -374,6 +489,201 @@ test("tablature rows run from high e to low E and preserve string/fret identity"
   ).toContain('"string":6,"fret":0');
 });
 
+test("the cursor line lets taps reach the staff, including in the adjacent column", async () => {
+  const onNote = jest.fn();
+  const onCell = jest.fn();
+  const onCursorMove = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        compact
+        grid={24}
+        onNote={onNote}
+        onCell={onCell}
+        onCursorMove={onCursorMove}
+      />
+    );
+  });
+  const staff = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 80 } } })
+  );
+  const playhead = screen!.root.findAllByProps({ testID: "tab-playhead-0" })[0];
+  expect(playhead.props.pointerEvents).toBe("none");
+  const line = StyleSheet.flatten(playhead.props.style);
+  const target = screen!.root
+    .findAllByProps({ testID: "tab-column-target-0" })
+    .find((node) => typeof node.props.onPress === "function")!;
+  const area = StyleSheet.flatten(target.props.style);
+  for (const [x, y, note] of [
+    [1, 99, 0],
+    [9, 9, 1]
+  ]) {
+    await act(async () =>
+      target.props.onPress({
+        nativeEvent: {
+          locationX: line.left + x,
+          locationY: line.top - area.top + y
+        }
+      })
+    );
+    expect(onNote).toHaveBeenLastCalledWith(example.notes[note]);
+  }
+  await act(async () =>
+    target.props.onPress({
+      nativeEvent: {
+        locationX: line.left + 1,
+        locationY: line.top - area.top + 27
+      }
+    })
+  );
+  expect(onNote).toHaveBeenCalledTimes(2);
+  expect(onCell).toHaveBeenCalledWith(expect.objectContaining({ tick: 0 }));
+  expect(onCursorMove).not.toHaveBeenCalled();
+});
+
+test("tab digits highlight every note in the selected chord, even from an empty string", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 0, fret: 1, tick: 0, duration: 24 },
+      { string: 1, fret: 2, tick: 0, duration: 24 },
+      { string: 1, fret: 3, tick: 24, duration: 24 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={tab}
+        bar={0}
+        tick={0}
+        notation
+        selected={{ string: 5, tick: 0 }}
+      />
+    );
+  });
+  const color = (string: number, fret: number) =>
+    StyleSheet.flatten(
+      screen!.root
+        .findAllByProps({ testID: `tablature-string-${string}` })[0]
+        .findAllByType(Text)
+        .find((node) => node.props.children === fret)!.props.style
+    ).color;
+  expect(color(0, 1)).toBe(palette.glass.ink);
+  expect(color(1, 2)).toBe(palette.glass.ink);
+  expect(color(1, 3)).toBe(palette.glass.accent);
+});
+
+test("a note can be tapped throughout its duration while its highlight stays at the onset", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 5, fret: 7, tick: 0, duration: 48 },
+      { string: 5, fret: 9, tick: 48, duration: 24 }
+    ]
+  })!;
+  const onNote = jest.fn();
+  const onCell = jest.fn();
+  const onNoteLongPress = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={tab}
+        bar={0}
+        tick={0}
+        compact
+        notation
+        grid={24}
+        selected={tab.notes[0]}
+        onNote={onNote}
+        onCell={onCell}
+        onNoteLongPress={onNoteLongPress}
+      />
+    );
+  });
+  const staff = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
+  );
+  const target = screen!.root
+    .findAllByProps({ testID: "tab-column-target-0" })
+    .find((node) => typeof node.props.onPress === "function")!;
+  const area = StyleSheet.flatten(target.props.style);
+  await act(async () =>
+    target.props.onPress({ nativeEvent: { locationX: 150, locationY: 1 } })
+  );
+  expect(onNote).toHaveBeenLastCalledWith(tab.notes[0]);
+  await act(async () =>
+    target.props.onPress({
+      nativeEvent: { locationX: 150, locationY: area.height - 1 }
+    })
+  );
+  expect(onCell).toHaveBeenCalledWith({ string: 0, tick: 24 });
+  await act(async () =>
+    target.props.onLongPress({
+      nativeEvent: { locationX: 150, locationY: 1, pageX: 180, pageY: 50 }
+    })
+  );
+  expect(onNoteLongPress).toHaveBeenCalledWith(tab.notes[0], { x: 180, y: 50 });
+  await act(async () =>
+    target.props.onPress({ nativeEvent: { locationX: 200, locationY: 1 } })
+  );
+  expect(onNote).toHaveBeenLastCalledWith(tab.notes[1]);
+  const span = StyleSheet.flatten(
+    screen!.root.findAllByProps({ testID: "tab-note-span-0" })[0].props.style
+  );
+  expect(span.width).toBeLessThan(193 / 2);
+  expect(span.left + span.width / 2).toBeCloseTo(193 / 4);
+  expect(span.top + span.height).toBeCloseTo(area.top + area.height);
+  expect(onCell).toHaveBeenCalledTimes(1);
+});
+
+test("column selection respects short note endings between grid positions", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 5, fret: 7, tick: 0, duration: 6 },
+      { string: 5, fret: 9, tick: 24, duration: 24 }
+    ]
+  })!;
+  const onNote = jest.fn(),
+    onCell = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={tab}
+        bar={0}
+        tick={0}
+        compact
+        grid={24}
+        onNote={onNote}
+        onCell={onCell}
+      />
+    );
+  });
+  const staff = screen!.root
+    .findAllByType(View)
+    .find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
+  );
+  const target = screen!.root
+    .findAllByProps({ testID: "tab-column-target-0" })
+    .find((node) => typeof node.props.onPress === "function")!;
+  await act(async () =>
+    target.props.onPress({ nativeEvent: { locationX: 50, locationY: 9 } })
+  );
+  expect(onNote).not.toHaveBeenCalled();
+  expect(onCell).toHaveBeenCalledWith({ string: 5, tick: 0 });
+});
+
 test("string arrows navigate without moving or replaying the previously selected note", async () => {
   const { updates } = await editable(example);
   await pressNote(1, 7);
@@ -441,7 +751,7 @@ test("the single palette preserves expression settings without changing chord pe
   })!;
   const { updates } = await editable(initial);
   await pressNote(1, 7);
-  await press(screen!, "TabScore");
+  await press(screen!, "TabKeypadMarks");
   expect(button(screen!, "TabTechniqueTab")).toBeUndefined();
   expect(button(screen!, "TabDynamics")).toBeUndefined();
   await press(screen!, "TabTechnique_bend");
@@ -482,9 +792,14 @@ test("an expressive note keeps its settings while entering a new two-digit fret"
   });
 });
 
-test("the note sheet omits position controls while retaining rhythm settings", async () => {
+test("tapping a position exposes durations alongside the fret keypad", async () => {
   await editable();
-  await press(screen!, "TabScore");
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  expect(button(screen!, "TabFret: 1")).toBeDefined();
+  expect(button(screen!, "TabKeypadMarks")).toBeDefined();
+  expect(button(screen!, 'TabDurationChoice:{"denominator":1}')).toBeDefined();
+  expect(button(screen!, 'TabDurationChoice:{"denominator":32}')).toBeDefined();
+  expect(button(screen!, "TabScore")).toBeUndefined();
   for (const label of [
     "TabChooseStringMenu",
     "TabFret: +",
@@ -506,7 +821,7 @@ test("the note sheet omits position controls while retaining rhythm settings", a
 test("velocity presets apply a single edit and no attack slider is present", async () => {
   const { updates } = await editable(example);
   await pressNote(1, 7);
-  await press(screen!, "TabScore");
+  await press(screen!, "TabKeypadMarks");
   expect(
     screen!.root.findAll((n) => n.props.accessibilityRole === "adjustable")
   ).toHaveLength(0);
@@ -518,10 +833,6 @@ test("velocity presets apply a single edit and no attack slider is present", asy
 test("staff taps and the keypad compose chords and two-digit frets with the last duration", async () => {
   const { updates } = await editable();
   await press(screen!, 'TabDurationChoice:{"denominator":8}');
-  const { Sheet } = require("../src/screens/song/tools");
-  await act(async () =>
-    screen!.root.findAllByType(Sheet).at(-1)!.props.onClose()
-  );
   await press(screen!, "TabFret: 7");
   await press(screen!, 'TabEmptyCell:{"string":2,"bar":1,"beat":1}');
   await press(screen!, "TabFret: 5");
@@ -572,6 +883,11 @@ test("playback, recording and collapse cancel note previews before handing off",
   await act(async () => {
     screen = Renderer.create(<TablaturePanel {...value} />);
   });
+  button(screen!, "TabPlay").props.onPressIn();
+  button(screen!, "TabPlay").props.onPressOut();
+  expect(transport.primePlay).toHaveBeenCalledTimes(1);
+  expect(transport.releasePlayPress).toHaveBeenCalledTimes(1);
+  expect(transport.play).not.toHaveBeenCalled();
   for (const [label, action] of [
     ["TabPlay", transport.play],
     ["TabRecord", value.onRecord],
@@ -615,9 +931,10 @@ test("pausing after playback changes bar keeps insertion on the displayed bar", 
     .findAllByType(TablatureBar)
     .find(
       (entry) =>
-        typeof entry.props.onRange === "function" && entry.props.bar === 2
+        typeof entry.props.onRange === "function" &&
+        entry.props.fromTick <= 192 &&
+        entry.props.toTick > 192
     )!;
-  expect(bar.props.bar).toBe(2);
   expect(bar.props.selected).toMatchObject({ tick: 192 });
   await press(screen!, "TabAddNote");
   expect(transport.setTab).toHaveBeenCalledWith(
@@ -631,7 +948,7 @@ test("pausing after playback changes bar keeps insertion on the displayed bar", 
 
 test("rewinding the editor moves its insertion cursor back with the displayed bar", async () => {
   const { updates } = await editable(example);
-  await press(screen!, "TabNextBar");
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":2,"beat":2}');
   await press(screen!, "TabRewind");
   const bar = screen!.root
     .findAllByType(TablatureBar)
@@ -662,7 +979,12 @@ test("pausing just after a bar boundary follows the final transport position", a
   await press(screen!, "TabFullView");
   const bar = screen!.root
     .findAllByType(TablatureBar)
-    .find((entry) => typeof entry.props.onRange === "function")!;
+    .find(
+      (entry) =>
+        typeof entry.props.onRange === "function" &&
+        entry.props.fromTick <= 96 &&
+        entry.props.toTick > 96
+    )!;
   expect(
     screen!.root
       .findAllByType(TablatureBar)
@@ -690,6 +1012,27 @@ test("a triplet insertion cursor remains visible between the selected grid posit
   expect(cursor.props.accessibilityState.selected).toBe(true);
 });
 
+test("the fret keypad provides a direct advance button alongside the separate marks layout", async () => {
+  await editable();
+  expect(button(screen!, "TabKeypadFrets")).toBeUndefined();
+  expect(button(screen!, "TabKeypadMarks")).toBeUndefined();
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  expect(button(screen!, "TabFret: 8")).toBeDefined();
+  expect(button(screen!, "TabNextPosition")).toBeDefined();
+  await press(screen!, "TabKeypadMarks");
+  expect(button(screen!, "TabFret: 8")).toBeUndefined();
+  expect(button(screen!, "TabNextPosition")).toBeDefined();
+  await press(screen!, "TabString ↓");
+  await press(screen!, "TabKeypadFrets");
+  expect(
+    button(screen!, 'TabEmptyCell:{"string":2,"bar":1,"beat":1}').props
+      .accessibilityState.selected
+  ).toBe(true);
+  await press(screen!, "TabHideKeypad");
+  expect(button(screen!, "TabKeypadFrets")).toBeUndefined();
+  expect(button(screen!, "TabKeypadMarks")).toBeUndefined();
+});
+
 test("playing locks note editing but preserves pause, rewind and the loop switch", async () => {
   const transport = { ...mockTransport(), canUndo: true };
   const value = props(transport);
@@ -697,6 +1040,7 @@ test("playing locks note editing but preserves pause, rewind and the loop switch
     screen = Renderer.create(<TablaturePanel {...value} />);
   });
   await pressNote(1, 7);
+  await press(screen!, "TabKeypadMarks");
   await act(async () =>
     screen!.update(
       <TablaturePanel
@@ -754,9 +1098,9 @@ test("deleting a retrigger cannot revive an earlier hidden sustain across a rest
   expect(updates[0].notes).toEqual([
     { string: 5, fret: 3, tick: 0, duration: 24 }
   ]);
-  expect(updates[0].rests).toEqual([
-    { tick: 24, duration: 12 },
-    ...initial.rests!
+  expect(updates[0].rests).toEqual(initial.rests);
+  expect(updates[0].emptyPositions).toEqual([
+    { string: 5, tick: 24, duration: 12 }
   ]);
 });
 
@@ -866,7 +1210,10 @@ test("context duplication preserves pitches and inserts after the selected note"
   ]);
   await press(screen!, "TabDeleteNote");
   expect(updates.at(-1)?.notes).toEqual(initial.notes);
-  expect(updates.at(-1)?.rests).toEqual([{ tick: 24, duration: 24 }]);
+  expect(updates.at(-1)?.rests).toEqual([]);
+  expect(updates.at(-1)?.emptyPositions).toEqual([
+    { string: 5, tick: 24, duration: 24 }
+  ]);
 });
 
 test("time signature changes are applied explicitly from the note palette", async () => {
@@ -894,6 +1241,7 @@ test("history controls are in the header and editing is locked while recording",
   await press(screen!, "TabRedo");
   expect(transport.undo).toHaveBeenCalledTimes(1);
   expect(transport.redo).toHaveBeenCalledTimes(1);
+  await press(screen!, "TabKeypadMarks");
   await act(async () =>
     screen!.update(
       <TablaturePanel
@@ -980,22 +1328,296 @@ test("sustained notes and rests remain visible and selectable in subsequent bars
   expect(onRest).toHaveBeenCalledWith(tab.rests![0]);
 });
 
-test("a reattacked string does not show the old note as continuing into a later bar", async () => {
-  const tab = normalizeTablature({
-    ...emptyTablature(80, 6, 8),
-    notes: [
-      { string: 5, fret: 7, tick: 0, duration: 144 },
-      { string: 5, fret: 9, tick: 60, duration: 6 }
-    ]
-  })!;
-  await act(async () => {
-    screen = Renderer.create(
-      <TablatureBar tab={tab} bar={1} tick={72} onNote={jest.fn()} />
+test.each([undefined, 2])(
+  "a reattacked string stops the old note on later staves (scoreBars %s)",
+  async (scoreBars) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(80, 6, 8),
+      notes: [
+        { string: 5, fret: 7, tick: 0, duration: 144 },
+        { string: 5, fret: 9, tick: 60, duration: 6 }
+      ]
+    })!;
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={1}
+          scoreBars={scoreBars}
+          tick={72}
+          onNote={jest.fn()}
+        />
+      );
+    });
+    expect(
+      screen!.root.findAll((node) => typeof node.props.onPress === "function")
+    ).toHaveLength(0);
+  }
+);
+
+test("a fret entered in an imported tuning sounds after the edited score is published", async () => {
+  const realHook = jest
+    .spyOn(audition, "useTablaturePreview")
+    .mockImplementation(
+      jest.requireActual<typeof audition>(
+        "../src/screens/play/use-tablature-preview"
+      ).useTablaturePreview
     );
+  const support = performanceAudio.preparedFingeringSupported;
+  const probe = jest.mocked(performanceAudio.prepareFingering);
+  let transport!: ReturnType<typeof useTablature>;
+  function Editor() {
+    transport = useTablature(true, () => {}, false);
+    return <TablaturePanel {...props(transport)} standalone />;
+  }
+  try {
+    performanceAudio.preparedFingeringSupported = true;
+    await act(async () => {
+      screen = Renderer.create(<Editor />);
+    });
+    const tuning = [38, 45, 50, 55, 59, 64];
+    await act(async () => {
+      transport.replaceTab({ ...emptyTablature(), tuning });
+    });
+    await press(screen!, 'TabEmptyCell:{"string":6,"bar":1,"beat":1}');
+    let answer!: (ready: boolean) => void;
+    probe.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    jest.mocked(performanceAudio.guitarString).mockClear();
+    await press(screen!, "TabFret: 7");
+    expect(transport.tab.notes[0]).toMatchObject({ string: 0, fret: 7 });
+    expect(transport.tab.tuning).toEqual(tuning);
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledWith("440:45:string0", "");
+    await act(async () => answer(true));
+    expect(performanceAudio.guitarString).toHaveBeenLastCalledWith(
+      "440:45:string0",
+      0
+    );
+
+    const key = button(screen!, "TabFret: 3");
+    jest.mocked(performanceAudio.guitarString).mockClear();
+    probe.mockClear();
+    await act(async () => key.props.onPressIn());
+    expect(probe).toHaveBeenCalledWith("440:41:string0", "");
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+    await act(async () => {
+      key.props.onPressOut();
+      key.props.onPress();
+      expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+        "440:41:string0",
+        0
+      );
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(transport.tab.notes[0].fret).toBe(3);
+  } finally {
+    realHook.mockRestore();
+    performanceAudio.preparedFingeringSupported = support;
+  }
+});
+
+test("a keypad edit validates the entire score once and participates in undo and redo", async () => {
+  let transport!: ReturnType<typeof useTablature>;
+  function Editor() {
+    transport = useTablature(true, () => {}, false);
+    return <TablaturePanel {...props(transport)} standalone />;
+  }
+  await act(async () => {
+    screen = Renderer.create(<Editor />);
   });
-  expect(
-    screen!.root.findAll((node) => typeof node.props.onPress === "function")
-  ).toHaveLength(0);
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  const validation = jest.spyOn(score, "normalizeTablature");
+  try {
+    await press(screen!, "TabFret: 7");
+    expect(validation).toHaveBeenCalledTimes(1);
+    const saved = transport.tab;
+    expect(saved.notes[0]).toMatchObject({ string: 5, tick: 0, fret: 7 });
+    await act(async () => transport.undo());
+    expect(transport.tab.notes).toHaveLength(0);
+    await act(async () => transport.redo());
+    expect(transport.tab).toBe(saved);
+    expect(validation).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      expect(
+        transport.commitEditorTab({ ...saved, beatsPerBar: 0 })
+      ).toBeUndefined();
+    });
+    expect(transport.tab).toBe(saved);
+    expect(transport.error).toBeNull();
+    await act(async () => {
+      expect(transport.setTab({ ...saved, beatsPerBar: 0 })).toBe(false);
+    });
+    expect(transport.tab).toBe(saved);
+    expect(transport.error).toBe("TabInvalidData");
+  } finally {
+    validation.mockRestore();
+  }
+});
+
+test("typing a fret preserves the neighboring staff and the current scroll position", async () => {
+  const scroll = jest
+    .spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      notes: Array.from({ length: 64 }, (_, i) => ({
+        tick: i * 6,
+        string: i % 6,
+        fret: i % 13,
+        duration: 24
+      }))
+    })!;
+    const { updates } = await editable(tab);
+    const row = (start: number) =>
+      screen!.root
+        .findAllByType(TablatureBar)
+        .find((node) => node.props.fromTick === start)!;
+    const stringStyle = () =>
+      row(96)
+        .findAllByType(View)
+        .find((node) => node.props.testID === "tablature-string-0")!.props
+        .style;
+    const previous = stringStyle();
+    const note = row(0).findAll(
+      (node) =>
+        typeof node.props.onPress === "function" &&
+        node.props.accessibilityLabel?.startsWith("TabNoteDescription:")
+    )[0];
+    await act(async () => note.props.onPress());
+    scroll.mockClear();
+    await press(screen!, "TabFret: 8");
+    expect(
+      updates
+        .at(-1)
+        ?.notes.some(
+          (note) => note.tick === 30 && note.string === 5 && note.fret === 8
+        )
+    ).toBe(true);
+    expect(stringStyle()).toBe(previous);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test.each([true, false])(
+  "all six string rules retain their centers and exact fret clearances (notation %s)",
+  async (notation) => {
+    const scale = 1.25;
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      version: 3,
+      notes: [
+        { string: 5, tick: 0, fret: 7, duration: 24, voice: 1 },
+        { string: 4, tick: 0, fret: 12, duration: 24, voice: 2 },
+        {
+          string: 3,
+          tick: 48,
+          fret: 5,
+          duration: 24,
+          accent: "ghost",
+          voice: 1
+        }
+      ]
+    })!;
+    const onNote = jest.fn();
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={0}
+          tick={0}
+          readingScale={scale}
+          readOnly
+          notation={notation}
+          onSeek={onNote}
+          initialWidth={391}
+        />
+      );
+    });
+    for (let string = 0; string < 6; string++) {
+      const row = screen!.root
+        .findAllByType(View)
+        .find((node) => node.props.testID === `tablature-string-${string}`)!;
+      const height = StyleSheet.flatten(row.props.style).height;
+      const cells = row
+        .findAllByType(View)
+        .map((node) => StyleSheet.flatten(node.props.style))
+        .filter((style) => style?.height === "100%" && style.width);
+      const labelWidth = (28 + (notation ? 18 : 0)) * scale;
+      const cell = (391 - labelWidth) / 4;
+      expect(cells.map((item) => [item.start, item.width])).toEqual(
+        string < 3 ? [] : [[string === 3 ? 2 * cell : 0, cell]]
+      );
+      const wires = row
+        .findAllByType(View)
+        .filter((node) => node.props.pointerEvents === "none")
+        .map((node) => StyleSheet.flatten(node.props.style))
+        .filter((style) => style?.backgroundColor === palette.paper.line);
+      const onset = string === 3 ? 2 : 0,
+        gap = notation && string >= 3 ? (string === 5 ? 12 : 21) * scale : 0;
+      const center = (onset + 0.5) * cell;
+      const expected = gap
+        ? [
+            [0, center - gap / 2],
+            [center + gap / 2, 4 * cell]
+          ]
+        : [[0, 4 * cell]];
+      expect(
+        wires.map((style) => [style.start, style.start + style.width])
+      ).toEqual(expected);
+      expect(
+        wires.every(
+          (style) => style.height === 1 && style.top === (height - 1) / 2
+        )
+      ).toBe(true);
+    }
+    for (const [string, fret, tick] of [
+      [1, 7, 0],
+      [2, 12, 0],
+      [3, 5, 48]
+    ]) {
+      const target = screen!.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.includes(
+            `"string":${string},"fret":${fret}`
+          )
+      )[0];
+      expect(target).toBeDefined();
+      await act(async () => target.props.onPress());
+      expect(onNote).toHaveBeenLastCalledWith(tick);
+    }
+  }
+);
+
+test("the first editor frame has spaced hit targets and adjusts to the measured safe area", async () => {
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props()} standalone />);
+  });
+  expect(screen!.root.findByType(Modal).props.animationType).toBe("none");
+  const row = screen!.root.findAllByType(TablatureBar)[0];
+  const cellWidth = () =>
+    StyleSheet.flatten(
+      row.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.startsWith("TabEmptyCell")
+      )[0].props.style
+    ).width;
+  const initial = cellWidth();
+  expect(initial).toBeGreaterThan(10);
+  const staff = row.findAllByType(View).find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 300 } } })
+  );
+  expect(cellWidth()).toBeLessThan(initial);
+  expect(cellWidth()).toBeGreaterThan(1);
 });
 
 test("full-view playback follows its cursor instead of retaining the selected edit position", async () => {
@@ -1155,6 +1777,34 @@ test("the rhythm staff groups chord tones and beams contiguous eighths within a 
   ).toBeDefined();
 });
 
+test("adjacent pitches at the same onset have distinct heads and share a stem", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 5, fret: 0, tick: 0, duration: 12 },
+      { string: 4, fret: 3, tick: 0, duration: 12 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar tab={tab} bar={0} tick={0} notation />
+    );
+  });
+  const event = screen!.root
+    .findAllByType(G)
+    .find((node) => node.props.testID === "tab-rhythm-event-0-1-12")!;
+  const heads = event
+    .findAllByType(Ellipse)
+    .filter((node) => node.props.transform?.startsWith("rotate"));
+  expect(heads).toHaveLength(2);
+  expect(heads[0].props.cx).not.toEqual(heads[1].props.cx);
+  expect(
+    event
+      .findAllByType(Path)
+      .filter((node) => node.props.testID === "tab-rhythm-stem-0-1")
+  ).toHaveLength(1);
+});
+
 test("rhythm engraving preserves different voices and separates beams at beat boundaries", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(),
@@ -1181,6 +1831,47 @@ test("rhythm engraving preserves different voices and separates beams at beat bo
     "tab-rhythm-beam-24-36-0"
   ]);
 });
+
+test.each([
+  [[12, 6], ["tab-rhythm-beam-0-12-0"], ["tab-rhythm-beamlet-12-1-1"]],
+  [
+    [12, 6, 6],
+    [
+      "tab-rhythm-beam-0-12-0",
+      "tab-rhythm-beam-12-18-0",
+      "tab-rhythm-beam-12-18-1"
+    ],
+    []
+  ],
+  [[6, 12], ["tab-rhythm-beam-0-6-0"], ["tab-rhythm-beamlet-0-1-1"]]
+] as const)(
+  "mixed durations %j use beams and short secondary beams",
+  async (durations, beams, beamlets) => {
+    let tick = 0;
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      notes: durations.map((duration) => {
+        const note = { string: 5, fret: 5, tick, duration };
+        tick += duration;
+        return note;
+      })
+    })!;
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar tab={tab} bar={0} tick={0} notation />
+      );
+    });
+    const ids = screen!.root
+      .findAllByType(Path)
+      .map((node) => node.props.testID);
+    expect(ids.filter((id) => id?.startsWith("tab-rhythm-beam-"))).toEqual(
+      beams
+    );
+    expect(ids.filter((id) => id?.startsWith("tab-rhythm-beamlet-"))).toEqual(
+      beamlets
+    );
+  }
+);
 
 test("six-eight rhythm beams stay within each dotted-quarter pulse", async () => {
   const tab = normalizeTablature({
@@ -1244,7 +1935,7 @@ test("rhythm stems start at fret values and use the existing gold accent", async
   }
 });
 
-test("the header overflow menu exposes four actions and closes after saving", async () => {
+test("the header overflow menu exposes editor actions and closes after saving", async () => {
   const value = props();
   await act(async () => {
     screen = Renderer.create(
@@ -1260,21 +1951,137 @@ test("the header overflow menu exposes four actions and closes after saving", as
         .map((node) => node.props.accessibilityLabel)
     )
   ];
-  expect(labels).toEqual(["TabOpen", "TabRecord", "TabSave", "TabPractice"]);
+  expect(labels).toEqual([
+    "TabBars",
+    "TabExportScore",
+    "TabOpen",
+    "TabRecord",
+    "TabSave"
+  ]);
   await press(screen!, "TabSave");
   expect(value.onSave).toHaveBeenCalledTimes(1);
   expect(button(screen!, "TabOpen")).toBeUndefined();
 });
-test("deleting the last note at an onset preserves its duration as a rest", async () => {
+
+test("musical elements open from the keypad and replace a rest at the current cell", async () => {
+  const { updates } = await editable({
+    ...emptyTablature(),
+    rests: [{ tick: 24, duration: 48 }]
+  });
+  await press(screen!, "TabViewTabs");
+  await press(
+    screen!,
+    'TabRestDescription:{"bar":1,"beat":2,"duration":"1/2"}'
+  );
+  await press(screen!, "TabScoreLibrary");
+  expect(button(screen!, "C")).toBeDefined();
+  expect(button(screen!, "Cm")).toBeDefined();
+  await press(screen!, "TabScoreChords");
+  await press(screen!, "C7");
+  expect(updates.at(-1)?.chords).toContainEqual({ tick: 24, name: "C7" });
+  expect(updates.at(-1)?.rests ?? []).toEqual([]);
+  expect(updates.at(-1)?.notes.every((note) => note.duration === 48)).toBe(
+    true
+  );
+  expect(button(screen!, "TabFret: 1")).toBeDefined();
+});
+
+test("each key can be selected and cleared through the keypad library", async () => {
+  const { updates } = await editable();
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  await press(screen!, "TabScoreLibrary");
+  for (const key of tabKeys) {
+    await press(screen!, tabKeyName(key) + (key.mode === "minor" ? "m" : ""));
+    expect(updates.at(-1)?.keySignature).toEqual(key);
+  }
+  await press(screen!, "TabNoKeySignature");
+  expect(updates.at(-1)?.keySignature).toBeUndefined();
+});
+
+test.each([
+  ["C", "TabInsertScale", [0, 2, 4, 5, 7, 9, 11, 12]],
+  ["Am", "TabInsertScale_natural", [0, 2, 3, 5, 7, 8, 10, 12]],
+  ["Am", "TabInsertScale_harmonic", [0, 2, 3, 5, 7, 8, 11, 12]],
+  ["Am", "TabInsertScale_melodic", [0, 2, 3, 5, 7, 9, 11, 12]]
+] as const)(
+  "inserting %s via %s uses the expected pitches",
+  async (key, action, intervals) => {
+    const { updates } = await editable();
+    await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+    await press(screen!, "TabScoreLibrary");
+    await press(screen!, key);
+    await press(screen!, action);
+    const pitches = updates
+      .at(-1)!
+      .notes.map(({ string, fret }) => TAB_TUNING[string] + fret);
+    expect(pitches.map((pitch) => pitch - pitches[0])).toEqual(intervals);
+  }
+);
+
+test.each([
+  ["7", [0, 4, 7, 10]],
+  ["maj7", [0, 4, 7, 11]],
+  ["m7", [0, 3, 7, 10]],
+  ["m7b5", [0, 3, 6, 10]],
+  ["dim7", [0, 3, 6, 9]],
+  ["4", [0, 5]],
+  ["5", [0, 7]],
+  ["sus4", [0, 5, 7]]
+] as const)(
+  "library %s chord fingerings work for all roots in standard tuning",
+  (suffix, intervals) => {
+    for (const root of [
+      "C",
+      "C#",
+      "D",
+      "Eb",
+      "E",
+      "F",
+      "F#",
+      "G",
+      "Ab",
+      "A",
+      "Bb",
+      "B"
+    ]) {
+      const frets = scoreChordFrets(root + suffix);
+      expect(frets).toBeDefined();
+      const pitches = frets!.flatMap((fret, string) =>
+        fret === null
+          ? []
+          : [(TAB_TUNING[string] + fret - scoreRoot(root) + 12) % 12]
+      );
+      const actual = [...new Set(pitches)].sort((a, b) => a - b);
+      if (suffix === "7" && !actual.includes(7)) {
+        expect(actual).toEqual([0, 4, 10]);
+      } else {
+        expect(actual).toEqual(intervals);
+      }
+    }
+  }
+);
+test("deleting the last note at an onset leaves an editable empty position", async () => {
   const { updates } = await editable(example);
   await pressNote(1, 7);
   await press(screen!, "TabDeleteNote");
-  expect(updates.at(-1)?.rests).toContainEqual({ tick: 24, duration: 24 });
+  expect(updates.at(-1)?.rests).toEqual([]);
+  expect(updates.at(-1)?.emptyPositions).toContainEqual({
+    string: 5,
+    tick: 24,
+    duration: 24
+  });
+  await press(screen!, "TabViewNotes");
+  await press(screen!, "TabViewTabs");
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":2}');
+  await press(screen!, "TabFret: 7");
+  expect(updates.at(-1)?.notes).toEqual(example.notes);
+  expect(updates.at(-1)?.emptyPositions).toBeUndefined();
 });
 
-test("the approved note palette has one sheet without tabs, velocity slider or duplicate edit actions", async () => {
+test("the marks tab shows techniques immediately and leaves meter outside note controls", async () => {
   await editable(example);
-  await press(screen!, "TabScore");
+  await pressNote(1, 7);
+  await press(screen!, "TabKeypadMarks");
   for (const label of [
     "TabNoteTab",
     "TabTechniqueTab",
@@ -1287,12 +2094,16 @@ test("the approved note palette has one sheet without tabs, velocity slider or d
   expect(
     button(screen!, 'TabDurationChoice:{"denominator":64}')
   ).toBeUndefined();
+  expect(button(screen!, "TabAccidental_sharp")).toBeDefined();
+  expect(button(screen!, "TabKeypadMore")).toBeUndefined();
   expect(button(screen!, "TabDuplet")).toBeDefined();
   expect(button(screen!, "TabMeter")).toBeDefined();
 });
 
-test("bar actions contain only insert-before and insert-after", async () => {
+test("bar actions expose meter and insertion without clipboard shortcuts", async () => {
   await editable(example);
+  expect(button(screen!, "TabBars")).toBeUndefined();
+  await press(screen!, "TabActionsMenu");
   await press(screen!, "TabBars");
   expect(button(screen!, "TabInsertBar")).toBeDefined();
   expect(button(screen!, "TabAppendBar")).toBeDefined();
@@ -1300,8 +2111,7 @@ test("bar actions contain only insert-before and insert-after", async () => {
     "TabCopyBar",
     "TabPasteBar",
     "TabDeleteBar",
-    "TabDuplicateBar",
-    "TabMeter"
+    "TabDuplicateBar"
   ])
     expect(button(screen!, label)).toBeUndefined();
 });
@@ -1314,7 +2124,7 @@ test("range context actions copy, cut and paste all selected pitches with pauses
   await act(async () => staff.props.onRange({ start: 0, end: 48 }));
   await press(screen!, "TabCutNotes");
   expect(updates.at(-1)?.notes).toEqual([example.notes[2]]);
-  expect(updates.at(-1)?.rests).toEqual([{ tick: 0, duration: 48 }]);
+  expect(updates.at(-1)?.rests).toEqual([]);
   await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":3}');
   await press(screen!, "TabPasteNotes");
   expect(updates.at(-1)?.notes).toEqual(
@@ -1327,7 +2137,133 @@ test("range context actions copy, cut and paste all selected pitches with pauses
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
 });
 
-test("a long press exposes exact note selection, handles, and the contextual loop range", async () => {
+test("clock updates inside a column move the playhead without rebuilding the string targets", async () => {
+  let position = 0;
+  const listeners = new Set<() => void>();
+  const positionSource = {
+    getSnapshot: () => position,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    }
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        positionSource={positionSource}
+      />
+    );
+  });
+  const rowStyle = () =>
+    screen!.root.findAllByProps({ testID: "tablature-string-5" })[0].props
+      .style;
+  const row = rowStyle();
+  const advance = (tick: number) =>
+    act(async () => {
+      position = tick;
+      listeners.forEach((listener) => listener());
+    });
+  const left = () =>
+    StyleSheet.flatten(
+      screen!.root.findAllByProps({ testID: "tab-playhead-0" })[0].props.style
+    ).left;
+  const start = left();
+  await advance(1);
+  expect(left()).toBeGreaterThan(start);
+  expect(rowStyle()).toBe(row);
+  await advance(24);
+  expect(rowStyle()).not.toBe(row);
+});
+
+test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
+  const scroll = jest
+    .spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    let position = 0;
+    const listeners = new Set<() => void>();
+    const transport = {
+      ...mockTransport({ ...example, barCount: 5 }),
+      status: "playing" as const,
+      positionSource: {
+        getSnapshot: () => position,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        }
+      }
+    };
+    const seek = (tick: number) =>
+      act(async () => {
+        position = tick;
+        listeners.forEach((listener) => listener());
+      });
+    await act(async () => {
+      screen = Renderer.create(
+        <TablaturePanel {...props(transport)} standalone />
+      );
+    });
+    expect(scroll).toHaveBeenCalledTimes(1);
+    for (const tick of [1, 12, 49, 96, 192]) await seek(tick);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await seek(288);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(scroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ index: 1 })
+    );
+    expect(
+      screen!.root.findAllByProps({ testID: "tab-playhead-0" })
+    ).toHaveLength(0);
+    expect(
+      screen!.root.findAllByProps({ testID: "tab-playhead-3" }).length
+    ).toBeGreaterThan(0);
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("drag selects from the initial touch and can reverse after extending", async () => {
+  const onRange = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar
+        tab={example}
+        bar={0}
+        tick={0}
+        compact
+        grid={24}
+        onCell={jest.fn()}
+        onRange={onRange}
+      />
+    );
+  });
+  const detector = screen!.root.findByType(GestureDetector);
+  const staff = detector
+    .findAllByType(View)
+    .find((node) => node.props.onLayout)!;
+  await act(async () =>
+    staff.props.onLayout({ nativeEvent: { layout: { width: 432 } } })
+  );
+  await act(async () => {
+    const { handlers } = detector.props.gesture;
+    handlers.onBegin({ x: 145 });
+    handlers.onStart({ x: 240, translationX: 0 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 24, end: 72 }, true);
+    handlers.onUpdate({ x: 60 });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 }, true);
+    handlers.onFinalize();
+    expect(onRange).toHaveBeenLastCalledWith({ start: 0, end: 48 });
+  });
+});
+
+test("a long press opens note actions next to the finger without changing loop range", async () => {
   const { base } = await editable(example);
   const target = screen!.root
     .findAll(
@@ -1335,15 +2271,14 @@ test("a long press exposes exact note selection, handles, and the contextual loo
         node.props.accessibilityRole === "button" &&
         typeof node.props.onLongPress === "function"
     )
-    .find((node) =>
+    .filter((node) =>
       node.props.accessibilityLabel?.includes('"string":1,"fret":7')
-    )!;
+    )
+    .at(-1)!;
   await act(async () => target.props.onLongPress());
-  expect(base.setRange).toHaveBeenLastCalledWith({ start: 24, end: 48 });
-  for (const label of ["TabSelectionStart", "TabSelectionEnd"])
-    expect(
-      screen!.root.findAll((node) => node.props.accessibilityLabel === label)
-    ).not.toHaveLength(0);
+  expect(base.setRange).toHaveBeenLastCalledWith(null);
+  expect(button(screen!, "TabCopyNotes")).toBeDefined();
+  expect(button(screen!, "TabDuplicateNotes")).toBeDefined();
   await press(screen!, "TabCancelSelection");
   expect(base.setRange).toHaveBeenLastCalledWith(null);
   expect(button(screen!, "TabCopyNotes")).toBeUndefined();
@@ -1384,6 +2319,44 @@ test("entering a fret into a rest keeps its silent remainder and never overlaps 
     duration: 24
   });
   expect(updates.at(-1)?.rests).toEqual([{ tick: 24, duration: 24 }]);
+});
+
+test("notes mode spells a pitch, offers other fingerings, and retains the simultaneous bass", async () => {
+  const bass = { string: 0, fret: 0, tick: 0, duration: 24 };
+  const { updates } = await editable({ ...emptyTablature(), notes: [bass] });
+  await press(screen!, 'TabEmptyCell:{"string":3,"bar":1,"beat":1}');
+  await press(screen!, "TabViewNotes");
+  expect(button(screen!, "TabFret: 1")).toBeUndefined();
+  await press(screen!, "♭");
+  await press(screen!, "B");
+  expect(updates.at(-1)?.notes).toEqual([
+    bass,
+    { string: 3, fret: 3, tick: 0, duration: 24, accidental: "flat" }
+  ]);
+  await press(screen!, "TabString 4, TabFret 8");
+  expect(updates.at(-1)?.notes).toEqual([
+    bass,
+    { string: 2, fret: 8, tick: 0, duration: 24, accidental: "flat" }
+  ]);
+  await press(screen!, "TabViewTabs");
+  await press(screen!, "TabViewCombined");
+  expect(updates).toHaveLength(2);
+});
+
+test("a rest on a tab column is replaced on the chosen bass string", async () => {
+  const later = { string: 5, fret: 1, tick: 48, duration: 24 };
+  const { updates } = await editable({
+    ...emptyTablature(),
+    notes: [later],
+    rests: [{ tick: 24, duration: 24 }]
+  });
+  await press(screen!, 'TabEmptyCell:{"string":6,"bar":1,"beat":2}');
+  await press(screen!, "TabFret: 3");
+  expect(updates.at(-1)?.notes).toEqual([
+    { string: 0, fret: 3, tick: 24, duration: 24 },
+    later
+  ]);
+  expect(updates.at(-1)?.rests).toEqual([]);
 });
 
 test("holding a bar header copies that bar and paste replaces only the chosen bar", async () => {
@@ -1437,4 +2410,65 @@ test("bar delete shifts later music and the final bar remains editable", async (
   expect(updates.at(-1)?.barCount).toBe(1);
   expect(updates.at(-1)?.notes).toEqual([]);
   expect(button(screen!, 'TabBarActions:{"bar":1}')).toBeDefined();
+});
+
+test("the editor exposes all bars vertically without a pager or horizontal scrolling", async () => {
+  const tab = { ...example, barCount: 40 };
+  await editable(tab);
+  const { VirtualizedList, ScrollView } = require("react-native");
+  const list = screen!.root.findByType(VirtualizedList);
+  expect(
+    list.props.getItem(
+      list.props.data,
+      list.props.getItemCount(list.props.data) - 1
+    ).bar
+  ).toBe(39);
+  expect(button(screen!, "TabNextBar")).toBeUndefined();
+  expect(button(screen!, "TabShowKeypad")).toBeUndefined();
+  expect(
+    screen!.root.findAllByType(ScrollView).some((node) => node.props.horizontal)
+  ).toBe(false);
+});
+
+test("staff rows fill the available width with whole bars and split dense bars when necessary", () => {
+  const sparse = { ...emptyTablature(), barCount: 5 };
+  expect(tablatureRows(sparse, 390)).toEqual([
+    { bar: 0, start: 0, end: 288 },
+    { bar: 3, start: 288, end: 480 }
+  ]);
+  expect(tablatureRows(sparse, 700)).toEqual([{ bar: 0, start: 0, end: 480 }]);
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: Array.from({ length: 32 }, (_, i) => ({
+      string: 5,
+      fret: i % 12,
+      tick: i * 3,
+      duration: 3
+    }))
+  })!;
+  const rows = tablatureRows(tab, 320, 3);
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows[0].start).toBe(0);
+  expect(rows.at(-1)!.end).toBe(96);
+  rows
+    .slice(1)
+    .forEach((row, index) => expect(row.start).toBe(rows[index].end));
+});
+
+test("bar actions insert before and duplicate the selected bar", async () => {
+  const { updates } = await editable(example);
+  const staff = () =>
+    screen!.root
+      .findAllByType(TablatureBar)
+      .find((node) => typeof node.props.onBarLongPress === "function")!;
+  await act(async () => staff().props.onBarLongPress(0, { x: 140, y: 400 }));
+  await press(screen!, "TabDuplicateBar");
+  expect(updates.at(-1)!.barCount).toBe(3);
+  expect(updates.at(-1)!.notes).toContainEqual(
+    expect.objectContaining({ fret: 7, tick: 120 })
+  );
+  await act(async () => staff().props.onBarLongPress(0, { x: 140, y: 400 }));
+  await press(screen!, "TabInsertBeforeBar");
+  expect(updates.at(-1)!.barCount).toBe(4);
+  expect(updates.at(-1)!.notes.every((note) => note.tick >= 96)).toBe(true);
 });

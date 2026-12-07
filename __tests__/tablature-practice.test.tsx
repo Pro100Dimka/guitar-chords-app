@@ -1,8 +1,16 @@
+import { usePreferences } from "../src/components/preferences";
+import { defaultMetronome } from "../src/components/metronome-settings";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import { FlatList, Modal, StyleSheet, useWindowDimensions } from "react-native";
-import { TablaturePractice } from "../src/screens/play/tablature-practice";
-import { TablatureBar } from "../src/screens/play/tablature-panel";
+import {
+  TablaturePractice,
+  splitPracticeScore
+} from "../src/screens/play/tablature-practice";
+import {
+  TablatureBar,
+  tablatureSystemLayout
+} from "../src/screens/play/tablature-panel";
 import { defaultTabPractice } from "../src/components/tablature-practice";
 import { normalizeTablature } from "../src/components/tablature";
 
@@ -37,6 +45,47 @@ const example = normalizeTablature({
     { string: 2, fret: 2, tick: 96, duration: 24 }
   ]
 })!;
+test("practice systems preserve the layout, fractional attacks, continuing notes and rests", () => {
+  const score = normalizeTablature({
+    ...example,
+    version: 3,
+    notes: [
+      {
+        string: 0,
+        fret: 0,
+        tick: 81.5,
+        duration: 220,
+        techniques: ["letRing"]
+      },
+      { string: 1, fret: 0, tick: 96, duration: 96 },
+      { string: 2, fret: 24, tick: 138.25, duration: 6 }
+    ],
+    rests: [{ tick: 380, duration: 48 }]
+  })!;
+  for (const width of [1, 2, 3, 4]) {
+    const systems = splitPracticeScore(score, 8, width);
+    systems.forEach((system, index) => {
+      const first = index * width,
+        count = Math.min(width, 8 - first);
+      expect(tablatureSystemLayout(system, first, count, 1.2)).toEqual(
+        tablatureSystemLayout(score, first, count, 1.2)
+      );
+      expect(system.notes).toEqual(
+        score.notes.filter(
+          (n) =>
+            n.tick < (first + count) * 96 && n.tick + n.duration! > first * 96
+        )
+      );
+      expect(system.rests).toEqual(
+        score.rests!.filter(
+          (r) =>
+            r.tick < (first + count) * 96 && r.tick + r.duration > first * 96
+        )
+      );
+    });
+  }
+});
+
 const mockTransport = (patch: Partial<Transport> = {}): Transport => ({
   tab: example,
   tick: 0,
@@ -56,6 +105,8 @@ const mockTransport = (patch: Partial<Transport> = {}): Transport => ({
   replaceTab: jest.fn(),
   setTab: jest.fn().mockReturnValue(true),
   play: jest.fn().mockResolvedValue(undefined),
+  primePlay: jest.fn(),
+  releasePlayPress: jest.fn(),
   pause: jest.fn(),
   rewind: jest.fn(),
   startRecording: jest.fn(),
@@ -105,7 +156,16 @@ const update = async (transport: Transport) => {
     );
   });
 };
+jest.mock("../src/components/database", () => ({
+  db: {
+    transaction: jest.fn((body, _error, success) => {
+      body({ executeSql: jest.fn() });
+      success?.();
+    })
+  }
+}));
 beforeEach(() => {
+  usePreferences.setState({ metronome: defaultMetronome });
   close.mockClear();
   jest
     .mocked(useWindowDimensions)
@@ -147,6 +207,11 @@ test("fullscreen practice renders several readonly bars and tapping a bar only s
 test("transport controls change playback preferences without editing the score", async () => {
   const transport = mockTransport();
   await mount(transport);
+  button("TabPlay")!.props.onPressIn();
+  button("TabPlay")!.props.onPressOut();
+  expect(transport.primePlay).toHaveBeenCalledTimes(1);
+  expect(transport.releasePlayPress).toHaveBeenCalledTimes(1);
+  expect(transport.play).not.toHaveBeenCalled();
   await press("TabPlay");
   await press("TabRewind");
   await press("TabLoop");
@@ -176,10 +241,8 @@ test("settings expose count-in, click volume, progressive tempo, manual speeds a
     countInBars: 2
   });
   await press("TabMetronomeVolume: +");
-  expect(transport.setPractice).toHaveBeenLastCalledWith({
-    ...transport.practice,
-    volume: 0.8
-  });
+  expect(usePreferences.getState().metronome.volume).toBe(0.79);
+  expect(transport.setPractice).toHaveBeenCalledTimes(1);
   await press("TabCountInBetweenLoops");
   expect(transport.setPractice).toHaveBeenLastCalledWith({
     ...transport.practice,
@@ -278,7 +341,7 @@ test("6/8 count-in shows six beats, locks settings and can be cancelled before r
   await press("TabPracticeSettings");
   expect(button("TabCountInTwo").props.disabled).toBe(true);
   expect(button("TabTrainerEnabled").props.disabled).toBe(true);
-  expect(button("TabMetronomeVolume: +").props.disabled).toBe(true);
+  expect(button("TabMetronomeVolume: +").props.disabled).toBe(false);
 });
 
 test("preparing audio keeps Cancel accessible and native back closes settings before practice", async () => {
@@ -321,7 +384,6 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
     "TabTrainerTarget: −",
     "TabTrainerStep: +",
     "TabTrainerRepeats: +",
-    "TabMetronomeVolume: +",
     "TabRangeFrom: +",
     "TabRangeTo: −"
   ]) {

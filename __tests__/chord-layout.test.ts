@@ -6,7 +6,10 @@ import {
   createSongEditorState,
   hasSongChordsAsync,
   songChordSequence,
+  chordShapeOptions,
   chordShapes,
+  easierPositions,
+  easierPositionsAsync,
   timedSongContent
 } from "../src/screens/song/chords";
 import { emptyTablature } from "../src/components/tablature";
@@ -46,6 +49,47 @@ test.each([
   { chord: "A5(9)", frets: [null, 0, 2, 2, 0, 0] }
 ])("provides the published open voicing for $chord", ({ chord, frets }) => {
   expect(chordShapes(chord)).toContainEqual(frets);
+});
+
+test("a saved inversion stays selectable without replacing the default fingerings", () => {
+  const ordinary = chordShapeOptions("G13");
+  const saved = chordShapeOptions("G13", 1);
+  expect(saved.find((option) => option.index === 1)).toEqual({
+    index: 1,
+    label: "G13/E",
+    frets: [0, 0, 0, 0, 0, 1],
+    position: 0
+  });
+  expect(ordinary.find((option) => option.index === 1)).toBeUndefined();
+  expect(chordShapes("G13")[35]).toEqual([3, 0, 5, 4, 6, 0]);
+  expect(chordShapeOptions("G13")).toEqual(ordinary);
+});
+
+test("capo suggestions yield to input and abandon superseded requests", async () => {
+  const chords = [
+    "Dm9",
+    "G13",
+    "Cmaj9",
+    "Am7",
+    "D7b9",
+    "G7#5",
+    "Em7b5",
+    "A7b9"
+  ];
+  const controller = new AbortController();
+  jest.useFakeTimers();
+  try {
+    const running = easierPositionsAsync(chords, 0, 0, controller.signal);
+    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+  await expect(
+    easierPositionsAsync(chords, 0, 0, new AbortController().signal)
+  ).resolves.toEqual(easierPositions(chords, 0, 0));
 });
 
 test.each([
@@ -380,7 +424,13 @@ test("blank-line runs in ChordPro directives cannot block the import process", (
   const code = `
  const fs=require('fs'),babel=require('@babel/core'),root=${JSON.stringify(root)};
  function load(file){const module={exports:{}};const source=babel.transformSync(fs.readFileSync(file,'utf8'),{filename:file,configFile:false,babelrc:false,presets:[['@babel/preset-env',{targets:{node:'current'}}],'@babel/preset-typescript']}).code;
- new Function('require','module','exports',source)(name=>(name.endsWith('/song/chords')||name==='./chords')?load(root+'/screens/song/chords.ts'):name.endsWith('/song/rhythms')?load(root+'/screens/song/rhythms.ts'):name==='@/@interfaces'?{songFieldLimits:{title:1000,content:200000,band_name:1000,youtube_music:4000,youtobe_lesson:4000}}:{},module,module.exports);return module.exports;}
+ new Function('require','module','exports',source)(name=>{
+   if(name.endsWith('/song/chords')||name==='./chords')return load(root+'/screens/song/chords.ts');
+   if(name.endsWith('/song/rhythms'))return load(root+'/screens/song/rhythms.ts');
+   if(name.endsWith('/cooperative-work'))return load(root+'/components/cooperative-work.ts');
+   if(name==='@/@interfaces')return {songFieldLimits:{title:1000,content:200000,band_name:1000,youtube_music:4000,youtobe_lesson:4000}};
+   return {};
+ },module,module.exports);return module.exports;}
  const {importedSong}=load(root+'/components/library-files.ts');
  for(const separator of ['\\n','\\u2028','\\u2029'])for(let i=0;i<3;i++){const result=importedSong('First line\\n'+separator.repeat(40000)+'[Am]Valid words','example.txt');if(!result.content.includes('Valid words'))throw Error('Lost words');}
  process.stdout.write('ok');`;

@@ -41,7 +41,12 @@ const migrations: (string[] | ((tx: SQLTransaction) => void))[] = [
         }
       );
     }
-  }
+  },
+  // SQLite's default LIKE uses NOCASE. This index turns per-song chunk
+  // replacements and startup prefix lookups into bounded key range scans.
+  [
+    "CREATE INDEX IF NOT EXISTS settings_key_nocase ON settings(key COLLATE NOCASE)"
+  ]
 ];
 
 const initTables = (db: WebsqlDatabase) => {

@@ -18,6 +18,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
+import { TablatureBar } from "../src/screens/play/tablature-panel";
+import { emptyTablature } from "../src/components/tablature";
 import Editor from "../src/screens/create-song-chords";
 import Menu from "../src/screens/song/header-modal";
 import SongRecorder from "../src/screens/song/recorder";
@@ -84,6 +86,39 @@ jest.mock(
     ({ children }: { children: React.ReactNode }) =>
       children
 );
+test("song field validation preserves Yup errors without traversing the imported score", async () => {
+  const {
+    songFormValidator,
+    validationSchema
+  } = require("../src/screens/create-song-chords/formik/validation-schema");
+  const form = { ...initialSong, title: "Title", content: "[Am]Words" };
+  const validate = songFormValidator(String, form);
+  const { validateYupSchema, yupToFormErrors } = require("formik");
+  const original = validationSchema(String, form);
+  for (const fields of [
+    form,
+    {
+      ...form,
+      title: " ",
+      content: "",
+      fk_band: { ...form.fk_band, name: "a".repeat(1001) }
+    },
+    { ...form, youtube_music: "wrong", youtobe_lesson: "invalid" }
+  ]) {
+    const expected = await validateYupSchema(fields, original).then(
+      () => ({}),
+      yupToFormErrors
+    );
+    const arranged = {
+      ...fields,
+      get tablature(): never {
+        throw new Error("Score walked during field validation");
+      }
+    };
+    expect(await validate(arranged)).toEqual(expected);
+  }
+});
+
 function mockSongSave(id: number) {
   const writes: string[] = [];
   jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
@@ -153,15 +188,13 @@ test.each([1, 160])(
       .mocked(useSafeAreaInsets)
       .mockReturnValue({ top: 0, bottom: 21, left: 44, right: 44 });
     mockSongSave(1);
-    jest
-      .mocked(crud.getAllItems)
-      .mockResolvedValue([
-        {
-          id: 1,
-          title: "Landscape",
-          content: "[Am]Original words\n".repeat(rows)
-        }
-      ]);
+    jest.mocked(crud.getAllItems).mockResolvedValue([
+      {
+        id: 1,
+        title: "Landscape",
+        content: "[Am]Original words\n".repeat(rows)
+      }
+    ]);
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
@@ -1434,6 +1467,34 @@ test("bar-delimited edge chords remain clickable in the displayed key", async ()
   ]);
 });
 
+test("the song screen renders compact saved tab text as notation", async () => {
+  const { usePreferences } = require("../src/components/preferences");
+  const tablature = {
+    ...emptyTablature(),
+    barCount: 2,
+    notes: [{ string: 5, fret: 1, tick: 0, duration: 24 }]
+  };
+  usePreferences.getState().updateSong(1, { tablature });
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    {
+      id: 1,
+      title: "Tabs",
+      content: "TAB · 80 BPM · 4/4\n\n1\n♪ e1@1=1/4\n\n2"
+    }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  expect(screen!.root.findByType(TablatureBar).props).toMatchObject({
+    barCount: 2,
+    notation: true,
+    readOnly: true
+  });
+  expect(
+    screen!.root.findAllByProps({ testID: "song-lyric-row" })
+  ).toHaveLength(0);
+});
+
 test("the song screen transposes chord and lyric rows together", async () => {
   const { usePreferences } = require("../src/components/preferences");
   usePreferences.getState().updateSong(1, { transpose: 1, capo: 0 });
@@ -1445,7 +1506,9 @@ test("the song screen transposes chord and lyric rows together", async () => {
   });
   const rows = screen!.root
     .findAllByType(Text)
-    .filter((node) => node.props.numberOfLines === 1)
+    .filter((node) =>
+      ["song-chord-row", "song-lyric-row"].includes(node.props.testID)
+    )
     .map((node) => textContent(node.props.children));
   expect(rows).toEqual(["C# G#", "a  b"]);
 });
@@ -1987,10 +2050,12 @@ test.each([
         lastPosition: -1,
         window: { ReactNativeWebView: { postMessage: jest.fn() } },
         arrangements: [],
+        chordBeats: [],
+        timedPlayback: null,
         bar: 0,
         slot: 0,
-        patternStep: 0,
-        planKey: "",
+        patternSlot: 0,
+        previousPattern: null,
         scheduled: [],
         count,
         timer: 0,
@@ -2011,7 +2076,7 @@ test.each([
 );
 
 test.each([16, 32])(
-  "long chord and lyric rows share horizontal scrolling at font size %s",
+  "long chord and lyric rows wrap together without horizontal scrolling at font size %s",
   async (fontSize) => {
     jest.useFakeTimers();
     const { usePreferences } = require("../src/components/preferences");
@@ -2029,14 +2094,16 @@ test.each([16, 32])(
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
-    const pairs = screen!.root
+    const horizontal = screen!.root
       .findAllByType(ScrollView)
       .filter((node) => node.props.horizontal);
-    expect(pairs).toHaveLength(1);
-    const rows = pairs[0]
+    expect(horizontal).toHaveLength(0);
+    const rows = screen!.root
       .findAllByType(Text)
-      .filter((node) => node.props.numberOfLines === 1);
-    expect(rows).toHaveLength(2);
+      .filter((node) =>
+        ["song-chord-row", "song-lyric-row"].includes(node.props.testID)
+      );
+    expect(rows.length).toBeGreaterThan(2);
     expect(
       rows.every(
         (row) =>
@@ -2045,8 +2112,17 @@ test.each([16, 32])(
       )
     ).toBe(true);
     const text = rows.map((row) => textContent(row.props.children));
-    expect(text[0].indexOf("G")).toBe(text[1].indexOf("услышать"));
-    expect(text[1]).toContain("аккорд именно над этим словом в конце песни");
+    const g = text.findIndex(
+      (line, index) => index % 2 === 0 && line.includes("G")
+    );
+    expect(g).toBeGreaterThanOrEqual(0);
+    expect(text[g].indexOf("G")).toBe(text[g + 1].indexOf("услышать"));
+    expect(
+      rows
+        .filter((row) => row.props.testID === "song-lyric-row")
+        .map((row) => textContent(row.props.children).trim())
+        .join(" ")
+    ).toContain("аккорд именно над этим словом в конце песни");
   }
 );
 
@@ -2073,7 +2149,7 @@ test("known editor-origin lyric Am remains text in song view", async () => {
       .findAllByType(Text)
       .some(
         (node) =>
-          node.props.numberOfLines === 1 &&
+          node.props.testID === "song-lyric-row" &&
           textContent(node.props.children) === "Am"
       )
   ).toBe(true);

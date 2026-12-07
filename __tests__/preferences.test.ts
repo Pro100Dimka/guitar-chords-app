@@ -1,4 +1,9 @@
-jest.mock("../src/locales", () => ({ t: String, langs: [], languages: [] }));
+jest.mock("../src/locales", () => ({
+  t: String,
+  langs: [],
+  languages: [],
+  languageName: String
+}));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: String, i18n: { language: "en" } })
 }));
@@ -57,7 +62,10 @@ test.each([
   ["Sonidos", "https://www.sonidos.com.br/example-performer/example-song"],
   ["WeingGuitar", "https://guitar.weingchicken.com/scores/1"],
   ["Akkords.fun", "https://akkords.fun/eng/example-performer/example-song/"],
-  ["LalaTracker", "https://lalatracker.com/chords/example_performer/example-song"]
+  [
+    "LalaTracker",
+    "https://lalatracker.com/chords/example_performer/example-song"
+  ]
 ])("%s attribution survives preference normalization", (name, url) => {
   const contentSource = {
     name,
@@ -82,7 +90,13 @@ const tabPractice = {
   ...defaultTabPractice(),
   metronome: true,
   countInBars: 2 as const,
-  trainer: { enabled: true, startBpm: 60, targetBpm: 100, stepBpm: 5, repeats: 3 }
+  trainer: {
+    enabled: true,
+    startBpm: 60,
+    targetBpm: 100,
+    stepBpm: 5,
+    repeats: 3
+  }
 };
 const tablature: Tablature = {
   version: 2,
@@ -289,11 +303,11 @@ test.each(["legacy", "chunk"])(
 test.each(["null", "[]", "123"])(
   "a valid JSON primitive is not accepted as a stored song preference: %s",
   async (value) => {
-    jest.mocked(getAllItems).mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%"
-        ? [{ key: "song:17:0", value }]
-        : []
-    );
+    jest
+      .mocked(getAllItems)
+      .mockImplementation(async (query) =>
+        query.parameters?.[0] === "song:%" ? [{ key: "song:17:0", value }] : []
+      );
     await expect(loadPreferences()).rejects.toThrow("PreferenceReadFailed");
     expect(usePreferences.getState().saveError).toBe(true);
     expect(db.transaction).not.toHaveBeenCalled();
@@ -307,18 +321,22 @@ test("malformed rhythm division in a saved song cannot block the library", async
     strumDivision: invalid,
     rhythmSections: { verse: { strumDivision: [invalid] } }
   };
-  jest.mocked(getAllItems).mockImplementation(async (query) =>
-    query.parameters?.[0] === "song:%"
-      ? [{ key: "song:17:0", value: JSON.stringify(raw) }]
-      : []
-  );
+  jest
+    .mocked(getAllItems)
+    .mockImplementation(async (query) =>
+      query.parameters?.[0] === "song:%"
+        ? [{ key: "song:17:0", value: JSON.stringify(raw) }]
+        : []
+    );
   await loadPreferences();
   expect(usePreferences.getState().songs[17]).toMatchObject({
     tempo: 123,
     strumDivision: 2,
     rhythmSections: { verse: { strumDivision: 2 } }
   });
-  expect(normalizeSongPreferences({ strumDivision: "3" }).strumDivision).toBe(3);
+  expect(normalizeSongPreferences({ strumDivision: "3" }).strumDivision).toBe(
+    3
+  );
 });
 
 test("a valid 38-cover library exports completely in individually restorable parts", async () => {
@@ -499,17 +517,27 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
     name: "GuitareTab",
     url: "https://www.guitaretab.com/e/eagles/286856.html"
   };
-  usePreferences
-    .getState()
-    .updateSong(17, {
-      cover, shapes: { Am: 2 }, contentSource, tablature, tabPractice
-    });
+  usePreferences.getState().updateSong(17, {
+    cover,
+    shapes: { Am: 2 },
+    contentSource,
+    tablature,
+    tabPractice
+  });
   jest.mocked(getAllItems).mockResolvedValue([
     {
       id: 17,
       title: "Song",
       band_name: "Artist",
       content: "Am C\nWords",
+      youtube_music: null,
+      youtobe_lesson: null
+    },
+    {
+      id: 18,
+      title: "Song without settings",
+      band_name: "",
+      content: "Words",
       youtube_music: null,
       youtobe_lesson: null
     }
@@ -535,8 +563,15 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
     title: "Song",
     band_name: "Artist",
     content: "Am C\nWords",
-    preferences: { cover, shapes: { Am: 2 }, contentSource, tablature, tabPractice }
+    preferences: {
+      cover,
+      shapes: { Am: 2 },
+      contentSource,
+      tablature,
+      tabPractice
+    }
   });
+  expect(usePreferences.getState().songs[18]).toEqual(restored[1].preferences);
   expect(FileSystem.unlink).toHaveBeenCalledTimes(1);
   expect(() => parseLibraryBackup('{"format":"broken"}')).toThrow(
     "BackupInvalid"
@@ -544,10 +579,38 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
 });
 
 test("backup restores expressive score settings and short note values", () => {
-  const score = { ...tablature, version: 3, notes: [{ string: 5, fret: 5, tick: 0.75, duration: 1.5, velocity: 82, techniques: ["bend", "vibrato"], bend: 1.5, voice: 2 }] };
-  const restored = parseLibraryBackup(JSON.stringify({ format: "freetune-library", version: 2, songs: [{
-    title: "Riff", content: "Saved tab", band_name: "", youtube_music: "", youtobe_lesson: "", preferences: { tablature: score }
-  }] }));
+  const score = {
+    ...tablature,
+    version: 3,
+    notes: [
+      {
+        string: 5,
+        fret: 5,
+        tick: 0.75,
+        duration: 1.5,
+        velocity: 82,
+        techniques: ["bend", "vibrato"],
+        bend: 1.5,
+        voice: 2
+      }
+    ]
+  };
+  const restored = parseLibraryBackup(
+    JSON.stringify({
+      format: "freetune-library",
+      version: 2,
+      songs: [
+        {
+          title: "Riff",
+          content: "Saved tab",
+          band_name: "",
+          youtube_music: "",
+          youtobe_lesson: "",
+          preferences: { tablature: score }
+        }
+      ]
+    })
+  );
   expect(restored[0].preferences?.tablature).toEqual(score);
 });
 
@@ -998,28 +1061,24 @@ test("exported Unicode backup survives real file reading and restoration", async
       ReturnType<typeof FileSystem.stat>
     >);
   jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
-  jest
-    .mocked(saveDocuments)
-    .mockResolvedValue([
-      {
-        ...fileMetadata,
-        uri: "content://backup.json",
-        name: "backup.json",
-        error: null
-      }
-    ]);
+  jest.mocked(saveDocuments).mockResolvedValue([
+    {
+      ...fileMetadata,
+      uri: "content://backup.json",
+      name: "backup.json",
+      error: null
+    }
+  ]);
   await exportLibrary();
   const text = [...files.values()][0];
-  jest
-    .mocked(pick)
-    .mockResolvedValue([
-      {
-        ...fileMetadata,
-        uri: "content://backup.json",
-        name: "backup.json",
-        size: 1000
-      }
-    ]);
+  jest.mocked(pick).mockResolvedValue([
+    {
+      ...fileMetadata,
+      uri: "content://backup.json",
+      name: "backup.json",
+      size: 1000
+    }
+  ]);
   jest.mocked(keepLocalCopy).mockResolvedValue([
     {
       status: "success",
@@ -1060,16 +1119,14 @@ test.each(["close", "back", "timeout"])(
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     jest.spyOn(console, "error").mockImplementation(() => {});
     let finish!: (value: Awaited<ReturnType<typeof keepLocalCopy>>) => void;
-    jest
-      .mocked(pick)
-      .mockResolvedValue([
-        {
-          ...fileMetadata,
-          uri: "content://backup.json",
-          name: "backup.json",
-          size: 1000
-        }
-      ]);
+    jest.mocked(pick).mockResolvedValue([
+      {
+        ...fileMetadata,
+        uri: "content://backup.json",
+        name: "backup.json",
+        size: 1000
+      }
+    ]);
     jest.mocked(keepLocalCopy).mockReturnValue(
       new Promise((resolve) => {
         finish = resolve;
@@ -1179,16 +1236,14 @@ test.each([
   [0xf5, 0x80, 0x80, 0x80]
 ])("text import rejects malformed UTF-8 bytes: %j", async (...bytes) => {
   const data = require("node:buffer").Buffer.from(bytes);
-  jest
-    .mocked(pick)
-    .mockResolvedValue([
-      {
-        ...fileMetadata,
-        uri: "content://bad.txt",
-        name: "bad.txt",
-        size: data.length
-      }
-    ]);
+  jest.mocked(pick).mockResolvedValue([
+    {
+      ...fileMetadata,
+      uri: "content://bad.txt",
+      name: "bad.txt",
+      size: data.length
+    }
+  ]);
   jest.mocked(keepLocalCopy).mockResolvedValue([
     {
       status: "success",
@@ -1260,16 +1315,14 @@ test.each(["cancel", "timeout"])(
 test.each(["stat", "readFile"] as const)(
   "backup cancellation interrupts a pending %s and cleans its local copy",
   async (stage) => {
-    jest
-      .mocked(pick)
-      .mockResolvedValue([
-        {
-          ...fileMetadata,
-          uri: "content://backup.json",
-          name: "backup.json",
-          size: 1000
-        }
-      ]);
+    jest.mocked(pick).mockResolvedValue([
+      {
+        ...fileMetadata,
+        uri: "content://backup.json",
+        name: "backup.json",
+        size: 1000
+      }
+    ]);
     jest.mocked(keepLocalCopy).mockResolvedValue([
       {
         status: "success",
@@ -1314,16 +1367,14 @@ test("valid UTF-8 boundaries, BOM, Unicode and line endings remain readable", as
     );
   const source = "\uFEFF[Am]" + words + "\r\nNext\rLine";
   const bytes = require("node:buffer").Buffer.from(source, "utf8");
-  jest
-    .mocked(pick)
-    .mockResolvedValue([
-      {
-        ...fileMetadata,
-        uri: "content://valid.txt",
-        name: "valid.txt",
-        size: bytes.length
-      }
-    ]);
+  jest.mocked(pick).mockResolvedValue([
+    {
+      ...fileMetadata,
+      uri: "content://valid.txt",
+      name: "valid.txt",
+      size: bytes.length
+    }
+  ]);
   jest.mocked(keepLocalCopy).mockResolvedValue([
     {
       status: "success",
@@ -1362,16 +1413,14 @@ test("closing the backup sheet stays blocked during the restore transaction", as
       }
     ]
   });
-  jest
-    .mocked(pick)
-    .mockResolvedValue([
-      {
-        ...fileMetadata,
-        uri: "content://backup.json",
-        name: "backup.json",
-        size: 1000
-      }
-    ]);
+  jest.mocked(pick).mockResolvedValue([
+    {
+      ...fileMetadata,
+      uri: "content://backup.json",
+      name: "backup.json",
+      size: 1000
+    }
+  ]);
   jest.mocked(keepLocalCopy).mockResolvedValue([
     {
       status: "success",
@@ -1498,9 +1547,9 @@ function mockImportBytes(bytes: Uint8Array) {
   jest.mocked(FileSystem.stat).mockResolvedValue({
     size: data.length
   } as Awaited<ReturnType<typeof FileSystem.stat>>);
-  jest.mocked(FileSystem.readFile).mockImplementation(async (_path, encoding) =>
-    data.toString(encoding)
-  );
+  jest
+    .mocked(FileSystem.readFile)
+    .mockImplementation(async (_path, encoding) => data.toString(encoding));
   jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
 }
 
@@ -1560,6 +1609,28 @@ test("cancellation interrupts CPU validation before the next file chunk", async 
   ).toEqual(["base64"]);
   expect(FileSystem.unlink).toHaveBeenCalledWith("file:///large.txt");
   expect(jest.getTimerCount()).toBe(0);
+});
+
+test("startup reassembles out-of-order chunks and rejects a missing part without replacing the store", async () => {
+  const rows = [
+    { key: "song:9:2", value: ',"favorite":true}' },
+    { key: "song:12:0", value: '{"tempo":97}' },
+    { key: "song:9:0", value: '{"tempo":' },
+    { key: "song:9:1", value: "134" }
+  ];
+  jest
+    .mocked(getAllItems)
+    .mockImplementation(async (query) =>
+      query.parameters?.[0] === "song:%" ? rows : []
+    );
+  await loadPreferences();
+  const songs = usePreferences.getState().songs;
+  expect(songs[9]).toMatchObject({ tempo: 134, favorite: true });
+  expect(songs[12].tempo).toBe(97);
+  rows.pop();
+  await expect(loadPreferences()).rejects.toThrow("PreferenceReadFailed");
+  expect(usePreferences.getState().songs).toBe(songs);
+  expect(usePreferences.getState().saveError).toBe(true);
 });
 
 test("large startup preference loads yield without publishing a partial library", async () => {

@@ -12,3 +12,13 @@ export function playControlsLayout(height: number, dockHeight: number) {
     tabsTop
   };
 }
+
+/** Fit the diagram between the chord navigation buttons. */
+export function playChordLayout(width: number) {
+  const available = Math.max(0, width);
+  const arrowWidth = available < 180 ? 20 : 24;
+  return {
+    arrowWidth,
+    diagramWidth: Math.min(114, Math.max(0, available - arrowWidth * 2 - 2))
+  };
+}

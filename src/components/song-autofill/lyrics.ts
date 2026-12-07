@@ -15,6 +15,7 @@ import { lookupWeingGuitar } from "./weing-guitar";
 import { lookupAkkordsFun } from "./akkords-fun";
 import { lookupLalaTracker } from "./lalatracker";
 import type { ChordProviderContext } from "./chord-provider-context";
+import type { LyricReference } from "../song-lyrics-reference";
 export { hasSongChordsAsync };
 
 export interface LyricsOption {
@@ -1464,6 +1465,88 @@ export const providerContext: ChordProviderContext = {
   trackTitle,
   primaryArtist
 };
+
+async function lookupDiezaReference(
+  title: string,
+  artist: string,
+  signal: AbortSignal
+): Promise<LyricReference[]> {
+  const search = await fetchSource(
+    `https://dieza.net/?${new URLSearchParams({ s: trackTitle(title) })}`,
+    signal,
+    7500
+  );
+  if (!search) return [];
+  const index = await parseSource(search, signal);
+  const links = DomUtils.getElementsByTagName("a", index.children)
+    .filter((node) =>
+      node.attribs.class?.split(/\s+/).includes("dn-search-item__link")
+    )
+    .map((node) => node.attribs.href)
+    .filter((url) =>
+      /^https:\/\/dieza\.net\/akkordy\/(?:[a-z0-9-]+\/)+[a-z0-9-]+\.html$/.test(
+        url
+      )
+    );
+  const candidates = await Promise.allSettled(
+    [...new Set(links)].slice(0, 3).map(async (url) => {
+      const html = await fetchSource(url, signal, 6000);
+      if (!html) return [];
+      const page = await parseSource(html, signal);
+      const heading = DomUtils.getElementsByTagName("h2", page.children).find(
+        (node) => node.attribs.class?.split(/\s+/).includes("chord-song-title")
+      );
+      const parts = heading
+        ? DomUtils.textContent(heading)
+            .trim()
+            .split(/\s+[—–-]\s+/)
+        : [];
+      if (
+        !parts.some((part) => matchingIdentity(part, title)) ||
+        !parts.some((part) => sameArtist(part, artist))
+      )
+        return [];
+      const block = DomUtils.getElementsByTagName("pre", page.children).find(
+        (node) => node.attribs.class?.split(/\s+/).includes("chord-block")
+      );
+      return block
+        ? [{ content: DomUtils.textContent(block), duration: null }]
+        : [];
+    })
+  );
+  return candidates.flatMap((result) =>
+    result.status === "fulfilled" ? result.value : []
+  );
+}
+
+/** Search text providers without requesting guitar arrangements. */
+export async function lookupRecordingLyrics(
+  title: string,
+  artist: string,
+  signal: AbortSignal
+): Promise<LyricReference[]> {
+  if (!title.trim() || !artist.trim() || signal.aborted) return [];
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, 14000);
+  try {
+    const searchSignal = controller.signal;
+    const results = await Promise.allSettled([
+      lookupLyrics(title, artist, searchSignal),
+      lookupPisennyk(title, artist, searchSignal),
+      lookupDiezaReference(title, artist, searchSignal)
+    ]);
+    return signal.aborted
+      ? []
+      : results.flatMap((result) =>
+          result.status === "fulfilled" ? result.value : []
+        );
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
 
 async function enrichGuitarPart(
   title: string,

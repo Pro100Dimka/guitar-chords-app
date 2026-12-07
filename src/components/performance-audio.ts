@@ -1,4 +1,49 @@
 import { NativeEventEmitter, NativeModules } from "react-native";
+import { audioAssetBase64, unpackAudioBase64 } from "./audio-asset-codec";
+import { cooperativeWork } from "./cooperative-work";
+import {
+  prioritizeGuitarTouch,
+  waitForGuitarTouch
+} from "./guitar-preparation";
+
+const preparingStrokes = new Map<
+  string,
+  {
+    consumers: Set<AbortSignal | undefined>;
+    urgent: Set<AbortSignal | undefined>;
+    active: () => boolean;
+    promise: Promise<boolean>;
+  }
+>();
+
+async function unpackStroke(
+  wave: string,
+  active: () => boolean,
+  urgent: () => boolean
+) {
+  // Give a touch already queued while opening Play first access to the sampler.
+  if (!urgent()) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const work = unpackAudioBase64(wave);
+  const checkpoint = cooperativeWork(undefined, 64);
+  while (active()) {
+    const userInput = !urgent() && waitForGuitarTouch();
+    if (userInput) {
+      await userInput;
+      continue;
+    }
+    const step = work.next();
+    if (step.done) return step.value;
+    const pause = checkpoint();
+    if (pause) await pause;
+  }
+}
+
+export interface ScheduledScoreNote {
+  key: string;
+  string: number;
+  atMs: number;
+  endMs: number;
+}
 
 export interface Take {
   path: string;
@@ -22,6 +67,7 @@ const native = NativeModules.PerformanceAudio;
 const emitter = new NativeEventEmitter(native);
 export const performanceAudio = {
   sampleRate: native.sampleRate,
+  hasMetronomeVoice: native.hasMetronomeVoice === true,
   start: (songId: number): Promise<string> => native.startTake(String(songId)),
   stop: (): Promise<string | null> => native.stopTake(),
   list: async (songId: number): Promise<Take[]> => {
@@ -33,15 +79,113 @@ export const performanceAudio = {
   remove: (path: string): Promise<boolean> => native.deleteTake(path),
   success: () => native.playSuccess(),
   prepareGuitar: (key: string, wave: string) =>
-    native.prepareGuitar?.(key, wave),
+    native.prepareGuitar?.(key, audioAssetBase64(wave)),
   preparedFingeringSupported: !!(
     native.prepareFingering && native.playPreparedGuitar
   ),
-  prepareFingering: (key: string, wave: string): Promise<boolean> =>
-    native.prepareFingering(key, wave),
+  prepareFingering: (
+    key: string,
+    wave: string,
+    signal?: AbortSignal,
+    immediate = false
+  ): Promise<boolean> => {
+    if (signal?.aborted) return Promise.resolve(false);
+    // A residency probe always reaches native immediately, even if the same
+    // key has a background decode pending.
+    if (!wave.startsWith("z:")) return native.prepareFingering(key, wave);
+    const release =
+      immediate && signal ? prioritizeGuitarTouch(signal) : undefined;
+    const pending = preparingStrokes.get(key);
+    if (pending?.active()) {
+      pending.consumers.add(signal);
+      if (immediate) pending.urgent.add(signal);
+      return release ? pending.promise.finally(release) : pending.promise;
+    }
+    const consumers = new Set([signal]);
+    const urgent = new Set(immediate ? [signal] : []);
+    const active = () => [...consumers].some((consumer) => !consumer?.aborted);
+    const promise = unpackStroke(wave, active, () =>
+      [...urgent].some((consumer) => !consumer?.aborted)
+    )
+      .then((decoded) =>
+        decoded && active()
+          ? (native.prepareFingering(key, decoded) as Promise<boolean>)
+          : false
+      )
+      .finally(() => {
+        if (preparingStrokes.get(key)?.consumers === consumers)
+          preparingStrokes.delete(key);
+      });
+    preparingStrokes.set(key, { consumers, urgent, active, promise });
+    return release ? promise.finally(release) : promise;
+  },
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
   guitarString: (key: string, index: number) =>
     native.playGuitarString(key, index),
+  scoreSchedulingSupported:
+    typeof native.scheduleScoreNotes === "function" &&
+    typeof native.cancelScoreNotes === "function" &&
+    typeof native.releaseScoreString === "function",
+  scheduleScoreNotes: (
+    session: number,
+    elapsedMs: number,
+    notes: ScheduledScoreNote[]
+  ): void => native.scheduleScoreNotes(session, elapsedMs, notes),
+  cancelScoreNotes: (session: number, keepAtMs: number[] = []): void =>
+    native.cancelScoreNotes(session, keepAtMs),
+  releaseScoreString: (session: number, string: number, atMs: number): void =>
+    native.releaseScoreString(session, string, atMs),
+  prepareGuitarHaptics: () => native.prepareGuitarHaptics?.(),
+  pluckGuitarString: (key: string, index: number) => {
+    if (native.pluckGuitarString) native.pluckGuitarString(key, index);
+    else native.playGuitarString(key, index);
+  },
+  dynamicGuitarString: (
+    key: string,
+    index: number,
+    volume: number,
+    haptics: number
+  ) => {
+    if (native.playDynamicGuitarString) {
+      native.playDynamicGuitarString(key, index, volume, haptics);
+    } else if (haptics > 0 && native.pluckGuitarString) {
+      native.pluckGuitarString(key, index);
+    } else {
+      native.playGuitarString(key, index);
+    }
+  },
+  guitarClickSupported:
+    typeof native.startGuitarClick === "function" &&
+    typeof native.stopGuitarClick === "function",
+  startGuitarClick: (
+    keys: string[],
+    gains: number[],
+    beatMs: number,
+    division: number,
+    beats: number,
+    accent: boolean,
+    pulse: number,
+    delayMs: number,
+    vibration: boolean
+  ): Promise<boolean> =>
+    native.startGuitarClick(
+      keys,
+      gains,
+      beatMs,
+      division,
+      beats,
+      accent,
+      pulse,
+      delayMs,
+      vibration
+    ),
+  stopGuitarClick: (): void => native.stopGuitarClick(),
+  drumGrooveLoopSupported: typeof native.startDrumGroove === "function",
+  startDrumGroove: (wave: string, volume: number) =>
+    native.startDrumGroove?.(wave, volume),
+  updateDrumGroove: (volume: number, haptics: number) =>
+    native.updateDrumGroove?.(volume, haptics),
+  stopDrumGroove: () => native.stopDrumGroove?.(),
   stopGuitarString: (index: number) => native.stopGuitarString(index),
   metronome: (tempo: number, enabled: boolean, phase = 0, beats = 4) => {
     if (native.setMetronomePattern)

@@ -1,8 +1,11 @@
+import { selectedChordShape } from "../../components/acoustic-player";
+import { scoreRoot } from "../../components/tablature-score";
 import {
   normalizeTablature,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
   TAB_TICKS_PER_BEAT,
+  TAB_TUNING,
   tabBarTicks,
   tabNoteDuration,
   roundTabTick,
@@ -13,6 +16,9 @@ import {
   Tablature
 } from "../../components/tablature";
 
+// Called after musical edit checks. A standalone command validates the candidate;
+// the live transport validates and installs the same snapshot in its history.
+export type FinishTabEdit = (candidate: Tablature) => Tablature | undefined;
 export type TabEditResult =
   | { tab: Tablature; error?: never }
   | { tab?: never; error: string };
@@ -42,12 +48,19 @@ export function durationTicks(
   return Math.round(base * modifiers[modifier] * 960) / 960;
 }
 
+const writtenDurations = new Map<
+  number,
+  { denominator: (typeof durationChoices)[number]; modifier: DurationModifier }
+>();
+for (const modifier of Object.keys(modifiers) as DurationModifier[])
+  for (const denominator of durationChoices) {
+    const ticks = durationTicks(denominator, modifier);
+    if (!writtenDurations.has(ticks))
+      writtenDurations.set(ticks, { denominator, modifier });
+  }
+
 export function durationParts(ticks: number) {
-  for (const modifier of Object.keys(modifiers) as DurationModifier[])
-    for (const denominator of durationChoices)
-      if (durationTicks(denominator, modifier) === ticks)
-        return { denominator, modifier };
-  return undefined;
+  return writtenDurations.get(ticks);
 }
 
 export function durationLabel(ticks: number) {
@@ -60,7 +73,10 @@ export function durationLabel(ticks: number) {
 const sameNote = (a: Pick<TabNote, "tick" | "string">, b: TabNote) =>
   roundTabTick(a.tick) === roundTabTick(b.tick) && a.string === b.string;
 
-function result(value: Tablature): TabEditResult {
+function result(
+  finish: FinishTabEdit = normalizeTablature,
+  value: Tablature
+): TabEditResult {
   const maxEnd = TAB_MAX_BARS * tabBarTicks(value);
   if (
     value.notes.length + (value.rests?.length ?? 0) > TAB_MAX_NOTES ||
@@ -72,6 +88,7 @@ function result(value: Tablature): TabEditResult {
   )
     return { error: "TabEditLimit" };
   const expressive =
+    value.version === 3 ||
     value.notes.some(
       (note) =>
         Object.keys(note).some(
@@ -83,7 +100,7 @@ function result(value: Tablature): TabEditResult {
     value.rests?.some(
       (rest) => !Number.isInteger(rest.tick) || !Number.isInteger(rest.duration)
     );
-  const tab = normalizeTablature({
+  const tab = finish({
     ...value,
     version: expressive ? 3 : value.version
   });
@@ -94,39 +111,161 @@ function result(value: Tablature): TabEditResult {
 export function putTabNote(
   tab: Tablature,
   note: TabNote,
-  previous?: Pick<TabNote, "tick" | "string">
+  previous?: Pick<TabNote, "tick" | "string">,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const notes = tab.notes.filter(
     (entry) => !previous || !sameNote(previous, entry)
   );
   if (notes.some((entry) => sameNote(note, entry)))
     return { error: "TabNoteCollision" };
-  return result({ ...tab, notes: [...notes, note] });
+  return result(finish, {
+    ...tab,
+    notes: [...notes, note],
+    emptyPositions: tab.emptyPositions?.filter(
+      (entry) => !sameNote(entry, note)
+    )
+  });
+}
+
+export function pitchFingerings(
+  tab: Tablature,
+  position: Pick<TabNote, "tick" | "string">,
+  midi: number,
+  previous?: TabNote
+) {
+  return (tab.tuning ?? TAB_TUNING)
+    .flatMap((open, string) => {
+      const fret = midi - open;
+      return fret >= 0 &&
+        fret <= 24 &&
+        !tab.notes.some(
+          (note) =>
+            note !== previous &&
+            note.string === string &&
+            note.tick === position.tick
+        )
+        ? [{ string, fret }]
+        : [];
+    })
+    .sort(
+      (a, b) =>
+        a.fret - b.fret ||
+        Math.abs(a.string - position.string) -
+          Math.abs(b.string - position.string)
+    );
+}
+
+export function scoreChordFrets(
+  name: string,
+  tuning: readonly number[] = TAB_TUNING
+) {
+  let frets: (number | null)[] | undefined = selectedChordShape(name)?.frets;
+  if (name.endsWith("4") && !name.endsWith("sus4")) {
+    const root = scoreRoot(name.slice(0, -1));
+    const fret = (root - (tuning[0] % 12) + 12) % 12;
+    const fourth = tuning[0] + fret + 5;
+    const nextFret = fourth - tuning[1];
+    frets =
+      nextFret >= 0 ? [fret, nextFret, null, null, null, null] : undefined;
+  } else if (frets && tuning !== TAB_TUNING) {
+    frets = frets.map((fret, string) =>
+      fret === null ? null : fret + TAB_TUNING[string] - tuning[string]
+    );
+  }
+  return frets?.some((fret) => fret !== null && (fret < 0 || fret > 24))
+    ? undefined
+    : frets;
+}
+
+export function putScoreEvents(
+  tab: Tablature,
+  notes: TabNote[],
+  chord?: string,
+  finish?: FinishTabEdit
+): TabEditResult {
+  if (!notes.length) return { error: "TabEditLimit" };
+  const collision = notes.some((note) =>
+    tab.notes.some(
+      (entry) =>
+        entry.string === note.string &&
+        entry.tick < tabTickEnd(note.tick, tabNoteDuration(note)) &&
+        note.tick < tabTickEnd(entry.tick, tabNoteDuration(entry))
+    )
+  );
+  if (collision) return { error: "TabNoteCollision" };
+  const rests = notes.reduce((remaining, note) => {
+    const end = tabTickEnd(note.tick, tabNoteDuration(note));
+    return remaining.flatMap((rest) => {
+      const restEnd = tabTickEnd(rest.tick, rest.duration);
+      if (restEnd <= note.tick || rest.tick >= end) return [rest];
+      return [
+        ...(rest.tick < note.tick
+          ? [{ ...rest, duration: roundTabTick(note.tick - rest.tick) }]
+          : []),
+        ...(restEnd > end
+          ? [{ tick: end, duration: roundTabTick(restEnd - end) }]
+          : [])
+      ];
+    });
+  }, tab.rests ?? []);
+  return result(finish, {
+    ...tab,
+    version: 3,
+    notes: [...tab.notes, ...notes],
+    ...(tab.rests ? { rests } : {}),
+    ...(chord
+      ? {
+          chords: [
+            ...(tab.chords ?? []).filter(
+              (entry) => entry.tick !== notes[0].tick
+            ),
+            { tick: notes[0].tick, name: chord }
+          ].sort((left, right) => left.tick - right.tick)
+        }
+      : {})
+  });
 }
 
 export function putTabRest(
   tab: Tablature,
   rest: TabRest,
-  previousTick?: number
+  previousTick?: number,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const rests = (tab.rests ?? []).filter(
     (entry) => entry.tick !== previousTick
   );
   if (rests.some((entry) => entry.tick === rest.tick))
     return { error: "TabRestCollision" };
-  return result({ ...tab, rests: [...rests, rest] });
+  return result(finish, { ...tab, rests: [...rests, rest] });
 }
 
 export function changeTabMeter(
   tab: Tablature,
   beatsPerBar: number,
-  beatUnit: 2 | 4 | 8
+  beatUnit: 2 | 4 | 8,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const previousLength = tablatureLength(tab);
   const next = { ...tab, beatsPerBar, beatUnit };
-  return result({
+  const oldTicks = tabBarTicks(tab);
+  const newTicks = tabBarTicks(next);
+  const repeats = tab.repeats?.map(({ startBar, endBar }) => ({
+    startBar: Math.floor((startBar * oldTicks) / newTicks),
+    endBar: Math.ceil(((endBar + 1) * oldTicks) / newTicks) - 1
+  }));
+  if (
+    repeats?.some(
+      (repeat, index) =>
+        index > 0 && repeat.startBar <= repeats[index - 1].endBar
+    )
+  )
+    return { error: "TabRepeatOverlap" };
+  return result(finish, {
     ...next,
-    barCount: Math.ceil(previousLength / tabBarTicks(next))
+    barCount: Math.ceil(previousLength / newTicks),
+    repeats
   });
 }
 
@@ -172,7 +311,8 @@ const clipRest = (rest: TabRest, end: number): TabRest => ({
 export function insertTabBar(
   tab: Tablature,
   bar: number,
-  clipboard?: TabBarClipboard
+  clipboard?: TabBarClipboard,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
@@ -181,9 +321,19 @@ export function insertTabBar(
   if (clipboard && clipboard.ticks !== ticks)
     return { error: "TabClipboardMeter" };
   const start = bar * ticks;
-  return result({
+  return result(finish, {
     ...tab,
     barCount: count + 1,
+    emptyPositions: tab.emptyPositions?.map((entry) =>
+      entry.tick >= start ? { ...entry, tick: entry.tick + ticks } : entry
+    ),
+    repeats: tab.repeats?.map(({ startBar, endBar }) => ({
+      startBar: startBar + Number(bar <= startBar),
+      endBar: endBar + Number(bar <= endBar)
+    })),
+    chords: tab.chords?.map((chord) =>
+      chord.tick >= start ? { ...chord, tick: chord.tick + ticks } : chord
+    ),
     notes: [
       ...tab.notes.map((note) =>
         note.tick >= start
@@ -210,15 +360,37 @@ export function insertTabBar(
 }
 
 /** Removing the only bar leaves one empty bar. Earlier sustains end at the cut. */
-export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
+export function deleteTabBar(
+  tab: Tablature,
+  bar: number,
+  finish?: FinishTabEdit
+): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
   if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
   const start = bar * ticks;
   const end = start + ticks;
-  return result({
+  return result(finish, {
     ...tab,
     barCount: Math.max(1, count - 1),
+    emptyPositions: tab.emptyPositions?.flatMap((entry) =>
+      entry.tick < start
+        ? [{ ...entry, duration: Math.min(entry.duration, start - entry.tick) }]
+        : entry.tick >= end
+          ? [{ ...entry, tick: entry.tick - ticks }]
+          : []
+    ),
+    repeats: tab.repeats
+      ?.filter(({ startBar, endBar }) => startBar !== bar || endBar !== bar)
+      .map(({ startBar, endBar }) => ({
+        startBar: startBar - Number(bar < startBar),
+        endBar: endBar - Number(bar <= endBar)
+      })),
+    chords: tab.chords
+      ?.filter(({ tick }) => tick < start || tick >= end)
+      .map((chord) =>
+        chord.tick >= end ? { ...chord, tick: chord.tick - ticks } : chord
+      ),
     notes: tab.notes
       .filter((note) => note.tick < start || note.tick >= end)
       .map((note) =>
@@ -240,7 +412,8 @@ export function deleteTabBar(tab: Tablature, bar: number): TabEditResult {
 export function pasteTabBar(
   tab: Tablature,
   bar: number,
-  clipboard: TabBarClipboard
+  clipboard: TabBarClipboard,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const ticks = tabBarTicks(tab);
   const count = tablatureLength(tab) / ticks;
@@ -248,8 +421,11 @@ export function pasteTabBar(
   if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
   const start = bar * ticks;
   const end = start + ticks;
-  return result({
+  return result(finish, {
     ...tab,
+    emptyPositions: tab.emptyPositions?.filter(
+      ({ tick }) => tick < start || tick >= end
+    ),
     notes: [
       ...tab.notes
         .filter((note) => note.tick < start || note.tick >= end)
@@ -270,20 +446,16 @@ export function tabBarCoverage(tab: Tablature, bar: number) {
   const size = tabBarTicks(tab),
     start = bar * size,
     end = start + size;
-  const events = [
-    ...tab.notes.map((note) => ({
-      start: note.tick,
-      end: tabTickEnd(note.tick, tabNoteDuration(note)),
-      tied: note.tie === true
-    })),
-    ...(tab.rests ?? []).map((rest) => ({
-      start: rest.tick,
-      end: tabTickEnd(rest.tick, rest.duration),
-      tied: false
-    }))
-  ]
-    .filter((event) => event.start < end && event.end > start)
-    .sort((a, b) => a.start - b.start);
+  const events: { start: number; end: number; tied: boolean }[] = [];
+  const add = (tick: number, duration: number, tied: boolean) => {
+    if (tick >= end) return;
+    const release = tabTickEnd(tick, duration);
+    if (release > start) events.push({ start: tick, end: release, tied });
+  };
+  for (const note of tab.notes)
+    add(note.tick, tabNoteDuration(note), note.tie === true);
+  for (const rest of tab.rests ?? []) add(rest.tick, rest.duration, false);
+  events.sort((a, b) => a.start - b.start);
   let covered = 0,
     at = start;
   for (const event of events) {
@@ -342,55 +514,43 @@ export function copyTabSelection(
   };
 }
 
-/** Deleting pitches preserves time; only silence unoccupied by other strings becomes a rest. */
+/** Keep removed notes' exact insertion positions without adding rhythmic events. */
 export function deleteTabSelection(
   tab: Tablature,
   removed: TabNote[],
-  range?: { start: number; end: number }
+  range?: { start: number; end: number },
+  finish?: FinishTabEdit
 ): TabEditResult {
-  const notes = tab.notes.filter((note) => !removed.includes(note));
-  const rests = (tab.rests ?? []).map((rest) => ({ ...rest }));
-  const spans = range
-    ? [range]
-    : removed.map((note) => ({
-        start: note.tick,
-        end: tabTickEnd(note.tick, tabNoteDuration(note))
-      }));
-  for (const span of spans) {
-    let gaps = [{ ...span }];
-    const occupied = [
-      ...notes.map((note) => ({
-        start: note.tick,
-        end: tabTickEnd(note.tick, tabNoteDuration(note))
-      })),
-      ...rests.map((rest) => ({
-        start: rest.tick,
-        end: tabTickEnd(rest.tick, rest.duration)
+  const removedNotes = new Set(removed);
+  const notes = tab.notes.filter((note) => !removedNotes.has(note));
+  const rests = range
+    ? (tab.rests ?? []).flatMap((rest) => {
+        const end = tabTickEnd(rest.tick, rest.duration);
+        if (end <= range.start || rest.tick >= range.end) return [rest];
+        return [
+          ...(rest.tick < range.start
+            ? [{ ...rest, duration: roundTabTick(range.start - rest.tick) }]
+            : []),
+          ...(end > range.end
+            ? [{ tick: range.end, duration: roundTabTick(end - range.end) }]
+            : [])
+        ];
+      })
+    : tab.rests;
+  return result(finish, {
+    ...tab,
+    barCount: tablatureLength(tab) / tabBarTicks(tab),
+    notes,
+    rests,
+    emptyPositions: [
+      ...(tab.emptyPositions ?? []),
+      ...removed.map((note) => ({
+        string: note.string,
+        tick: note.tick,
+        duration: tabNoteDuration(note)
       }))
-    ];
-    for (const block of occupied)
-      gaps = gaps.flatMap((gap) =>
-        block.end <= gap.start || block.start >= gap.end
-          ? [gap]
-          : [
-              ...(block.start > gap.start
-                ? [{ start: gap.start, end: block.start }]
-                : []),
-              ...(block.end < gap.end
-                ? [{ start: block.end, end: gap.end }]
-                : [])
-            ]
-      );
-    rests.push(
-      ...gaps
-        .filter((gap) => gap.end > gap.start)
-        .map((gap) => ({
-          tick: gap.start,
-          duration: roundTabTick(gap.end - gap.start)
-        }))
-    );
-  }
-  return result({ ...tab, notes, rests });
+    ]
+  });
 }
 
 /** Paste is atomic and never overwrites an occupied string or a sounding rest. */
@@ -398,7 +558,8 @@ export function pasteTabSelection(
   tab: Tablature,
   at: number,
   clipboard: TabBarClipboard,
-  string?: number
+  string?: number,
+  finish?: FinishTabEdit
 ): TabEditResult {
   const notes = clipboard.notes.map((note) => ({
     ...note,
@@ -430,7 +591,7 @@ export function pasteTabSelection(
             : [])
         ]
   );
-  return result({
+  return result(finish, {
     ...tab,
     version: 3,
     barCount: Math.max(tab.barCount ?? 1, Math.ceil(end / tabBarTicks(tab))),

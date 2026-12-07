@@ -1,6 +1,7 @@
 import {
   emptyTablature,
   normalizeTablature,
+  TAB_MAX_BARS,
   TAB_MAX_NOTES,
   Tablature
 } from "../src/components/tablature";
@@ -171,7 +172,7 @@ test("meter changes keep absolute timing, trailing silence, and reject excessive
     barCount: 3,
     notes: tab.notes
   });
-  expect(changeTabMeter(score({ barCount: 128 }), 6, 8).error).toBe(
+  expect(changeTabMeter(score({ barCount: TAB_MAX_BARS }), 6, 8).error).toBe(
     "TabEditLimit"
   );
   expect(pasteTabBar(changed, 0, copyTabBar(tab, 0)).error).toBe(
@@ -192,7 +193,7 @@ test("combined note and rest capacity reports a limit without changing the sourc
     "TabEditLimit"
   );
   expect(tab.notes).toHaveLength(TAB_MAX_NOTES);
-  expect(insertTabBar(score({ barCount: 128 }), 128).error).toBe(
+  expect(insertTabBar(score({ barCount: TAB_MAX_BARS }), TAB_MAX_BARS).error).toBe(
     "TabEditLimit"
   );
 });
@@ -291,7 +292,7 @@ test("deleting a chord pitch retains the other strings and adds no global rest",
   expect(next.rests).toEqual([]);
 });
 
-test("deleting the last pitch fills only the silence not occupied by another sustaining string", () => {
+test("deleting a pitch retains its editable position without adding a rest", () => {
   const tab = score({
     notes: [
       { string: 5, fret: 3, tick: 0, duration: 48 },
@@ -299,12 +300,13 @@ test("deleting the last pitch fills only the silence not occupied by another sus
     ]
   });
   const next = deleteTabSelection(tab, [tab.notes[1]]).tab!;
-  expect(next.rests).toEqual([{ tick: 24, duration: 24 }]);
+  expect(next.rests).toEqual([]);
+  expect(next.emptyPositions).toEqual([{ string: 5, tick: 0, duration: 48 }]);
   expect(next.notes).toEqual([tab.notes[0]]);
   expect(tab.notes).toHaveLength(2);
 });
 
-test("range deletion preserves later events, existing pauses and total bar count", () => {
+test("range deletion clears selected events and preserves later events and bar count", () => {
   const tab = score({
     barCount: 2,
     notes: [
@@ -320,8 +322,11 @@ test("range deletion preserves later events, existing pauses and total bar count
   }).tab!;
   expect(next.notes).toEqual([tab.notes[2]]);
   expect(next.barCount).toBe(2);
-  expect(tabBarCoverage(next, 0).covered).toBe(48);
-  expect(next.rests!.reduce((sum, rest) => sum + rest.duration, 0)).toBe(48);
+  expect(next.rests).toEqual([]);
+  expect(next.emptyPositions).toEqual([
+    { string: 5, tick: 0, duration: 12 },
+    { string: 5, tick: 24, duration: 24 }
+  ]);
 });
 
 test("selection clipboard retains relative timing, rests, chord strings and expression without shared mutable metadata", () => {
@@ -382,7 +387,7 @@ test("conflicting or oversized paste is atomic and leaves the original score unc
   const before = JSON.stringify(tab),
     copied = copyTabSelection(tab, 0, 24);
   expect(pasteTabSelection(tab, 0, copied).error).toBe("TabNoteCollision");
-  expect(pasteTabSelection(tab, 128 * 96, copied).error).toBe("TabEditLimit");
+  expect(pasteTabSelection(tab, TAB_MAX_BARS * 96, copied).error).toBe("TabEditLimit");
   expect(JSON.stringify(tab)).toBe(before);
 });
 
@@ -429,5 +434,6 @@ test("fractional range deletion does not insert an unplayable zero-length rest",
     end: 76.8
   }).tab!;
   expect(deleted.notes).toEqual([tab.notes[0]]);
-  expect(deleted.rests).toEqual(tab.rests);
+  expect(deleted.rests).toEqual([]);
+  expect(deleted.emptyPositions).toEqual([{ string: 2, tick: 48, duration: 9.6 }]);
 });

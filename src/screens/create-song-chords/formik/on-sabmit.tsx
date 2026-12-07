@@ -26,6 +26,7 @@ const onSabmit = async (
     capo,
     tempo,
     rhythm,
+    chordTiming,
     tablature,
     sourceTuning,
     ...values
@@ -54,6 +55,7 @@ const onSabmit = async (
       ...((tempo ?? imported.tempo) ? { tempo: tempo ?? imported.tempo } : {}),
       ...imported.rhythm,
       ...rhythm,
+      ...(chordTiming ? { chordTiming } : {}),
       ...(tablature || imported.tablature
         ? { tablature: tablature ?? imported.tablature }
         : {}),

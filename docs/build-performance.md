@@ -100,3 +100,31 @@ changes still require a native build.
 References: [React Native prebuilt iOS core](https://reactnative.dev/blog/2026/02/11/react-native-0.84),
 [GitHub cache scoping](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching),
 [Gradle setup cache](https://github.com/gradle/actions/blob/v4/docs/setup-gradle.md).
+
+## Fast unsigned iPhone preview on Windows
+
+Keep the two files `FreeTune-unsigned-device.ipa` and
+`ios-release-manifest.txt` from a verified `freetune-unsigned-iphone` CI artifact
+in the same directory. The matching Git commit and npm dependencies must be
+available locally. From the repository root, run:
+
+```powershell
+python scripts/build-ios-preview.py D:/Releases/FreeTune/iOS-Preview/14
+```
+
+The script creates `build/ios-preview/FreeTune-preview.ipa` for Sideloadly.
+It runs Metro in iOS release mode and compiles the JS with the project's
+Windows Hermes compiler. The original IPA supplies the native executable,
+frameworks, and native resources. Use the same separate bundle ID each time
+in Sideloadly to update the test copy and retain its test data.
+
+This shortcut accepts application JS, TypeScript and JSON changes. Refresh
+the unsigned CI artifact after changes to iOS or shared Rust sources,
+dependencies, Metro configuration, or source assets. A preview IPA is for
+local device tests. Distribution uses the regular archive and signing workflow.
+
+On the tested Windows machine, packaging took 48 seconds on the first pass
+and 34 seconds after a JS edit. Leave the test app in the background before
+updating it in Sideloadly. The USB update took about 8 seconds with the iPhone
+on the Home Screen. With the test app open, iOS held the install for about
+90 seconds and completed it after moving to the Home Screen.

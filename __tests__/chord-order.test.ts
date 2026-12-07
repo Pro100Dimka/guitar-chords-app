@@ -31,8 +31,17 @@ test.each([
   }
 );
 test("drop positions use measured centers and clamp at both ends", () => {
-  expect(chordDropIndex([32, 102, 182, 272], 0, 250)).toBe(3);
-  expect(chordDropIndex([32, 102, 182, 272], 3, -500)).toBe(0);
-  expect(chordDropIndex([32, 102, 182, 272], 1, 5)).toBe(1);
+  const frames = [0, 70, 150, 240].map((x) => ({
+    x,
+    y: 0,
+    width: 64,
+    height: 44
+  }));
+  expect(chordDropIndex(frames, 0, { x: 250, y: 0 })).toBe(3);
+  expect(chordDropIndex(frames, 3, { x: -500, y: 0 })).toBe(0);
+  expect(chordDropIndex(frames, 1, { x: 5, y: 0 })).toBe(1);
+  const wrapped = [...frames, { x: 0, y: 50, width: 64, height: 44 }];
+  expect(chordDropIndex(wrapped, 3, { x: 0, y: 50 })).toBe(4);
+  expect(chordDropIndex(wrapped, 4, { x: 150, y: -50 })).toBe(2);
   expect(reorderChords(["Am"], 0, null, 0, 8).chords).toEqual(["Am"]);
 });

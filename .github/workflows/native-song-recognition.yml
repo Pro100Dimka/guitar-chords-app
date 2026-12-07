@@ -25,6 +25,7 @@ on:
       - test-ios-pitch.py
       - test-ios-capture.py
       - test-ios-recordings.py
+      - test-ios-lyrics-clips.py
       - test-ios-performance.py
       - test-ios-recognition.py
       - .github/workflows/native-song-recognition.yml
@@ -119,6 +120,9 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
       - uses: actions/checkout@v4
+      # Catch clip-export regressions before the substantially slower Rust build.
+      - name: Production Music lyrics clip export with real PCM
+        run: python3 test-ios-lyrics-clips.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

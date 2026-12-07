@@ -10,6 +10,7 @@ import React, {
   useRef,
   useState
 } from "react";
+import { createStore, useStore, type StoreApi } from "zustand";
 import MicrophoneStream, { AudioBufferEvent } from "./MicrophoneStream";
 import {
   AlphaType,
@@ -36,7 +37,6 @@ import {
   TextInput,
   useWindowDimensions
 } from "react-native";
-import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { calibratedNote, signalLevels } from "./chromatic-signal";
 import Text from "../../components/styled-text";
@@ -53,7 +53,10 @@ import { useTranslation } from "react-i18next";
 import palette from "../../theme/palette";
 import { TunerReadyContext } from "../../components/startup";
 
-const Tuner: FC<{ active: boolean }> = ({ active }) => {
+const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
+  active,
+  visible = true
+}) => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
@@ -88,6 +91,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   const [referenceNote, setReferenceNote] = useState("A");
   const [referencePlaying, setReferencePlaying] = useState(false);
   const pendingPreview = useRef<AbortController | null>(null);
+  const referenceWarmup = useRef<AbortController | null>(null);
   const referenceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined
   );
@@ -114,23 +118,24 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   const rms = useSharedValue(0);
   const plucks = useSharedValue<number[]>([]);
   const note = useSharedValue<INote | null>(null);
-  const [accessibleReading, setReading] = useState<INote | null>(null);
-  const readingRef = useRef<INote | null>(null);
-  const setAccessibleReading = useCallback((next: INote | null) => {
-    const previous = readingRef.current;
-    if (
-      previous === next ||
-      (previous &&
-        next &&
-        previous.name === next.name &&
-        previous.octave === next.octave &&
-        previous.direction === next.direction &&
-        previous.pitch.toFixed(1) === next.pitch.toFixed(1))
-    )
-      return;
-    readingRef.current = next;
-    setReading(next);
-  }, []);
+  const [readings] = useState(() => createStore<INote | null>(() => null));
+  const setAccessibleReading = useCallback(
+    (next: INote | null) => {
+      const previous = readings.getState();
+      if (
+        previous === next ||
+        (previous &&
+          next &&
+          previous.name === next.name &&
+          previous.octave === next.octave &&
+          previous.direction === next.direction &&
+          previous.pitch.toFixed(1) === next.pitch.toFixed(1))
+      )
+        return;
+      readings.setState(next, true);
+    },
+    [readings]
+  );
   const readingUpdatedAt = useRef(0);
   const config = {
     ...defConfig,
@@ -280,11 +285,17 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   useEffect(() => {
     if (!active || !painted) return;
     const controller = new AbortController();
+    referenceWarmup.current = controller;
     const notes = isChromatic
       ? [((chromaticOctave ?? 4) + 1) * 12 + noteNames.indexOf(referenceNote)]
       : (strings ?? []).map(
           (string) => (string.octave + 1) * 12 + noteNames.indexOf(string.name)
         );
+    const selectedIndex = usePreferences.getState().stringIndex ?? 0;
+    if (!isChromatic && selectedIndex > 0 && selectedIndex < notes.length) {
+      const [selectedMidi] = notes.splice(selectedIndex, 1);
+      notes.unshift(selectedMidi);
+    }
     const timer = setTimeout(async () => {
       try {
         for (const midi of notes) {
@@ -299,10 +310,12 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
         if (!controller.signal.aborted)
           console.warn("Tuner reference preparation failed", error);
       }
-    }, 80);
+    }, 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (referenceWarmup.current === controller)
+        referenceWarmup.current = null;
     };
   }, [
     strings,
@@ -544,6 +557,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       440,
       preview.signal
     );
+    referenceWarmup.current?.abort();
     usePreferences.getState().update({ stringIndex: index, autoDetect: false });
   };
   const tapGesture = Gesture.Tap().onBegin((e) => {
@@ -595,7 +609,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
   }, []);
   useEffect(() => {
     stopReference();
-  }, [chromaticOctave, stopReference]);
+  }, [chromaticOctave, tuning, customTuning, stopReference]);
   const playReference = () => {
     if (referencePlaying) {
       stopReference();
@@ -613,6 +627,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       tunerReference,
       preview.signal
     );
+    referenceWarmup.current?.abort();
     setReferencePlaying(true);
     referenceTimer.current = setTimeout(stopReference, 3100);
   };
@@ -642,6 +657,7 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       }}
     >
       <GuitarSurface
+        hidden={!visible}
         artwork={guitar.artwork}
         chromatic={isChromatic}
         topInset={insets.top}
@@ -715,40 +731,10 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
               )}
             </Canvas>
           </GestureDetector>
-          <View
-            accessible={Platform.OS !== "android"}
-            screenReaderFocusable
-            importantForAccessibility="yes"
-            accessibilityRole="text"
-            accessibilityLabel={t("TunerMeasurement")}
-            accessibilityLiveRegion={active ? "polite" : "none"}
-            accessibilityValue={{
-              text: accessibleReading
-                ? t("TunerReading", {
-                    note: `${accessibleReading.name}${accessibleReading.octave}`,
-                    frequency: accessibleReading.pitch.toFixed(1),
-                    status: t(
-                      (
-                        {
-                          "=": "TunerInTune",
-                          "<": "TunerLow",
-                          ">": "TunerHigh"
-                        } as Record<string, string>
-                      )[accessibleReading.direction] ?? "TunerListening"
-                    )
-                  })
-                : t("TunerListening")
-            }}
-            pointerEvents="none"
-            style={[
-              styles.accessibleReading,
-              {
-                left: readingFrame.x,
-                top: readingFrame.y,
-                width: readingFrame.width,
-                height: readingFrame.height
-              }
-            ]}
+          <TunerMeasurement
+            active={active}
+            readings={readings}
+            frame={readingFrame}
           />
           {!isChromatic && strings && (
             <View
@@ -788,66 +774,15 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
               pointerEvents="box-none"
               style={StyleSheet.absoluteFillObject}
             >
-              <View
-                style={[
-                  styles.referenceOptions,
-                  {
-                    top: octaveLayout.panelTop,
-                    left: octaveLayout.panelLeft,
-                    width: octaveLayout.panelWidth,
-                    height: octaveLayout.panelHeight
-                  }
-                ]}
-              >
-                <LinearGradient
-                  pointerEvents="none"
-                  colors={palette.chromatic.controlFace}
-                  style={StyleSheet.absoluteFillObject}
-                />
-                <View style={styles.referenceContent}>
-                  {noteNames.map((name) => (
-                    <Pressable
-                      key={name}
-                      accessibilityRole="button"
-                      accessibilityLabel={t("ReferenceNote", { note: name })}
-                      accessibilityState={{ selected: referenceNote === name }}
-                      onPress={() => {
-                        stopReference();
-                        setReferenceNote(name);
-                      }}
-                      style={[
-                        styles.referenceNote,
-                        {
-                          height: octaveLayout.rowHeight
-                        },
-                        accessibleReading?.name === name &&
-                          styles.detectedReference,
-                        referenceNote === name && styles.selectedReference
-                      ]}
-                    >
-                      <Text
-                        maxFontSizeMultiplier={1.3}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.65}
-                        style={[
-                          styles.referenceLabel,
-                          {
-                            fontSize: Math.min(
-                              13,
-                              Math.max(8, octaveLayout.cellWidth * 0.5)
-                            )
-                          },
-                          accessibleReading?.name === name &&
-                            styles.detectedReferenceLabel
-                        ]}
-                      >
-                        {name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
+              <ReferenceNotes
+                readings={readings}
+                layout={octaveLayout}
+                referenceNote={referenceNote}
+                onSelect={(name) => {
+                  stopReference();
+                  setReferenceNote(name);
+                }}
+              />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("ChooseOctave")}
@@ -861,24 +796,13 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
                   }
                 ]}
               >
-                <LinearGradient
-                  colors={[
-                    palette.gold.rimLight,
-                    palette.gold.rimShade,
-                    palette.glass.control,
-                    palette.gold.center
-                  ]}
-                  locations={[0, 0.12, 0.5, 1]}
-                  style={StyleSheet.absoluteFillObject}
-                />
-                <View pointerEvents="none" style={styles.octaveInset} />
                 <Text style={styles.octaveLabel}>
                   {t("OctaveButton", { value: chromaticOctave ?? t("Auto") })}
                 </Text>
                 <MaterialCommunityIcons
                   name="chevron-down"
                   size={18}
-                  color={palette.gold.top}
+                  color={palette.playPanel.highlight}
                 />
               </Pressable>
             </View>
@@ -919,7 +843,8 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       </View>
       {chooseOctave && (
         <Sheet
-          musical
+          compact
+          maxWidth={380}
           title={t("ChooseOctave")}
           onClose={() => setChooseOctave(false)}
         >
@@ -944,7 +869,8 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
       )}
       {chooseCalibration && (
         <Sheet
-          musical
+          compact
+          maxWidth={380}
           title={t("TunerCalibration")}
           onClose={() => setChooseCalibration(false)}
         >
@@ -1017,15 +943,130 @@ const Tuner: FC<{ active: boolean }> = ({ active }) => {
     </View>
   );
 };
+type ReadingStore = StoreApi<INote | null>;
+
+function TunerMeasurement({
+  active,
+  readings,
+  frame
+}: {
+  active: boolean;
+  readings: ReadingStore;
+  frame: { x: number; y: number; width: number; height: number };
+}) {
+  const { t } = useTranslation();
+  const accessibleReading = useStore(readings);
+  return (
+    <View
+      accessible={Platform.OS !== "android"}
+      screenReaderFocusable
+      importantForAccessibility="yes"
+      accessibilityRole="text"
+      accessibilityLabel={t("TunerMeasurement")}
+      accessibilityLiveRegion={active ? "polite" : "none"}
+      accessibilityValue={{
+        text: accessibleReading
+          ? t("TunerReading", {
+              note: `${accessibleReading.name}${accessibleReading.octave}`,
+              frequency: accessibleReading.pitch.toFixed(1),
+              status: t(
+                (
+                  {
+                    "=": "TunerInTune",
+                    "<": "TunerLow",
+                    ">": "TunerHigh"
+                  } as Record<string, string>
+                )[accessibleReading.direction] ?? "TunerListening"
+              )
+            })
+          : t("TunerListening")
+      }}
+      pointerEvents="none"
+      style={[
+        styles.accessibleReading,
+        {
+          left: frame.x,
+          top: frame.y,
+          width: frame.width,
+          height: frame.height
+        }
+      ]}
+    />
+  );
+}
+
+function ReferenceNotes({
+  readings,
+  layout,
+  referenceNote,
+  onSelect
+}: {
+  readings: ReadingStore;
+  layout: ReturnType<typeof chromaticLayout>;
+  referenceNote: string;
+  onSelect: (name: string) => void;
+}) {
+  const { t } = useTranslation();
+  const detected = useStore(readings, (reading) => reading?.name);
+  return (
+    <View
+      style={[
+        styles.referenceOptions,
+        {
+          top: layout.panelTop,
+          left: layout.panelLeft,
+          width: layout.panelWidth,
+          height: layout.panelHeight
+        }
+      ]}
+    >
+      <View style={styles.referenceContent}>
+        {noteNames.map((name) => (
+          <Pressable
+            key={name}
+            accessibilityRole="button"
+            accessibilityLabel={t("ReferenceNote", { note: name })}
+            accessibilityState={{ selected: referenceNote === name }}
+            onPress={() => onSelect(name)}
+            style={[
+              styles.referenceNote,
+              {
+                height: layout.rowHeight
+              },
+              detected === name && styles.detectedReference,
+              referenceNote === name && styles.selectedReference
+            ]}
+          >
+            <Text
+              maxFontSizeMultiplier={1.3}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.65}
+              style={[
+                styles.referenceLabel,
+                {
+                  fontSize: Math.min(13, Math.max(8, layout.cellWidth * 0.5))
+                },
+                detected === name && styles.detectedReferenceLabel
+              ]}
+            >
+              {name}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   accessibleReading: { position: "absolute" },
   accessibleString: { position: "absolute", top: 15, height: 50 },
   referenceOptions: {
     position: "absolute",
-    borderRadius: 24,
+    borderRadius: 20,
     overflow: "hidden",
-    borderWidth: 1,
-    borderColor: palette.playPanel.edge
+    backgroundColor: palette.playPanel.background
   },
   referenceContent: { padding: 7, flexDirection: "row" },
   referenceNote: {
@@ -1074,20 +1115,15 @@ const styles = StyleSheet.create({
     gap: 6,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: palette.glass.control,
+    backgroundColor: palette.playPanel.background,
     borderWidth: 1,
-    borderColor: palette.glass.edge
+    borderColor: palette.playPanel.edge
   },
-  octaveInset: {
-    position: "absolute",
-    top: 1,
-    bottom: 1,
-    left: 1,
-    right: 1,
-    borderRadius: 27,
-    backgroundColor: palette.glass.control
+  octaveLabel: {
+    color: palette.playPanel.highlight,
+    fontSize: 15,
+    fontWeight: "600"
   },
-  octaveLabel: { color: palette.gold.top, fontSize: 15, fontWeight: "600" },
   octaveHint: { color: palette.glass.muted, fontSize: 16, lineHeight: 24 },
   octaveChoices: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   octaveChoice: { width: "47%" },

@@ -23,6 +23,7 @@
     "@shopify/react-native-skia": "^2.5.1",
     "@sinonjs/text-encoding": "0.7.3",
     "base64-js": "1.5.1",
+    "fflate": "0.8.2",
     "formik": "^2.4.9",
     "htmlparser2": "10.0.0",
     "react": "19.2.3",

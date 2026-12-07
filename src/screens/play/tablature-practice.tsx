@@ -18,15 +18,52 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
-import { tabBarTicks, tablatureLength } from "../../components/tablature";
+import { usePreferences } from "../../components/preferences";
+import {
+  tabBarTicks,
+  tablatureLength,
+  tabNoteDuration,
+  type Tablature
+} from "../../components/tablature";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import palette from "../../theme/palette";
 import { TablatureBar, tablatureSystemLayout } from "./tablature-panel";
 import { useTablaturePosition } from "./use-tablature";
 import type { useTablature } from "./use-tablature";
 
-type Transport = ReturnType<typeof useTablature>;
+type Transport = Omit<ReturnType<typeof useTablature>, "commitEditorTab">;
 const sizes = [0.85, 1, 1.2, 1.4];
+
+/** Keep absolute ticks and include sustains in every system they cross. */
+export function splitPracticeScore(
+  tab: Tablature,
+  bars: number,
+  columns: number
+) {
+  const rowTicks = tabBarTicks(tab) * columns;
+  const systems = Array.from({ length: Math.ceil(bars / columns) }, () => ({
+    ...tab,
+    notes: [] as Tablature["notes"],
+    rests: [] as NonNullable<Tablature["rests"]>
+  }));
+  for (const note of tab.notes) {
+    const first = Math.floor(note.tick / rowTicks);
+    const end = Math.min(
+      systems.length,
+      Math.ceil((note.tick + tabNoteDuration(note)) / rowTicks)
+    );
+    for (let i = first; i < end; i++) systems[i].notes.push(note);
+  }
+  for (const rest of tab.rests ?? []) {
+    const first = Math.floor(rest.tick / rowTicks);
+    const end = Math.min(
+      systems.length,
+      Math.ceil((rest.tick + rest.duration) / rowTicks)
+    );
+    for (let i = first; i < end; i++) systems[i].rests.push(rest);
+  }
+  return systems;
+}
 
 /** A performance surface: the score can only be read or used to seek. */
 export function TablaturePractice({
@@ -43,6 +80,7 @@ export function TablaturePractice({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  const metronomeVolume = usePreferences((state) => state.metronome.volume);
   const { width, height, fontScale } = useWindowDimensions();
   const landscape = width > height;
   const list = useRef<FlatList<number[]>>(null);
@@ -50,30 +88,34 @@ export function TablaturePractice({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [size, setSize] = useState(1);
   const [laidOut, setLaidOut] = useState(false);
-  const { tab, status, practice, countIn, range } = transport;
-  const tick = useTablaturePosition(transport);
+  const { tab, status, practice, countIn, range, releasePlayPress } = transport;
+  useEffect(
+    () => (active ? releasePlayPress : undefined),
+    [active, releasePlayPress]
+  );
   const scale = sizes[size] * (landscape ? 0.8 : 1) * fontScale;
   const barTicks = tabBarTicks(tab);
+  const playbackBar = useTablaturePosition(transport, (tick) =>
+    Math.floor(tick / barTicks)
+  );
   const length = useMemo(() => tablatureLength(tab), [tab]);
   const bars = Math.max(1, Math.ceil(length / barTicks));
+  const measures = useMemo(() => splitPracticeScore(tab, bars, 1), [tab, bars]);
   const barWidth = useMemo(
     () =>
       Math.max(
-        ...Array.from(
-          { length: bars },
-          (_, index) => tablatureSystemLayout(tab, index, 1, scale).minimumWidth
+        ...measures.map(
+          (measure, bar) =>
+            tablatureSystemLayout(measure, bar, 1, scale).minimumWidth
         )
       ),
-    [tab, bars, scale]
+    [measures, scale]
   );
   const columns = Math.max(
     1,
     Math.min(4, Math.floor((width - (landscape ? 124 : 0) - 20) / barWidth))
   );
-  const currentBar = Math.max(
-    0,
-    Math.min(bars - 1, Math.floor(tick / barTicks))
-  );
+  const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
   const rows = useMemo(
     () =>
       Array.from({ length: Math.ceil(bars / columns) }, (_, row) =>
@@ -84,16 +126,21 @@ export function TablaturePractice({
       ),
     [bars, columns]
   );
+  const systems = useMemo(
+    () => (columns === 1 ? measures : splitPracticeScore(tab, bars, columns)),
+    [bars, columns, measures, tab]
+  );
   const layouts = useMemo(() => {
     let offset = 0;
     return rows.map((row, index) => {
       const length =
-        tablatureSystemLayout(tab, row[0], row.length, scale).height + 12;
+        tablatureSystemLayout(systems[index], row[0], row.length, scale)
+          .height + 12;
       const layout = { length, offset, index };
       offset += length;
       return layout;
     });
-  }, [rows, tab, scale]);
+  }, [rows, systems, scale]);
   const counting = status === "countingIn";
   const preparing = status === "preparing";
   const running = status === "playing" || preparing || counting;
@@ -279,7 +326,6 @@ export function TablaturePractice({
                 keyExtractor={(row) => String(row[0])}
                 extraData={{
                   currentBar,
-                  tick,
                   following,
                   scale,
                   range,
@@ -298,10 +344,11 @@ export function TablaturePractice({
                     style={[styles.barRow, { height: layouts[index].length }]}
                   >
                     <TablatureBar
-                      tab={tab}
+                      tab={systems[index]}
                       bar={item[0]}
                       barCount={item.length}
-                      tick={tick}
+                      tick={transport.tick}
+                      positionSource={transport.positionSource}
                       readOnly
                       notation
                       readingScale={scale}
@@ -343,6 +390,8 @@ export function TablaturePractice({
                   counting || preparing ? "stop" : running ? "pause" : "play"
                 }
                 label={playLabel}
+                onPressIn={running ? undefined : transport.primePlay}
+                onPressOut={transport.releasePlayPress}
                 primary
                 selected={running}
                 disabled={
@@ -436,15 +485,17 @@ export function TablaturePractice({
                 />
                 <PracticeStepper
                   label={t("TabMetronomeVolume")}
-                  value={Math.round(practice.volume * 100)}
+                  value={Math.round(metronomeVolume * 100)}
                   min={0}
                   max={100}
                   step={10}
                   suffix="%"
-                  disabled={settingsLocked}
-                  onChange={(volume) =>
-                    updatePractice({ volume: volume / 100 })
-                  }
+                  onChange={(volume) => {
+                    const store = usePreferences.getState();
+                    store.update({
+                      metronome: { ...store.metronome, volume: volume / 100 }
+                    });
+                  }}
                 />
                 <Text style={styles.sectionTitle}>{t("TabCountIn")}</Text>
                 <View style={styles.options}>
@@ -592,6 +643,8 @@ function PracticeButton({
   primary = false,
   toggle = false,
   rail = false,
+  onPressIn,
+  onPressOut,
   onPress
 }: {
   label: string;
@@ -603,6 +656,8 @@ function PracticeButton({
   primary?: boolean;
   toggle?: boolean;
   rail?: boolean;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
   onPress: () => void;
 }) {
   return (
@@ -614,6 +669,8 @@ function PracticeButton({
         ...(toggle ? { checked: selected } : { selected })
       }}
       disabled={disabled}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onPress={onPress}
       style={[
         styles.button,

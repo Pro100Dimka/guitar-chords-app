@@ -58,7 +58,7 @@ func analyze(_ module: OfflineChordAnalysis, _ url: String) -> (Any?, String?) {
   module.control.async {
     module.analyzeFile(url, resolver: { result = $0; done.signal() }, rejecter: { value, _, _ in code = value; done.signal() })
   }
-  precondition(done.wait(timeout: .now() + 60) == .success, "Analysis did not settle")
+  precondition(done.wait(timeout: .now() + 60) == .success, "Analysis did not settle for \(url)")
   return (result, code)
 }
 
@@ -245,7 +245,7 @@ target = Path(os.environ.get("CARGO_TARGET_DIR", root / "android/song-fingerprin
 with tempfile.TemporaryDirectory(prefix="freetune-chords-") as directory:
     temporary = Path(directory)
     (temporary / "Probe.swift").write_text(fixture + source + checks, encoding="utf-8")
-    subprocess.run(["swiftc", str(temporary / "Probe.swift"), "-import-objc-header",
+    subprocess.run(["swiftc", "-O", str(temporary / "Probe.swift"), "-import-objc-header",
                     str(root / "ios/freetune-Bridging-Header.h"),
                     str(target / "release/libfreetune_song_fingerprint.a"),
                     "-o", str(temporary / "probe")], check=True)

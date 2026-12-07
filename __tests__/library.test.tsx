@@ -1,6 +1,8 @@
+import { pick } from "@react-native-documents/picker";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  AppState,
   FlatList,
   NativeModules,
   Platform,
@@ -12,6 +14,7 @@ import SearchBar from "../src/screens/library/search";
 import { Action } from "../src/screens/song/tools";
 import { getAllItems } from "../src/components/database/crud";
 import { requestSongDeletion } from "../src/components/library-files";
+import * as lyricsService from "../src/components/song-lyrics-service";
 import {
   defaultSongPreferences,
   usePreferences
@@ -126,64 +129,94 @@ test.each(["ios", "android"] as const)(
   }
 );
 
-test("iOS adds the local Music picker beside manual entry and sends only the reviewed draft to the editor", async () => {
-  jest.replaceProperty(Platform, "OS", "ios");
-  NativeModules.LocalMusicPicker = {
-    pickSong: jest
-      .fn()
-      .mockResolvedValue({
+test.each(["ios", "android"] as const)(
+  "%s opens the filled editor directly after audio selection",
+  async (platform) => {
+    jest
+      .spyOn(AppState, "addEventListener")
+      .mockReturnValue({ remove: jest.fn() });
+    const offline = jest
+      .spyOn(lyricsService, "lyricsServiceURL")
+      .mockReturnValue(null);
+    jest.replaceProperty(Platform, "OS", platform);
+    const androidUri = "content://media/external/audio/media/42";
+    jest.mocked(pick).mockResolvedValue([
+      {
+        uri: androidUri,
+        name: "Local song.mp3",
+        type: "audio/mpeg",
+        nativeType: "audio/mpeg",
+        size: 12000,
+        error: null,
+        isVirtual: false,
+        convertibleToMimeTypes: null,
+        hasRequestedType: true
+      }
+    ]);
+    NativeModules.LocalMusicPicker = {
+      pickSong: jest.fn().mockResolvedValue({
         token: "owned",
         uri: "file:///cache/music.m4a",
         title: "Local song",
         artist: "Player"
       }),
-    cancelSelection: jest.fn(),
-    releaseSong: jest.fn()
-  };
-  NativeModules.OfflineChordAnalysis = {
-    analyzeFile: jest
-      .fn()
-      .mockResolvedValue({
-        engine: "chroma-v2",
-        duration: 2,
-        segments: [{ start: 0, end: 2, chord: "Am", confidence: 0.8 }]
+      cancelSelection: jest.fn(),
+      releaseSong: jest.fn()
+    };
+    NativeModules.OfflineChordAnalysis = {
+      analyzeFile: jest.fn().mockImplementation(async () => {
+        const analysis = {
+          engine: "chroma-v2",
+          duration: 2,
+          segments: [{ start: 0, end: 2, chord: "Am", confidence: 0.8 }]
+        };
+        return platform === "android" ? JSON.stringify(analysis) : analysis;
       }),
-    cancel: jest.fn().mockResolvedValue(undefined)
-  };
-  mockNavigate.mockClear();
-  try {
-    jest.mocked(getAllItems).mockResolvedValue(songs);
-    await act(async () => {
-      screen = Renderer.create(<Library />);
-    });
-    await act(async () => screen.root.findByType(SearchBar).props.onAdd());
-    const button = (label: string) =>
-      screen.root.findAll(
-        (node) =>
-          node.props.accessibilityLabel === label &&
-          typeof node.props.onPress === "function"
-      )[0];
-    expect(button("AddSongManual")).toBeDefined();
-    await act(async () => button("LocalChordsTitle").props.onPress());
-    expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).not.toHaveBeenCalled();
-    await act(async () =>
-      screen.root
-        .findAllByType(Action)
-        .find((node) => node.props.label === "LocalChordsEdit")!
-        .props.onPress()
-    );
-    expect(mockNavigate).toHaveBeenCalledWith("createSong", {
-      draft: expect.objectContaining({
-        title: "Local song",
-        content: "[Am] 0:00.00–0:02.00"
-      })
-    });
-  } finally {
-    delete NativeModules.LocalMusicPicker;
-    delete NativeModules.OfflineChordAnalysis;
+      cancel: jest.fn().mockResolvedValue(undefined)
+    };
+    mockNavigate.mockClear();
+    try {
+      jest.mocked(getAllItems).mockResolvedValue(songs);
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onAdd());
+      const button = (label: string) =>
+        screen.root.findAll(
+          (node) =>
+            node.props.accessibilityLabel === label &&
+            typeof node.props.onPress === "function"
+        )[0];
+      expect(button("AddSongManual")).toBeDefined();
+      await act(async () => button("LocalChordsTitle").props.onPress());
+      if (platform === "android") {
+        expect(pick).toHaveBeenCalledWith({
+          type: ["audio/*"],
+          allowMultiSelection: false
+        });
+        expect(
+          NativeModules.OfflineChordAnalysis.analyzeFile
+        ).toHaveBeenCalledWith(androidUri);
+        expect(NativeModules.LocalMusicPicker.pickSong).not.toHaveBeenCalled();
+      } else {
+        expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(
+          1
+        );
+      }
+      expect(mockNavigate).toHaveBeenCalledWith("createSong", {
+        draft: expect.objectContaining({
+          title: "Local song",
+          content: "[Am]"
+        }),
+        notice: undefined
+      });
+    } finally {
+      offline.mockRestore();
+      delete NativeModules.LocalMusicPicker;
+      delete NativeModules.OfflineChordAnalysis;
+    }
   }
-});
+);
 
 test("legacy recent preference aliases retain the first position without duplicate rows", async () => {
   const previous = usePreferences.getState().songs;
@@ -273,7 +306,7 @@ test("failed new filter retries page zero without mixing old results", async () 
       .props.onPress()
   );
   expect(getAllItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ page: 0, parameters: ["%new-filter%"] })
+    expect.objectContaining({ parameters: ["%new-filter%"] })
   );
   expect(screen.root.findByType(FlatList).props.data).toEqual([
     { id: 99, title: "New result" }
@@ -291,6 +324,9 @@ test("last page stays appended without reloading page zero", async () => {
   });
   await act(async () => screen.root.findByType(FlatList).props.onEndReached());
   expect(getAllItems).toHaveBeenCalledTimes(2);
+  expect(getAllItems).toHaveBeenLastCalledWith(
+    expect.objectContaining({ parameters: ["Song 9", 9] })
+  );
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
 });
 

@@ -181,15 +181,32 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
         val maxLag = minOf(sampleRate / minFreq, buffer.size / 2 - 1)
         if (maxLag < minLag) return 0f
         val correlations = DoubleArray(maxLag + 2)
-        for (lag in (minLag - 1)..(maxLag + 1)) {
-            var corr = 0.0
-            for (i in 0 until buffer.size - lag) {
-                corr += norm[i] * norm[i + lag]
-            }
+        fun normalized(lag: Int, dot: Double): Double {
             val leftEnergy = energyPrefix[norm.size - lag]
             val rightEnergy = energyPrefix[norm.size] - energyPrefix[lag]
             val energy = Math.sqrt(leftEnergy * rightEnergy)
-            correlations[lag] = if (energy > 0) corr / energy else 0.0
+            return if (energy > 0) dot / energy else 0.0
+        }
+        // Adjacent periods share the left input and accumulate in the same sample order.
+        var lag = minLag - 1
+        while (lag <= maxLag) {
+            val end = norm.size - lag - 1
+            var first = 0.0
+            var second = 0.0
+            for (i in 0 until end) {
+                val sample = norm[i]
+                first += sample * norm[i + lag]
+                second += sample * norm[i + lag + 1]
+            }
+            first += norm[end] * norm[norm.lastIndex]
+            correlations[lag] = normalized(lag, first)
+            correlations[lag + 1] = normalized(lag + 1, second)
+            lag += 2
+        }
+        if (lag == maxLag + 1) {
+            var dot = 0.0
+            for (i in 0 until norm.size - lag) dot += norm[i] * norm[i + lag]
+            correlations[lag] = normalized(lag, dot)
         }
         val bestCorr = (minLag..maxLag).maxOf { correlations[it] }
         if (bestCorr < 0.6) return 0f

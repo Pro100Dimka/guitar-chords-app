@@ -35,28 +35,36 @@ permissions:
 jobs:
   ios-application:
     if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    # Intel capacity fallback; the application still targets arm64 iPhones.
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) ||
+          (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+    # Build natively on Apple Silicon; allow cold builds to finish caching.
+    runs-on: macos-15
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - name: Validate isolated Dev source
         env:
           DEV_SOURCE_REF: ${{ inputs.source_ref }}
+          GH_TOKEN: ${{ github.token }}
           DEVICE_IPA: ${{ inputs.device_ipa }}
           DEVICE_DEBUG: ${{ inputs.device_debug }}
         run: |
           set -euo pipefail
           if [ -n "$DEV_SOURCE_REF" ]; then
+            test "$GITHUB_REF" = refs/heads/main
             test "$DEVICE_IPA" = true
             test "$DEVICE_DEBUG" = true
             [[ "$DEV_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+            gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/codex/" \
+              --jq ".[].object.sha" > "$RUNNER_TEMP/dev-source-heads.txt"
+            grep -Fxq "$DEV_SOURCE_REF" "$RUNNER_TEMP/dev-source-heads.txt"
           fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.device_ipa && 'aarch64-apple-ios' || 'aarch64-apple-ios-sim' }}
@@ -187,7 +195,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$IOS_DERIVED_DATA" -showBuildTimingSummary \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
+            build 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|BUILD FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
@@ -200,10 +208,10 @@ jobs:
         run: |
           set -euo pipefail
           configuration=Release
-          extra_settings=()
+          extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune)
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
-            extra_settings+=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
+            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
           fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
@@ -213,7 +221,7 @@ jobs:
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             "${extra_settings[@]}" \
-            archive > "$RUNNER_TEMP/ios-application-build.log" 2>&1 || {
+            archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1

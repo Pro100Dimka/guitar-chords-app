@@ -1,4 +1,9 @@
 import { cooperativeWork } from "./cooperative-work";
+import {
+  defaultMetronome,
+  normalizeMetronome,
+  type MetronomeSettings
+} from "./metronome-settings";
 import { guitarTunings, standardTuning } from "../screens/tuner/tunings";
 import {
   MAX_GUITAR_ZOOM,
@@ -16,6 +21,7 @@ import {
 } from "./tablature-practice";
 
 export interface SongPreferences {
+  chordTiming?: { tempo: number; cues: { chord: string; beats: number }[] };
   accompaniment?: "tabs" | "pattern";
   playOnLineSelect?: boolean;
   tablature?: Tablature;
@@ -42,7 +48,7 @@ export interface SongPreferences {
 export type SongRhythm = Pick<
   SongPreferences,
   "strum" | "strumMeter" | "strumDivision" | "strumPreset"
->;
+> & { strumPhaseBeats?: number };
 export const defaultSongPreferences: SongPreferences = {
   playOnLineSelect: true,
   fontSize: 20,
@@ -65,9 +71,15 @@ interface Preferences {
   tuning: string;
   customTuning: number[];
   tunerSound: boolean;
+  guitarHaptics: boolean;
+  guitarHapticStrength: number;
+  guitarTension: number;
+  guitarSensitivity: number;
+  lyricsCloudConsent: number;
   tunerReference: number;
   tunerSpectrum: boolean;
   playGuitarZoom: number;
+  metronome: MetronomeSettings;
   chromaticOctave: number | null;
   autoDetect: boolean;
   stringIndex: number;
@@ -91,9 +103,15 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   tuning: "standard",
   customTuning: standardTuning,
   tunerSound: true,
+  guitarHaptics: true,
+  guitarHapticStrength: 0.85,
+  guitarTension: 0.35,
+  guitarSensitivity: 0.75,
+  lyricsCloudConsent: 0,
   tunerReference: 440,
   tunerSpectrum: false,
   playGuitarZoom: 1,
+  metronome: defaultMetronome,
   chromaticOctave: null,
   autoDetect: true,
   stringIndex: 0,
@@ -205,6 +223,7 @@ export function writePreferences(tx: SQLTransaction, state: Preferences) {
     "experience",
     JSON.stringify(settings)
   ]);
+  if (songs === savedSongs) return;
   for (const [id, song] of Object.entries(songs)) {
     if (savedSongs[id] === song) continue;
     tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
@@ -231,6 +250,30 @@ const number = (value: unknown, fallback: number, min: number, max: number) =>
   typeof value === "number" && Number.isFinite(value)
     ? Math.max(min, Math.min(max, value))
     : fallback;
+function normalizeChordTiming(value: unknown): SongPreferences["chordTiming"] {
+  if (
+    !record(value) ||
+    typeof value.tempo !== "number" ||
+    !Number.isFinite(value.tempo) ||
+    value.tempo < 40 ||
+    value.tempo > 200 ||
+    !Array.isArray(value.cues) ||
+    value.cues.length > 15000 ||
+    !value.cues.every(
+      (cue: unknown) =>
+        record(cue) &&
+        typeof cue.chord === "string" &&
+        /^[A-G][#b]?[a-z0-9]{0,8}$/.test(cue.chord) &&
+        typeof cue.beats === "number" &&
+        Number.isFinite(cue.beats) &&
+        cue.beats > 0 &&
+        cue.beats <= 3000
+    )
+  )
+    return;
+  return { tempo: value.tempo, cues: value.cues };
+}
+
 export function normalizeSongPreferences(value: unknown): SongPreferences {
   const song = record(value) ? value : {};
   const source = record(song.contentSource) ? song.contentSource : {};
@@ -247,6 +290,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
     });
   return {
     tablature: normalizeTablature(song.tablature),
+    chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
     accompaniment: (["tabs", "pattern"] as const).find(
       (mode) => mode === song.accompaniment
@@ -370,7 +414,12 @@ export function normalizeRhythm(value: unknown): SongRhythm {
       updatedPreset?.id ??
       (typeof rhythm.strumPreset === "string"
         ? rhythm.strumPreset.slice(0, 32)
-        : "")
+        : ""),
+    ...(typeof rhythm.strumPhaseBeats === "number" &&
+      Number.isFinite(rhythm.strumPhaseBeats) &&
+      Math.abs(rhythm.strumPhaseBeats) <= 3600 && {
+        strumPhaseBeats: rhythm.strumPhaseBeats
+      })
   };
 }
 function readSavedSong(value: unknown): SongPreferences {
@@ -388,7 +437,9 @@ function readSavedSong(value: unknown): SongPreferences {
   }
 }
 export async function loadPreferences() {
-  const checkpoint = cooperativeWork();
+  // A cheap settings row should not cost a timer turn of its own. Expensive
+  // scores and covers still yield as soon as the shared 4 ms budget expires.
+  const checkpoint = cooperativeWork(undefined, 128);
   const [size] = await getAllItems<{ length: number }>({
     tableName: "settings",
     fields: "length(value) AS length",
@@ -426,24 +477,36 @@ export async function loadPreferences() {
     filters: "key LIKE ?",
     parameters: ["song:%"]
   });
-  const pieces = new Map<string, Map<number, string>>();
+  // The usual settings document fits in its first row. Keep later chunks
+  // indexed by number so rows can arrive in any order.
+  const pieces = new Map<string, string | Map<number, string>>();
   for (const row of rows) {
     const pause = checkpoint();
     if (pause) await pause;
     const match = /^song:(\d+):(\d+)$/.exec(row.key);
     if (!match) continue;
-    const parts = pieces.get(match[1]) ?? new Map<number, string>();
-    parts.set(Number(match[2]), row.value);
-    pieces.set(match[1], parts);
+    const [, id, part] = match;
+    const index = Number(part);
+    const existing = pieces.get(id);
+    if (existing instanceof Map) existing.set(index, row.value);
+    else if (index === 0) pieces.set(id, row.value);
+    else {
+      const parts = new Map([[index, row.value]]);
+      if (existing !== undefined) parts.set(0, existing);
+      pieces.set(id, parts);
+    }
   }
   for (const [id, parts] of pieces) {
-    const text = Array.from({ length: parts.size }, (_, index) => {
-      const part = parts.get(index);
-      if (part === undefined) throw new Error("PreferenceReadFailed");
-      return part;
-    }).join("");
     try {
-      songs[id] = readSavedSong(JSON.parse(text));
+      const document =
+        typeof parts === "string"
+          ? parts
+          : Array.from({ length: parts.size }, (_, index) => {
+              const part = parts.get(index);
+              if (part === undefined) throw new Error("PreferenceReadFailed");
+              return part;
+            }).join("");
+      songs[id] = readSavedSong(JSON.parse(document));
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
@@ -466,8 +529,14 @@ export async function loadPreferences() {
           )
         : standardTuning,
     tunerSound: data.tunerSound !== false,
+    guitarHaptics: data.guitarHaptics !== false,
+    guitarHapticStrength: number(data.guitarHapticStrength, 0.85, 0, 1),
+    guitarTension: number(data.guitarTension, 0.35, 0, 1),
+    guitarSensitivity: number(data.guitarSensitivity, 0.75, 0, 1),
+    lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,
+    metronome: normalizeMetronome(data.metronome),
     playGuitarZoom: number(
       data.playGuitarZoom,
       1,

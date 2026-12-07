@@ -16,7 +16,7 @@ import Header from "../src/components/header";
 import Tabs from "../src/router/tabs";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 jest.mock("../src/screens", () => ({
-  library: { component: () => null, icon: "music-clef-treble" }
+  library: { getComponent: () => () => null, icon: "music-clef-treble" }
 }));
 jest.mock("@react-navigation/bottom-tabs", () => ({
   createBottomTabNavigator: () => ({
@@ -178,7 +178,8 @@ test.each([1, 2])(
         route: { name: "library" }
       });
     const label = screen!.root
-      .findByType(createBottomTabNavigator().Screen)
+      .findAllByType(createBottomTabNavigator().Screen)
+      .find(({ props }) => props.name === "library")!
       .props.options.tabBarLabel({
         color: "white"
       });

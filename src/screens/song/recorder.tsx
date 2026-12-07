@@ -26,7 +26,9 @@ export default function SongRecorder({
   browseOnly = false,
   onStart,
   open = false,
-  onOpened
+  onOpened,
+  onRecordingChange,
+  renderTrigger
 }: {
   songId: number;
   active: boolean;
@@ -35,6 +37,13 @@ export default function SongRecorder({
   onStart: () => void;
   open?: boolean;
   onOpened?: () => void;
+  onRecordingChange?: (recording: boolean) => void;
+  renderTrigger?: (control: {
+    recording: boolean;
+    busy: boolean;
+    time: string;
+    onPress: () => void;
+  }) => React.ReactNode;
 }) {
   const { t, i18n } = useTranslation();
   const [visible, setVisible] = useState(false);
@@ -209,6 +218,22 @@ export default function SongRecorder({
     return () => clearInterval(timer);
   }, [recording]);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  useEffect(() => {
+    onRecordingChange?.(recording);
+  }, [recording, onRecordingChange]);
+  const openRecorder = () =>
+    void run(async () => {
+      const request = new AbortController();
+      opening.current = request;
+      if (recording) {
+        await performanceAudio.stop();
+        recordingRef.current = false;
+        setRecording(false);
+      }
+      await load();
+      if (mounted.current && activeRef.current && !request.signal.aborted)
+        setVisible(true);
+    });
   const recordControl = (
     <View style={[styles.recordStage, takes.length > 0 && styles.compactStage]}>
       {!takes.length && (
@@ -284,38 +309,31 @@ export default function SongRecorder({
   );
   return (
     <View>
-      {!browseOnly && (
-        <Action
-          glass
-          compact
-          label={recording ? `■ ${time}` : t("RecordPerformance")}
-          icon={recording ? "stop" : "record-circle"}
-          accessibilityLabel={t(
-            recording ? "StopRecording" : "RecordPerformance"
-          )}
-          selected={recording}
-          disabled={busy || !controlsEnabled}
-          onPress={() =>
-            void run(async () => {
-              const request = new AbortController();
-              opening.current = request;
-              if (recording) {
-                await performanceAudio.stop();
-                recordingRef.current = false;
-                setRecording(false);
-              }
-              await load();
-              if (
-                mounted.current &&
-                activeRef.current &&
-                !request.signal.aborted
-              )
-                setVisible(true);
-            })
-          }
-        />
+      {!browseOnly &&
+        (renderTrigger ? (
+          renderTrigger({
+            recording,
+            busy: busy || !controlsEnabled,
+            time,
+            onPress: openRecorder
+          })
+        ) : (
+          <Action
+            glass
+            compact
+            label={recording ? `■ ${time}` : t("RecordPerformance")}
+            icon={recording ? "stop" : "record-circle"}
+            accessibilityLabel={t(
+              recording ? "StopRecording" : "RecordPerformance"
+            )}
+            selected={recording}
+            disabled={busy || !controlsEnabled}
+            onPress={openRecorder}
+          />
+        ))}
+      {recording && !renderTrigger && (
+        <Text style={styles.elapsed}>{time}</Text>
       )}
-      {recording && <Text style={styles.elapsed}>{time}</Text>}
       {visible && active && (
         <Sheet
           musical
@@ -404,7 +422,9 @@ export default function SongRecorder({
                         stopOwnedPlayback();
                         const result = await saveDocuments({
                           sourceUris: [encodeURI(`file://${take.path}`)],
-                          mimeType: "audio/mp4",
+                          mimeType: take.path.endsWith(".wav")
+                            ? "audio/wav"
+                            : "audio/mp4",
                           fileName: take.path.split(/[\\/]/).pop(),
                           copy: true
                         });

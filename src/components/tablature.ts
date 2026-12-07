@@ -1,8 +1,21 @@
+import { songFieldLimits } from "../@interfaces";
+
 /** Musical ticks always count quarter notes, independently of the meter. */
 export const TAB_TICKS_PER_BEAT = 24;
-export const TAB_MAX_NOTES = 4096;
-export const TAB_MAX_BARS = 128;
+export const TAB_DEFAULT_TEMPO = 80;
+export const TAB_MAX_NOTES = 8192;
+export const TAB_MAX_BARS = 256;
 export const TAB_TUNING = [40, 45, 50, 55, 59, 64] as const;
+export const TAB_METERS = [
+  [2, 2],
+  [2, 4],
+  [3, 4],
+  [4, 4],
+  [5, 4],
+  [6, 8],
+  [7, 8],
+  [12, 8]
+] as const;
 export const TAB_TECHNIQUES = {
   hammerOn: "h",
   pullOff: "p",
@@ -26,6 +39,9 @@ export const TAB_TECHNIQUES = {
   pickScrape: "scr."
 } as const;
 export type TabTechnique = keyof typeof TAB_TECHNIQUES;
+export type TabAccidental = "sharp" | "flat" | "natural";
+export type TabKey = { fifths: number; mode: "major" | "minor" };
+export type TabRepeat = { startBar: number; endBar: number };
 
 export interface TabNote {
   /** Zero is the low E string; five is the high e string. */
@@ -48,6 +64,7 @@ export interface TabNote {
   tie?: boolean;
   fermata?: boolean;
   tuplet?: { actual: number; normal: number; denominator: number };
+  accidental?: TabAccidental;
 }
 
 export interface TabRest {
@@ -67,9 +84,12 @@ export interface Tablature {
   notes: TabNote[];
   tuning?: number[];
   rests?: TabRest[];
+  emptyPositions?: (TabRest & Pick<TabNote, "string">)[];
   chords?: { tick: number; name: string }[];
   sourceText?: string;
   arrangementSource?: { name: string; url: string };
+  keySignature?: TabKey;
+  repeats?: TabRepeat[];
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -106,24 +126,117 @@ export const tabNoteSymbols = (note: TabNote): string =>
     .filter(Boolean)
     .join(" ");
 
+/** First attack in the ordered score at (or strictly after) the target. */
+export function tabEventOffset(
+  events: readonly { tick: number }[],
+  target: number,
+  after = false
+) {
+  let low = 0,
+    high = events.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const tick = events[middle].tick;
+    if (tick < target || (after && tick === target)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 export function tabNoteEnd(tab: Tablature, note: TabNote): number {
   let end = tabTickEnd(note.tick, tabNoteDuration(note));
-  if (!note.tie && !note.techniques?.includes("letRing")) return end;
-  let current = note;
-  const following = tab.notes.filter(
-    (next) => next.string === note.string && next.tick > note.tick
-  );
-  for (const next of following) {
-    if (!current.tie || next.tick !== end || next.fret !== note.fret) break;
-    end = tabTickEnd(next.tick, tabNoteDuration(next));
-    current = next;
+  const ringing = note.techniques?.includes("letRing");
+  if (!note.tie && !ringing) return end;
+  let tied = !!note.tie;
+  let i = tabEventOffset(tab.notes, note.tick, true);
+  for (; i < tab.notes.length; i++) {
+    const next = tab.notes[i];
+    if (next.string !== note.string) continue;
+    if (tied && next.tick === end && next.fret === note.fret) {
+      end = tabTickEnd(next.tick, tabNoteDuration(next));
+      tied = !!next.tie;
+      if (!tied && !ringing) break;
+    } else {
+      tied = false;
+      if (!ringing) break;
+      if (next.tick >= end) {
+        end = next.tick;
+        break;
+      }
+    }
   }
-  if (note.techniques?.includes("letRing"))
-    end =
-      following.find((next) => next.tick >= end)?.tick ?? tablatureLength(tab);
-  const rest = tab.rests?.find((entry) => entry.tick >= note.tick);
+  if (ringing && i === tab.notes.length) end = tablatureLength(tab);
+  const rests = tab.rests ?? [];
+  const rest = rests[tabEventOffset(rests, note.tick)];
   return Math.min(end, rest?.tick ?? end);
 }
+
+const techniqueCount = Object.keys(TAB_TECHNIQUES).length;
+
+// Build validators once; field order also determines the canonical saved JSON.
+function optional<K extends keyof TabNote>(
+  key: K,
+  valid: (entry: unknown) => entry is TabNote[K]
+) {
+  return (source: Record<string, unknown>, target: TabNote) => {
+    const entry = source[key];
+    if (entry === undefined) return true;
+    if (!valid(entry)) return false;
+    target[key] = entry;
+    return true;
+  };
+}
+const choice =
+  <T extends string>(choices: readonly T[]) =>
+  (entry: unknown): entry is T =>
+    typeof entry === "string" && choices.includes(entry as T);
+const noteFields = [
+  optional("velocity", (entry): entry is number => integer(entry, 1, 127)),
+  optional(
+    "bend",
+    (entry): entry is number =>
+      typeof entry === "number" &&
+      Number.isFinite(entry) &&
+      entry >= 0 &&
+      entry <= 3
+  ),
+  optional("sourceFret", (entry): entry is number => integer(entry, 0, 24)),
+  optional("leftFinger", (entry): entry is number => integer(entry, 1, 4)),
+  optional("voice", (entry): entry is number => integer(entry, 1, 4)),
+  optional("accidental", choice<TabAccidental>(["sharp", "flat", "natural"])),
+  ...(["bendRelease", "tie", "fermata"] as const).map((key) =>
+    optional(key, (entry): entry is boolean => typeof entry === "boolean")
+  ),
+  optional(
+    "accent",
+    choice(["accent", "strong", "staccato", "ghost", "dead"] as const)
+  ),
+  optional("fade", choice(["in", "out", "crescendo", "diminuendo"] as const)),
+  optional(
+    "pick",
+    choice(["down", "up", "downBrush", "upBrush", "arpeggio"] as const)
+  ),
+  optional("rightFinger", choice(["p", "i", "m", "a", "c"] as const)),
+  optional(
+    "tuplet",
+    (entry): entry is NonNullable<TabNote["tuplet"]> =>
+      record(entry) &&
+      integer(entry.actual, 2, 16) &&
+      integer(entry.normal, 1, 16) &&
+      typeof entry.denominator === "number" &&
+      [1, 2, 4, 8, 16, 32, 64, 128].includes(entry.denominator)
+  ),
+  optional(
+    "techniques",
+    (entry): entry is TabTechnique[] =>
+      Array.isArray(entry) &&
+      entry.length <= techniqueCount &&
+      entry.every(
+        (item) =>
+          typeof item === "string" && Object.hasOwn(TAB_TECHNIQUES, item)
+      )
+  )
+];
 
 /** Reject a damaged document instead of silently losing individual events. */
 export function normalizeTablature(value: unknown): Tablature | undefined {
@@ -162,7 +275,7 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
         Math.round(tick * 960) <= Math.round(max * 960) &&
         Math.abs(tick * 960 - Math.round(tick * 960)) < 0.00001
       : integer(tick, Math.max(0, min), max);
-  const uniqueNotes = new Map<string, TabNote>();
+  const uniqueNotes = new Map<number, TabNote>();
   for (const note of value.notes) {
     if (
       !record(note) ||
@@ -190,82 +303,16 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
           }
         : {})
     };
-    const optional = <K extends keyof TabNote>(
-      key: K,
-      valid: (entry: unknown) => entry is TabNote[K]
-    ) => {
-      const entry = note[key];
-      if (entry === undefined) return true;
-      if (!valid(entry)) return false;
-      normalized[key] = entry;
-      return true;
-    };
-    const choice =
-      <T extends string>(choices: readonly T[]) =>
-      (entry: unknown): entry is T =>
-        typeof entry === "string" && choices.includes(entry as T);
-    if (
-      ![
-        optional("velocity", (entry): entry is number =>
-          integer(entry, 1, 127)
-        ),
-        optional(
-          "bend",
-          (entry): entry is number =>
-            typeof entry === "number" &&
-            Number.isFinite(entry) &&
-            entry >= 0 &&
-            entry <= 3
-        ),
-        optional("sourceFret", (entry): entry is number =>
-          integer(entry, 0, 24)
-        ),
-        optional("leftFinger", (entry): entry is number =>
-          integer(entry, 1, 4)
-        ),
-        optional("voice", (entry): entry is number => integer(entry, 1, 4)),
-        ...(["bendRelease", "tie", "fermata"] as const).map((key) =>
-          optional(key, (entry): entry is boolean => typeof entry === "boolean")
-        ),
-        optional(
-          "accent",
-          choice(["accent", "strong", "staccato", "ghost", "dead"] as const)
-        ),
-        optional(
-          "fade",
-          choice(["in", "out", "crescendo", "diminuendo"] as const)
-        ),
-        optional(
-          "pick",
-          choice(["down", "up", "downBrush", "upBrush", "arpeggio"] as const)
-        ),
-        optional("rightFinger", choice(["p", "i", "m", "a", "c"] as const)),
-        optional(
-          "tuplet",
-          (entry): entry is NonNullable<TabNote["tuplet"]> =>
-            record(entry) &&
-            integer(entry.actual, 2, 16) &&
-            integer(entry.normal, 1, 16) &&
-            typeof entry.denominator === "number" &&
-            [1, 2, 4, 8, 16, 32, 64, 128].includes(entry.denominator)
-        ),
-        optional(
-          "techniques",
-          (entry): entry is TabTechnique[] =>
-            Array.isArray(entry) &&
-            entry.length <= Object.keys(TAB_TECHNIQUES).length &&
-            entry.every(
-              (item) =>
-                typeof item === "string" && Object.hasOwn(TAB_TECHNIQUES, item)
-            )
-        )
-      ].every(Boolean)
-    )
-      return undefined;
+    for (const field of noteFields) {
+      if (!field(note, normalized)) return undefined;
+    }
     if (normalized.techniques)
       normalized.techniques = [...new Set(normalized.techniques)];
     if (normalized.tuplet) normalized.tuplet = { ...normalized.tuplet };
-    uniqueNotes.set(`${normalized.tick}:${normalized.string}`, normalized);
+    uniqueNotes.set(
+      Math.round(normalized.tick * 960) * 6 + normalized.string,
+      normalized
+    );
   }
   const notes = [...uniqueNotes.values()].sort(
     (a, b) => a.tick - b.tick || a.string - b.string
@@ -348,6 +395,36 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       return undefined;
     nextByString.set(note.string, note.tick);
   }
+  const key = value.keySignature;
+  if (
+    key !== undefined &&
+    (!record(key) ||
+      !integer(key.fifths, -7, 7) ||
+      (key.mode !== "major" && key.mode !== "minor"))
+  )
+    return undefined;
+  const repeats: TabRepeat[] = [];
+  if (value.repeats !== undefined) {
+    if (!Array.isArray(value.repeats) || value.repeats.length > TAB_MAX_BARS)
+      return undefined;
+    for (const repeat of value.repeats) {
+      if (
+        !record(repeat) ||
+        !integer(repeat.startBar, 0, TAB_MAX_BARS - 1) ||
+        !integer(repeat.endBar, repeat.startBar, TAB_MAX_BARS - 1)
+      )
+        return undefined;
+      repeats.push({ startBar: repeat.startBar, endBar: repeat.endBar });
+    }
+    repeats.sort((left, right) => left.startBar - right.startBar);
+    if (
+      repeats.some(
+        (repeat, index) =>
+          index > 0 && repeats[index - 1].endBar >= repeat.startBar
+      )
+    )
+      return undefined;
+  }
   const tab: Tablature = {
     version: value.version === 3 ? 3 : 2,
     tempo: value.tempo,
@@ -357,6 +434,8 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
     notes,
     ...(Array.isArray(value.tuning) ? { tuning: [...value.tuning] } : {}),
     rests,
+    ...(key ? { keySignature: key as TabKey } : {}),
+    ...(repeats.length ? { repeats } : {}),
     ...(chords.length ? { chords } : {}),
     ...(record(value.arrangementSource) &&
     typeof value.arrangementSource.name === "string" &&
@@ -378,17 +457,63 @@ export function normalizeTablature(value: unknown): Tablature | undefined {
       : {})
   };
   tab.barCount = tablatureLength(tab) / barTicks;
+  if (Array.isArray(value.emptyPositions)) {
+    const occupied = new Set(
+      notes.map(({ string, tick }) => `${string}:${tick}`)
+    );
+    const positions = new Map<
+      string,
+      NonNullable<Tablature["emptyPositions"]>[number]
+    >();
+    for (const entry of value.emptyPositions.slice(0, TAB_MAX_NOTES)) {
+      if (
+        !record(entry) ||
+        !integer(entry.string, 0, 5) ||
+        typeof entry.tick !== "number" ||
+        !Number.isFinite(entry.tick) ||
+        entry.tick < 0 ||
+        typeof entry.duration !== "number" ||
+        !Number.isFinite(entry.duration) ||
+        entry.duration <= 0 ||
+        entry.tick + entry.duration > tab.barCount * barTicks
+      )
+        continue;
+      const key = `${entry.string}:${roundTabTick(entry.tick)}`;
+      if (occupied.has(key)) continue;
+      positions.set(key, {
+        string: entry.string,
+        tick: roundTabTick(entry.tick),
+        duration: roundTabTick(entry.duration)
+      });
+    }
+    if (positions.size) tab.emptyPositions = [...positions.values()];
+  }
+  if (repeats.some((repeat) => repeat.endBar >= tab.barCount!))
+    return undefined;
   return tab;
 }
 
+/** Transport and editor snapshots are immutable. Common edits can be distinguished
+ * before traversing the score; independently restored copies still compare by value. */
+export function sameTablature(left: Tablature, right: Tablature): boolean {
+  return (
+    left === right ||
+    (left.notes.length === right.notes.length &&
+      left.rests?.length === right.rests?.length &&
+      left.barCount === right.barCount &&
+      left.tempo === right.tempo &&
+      JSON.stringify(left) === JSON.stringify(right))
+  );
+}
+
 export function emptyTablature(
-  tempo = 80,
+  tempo = TAB_DEFAULT_TEMPO,
   beatsPerBar = 4,
   beatUnit: 2 | 4 | 8 = 4
 ): Tablature {
   return {
     version: 2,
-    tempo: integer(tempo, 40, 200) ? tempo : 80,
+    tempo: integer(tempo, 40, 200) ? tempo : TAB_DEFAULT_TEMPO,
     beatsPerBar: integer(beatsPerBar, 1, 32) ? beatsPerBar : 4,
     beatUnit: beatUnit === 2 || beatUnit === 8 ? beatUnit : 4,
     barCount: 1,
@@ -422,6 +547,7 @@ const fraction = (numerator: number, denominator: number): string => {
     : `${top / divisor}/${bottom / divisor}`;
 };
 const names = ["E", "A", "D", "G", "B", "e"];
+const tabStringLine = /^[eBGDAE]\|[\d-]+\|$/;
 const beatPosition = (tick: number, start: number, beatTicks: number) => {
   const relative = Math.max(0, tick - start);
   const whole = 1 + Math.floor(relative / beatTicks);
@@ -436,7 +562,11 @@ const beatPosition = (tick: number, start: number, beatTicks: number) => {
  */
 export function tablatureText(value: Tablature): string {
   const tab = normalizeTablature(value);
-  if (!tab) return "";
+  return tab ? normalizedTablatureText(tab) : "";
+}
+
+/** The caller has already validated and normalized all events. */
+export function normalizedTablatureText(tab: Tablature): string {
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
   const bars = tablatureLength(tab) / barTicks;
@@ -476,14 +606,13 @@ export function tablatureText(value: Tablature): string {
     notes.forEach((note) => ticks.add(note.tick));
     rests.forEach((rest) => ticks.add(Math.max(start, rest.tick)));
     const columns = [...ticks].sort((a, b) => a - b);
-    const entries = new Map(
-      notes.map((note) => [`${note.tick}:${note.string}`, note])
-    );
+    const strings = Array.from({ length: 6 }, () => new Map<number, number>());
+    for (const note of notes) strings[note.string].set(note.tick, note.fret);
     output.push(`${bar + 1}`);
     for (let string = 5; string >= 0; string--) {
       const line = columns
         .map((tick) => {
-          const fret = entries.get(`${tick}:${string}`)?.fret;
+          const fret = strings[string].get(tick);
           return fret === undefined ? "---" : String(fret).padEnd(3, "-");
         })
         .join("");
@@ -504,15 +633,48 @@ export function tablatureText(value: Tablature): string {
       output.push(`♪ ${rhythm.map((event) => event.text).join("; ")}`);
     output.push("");
   }
-  return output.join("\n").trimEnd();
+  const full = output.join("\n").trimEnd();
+  if (full.length <= songFieldLimits.content) return full;
+
+  // The library stores the exact notes separately from the text preview.
+  const summary: string[] = [];
+  let length = 0;
+  for (const block of full.split("\n\n")) {
+    const compact = block
+      .split("\n")
+      .filter((line) => !tabStringLine.test(line))
+      .join("\n");
+    if (length + compact.length > songFieldLimits.content) break;
+    summary.push(compact);
+    length += compact.length + 2;
+  }
+  return summary.join("\n\n");
 }
 
 /** Recognize generated previews, including old releases cut by a reattack. */
 export function isTablaturePreview(text: string, value: Tablature): boolean {
+  if (!text.startsWith("TAB · ")) return false;
   const tab = normalizeTablature(value);
   if (!tab) return false;
-  const expected = tablatureText(tab);
-  if (text === expected || text === legacyTablatureText(tab)) return true;
+  text = text
+    .replace(/\r\n/g, "\n")
+    .replace(/[\t ]+$/gm, "")
+    .trimEnd();
+  const expected = normalizedTablatureText(tab);
+  if (text === expected) return true;
+  // Some saved previews contain the numbered rhythm summary without ASCII strings.
+  const compact = expected
+    .split("\n")
+    .filter((line) => !tabStringLine.test(line))
+    .join("\n")
+    .trimEnd();
+  const matches = (content: string) =>
+    content === expected || content === compact;
+  if (
+    text === compact ||
+    (!text.includes("♪ ") && text === normalizedLegacyText(tab))
+  )
+    return true;
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
   const clipped = new Map<string, TabNote>();
@@ -557,13 +719,16 @@ export function isTablaturePreview(text: string, value: Tablature): boolean {
       })
       .join("; ")}`;
   });
-  return repaired.join("\n") === expected;
+  return matches(repaired.join("\n"));
 }
 
 /** Exact v1 preview for recognizing previously generated library content. */
 export function legacyTablatureText(value: Tablature): string {
   const tab = normalizeTablature(value);
-  if (!tab) return "";
+  return tab ? normalizedLegacyText(tab) : "";
+}
+
+function normalizedLegacyText(tab: Tablature): string {
   const barTicks = tab.beatsPerBar * TAB_TICKS_PER_BEAT;
   const bars = Math.max(
     1,

@@ -100,7 +100,10 @@ const RequireMicAccess: FC = () => {
       />
     </View>
   ) : (
-    <Tuner active={isFocused && appState === "active" && canRecord} />
+    <Tuner
+      visible={isFocused && appState === "active"}
+      active={isFocused && appState === "active" && canRecord}
+    />
   );
 };
 

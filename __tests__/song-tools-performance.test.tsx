@@ -21,6 +21,7 @@ import * as acousticPlayer from "../src/components/acoustic-player";
 import * as acousticInstrument from "../src/components/acoustic-instrument";
 import * as chordTools from "../src/screens/song/chords";
 import * as guitarAudio from "../src/components/guitar-audio";
+import * as timed from "../src/components/timed-accompaniment";
 import { sourceSong } from "../src/components/song-autofill/source-metadata";
 import {
   performanceAudio,
@@ -70,6 +71,70 @@ const settings = { ...defaultSongPreferences, strum: "D-D-D-D-" };
 const onChange = jest.fn();
 const onClose = jest.fn();
 
+test("changing the capo cancels old suggestions and exposes only the new position", async () => {
+  type Positions = Awaited<ReturnType<typeof chordTools.easierPositionsAsync>>;
+  const pending: ((positions: Positions) => void)[] = [];
+  const lookup = jest
+    .spyOn(chordTools, "easierPositionsAsync")
+    .mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+  const tools = (capo: number) => (
+    <SongTools
+      content="[Dm]line [G]more"
+      value={{ ...settings, capo }}
+      onChange={onChange}
+      onClose={onClose}
+    />
+  );
+  const actions = (label: string) =>
+    screen!.root
+      .findAllByType(Action)
+      .filter((action) => action.props.label === label);
+  await act(async () => {
+    screen = Renderer.create(tools(0));
+  });
+  await act(async () => actions("PlayEasier")[0].props.onPress());
+  await act(async () => screen!.update(tools(2)));
+  expect(lookup.mock.calls[0][3].aborted).toBe(true);
+  const choice = (capo: number) => [
+    { capo, chords: ["Dm"], shapes: { Dm: 0 }, score: 1 }
+  ];
+  await act(async () => pending[0](choice(1)));
+  expect(actions("ApplyPosition")).toHaveLength(0);
+  await act(async () => pending[1](choice(3)));
+  await act(async () => actions("ApplyPosition")[0].props.onPress());
+  expect(onChange).toHaveBeenCalledWith({
+    capo: 3,
+    shapes: { ...settings.shapes, Dm: 0 }
+  });
+});
+
+test("song playback does not use the repeating strum step as lyric progress", async () => {
+  const onPosition = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Am]First words [C]on one line"
+        value={settings}
+        onPosition={onPosition}
+        onStopped={jest.fn()}
+      />
+    );
+  });
+  const player = screen!.root.findByType(WebView);
+  await act(async () => {
+    for (const [index, step] of [
+      [0.2, 6],
+      [0.5, 7],
+      [0.8, 0]
+    ]) {
+      player.props.onMessage({
+        nativeEvent: { data: JSON.stringify({ type: "position", index, step }) }
+      });
+    }
+  });
+  expect(onPosition.mock.calls).toEqual([[0.2], [0.5], [0.8]]);
+});
+
 test("the lyric cursor follows elapsed score time across unequal chord durations", async () => {
   jest.useFakeTimers();
   jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
@@ -100,6 +165,34 @@ test("the lyric cursor follows elapsed score time across unequal chord durations
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.25, 2);
   await act(async () => jest.advanceTimersByTimeAsync(2000));
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.75, 2);
+});
+
+test("a timed pattern reuses its slots while the parent updates the reading position", async () => {
+  const slots = jest.spyOn(timed, "timedRhythmSlots");
+  const cues = [
+    { chord: "Am", beats: 2 },
+    { chord: "C", beats: 4 },
+    { chord: "G", beats: 1 }
+  ];
+  const render = (tempo: number) => (
+    <SongPlayback
+      content="[Am]One [C]two [G]three"
+      value={{ ...settings, tempo, chordTiming: { tempo, cues } }}
+      onPosition={jest.fn()}
+      onStopped={jest.fn()}
+    />
+  );
+  await act(async () => {
+    screen = Renderer.create(render(90));
+  });
+  expect(slots).toHaveBeenCalledTimes(1);
+  slots.mockClear();
+  for (let frame = 0; frame < 10; frame++) {
+    await act(async () => screen!.update(render(90)));
+  }
+  expect(slots).not.toHaveBeenCalled();
+  await act(async () => screen!.update(render(120)));
+  expect(slots).toHaveBeenCalledTimes(1);
 });
 
 test("the song playhead reuses score length between clock updates", async () => {
@@ -301,6 +394,36 @@ test("tempo and rhythm editor controls reuse score parsing and voicing checks", 
       .mocked(acousticInstrument.prepareAcousticInstrument)
       .mock.calls.at(-1)![0].chords
   ).toEqual(["Dm", "G"]);
+});
+
+test("the rhythm editor localizes stored section headings", async () => {
+  await act(async () => {
+    screen = Renderer.create(
+      <SongTools
+        initialTab="rhythm"
+        content={"[Вступление]\nAm\n[Проигрыш]\nA\n[Куплет 2]\nC"}
+        value={settings}
+        onChange={onChange}
+        onClose={onClose}
+      />
+    );
+  });
+  await act(async () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "EditRhythm")!
+      .props.onPress()
+  );
+  const labels = screen!.root
+    .findAllByType(Action)
+    .map((node) => node.props.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "SongSectionIntro",
+      "SongSectionInterlude",
+      "SongSectionVerse 2"
+    ])
+  );
 });
 
 test("practice tempo and start-chord controls reuse parsed section progressions", async () => {

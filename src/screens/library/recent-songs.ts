@@ -1,17 +1,31 @@
 import { ISong } from "../../@interfaces";
 import { getAllItems } from "../../components/database/crud";
 
-export const libraryQuery = (search: string) => ({
-  tableName: "songs s",
-  joins: ["LEFT JOIN bands b ON s.band_id = b.id"],
-  filters: search
-    ? "LOWER(COALESCE(b.search_text_lower, '') || ' ' || s.search_text_lower) LIKE ? ESCAPE '!' COLLATE NOCASE"
-    : "",
-  parameters: search
-    ? [`%${search.toLowerCase().replace(/[!%_]/g, "!$&")}%`]
-    : [],
-  fields: "b.search_text_lower band, s.title, b.name as band_name, s.id"
-});
+export function libraryQuery(
+  search: string,
+  after?: Pick<ISong, "title" | "id">
+) {
+  const filters: string[] = [];
+  const parameters: (string | number)[] = [];
+  if (search) {
+    filters.push(
+      "LOWER(COALESCE(b.search_text_lower, '') || ' ' || s.search_text_lower) LIKE ? ESCAPE '!' COLLATE NOCASE"
+    );
+    parameters.push(`%${search.toLowerCase().replace(/[!%_]/g, "!$&")}%`);
+  }
+  if (after) {
+    // Put the collation on the bound value so SQLite seeks the title index.
+    filters.push("(s.title, s.id) > (? COLLATE NOCASE, ?)");
+    parameters.push(after.title, after.id);
+  }
+  return {
+    tableName: "songs s",
+    joins: ["LEFT JOIN bands b ON s.band_id = b.id"],
+    filters: filters.join(" AND "),
+    parameters,
+    fields: "s.title, b.name as band_name, s.id"
+  };
+}
 
 export interface RecentSongsCursor {
   offset: number;

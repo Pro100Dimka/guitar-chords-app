@@ -19,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
-import { localSongChordsSupported } from "../../components/local-song-chords";
+import {
+  localSongChordsSupported,
+  devChordPreviewURL
+} from "../../components/local-song-chords";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -41,6 +44,7 @@ const Library: React.FC = () => {
   const navigation = useNavigation<NavigationProp>();
   const [adding, setAdding] = useState(false);
   const [recognizingChords, setRecognizingChords] = useState(false);
+  const [previewOnPC, setPreviewOnPC] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -57,6 +61,7 @@ const Library: React.FC = () => {
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
     page: 0,
+    after: undefined as ISong | undefined,
     hasMore: true,
     pending: false,
     requestId: 0
@@ -68,11 +73,12 @@ const Library: React.FC = () => {
   );
   const selection = useMemo(() => {
     if (collection === "AllSongs") return "";
-    return Object.entries(saved ?? {})
-      .filter(([, song]) =>
-        collection === "Favorites" ? song.favorite : song.opened > 0
-      )
-      .sort((a, b) => b[1].opened - a[1].opened)
+    const entries = Object.entries(saved ?? {}).filter(([, song]) =>
+      collection === "Favorites" ? song.favorite : song.opened > 0
+    );
+    if (collection === "RecentSongs")
+      entries.sort((a, b) => b[1].opened - a[1].opened);
+    return entries
       .map(([id]) => Number(id))
       .filter((id) => Number.isSafeInteger(id) && id > 0)
       .join(",");
@@ -93,6 +99,7 @@ const Library: React.FC = () => {
       setLoadError(false);
       if (pageNumber === 0) {
         pagination.current.page = 0;
+        pagination.current.after = undefined;
         pagination.current.hasMore = true;
         const query = `${filters}:${collection}:${selection}`;
         if (loadedQuery.current !== query) setSongs([]);
@@ -116,8 +123,7 @@ const Library: React.FC = () => {
           recentCursor.current = page.cursor;
         } else {
           data = await getAllItems<ISong>({
-            ...libraryQuery(filters),
-            page: pageNumber,
+            ...libraryQuery(filters, pagination.current.after),
             limit: PAGE_LIMIT,
             ids: collection === "AllSongs" ? undefined : selectedIds,
             orderBy: "s.title COLLATE NOCASE, s.id"
@@ -127,6 +133,7 @@ const Library: React.FC = () => {
         if (requestId !== pagination.current.requestId) return;
         if (pageNumber === 0) setSongs(data);
         else setSongs((prev) => [...prev, ...data]);
+        pagination.current.after = data.at(-1);
         pagination.current.page = pageNumber + 1;
         pagination.current.hasMore = data.length === PAGE_LIMIT;
       } catch (error) {
@@ -227,7 +234,13 @@ const Library: React.FC = () => {
       {adding && (
         <Sheet
           compact={!recognizingChords}
-          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
+          title={t(
+            recognizingChords
+              ? previewOnPC
+                ? "LocalChordsDevTitle"
+                : "LocalChordsTitle"
+              : "AddSongTitle"
+          )}
           onClose={() => {
             setAdding(false);
             setRecognizingChords(false);
@@ -235,10 +248,11 @@ const Library: React.FC = () => {
         >
           {recognizingChords ? (
             <LocalSongChords
-              onEdit={(draft) => {
+              previewOnPC={previewOnPC}
+              onEdit={(draft, notice) => {
                 setAdding(false);
                 setRecognizingChords(false);
-                navigation.navigate("createSong", { draft });
+                navigation.navigate("createSong", { draft, notice });
               }}
             />
           ) : (
@@ -250,14 +264,34 @@ const Library: React.FC = () => {
                 keepOpen: false,
                 onPress: () => navigation.navigate("createSong")
               },
+              ...(devChordPreviewURL()
+                ? [
+                    {
+                      label: "LocalChordsDevTitle",
+                      hint: "LocalChordsDevHint",
+                      icon: "flask-outline",
+                      keepOpen: true,
+                      onPress: () => {
+                        setPreviewOnPC(true);
+                        setRecognizingChords(true);
+                      }
+                    }
+                  ]
+                : []),
               ...(localSongChordsSupported()
                 ? [
                     {
                       label: "LocalChordsTitle",
-                      hint: "LocalChordsAddHint",
+                      hint:
+                        Platform.OS === "android"
+                          ? "LocalChordsAndroidAddHint"
+                          : "LocalChordsAddHint",
                       icon: "music-note-search",
                       keepOpen: true,
-                      onPress: () => setRecognizingChords(true)
+                      onPress: () => {
+                        setPreviewOnPC(false);
+                        setRecognizingChords(true);
+                      }
                     }
                   ]
                 : []),

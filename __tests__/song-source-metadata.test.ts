@@ -99,6 +99,39 @@ test("Guitar Pro import follows actual attacks, preserves repeated strokes and a
   ).toBeUndefined();
 });
 
+test("Guitar Pro traceback keeps repeated lyric cues across eight and sixteen attacks", async () => {
+  const {
+    importer,
+    exporter
+  }: typeof import("@coderline/alphatab") = require("@coderline/alphatab");
+  const stroke = "(0.6 2.5 2.4 0.3 0.2 0.1).4 (3.6 2.5 0.4 0.3 0.2 3.1).4";
+  const score = importer.ScoreLoader.loadAlphaTex(
+    String.raw`\title "Synthetic Song" \artist "Example Performer" \tempo 80 . ` +
+      Array(4).fill(`${stroke} ${stroke} |`).join(" ")
+  );
+  const imported = await readGuitarPro({
+    data: new exporter.Gp7Exporter().export(score),
+    content:
+      "[Verse]\n" +
+      Array.from({ length: 11 }, (_, index) =>
+        index % 2 ? "[G]иногда" : "[Em]ночью"
+      ).join(" "),
+    title: "Synthetic Song",
+    artist: "Example Performer",
+    source: {
+      name: "Guitar Pro",
+      url: "https://gtptabs.com/tabs/1/example/song.html"
+    },
+    context: providerContext
+  });
+  expect(imported?.tablature.chords).toEqual(
+    [0, 24, 96, 120, 192, 216, 240, 264, 288, 312, 336].map((tick, index) => ({
+      tick,
+      name: index % 2 ? "G" : "Em"
+    }))
+  );
+});
+
 test("a matched chorus uses timed strums while its verse retains the source picking", () => {
   const text = [
     "Intro",

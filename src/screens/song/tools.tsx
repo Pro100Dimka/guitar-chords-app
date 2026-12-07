@@ -8,6 +8,12 @@ import React, {
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import LinearGradient from "react-native-linear-gradient";
 import {
+  scorePlaybackCursor,
+  timedRhythmSlots,
+  type TimedRhythmPart
+} from "../../components/timed-accompaniment";
+import {
+  ActivityIndicator,
   Alert,
   AppState,
   ImageBackground,
@@ -54,7 +60,7 @@ import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import guitarBackground from "../../../assets/images/gold-background.webp";
 import {
   chordShapeOptions,
-  easierPositions,
+  easierPositionsAsync,
   Frets,
   songChords,
   songChordSequence,
@@ -78,6 +84,8 @@ import {
 export function Action({
   label,
   onPress,
+  onPressIn,
+  onPressOut,
   selected = false,
   disabled = false,
   glass = false,
@@ -93,6 +101,8 @@ export function Action({
 }: {
   label: string;
   onPress: () => void;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
   selected?: boolean;
   disabled?: boolean;
   glass?: boolean;
@@ -115,6 +125,8 @@ export function Action({
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
@@ -295,6 +307,7 @@ export function Sheet({
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const plainCompact = compact && !musical && !dense;
   return (
     <Modal
       visible={visible}
@@ -325,6 +338,7 @@ export function Sheet({
           style={[
             styles.sheet,
             !compact && styles.fullSheet,
+            plainCompact && styles.compactPanel,
             { width: Math.min(width - 16, maxWidth) }
           ]}
         >
@@ -336,16 +350,24 @@ export function Sheet({
               style={StyleSheet.absoluteFillObject}
             />
           )}
-          <LinearGradient
-            pointerEvents="none"
-            colors={[
-              "rgba(5,9,12,0.04)",
-              "rgba(5,9,12,0.18)",
-              "rgba(5,9,12,0.55)"
+          {!plainCompact && (
+            <LinearGradient
+              pointerEvents="none"
+              colors={[
+                "rgba(5,9,12,0.04)",
+                "rgba(5,9,12,0.18)",
+                "rgba(5,9,12,0.55)"
+              ]}
+              style={StyleSheet.absoluteFillObject}
+            />
+          )}
+          <View
+            style={[
+              styles.sheetHeader,
+              plainCompact && styles.compactPanelHeader,
+              dense && styles.denseSheetHeader
             ]}
-            style={StyleSheet.absoluteFillObject}
-          />
-          <View style={[styles.sheetHeader, dense && styles.denseSheetHeader]}>
+          >
             <Text
               accessibilityRole="header"
               style={[styles.sheetTitle, dense && styles.notationTitle]}
@@ -380,6 +402,7 @@ export function Sheet({
               style={compact ? styles.compactScroll : styles.musicScroll}
               contentContainerStyle={[
                 styles.sheetContent,
+                plainCompact && styles.compactPanelContent,
                 dense && styles.denseSheetContent
               ]}
             >
@@ -400,11 +423,15 @@ export function Sheet({
 export function Diagram({
   frets,
   width = 104,
-  selected = false
+  selected = false,
+  compact = false,
+  maxHeight
 }: {
   frets: Frets;
   width?: number;
   selected?: boolean;
+  compact?: boolean;
+  maxHeight?: number;
 }) {
   const ink = selected ? palette.glass.accent : palette.glass.ink;
   const positive = frets.filter(
@@ -413,11 +440,19 @@ export function Diagram({
   const start = Math.max(...positive) > 4 ? Math.min(...positive) : 1;
   const fretCount = Math.max(4, Math.max(...positive) - start + 1);
   const bottom = 30 + fretCount * 24;
+  const viewLeft = compact && start <= 1 ? 17 : 0;
+  const viewTop = compact ? 8 : 0;
+  const viewWidth = compact ? 139 - viewLeft : 150;
+  const viewHeight = bottom + (compact ? 25 : 28) - viewTop;
+  const height = Math.min(
+    (viewHeight * width) / viewWidth,
+    maxHeight ?? Infinity
+  );
   return (
     <Svg
-      width={width}
-      height={((bottom + 28) * width) / 150}
-      viewBox={`0 0 150 ${bottom + 28}`}
+      width={(viewWidth * height) / viewHeight}
+      height={height}
+      viewBox={`${viewLeft} ${viewTop} ${viewWidth} ${viewHeight}`}
       accessible={false}
     >
       {Array.from({ length: fretCount + 1 }, (_, i) => (
@@ -927,18 +962,20 @@ function SongTablature({
   const { width } = useWindowDimensions();
   const transport = useTablature(true, () => {}, false);
   const { replaceTab } = transport;
-  const tick = useTablaturePosition(transport);
   const score = value.tablature;
   useEffect(() => {
     if (score) replaceTab({ ...score, tempo: value.tempo });
   }, [score, value.tempo, replaceTab]);
-  if (!score) return null;
-  const barTicks = tabBarTicks(transport.tab);
-  const bars = Math.max(
-    1,
-    Math.ceil(tablatureLength(transport.tab) / barTicks)
+  const { tab } = transport;
+  const barTicks = tabBarTicks(tab);
+  const bars = useMemo(
+    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
+    [tab, barTicks]
   );
-  const bar = Math.min(bars - 1, Math.floor(tick / barTicks));
+  const bar = useTablaturePosition(transport, (tick) =>
+    Math.min(bars - 1, Math.floor(tick / barTicks))
+  );
+  if (!score) return null;
   const columns = Math.max(
     1,
     Math.min(
@@ -980,7 +1017,8 @@ function SongTablature({
         tab={transport.tab}
         bar={Math.floor(bar / columns) * columns}
         barCount={Math.min(columns, bars - Math.floor(bar / columns) * columns)}
-        tick={tick}
+        tick={transport.tick}
+        positionSource={transport.positionSource}
         readOnly
         notation
         readingScale={1}
@@ -1015,6 +1053,8 @@ function SongTablature({
           primary
           showLabel
           label={t(running ? "Pause" : "TabPlay")}
+          onPressIn={running ? undefined : transport.primePlay}
+          onPressOut={transport.releasePlayPress}
           icon={running ? "pause" : "play"}
           onPress={() => {
             if (running) transport.pause();
@@ -1053,13 +1093,16 @@ export function SongPlayback({
   onStopped: () => void;
 }) {
   const score = value.accompaniment === "pattern" ? undefined : value.tablature;
-  const scoreLength = useMemo(
-    () => (score ? tablatureLength(score) : 0),
-    [score]
-  );
-  const lines = useMemo(
-    () => songPlaybackLines(createSongEditorState(content).text),
-    [content]
+  const cursor = useMemo(
+    () =>
+      score?.chords?.length
+        ? scorePlaybackCursor(
+            score.chords,
+            songPlaybackLines(createSongEditorState(content).text),
+            tablatureLength(score)
+          )
+        : undefined,
+    [score, content]
   );
   const started = useRef(false);
   const transport = useTablature(!!score, () => {}, false);
@@ -1067,29 +1110,10 @@ export function SongPlayback({
   const { replaceTab, seek, play, status, error } = transport;
   useEffect(() => {
     if (score && status === "playing") {
-      if (!score.chords?.length) {
-        onPosition(tick / tabBarTicks(score));
-        return;
-      }
-      const next = score.chords.findIndex((chord) => chord.tick > tick);
-      const index = next < 0 ? score.chords.length - 1 : Math.max(0, next - 1);
-      const start = score.chords[index].tick;
-      const end = score.chords[index + 1]?.tick ?? scoreLength;
-      const first = lines.indexOf(lines[index]);
-      const nextLine = lines.lastIndexOf(lines[index]) + 1;
-      const lineStart = score.chords[first]?.tick;
-      const lineEnd = score.chords[nextLine]?.tick ?? scoreLength;
-      onPosition(
-        index + Math.min(0.99999, Math.max(0, (tick - start) / (end - start))),
-        lines.length === score.chords.length && lineStart !== undefined
-          ? Math.min(
-              0.99999,
-              Math.max(0, (tick - lineStart) / (lineEnd - lineStart))
-            )
-          : undefined
-      );
+      if (cursor) onPosition(...cursor(tick));
+      else onPosition(tick / tabBarTicks(score));
     }
-  }, [tick, score, scoreLength, status, onPosition, lines]);
+  }, [tick, score, cursor, status, onPosition]);
   useEffect(() => {
     if (score) {
       replaceTab({ ...score, tempo: value.tempo });
@@ -1131,19 +1155,54 @@ function EasierChords({
     "capo" | "shapes"
   > | null>(null);
   const chords = useMemo(() => songChords(content), [content]);
-  const options = useMemo(
-    () => easierPositions(chords, value.transpose, value.capo),
+  const query = useMemo(
+    () => ({ chords, transpose: value.transpose, capo: value.capo }),
     [chords, value.transpose, value.capo]
   );
+  const [result, setResult] = useState<{
+    query: typeof query;
+    options: Awaited<ReturnType<typeof easierPositionsAsync>> | null;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void easierPositionsAsync(
+      query.chords,
+      query.transpose,
+      query.capo,
+      controller.signal
+    ).then(
+      (options) => {
+        if (!controller.signal.aborted) setResult({ query, options });
+      },
+      () => {
+        if (!controller.signal.aborted) setResult({ query, options: null });
+      }
+    );
+    return () => controller.abort();
+  }, [query]);
+  const options = result?.query === query ? result.options : undefined;
   return (
     <>
       <Text style={styles.label}>{t("CurrentCapo", { capo: value.capo })}</Text>
-      {!options.length && (
-        <Text style={styles.description}>
-          {t(chords.length ? "NoEasierPosition" : "NoSongChords")}
-        </Text>
+      {options === undefined ? (
+        <ActivityIndicator
+          color={palette.glass.ink}
+          accessibilityLabel={t("FileLoading")}
+        />
+      ) : (
+        !options?.length && (
+          <Text style={styles.description}>
+            {t(
+              options === null
+                ? "ErrorLoadingItems"
+                : chords.length
+                  ? "NoEasierPosition"
+                  : "NoSongChords"
+            )}
+          </Text>
+        )
       )}
-      {options.map((option) => (
+      {options?.map((option) => (
         <View key={option.capo} style={styles.rhythmCard}>
           <Text style={styles.label}>
             {t(option.capo ? "CapoPosition" : "WithoutCapo", {
@@ -1250,6 +1309,15 @@ function TransitionPractice({
         : undefined,
     [orderedEntries, value.rhythmSections, baseRhythm]
   );
+  const timing = autoplay ? value.chordTiming?.cues : undefined;
+  const chordBeats = useMemo(
+    () =>
+      timing?.length === source.length &&
+      timing.every((cue, index) => cue.chord === source[index].chord)
+        ? timing.map((cue) => cue.beats)
+        : undefined,
+    [timing, source]
+  );
   if (!sequence.length)
     return <Text style={styles.description}>{t("NoSongChords")}</Text>;
   const player = (
@@ -1265,8 +1333,9 @@ function TransitionPractice({
       shapes={value.shapes}
       autoplay={autoplay}
       playOnce={autoplay}
+      chordBeats={chordBeats}
       startIndex={startIndex}
-      onPosition={onPosition}
+      onPosition={onPosition && ((index) => onPosition(index))}
       onStopped={onStopped}
     />
   );
@@ -1378,9 +1447,11 @@ function RhythmPlayer({
   onPreviewReady,
   activeFingering = 0,
   stroke,
-  arrangements
+  arrangements,
+  chordBeats
 }: {
   arrangements?: SongRhythm[];
+  chordBeats?: number[];
   autoplay?: boolean;
   stroke?: number;
   fingerings?: Frets[];
@@ -1501,30 +1572,122 @@ function RhythmPlayer({
     done: t("PracticeDone"),
     seconds: t("SecondsShort")
   });
-  const playConfig = JSON.stringify({
-    pattern: padded,
-    meter,
-    division,
-    tempo,
-    practice: !!practice,
-    stroke: stroke ?? null,
-    activeFingering,
-    arrangements,
-    startIndex,
-    requested: autoplay ? autoStart : null
-  });
+  const timedPlayback = useMemo(() => {
+    if (
+      !autoplay ||
+      !chordBeats?.length ||
+      chordBeats.some((beats) => beats <= 0)
+    )
+      return undefined;
+    const starts: number[] = [];
+    const parts: TimedRhythmPart[] = [];
+    let previousRhythm: SongRhythm | undefined;
+    let end = 0;
+    for (const [index, duration] of chordBeats.entries()) {
+      starts.push(end);
+      const rhythm = arrangements?.[index];
+      const part = {
+        start: end,
+        end: end + duration,
+        pattern: rhythm ? rhythm.strum : padded,
+        meter: rhythm?.strumMeter ?? meter,
+        division: rhythm?.strumDivision ?? division,
+        phase:
+          rhythm?.strumPhaseBeats === undefined
+            ? undefined
+            : end + rhythm.strumPhaseBeats
+      };
+      const previous = parts.at(-1);
+      if (
+        previous?.pattern === part.pattern &&
+        previous.meter === part.meter &&
+        previous.division === part.division &&
+        (previousRhythm === rhythm ||
+          (previous.phase === undefined && part.phase === undefined))
+      )
+        previous.end = part.end;
+      else parts.push(part);
+      previousRhythm = rhythm;
+      end = part.end;
+    }
+    return {
+      starts,
+      end,
+      slots: timedRhythmSlots(parts, starts, 1, (0.08 * tempo) / 60).filter(
+        (event) => event.hit !== "-" && event.chordIndex >= 0
+      )
+    };
+  }, [autoplay, chordBeats, arrangements, padded, meter, division, tempo]);
+  const playConfig = useMemo(
+    () =>
+      JSON.stringify({
+        pattern: padded,
+        meter,
+        division,
+        tempo,
+        practice: !!practice,
+        stroke: stroke ?? null,
+        activeFingering,
+        arrangements,
+        chordBeats,
+        timedPlayback,
+        startIndex,
+        requested: autoplay ? autoStart : null
+      }),
+    [
+      padded,
+      meter,
+      division,
+      tempo,
+      practice,
+      stroke,
+      activeFingering,
+      arrangements,
+      chordBeats,
+      timedPlayback,
+      startIndex,
+      autoplay,
+      autoStart
+    ]
+  );
   const preview = useMemo(
     () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{background:transparent}body{margin:0;background:transparent;font-family:system-ui;color:${palette.glass.ink}}button{width:100%;height:48px;border:1px solid ${palette.glass.edge};border-radius:14px;background:${palette.glass.play};color:${palette.gold.ink};box-shadow:0 0 12px #ffb00077,inset 0 1px 1px #fff9c9;border-color:#ffe59b;background:linear-gradient(#fff2a6,#ffd65a 16%,#ffbc08 48%,#ffaa00 52%,#ffd34a);font:600 19px system-ui}#count{height:28px;line-height:28px;text-align:center;font-size:13px}${compact ? "button{width:44px;height:44px;border-radius:50%;margin:2px;box-shadow:0 0 2px #ffb00077,inset 0 1px 1px #fff9c9}#count{display:none}" : ""}</style></head><body><button id="play"></button><div id="count"></div><script>
     let context,engine,timer,playing=false,step=0,next=0,start=0,preparing=Promise.resolve(),playToken=0,lastChord=-1,singleStroke=false,activeFingering=0,loading=true,wantsPlay=false,instrumentToken=0,lastPosition=-1;
-    let pattern='D-D-D-D-',tempo=80,meter=4,division=2,practice=false,arrangements=[],initialBar=0,bar=0,slot=0,scheduled=[];
-    let chords=[],frequencies=[],incomingToken=0,incomingChunks=[];
+    let pattern='D-D-D-D-',tempo=80,meter=4,division=2,practice=false,arrangements=[],chordBeats=[],initialBar=0,bar=0,slot=0,patternSlot=0,previousPattern=null,scheduled=[];
+    let chords=[],frequencies=[],incomingToken=0,incomingChunks=[],timedPlayback,timedSlot=0,timedChord=0,beatOffset=0;
     const beatCounts=${JSON.stringify(rhythmCounts)};
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
     function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
     const createAcousticPlayer=${acousticEngine};
+    function tickTimed(now){
+      const secondsPerBeat=60/tempo;
+      const elapsed=Math.max(0,(now-start)/secondsPerBeat)+beatOffset;
+      if(elapsed>=timedPlayback.end){stop();window.ReactNativeWebView?.postMessage('stopped');return;}
+      const events=timedPlayback.slots;
+      while(timedSlot<events.length){
+        const event=events[timedSlot],when=start+(event.time-beatOffset)*secondsPerBeat;
+        if(when>=now+.5)break;
+        timedSlot++;
+        if(when<now-.05)continue;
+        const i=event.chordIndex;
+        engine.stroke(frequencies[i],event.hit,Math.max(now,when),event.position,lastChord!==-1&&chords[lastChord]!==chords[i],event.pattern);
+        lastChord=i;
+      }
+      const starts=timedPlayback.starts;
+      while(timedChord+1<starts.length&&starts[timedChord+1]<=elapsed)timedChord++;
+      const duration=(starts[timedChord+1]??timedPlayback.end)-starts[timedChord];
+      const position=timedChord+Math.min(.9999,(elapsed-starts[timedChord])/duration);
+      if(now>=start&&Math.abs(position-lastPosition)>.01){
+        lastPosition=position;
+        window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step:0}));
+        count.textContent=chords[timedChord];
+      }
+      timer=setTimeout(tick,20);
+    }
     function tick(){
       if(!playing)return;const now=context.currentTime;
+      if(timedPlayback&&!singleStroke){tickTimed(now);return;}
       if(practice&&now-start>=60){stop();count.textContent=labels.done;return;}
       if(${playOnce}&&bar>=chords.length&&now>=next){stop();window.ReactNativeWebView?.postMessage('stopped');return;}
       if(next<now){const delay=now+.025-next;start+=delay;next+=delay;}
@@ -1535,16 +1698,21 @@ function RhythmPlayer({
         const plan=arrangements[chordIndex]||{strum:pattern,strumMeter:meter,strumDivision:division};
         const beats=plan.strumMeter||meter,parts=plan.strumDivision||division;
         const raw=plan.strum||'-'.repeat(beats*parts),activePattern=raw.padEnd(Math.ceil(raw.length/(beats*parts))*beats*parts,'-');
-        const index=slot,hit=activePattern[index];
-        scheduled.push({when:next,chordIndex,patternIndex:index,fraction:slot/activePattern.length,barSeconds:60/tempo/parts*activePattern.length,beat:slot%parts===0?String(Math.floor(slot/parts)%beats+1):beatCounts[parts][slot%parts]});
+        const duration=chordBeats[chordIndex], timed=duration>0;
+        const slots=timed?Math.max(1,Math.round(duration*parts)):activePattern.length;
+        const slotSeconds=timed?60/tempo*duration/slots:60/tempo/parts;
+        const signature=parts+':'+activePattern;
+        if(signature!==previousPattern){previousPattern=signature;patternSlot=0;}
+        const index=timed?patternSlot%activePattern.length:slot,hit=activePattern[index];
+        scheduled.push({when:next,chordIndex,patternIndex:index,fraction:slot/slots,barSeconds:slotSeconds*slots,beat:index%parts===0?String(Math.floor(index/parts)%beats+1):beatCounts[parts][index%parts]});
         step++;
         if(hit!=='-'){
           const end=engine.stroke(frequencies[chordIndex],hit,next,index,lastChord!==-1&&chords[lastChord]!==chords[chordIndex],activePattern);
           lastChord=chordIndex;
           if(singleStroke){timer=setTimeout(()=>{stop();},Math.max(0,(end||next+1)-context.currentTime)*1000);return;}
         }
-        next+=60/tempo/parts;
-        if(++slot>=activePattern.length){slot=0;bar++;}
+        next+=slotSeconds;patternSlot++;
+        if(++slot>=slots){slot=0;bar++;}
       }
       while(scheduled.length>1&&scheduled[1].when<=now)scheduled.shift();
       const current=scheduled[0],elapsed=Math.max(0,now-start);
@@ -1571,7 +1739,8 @@ function RhythmPlayer({
         if(window.navigator?.audioSession)window.navigator.audioSession.type='playback';
         const prepared=prepareAudio();await context.resume();await prepared;
         if(token!==playToken||document.hidden)return;
-        step=0;bar=Math.min(initialBar,chords.length-1);slot=0;scheduled=[];lastChord=-1;lastPosition=-1;start=context.currentTime+.015;next=start;playing=true;
+        step=0;bar=Math.min(initialBar,chords.length-1);slot=0;patternSlot=0;previousPattern=null;scheduled=[];lastChord=-1;lastPosition=-1;start=context.currentTime+.015;next=start;playing=true;
+        if(timedPlayback){timedChord=bar;beatOffset=timedPlayback.starts[bar]??0;timedSlot=timedPlayback.slots.findIndex(event=>event.time>=beatOffset);if(timedSlot<0)timedSlot=timedPlayback.slots.length;}
         button.textContent=${compact ? JSON.stringify("❚❚") : "labels.stop"};button.setAttribute('aria-label',labels.stop);tick();window.ReactNativeWebView?.postMessage('started');
       }catch(e){audioError(e);}
       finally{if(token===playToken||!playing)button.disabled=false;}
@@ -1601,7 +1770,7 @@ function RhythmPlayer({
     };
     window.configurePlayer=config=>{
       const resume=config.requested===null?(playing||wantsPlay):config.requested;
-      stop();arrangements=config.arrangements||[];initialBar=config.startIndex||0;pattern=config.pattern;tempo=config.tempo;meter=config.meter;division=config.division||2;practice=config.practice;singleStroke=config.stroke!==null;activeFingering=config.activeFingering;
+      stop();arrangements=config.arrangements||[];chordBeats=config.chordBeats||[];timedPlayback=config.timedPlayback;initialBar=config.startIndex||0;pattern=config.pattern;tempo=config.tempo;meter=config.meter;division=config.division||2;practice=config.practice;singleStroke=config.stroke!==null;activeFingering=config.activeFingering;
       wantsPlay=resume;if(resume&&!loading)play();
     };
     button.onclick=()=>{
@@ -1726,6 +1895,16 @@ function RhythmPlayer({
   );
 }
 
+const sectionLabels = [
+  [/^(intro|інтро|интро|вступ|вступление)$/i, "SongSectionIntro"],
+  [/^(verse|куплет)$/i, "SongSectionVerse"],
+  [/^(chorus|refrain|приспів|припев|рефрен)$/i, "SongSectionChorus"],
+  [/^(bridge|брідж|бридж)$/i, "SongSectionBridge"],
+  [/^(interlude|instrumental|програш|проигрыш)$/i, "SongSectionInterlude"],
+  [/^(solo|соло)$/i, "SongSectionSolo"],
+  [/^(outro|аутро)$/i, "SongSectionOutro"]
+] as const;
+
 function RhythmEditor({
   content,
   value,
@@ -1818,15 +1997,21 @@ function RhythmEditor({
           selected={!selected}
           onPress={() => setScope("")}
         />
-        {sections.map((section) => (
-          <Action
-            glass
-            key={section.id}
-            label={section.title}
-            selected={selected?.id === section.id}
-            onPress={() => setScope(section.id)}
-          />
-        ))}
+        {sections.map((section) => {
+          const heading = /^(.*?)(\s+\d+)?$/.exec(section.title);
+          const label = sectionLabels.find(([pattern]) =>
+            pattern.test(heading?.[1] ?? section.title)
+          )?.[1];
+          return (
+            <Action
+              glass
+              key={section.id}
+              label={label ? `${t(label)}${heading?.[2] ?? ""}` : section.title}
+              selected={selected?.id === section.id}
+              onPress={() => setScope(section.id)}
+            />
+          );
+        })}
       </ScrollView>
       {!sections.length && (
         <Text style={styles.description}>{t("AddSongSectionsHint")}</Text>
@@ -2395,6 +2580,15 @@ export const styles = StyleSheet.create({
   shapeGradient: { ...StyleSheet.absoluteFillObject, borderRadius: 14 },
   glassText: { color: palette.glass.ink },
   fullSheet: { height: "100%" },
+  compactPanel: {
+    backgroundColor: palette.playPanel.background,
+    borderColor: palette.playPanel.divider
+  },
+  compactPanelHeader: {
+    backgroundColor: palette.playPanel.background,
+    borderColor: palette.playPanel.divider
+  },
+  compactPanelContent: { padding: 12, paddingBottom: 12 },
   compactScroll: { flexGrow: 0, flexShrink: 1 },
   musicScroll: {
     flex: 1,

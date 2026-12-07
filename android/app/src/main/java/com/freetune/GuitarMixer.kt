@@ -5,11 +5,158 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.PriorityQueue
+import kotlin.math.roundToLong
+
+internal const val GUITAR_STRING_VOLUME = 0.22f
+
+internal data class GuitarScoreNote(val string: Int, val atMs: Double, val endMs: Double, val pcm: ByteArray)
 
 // Cached voices own PCM only. All sounding guitar voices share one hardware track.
-internal class GuitarMix(val rate: Int) {
+internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = System::nanoTime) {
     val lock = Object()
     private val voices = ArrayList<GuitarVoice>(14)
+
+    // Index six belongs to the metronome, including its first directly played beat.
+    private val strings = arrayOfNulls<GuitarVoice>(7)
+    private class Click(val cursors: Array<GuitarVoice>, val firstFrame: Double, val framesPerPulse: Double,
+                        val division: Int, val pulsesPerBar: Int, val accent: Boolean, var phase: Int,
+                        val impact: ((Float) -> Unit)?) {
+        var count = 0L
+        var nextFrame = firstFrame.roundToLong()
+    }
+    private var click: Click? = null
+    private data class Event(val frame: Long, val attack: Boolean, val string: Int, val voice: GuitarVoice)
+    private val events = PriorityQueue<Event> { a, b -> a.frame.compareTo(b.frame) }
+    private var rendered = 0L
+    private var session = 0.0
+    private var canceledThrough = 0.0
+    private var anchored = false
+    private var originFrame = 0L
+    private var receivedAt = 0L
+    private var firstElapsed = 0.0
+
+    fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
+                   accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?): Boolean {
+        if (samples.size != 3 || gains.size != 3 || gains.any { it !in 0f..1f } ||
+            beatMs !in 100.0..4000.0 || division !in 1..4 || beats !in 1..32 ||
+            pulse !in 0.0..9e15 || pulse % 1.0 != 0.0 || delayMs !in 0.0..beatMs) return false
+        // Alternate cursors share PCM and retain the 16 ms release on repeated attacks.
+        val cursors = Array(6) { bank -> GuitarVoice(this, samples[bank % 3]).apply { gain = gains[bank % 3] } }
+        return synchronized(lock) {
+            stopClick()
+            if (gains.any { it > 0 } || impact != null) {
+                val pulsesPerBar = beats * division
+                click = Click(cursors, rendered + delayMs * rate / 1000, rate * beatMs / (1000 * division),
+                    division, pulsesPerBar, accent, (pulse.toLong() % pulsesPerBar).toInt(), impact)
+                lock.notifyAll()
+            }
+            true
+        }
+    }
+
+    fun stopClick() = synchronized(lock) {
+        val previous = click
+        click = null
+        if (previous != null && previous.cursors.any { it === strings[6] }) stopString(6)
+    }
+
+    private fun emitClick(clock: Click) {
+        val main = clock.phase % clock.division == 0
+        val kind = if (!main) 0 else if (clock.accent && clock.phase == 0) 2 else 1
+        val cursor = clock.cursors[kind + 3 * (clock.count % 2).toInt()]
+        if (cursor.gain > 0) playString(6, cursor) else stopString(6)
+        if (main) clock.impact?.invoke(if (kind == 2) 0.82f else 0.48f)
+        clock.phase = (clock.phase + 1) % clock.pulsesPerBar
+        clock.count++
+        clock.nextFrame = (clock.firstFrame + clock.count * clock.framesPerPulse).roundToLong()
+    }
+
+    fun schedule(id: Double, elapsed: Double, notes: List<GuitarScoreNote>) {
+        if (id !in 1.0..9e15 || id % 1 != 0.0 || elapsed !in 0.0..9e10 || notes.size > 256) return
+        // Build independent cursors on the bridge thread, sharing the validated
+        // cached PCM. Neither allocation nor sample lookup runs on the audio thread.
+        val prepared = notes.mapNotNull { note ->
+            if (note.string !in 0..5 || !note.atMs.isFinite() || !note.endMs.isFinite() ||
+                note.atMs < 0 || note.atMs > elapsed + 250 || note.endMs <= elapsed || note.endMs <= note.atMs ||
+                note.endMs - note.atMs > 250) return@mapNotNull null
+            note to GuitarVoice(this, note.pcm, scoreSession = id, scoreAtMs = note.atMs).apply { gain = GUITAR_STRING_VOLUME }
+        }
+        synchronized(lock) {
+            if (id < session || id <= canceledThrough) return
+            val received = nanoTime()
+            if (id > session) {
+                cancel(session)
+                session = id
+                receivedAt = received
+                firstElapsed = elapsed
+                anchored = false
+            }
+            val nativeElapsed = firstElapsed + (received - receivedAt) / 1e6
+            if (!anchored) {
+                // Rendered frames stop advancing when AudioTrack parks during a
+                // rest. Restore the same session clock on wake-up.
+                originFrame = rendered - (nativeElapsed * rate / 1000).roundToLong()
+            }
+            for ((note, voice) in prepared) {
+                if (events.size >= 1024) break
+                val start = originFrame + (note.atMs * rate / 1000).roundToLong()
+                val end = originFrame + (note.endMs * rate / 1000).roundToLong()
+                if (end <= rendered || note.endMs <= nativeElapsed) continue
+                events.add(Event(maxOf(rendered, start), true, note.string, voice))
+                events.add(Event(end, false, note.string, voice))
+            }
+            if (events.isNotEmpty()) {
+                anchored = true
+                lock.notifyAll()
+            }
+        }
+    }
+
+    fun cancel(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) = synchronized(lock) {
+        if (id !in 0.0..9e15 || id % 1 != 0.0) return@synchronized
+        canceledThrough = maxOf(canceledThrough, id)
+        if (id != session) return@synchronized
+        events.clear()
+        for (index in strings.indices) {
+            val voice = strings[index] ?: continue
+            if (voice.scoreSession != id || !voice.nativeGate) continue
+            // The transport can transfer a sounding gate when tempo changes.
+            // The render cursor may already have attacked its successor, so
+            // the string index alone is not enough to identify that voice.
+            voice.nativeGate = false
+            if (keepAtMs.getOrNull(index) != voice.scoreAtMs) stopString(index)
+        }
+    }
+
+    fun releaseScoreString(id: Double, index: Int, atMs: Double) = synchronized(lock) {
+        val voice = strings.getOrNull(index) ?: return@synchronized
+        if (id > 0 && voice.scoreSession == id && !voice.nativeGate && voice.scoreAtMs == atMs)
+            stopString(index)
+    }
+
+    fun stopScore() = synchronized(lock) {
+        cancel(session)
+        voices.forEach { if (it.scoreSession > 0) it.finished = true }
+        for (i in strings.indices) if ((strings[i]?.scoreSession ?: 0.0) > 0) strings[i] = null
+    }
+
+    fun park() = synchronized(lock) { anchored = false }
+
+    fun stopString(index: Int) = synchronized(lock) {
+        if (index in strings.indices) {
+            strings[index]?.fade()
+            strings[index] = null
+        }
+    }
+
+    fun playString(index: Int, voice: GuitarVoice) = synchronized(lock) {
+        if (index in strings.indices) {
+            strings[index]?.fade()
+            strings[index] = voice
+        }
+        play(voice)
+    }
 
     fun play(voice: GuitarVoice) = synchronized(lock) {
         voices.remove(voice)
@@ -26,15 +173,47 @@ internal class GuitarMix(val rate: Int) {
         lock.notifyAll()
     }
 
-    fun sounding() = synchronized(lock) { voices.isNotEmpty() }
+    fun sounding() = synchronized(lock) { voices.isNotEmpty() || events.isNotEmpty() || click != null }
 
     fun clear() = synchronized(lock) {
         voices.forEach { it.finished = true }
         voices.clear()
+        strings.fill(null)
+        click = null
+        cancel(session)
+        park()
     }
 
     fun render(output: ShortArray) = synchronized(lock) {
-        for (frame in 0 until output.size / 2) {
+        val blockEnd = rendered + output.size / 2
+        var offset = 0
+        while (rendered < blockEnd) {
+            val event = events.peek()
+            val clock = click
+            if (event != null && event.frame <= rendered) {
+                events.remove()
+                if (event.attack) playString(event.string, event.voice)
+                else if (strings[event.string] === event.voice) stopString(event.string)
+            } else if (clock != null && clock.nextFrame <= rendered) {
+                emitClick(clock)
+            } else {
+                val next = minOf(event?.frame ?: blockEnd, clock?.nextFrame ?: blockEnd, blockEnd)
+                val count = (next - rendered).toInt()
+                renderFrames(output, offset, offset + count)
+                rendered = next
+                offset += count
+            }
+        }
+        voices.removeAll { it.finished }
+        for (i in strings.indices) if (strings[i]?.finished == true) strings[i] = null
+    }
+
+    private fun renderFrames(output: ShortArray, start: Int, end: Int) {
+        if (voices.isEmpty()) {
+            output.fill(0, start * 2, end * 2)
+            return
+        }
+        for (frame in start until end) {
             var left = 0.0
             var right = 0.0
             for (voiceIndex in voices.indices) {
@@ -45,29 +224,32 @@ internal class GuitarMix(val rate: Int) {
                     voice.finished = true
                     continue
                 }
-                val next = minOf(at + 1, voice.frames - 1)
                 val fraction = voice.position - at
                 val gain = voice.gain * if (voice.fading) voice.fadeFrames.toDouble() / voice.fadeLength else 1.0
                 fun sample(channel: Int): Double {
                     val a = voice.pcm.getShort(44 + (at * voice.channels + channel) * 2).toDouble()
+                    if (fraction == 0.0) return a * gain
+                    val next = minOf(at + 1, voice.frames - 1)
                     val b = voice.pcm.getShort(44 + (next * voice.channels + channel) * 2).toDouble()
                     return (a + (b - a) * fraction) * gain
                 }
-                left += sample(0)
-                right += sample(voice.channels - 1)
-                voice.position += voice.rate.toDouble() / rate
+                val first = sample(0)
+                left += first
+                right += if (voice.channels == 1) first else sample(1)
+                voice.position += voice.step
                 if (voice.fading) voice.fadeFrames--
             }
             output[frame * 2] = left.toInt().coerceIn(-32768, 32767).toShort()
             output[frame * 2 + 1] = right.toInt().coerceIn(-32768, 32767).toShort()
         }
-        voices.removeAll { it.finished }
     }
 }
 
-internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray) {
+internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray, val scoreSession: Double = 0.0,
+                          val scoreAtMs: Double = -1.0) {
+    var nativeGate = scoreSession > 0
     val pcm: ByteBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    val rate: Int
+    val step: Double
     val channels: Int
     val frames: Int
     val fadeLength = maxOf(1, mix.rate * 16 / 1000)
@@ -79,22 +261,25 @@ internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray) {
 
     init {
         require(bytes.size > 44)
-        rate = pcm.getInt(24)
+        val sourceRate = pcm.getInt(24)
         channels = pcm.getShort(22).toInt()
-        require(rate in 8000..192000 && channels in listOf(1, 2) && pcm.getShort(34).toInt() == 16)
+        require(sourceRate in 8000..192000 && channels in 1..2 && pcm.getShort(34).toInt() == 16)
         require((bytes.size - 44) % (channels * 2) == 0)
         frames = (bytes.size - 44) / (channels * 2)
+        step = sourceRate.toDouble() / mix.rate
     }
 
     fun setVolume(volume: Float) = synchronized(mix.lock) { gain = volume.coerceIn(0f, 1f) }
     fun play() = mix.play(this)
+    fun playOnString(index: Int) = mix.playString(index, this)
     fun release() = synchronized(mix.lock) { finished = true }
     fun fade() = synchronized(mix.lock) { if (!fading) fadeFrames = fadeLength }
 }
 
 internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
     private val burst = requestedBurst.coerceIn(64, 4096)
-    private var bufferFrames = burst * 2
+    private var minimumFrames = burst * 2
+    private var bufferFrames = minimumFrames
     private val mix = GuitarMix(rate)
     @Volatile private var closed = false
     @Volatile private var track: AudioTrack? = null
@@ -112,6 +297,17 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
         return voice
     }
 
+    fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
+                   accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?) =
+        mix.startClick(samples, gains, beatMs, division, beats, accent, pulse, delayMs, impact)
+    fun stopClick() = mix.stopClick()
+
+    fun scheduleScoreNotes(id: Double, elapsed: Double, notes: List<GuitarScoreNote>) = mix.schedule(id, elapsed, notes)
+    fun cancelScoreNotes(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) = mix.cancel(id, keepAtMs)
+    fun releaseScoreString(id: Double, index: Int, atMs: Double) = mix.releaseScoreString(id, index, atMs)
+    fun stopScore() = mix.stopScore()
+    fun stopString(index: Int) = mix.stopString(index)
+
     private fun createTrack(): AudioTrack {
         val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         check(minimum > 0)
@@ -123,7 +319,10 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
             .apply { if (android.os.Build.VERSION.SDK_INT >= 26) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
             .build()
         try {
-            resizeBuffer(output)
+            val target = bufferFrames
+            resizeBuffer(output, burst * 2)
+            minimumFrames = bufferFrames // The device may enforce a larger floor.
+            if (target > minimumFrames) resizeBuffer(output, target)
             return output
         } catch (error: Exception) { output.release(); throw error }
     }
@@ -137,6 +336,10 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
     private fun pump() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val buffer = ShortArray(burst * 2)
+        val steadyWindow = rate * 3
+        var steadyFrames = 0
+        var recoveryWindow = steadyWindow
+        var reduced = false
         try {
             while (!closed) {
                 synchronized(mix.lock) {
@@ -164,6 +367,8 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                                 output.play()
                                 resizeBuffer(output)
                                 underruns = output.underrunCount
+                                steadyFrames = 0
+                                reduced = false
                                 recovered = true
                             } else {
                                 check(written > 0) { "Guitar output failed: $written" }
@@ -175,17 +380,35 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                         // returning ERROR_DEAD_OBJECT, resetting its effective size.
                         if (output.bufferSizeInFrames != bufferFrames) resizeBuffer(output)
                         val currentUnderruns = output.underrunCount
+                        val sounding = mix.sounding()
                         if (currentUnderruns > underruns) {
+                            if (reduced && steadyFrames < steadyWindow)
+                                recoveryWindow = minOf(rate * 60, recoveryWindow * 2)
+                            reduced = false
+                            steadyFrames = 0
                             resizeBuffer(output, minOf(output.bufferCapacityInFrames, bufferFrames + burst))
                             underruns = currentUnderruns
+                        } else if (sounding && steadyFrames < recoveryWindow) {
+                            steadyFrames += burst
                         }
-                        silentFrames = if (mix.sounding()) 0 else silentFrames + burst
+                        silentFrames = if (sounding) 0 else silentFrames + burst
                         // Drain the last audible block before parking the worker.
                         if (silentFrames > output.bufferSizeInFrames + burst) {
                             val idle = synchronized(mix.lock) {
                                 if (mix.sounding()) false else {
                                     output.pause()
                                     output.flush()
+                                    mix.park()
+                                    // Recover from a transient load spike one burst at a
+                                    // time, only after sustained clean audio and a fully
+                                    // drained output. Back off if that size underruns again.
+                                    if (bufferFrames > minimumFrames && steadyFrames >= recoveryWindow) {
+                                        val previous = bufferFrames
+                                        resizeBuffer(output, maxOf(minimumFrames, bufferFrames - burst))
+                                        reduced = bufferFrames < previous
+                                        if (!reduced) minimumFrames = bufferFrames
+                                        steadyFrames = 0
+                                    }
                                     true
                                 }
                             }

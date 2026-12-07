@@ -1,5 +1,4 @@
 import React, { Dispatch, SetStateAction, useEffect } from "react";
-import LinearGradient from "react-native-linear-gradient";
 import { LayoutChangeEvent, Pressable, StyleSheet, View } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
@@ -104,15 +103,6 @@ const Buttons = ({
         ];
   return (
     <View onLayout={onLayout} style={[styles.panel, compact && styles.compact]}>
-      <LinearGradient
-        pointerEvents="none"
-        colors={[
-          palette.playPanel.glassTop,
-          palette.playPanel.glassMiddle,
-          palette.playPanel.glassBottom
-        ]}
-        style={StyleSheet.absoluteFillObject}
-      />
       <View style={[styles.modes, compact && styles.compactModes]}>
         {(["guitar", "chromatic"] as const).map((instrument) => {
           const selected = instrument === selectedInstrument;
@@ -173,14 +163,16 @@ const Buttons = ({
               <MaterialCommunityIcons
                 name={control.icon}
                 size={16}
-                color={palette.playPanel.accent}
+                color={
+                  control.selected ? palette.gold.ink : palette.playPanel.accent
+                }
               />
               <Text
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.8}
                 maxFontSizeMultiplier={1.3}
-                style={styles.label}
+                style={[styles.label, control.selected && styles.selectedLabel]}
               >
                 {control.label}
               </Text>
@@ -190,7 +182,7 @@ const Buttons = ({
               adjustsFontSizeToFit
               minimumFontScale={0.8}
               maxFontSizeMultiplier={1.3}
-              style={styles.value}
+              style={[styles.value, control.selected && styles.selectedLabel]}
             >
               {control.value}
             </Text>
@@ -205,19 +197,15 @@ const styles = StyleSheet.create({
     marginHorizontal: 12,
     marginTop: 8,
     padding: 8,
-    gap: 8,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: palette.playPanel.edge,
-    overflow: "hidden"
+    gap: 8
   },
   compact: { flexDirection: "row", alignItems: "center" },
   modes: {
     flexDirection: "row",
     gap: 4,
     padding: 3,
-    borderRadius: 18,
-    backgroundColor: palette.playPanel.modeTrack
+    borderRadius: 20,
+    backgroundColor: palette.playPanel.background
   },
   compactModes: { flex: 1 },
   mode: {
@@ -251,13 +239,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     gap: 4,
     borderRadius: 16,
-    backgroundColor: palette.playPanel.control,
-    borderWidth: 1,
-    borderColor: palette.playPanel.divider
+    backgroundColor: palette.playPanel.background
   },
   activeControl: {
-    borderColor: palette.playPanel.accent,
-    backgroundColor: palette.playPanel.surface
+    backgroundColor: palette.playPanel.accent
   },
   controlTitle: {
     flexDirection: "row",
