@@ -56,7 +56,10 @@ jobs:
           if os.environ.get('DEVICE_PREVIEW') == 'true':
               assert os.environ.get('UPLOAD_TO_APP_STORE') != 'true'
           expected = os.environ.get('EXPECTED_SOURCE_COMMIT', '')
+          title = run.get('display_title', '')
+          isolated_prefix = 'Isolated FreeTune Dev '
           if expected:
+              assert title == isolated_prefix + expected, 'Archive request must identify the exact Dev source'
               assert os.environ['DEVICE_PREVIEW'] == 'true'
               assert os.environ['UPLOAD_TO_APP_STORE'] != 'true'
               assert re.fullmatch(r'[0-9a-f]{40}', expected)
@@ -65,6 +68,7 @@ jobs:
               ]))
               assert any(ref.get('ref', '').startswith('refs/heads/codex/') and ref['object']['sha'] == expected for ref in refs), 'Source must be a current codex branch head'
           else:
+              assert not title.startswith(isolated_prefix), 'Isolated Dev archives require an explicit source and preview export'
               expected = run['head_sha']
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('commit=' + expected + '\n')
