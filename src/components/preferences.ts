@@ -529,48 +529,58 @@ export async function loadPreferences() {
       const pause = checkpoint();
       if (pause) await pause;
     }
-  const rows = await getAllItems<{ key: string; value: string }>({
-    tableName: "settings",
-    filters: "key LIKE ?",
-    parameters: ["song:%"]
-  });
-  // The usual settings document fits in its first row. Keep later chunks
-  // indexed by number so rows can arrive in any order.
-  const pieces = new Map<string, string | Map<number, string>>();
-  for (const row of rows) {
-    const pause = checkpoint();
-    if (pause) await pause;
-    const match = /^song:(\d+):(\d+)$/.exec(row.key);
-    if (!match) continue;
-    const [, id, part] = match;
-    const index = Number(part);
-    const existing = pieces.get(id);
-    if (existing instanceof Map) existing.set(index, row.value);
-    else if (index === 0) pieces.set(id, row.value);
-    else {
-      const parts = new Map([[index, row.value]]);
-      if (existing !== undefined) parts.set(0, existing);
-      pieces.set(id, parts);
-    }
-  }
-  for (const [id, parts] of pieces) {
+  let songId: string | undefined;
+  const parts = new Map<number, string>();
+  const finishSong = () => {
+    if (songId === undefined) return;
     try {
-      const document =
-        typeof parts === "string"
-          ? parts
-          : Array.from({ length: parts.size }, (_, index) => {
-              const part = parts.get(index);
-              if (part === undefined) throw new Error("PreferenceReadFailed");
-              return part;
-            }).join("");
-      songs[id] = readSavedSong(JSON.parse(document));
+      const document = Array.from({ length: parts.size }, (_, index) => {
+        const part = parts.get(index);
+        if (part === undefined) throw new Error("PreferenceReadFailed");
+        return part;
+      }).join("");
+      songs[songId] = readSavedSong(JSON.parse(document));
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
     }
-    const pause = checkpoint();
-    if (pause) await pause;
-  }
+    parts.clear();
+  };
+  // A long library can contain thousands of score chunks. Bound each native
+  // query result and resume from its last key using the settings index.
+  const pageSize = 32;
+  const songKeys = "key LIKE ? AND key >= ? AND key < ?";
+  const songRange = ["song:%", "song:", "song;"];
+  let after: string | undefined;
+  do {
+    const rows = await getAllItems<{ key: string; value: string }>({
+      tableName: "settings",
+      filters: after ? `${songKeys} AND key > ?` : songKeys,
+      parameters: after ? [...songRange, after] : songRange,
+      orderBy: "key",
+      limit: pageSize
+    });
+    for (const row of rows) {
+      const pause = checkpoint();
+      if (pause) await pause;
+      const match = /^song:(\d+):(\d+)$/.exec(row.key);
+      if (!match) continue;
+      const [, id, part] = match;
+      // Ordered keys keep each song together, even across query boundaries.
+      // Numeric chunk order can differ from key order (for example 10 and 2).
+      if (songId !== undefined && id !== songId) {
+        finishSong();
+        const pause = checkpoint();
+        if (pause) await pause;
+      }
+      songId = id;
+      parts.set(Number(part), row.value);
+    }
+    after = rows.length === pageSize ? rows.at(-1)?.key : undefined;
+  } while (after);
+  finishSong();
+  const pauseAfterSongs = checkpoint();
+  if (pauseAfterSongs) await pauseAfterSongs;
   const state: Preferences = {
     songs,
     instrument: data.instrument === "chromatic" ? "chromatic" : "guitar",

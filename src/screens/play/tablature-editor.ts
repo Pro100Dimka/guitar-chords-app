@@ -8,6 +8,7 @@ import {
   TAB_TUNING,
   tabBarTicks,
   tabEventOffset,
+  sortedEmptyPositions,
   tabNoteDuration,
   roundTabTick,
   tabTickEnd,
@@ -349,6 +350,7 @@ export function copyTabBars(
   const ticks = tabBarTicks(tab);
   const start = first * ticks;
   const end = (last + 1) * ticks;
+  const empty = tab.emptyPositions && sortedEmptyPositions(tab.emptyPositions);
   return {
     ticks,
     ...(last > first ? { barCount: last - first + 1 } : {}),
@@ -358,8 +360,8 @@ export function copyTabBars(
         tabEventOffset(tab.chords, end)
       )
       .map((chord) => ({ ...chord, tick: roundTabTick(chord.tick - start) })),
-    emptyPositions: tab.emptyPositions
-      ?.filter(({ tick }) => tick >= start && tick < end)
+    emptyPositions: empty
+      ?.slice(tabEventOffset(empty, start), tabEventOffset(empty, end))
       .map((entry) => ({
         ...entry,
         tick: roundTabTick(entry.tick - start),

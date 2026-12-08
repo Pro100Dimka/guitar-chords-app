@@ -14,10 +14,10 @@ const WIDTH = PAGE_WIDTH - 2 * MARGIN;
 const HEIGHT = PAGE_HEIGHT - 2 * MARGIN;
 
 export type ScorePage = { svg: string; width: number; height: number };
-type ScoreSystem = { svg: string; height: number; top: number };
+type ScoreSystem = { id: string; height: number; top: number };
 type JpegPage = { bytes: Uint8Array; width: number; height: number };
 
-export function scorePages(tab: Tablature, title: string): ScorePage[] {
+export function prepareScorePages(tab: Tablature, title: string) {
   const encoding = require("@sinonjs/text-encoding") as Pick<
     typeof globalThis,
     "TextEncoder" | "TextDecoder"
@@ -28,58 +28,82 @@ export function scorePages(tab: Tablature, title: string): ScorePage[] {
   const alpha: typeof import("@coderline/alphatab") = require("@coderline/alphatab");
   const settings = new alpha.Settings();
   settings.core.engine = "svg";
-  settings.core.enableLazyLoading = false;
+  settings.core.enableLazyLoading = true;
   settings.display.staveProfile = alpha.StaveProfile.Score;
   settings.display.padding = [4, 12, 4, 8];
-  settings.notation.elements.set(alpha.NotationElement.TrackNames, false);
   const score = alpha.importer.ScoreLoader.loadScoreFromBytes(
     new TextEncoder().encode(tablatureMusicXml(tab, title)),
     settings
   );
+  settings.notation.elements.set(
+    alpha.NotationElement.TrackNames,
+    score.tracks.length > 1
+  );
   const renderer = new alpha.rendering.ScoreRenderer(settings);
+  const environment = alpha.Environment as {
+    webPlatform: typeof alpha.Environment.webPlatform;
+  };
   renderer.width = WIDTH;
   let failure: unknown;
+  let rendered: string | undefined;
   const systems: ScoreSystem[] = [];
   renderer.error.on((error) => {
     failure = error;
   });
-  renderer.partialRenderFinished.on((part) => {
-    if (typeof part.renderResult === "string" && part.height > 0)
-      systems.push({
-        svg: part.renderResult,
-        height: part.height,
-        top: part.y
-      });
+  renderer.partialLayoutFinished.on((part) => {
+    if (part.height > 0)
+      systems.push({ id: part.id, height: part.height, top: part.y });
   });
+  renderer.partialRenderFinished.on((part) => {
+    if (typeof part.renderResult === "string") rendered = part.renderResult;
+  });
+  const renderHeadless = (render: () => void) => {
+    const platform = environment.webPlatform;
+    // Hermes has no DOM canvas. Use alphaTab's headless SVG font metrics.
+    if (!("document" in globalThis))
+      environment.webPlatform = alpha.WebPlatform.NodeJs;
+    try {
+      render();
+      if (failure) throw failure;
+    } finally {
+      environment.webPlatform = platform;
+    }
+  };
   try {
-    renderer.renderScore(score, [0]);
-    if (failure || !systems.length)
-      throw failure ?? new Error("ScoreRenderError");
-  } finally {
+    renderHeadless(() =>
+      renderer.renderScore(
+        score,
+        score.tracks.map((_, index) => index)
+      )
+    );
+    if (!systems.length) throw new Error("ScoreRenderError");
+  } catch (error) {
     renderer.destroy();
+    throw error;
   }
 
   const fontSize = settings.display.resources.engravingSettings.musicFontSize;
-  const pages: ScorePage[] = [];
-  let body = "";
+  const pages: (() => ScorePage)[] = [];
+  let page: { id: string; y: number; scale: number }[] = [];
   let y = 0;
   let prevEnd = 0;
   const finish = () => {
-    pages.push({
+    const systems = page;
+    pages.push(() => ({
       width: PAGE_WIDTH,
       height: PAGE_HEIGHT,
-      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}"><rect width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}" fill="white"/><g transform="translate(${MARGIN} ${MARGIN})">${body}</g></svg>`
-    });
-    body = "";
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}"><rect width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}" fill="white"/><g transform="translate(${MARGIN} ${MARGIN})">${systems.map(renderSystem).join("")}</g></svg>`
+    }));
+    page = [];
     y = 0;
   };
-  for (const system of systems) {
-    const scale = Math.min(1, HEIGHT / system.height);
-    const height = system.height * scale;
-    const gap = Math.max(0, system.top - prevEnd);
-    if (y > 0 && y + gap + height > HEIGHT) finish();
-    if (y > 0) y += gap;
-    const notation = system.svg
+  const renderSystem = (system: (typeof page)[number]) => {
+    rendered = undefined;
+    renderHeadless(() => renderer.renderResult(system.id));
+    const svg = rendered as string | undefined;
+    rendered = undefined;
+    if (svg === undefined) throw new Error("ScoreRenderError");
+    const notation = svg
       .replace(/^<svg[^>]*>|<\/svg>$/g, "")
       // Skia's SVG renderer needs paths for alphaTab's CSS music font.
       .replace(
@@ -107,23 +131,34 @@ export function scorePages(tab: Tablature, title: string): ScorePage[] {
           return `${group}<g transform="scale(${scale} ${-scale})" fill="${fill}">${paths}</g>`;
         }
       );
-    body += `<g transform="translate(0 ${y}) scale(${scale})">${notation}</g>`;
+    return `<g transform="translate(0 ${system.y}) scale(${system.scale})">${notation}</g>`;
+  };
+  for (const system of systems) {
+    const scale = Math.min(1, HEIGHT / system.height);
+    const height = system.height * scale;
+    const gap = Math.max(0, system.top - prevEnd);
+    if (y > 0 && y + gap + height > HEIGHT) finish();
+    if (y > 0) y += gap;
+    page.push({ id: system.id, y, scale });
     y += height;
     prevEnd = system.top + system.height;
   }
-  if (body) finish();
-  return pages;
+  if (page.length) finish();
+  return { pages, dispose: () => renderer.destroy() };
 }
 
 /** Package score page images as a standard A4 PDF without a print dialog. */
-export function scorePdf(
-  images: readonly JpegPage[],
-  title: string
-): Uint8Array {
-  if (!images.length) throw new Error("ScoreRenderError");
+export async function writeScorePdf(
+  pageCount: number,
+  title: string,
+  renderPage: (index: number) => JpegPage | Promise<JpegPage>,
+  write: (bytes: Uint8Array) => Promise<void>
+) {
+  if (!pageCount) throw new Error("ScoreRenderError");
   const chunks: Uint8Array[] = [];
   const offsets = [0];
   let length = 0;
+  let buffered = 0;
   const append = (data: string | Uint8Array) => {
     const bytes =
       typeof data === "string"
@@ -131,6 +166,18 @@ export function scorePdf(
         : data;
     chunks.push(bytes);
     length += bytes.length;
+    buffered += bytes.length;
+  };
+  const flush = async () => {
+    const result = new Uint8Array(buffered);
+    let index = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, index);
+      index += chunk.length;
+    }
+    chunks.length = 0;
+    buffered = 0;
+    await write(result);
   };
   const object = (...parts: (string | Uint8Array)[]) => {
     const id = offsets.length;
@@ -141,14 +188,19 @@ export function scorePdf(
   };
   append("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
   object("<< /Type /Catalog /Pages 2 0 R >>");
-  const kids = images.map((_, i) => `${4 + i * 3} 0 R`).join(" ");
-  object(`<< /Type /Pages /Count ${images.length} /Kids [${kids}] >>`);
+  const kids = Array.from(
+    { length: pageCount },
+    (_, i) => `${4 + i * 3} 0 R`
+  ).join(" ");
+  object(`<< /Type /Pages /Count ${pageCount} /Kids [${kids}] >>`);
   const utf16 = title
     .split("")
     .map((value) => value.charCodeAt(0).toString(16).padStart(4, "0"))
     .join("");
   object(`<< /Title <FEFF${utf16}> >>`);
-  for (const { bytes, width, height } of images) {
+  await flush();
+  for (let page = 0; page < pageCount; page++) {
+    const { bytes, width, height } = await renderPage(page);
     const id = offsets.length;
     object(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /XObject << /Score ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`
@@ -160,6 +212,7 @@ export function scorePdf(
       bytes,
       "\nendstream"
     );
+    await flush();
   }
   const xref = length;
   append(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
@@ -168,11 +221,5 @@ export function scorePdf(
   append(
     `trailer\n<< /Size ${offsets.length} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref}\n%%EOF\n`
   );
-  const result = new Uint8Array(length);
-  let index = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, index);
-    index += chunk.length;
-  }
-  return result;
+  await flush();
 }

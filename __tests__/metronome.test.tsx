@@ -18,7 +18,9 @@ import {
 
 let mockFocused = true;
 beforeEach(() => {
-  jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
+  jest
+    .spyOn(AppState, "addEventListener")
+    .mockReturnValue({ remove: jest.fn() });
 });
 jest.mock("@react-navigation/native", () => ({
   useIsFocused: () => mockFocused
@@ -53,6 +55,39 @@ test.each(meters)(
     }
   }
 );
+
+test("backgrounding stops an active voice before React commits the stopped state", () => {
+  let background!: () => void;
+  jest
+    .mocked(AppState.addEventListener)
+    .mockImplementationOnce((_, handler) => {
+      background = () => handler("background");
+      return { remove: jest.fn() };
+    });
+  let transport!: ReturnType<typeof useMetronome>;
+  function Harness() {
+    transport = useMetronome(defaultMetronome);
+    return null;
+  }
+  let renderer!: Renderer.ReactTestRenderer;
+  try {
+    act(() => {
+      renderer = Renderer.create(<Harness />);
+    });
+    act(() => transport.setRunning(true));
+    const voice = jest.mocked(playMetronomePulse).mock.lastCall![3];
+    jest.mocked(stopMetronomeSounds).mockClear();
+    act(() => {
+      background();
+      expect(stopMetronomeSounds).toHaveBeenCalledWith(voice);
+    });
+    expect(transport.running).toBe(false);
+  } finally {
+    act(() => renderer.unmount());
+    jest.mocked(playMetronomePulse).mockClear();
+    jest.mocked(stopMetronomeSounds).mockClear();
+  }
+});
 
 test("keeps subdivisions on the beat clock and stops the old screen on blur", () => {
   jest.useFakeTimers();
@@ -214,7 +249,8 @@ test.each(["button", "background"] as const)(
     const prepare = jest.mocked(prepareStandaloneDrumLoop);
     const play = jest.mocked(playMetronomePulse);
     let background!: () => void;
-    const appState = jest.spyOn(AppState, "addEventListener")
+    const appState = jest
+      .spyOn(AppState, "addEventListener")
       .mockImplementation((_event, listener) => {
         background = () => listener("background");
         return { remove: jest.fn() };
@@ -263,6 +299,46 @@ test.each(["button", "background"] as const)(
     }
   }
 );
+
+test("switching to clicks discards a pending drum loop during playback", async () => {
+  jest.useFakeTimers();
+  const prepare = jest.mocked(prepareStandaloneDrumLoop);
+  const play = jest.mocked(playMetronomePulse);
+  let finish!: (value: string) => void;
+  prepare.mockImplementationOnce(
+    () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      })
+  );
+  play.mockClear();
+  let transport!: ReturnType<typeof useMetronome>;
+  let renderer!: Renderer.ReactTestRenderer;
+  function Harness({ drums }: { drums: boolean }) {
+    transport = useMetronome(
+      drums ? { ...defaultMetronome, sound: "drums" } : defaultMetronome
+    );
+    return null;
+  }
+  try {
+    await act(async () => {
+      renderer = Renderer.create(<Harness drums />);
+    });
+    await act(async () => transport.setRunning(true));
+    const drumSignal = prepare.mock.lastCall![3];
+    expect(play).not.toHaveBeenCalled();
+    await act(async () => renderer.update(<Harness drums={false} />));
+    expect(drumSignal.aborted).toBe(true);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play.mock.lastCall?.[0].sound).toBe(defaultMetronome.sound);
+    await act(async () => finish("stale drums"));
+    expect(play).toHaveBeenCalledTimes(1);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    prepare.mockReset();
+    jest.useRealTimers();
+  }
+});
 
 test("legacy drums warm the latest accent before playing the first beat", async () => {
   jest.useFakeTimers();

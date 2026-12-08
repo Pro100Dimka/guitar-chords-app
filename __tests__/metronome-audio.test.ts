@@ -263,7 +263,7 @@ test("starting drums at a score position preserves the phase of audio and drum l
       standard.subarray(44, split)
     ]);
     expect(Buffer.from(restarted.subarray(44)).equals(expected)).toBe(true);
-    expect(voice.onDrumHit).toHaveBeenCalledWith(3, "beat", 2);
+    expect(voice.onDrumHit.mock.calls).toEqual([[3, "beat", 2 | 4]]);
   } finally {
     stopMetronomeSounds(voice);
     performanceAudio.drumGrooveLoopSupported = false;

@@ -211,17 +211,18 @@ test("a restore waits for an already requested write to commit", async () => {
   await expect(reading).resolves.toEqual(canonical(draft()));
 });
 
-test("a complete large riff and Unicode title survive bounded chunk storage", async () => {
+test("a score at the bar and note limits survives bounded chunk storage", async () => {
   const tab = {
     ...emptyTablature(),
-    barCount: 128,
-    notes: Array.from({ length: 2048 }, (_, index) => ({
+    barCount: 256,
+    notes: Array.from({ length: 8192 }, (_, index) => ({
       string: index % 6,
       fret: index % 25,
-      tick: index * 6,
-      duration: 6
+      tick: index * 3,
+      duration: 3
     }))
   };
+  expect(normalizeTablature(tab)?.notes).toHaveLength(8192);
   const value: TablatureDraft = {
     version: 1,
     tab,

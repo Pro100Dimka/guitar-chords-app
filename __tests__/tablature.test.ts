@@ -10,6 +10,7 @@ import {
   tabBarTicks,
   tabBeatTicks,
   tabNoteEnd,
+  type TabNote,
   tablatureLength,
   tablatureText
 } from "../src/components/tablature";
@@ -24,7 +25,14 @@ test("score comparison skips shared notes when another track changes", () => {
     notes: [{ string: 0, fret: 0, tick: 0 }]
   };
   const score = { ...part, tracks: [part, part, part] };
-  const edited = { ...score, tracks: [part, part, { ...part, tempo: 120 }] };
+  const edited = {
+    ...score,
+    tracks: [
+      part,
+      part,
+      { ...part, beatUnit: 8 as const, notes: [...part.notes] }
+    ]
+  };
   const restored = JSON.parse(JSON.stringify(score));
   const stringify = jest.spyOn(JSON, "stringify");
   let equal: boolean;
@@ -38,6 +46,128 @@ test("score comparison skips shared notes when another track changes", () => {
   expect(equal).toBe(false);
   expect(calls).toBe(0);
   expect(sameTablature(score, restored)).toBe(true);
+});
+
+test("score comparison serializes only the amended section of a shared score", () => {
+  const original = {
+    ...emptyTablature(),
+    notes: Array.from({ length: 8192 }, (_, index) => ({
+      string: index % 6,
+      fret: index % 12,
+      tick: index * 3
+    }))
+  };
+  const notes = original.notes.slice();
+  notes[4096] = { ...notes[4096], fret: 24 };
+  const edited = { ...original, notes };
+  const restored = JSON.parse(JSON.stringify(edited));
+  const stringify = jest.spyOn(JSON, "stringify");
+  let sizes: number[];
+  let equal: boolean;
+  try {
+    equal = sameTablature(original, edited);
+    sizes = stringify.mock.calls
+      .map(([value]) => value)
+      .filter(Array.isArray)
+      .map((value) => value.length);
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(sizes).toEqual([1, 1]);
+  expect(equal).toBe(false);
+  expect(sameTablature(edited, restored)).toBe(true);
+});
+
+test("editing another part reuses validated primary notes until the tick bounds change", () => {
+  const chord = { string: 0, fret: 5, tick: 20000, duration: 24 };
+  const previous = normalizeTablature({
+    ...emptyTablature(),
+    notes: [chord],
+    rests: [{ tick: 0, duration: 24 }],
+    tracks: [emptyTablature()]
+  })!;
+  const edited = normalizeTablature(
+    {
+      ...previous,
+      tracks: [
+        { ...emptyTablature(), notes: [{ ...chord, tick: 24, fret: 7 }] }
+      ]
+    },
+    previous
+  )!;
+  expect(edited.notes).toBe(previous.notes);
+  expect(edited.rests).toBe(previous.rests);
+  expect(edited.tracks?.[0].notes[0]).toMatchObject({ tick: 24, fret: 7 });
+  expect(
+    normalizeTablature({ ...edited, beatsPerBar: 2 }, edited)
+  ).toBeUndefined();
+  expect(
+    normalizeTablature(
+      { ...edited, rests: [{ tick: chord.tick, duration: 24 }] },
+      edited
+    )
+  ).toBeUndefined();
+});
+
+test("editing an attack shares untouched notes without shortening the undo snapshot", () => {
+  const previous = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 0, fret: 2, tick: 0, duration: 24 },
+      { string: 1, fret: 4, tick: 0, duration: 48, techniques: ["vibrato"] }
+    ]
+  })!;
+  const edited = normalizeTablature(
+    {
+      ...previous,
+      notes: [...previous.notes, { string: 0, fret: 7, tick: 12, duration: 12 }]
+    },
+    previous
+  )!;
+  expect(edited.notes[0]).toMatchObject({ duration: 12 });
+  expect(edited.notes[1]).toBe(previous.notes[1]);
+  expect(previous.notes[0].duration).toBe(24);
+});
+
+test("length reuses normalized releases but still responds to meter and edits", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 2, tick: 84, duration: 12 }],
+    rests: [{ tick: 96, duration: 24 }]
+  })!;
+  const noteTick = jest.spyOn(
+    Object.defineProperty(tab.notes[0], "tick", {
+      get: () => 84,
+      configurable: true
+    }),
+    "tick",
+    "get"
+  );
+  expect(tablatureLength({ ...tab, tempo: 120 })).toBe(192);
+  expect(tablatureLength({ ...tab, tempo: 120, beatsPerBar: 3 })).toBe(144);
+  expect(noteTick).not.toHaveBeenCalled();
+  expect(
+    tablatureLength({
+      ...tab,
+      notes: [...tab.notes, { string: 0, fret: 2, tick: 192, duration: 24 }]
+    })
+  ).toBe(288);
+  noteTick.mockRestore();
+});
+
+test("changing the score tempo reuses untouched backing track events", () => {
+  const part = {
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 2, tick: 0, duration: 24 }],
+    rests: [{ tick: 24, duration: 24 }]
+  };
+  const original = normalizeTablature({ ...part, tracks: [part] })!;
+  const updated = normalizeTablature({ ...original, tempo: 121 }, original)!;
+  expect(updated.tracks?.[0]?.tempo).toBe(121);
+  expect(updated.tracks?.[0]?.notes).toBe(original.tracks?.[0]?.notes);
+  expect(updated.tracks?.[0]?.rests).toBe(original.tracks?.[0]?.rests);
+  expect(tablatureLength(updated)).toBe(tablatureLength(original));
+  expect(original.tracks?.[0]?.tempo).toBe(original.tempo);
 });
 
 test("extra parts extend the normalized score in the shared meter", () => {
@@ -295,6 +425,65 @@ test("ties and let-ring notes stop at the next physical attack or rest", () => {
   expect(tabNoteEnd(tied, tied.notes[0])).toBe(72);
   tied.rests = [{ tick: 60, duration: 12 }];
   expect(tabNoteEnd(tied, tied.notes[0])).toBe(60);
+});
+
+test("repeated let-ring calculations skip the other strings", () => {
+  const ringing: TabNote = {
+    string: 0,
+    fret: 3,
+    tick: 0,
+    duration: 24,
+    techniques: ["letRing"]
+  };
+  const next = { string: 0, fret: 5, tick: 4096, duration: 24 };
+  const notes = [
+    ringing,
+    ...Array.from({ length: 4095 }, (_, index) => ({
+      string: 1,
+      fret: 2,
+      tick: index + 1,
+      duration: 1
+    })),
+    next
+  ];
+  let reads = 0;
+  const tab = {
+    ...emptyTablature(),
+    notes: new Proxy(notes, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      }
+    })
+  };
+  expect(tabNoteEnd(tab, ringing)).toBe(next.tick);
+  reads = 0;
+  expect(tabNoteEnd(tab, ringing)).toBe(next.tick);
+  expect(reads).toBe(0);
+});
+
+test("let-ring jumps over attacks inside the written duration", () => {
+  const ringing: TabNote = {
+    string: 0,
+    fret: 3,
+    tick: 0,
+    duration: 96,
+    techniques: ["letRing"]
+  };
+  let tickReads = 0;
+  const overlapping = Array.from({ length: 95 }, (_, index) => ({
+    string: 0,
+    fret: 4,
+    get tick() {
+      tickReads++;
+      return index + 1;
+    },
+    duration: 1
+  }));
+  const next = { string: 0, fret: 5, tick: 96, duration: 24 };
+  const tab = { ...emptyTablature(), notes: [ringing, ...overlapping, next] };
+  expect(tabNoteEnd(tab, ringing)).toBe(96);
+  expect(tickReads).toBeLessThan(12);
 });
 
 test("fractional quintuplet releases touch rests and tied attacks exactly", () => {

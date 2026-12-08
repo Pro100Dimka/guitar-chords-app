@@ -15,6 +15,7 @@ jest.mock("../src/components/support", () => ({
   useSupport: { setState: jest.fn() }
 }));
 import React from "react";
+import { execFileSync } from "node:child_process";
 import Renderer, { act } from "react-test-renderer";
 import { Alert } from "react-native";
 import Settings from "../src/screens/settings";
@@ -929,7 +930,7 @@ test("song chunks load even when the global experience row is absent", async () 
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.filters === "key LIKE ?"
+      query.parameters?.[0] === "song:%"
         ? [{ key: "song:17:0", value: JSON.stringify({ tempo: 123, capo: 3 }) }]
         : []
     );
@@ -938,6 +939,71 @@ test("song chunks load even when the global experience row is absent", async () 
     tempo: 123,
     capo: 3
   });
+});
+
+test("startup reads song preferences in bounded pages and joins split documents", async () => {
+  const rows = [
+    { key: "experience", value: '{"instrument":"chromatic"}' },
+    { key: "SONG:999:0", value: "invalid" },
+    { key: "song;999:0", value: "invalid" },
+    ...Array.from({ length: 31 }, (_, index) => ({
+      key: `song:${100 + index}:0`,
+      value: "{}"
+    })),
+    { key: "song:200:0", value: '{"tempo":' },
+    { key: "song:200:1", value: '123}' }
+  ];
+  const { default: readItems } = jest.requireActual(
+    "../src/components/database/crud/get-all-items"
+  );
+  jest.mocked(getAllItems).mockImplementation(readItems);
+  const executeSql: SQLTransaction["executeSql"] = jest.fn(
+    (sql, parameters, success) => {
+      const result = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            "--disable-warning=ExperimentalWarning",
+            "-e",
+            `const { DatabaseSync } = require('node:sqlite');
+            const db = new DatabaseSync(':memory:');
+            db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+            const insert = db.prepare('INSERT INTO settings VALUES (?, ?)');
+            const [rows, sql, parameters] = JSON.parse(process.argv[1]);
+            for (const row of rows) insert.run(row.key, row.value);
+            process.stdout.write(JSON.stringify(db.prepare(sql).all(...parameters)));`,
+            JSON.stringify([rows, sql, parameters])
+          ],
+          { encoding: "utf8" }
+        )
+      );
+      success?.(tx, {
+        rows: { length: result.length, item: (index) => result[index] },
+        rowsAffected: 0,
+        insertId: 0
+      });
+    }
+  );
+  const tx: SQLTransaction = { executeSql };
+  jest.mocked(db.transaction).mockImplementation((body, _, success) => {
+    body(tx);
+    success?.();
+  });
+  await loadPreferences();
+  expect(
+    jest.mocked(executeSql).mock.calls
+      .filter(([, parameters]) => parameters?.[0] === "song:%")
+      .map(([sql, parameters]) => [
+        sql.endsWith("LIMIT 32 OFFSET 0"),
+        parameters
+      ])
+  ).toEqual([
+    [true, ["song:%", "song:", "song;"]],
+    [true, ["song:%", "song:", "song;", "song:200:0"]]
+  ]);
+  expect(usePreferences.getState().instrument).toBe("chromatic");
+  expect(Object.keys(usePreferences.getState().songs)).toHaveLength(32);
+  expect(usePreferences.getState().songs[200].tempo).toBe(123);
 });
 
 test("preference flushes serialize pending transactions and save the latest revision", () => {
@@ -1737,11 +1803,14 @@ test("cancellation interrupts CPU validation before the next file chunk", async 
 
 test("startup reassembles out-of-order chunks and rejects a missing part without replacing the store", async () => {
   const rows = [
-    { key: "song:9:2", value: ',"favorite":true}' },
     { key: "song:12:0", value: '{"tempo":97}' },
     { key: "song:9:0", value: '{"tempo":' },
-    { key: "song:9:1", value: "134" }
-  ];
+    ...Array.from({ length: 10 }, (_, i) => ({
+      key: `song:9:${i + 1}`,
+      value: i === 0 ? "134" : " "
+    })),
+    { key: "song:9:11", value: ',"favorite":true}' }
+  ].sort((a, b) => (a.key < b.key ? -1 : 1));
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
@@ -1751,7 +1820,7 @@ test("startup reassembles out-of-order chunks and rejects a missing part without
   const songs = usePreferences.getState().songs;
   expect(songs[9]).toMatchObject({ tempo: 134, favorite: true });
   expect(songs[12].tempo).toBe(97);
-  rows.pop();
+  rows.splice(rows.findIndex(({ key }) => key === "song:9:1"), 1);
   await expect(loadPreferences()).rejects.toThrow("PreferenceReadFailed");
   expect(usePreferences.getState().songs).toBe(songs);
   expect(usePreferences.getState().saveError).toBe(true);
@@ -1764,11 +1833,15 @@ test("large startup preference loads yield without publishing a partial library"
   const rows = Array.from({ length: 64 }, (_, index) => ({
     key: `song:${index + 1}:0`,
     value: JSON.stringify({ tempo: 92, capo: index % 12 })
-  }));
+  })).sort((a, b) => (a.key < b.key ? -1 : 1));
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%" ? rows : []
+      query.parameters?.[0] === "song:%"
+        ? rows
+            .filter(({ key }) => key > String(query.parameters?.[3] ?? ""))
+            .slice(0, query.limit)
+        : []
     );
   const changed = jest.fn();
   const unsubscribe = usePreferences.subscribe(changed);

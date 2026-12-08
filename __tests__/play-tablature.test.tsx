@@ -852,6 +852,43 @@ function stringEvent(position: number) {
   };
 }
 
+test("a delayed recorded stroke cannot overtake the next audible stroke", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(2));
+  const prepare = jest.mocked(performanceAudio.prepareFingering);
+  const previous = prepare.getMockImplementation();
+  let finishDown!: (ready: boolean) => void;
+  const downProbe = new Promise<boolean>((resolve) => {
+    finishDown = resolve;
+  });
+  prepare.mockImplementation((key, wave, signal, urgent) =>
+    key === "live-brush:Am:down" && wave === ""
+      ? downProbe
+      : (previous?.(key, wave, signal, urgent) ?? Promise.resolve(true))
+  );
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  try {
+    await act(async () => {
+      mockDown(stringEvent(0.5), manager);
+      mockMove(stringEvent(2.35), manager);
+      mockUp(stringEvent(5.35), manager);
+    });
+    expect(attacks).not.toHaveBeenCalled();
+    await act(async () => {
+      mockDown(stringEvent(5.4), manager);
+      mockMove(stringEvent(3.65), manager);
+      mockUp(stringEvent(0.65), manager);
+    });
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual(["live-brush:Am:up"]);
+    await act(async () => finishDown(true));
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual(["live-brush:Am:up"]);
+  } finally {
+    prepare.mockReset();
+    if (previous) prepare.mockImplementation(previous);
+  }
+});
+
 test("a cold string uses finger contact to prepare silently before its actual release", async () => {
   jest.mocked(warmGuitar).mockImplementation(
     (_notes, _a, _signal, index) =>
@@ -1633,9 +1670,11 @@ test("backgrounding cancels the shared count-in, releases the display and does n
   await act(async () => transport().play());
   expect(transport().status).toBe("countingIn");
   expect(performanceAudio.metronomeBeat).toHaveBeenCalled();
-  await act(async () =>
-    listeners.forEach((listener) => listener("background"))
-  );
+  jest.mocked(performanceAudio.stopGuitarString).mockClear();
+  await act(async () => {
+    listeners.forEach((listener) => listener("background"));
+    expect(performanceAudio.stopGuitarString).toHaveBeenCalled();
+  });
   expect(transport().status).toBe("idle");
   expect(screen!.root.findByType(TablaturePractice).props.active).toBe(false);
   expect(MicrophoneStream.setKeepAwake).toHaveBeenLastCalledWith(
@@ -2582,6 +2621,7 @@ test("a vertical swipe on the tempo wheel does not open the tempo picker", async
 test("value-wheel drags reuse the static artwork while the displayed value changes", async () => {
   const { ValueWheel } = require("../src/components/value-wheel");
   const { SvgXml } = require("react-native-svg");
+  const change = jest.fn();
   await act(async () => {
     screen = Renderer.create(
       <ValueWheel
@@ -2589,7 +2629,7 @@ test("value-wheel drags reuse the static artwork while the displayed value chang
         label="Tempo"
         min={40}
         max={200}
-        onChange={jest.fn()}
+        onChange={change}
       />
     );
   });
@@ -2605,6 +2645,16 @@ test("value-wheel drags reuse the static artwork while the displayed value chang
       .accessibilityValue.now
   ).toBe(85);
   expect(artwork() === previous).toBe(true);
+  await act(async () => {
+    for (let offset = 300; offset <= 350; offset++)
+      gesture.handlers.onUpdate({ translationX: -offset });
+  });
+  expect(change).not.toHaveBeenCalled();
+  await act(async () => {
+    gesture.handlers.onEnd({ translationX: -350 }, true);
+    gesture.handlers.onFinalize();
+  });
+  expect(change.mock.calls).toEqual([[200]]);
 });
 
 test("the Play transport adjusts tempo and always loops after the last measure", async () => {

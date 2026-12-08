@@ -53,6 +53,12 @@ export function recordedGuitarScore(
   if (record(raw) && Array.isArray(raw.guitarParts)) {
     const sources = raw.guitarParts;
     if (sources.length >= 2 && sources.length <= TAB_MAX_TRACKS) {
+      const picking = accompaniment && {
+        ...accompaniment,
+        sections: accompaniment.sections.filter(
+          ({ kind }) => kind === "picking"
+        )
+      };
       const parts = sources.flatMap((source) => {
         if (
           !record(source) ||
@@ -61,13 +67,11 @@ export function recordedGuitarScore(
         )
           return [];
         const part = recordedGuitarTablature(
-          {
-            tempo: raw.tempo,
-            noteEvents: source.noteEvents,
-            noteEventsVersion: source.noteEventsVersion,
-            noteEventsTruncated: source.noteEventsTruncated
-          },
-          duration
+          { ...source, tempo: raw.tempo },
+          duration,
+          [],
+          picking,
+          { isolatedPart: true }
         );
         return part ? [part] : [];
       });
@@ -110,7 +114,8 @@ export function recordedGuitarTablature(
   raw: unknown,
   duration: number,
   segments: readonly ChordSegment[] = [],
-  accompaniment?: SongAccompaniment
+  accompaniment?: SongAccompaniment,
+  { isolatedPart = false }: { isolatedPart?: boolean } = {}
 ) {
   if (!record(raw)) return;
   const tempo =
@@ -218,7 +223,8 @@ export function recordedGuitarTablature(
   if (
     Array.isArray(transients) &&
     transients.length <= 15000 &&
-    accompaniment
+    accompaniment &&
+    !isolatedPart
   ) {
     replaceStrumRuns(
       events,
@@ -261,7 +267,7 @@ export function recordedGuitarTablature(
         ? [{ ...note, duration: roundTabTick(end - tick) }]
         : [];
     });
-    for (const choice of placeTabAttack(attack, tick, active)) {
+    for (const choice of placeTabAttack(attack, tick, active, isolatedPart)) {
       const previous = active[choice.string];
       if (previous?.duration && previous.tick + previous.duration > tick)
         previous.duration = roundTabTick(tick - previous.tick);
@@ -273,7 +279,7 @@ export function recordedGuitarTablature(
   }
 
   if (!notes.length) return;
-  const offset = accompaniment ? openingScoreOffset(notes) : 0;
+  const offset = accompaniment && !isolatedPart ? openingScoreOffset(notes) : 0;
   if (accompaniment && filteredTransients.length && sideTransients.length)
     addMutedPickingStrokes(
       notes,
@@ -909,7 +915,8 @@ function assignMelodyPositions(events: DetectedPitch[]) {
 function placeTabAttack(
   attack: readonly { midi: number; string?: number; duration: number }[],
   tick: number,
-  active: readonly (TabNote | undefined)[]
+  active: readonly (TabNote | undefined)[],
+  isolatedPart: boolean
 ) {
   type Placement = { notes: TabNote[]; fixed: number; cost: number };
   const better = (a: Placement, b: Placement) =>
@@ -918,6 +925,20 @@ function placeTabAttack(
       (a.notes.length > b.notes.length ||
         (a.notes.length === b.notes.length && a.cost < b.cost)));
   const empty: Placement = { notes: [], fixed: 0, cost: 0 };
+  const recentFrets = isolatedPart
+    ? active
+        .flatMap((note) =>
+          note && note.fret > 0 && tick - note.tick <= 2 * TAB_TICKS_PER_BEAT
+            ? [note.fret]
+            : []
+        )
+        .sort((a, b) => a - b)
+    : [];
+  // A single fretted note is weak evidence of a hand position.
+  const hand =
+    recentFrets.length >= 2
+      ? recentFrets[Math.floor((recentFrets.length - 1) / 2)]
+      : undefined;
   let placements = new Map([[0, empty]]);
   // A six-bit mask makes the assignment joint while bounding it to 64 states.
   for (const note of attack) {
@@ -934,7 +955,11 @@ function placeTabAttack(
       const remaining = previous
         ? Math.max(0, previous.tick + (previous.duration ?? 0) - tick)
         : 0;
-      const cost = fret + Math.min(12, remaining) * 2;
+      const shift =
+        hand === undefined || fret === 0
+          ? 0
+          : 3 * Math.max(0, Math.abs(hand - fret) - 1);
+      const cost = fret + Math.min(12, remaining) * 2 + shift;
       const bit = 1 << string;
       for (const [mask, placement] of placements) {
         if (mask & bit) continue;

@@ -66,6 +66,7 @@ export function ValueWheel({
   };
   const { gesture, identity } = useMemo(() => {
     const identity = {};
+    let displayed: number | null = null;
     const valueAt = (translation: number) => {
       const distance = Math.abs(translation);
       const steps = Math.floor(distance / 5 + Math.max(0, distance - 30) / 3);
@@ -81,11 +82,16 @@ export function ValueWheel({
       .onStart(() => {
         if (committedGesture.current !== identity) return;
         initial.current = current.current.committed;
+        displayed = initial.current;
         swiped.current = true;
       })
       .onUpdate(({ translationX }) => {
-        if (committedGesture.current === identity && !current.current.disabled)
-          setPreview(valueAt(translationX));
+        if (committedGesture.current !== identity || current.current.disabled)
+          return;
+        const next = valueAt(translationX);
+        if (next === displayed) return;
+        displayed = next;
+        setPreview(next);
       })
       .onEnd(({ translationX }, success) => {
         if (
@@ -99,7 +105,9 @@ export function ValueWheel({
           current.current.onChange(next);
       })
       .onFinalize(() => {
-        if (committedGesture.current === identity) setPreview(null);
+        if (committedGesture.current !== identity) return;
+        displayed = null;
+        setPreview(null);
       });
     return { gesture: pan, identity };
   }, [disabled]);

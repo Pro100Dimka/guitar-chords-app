@@ -66,6 +66,7 @@ import {
 import { performanceAudio } from "../../components/performance-audio";
 import {
   startFreePlayMetronome,
+  stopMetronomeSounds,
   type MetronomeVoice
 } from "../../components/metronome-audio";
 import {
@@ -755,11 +756,17 @@ export default function PlayGuitar() {
 
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
-      foregroundAudio.current = state === "active";
-      setForeground(foregroundAudio.current);
+      const next = state === "active";
+      const leaving = foregroundAudio.current && !next;
+      foregroundAudio.current = next;
+      if (leaving && focused) {
+        stopMetronomeSounds(metronomeVoice);
+        stopBacking();
+      }
+      setForeground(next);
     });
     return () => listener.remove();
-  }, []);
+  }, [focused, metronomeVoice, stopBacking]);
   useEffect(() => {
     if (!active) {
       setZoomAdjusting(false);

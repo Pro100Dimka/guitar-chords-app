@@ -1,0 +1,40 @@
+diff --git a/node_modules/@react-navigation/native/lib/module/createStaticNavigation.js b/node_modules/@react-navigation/native/lib/module/createStaticNavigation.js
+index 61f1628..8af4638 100644
+--- a/node_modules/@react-navigation/native/lib/module/createStaticNavigation.js
++++ b/node_modules/@react-navigation/native/lib/module/createStaticNavigation.js
+@@ -1,6 +1,6 @@
+ "use strict";
+ 
+-import { createComponentForStaticNavigation, createPathConfigForStaticNavigation } from '@react-navigation/core';
++import { createPathConfigForStaticNavigation } from '@react-navigation/core';
+ import * as React from 'react';
+ import { NavigationContainer } from "./NavigationContainer.js";
+ import { jsx as _jsx } from "react/jsx-runtime";
+@@ -12,7 +12,7 @@ import { jsx as _jsx } from "react/jsx-runtime";
+  * @returns Navigation component to use in your app.
+  */
+ export function createStaticNavigation(tree) {
+-  const Component = createComponentForStaticNavigation(tree, 'RootNavigator');
++  const Component = tree.getComponent();
+   function Navigation({
+     linking,
+     ...rest
+diff --git a/node_modules/@react-navigation/native/src/createStaticNavigation.tsx b/node_modules/@react-navigation/native/src/createStaticNavigation.tsx
+index de88443..72fa788 100644
+--- a/node_modules/@react-navigation/native/src/createStaticNavigation.tsx
++++ b/node_modules/@react-navigation/native/src/createStaticNavigation.tsx
+@@ -1,5 +1,4 @@
+ import {
+-  createComponentForStaticNavigation,
+   createPathConfigForStaticNavigation,
+   type NavigationContainerRef,
+   type ParamListBase,
+@@ -45,7 +44,7 @@ type Props = Omit<
+  * @returns Navigation component to use in your app.
+  */
+ export function createStaticNavigation(tree: StaticNavigation<any, any, any>) {
+-  const Component = createComponentForStaticNavigation(tree, 'RootNavigator');
++  const Component = tree.getComponent();
+ 
+   function Navigation(
+     { linking, ...rest }: Props,

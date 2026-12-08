@@ -41,6 +41,7 @@ import {
   TAB_TUNING,
   tabBarTicks,
   tabEventOffset,
+  sortedEmptyPositions,
   tabBeatTicks,
   tabNoteDuration,
   tabNoteSymbols,
@@ -55,7 +56,7 @@ import {
 } from "../../components/tablature";
 import {
   indexStaffRows,
-  sortedEmptyPositions,
+  sameStaffRowInputs,
   staffNotes,
   staffRests,
   type StaffRow
@@ -935,6 +936,7 @@ function StaffPlayhead({
   height,
   bar,
   onGrab,
+  onTap,
   onMove,
   onRelease
 }: {
@@ -951,6 +953,7 @@ function StaffPlayhead({
   height: number;
   bar: number;
   onGrab?: (tick: number, y: number) => void;
+  onTap?: (x: number, y: number) => void;
   onMove: (x: number, y: number) => void;
   onRelease: () => void;
 }) {
@@ -1030,6 +1033,15 @@ function StaffPlayhead({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("TabMoveCursor")}
+            onPress={
+              onTap
+                ? ({ nativeEvent }) =>
+                    onTap(
+                      x - 11 + nativeEvent.locationX,
+                      top - 14 + nativeEvent.locationY
+                    )
+                : undefined
+            }
             onLongPress={(event) =>
               onGrab(readPlayback?.() ?? tick, event.nativeEvent.pageY)
             }
@@ -1139,6 +1151,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   onRange,
   onMeter,
   onBarLongPress,
+  choosingBarRange = false,
   onNoteLongPress,
   onCursorMove,
   fromTick,
@@ -1178,6 +1191,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   ) => void;
   onMeter?: () => void;
   onBarLongPress?: (bar: number, point?: { x: number; y: number }) => void;
+  choosingBarRange?: boolean;
   onNoteLongPress?: (note: TabNote, point?: { x: number; y: number }) => void;
   onCursorMove?: (cell: Selection) => void;
   fromTick?: number;
@@ -1638,8 +1652,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
     let closestDistance = Infinity;
     if (notation && !inStrings) {
       for (const head of noteHeads.current) {
-        const dx = (x - head.x) / (7 * rhythmScale);
-        const dy = (y - barLineTop - head.y) / (6 * rhythmScale);
+        const dx = (x - head.x) / ((notesOnly ? 12 : 7) * rhythmScale);
+        const dy =
+          (y - barLineTop - head.y) / ((notesOnly ? 10 : 6) * rhythmScale);
         const distance = dx * dx + dy * dy;
         if (distance <= 1 && distance < closestDistance) {
           closest = head.note;
@@ -2478,13 +2493,23 @@ const TablatureStaff = React.memo(function TablatureStaff({
             <Pressable
               accessible={false}
               testID={`tab-column-target-${bar}`}
-              onPress={({ nativeEvent }) =>
-                pressStaff(
-                  nativeEvent.locationX,
-                  nativeEvent.locationY + barLineTop
-                )
-              }
+              onPress={(event) => {
+                const { locationX, locationY } = event.nativeEvent;
+                if (choosingBarRange) {
+                  onBarLongPress?.(
+                    Math.floor(tickAtX(locationX) / barTicks),
+                    touchPoint(event)
+                  );
+                } else pressStaff(locationX, locationY + barLineTop);
+              }}
               onLongPress={(event) => {
+                if (choosingBarRange) {
+                  onBarLongPress?.(
+                    Math.floor(tickAtX(event.nativeEvent.locationX) / barTicks),
+                    touchPoint(event)
+                  );
+                  return;
+                }
                 const target = targetAt(
                   event.nativeEvent.locationX,
                   event.nativeEvent.locationY + barLineTop
@@ -2519,6 +2544,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               }}
               style={[
                 styles.columnTarget,
+                choosingBarRange && styles.barRangeTarget,
                 {
                   top: barLineTop,
                   height:
@@ -2530,7 +2556,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               ]}
             />
           )}
-          {selectedRange && onRange && !disabled && (
+          {selectedRange && onRange && !disabled && !choosingBarRange && (
             <View
               pointerEvents="box-none"
               style={StyleSheet.absoluteFillObject}
@@ -2614,12 +2640,20 @@ const TablatureStaff = React.memo(function TablatureStaff({
               }
               bar={bar}
               onGrab={
-                onCursorMove && !disabled
+                onCursorMove && !disabled && !choosingBarRange
                   ? (tick, y) => {
                       cursorDrag.current = {
                         cell: selected ?? { string: 5, tick },
                         y
                       };
+                    }
+                  : undefined
+              }
+              onTap={
+                notation
+                  ? (x, y) => {
+                      const note = targetAt(x, y).note;
+                      if (note) pressNote(note);
                     }
                   : undefined
               }
@@ -2811,7 +2845,15 @@ export function TablaturePanel({
     useState<(typeof scoreModes)[number]["key"]>("combined");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(false);
-  const exportInFlight = useRef(false);
+  const exportInFlight = useRef<AbortController | null>(null);
+  const exportSurface = !visible
+    ? null
+    : full
+      ? "full"
+      : expanded
+        ? "inline"
+        : null;
+  useEffect(() => () => exportInFlight.current?.abort(), [exportSurface]);
   const [repeatStart, setRepeatStart] = useState<number | null>(null);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ top: 0, right: 12 });
@@ -2848,11 +2890,15 @@ export function TablaturePanel({
   });
   const editorList = useRef<VirtualizedList<StaffRow>>(null);
   const getEditorList = useCallback(() => editorList.current, []);
+  const getEditorRowCount = useCallback(() => {
+    const listProps = editorList.current?.props;
+    return listProps?.getItemCount?.(listProps.data) ?? 0;
+  }, []);
   const {
     scroll: jumpToRow,
     cancel: cancelRowJump,
     onScrollToIndexFailed
-  } = useListJump(getEditorList);
+  } = useListJump(getEditorList, getEditorRowCount);
   const manualScrollUntil = useRef(0);
   const [recentFrets, setRecentFrets] = useState<number[]>([]);
   const [meterChoice, setMeterChoice] = useState<[number, 2 | 4 | 8]>([
@@ -2884,7 +2930,9 @@ export function TablaturePanel({
   useEffect(() => {
     if (readOnly || (selectedBar !== null && selectedBar >= bars))
       setSelectedBar(null);
-  }, [readOnly, selectedBar, bars]);
+    if (readOnly || (barRangeAnchor !== null && barRangeAnchor >= bars))
+      setBarRangeAnchor(null);
+  }, [readOnly, selectedBar, barRangeAnchor, bars]);
   const { preview, cancelPreview, primePreview } = useTablaturePreview(
     visible && !readOnly && (full || expanded),
     tab.tempo,
@@ -2921,11 +2969,16 @@ export function TablaturePanel({
     );
   }, [tab.notes, selection]);
   const selected = fingeringNotes.find((note) => sameNote(selection, note));
-  const selectedRest = selected
-    ? undefined
-    : tab.rests?.find(
-        (rest) => rest.tick === (restSelection ?? selection?.tick)
-      );
+  const restTick = restSelection ?? selection?.tick;
+  const rests = tab.rests;
+  const restAtCursor =
+    !selected && rests && restTick !== undefined
+      ? rests[tabEventOffset(rests, restTick)]
+      : undefined;
+  const selectedRest =
+    restAtCursor?.tick === restTick ? restAtCursor : undefined;
+  const selectedRestEnd =
+    selectedRest && tabTickEnd(selectedRest.tick, selectedRest.duration);
   const cursor = selection ?? {
     string: 5,
     tick: restSelection ?? bar * barTicks
@@ -3617,14 +3670,10 @@ export function TablaturePanel({
     >();
     return (index: number, part: Tablature) => {
       const cached = rowsByTrack.get(index);
-      if (
-        cached &&
-        cached.part.notes === part.notes &&
-        cached.part.rests === part.rests &&
-        cached.part.emptyPositions === part.emptyPositions &&
-        tabBarTicks(cached.part) === tabBarTicks(part)
-      )
+      if (cached && sameStaffRowInputs(cached.part, part)) {
+        cached.part = part;
         return cached.rows;
+      }
       const rows = indexStaffRows(part, width, grid, length);
       rowsByTrack.set(index, { part, rows });
       return rows;
@@ -3709,26 +3758,25 @@ export function TablaturePanel({
         format === "pdf"
           ? t("TabExportScore").replace("MusicXML", "PDF")
           : "MusicXML",
-      disabled:
-        !(format === "pdf" ? hasEvents : scoreHasEvents) ||
-        controlsLocked ||
-        exporting,
+      disabled: !scoreHasEvents || controlsLocked || exporting,
       onPress: async () => {
         if (exportInFlight.current) return;
-        exportInFlight.current = true;
+        const controller = new AbortController();
+        exportInFlight.current = controller;
         setActionsMenuOpen(false);
         setExportError(false);
         setExporting(true);
         try {
           await saveTablatureScore(
-            format === "musicxml" ? score : tab,
+            score,
             title || t("TabTitle"),
-            format
+            format,
+            controller.signal
           );
         } catch {
-          setExportError(true);
+          if (!controller.signal.aborted) setExportError(true);
         } finally {
-          exportInFlight.current = false;
+          exportInFlight.current = null;
           setExporting(false);
         }
       }
@@ -4746,6 +4794,15 @@ export function TablaturePanel({
               notes={fingeringNotes}
               selectedString={selection?.string}
               tuning={tab.tuning}
+              playingTab={status === "playing" ? tab : undefined}
+              positionSource={
+                status === "playing" ? transport.positionSource : undefined
+              }
+              tick={
+                status === "playing" && !transport.positionSource
+                  ? transport.tick
+                  : 0
+              }
             />
             <View style={styles.entryWorkspace}>
               <VirtualizedList<StaffRow>
@@ -4825,7 +4882,15 @@ export function TablaturePanel({
                         ? selection
                         : null
                     }
-                    selectedRest={moving ? null : restSelection}
+                    selectedRest={
+                      !moving &&
+                      restSelection !== null &&
+                      restSelection < item.end &&
+                      selectedRestEnd !== undefined &&
+                      selectedRestEnd > item.start
+                        ? restSelection
+                        : null
+                    }
                     grid={grid}
                     disabled={readOnly}
                     onNote={rowNote}
@@ -4834,6 +4899,7 @@ export function TablaturePanel({
                     selectedRange={editorRange}
                     onRange={rowRange}
                     onBarLongPress={rowBarActions}
+                    choosingBarRange={barRangeAnchor !== null}
                     onMeter={rowMeter}
                     onNoteLongPress={rowNoteMenu}
                     onCursorMove={rowCursor}
@@ -5179,6 +5245,7 @@ const styles = StyleSheet.create({
   },
   selectedScoreModeLabel: { color: palette.gold.ink },
   columnTarget: { position: "absolute", left: 0, right: 0 },
+  barRangeTarget: { zIndex: 2 },
   rangeHandle: {
     position: "absolute",
     width: 36,

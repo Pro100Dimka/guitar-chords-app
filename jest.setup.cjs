@@ -31,9 +31,11 @@ jest.mock("@bam.tech/react-native-image-resizer", () => ({
 jest.mock("react-native-file-access", () => ({
   Dirs: { CacheDir: "E:/CodexTemp/guitar-release" },
   FileSystem: {
+    mkdir: jest.fn(),
     fetchManaged: jest.fn(),
     readFile: jest.fn(),
     writeFile: jest.fn(),
+    appendFile: jest.fn(),
     stat: jest.fn(),
     unlink: jest.fn()
   }

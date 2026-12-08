@@ -92,7 +92,10 @@ export function useMetronome(settings: MetronomeSettings) {
 
   useEffect(() => {
     const stop = () => {
-      activeRun.current?.abort();
+      if (activeRun.current) {
+        activeRun.current.abort();
+        stopMetronomeSounds(voice);
+      }
       setRunning(false);
     };
     const subscription = AppState.addEventListener("change", (state) => {
@@ -105,7 +108,7 @@ export function useMetronome(settings: MetronomeSettings) {
       subscription.remove();
       audio.remove();
     };
-  }, []);
+  }, [voice]);
 
   useLayoutEffect(() => {
     if (!running || !focused) return;

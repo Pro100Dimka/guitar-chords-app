@@ -1180,7 +1180,6 @@ export function SongPlayback({
     start: number;
   } | null>(null);
   const transport = useTablature(!!score, () => {}, false);
-  const tick = useTablaturePosition(transport);
   const {
     replaceTab,
     setPlaybackTempo,
@@ -1197,11 +1196,20 @@ export function SongPlayback({
     return () => onTabPlayback(undefined);
   }, [hasScore, status, positionSource, onTabPlayback]);
   useEffect(() => {
-    if (score && status === "playing") {
+    if (!score || status !== "playing" || !positionSource) return;
+    const barTicks = tabBarTicks(score);
+    let previous: number | undefined;
+    const publishPosition = () => {
+      const tick = positionSource.getSnapshot();
+      if (tick === previous) return;
+      previous = tick;
       if (cursor) onPosition(...cursor(tick));
-      else onPosition(tick / tabBarTicks(score));
-    }
-  }, [tick, score, cursor, status, onPosition]);
+      else onPosition(tick / barTicks);
+    };
+    const unsubscribe = positionSource.subscribe(publishPosition);
+    publishPosition();
+    return unsubscribe;
+  }, [score, cursor, status, positionSource, onPosition]);
   useEffect(() => {
     if (score) {
       const start =
@@ -1594,6 +1602,9 @@ function RhythmPlayer({
   const { t } = useTranslation();
   const [active, setActive] = useState(AppState.currentState === "active");
   const web = useRef<WebView>(null);
+  const foreground = useRef(active);
+  const stopPlayback = useRef(onStopped);
+  stopPlayback.current = onStopped;
   const [ready, setReady] = useState(false);
   const [preparationError, setPreparationError] = useState(false);
   const [instrument, setInstrument] = useState<{
@@ -1602,11 +1613,18 @@ function RhythmPlayer({
   } | null>(null);
   const transferToken = useRef(0);
   useEffect(() => {
-    const listener = AppState.addEventListener("change", (state) =>
-      setActive(state === "active")
-    );
+    const listener = AppState.addEventListener("change", (state) => {
+      const next = state === "active";
+      const leaving = foreground.current && !next;
+      foreground.current = next;
+      if (leaving) {
+        web.current?.injectJavaScript("window.stopPlayer?.();true;");
+        if (autoplay) stopPlayback.current?.();
+      }
+      setActive(next);
+    });
     return () => listener.remove();
-  }, []);
+  }, [autoplay]);
   const slots =
     Math.ceil(pattern.length / (meter * division)) * meter * division;
   const padded = pattern.padEnd(slots, "-");
@@ -1776,6 +1794,7 @@ function RhythmPlayer({
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
     function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
+    window.stopPlayer=stop;
     const createAcousticPlayer=${acousticEngine};
     function tickTimed(now){
       const secondsPerBeat=60/tempo;
@@ -1972,6 +1991,7 @@ function RhythmPlayer({
           allowsInlineMediaPlayback
           ignoreSilentHardwareSwitch={!nativePreview}
           onMessage={({ nativeEvent }) => {
+            if (!foreground.current) return;
             if (nativeEvent.data.startsWith("{")) {
               try {
                 const message = JSON.parse(nativeEvent.data);
