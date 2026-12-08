@@ -39,6 +39,10 @@ export default React.memo(function SongTabStrip({
   const [expanded, setExpanded] = useState(true);
   const scroll = useRef<ScrollView>(null);
   const offset = useRef(0);
+  const attachScroll = useCallback((view: ScrollView | null) => {
+    scroll.current = view;
+    offset.current = 0;
+  }, []);
   const manuallyScrolling = useRef(false);
   const beatTicks = tabBarTicks(tab);
   const total = useMemo(
@@ -61,14 +65,15 @@ export default React.memo(function SongTabStrip({
     : viewport;
   const follow = useCallback(
     (x: number) => {
-      if (manuallyScrolling.current) return;
+      const view = scroll.current;
+      if (!view || manuallyScrolling.current) return;
       const next = Math.max(
         0,
         Math.min(previewWidth - viewport, x - viewport * 0.55)
       );
       if (Math.abs(next - offset.current) < 1) return;
       offset.current = next;
-      scroll.current?.scrollTo({ x: next, animated: false });
+      view.scrollTo({ x: next, animated: false });
     },
     [previewWidth, viewport]
   );
@@ -114,12 +119,9 @@ export default React.memo(function SongTabStrip({
         (previewWidth > viewport ? (
           <ScrollView
             key={bar}
-            ref={scroll}
+            ref={attachScroll}
             horizontal
             showsHorizontalScrollIndicator={false}
-            onLayout={() => {
-              offset.current = 0;
-            }}
             onScroll={({ nativeEvent }) => {
               offset.current = nativeEvent.contentOffset.x;
             }}

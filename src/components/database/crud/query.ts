@@ -80,6 +80,11 @@ export function queryScope(table: string, joins: string[] = []) {
         column("s.search_text_lower");
         continue;
       }
+      const bound = part.match(new RegExp(`^(${reference}) (?:>=|>|<) \\?$`));
+      if (bound) {
+        column(bound[1]);
+        continue;
+      }
       const match = part.match(
         new RegExp(
           `^(?:lower\\((${reference})\\)|(${reference})) (?:=|LIKE|IN) (\\?|\\((?:\\?(?:,\\?)*|NULL)\\))$`,

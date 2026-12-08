@@ -1,4 +1,4 @@
-import React, { memo, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Svg, {
@@ -12,9 +12,17 @@ import Svg, {
 } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
-import { TAB_TUNING, type TabNote } from "../../components/tablature";
+import {
+  TAB_TUNING,
+  tabEventOffset,
+  tabNoteEnd,
+  tabNotesByString,
+  type TabNote,
+  type Tablature
+} from "../../components/tablature";
 import palette from "../../theme/palette";
 import { noteNames } from "../tuner/tunings";
+import { type PositionSource, useTablaturePosition } from "./use-tablature";
 
 const { playPanel } = palette;
 const boardLeft = 31;
@@ -22,17 +30,69 @@ const boardWidth = 317;
 const stringY = (string: number) => 13 + (5 - string) * 11;
 
 export const TablatureFretboard = memo(function TablatureFretboard({
-  notes,
+  notes: editNotes,
   selectedString,
-  tuning = TAB_TUNING
+  tuning = TAB_TUNING,
+  playingTab,
+  positionSource,
+  tick = 0
 }: {
   notes: readonly TabNote[];
   selectedString?: number;
   tuning?: readonly number[];
+  playingTab?: Tablature;
+  positionSource?: PositionSource;
+  tick?: number;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
-  const active = notes.find((note) => note.string === selectedString);
+  const playback = useMemo(
+    () =>
+      expanded && playingTab
+        ? {
+            strings: tabNotesByString(playingTab.notes),
+            releases: new WeakMap<TabNote, number>()
+          }
+        : undefined,
+    [expanded, playingTab]
+  );
+  const strings = playback?.strings;
+  const sounding = useTablaturePosition(
+    { positionSource: expanded ? positionSource : undefined, tick },
+    (position) => {
+      if (!playback || !playingTab) return "";
+      const { strings, releases } = playback;
+      return strings
+        .map((entries) => {
+          const index = tabEventOffset(entries, position, true) - 1;
+          const note = entries[index];
+          if (!note) return "";
+          let end = releases.get(note);
+          if (end === undefined) {
+            end = tabNoteEnd(playingTab, note);
+            releases.set(note, end);
+          }
+          return position < end ? index : "";
+        })
+        .join(",");
+    }
+  );
+  const notes = useMemo(
+    () =>
+      playingTab && strings
+        ? sounding
+            .split(",")
+            .flatMap((index, string) =>
+              index === "" ? [] : [strings[string][Number(index)]]
+            )
+        : playingTab
+          ? []
+          : editNotes,
+    [sounding, editNotes, playingTab, strings]
+  );
+  const active = playingTab
+    ? undefined
+    : notes.find((note) => note.string === selectedString);
   const fretted = notes.filter((note) => note.fret > 0);
   const lowest = Math.min(...fretted.map(({ fret }) => fret));
   const highest = Math.max(0, ...fretted.map(({ fret }) => fret));
@@ -44,7 +104,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
     ? `${t("TabString")} ${6 - active.string} · ${t("TabFret")} ${active.fret}`
     : undefined;
 
-  if (!notes.length) return null;
+  if (!notes.length && !playingTab?.notes.length) return null;
 
   return (
     <View style={styles.panel}>

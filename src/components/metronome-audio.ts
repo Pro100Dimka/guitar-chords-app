@@ -39,6 +39,7 @@ let grooveStart:
       offset: number;
       beatMs: number;
       pattern: ReturnType<typeof yamahaPattern>;
+      lights: Map<number, number>[];
     }
   | undefined;
 let nativeDrumsRunning = false;
@@ -221,12 +222,24 @@ function playDrumPulse(
     pulse < grooveStart.pulse;
   if (restart || !grooveStart) {
     const pattern = yamahaPattern(groove, meter, beatsPerBar);
+    const lights = Array.from(
+      { length: pattern.beats },
+      () => new Map<number, number>()
+    );
+    for (const [position, instrument] of pattern.hits) {
+      const beatLights = lights[Math.floor(position)];
+      beatLights.set(
+        position,
+        (beatLights.get(position) ?? 0) | yamahaHitMask(instrument)
+      );
+    }
     grooveStart = {
       key: grooveKey,
       pulse,
       offset: pulse % pattern.beats,
       beatMs,
-      pattern
+      pattern,
+      lights
     };
     controller.prepared?.clear();
   }
@@ -301,14 +314,14 @@ function playDrumPulse(
       Vibration.vibrate(kind === 2 ? 25 : 14);
     }
   }
-  for (const [position, instrument] of pattern.hits) {
-    if (Math.floor(position) !== beat || !controller.onDrumHit) continue;
+  if (!controller.onDrumHit) return;
+  for (const [position, hits] of grooveStart.lights[beat]) {
     const delay = (position - beat) * beatMs - latenessMs;
     const light = () =>
       controller.onDrumHit?.(
         beat,
         position === beat ? "beat" : "offbeat",
-        yamahaHitMask(instrument)
+        hits
       );
     if (delay <= 0) light();
     else scheduleDrumHit(controller, delay, light);

@@ -150,29 +150,53 @@ export function tabEventOffset(
   return low;
 }
 
+type EmptyPositions = NonNullable<Tablature["emptyPositions"]>;
+const orderedEmptyPositions = new WeakMap<EmptyPositions, EmptyPositions>();
+
+export function sortedEmptyPositions(entries?: EmptyPositions): EmptyPositions {
+  if (!entries?.length) return [];
+  let ordered = orderedEmptyPositions.get(entries);
+  if (!ordered) {
+    ordered = [...entries].sort((a, b) => a.tick - b.tick);
+    orderedEmptyPositions.set(entries, ordered);
+    orderedEmptyPositions.set(ordered, ordered);
+  }
+  return ordered;
+}
+
+const notesByString = new WeakMap<readonly TabNote[], TabNote[][]>();
+const normalizedNoteEnds = new WeakMap<readonly TabNote[], number>();
+const normalizedRestEnds = new WeakMap<readonly TabRest[], number>();
+
+export function tabNotesByString(notes: readonly TabNote[]) {
+  let strings = notesByString.get(notes);
+  if (!strings) {
+    strings = Array.from({ length: 6 }, () => []);
+    for (const note of notes) (strings[note.string] ??= []).push(note);
+    notesByString.set(notes, strings);
+  }
+  return strings;
+}
+
 export function tabNoteEnd(tab: Tablature, note: TabNote): number {
   let end = tabTickEnd(note.tick, tabNoteDuration(note));
   const ringing = note.techniques?.includes("letRing");
   if (!note.tie && !ringing) return end;
-  let tied = !!note.tie;
-  let i = tabEventOffset(tab.notes, note.tick, true);
-  for (; i < tab.notes.length; i++) {
-    const next = tab.notes[i];
-    if (next.string !== note.string) continue;
-    if (tied && next.tick === end && next.fret === note.fret) {
+  const notes = tabNotesByString(tab.notes)[note.string] ?? [];
+  if (note.tie) {
+    for (
+      let i = tabEventOffset(notes, note.tick, true);
+      i < notes.length;
+      i++
+    ) {
+      const next = notes[i];
+      if (next.tick !== end || next.fret !== note.fret) break;
       end = tabTickEnd(next.tick, tabNoteDuration(next));
-      tied = !!next.tie;
-      if (!tied && !ringing) break;
-    } else {
-      tied = false;
-      if (!ringing) break;
-      if (next.tick >= end) {
-        end = next.tick;
-        break;
-      }
+      if (!next.tie) break;
     }
   }
-  if (ringing && i === tab.notes.length) end = tablatureLength(tab);
+  if (ringing)
+    end = notes[tabEventOffset(notes, end)]?.tick ?? tablatureLength(tab);
   const rests = tab.rests ?? [];
   const rest = rests[tabEventOffset(rests, note.tick)];
   return Math.min(end, rest?.tick ?? end);
@@ -286,48 +310,144 @@ export function normalizeTablature(
         Math.round(tick * 960) <= Math.round(max * 960) &&
         Math.abs(tick * 960 - Math.round(tick * 960)) < 0.00001
       : integer(tick, Math.max(0, min), max);
-  const uniqueNotes = new Map<number, TabNote>();
-  for (const note of value.notes) {
-    if (
-      !record(note) ||
-      !integer(note.string, 0, 5) ||
-      !integer(note.fret, 0, 24) ||
-      !musicalTick(note.tick, 0, end - (value.version === 3 ? 1 / 960 : 1)) ||
-      (note.duration !== undefined &&
+  let notes: TabNote[];
+  let rests: TabRest[];
+  let lastNoteEnd = 0;
+  const savedNoteEnd = previous && normalizedNoteEnds.get(previous.notes);
+  // Notes and rests are validated together, so reuse only the exact pair
+  // from the previous normalized snapshot with the same tick bounds.
+  if (
+    previous?.rests &&
+    savedNoteEnd !== undefined &&
+    value.notes === previous.notes &&
+    inputRests === previous.rests &&
+    value.version === previous.version &&
+    value.beatsPerBar === previous.beatsPerBar &&
+    beatUnit === previous.beatUnit
+  ) {
+    notes = previous.notes;
+    rests = previous.rests;
+    lastNoteEnd = savedNoteEnd;
+  } else {
+    const uniqueNotes = new Map<number, TabNote>();
+    const previousNotes =
+      previous && savedNoteEnd !== undefined
+        ? new Set<unknown>(previous.notes)
+        : undefined;
+    const reuseNote = (note: unknown): note is TabNote =>
+      previousNotes?.has(note) === true;
+    for (const note of value.notes) {
+      if (
+        !record(note) ||
+        !integer(note.string, 0, 5) ||
+        !integer(note.fret, 0, 24) ||
+        !musicalTick(note.tick, 0, end - (value.version === 3 ? 1 / 960 : 1)) ||
+        (note.duration !== undefined &&
+          !musicalTick(
+            note.duration,
+            value.version === 3 ? 1 / 960 : 1,
+            end - note.tick
+          ))
+      )
+        return undefined;
+      const key = Math.round(note.tick * 960) * 6 + note.string;
+      // The editor carries untouched note objects across immutable snapshots.
+      // Timing is still checked against the current meter and nearby events.
+      if (reuseNote(note)) {
+        uniqueNotes.set(key, note);
+        continue;
+      }
+      const normalized: TabNote = {
+        string: note.string,
+        fret: note.fret,
+        tick:
+          value.version === 3 ? Math.round(note.tick * 960) / 960 : note.tick,
+        ...(note.duration !== undefined
+          ? {
+              duration:
+                value.version === 3
+                  ? Math.round((note.duration as number) * 960) / 960
+                  : (note.duration as number)
+            }
+          : {})
+      };
+      for (const field of noteFields) {
+        if (!field(note, normalized)) return undefined;
+      }
+      if (normalized.techniques)
+        normalized.techniques = [...new Set(normalized.techniques)];
+      if (normalized.tuplet) normalized.tuplet = { ...normalized.tuplet };
+      uniqueNotes.set(key, normalized);
+    }
+    notes = [...uniqueNotes.values()].sort(
+      (a, b) => a.tick - b.tick || a.string - b.string
+    );
+    rests = [];
+    for (const rest of inputRests) {
+      if (
+        !record(rest) ||
+        !musicalTick(rest.tick, 0, end - (value.version === 3 ? 1 / 960 : 1)) ||
         !musicalTick(
-          note.duration,
+          rest.duration,
           value.version === 3 ? 1 / 960 : 1,
-          end - note.tick
-        ))
+          end - rest.tick
+        )
+      )
+        return undefined;
+      rests.push({
+        tick: Math.round(rest.tick * 960) / 960,
+        duration: Math.round(rest.duration * 960) / 960
+      });
+    }
+    rests.sort((a, b) => a.tick - b.tick);
+    if (
+      rests.some(
+        (rest, index) =>
+          index > 0 &&
+          tabTickEnd(rests[index - 1].tick, rests[index - 1].duration) >
+            rest.tick
+      )
     )
       return undefined;
-    const normalized: TabNote = {
-      string: note.string,
-      fret: note.fret,
-      tick: value.version === 3 ? Math.round(note.tick * 960) / 960 : note.tick,
-      ...(note.duration !== undefined
-        ? {
-            duration:
-              value.version === 3
-                ? Math.round((note.duration as number) * 960) / 960
-                : (note.duration as number)
-          }
-        : {})
-    };
-    for (const field of noteFields) {
-      if (!field(note, normalized)) return undefined;
-    }
-    if (normalized.techniques)
-      normalized.techniques = [...new Set(normalized.techniques)];
-    if (normalized.tuplet) normalized.tuplet = { ...normalized.tuplet };
-    uniqueNotes.set(
-      Math.round(normalized.tick * 960) * 6 + normalized.string,
-      normalized
+
+    // A legacy take had no release times. Preserve its old final bar boundary.
+    const legacyEnd = Math.max(
+      barTicks,
+      Math.ceil(((notes.at(-1)?.tick ?? -1) + 1) / barTicks) * barTicks
     );
+    const nextByString = new Map<number, number>();
+    let restIndex = rests.length - 1;
+    for (let index = notes.length - 1; index >= 0; index--) {
+      const note = notes[index];
+      const next = nextByString.get(note.string) ?? end;
+      const originalDuration =
+        note.duration ??
+        Math.min(
+          TAB_TICKS_PER_BEAT,
+          (value.version === 1 ? legacyEnd : end) - note.tick
+        );
+      // Store the physical release as well as using it for validation. Otherwise
+      // deleting a later attack can revive an old hidden tail across a rest.
+      const duration = roundTabTick(
+        Math.min(originalDuration, next - note.tick)
+      );
+      if (duration !== note.duration) notes[index] = { ...note, duration };
+      const soundingEnd = tabTickEnd(note.tick, duration);
+      lastNoteEnd = Math.max(lastNoteEnd, soundingEnd);
+      // Notes are visited backwards and rests do not overlap. Only the rest
+      // covering the attack and the first rest after it can intersect its tail.
+      while (restIndex >= 0 && rests[restIndex].tick > note.tick) restIndex--;
+      const previousRest = rests[restIndex];
+      const nextRest = rests[restIndex + 1];
+      if (
+        (previousRest &&
+          tabTickEnd(previousRest.tick, previousRest.duration) > note.tick) ||
+        (nextRest && nextRest.tick < soundingEnd)
+      )
+        return undefined;
+      nextByString.set(note.string, note.tick);
+    }
   }
-  const notes = [...uniqueNotes.values()].sort(
-    (a, b) => a.tick - b.tick || a.string - b.string
-  );
   const chords: NonNullable<Tablature["chords"]> = [];
   if (value.chords !== undefined) {
     if (!Array.isArray(value.chords) || value.chords.length > TAB_MAX_NOTES)
@@ -345,66 +465,6 @@ export function normalizeTablature(
         return undefined;
       chords.push({ tick: chord.tick, name: chord.name });
     }
-  }
-  const rests: TabRest[] = [];
-  for (const rest of inputRests) {
-    if (
-      !record(rest) ||
-      !musicalTick(rest.tick, 0, end - (value.version === 3 ? 1 / 960 : 1)) ||
-      !musicalTick(
-        rest.duration,
-        value.version === 3 ? 1 / 960 : 1,
-        end - rest.tick
-      )
-    )
-      return undefined;
-    rests.push({
-      tick: Math.round(rest.tick * 960) / 960,
-      duration: Math.round(rest.duration * 960) / 960
-    });
-  }
-  rests.sort((a, b) => a.tick - b.tick);
-  if (
-    rests.some(
-      (rest, index) =>
-        index > 0 &&
-        tabTickEnd(rests[index - 1].tick, rests[index - 1].duration) > rest.tick
-    )
-  )
-    return undefined;
-
-  // A legacy take had no release times. Preserve its old final bar boundary.
-  const legacyEnd = Math.max(
-    barTicks,
-    Math.ceil(((notes.at(-1)?.tick ?? -1) + 1) / barTicks) * barTicks
-  );
-  const nextByString = new Map<number, number>();
-  let restIndex = rests.length - 1;
-  for (let index = notes.length - 1; index >= 0; index--) {
-    const note = notes[index];
-    const next = nextByString.get(note.string) ?? end;
-    if (note.duration === undefined)
-      note.duration = Math.min(
-        TAB_TICKS_PER_BEAT,
-        next - note.tick,
-        (value.version === 1 ? legacyEnd : end) - note.tick
-      );
-    // Store the physical release as well as using it for validation. Otherwise
-    // deleting a later attack can revive an old hidden tail across a rest.
-    note.duration = roundTabTick(Math.min(note.duration, next - note.tick));
-    const soundingEnd = tabTickEnd(note.tick, note.duration);
-    // Notes are visited backwards and rests do not overlap. Only the rest
-    // covering the attack and the first rest after it can intersect its tail.
-    while (restIndex >= 0 && rests[restIndex].tick > note.tick) restIndex--;
-    const previousRest = rests[restIndex];
-    const nextRest = rests[restIndex + 1];
-    if (
-      (previousRest &&
-        tabTickEnd(previousRest.tick, previousRest.duration) > note.tick) ||
-      (nextRest && nextRest.tick < soundingEnd)
-    )
-      return undefined;
-    nextByString.set(note.string, note.tick);
   }
   const key = value.keySignature;
   if (
@@ -472,6 +532,12 @@ export function normalizeTablature(
       ? { sourceText: value.sourceText }
       : {})
   };
+  normalizedNoteEnds.set(notes, lastNoteEnd);
+  const lastRest = rests.at(-1);
+  normalizedRestEnds.set(
+    rests,
+    lastRest ? tabTickEnd(lastRest.tick, lastRest.duration) : 0
+  );
   // Each normalized track already records how many bars its notes and rests span.
   let barCount = tablatureLength(tab) / barTicks;
   if (value.tracks !== undefined) {
@@ -483,21 +549,27 @@ export function normalizeTablature(
       const unchanged = previous?.tracks?.[index];
       if (
         unchanged === entry &&
-        unchanged.tempo === tab.tempo &&
         unchanged.beatsPerBar === tab.beatsPerBar &&
         unchanged.beatUnit === tab.beatUnit
       ) {
-        tracks.push(unchanged);
+        tracks.push(
+          unchanged.tempo === tab.tempo
+            ? unchanged
+            : { ...unchanged, tempo: tab.tempo }
+        );
         barCount = Math.max(barCount, unchanged.barCount ?? 1);
         continue;
       }
-      const track = normalizeTablature({
-        ...entry,
-        tempo: tab.tempo,
-        beatsPerBar: tab.beatsPerBar,
-        beatUnit: tab.beatUnit,
-        repeats: undefined
-      });
+      const track = normalizeTablature(
+        {
+          ...entry,
+          tempo: tab.tempo,
+          beatsPerBar: tab.beatsPerBar,
+          beatUnit: tab.beatUnit,
+          repeats: undefined
+        },
+        unchanged
+      );
       if (!track) return undefined;
       tracks.push(track);
       barCount = Math.max(barCount, track.barCount ?? 1);
@@ -541,6 +613,20 @@ export function normalizeTablature(
   return tab;
 }
 
+function sameEditedNotes(left: readonly TabNote[], right: readonly TabNote[]) {
+  let first = 0;
+  let end = left.length;
+  while (first < end && left[first] === right[first]) first++;
+  while (first < end && left[end - 1] === right[end - 1]) end--;
+  if (first === end) return true;
+  if (first === 0 && end === left.length)
+    return JSON.stringify(left) === JSON.stringify(right);
+  return (
+    JSON.stringify(left.slice(first, end)) ===
+    JSON.stringify(right.slice(first, end))
+  );
+}
+
 /** Transport and editor snapshots are immutable. Common edits can be distinguished
  * before traversing the score; independently restored copies still compare by value. */
 export function sameTablature(left: Tablature, right: Tablature): boolean {
@@ -550,6 +636,8 @@ export function sameTablature(left: Tablature, right: Tablature): boolean {
     left.rests?.length !== right.rests?.length ||
     left.barCount !== right.barCount ||
     left.tempo !== right.tempo ||
+    left.beatsPerBar !== right.beatsPerBar ||
+    left.beatUnit !== right.beatUnit ||
     left.tracks?.length !== right.tracks?.length
   )
     return false;
@@ -562,13 +650,14 @@ export function sameTablature(left: Tablature, right: Tablature): boolean {
     return false;
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   keys.delete("tracks");
+  keys.delete("notes");
   for (const field of keys) {
     const key = field as keyof Tablature;
     const a = left[key];
     const b = right[key];
     if (a !== b && JSON.stringify(a) !== JSON.stringify(b)) return false;
   }
-  return true;
+  return left.notes === right.notes || sameEditedNotes(left.notes, right.notes);
 }
 
 export function emptyTablature(
@@ -600,10 +689,17 @@ export function tablatureLength(tab: Tablature): number {
         beatUnit: tab.beatUnit
       })
     );
-  for (const note of tab.notes)
-    lastEnd = Math.max(lastEnd, tabTickEnd(note.tick, tabNoteDuration(note)));
-  for (const rest of tab.rests ?? [])
-    lastEnd = Math.max(lastEnd, tabTickEnd(rest.tick, rest.duration));
+  const noteEnd = normalizedNoteEnds.get(tab.notes);
+  if (noteEnd === undefined) {
+    for (const note of tab.notes)
+      lastEnd = Math.max(lastEnd, tabTickEnd(note.tick, tabNoteDuration(note)));
+  } else lastEnd = Math.max(lastEnd, noteEnd);
+  const rests = tab.rests ?? [];
+  const restEnd = normalizedRestEnds.get(rests);
+  if (restEnd === undefined) {
+    for (const rest of rests)
+      lastEnd = Math.max(lastEnd, tabTickEnd(rest.tick, rest.duration));
+  } else lastEnd = Math.max(lastEnd, restEnd);
   return Math.max(
     (tab.barCount ?? 1) * barTicks,
     Math.ceil(lastEnd / barTicks) * barTicks,

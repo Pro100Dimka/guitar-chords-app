@@ -6,7 +6,10 @@ type List = {
   scrollToOffset: (position: { offset: number; animated: boolean }) => void;
 };
 
-export function useListJump(getList: () => List | null) {
+export function useListJump(
+  getList: () => List | null,
+  getCount: () => number
+) {
   const pending = useRef<{ jump: Jump; list: List; retries: number } | null>(
     null
   );
@@ -22,11 +25,11 @@ export function useListJump(getList: () => List | null) {
     (jump: Jump) => {
       cancel();
       const list = getList();
-      if (!list) return;
+      if (!list || jump.index < 0 || jump.index >= getCount()) return;
       pending.current = { jump, list, retries: 0 };
       list.scrollToIndex(jump);
     },
-    [cancel, getList]
+    [cancel, getCount, getList]
   );
 
   const onScrollToIndexFailed = useCallback(
@@ -42,6 +45,7 @@ export function useListJump(getList: () => List | null) {
         !request ||
         request.jump.index !== index ||
         request.list !== getList() ||
+        index >= getCount() ||
         request.retries >= 3
       )
         return;
@@ -54,13 +58,17 @@ export function useListJump(getList: () => List | null) {
       timer.current = setTimeout(
         () => {
           if (pending.current !== request || getList() !== request.list) return;
+          if (index >= getCount()) {
+            cancel();
+            return;
+          }
           request.retries++;
           request.list.scrollToIndex(request.jump);
         },
         80 * (request.retries + 1)
       );
     },
-    [getList]
+    [cancel, getCount, getList]
   );
 
   return { scroll, cancel, onScrollToIndexFailed };

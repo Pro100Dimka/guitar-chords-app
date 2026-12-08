@@ -4,6 +4,7 @@ import {
   tabBeatTicks,
   tabEventOffset,
   tabNoteDuration,
+  tabNotesByString,
   tabTickEnd,
   tablatureLength,
   type TabNote,
@@ -13,19 +14,29 @@ import {
 
 export type StaffRow = { bar: number; start: number; end: number };
 
-const staffNotesByString = new WeakMap<Tablature["notes"], TabNote[][]>();
-type EmptyPositions = NonNullable<Tablature["emptyPositions"]>;
-const orderedEmptyPositions = new WeakMap<EmptyPositions, EmptyPositions>();
+function sameEventPositions<T extends { tick: number }>(
+  left: readonly T[] | undefined,
+  right: readonly T[] | undefined,
+  release?: (event: T) => number | undefined
+) {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((event, index) => {
+    const next = right[index];
+    return (
+      event === next ||
+      (event.tick === next.tick && release?.(event) === release?.(next))
+    );
+  });
+}
 
-export function sortedEmptyPositions(entries?: EmptyPositions): EmptyPositions {
-  if (!entries?.length) return [];
-  let ordered = orderedEmptyPositions.get(entries);
-  if (!ordered) {
-    ordered = [...entries].sort((a, b) => a.tick - b.tick);
-    orderedEmptyPositions.set(entries, ordered);
-    orderedEmptyPositions.set(ordered, ordered);
-  }
-  return ordered;
+export function sameStaffRowInputs(left: Tablature, right: Tablature) {
+  return (
+    tabBarTicks(left) === tabBarTicks(right) &&
+    sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
+    sameEventPositions(left.rests, right.rests) &&
+    sameEventPositions(left.emptyPositions, right.emptyPositions)
+  );
 }
 
 export function staffNotes(
@@ -36,14 +47,8 @@ export function staffNotes(
   const first = tabEventOffset(notes, start);
   const visible = notes.slice(first, tabEventOffset(notes, end));
   if (first === 0) return visible;
-  let strings = staffNotesByString.get(notes);
-  if (!strings) {
-    strings = Array.from({ length: 6 }, () => []);
-    for (const note of notes) strings[note.string].push(note);
-    staffNotesByString.set(notes, strings);
-  }
   const carried: TabNote[] = [];
-  for (const string of strings) {
+  for (const string of tabNotesByString(notes)) {
     const note = string[tabEventOffset(string, start) - 1];
     if (note && tabTickEnd(note.tick, tabNoteDuration(note)) > start)
       carried.push(note);

@@ -191,15 +191,22 @@ const SongDetail: React.FC = () => {
   const list = useRef<FlatList>(null);
   const scoreList = useRef<VirtualizedList<StaffRow>>(null);
   const followBlockedUntil = useRef(0);
+  const autoscrollInterruptedByDrag = useRef(false);
   const getReadingList = useCallback(
     () => scoreList.current ?? list.current,
     []
   );
+  const getReadingRowCount = useCallback(() => {
+    const listProps = scoreList.current?.props;
+    return listProps
+      ? (listProps.getItemCount?.(listProps.data) ?? 0)
+      : (list.current?.props.data?.length ?? 0);
+  }, []);
   const {
     scroll: jumpToRow,
     cancel: cancelRowJump,
     onScrollToIndexFailed
-  } = useListJump(getReadingList);
+  } = useListJump(getReadingList, getReadingRowCount);
   const scrollTo = useCallback((position: number) => {
     const virtualList = scoreList.current ?? list.current;
     if (virtualList)
@@ -438,8 +445,10 @@ const SongDetail: React.FC = () => {
     };
   }, [songId, isEdit]);
   useEffect(() => {
+    if (!focused) return;
+    const owner = `song:${route.key}`;
     const updateAwake = (active: boolean) =>
-      MicrophoneStream.setKeepAwake(focused && active);
+      MicrophoneStream.setKeepAwake(active, owner);
     updateAwake(AppState.currentState === "active");
     const subscription = AppState.addEventListener("change", (state) => {
       updateAwake(state === "active");
@@ -454,9 +463,9 @@ const SongDetail: React.FC = () => {
     });
     return () => {
       subscription.remove();
-      MicrophoneStream.setKeepAwake(false);
+      updateAwake(false);
     };
-  }, [focused, savePosition]);
+  }, [focused, route.key, savePosition]);
   useEffect(() => {
     if (!playing || !focused || tuner || tools || chord || isEdit || loading)
       return;
@@ -467,7 +476,12 @@ const SongDetail: React.FC = () => {
     const pixel = 1 / PixelRatio.get();
     const tick = (time: number) => {
       // A drag can start before React commits the stopped playback state.
-      if (followBlockedUntil.current === Infinity) return;
+      if (
+        autoscrollInterruptedByDrag.current ||
+        AppState.currentState === "background" ||
+        AppState.currentState === "inactive"
+      )
+        return;
       const bounds = metrics.current;
       if (!bounds.restored) {
         previous = 0;
@@ -545,9 +559,11 @@ const SongDetail: React.FC = () => {
       bounds.restored =
         (!savedTabRows && !content.virtualized) || bounds.target === 0;
       scrollTo(bounds.position);
+      finishRestoration();
     }
   };
   const startScrolling = () => {
+    autoscrollInterruptedByDrag.current = false;
     followBlockedUntil.current = 0;
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
@@ -893,6 +909,7 @@ const SongDetail: React.FC = () => {
     scrollEventThrottle: 32,
     onScroll: updateScrollPosition,
     onScrollBeginDrag: () => {
+      autoscrollInterruptedByDrag.current = true;
       followBlockedUntil.current = Infinity;
       cancelRowJump();
       metrics.current.restored = true;

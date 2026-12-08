@@ -4,6 +4,7 @@ import Renderer, { act } from "react-test-renderer";
 import {
   AppState,
   FlatList,
+  Image,
   NativeModules,
   Platform,
   StyleSheet,
@@ -51,6 +52,21 @@ const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
   title: `Song ${id}`
 }));
+
+test("library rows request image decoding sized for the cover", async () => {
+  const { default: LibraryItem } = jest.requireActual(
+    "../src/screens/library/library-item"
+  );
+  await act(async () => {
+    screen = Renderer.create(<LibraryItem song={{ id: 1, title: "Song" }} />);
+  });
+  const cover = screen.root.findByType(Image);
+  expect(cover.props.resizeMethod).toBe("resize");
+  expect(StyleSheet.flatten(cover.props.style)).toMatchObject({
+    width: 56,
+    height: 56
+  });
+});
 
 test("a compact library sheet keeps its frame above the home indicator", async () => {
   const safeArea = jest
@@ -615,6 +631,33 @@ test("old search results cannot replace a newer search", async () => {
   );
   await act(async () => finishOld(songs));
   expect(screen.root.findByType(FlatList).props.data).toEqual(newest);
+});
+
+test("a superseded page failure leaves the replacement search usable", async () => {
+  let failOldPage!: (error: Error) => void;
+  const newest = [{ id: 20, title: "Newest" }];
+  jest
+    .mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failOldPage = reject;
+      })
+    )
+    .mockResolvedValueOnce(newest);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  await act(async () => {
+    void screen.root.findByType(FlatList).props.onEndReached();
+  });
+  await act(async () =>
+    screen.root.findByType(SearchBar).props.setFilters("new")
+  );
+  await act(async () => failOldPage(new Error("stale")));
+  const list = screen.root.findByType(FlatList);
+  expect(list.props.data).toEqual(newest);
+  expect(list.props.ListFooterComponent).toBeNull();
 });
 
 test.each(["%", "_", "A_B", "100%", "a!b", "a\\b"])(

@@ -167,6 +167,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     });
   };
   const isChromatic = config.selectedInstrument === "chromatic";
+  const chromaticMode = useRef(isChromatic);
   const backgroundKey = "guitar";
   const backgroundReady = loadedBackground === backgroundKey;
   const contentTop = insets.top + controlsHeight + 16;
@@ -381,11 +382,19 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fill.value = 0;
     fillKey.value = "";
     if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
-  }, [strings, config.autoDetect, selectedString, fill, fillKey]);
+  }, [strings, config.autoDetect, selectedString, isChromatic, fill, fillKey]);
   useEffect(() => {
     if (!active) return;
     MicrophoneStream.setTargetNotes(stringNotes ?? []);
   }, [active, stringNotes]);
+  useLayoutEffect(() => {
+    chromaticMode.current = isChromatic;
+    note.value = null;
+    signal.value = [];
+    if (isChromatic) plucks.value = [];
+    readingUpdatedAt.current = 0;
+    setAccessibleReading(null);
+  }, [isChromatic, note, signal, plucks, setAccessibleReading]);
   useEffect(() => {
     if (!isChromatic) return;
     note.value = null;
@@ -400,10 +409,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       rms.value = 0;
       plucks.value = [];
       return;
-    }
-    if (isChromatic) {
-      note.value = null;
-      plucks.value = [];
     }
     setAccessibleReading(null);
     readingUpdatedAt.current = 0;
@@ -423,7 +428,12 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     };
     const drawSignal = (input: AudioBufferEvent, now: number) => {
       clearQueuedSignal();
-      if (captureState === "stopped" || !tunerForeground.current) return;
+      if (
+        captureState === "stopped" ||
+        !tunerForeground.current ||
+        !chromaticMode.current
+      )
+        return;
       lastSignalAt = now;
       lastSpectrum = spectrumRef.current;
       signal.value = signalLevels(
@@ -434,6 +444,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     };
     const id = MicrophoneStream.addListener((input: AudioBufferEvent) => {
       if (captureState === "stopped" || !tunerForeground.current) return;
+      const chromatic = chromaticMode.current;
       const now = Date.now();
       if (captureState === "failed") {
         captureState = "running";
@@ -441,10 +452,10 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         nextAttemptAt = 0;
         setCaptureFailed(false);
       }
-      const calibrated = isChromatic
+      const calibrated = chromatic
         ? calibratedNote(input.pitch, referenceRef.current)
         : null;
-      const buffer = isChromatic
+      const buffer = chromatic
         ? {
             ...input,
             note: calibrated?.name ?? "Silence",
@@ -453,7 +464,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             direction: calibrated?.direction ?? ("=" as const)
           }
         : input;
-      if (isChromatic) {
+      if (chromatic) {
         const wait = 16 - (now - lastSignalAt);
         if (
           spectrumRef.current !== lastSpectrum ||
@@ -473,7 +484,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         attempts = 0;
       rms.value = buffer.rms;
       const octave = octaveRef.current;
-      if (isChromatic && octave !== null && buffer.octave !== octave) {
+      if (chromatic && octave !== null && buffer.octave !== octave) {
         note.value = null;
         setAccessibleReading(null);
         return;
@@ -618,7 +629,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fill,
     fillKey,
     signal,
-    isChromatic,
     captureAttempt,
     setAccessibleReading
   ]);

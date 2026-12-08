@@ -168,8 +168,14 @@ const App: FC = () => {
     const init = async () => {
       try {
         await initDatabase();
-        await initLanguage();
-        await loadPreferences();
+        // The settings reads are independent after migrations. Let both settle
+        // before exposing Retry so a new attempt cannot overlap the previous one.
+        const startup = await Promise.allSettled([
+          initLanguage(),
+          loadPreferences()
+        ]);
+        const failure = startup.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
         void finishPendingRecordingDeletions().catch((error) =>
           console.error("Recording cleanup pending:", error)
         );

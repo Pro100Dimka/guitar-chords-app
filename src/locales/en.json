@@ -997,7 +997,7 @@
   "TabDeleteBar": "Delete",
   "TabCopyBar": "Copy",
   "TabSelectBarRange": "Select multiple bars",
-  "TabChooseLastBar": "Press and hold the last bar",
+  "TabChooseLastBar": "Tap the last bar to select",
   "TabBarRangeCount": "Bars selected: {{count}}",
   "TabPasteBar": "Replace from clipboard",
   "TabBarCopied": "Bar copied. Pasting replaces the current bar; Undo restores it. Copies contain attacks in this bar, with sustain cropped at the end.",

@@ -704,7 +704,7 @@ test("pending native recovery cannot overlap or restart after unmount", async ()
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
 });
 
-test("manual mode releases guitar targets when switching to chromatic and restores them on return", async () => {
+test("switching tuner modes updates targets without restarting recording", async () => {
   await act(async () => {
     screen = Renderer.create(<Tuner active />);
   });
@@ -719,6 +719,9 @@ test("manual mode releases guitar targets when switching to chromatic and restor
   expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith(
     config.instruments.guitar.stringNotes
   );
+  expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+  expect(MicrophoneStream.addListener).toHaveBeenCalledTimes(1);
+  expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
 });
 
 test("initial capture receives the selected tuning without an empty intermediate target update", async () => {

@@ -6,6 +6,7 @@ import {
   tablatureTrack
 } from "../../components/tablature-tracks";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AppState } from "react-native";
 import {
   guitarNoteKey,
   tabNoteExpression,
@@ -521,6 +522,7 @@ export class TablatureTransport {
     this.scheduleRelease(note, Math.min(this.noteEnd(note), end));
   }
   setActive = (active: boolean) => {
+    if (this.active === active) return;
     this.active = active;
     if (!active) this.pause();
   };
@@ -623,7 +625,7 @@ export class TablatureTransport {
     this.cancel();
     this.update({
       status: "idle",
-      tick: Math.floor(this.position),
+      tick: roundTabTick(this.position),
       countIn: null
     });
   };
@@ -662,7 +664,7 @@ export class TablatureTransport {
         ...this.gates.values(),
         ...this.cancelScoreQueue(position)
       ];
-      this.update({ ...patch, tick: Math.floor(position) }, () => {
+      this.update({ ...patch, tick: roundTabTick(position) }, () => {
         gates.forEach((gate) =>
           this.scheduleRelease(gate.note, gate.end, gate.voice)
         );
@@ -909,13 +911,19 @@ export class TablatureTransport {
     }
     return desired;
   }
-  private warmNote(note: TabNote, bpm: number, signal: AbortSignal) {
+  private warmNote(
+    note: TabNote,
+    bpm: number,
+    signal: AbortSignal,
+    immediate = false
+  ) {
     return warmGuitar(
       [(this.score.tuning ?? TAB_TUNING)[note.string] + note.fret],
       440,
       signal,
       physicalScoreString(note.string),
-      tabNoteExpression(note, bpm)
+      tabNoteExpression(note, bpm),
+      immediate
     );
   }
   private cancelPlayPress() {
@@ -997,7 +1005,7 @@ export class TablatureTransport {
       for (const [key, note] of entries) {
         if (signal.aborted || generation !== this.generation) return;
         if (this.ready.has(key)) continue;
-        await this.warmNote(note, requested.bpm, signal);
+        await this.warmNote(note, requested.bpm, signal, startup);
         if (signal.aborted || generation !== this.generation) return;
         this.ready.add(key);
       }
@@ -1195,7 +1203,7 @@ export class TablatureTransport {
     this.ready.clear();
     this.update({
       status: "preparing",
-      tick: Math.floor(position),
+      tick: roundTabTick(position),
       error: null,
       countIn: null
     });
@@ -1427,7 +1435,7 @@ export class TablatureTransport {
       if (!this.clickUntil(position, bounds.end)) return;
     }
     this.position = position;
-    const tick = Math.floor(position);
+    const tick = roundTabTick(position);
     if (tick !== this.state.tick) this.update({ tick });
     const controller = this.controller;
     const generation = this.generation;
@@ -1668,9 +1676,17 @@ export interface PositionSource {
 const noPositionSubscription = () => () => {};
 
 /** Only mounted score surfaces subscribe to the high-frequency playhead. */
+export function useTablaturePosition(transport: {
+  tick: number;
+  positionSource?: PositionSource;
+}): number;
+export function useTablaturePosition<T extends number | string>(
+  transport: { tick: number; positionSource?: PositionSource },
+  select: (tick: number) => T
+): T;
 export function useTablaturePosition(
   transport: { tick: number; positionSource?: PositionSource },
-  select?: (tick: number) => number
+  select?: (tick: number) => number | string
 ) {
   const read = () => {
     const tick = transport.positionSource?.getSnapshot() ?? transport.tick;
@@ -1699,8 +1715,16 @@ export function useTablature(
     observePosition ? transport.getSnapshot : transport.getControlsSnapshot
   );
   useEffect(() => {
-    transport.setActive(active);
-    return () => transport.setActive(false);
+    if (!active) return;
+    const state = AppState.currentState;
+    transport.setActive(state !== "background" && state !== "inactive");
+    const subscription = AppState.addEventListener("change", (next) =>
+      transport.setActive(next === "active")
+    );
+    return () => {
+      subscription.remove();
+      transport.setActive(false);
+    };
   }, [active, transport]);
   const [positionSource] = useState<{ positionSource?: PositionSource }>(
     () => ({

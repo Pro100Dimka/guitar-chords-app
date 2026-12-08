@@ -137,6 +137,38 @@ test("song playback does not use the repeating strum step as lyric progress", as
   expect(onPosition.mock.calls).toEqual([[0.2], [0.5], [0.8]]);
 });
 
+test("backgrounding stops the rhythm player before it is removed and ignores late positions", async () => {
+  const injectJavaScript = jest.fn();
+  const onPosition = jest.fn();
+  const onStopped = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Am]Words"
+        value={settings}
+        onPosition={onPosition}
+        onStopped={onStopped}
+      />,
+      { createNodeMock: () => ({ injectJavaScript }) }
+    );
+  });
+  const message = screen!.root.findByType(WebView).props.onMessage;
+  await act(async () => {
+    AppState.currentState = "background";
+    appListeners.forEach((listener) => listener("background"));
+    expect(injectJavaScript).toHaveBeenCalledWith(
+      "window.stopPlayer?.();true;"
+    );
+    message({
+      nativeEvent: { data: JSON.stringify({ type: "position", index: 0.5 }) }
+    });
+    message({ nativeEvent: { data: "stopped" } });
+  });
+  expect(onPosition).not.toHaveBeenCalled();
+  expect(onStopped).toHaveBeenCalledTimes(1);
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+});
+
 test("the lyric cursor follows elapsed score time across unequal chord durations", async () => {
   jest.useFakeTimers();
   jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
@@ -169,6 +201,47 @@ test("the lyric cursor follows elapsed score time across unequal chord durations
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.75, 2);
 });
 
+test("song tabs release sounding notes immediately on background without restarting", async () => {
+  jest.useFakeTimers();
+  jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
+  const attack = jest.spyOn(performanceAudio, "guitarString");
+  const stop = jest.spyOn(performanceAudio, "stopGuitarString");
+  const onStopped = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Am]Words"
+        value={{
+          ...settings,
+          tablature: {
+            ...emptyTablature(),
+            notes: [
+              { tick: 0, string: 0, fret: 3, duration: 24 },
+              { tick: 24, string: 1, fret: 2, duration: 24 }
+            ]
+          }
+        }}
+        onPosition={jest.fn()}
+        onStopped={onStopped}
+      />
+    );
+  });
+  expect(attack).toHaveBeenCalledTimes(1);
+  stop.mockClear();
+  await act(async () => {
+    AppState.currentState = "background";
+    appListeners.forEach((listener) => listener("background"));
+    expect(stop).toHaveBeenCalledWith(0);
+  });
+  expect(onStopped).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    AppState.currentState = "active";
+    appListeners.forEach((listener) => listener("active"));
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+  expect(attack).toHaveBeenCalledTimes(1);
+});
+
 test("a timed pattern reuses its slots while the parent updates the reading position", async () => {
   const slots = jest.spyOn(timed, "timedRhythmSlots");
   const cues = [
@@ -197,7 +270,7 @@ test("a timed pattern reuses its slots while the parent updates the reading posi
   expect(slots).toHaveBeenCalledTimes(1);
 });
 
-test("the song playhead reuses score length between clock updates", async () => {
+test("the song playhead advances without re-rendering the player or recalculating score length", async () => {
   jest.useFakeTimers();
   jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
   const length = jest.spyOn(
@@ -205,35 +278,41 @@ test("the song playhead reuses score length between clock updates", async () => 
     "tablatureLength"
   );
   const position = jest.fn();
+  const rendered = jest.fn();
   await act(async () => {
     screen = Renderer.create(
-      <SongPlayback
-        content="[Em]Original words"
-        value={{
-          ...defaultSongPreferences,
-          tempo: 60,
-          tablature: {
-            ...emptyTablature(60),
-            barCount: 128,
-            notes: Array.from({ length: 4096 }, (_, index) => ({
-              string: 0,
-              fret: 0,
-              tick: index * 3,
-              duration: 3
-            })),
-            chords: [{ name: "Em", tick: 0 }]
-          }
-        }}
-        onPosition={position}
-        onStopped={jest.fn()}
-      />
+      <React.Profiler id="song-playhead" onRender={rendered}>
+        <SongPlayback
+          content="[Em]Original words"
+          value={{
+            ...defaultSongPreferences,
+            tempo: 60,
+            tablature: {
+              ...emptyTablature(60),
+              barCount: 128,
+              notes: Array.from({ length: 4096 }, (_, index) => ({
+                string: 0,
+                fret: 0,
+                tick: index * 3,
+                duration: 3
+              })),
+              chords: [{ name: "Em", tick: 0 }]
+            }
+          }}
+          onPosition={position}
+          onStopped={jest.fn()}
+        />
+      </React.Profiler>
     );
   });
   await act(async () => jest.advanceTimersByTimeAsync(100));
+  expect(rendered).toHaveBeenCalled();
+  rendered.mockClear();
   length.mockClear();
   for (let frame = 0; frame < 10; frame++)
     await act(async () => jest.advanceTimersByTimeAsync(25));
   expect(position.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
+  expect(rendered).not.toHaveBeenCalled();
   expect(length).not.toHaveBeenCalled();
 });
 
