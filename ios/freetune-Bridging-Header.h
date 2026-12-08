@@ -12,4 +12,3 @@ void *freetune_chords_new_filtered_side(void);
 int32_t freetune_chords_push(void *handle, const int16_t *samples, uintptr_t count);
 char *freetune_chords_finish(void *handle);
 void freetune_chords_free(void *handle);
-char *freetune_chords_stereo_parts(const int16_t *left, const int16_t *right, uintptr_t count);

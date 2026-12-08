@@ -39,15 +39,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         session.attach(coordinator)
         var coordinationError: NSError?
         coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { localURL in
-          do {
-            var analysis = try Self.decodeFile(localURL, session: session)
-            if analysis["stereoNoteEvidence"] != nil,
-               let parts = try? Self.decodeStereoParts(localURL, session: session),
-               !parts.isEmpty {
-              analysis["guitarParts"] = parts
-            }
-            result = analysis
-          }
+          do { result = try Self.decodeFile(localURL, session: session) }
           catch { failure = error }
         }
         try session.check()
@@ -96,58 +88,6 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
   deinit { active?.stop(); fileWorkers.cancelAllOperations() }
 
   private static func error(_ code: String) -> NSError { NSError(domain: code, code: 1) }
-
-  private static func decodeStereoParts(
-    _ url: URL, session: ChordAnalysisSession
-  ) throws -> [[String: Any]] {
-    try session.check()
-    let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-    let format = file.processingFormat
-    let rate = format.sampleRate
-    let duration = Double(file.length) / rate
-    guard format.channelCount == 2, rate.isFinite, (8000...384000).contains(rate),
-          (1...900).contains(duration),
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else { return [] }
-
-    var left: [Int16] = []
-    var right: [Int16] = []
-    let capacity = Int((duration * 16000).rounded(.up))
-    left.reserveCapacity(capacity)
-    right.reserveCapacity(capacity)
-    let lhs = ChordPCMStream(rate: rate) { samples, count in
-      try session.check()
-      left.append(contentsOf: samples.prefix(count))
-    }
-    let rhs = ChordPCMStream(rate: rate) { samples, count in
-      try session.check()
-      right.append(contentsOf: samples.prefix(count))
-    }
-    while file.framePosition < file.length {
-      try session.check()
-      try file.read(into: buffer, frameCount: 4096)
-      guard buffer.frameLength > 0, let samples = buffer.floatChannelData else { return [] }
-      for i in 0..<Int(buffer.frameLength) {
-        let l = Double(samples[0][i])
-        let r = Double(samples[1][i])
-        guard l.isFinite && r.isFinite else { return [] }
-        try lhs.append(l * 32768)
-        try rhs.append(r * 32768)
-      }
-    }
-    try lhs.finish()
-    try rhs.finish()
-    try session.check()
-    guard left.count == right.count else { return [] }
-    let json = left.withUnsafeBufferPointer { l in
-      right.withUnsafeBufferPointer { r in
-        freetune_chords_stereo_parts(l.baseAddress, r.baseAddress, UInt(l.count))
-      }
-    }
-    guard let json = json else { return [] }
-    defer { freetune_fingerprint_free(json) }
-    guard let value = String(validatingUTF8: json), let data = value.data(using: .utf8) else { return [] }
-    return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
-  }
 
   private static func decodeFile(_ url: URL, session: ChordAnalysisSession) throws -> [String: Any] {
     try session.check()

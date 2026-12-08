@@ -11,8 +11,6 @@ mod note_events;
 mod chord_bridge;
 #[cfg(feature = "offline-chords")]
 mod side_filter;
-#[cfg(feature = "offline-chords")]
-mod stereo_parts;
 #[cfg(all(test, feature = "offline-chords"))]
 mod chord_quality_tests;
 
