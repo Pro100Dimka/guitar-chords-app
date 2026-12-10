@@ -13,6 +13,8 @@ mod note_events;
 mod chord_bridge;
 #[cfg(feature = "offline-chords")]
 mod side_filter;
+#[cfg(feature = "offline-chords")]
+mod instrument_filter;
 #[cfg(all(test, feature = "offline-chords"))]
 mod chord_quality_tests;
 
