@@ -427,5 +427,5 @@ export function tablatureMusicXml(
       asTab
     )
   }));
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name }) => `<score-part id="${id}"><part-name>${name}</part-name></score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name }) => `<score-part id="${id}"><part-name>${escapeXml(name)}</part-name></score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
 }
