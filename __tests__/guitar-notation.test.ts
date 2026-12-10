@@ -1,3 +1,4 @@
+import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
 import { normalizeTablature, tabNoteEnd } from "../src/components/tablature";
 import { audioTime } from "../src/components/score-grid";
 import { tablatureMusicXml } from "../src/components/tablature-score";
@@ -63,3 +64,97 @@ test.each([false, true])(
     expect(xml.match(/<pitch>/g)).toHaveLength(4);
   }
 );
+
+const note = (start: number, end: number, midi: number) => ({
+  start,
+  end,
+  midi,
+  onsetEvidence: 0.78,
+  noteEvidence: 0.91
+});
+
+const passage = (notes: ReturnType<typeof note>[]) =>
+  recordedGuitarTablature(
+    {
+      tempo: 72,
+      noteEventsVersion: 1,
+      rhythmGrid: {
+        bars: [0, 1].map((bar) => ({
+          numerator: 4,
+          denominator: 4,
+          beats: [0, 1, 2, 3, 4].map((beat) => ((bar * 4 + beat) * 60) / 72)
+        }))
+      },
+      noteEvents: notes
+    },
+    (8 * 60) / 72
+  )!;
+
+test.each([
+  [6, 0],
+  [8, 8]
+])(
+  "three or more overlapping plucks keep %i-tick writing across a barline",
+  (step, denominator) => {
+    const ticksPerSecond = (72 * 24) / 60;
+    const pitches = [45, 52, 55, 59, 64, 55];
+    const tab = passage(
+      Array.from({ length: 192 / step }, (_, i) =>
+        note(
+          (i * step) / ticksPerSecond,
+          Math.min(192, (i + 3.6) * step) / ticksPerSecond,
+          pitches[i % pitches.length]
+        )
+      )
+    );
+    expect(tab.notes).toHaveLength(192 / step);
+    for (const n of tab.notes) {
+      expect(n.duration).toBe(step);
+      expect(n.tuplet?.denominator ?? 0).toBe(denominator);
+      expect(n.tie).toBeUndefined();
+    }
+    const crossing = tab.notes.find((n) => n.tick === 96 - step)!;
+    expect(crossing.techniques).toContain("letRing");
+    expect(tabNoteEnd(tab, crossing)).toBeGreaterThan(96);
+    expect(tab.rests).toEqual([]);
+  }
+);
+
+test("two interleaved strings with overestimated tails keep their independent reattacks", () => {
+  const unit = 60 / 72 / 4;
+  const tab = passage(
+    Array.from({ length: 32 }, (_, i) =>
+      note(i * unit, Math.min(32, i + 4) * unit, i % 2 ? 64 : 40)
+    )
+  );
+  const attacks = tab.notes.filter((n) => n.attackSeconds !== undefined);
+  expect(attacks).toHaveLength(32);
+  expect(tab.notes.filter((n) => n.tie)).toHaveLength(1);
+  expect(tab.notes.some((n) => n.techniques?.includes("letRing"))).toBe(false);
+  expect(
+    attacks.slice(0, -1).every((n) => tabNoteEnd(tab, n) - n.tick === 12)
+  ).toBe(true);
+});
+
+test("the duration decoder follows a transition to detached notes, then a damped brush", () => {
+  const unit = 60 / 72 / 4;
+  const picked = Array.from({ length: 16 }, (_, i) =>
+    note(i * unit, Math.min(16, i + 3.5) * unit, [40, 52, 55, 59][i % 4])
+  );
+  const detached = Array.from({ length: 4 }, (_, i) =>
+    note((16 + i * 2) * unit, (17 + i * 2) * unit, 64)
+  );
+  const brush = [40, 52, 55, 59].map((midi, i) =>
+    note(24 * unit + i * 0.004, 24 * unit + 0.065, midi)
+  );
+  brush.push(note(28 * unit, 32 * unit, 40));
+  const tab = passage([...picked, ...detached, ...brush]);
+  expect(tab.notes).toHaveLength(25);
+  expect(tab.notes.slice(0, 20).every((n) => n.duration === 6)).toBe(true);
+  expect(
+    tab.notes.slice(-5, -1).every((n) => n.techniques?.includes("palmMute"))
+  ).toBe(true);
+  expect(tab.rests?.slice(0, 4)).toEqual(
+    [102, 114, 126, 138].map((tick) => ({ tick, duration: 6 }))
+  );
+});

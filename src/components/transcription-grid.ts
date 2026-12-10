@@ -15,6 +15,7 @@ import {
   type TabRest,
   type Tablature
 } from "./tablature";
+import { resolvePhraseDurations, writtenTuplet } from "./phrase-durations";
 import type { ChordSegment } from "./local-song-chords";
 
 type Pitch = {
@@ -350,17 +351,8 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
       // A triplet quarter in a long-short figure spans two triplet
       // eighths. Its denominator follows the written duration, not the
       // finest subdivision observed in the neighborhood.
-      const actual = div === 5 ? 5 : div % 3 === 0 ? 3 : 0;
-      const normal = actual === 5 ? 4 : 2;
-      const denominator = actual
-        ? Math.round((96 * normal) / (duration * actual))
-        : 0;
       const tuplet =
-        actual &&
-        [1, 2, 4, 8, 16, 32, 64, 128].includes(denominator) &&
-        Math.abs(duration * actual - (96 * normal) / denominator) < 0.002
-          ? { actual, normal, denominator }
-          : undefined;
+        div === 5 || div % 3 === 0 ? writtenTuplet(duration, div) : undefined;
       return {
         ...note,
         duration,
@@ -417,6 +409,10 @@ export function writeMeasures(
       if (tick !== note.tick) {
         delete part.attackSeconds;
         delete part.soundingSeconds;
+        if (note.ringTicks !== undefined)
+          part.ringTicks = roundTabTick(
+            Math.max(part.duration, note.ringTicks + note.tick - tick)
+          );
         delete part.attackKind;
         delete part.pick;
         delete part.accent;
@@ -488,6 +484,7 @@ export function resolveStringVoices(notes: TabNote[], clock: ScoreClock) {
     )
       delete note.tuplet;
   }
+  resolvePhraseDurations(notes, clock, end);
   // Simultaneous equal spans form chords. Give overlapping, independently
   // ending lines a consistent voice for notation and tied continuations.
   const busy: number[] = [],
