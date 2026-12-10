@@ -392,7 +392,7 @@ fn decode_activity_run(
             };
             if frame.time - last.0 + TIME_EPSILON < spacing {
                 if value > last.1 {
-                    *last = (frame.time, value);
+                    *last = (frame.time, value, onset_rise_evidence);
                 }
                 continue;
             }
