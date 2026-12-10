@@ -122,7 +122,7 @@ fn coherent_period(x: &[f64], rate: f64) -> Option<(f64, f64)> {
     }
     let count = (len as f64 / (rate * 32.0)).ceil() as usize;
     let mut fft = chfft::RFft1D::<f32>::new(SIZE);
-    let mut scores = vec![0.0; 1601];
+    let mut scores = vec![0.0; 2001];
     let mut votes = vec![];
     for i in 0..count {
         let chunk = &x[i * len / count..(i + 1) * len / count];
@@ -190,7 +190,7 @@ fn refine_coherent_tempo(x: &[f64], rate: f64, bpm: f64) -> Option<f64> {
     let mut best = 0.0;
     let mut value = bpm;
     for k in -bins..=bins {
-        let candidate = (bpm + k as f64 * 0.12 / bins as f64).clamp(40.0, 200.0);
+        let candidate = (bpm + k as f64 * 0.12 / bins as f64).clamp(40.0, 240.0);
         let mut score = 0.0;
         for m in [1.0, 2.0, 3.0, 4.0] {
             let omega = std::f64::consts::TAU * candidate * m / (60.0 * rate);
@@ -206,7 +206,7 @@ fn refine_coherent_tempo(x: &[f64], rate: f64, bpm: f64) -> Option<f64> {
             value = candidate;
         }
     }
-    if !(40.0..=200.0).contains(&value) || best < 0.35 * sum {
+    if !(40.0..=240.0).contains(&value) || best < 0.35 * sum {
         return None;
     }
     Some(value)
@@ -283,7 +283,7 @@ fn coherent_beats(x: &[f64], period: f64, rate: f64, duration: f64) -> Option<Ve
 }
 
 fn tempo_path(x: &[f64], rate: f64) -> Option<(Vec<f64>, f64)> {
-    let min = (rate * 60.0 / 202.0).floor() as usize;
+    let min = (rate * 60.0 / 242.0).floor() as usize;
     let max = (rate * 60.0 / 40.0).ceil() as usize;
     let stride = (rate * 1.5).round() as usize;
     let radius = (rate * 4.0).round() as usize;
@@ -459,13 +459,16 @@ impl Meter {
     }
 }
 
-const METERS: [Meter; 12] = [
+const METERS: [Meter; 15] = [
     Meter::new(4, 4, 8),
     Meter::new(3, 4, 6),
     Meter::new(2, 4, 4),
     Meter::new(5, 4, 10),
     Meter::new(6, 8, 6),
     Meter::new(7, 8, 7),
+    Meter::new(9, 8, 9),
+    Meter::new(9, 8, 6),
+    Meter::new(9, 8, 18),
     Meter::new(12, 8, 12),
     Meter::new(6, 8, 4),
     Meter::new(12, 8, 8),
@@ -536,7 +539,7 @@ fn measure_score(
     } else {
         let pulse_bpm = 60.0 / beat_seconds;
         let quarter_bpm = pulse_bpm * m.n as f64 / m.span as f64;
-        if !(40.0..=201.0).contains(&quarter_bpm) {
+        if !(35.0..=242.0).contains(&quarter_bpm) {
             return -1.0;
         }
         if step == 6 && pulse_bpm < 138.0 {
@@ -785,13 +788,7 @@ fn pulse_train(
         .windows(2)
         .map(|a| a[1].at - a[0].at)
         .collect::<Vec<_>>();
-    let smooth = intervals
-        .windows(2)
-        .filter(|w| (w[0] - w[1]).abs() <= 0.022_f64.max(0.1 * w[0]))
-        .count();
-    if smooth * 5 < (n - 2) * 3 {
-        return None;
-    }
+
     // Half-step displacements between otherwise regular pulses. Correct
     // the inferred grid only. Played notes retain the syncopation.
     for i in 2..n - 2 {
@@ -805,6 +802,17 @@ fn pulse_train(
         {
             pulses[i].at = mid;
         }
+    }
+
+    let smooth = pulses
+        .windows(3)
+        .filter(|w| {
+            let gap = w[1].at - w[0].at;
+            (w[2].at - w[1].at - gap).abs() <= 0.022_f64.max(0.1 * gap)
+        })
+        .count();
+    if smooth * 2 < n - 2 {
+        return None;
     }
 
     // Robust relative dynamic range. A single loud peak should not mask
@@ -932,6 +940,32 @@ struct Grouping {
     span: usize,
 }
 impl Grouping {
+    // A partial measure can contain a fractional final attack interval.
+    fn units(self, count: usize) -> Option<usize> {
+        let n = count * self.d / (4 * self.div);
+        ((n * 4 * self.div).div_ceil(self.d) == count).then_some(n)
+    }
+    fn bar(self, pulses: &[Pulse], start: usize, units: usize) -> Bar {
+        let step = (4 * self.div) as f64 / self.d as f64;
+        let beats = (0..=units)
+            .map(|j| {
+                let t = j as f64 * step;
+                let p = start + t.floor() as usize;
+                if t.fract() == 0. {
+                    pulses[p].at
+                } else if j == units {
+                    pulses[p + 1].at
+                } else {
+                    (pulses[p].at + pulses[p + 1].at) * 0.5
+                }
+            })
+            .collect();
+        Bar {
+            numerator: self.n,
+            denominator: self.d,
+            beats,
+        }
+    }
     fn expected(self, slot: usize, variant: usize) -> f64 {
         if slot == 0 {
             return 1.0;
@@ -959,23 +993,58 @@ impl Grouping {
     }
 }
 fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
-    const METERS: [(usize, usize); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
+    const METERS: [(usize, usize); 8] = [
+        (2, 4),
+        (3, 4),
+        (4, 4),
+        (5, 4),
+        (6, 8),
+        (7, 8),
+        (9, 8),
+        (12, 8),
+    ];
     let mut choices = vec![];
     for (n, d) in METERS {
         for div in [1, 2, 3, 4, 6, 8] {
-            if d == 8 && div % 2 != 0 {
+            // The tick lattice can have a beat between attacks, including
+            // an odd grouping that ends halfway through a subdivision.
+            if d == 8 && div == 1 && n == 6 {
+                // Three equally spaced quarter attacks have no evidence
+                // of the two dotted-quarter groups. Prefer simple triple.
                 continue;
             }
             choices.push(Grouping {
                 n,
                 d,
                 div,
-                span: n * 4 * div / d,
+                span: (n * 4 * div).div_ceil(d),
             });
         }
     }
     let count = pulses.len() - 1;
     let states = choices.len();
+    // Most subdivision targets are zero. Cache their common squared
+    // residual in a prefix sum, and score only nonzero template accents.
+    let mut energy = Vec::with_capacity(count + 1);
+    energy.push(0.);
+    for (i, p) in pulses[..count].iter().enumerate() {
+        energy.push(energy[i] + p.level.powi(2));
+    }
+    let templates: Vec<Vec<Vec<(usize, f64)>>> = choices
+        .iter()
+        .map(|m| {
+            (0..if m.n == 7 { 4 } else { 1 })
+                .map(|variant| {
+                    (1..m.span)
+                        .filter_map(|slot| {
+                            let target = m.expected(slot, variant);
+                            (target != 0.).then_some((slot, target))
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
     // Costs need only the maximal next bar. The compact predecessor
     // table keeps reconstruction memory linear in detected onsets.
     let ring = choices.iter().map(|m| m.span).max()? + 1;
@@ -989,9 +1058,10 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
                 continue;
             }
             let gaps = &pulses[start..=end];
-            let spacing = (pulses[end].at - pulses[start].at) / m.span as f64;
+            let slots = (4 * m.n * m.div) as f64 / m.d as f64;
+            let spacing = (pulses[end].at - pulses[start].at) / slots;
             let bpm = 60.0 / (spacing * m.div as f64);
-            if !(38.0..=205.0).contains(&bpm) {
+            if !(29.0..=245.0).contains(&bpm) {
                 continue;
             }
             let mut cost = best[(start % ring) * states + j];
@@ -1002,12 +1072,27 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
             } else {
                 0.95
             };
+            // Switching division is cheap when the player changes
+            // picking speed over the same underlying quarter. Discourage
+            // a spurious tempo octave at a meter or texture change.
+            let transition = |old: Grouping| {
+                let secs = pulses[start].at - pulses[start - old.span].at;
+                let previous = 240. * old.n as f64 / (old.d as f64 * secs);
+                let jump = (bpm / previous).log2().abs();
+                (jump - 0.22).clamp(0., 1.) * 0.80
+            };
+            if cost.is_finite() {
+                cost += transition(m);
+            }
             if base + change < cost {
-                prev = leader;
-                cost = base + change;
+                let switched = base + change + transition(choices[leader]);
+                if switched < cost {
+                    prev = leader;
+                    cost = switched;
+                }
             }
             let first = start as f64 * 0.05 + if start == 0 { 0.0 } else { 0.28 };
-            if start < m.span && start * m.n % m.span == 0 && first < cost {
+            if start < m.span && m.units(start).is_some() && first < cost {
                 cost = first;
                 prev = usize::MAX;
             }
@@ -1016,23 +1101,25 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
             }
             let jitter = (1.3 / rate).max(spacing * 0.09);
             let mut time_loss = 0.0;
-            for pair in gaps.windows(2) {
-                let diff = ((pair[1].at - pair[0].at - spacing).abs() - jitter).max(0.0);
+            for (slot, pair) in gaps.windows(2).enumerate() {
+                let expected = (slots - slot as f64).min(1.) * spacing;
+                let diff = ((pair[1].at - pair[0].at - expected).abs() - jitter).max(0.0);
                 time_loss += (diff / spacing).powi(2).min(1.0);
             }
+            let common = energy[end] - energy[start + 1] + 1.5 * (gaps[0].level - 1.).powi(2);
             let mut pattern = f64::INFINITY;
-            for variant in 0..if m.n == 7 { 4 } else { 1 } {
-                let mut loss = 0.0;
-                for (slot, p) in gaps[..m.span].iter().enumerate() {
-                    let target = m.expected(slot, variant);
-                    let err = p.level - target;
-                    loss += err * err * if slot == 0 { 1.5 } else { 1.0 };
+            for template in &templates[j] {
+                let mut loss = common;
+                for &(slot, target) in template {
+                    loss += target * (target - 2. * gaps[slot].level);
                 }
                 pattern = pattern.min(loss);
             }
             let prior = 0.008 * (bpm / 115.0).log2().powi(2)
-                + if m.d == 4 && m.div == 3 {
-                    0.008
+                + if m.d == 8 && m.div % 2 != 0 {
+                    0.009
+                } else if m.d == 4 && m.div == 3 {
+                    0.003
                 } else if m.div > 4 {
                     0.02
                 } else {
@@ -1061,17 +1148,13 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
         let m = choices[state];
         let link = links[end * states + state];
         let start = end - m.span;
-        let make = |s: usize, k: usize| Bar {
-            numerator: m.n,
-            denominator: m.d,
-            beats: (0..=k).map(|j| pulses[s + j * m.span / m.n].at).collect(),
-        };
-        quarters += m.span as f64 / m.div as f64;
-        bars.push(make(start, m.n));
+        quarters += (4 * m.n) as f64 / m.d as f64;
+        bars.push(m.bar(pulses, start, m.n));
         if link == u8::MAX {
             if start > 0 {
-                quarters += start as f64 / m.div as f64;
-                bars.push(make(0, start * m.n / m.span));
+                let pickup = m.units(start)?;
+                quarters += (4 * pickup) as f64 / m.d as f64;
+                bars.push(m.bar(pulses, 0, pickup));
             }
             break;
         }
@@ -1302,6 +1385,7 @@ mod tests {
             (5, 4, 115.0, 12),
             (6, 8, 115.0, 12),
             (7, 8, 115.0, 12),
+            (9, 8, 115.0, 12),
             (12, 8, 115.0, 12),
             (6, 8, 92.0, 12),
             (7, 8, 92.0, 12),
@@ -1390,6 +1474,21 @@ mod tests {
     }
 
     #[test]
+    fn eighth_units_can_fall_between_attacks() {
+        let m = Grouping {
+            n: 7,
+            d: 8,
+            div: 1,
+            span: 4,
+        };
+        let events = [0., 0.5, 1., 1.5, 1.75].map(|at| Pulse { at, level: 0.5 });
+        assert_eq!(
+            m.bar(&events, 0, 7).beats,
+            vec![0., 0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75]
+        );
+    }
+
+    #[test]
     fn digital_padding_leaves_music_on_its_original_clock() {
         let mut body = vec![0.; 1800];
         for i in 0..64 {
@@ -1443,6 +1542,7 @@ mod tests {
             (160.0, 4, 4, 1, 11),
             (180.0, 4, 4, 1, 11),
             (200.0, 4, 4, 1, 11),
+            (240.0, 4, 4, 1, 11),
             (108.0, 4, 4, 4, 18),
             (137.0, 3, 4, 3, 10),
         ] {
