@@ -1,4 +1,8 @@
-import { prepareGuitarSources, stereoGuitarParts } from "./stereo-guitar-parts";
+import {
+  guitarSourceMap,
+  prepareGuitarSources,
+  stereoGuitarParts
+} from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
 import {
   transcriptionClock,
@@ -51,6 +55,64 @@ type DetectedPitch = {
   guitarLevel?: number;
   string?: number;
 };
+
+// Infer only the lowest open pitch needed by repeated, independently
+// plucked chord voicings. A bass player below E2 is not a tuning change.
+// An ordinary movable shape cannot disambiguate a capo from a barre.
+function droppedSixth(raw: Record<string, unknown>, duration: number) {
+  const source = guitarSourceMap(raw, duration);
+  if (!source?.stems.size) return;
+  let open = 40,
+    observations = 0,
+    joined = 0,
+    last = -Infinity;
+  for (let i = 0; i < source.notes.length; i++) {
+    const n = source.notes[i];
+    if (
+      n.midi >= 40 ||
+      n.noteEvidence < 0.55 ||
+      n.onsetEvidence < 0.6 ||
+      n.end - n.start < 0.1
+    )
+      continue;
+    const [, , bass, guitar] = source.stems.get(n)!;
+    if (
+      n.midi < 36 ||
+      guitar < 40 ||
+      guitar <= bass ||
+      source.masks.get(n)![1] < 30
+    )
+      return;
+    if (n.start - last < 0.09) continue;
+    if (n.midi < open) {
+      open = n.midi;
+      observations = joined = 0;
+    }
+    if (n.midi !== open) continue;
+    observations++;
+    last = n.start;
+    const upper = new Set<number>();
+    let j = i;
+    while (j > 0 && source.notes[j - 1].start >= n.start - 0.055) j--;
+    while (
+      j < source.notes.length &&
+      source.notes[j].start <= n.start + 0.055 &&
+      upper.size < 2
+    ) {
+      const u = source.notes[j++];
+      if (
+        u.midi >= 45 &&
+        source.roles.get(u) === "guitar" &&
+        u.noteEvidence >= 0.5 &&
+        u.end > n.start + 0.08
+      )
+        upper.add(u.midi);
+    }
+    if (upper.size >= 2) joined++;
+  }
+  if (joined >= 4 && joined >= observations * 0.8)
+    return [open, ...TAB_TUNING.slice(1)];
+}
 
 export function recordedGuitarScore(
   raw: unknown,
@@ -262,7 +324,9 @@ export function recordedGuitarTablature(
       raw.tuning.length === 6 &&
       raw.tuning.every((n) => Number.isInteger(n) && n >= 24 && n <= 88 - capo)
         ? (raw.tuning as number[])
-        : TAB_TUNING;
+        : !capo && raw.tuning == null && evidence === raw && bass.length >= 4
+          ? (droppedSixth(raw, duration) ?? TAB_TUNING)
+          : TAB_TUNING;
     const tuning = open.map((p) => p + capo);
     const notes: TabNote[] = [],
       active: (TabNote | undefined)[] = [];
