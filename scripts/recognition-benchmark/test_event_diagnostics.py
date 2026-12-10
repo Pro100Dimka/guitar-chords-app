@@ -1,7 +1,7 @@
 """Deterministic false/missed-onset diagnostics, not tuning to any song."""
 import unittest
 
-from diagnose_events import describe, nearby_classification
+from diagnose_events import describe, extra_classification, nearby_classification
 
 
 class TestEventDiagnostics(unittest.TestCase):
@@ -32,6 +32,25 @@ class TestEventDiagnostics(unittest.TestCase):
             ([(2.0, 2.2, 52)], "no_nearby_prediction"),
         ]:
             self.assertEqual(nearby_classification(ref, observed), expected)
+
+    def test_extra_harmonic_neighbor_is_only_a_proximity_flag(self):
+        detected = (1.0, 1.25, 71)
+        self.assertEqual(
+            extra_classification(detected, [(1.01, 1.22, 52)]),
+            "possible_harmonic_shadow",
+        )
+        self.assertEqual(
+            extra_classification(detected, [(1.01, 1.22, 59)]),
+            "possible_harmonic_shadow",
+        )
+        self.assertEqual(
+            extra_classification(detected, [(1.01, 1.22, 70)]),
+            "nearby_pitch_neighbor",
+        )
+        self.assertEqual(
+            extra_classification(detected, [(1.01, 1.22, 71)]),
+            "same_pitch_competition",
+        )
 
     def test_duplicate_predictions_consume_at_most_one_reference(self):
         ref = [(0.1, 0.4, 52)]
