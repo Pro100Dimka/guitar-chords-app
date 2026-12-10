@@ -132,13 +132,17 @@ function chooseTuning(
         best.candidate.tuning.filter((_, i) => open & (1 << i)).length >= 2
       );
     });
+    // On a five-string grip it is ambiguous which outside string is
+    // missing. Require both extremes to change on complete grips, so the
+    // apparent nut isn't established from a single movable barre shape.
+    const full = broad.filter(({ pitches }) => pitches.length === 6);
     if (
       broad.length < 3 ||
-      new Set(broad.map(({ pitches }) => pitches[0])).size < 2 ||
-      new Set(broad.map(({ pitches }) => pitches.at(-1))).size < 2 ||
-      !broad.some(
+      new Set(full.map(({ pitches }) => pitches[0])).size < 2 ||
+      new Set(full.map(({ pitches }) => pitches[5])).size < 2 ||
+      !full.some(
         ({ pitches }) =>
-          pitches[0] === low && pitches.includes(best.candidate.tuning[5])
+          pitches[0] === low && pitches[5] === best.candidate.tuning[5]
       )
     )
       return fallback;

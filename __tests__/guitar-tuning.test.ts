@@ -123,6 +123,21 @@ test("a single grip, a narrow phrase and a contradictory low note do not imply a
   expect(score.notes.at(-1)).toMatchObject({ string: 0, fret: 0 });
 });
 
+test("different five-string barres cannot establish a capo from one full grip", () => {
+  const shifted = TAB_TUNING.map((m) => m + 2);
+  const raw = packet(
+    part(shifted, false, [
+      [0, 2, 2, 0, 0, 0],
+      [null, 0, 2, 2, 1, 0],
+      [null, 3, 2, 0, 1, 0],
+      [3, 2, 0, 0, null, 3]
+    ])
+  );
+  const tab = recordedGuitarScore(raw, 12, [])!;
+  expect(tab.capo).toBeUndefined();
+  expect(tab.tuning).toBeUndefined();
+});
+
 test("guitar source confidence and explicit settings take priority over an easier fingering", () => {
   const lower = part(
     TAB_TUNING.map((m) => m - 3),
