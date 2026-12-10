@@ -1,0 +1,88 @@
+name: stage5-mobile-native-validation
+
+# Compile and exercise the DEFAULT mobile note engine after Stage-5 changes.
+# No experimental-note-hmm feature, no paid service or external inference.
+# These checks do not measure heat/latency on actual phones.
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths: [.github/workflows/stage5-mobile-native-validation.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage5-mobile-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-arm64-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install exact project NDK and cargo-ndk binary
+        run: |
+          ndk_version=$(awk -F '"' '/^[[:space:]]*ndkVersion[[:space:]]*=/ { print $2 }' android/build.gradle)
+          [[ "$ndk_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          if [ ! -f "$ANDROID_HOME/ndk/$ndk_version/source.properties" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk_version"
+          fi
+          archive="$RUNNER_TEMP/cargo-ndk-v4.1.2.tgz"
+          curl --fail --location --retry 3             https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz             -o "$archive"
+          echo "9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-ndk"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/cargo-ndk" --strip-components=1
+          echo "$RUNNER_TEMP/cargo-ndk" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - name: Install pinned React Native dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Compile JNI + Kotlin integration on ARM64 target
+        working-directory: android
+        env:
+          FREETUNE_FINGERPRINT_ABIS: arm64-v8a
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
+          file app/build/generated/fingerprint/jniLibs/arm64-v8a/libfreetune_song_fingerprint.so
+          test -s app/build/generated/fingerprint/jniLibs/arm64-v8a/libfreetune_song_fingerprint.so
+          # Release never opts in to experimental-note-hmm.
+          ! grep -R -q "experimental-note-hmm" app/build/generated/fingerprint/jniLibs
+  ios-bridge-and-rust:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - name: Rust native on-device library integration using macOS Swift test harness
+        run: python3 test-ios-offline-chords.py
+      - name: Swift offline music recognition and cancellation
+        run: python3 test-ios-recognition.py
+      - name: Parse production Swift audio playback source
+        run: swiftc -frontend -parse ios/PerformanceAudio.swift
