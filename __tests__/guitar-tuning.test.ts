@@ -192,6 +192,26 @@ test("different five-string barres cannot establish a capo from one full grip", 
   expect(tab.tuning).toBeUndefined();
 });
 
+test("a bass doubling under varied grips cannot alone justify retuning the sixth string", () => {
+  const open = [38, ...TAB_TUNING.slice(1)];
+  const raw = packet(part(open, false));
+  raw.noteEvents.forEach(({ midi }, i) => {
+    if (midi < TAB_TUNING[0]) {
+      // Plausible guitar energy without a distinct pluck on the low note.
+      raw.separation.events[i] = [8, 5, 28, 36, 16, 7, 0];
+      raw.sourceEvidence.masks[i] = [85, 22, 1, 1];
+    }
+  });
+  const score = recordedGuitarScore(raw, 12, [])!;
+  expect(score.tuning).toBeUndefined();
+  expect(score.notes).toHaveLength(
+    raw.noteEvents.filter(({ midi }) => midi >= TAB_TUNING[0]).length
+  );
+  const picked = recordedGuitarScore(packet(part(open, true)), 12, [])!;
+  expect(picked.tuning).toEqual(open);
+  expect(picked.notes).toHaveLength(raw.noteEvents.length);
+});
+
 test("guitar source confidence and explicit settings take priority over an easier fingering", () => {
   const lower = part(
     TAB_TUNING.map((m) => m - 3),

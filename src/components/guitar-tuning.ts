@@ -8,7 +8,12 @@ type Pitch = {
   strength?: number;
   onset?: number;
 };
-type Voicing = { pitches: number[]; count: number; last: number };
+type Voicing = {
+  pitches: number[];
+  count: number;
+  picked: number;
+  last: number;
+};
 type Candidate = { tuning: readonly number[]; capo: number };
 
 // These are effective open pitches (lowest to highest), not chord shapes.
@@ -164,6 +169,18 @@ function chooseTuning(
     .sort((a, b) => a.cost - b.cost);
   const best = ranked[0];
   if (best.candidate === fallback) return fallback;
+  // Lowering only the sixth string always makes more low notes playable.
+  // Upper chord tones are identical under both hypotheses, so they cannot
+  // establish whether a low doubling came from the bass player. When the
+  // simultaneous-pluck test failed, require independent picked evidence.
+  const lower = best.candidate.tuning;
+  if (
+    lower[0] < fallback.tuning[0] &&
+    lower.slice(1).every((pitch, i) => pitch === fallback.tuning[i + 1]) &&
+    repeated.filter((v) => v.pitches[0] === lower[0] && v.picked >= 2).length <
+      2
+  )
+    return fallback;
   const baseline = ranked.find((r) => r.candidate === fallback)!;
   const capo = best.candidate.capo;
   // Frequency of a repeated grip must not justify throwing away a different
@@ -317,8 +334,26 @@ export function inferGuitarTuning(
       continue;
     const pitches = [...held.keys()].sort((a, b) => a - b);
     const key = pitches.join(",");
-    const shape = voicings.get(key) ?? { pitches, count: 0, last: -Infinity };
+    const shape = voicings.get(key) ?? {
+      pitches,
+      count: 0,
+      picked: 0,
+      last: -Infinity
+    };
     if (start - shape.last >= 0.09) {
+      if (
+        pitches[0] < 40 &&
+        held.size >= 4 &&
+        (isolated || confidentLow.has(held.get(pitches[0])!))
+      ) {
+        const times = [...held.values()]
+          .map((n) => n.start)
+          .sort((a, b) => a - b);
+        let plucks = 1;
+        for (let k = 1; k < times.length; k++)
+          if (times[k] - times[k - 1] > 0.055) plucks++;
+        if (plucks >= 4) shape.picked++;
+      }
       shape.count++;
       shape.last = start;
       voicings.set(key, shape);
