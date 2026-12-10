@@ -111,6 +111,158 @@ fn periodicity(x: &[f64], max_lag: usize) -> Vec<f64> {
     acf
 }
 
+// Short-window autocorrelation can lock on the displacement of a syncopated
+// attack instead of the pulse. Test a slower-varying hypothesis as well. Beat,
+// binary/ternary subdivisions and subharmonics vote for a common frequency.
+fn coherent_period(x: &[f64], rate: f64) -> Option<(f64, f64)> {
+    const SIZE: usize = 16384;
+    let len = x.len();
+    if len < (rate * 7.0) as usize {
+        return None;
+    }
+    let count = (len as f64 / (rate * 32.0)).ceil() as usize;
+    let mut fft = chfft::RFft1D::<f32>::new(SIZE);
+    let mut scores = vec![0.0; 1601];
+    let mut votes = vec![];
+    for i in 0..count {
+        let chunk = &x[i * len / count..(i + 1) * len / count];
+        let sum = chunk.iter().sum::<f64>();
+        if sum < 4.0 {
+            continue;
+        }
+        let mut a = vec![0.0; SIZE];
+        for (dst, &v) in a.iter_mut().zip(chunk) {
+            *dst = (v - sum / chunk.len() as f64) as f32;
+        }
+        let spectrum = fft.forward(&a);
+        let strength = |q: f64| {
+            let i = q.floor() as usize;
+            spectrum[i].norm() as f64 * (1.0 - q.fract())
+                + spectrum[i + 1].norm() as f64 * q.fract()
+        };
+        let mut best = 0.0;
+        let mut peak = 0;
+        let mut total = 0.0;
+        for (k, value) in scores.iter_mut().enumerate() {
+            let bpm = 40.0 + k as f64 / 10.0;
+            let f = bpm / 60.0 * SIZE as f64 / rate;
+            let power = strength(f)
+                + strength(2.0 * f)
+                + 0.5 * strength(3.0 * f)
+                + 0.85 * strength(4.0 * f)
+                + 0.6 * strength(0.5 * f)
+                + 0.4 * strength(0.25 * f);
+            let score = power * (-0.28 * (bpm / 115.0).log2().powi(2)).exp() / sum;
+            *value += score;
+            total += score;
+            if score > best {
+                best = score;
+                peak = k;
+            }
+        }
+        if best > 0.45 && best * scores.len() as f64 / total > 1.8 {
+            votes.push(40.0 + peak as f64 / 10.0);
+        }
+    }
+    let (i, &score) = scores
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))?;
+    let bpm = 40.0 + i as f64 / 10.0;
+    let support = votes
+        .iter()
+        .filter(|&v| (*v / bpm - 1.0).abs() < 0.02)
+        .count();
+    if support * 4 < count * 3 || support < votes.len() {
+        return None;
+    }
+    let bpm = refine_coherent_tempo(x, rate, bpm)?;
+    Some((rate * 60.0 / bpm, (score / (count as f64 * 2.0)).min(1.0)))
+}
+
+// Resolve fractional BPM below the spectral bin width. A short-window
+// peak is not sufficient to extrapolate over a long recording: require
+// consistent phase across the whole song, or defer to the adaptive path.
+fn refine_coherent_tempo(x: &[f64], rate: f64, bpm: f64) -> Option<f64> {
+    let seconds = x.len() as f64 / rate;
+    let bins = (seconds / 30.0).ceil() as i32;
+    let sum = x.iter().sum::<f64>();
+    let mut best = 0.0;
+    let mut value = bpm;
+    for k in -bins..=bins {
+        let candidate = (bpm + k as f64 * 0.12 / bins as f64).clamp(40.0, 200.0);
+        let mut score = 0.0;
+        for m in [1.0, 2.0, 3.0, 4.0] {
+            let omega = std::f64::consts::TAU * candidate * m / (60.0 * rate);
+            let coeff = 2.0 * omega.cos();
+            let (mut a, mut b) = (0.0, 0.0);
+            for &v in x {
+                (a, b) = (v + coeff * a - b, a);
+            }
+            score += (a * a + b * b - coeff * a * b).max(0.0).sqrt();
+        }
+        if score > best {
+            best = score;
+            value = candidate;
+        }
+    }
+    if !(40.0..=200.0).contains(&value) || best < 0.35 * sum {
+        return None;
+    }
+    Some(value)
+}
+
+// Stable tempo need not mean a metronomic performance. Estimate the phase
+// over many attacks and retain local timing, discounting isolated off-beats.
+fn coherent_beats(x: &[f64], period: f64, rate: f64, duration: f64) -> Option<Vec<f64>> {
+    let onset = x.iter().position(|&a| a >= 0.075)?;
+    let mut bins = vec![0.0; period.round() as usize];
+    let n = bins.len();
+    for (i, &v) in x.iter().enumerate().skip(onset) {
+        let phase = (((i - onset) as f64 / period).fract() * n as f64).round() as usize % n;
+        bins[phase] += v;
+    }
+    let mut best = 0.0;
+    let mut phase = 0.0;
+    for i in 0..n {
+        let mut power = 0.0;
+        for (j, &value) in bins.iter().enumerate() {
+            let distance = i.abs_diff(j).min(n - i.abs_diff(j));
+            power += value * (-0.5 * (distance as f64 / 2.0).powi(2)).exp();
+        }
+        let offset = i as f64 / n as f64;
+        // The first observed attack helps resolve phase ambiguities.
+        power *= 1.0 + 2.5 * (-0.5 * (offset.min(1.0 - offset) / 0.10).powi(2)).exp();
+        if power > best {
+            best = power;
+            phase = offset;
+        }
+    }
+    let shift = phase - if phase > 0.5 { 1.0 } else { 0.0 };
+    let mut anchor = (onset as f64 - 0.5 + period * shift).max(0.0);
+    let mut beats = vec![];
+    while anchor < duration * rate - 0.08 * period {
+        let radius = (0.13 * period).min(5.0);
+        let mut delta = 0.0;
+        let mut total = 0.15;
+        for i in
+            ((anchor - radius).max(0.0) as usize)..((anchor + radius) as usize + 1).min(x.len())
+        {
+            let d = i as f64 - anchor - 0.5;
+            let w = x[i] * (-0.5 * (2.0 * d / radius).powi(2)).exp();
+            delta += d * w;
+            total += w;
+        }
+        beats.push(((anchor + delta / total) / rate).max(0.0));
+        anchor += period;
+    }
+    if beats.len() < 5 {
+        return None;
+    }
+    beats.push((anchor / rate).max(duration));
+    Some(beats)
+}
+
 fn tempo_path(x: &[f64], rate: f64) -> Option<(Vec<f64>, f64)> {
     let min = (rate * 60.0 / 202.0).floor() as usize;
     let max = (rate * 60.0 / 40.0).ceil() as usize;
@@ -168,13 +320,38 @@ fn tempo_path(x: &[f64], rate: f64) -> Option<(Vec<f64>, f64)> {
         score += acf[lag];
         lag = links[i][lag];
     }
+    // Resolve an ambiguous dotted pulse if repeating accents consistently
+    // cross its boundaries. An odd subdivision cycle (e.g. 2+2+3) is
+    // representable on the binary lattice, not on whole dotted beats.
+    let mut triple = 0;
+    for (acf, &p) in strengths.iter().zip(&periods) {
+        let peak = |k: f64| {
+            let center = (p * k).round() as usize;
+            acf[center - 1..=center + 1]
+                .iter()
+                .copied()
+                .fold(0.0, f64::max)
+        };
+        if p * 2.0 / 3.0 >= min as f64
+            && peak(1.0 / 3.0) > 0.45
+            && peak(2.0 / 3.0) > 0.45
+            && peak(7.0 / 3.0) > peak(2.0).max(0.4) + 0.02
+        {
+            triple += 1;
+        }
+    }
+    if triple * 2 > periods.len() {
+        for p in &mut periods {
+            *p *= 2.0 / 3.0;
+        }
+    }
     score /= periods.len() as f64;
     if score < 0.13 {
         return None;
     }
     Some((
         (0..x.len())
-            .map(|i| periods[(i / stride).min(periods.len() - 1)])
+            .map(|i| periods[((i + stride / 2) / stride).min(periods.len() - 1)])
             .collect(),
         score,
     ))
@@ -199,7 +376,7 @@ fn beat_path(x: &[f64], period: &[f64], rate: f64, duration: f64) -> Option<Vec<
                 link[i] = Some(t);
             }
         }
-        scores[i] = best + x[i].min(1.35);
+        scores[i] = best + x[i].min(1.35) * if i - onset <= 2 { 2.0 } else { 1.0 };
     }
     let mut i = (onset..x.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b]))?;
     let mut path = vec![];
@@ -241,6 +418,9 @@ fn beat_path(x: &[f64], period: &[f64], rate: f64, duration: f64) -> Option<Vec<
     // A last chord can sustain through multiple bars without a new attack.
     while *beats.last()? < duration - interval * 0.10 {
         beats.push(beats.last()? + interval);
+    }
+    if let Some(t) = beats.last_mut() {
+        *t = t.max(duration);
     }
     Some(beats)
 }
@@ -296,7 +476,13 @@ fn accent(x: &[f64], t: f64, rate: f64) -> f64 {
 // Normalize the contrast by period so a shorter meter does not win simply
 // because it offers more first beats. Additional evidence for subdivision
 // groups distinguishes e.g. three quarter accents from two dotted quarters.
-fn measure_score(m: Meter, pos: usize, accents: &[f64], beat_seconds: f64) -> f64 {
+fn measure_score(
+    m: Meter,
+    pos: usize,
+    accents: &[f64],
+    beat_seconds: f64,
+    uncertainty: f64,
+) -> f64 {
     let step = 3 * m.span / m.n; // observations per denominator unit at 6/pulse
     let start = 3 * pos;
     let mut sum = 0.0;
@@ -316,15 +502,15 @@ fn measure_score(m: Meter, pos: usize, accents: &[f64], beat_seconds: f64) -> f6
         return 0.0;
     }
     let mean = sum / obs as f64;
-    let scale = 0.15 + mean;
+    let scale = 0.15 + 0.4 * uncertainty + mean;
     let first = (accents[start] - mean) / scale;
     let contrast = first / (m.n as f64 - 1.0).sqrt();
     let mut score = contrast;
     if m.d == 4 {
-        // Common meter is only a weak tie-break in the absence of accents.
+        // Favor common meter when the beat evidence is weak.
         score += match m.n {
-            4 => 0.035,
-            3 => 0.012,
+            4 => 0.035 + 0.16 * uncertainty,
+            3 => 0.012 + 0.01 * uncertainty,
             2 => 0.0,
             _ => -0.016,
         };
@@ -356,8 +542,8 @@ fn measure_score(m: Meter, pos: usize, accents: &[f64], beat_seconds: f64) -> f6
                 triplets += accents[k + 2].min(accents[k + 4]) - accents[k + 3];
                 count += 1;
             }
-            let support = triplets / count.max(1) as f64 / (0.15 + group_mean);
-            let downbeat = (accents[start] - group_mean) / (0.15 + group_mean);
+            let support = triplets / count.max(1) as f64 / (0.15 + 0.4 * uncertainty + group_mean);
+            let downbeat = (accents[start] - group_mean) / (0.15 + 0.4 * uncertainty + group_mean);
             score = downbeat / (m.n as f64 / 3.0 - 1.0).sqrt() + 0.75 * support - 0.055;
         } else if step < 6 {
             let primary = accents[start..(start + 3 * m.span).min(accents.len())]
@@ -367,16 +553,46 @@ fn measure_score(m: Meter, pos: usize, accents: &[f64], beat_seconds: f64) -> f6
             let (a, b) = primary.fold((0.0, 0), |(s, n), v| (s + v, n + 1));
             score -= 0.65 * (a / b as f64 - mean).max(0.0) / scale;
         }
-        score -= if step == 6 { 0.09 } else { 0.055 };
+        score -= if step == 6 {
+            0.09 + 0.03 * uncertainty
+        } else {
+            0.055 + 0.025 * uncertainty
+        };
     }
     score * 0.5 * m.span as f64
 }
 
-fn bar_path(x: &[f64], beats: &[f64], rate: f64) -> Vec<Bar> {
+// Reward repeated accents at matching positions in neighboring measures.
+// This can identify a waltz even if not every downbeat is louder.
+fn repetition(m: Meter, pos: usize, accents: &[f64]) -> f64 {
+    let stride = m.span * 3;
+    let start = 3 * pos;
+    let end = (start + stride).min(accents.len());
+    if start < stride || end - start < stride {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut energy = 0.0;
+    let mut sum = 0.0;
+    let mut prev = 0.0;
+    for i in start..end {
+        let a = accents[i];
+        let b = accents[i - stride];
+        dot += a * b;
+        energy += a * a + b * b;
+        sum += a;
+        prev += b;
+    }
+    let mean = sum * prev / stride as f64;
+    (dot - mean) / (energy - 2.0 * mean + stride as f64 * 0.03) * m.span as f64 * 0.24
+}
+fn bar_path(x: &[f64], beats: &[f64], rate: f64, uncertainty: f64) -> Vec<Bar> {
     let end = 2 * (beats.len() - 1);
     let accents: Vec<f64> = (0..end * 3)
         .map(|i| accent(x, time_at(beats, i as f64 / 6.0), rate))
         .collect();
+    let peak = accents.iter().take(24).copied().fold(0.1, f64::max);
+    let anchor = (accents[0] / peak).min(1.0);
     let mut best = vec![[f64::NEG_INFINITY; METERS.len()]; end + 1];
     let mut links = vec![[None; METERS.len()]; end + 1];
     for pos in 0..end {
@@ -385,13 +601,29 @@ fn bar_path(x: &[f64], beats: &[f64], rate: f64) -> Vec<Bar> {
             // The first less-than-full bar is an anacrusis. A moderate
             // transition cost requires sustained evidence of a meter change.
             if pos < m.span && (pos * m.n) % m.span == 0 {
-                best[pos][j] = if pos == 0 { 0.0 } else { -0.32 };
+                best[pos][j] = if pos == 0 {
+                    0.0
+                } else {
+                    -0.32 - uncertainty * (6.0 + 14.0 * anchor)
+                };
             }
             let (i, score) = (0..METERS.len())
-                .map(|i| (i, best[pos][i] - if i == j { 0.0 } else { 2.6 }))
+                .map(|i| {
+                    (
+                        i,
+                        best[pos][i]
+                            - if i == j {
+                                0.0
+                            } else {
+                                2.6 + uncertainty * (4.0 + 9.0 * anchor)
+                            },
+                    )
+                })
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .unwrap();
-            let score = score + measure_score(m, pos, &accents, seconds);
+            let score = score
+                + measure_score(m, pos, &accents, seconds, uncertainty)
+                + repetition(m, pos, &accents);
             let next = (pos + m.span).min(end);
             if score > best[next][j] {
                 best[next][j] = score;
@@ -437,16 +669,29 @@ pub(crate) fn track(body: &[f32], treble: &[f32], step: f64, duration: f64) -> O
     }
     let rate = step.recip();
     let x = onset_strength(body, treble, rate);
-    let (period, confidence) = tempo_path(&x, rate)?;
-    let beats = beat_path(&x, &period, rate, duration)?;
-    let bars = bar_path(&x, &beats, rate);
+    let local = tempo_path(&x, rate);
+    let clarity = local.as_ref().map_or(0.0, |p| p.1);
+    let stable = if clarity < 0.62 {
+        coherent_period(&x, rate)
+    } else {
+        None
+    };
+    let (beats, confidence) = if let Some((p, score)) = stable {
+        (coherent_beats(&x, p, rate, duration)?, score)
+    } else {
+        let (period, confidence) = local?;
+        (beat_path(&x, &period, rate, duration)?, confidence)
+    };
+    let uncertainty =
+        ((0.70 - clarity) * 2.0).clamp(0.0, if stable.is_some() { 1.0 } else { 0.35 });
+    let bars = bar_path(&x, &beats, rate, uncertainty);
     let quarters = bars
         .iter()
         .map(|bar| (bar.beats.len() - 1) as f64 * 4.0 / bar.denominator as f64)
         .sum::<f64>();
     let seconds = bars.last()?.beats.last()? - bars.first()?.beats.first()?;
     let tempo = 60.0 * quarters / seconds;
-    if !(39.0..=204.0).contains(&tempo) {
+    if !(30.0..=300.0).contains(&tempo) {
         return None;
     }
     Some(Grid {
