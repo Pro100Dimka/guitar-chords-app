@@ -47,20 +47,62 @@ def tasks():
 
 
 def balanced_guitarset(items):
-    """Round-robin whole training takes across performers, without audio labels.
+    """Stratify whole takes by performer AND backing family without annotations.
 
-    Selection is deterministic and includes accompaniment and solo takes. A
-    naive first-N lexical slice would sample only player 00, hiding performer
-    variability and making the development subset misleading.
+    Six performers and ten training backing families provide 12 full comp/solo
+    pairs in the first 24 takes. Taking the first four lexical takes per player
+    instead would sample only the two BN1 arrangements (a hidden style bias).
+    Keep all source takes even when some have no corresponding paired view.
     """
-    groups = {}
+    grouped = {}
+    leftovers = []
     for item in items:
         if item[2] != "GuitarSet":
             raise ValueError("Balanced selection requires GuitarSet takes")
-        player = item[0].split("_", 1)[0]
-        groups.setdefault(player, []).append(item)
-    rows = [sorted(groups[key]) for key in sorted(groups)]
-    return [item for round_ in zip_longest(*rows) for item in round_ if item]
+        ident = item[0]
+        if "_" not in ident:
+            leftovers.append(item)
+            continue
+        player, rest = ident.split("_", 1)
+        if "_" not in rest:
+            leftovers.append(item)
+            continue
+        arrangement, take = ident.rsplit("_", 1)
+        if take not in ("comp", "solo"):
+            leftovers.append(item)
+            continue
+        family = rest.split("-", 1)[0]
+        grouped.setdefault(player, {}).setdefault(family, {}).setdefault(
+            arrangement, {}
+        )[take] = item
+
+    players = sorted(grouped)
+    families = sorted({family for groups in grouped.values() for family in groups})
+    per_player = []
+    for index, player in enumerate(players):
+        groups = grouped[player]
+        rotated = families[2 * index % len(families):] + families[:2 * index % len(families)]
+        rounds = max((len(options) for options in groups.values()), default=0)
+        ordered = []
+        for visit in range(rounds):
+            for family in rotated:
+                options = groups.get(family, {})
+                keys = sorted(options)
+                if visit >= len(keys):
+                    continue
+                pair = options[keys[(visit + index) % len(keys)]]
+                if "comp" in pair and "solo" in pair:
+                    ordered.append((pair["comp"], pair["solo"]))
+                else:
+                    leftovers.extend(pair.values())
+        per_player.append(ordered)
+    selected = [
+        item
+        for one_round in zip_longest(*per_player)
+        for pair in one_round if pair is not None
+        for item in pair
+    ]
+    return selected + sorted(leftovers)
 
 
 def run(item):
