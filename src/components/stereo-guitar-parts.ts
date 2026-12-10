@@ -9,6 +9,7 @@ type Note = {
   end: number;
   noteEvidence: number;
   onsetEvidence: number;
+  onsetRiseEvidence?: number;
 };
 type Packet = Record<string, unknown>;
 
@@ -58,6 +59,18 @@ function readNotes(source: unknown, duration: number): Note[] | undefined {
   return notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
 }
 
+// Weak native onset heads require separate, independently measured pitch-rise
+// support before their attacks may corroborate a stereo channel.
+function hasSupportedAttack(note: Note): boolean {
+  return (
+    note.onsetEvidence >= 0.48 ||
+    (note.onsetEvidence >= 0.32 &&
+      finite(note.onsetRiseEvidence) &&
+      note.onsetRiseEvidence >= 0.28 &&
+      note.onsetRiseEvidence <= 1)
+  );
+}
+
 /** Match attacks of the same pitch in chronological order. A single side
  * onset may support only one mix onset, including during rapid tremolo. */
 function matching(mix: Note[], view: Note[]) {
@@ -70,7 +83,7 @@ function matching(mix: Note[], view: Note[]) {
   const cursors = new Map<number, number>();
   const found = new Set<Note>();
   for (const n of view) {
-    if (n.noteEvidence < 0.4 || n.onsetEvidence < 0.48) continue;
+    if (n.noteEvidence < 0.4 || !hasSupportedAttack(n)) continue;
     const row = pitches.get(n.midi);
     if (!row) continue;
     let i = cursors.get(n.midi) ?? 0;

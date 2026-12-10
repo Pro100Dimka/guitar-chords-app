@@ -70,6 +70,39 @@ test("an independent panned channel can identify one of two off-center parts", (
   ).toBeUndefined();
 });
 
+test("a confirmed pitch-rise pluck is assigned to its lateral guitar rather than the centre", () => {
+  const weak = {
+    ...spatial[0],
+    onsetEvidence: 0.42,
+    onsetRiseEvidence: 0.44
+  };
+  const side = [weak, ...spatial.slice(1)];
+  const split = stereoGuitarParts(
+    {
+      ...packet([...primary, ...side]),
+      stereoNoteEvidence: packet(side),
+      pannedChannelNoteEvidence: packet(side)
+    },
+    6
+  );
+  expect(split).toHaveLength(2);
+  expect(split![1].noteEvents).toContain(weak);
+
+  const unsupported = { ...weak, onsetRiseEvidence: undefined };
+  const withoutEvidence = [unsupported, ...spatial.slice(1)];
+  const legacy = stereoGuitarParts(
+    {
+      ...packet([...primary, ...withoutEvidence]),
+      stereoNoteEvidence: packet(withoutEvidence),
+      pannedChannelNoteEvidence: packet(withoutEvidence)
+    },
+    6
+  );
+  expect(legacy).toHaveLength(2);
+  expect(legacy![0].noteEvents).toContain(unsupported);
+  expect(legacy![1].noteEvents).not.toContain(unsupported);
+});
+
 test("rejects vocals, octave doubles, one instrument and nonoverlapping sections", () => {
   for (const input of [
     stereo(attacks([65], 0)),
