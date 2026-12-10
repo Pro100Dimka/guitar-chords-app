@@ -14,6 +14,10 @@ const ACTIVITY_END: f32 = 0.20;
 const STRONG_ACTIVITY: f32 = 0.65;
 const STRONG_ONSET: f32 = 0.50;
 const MIN_SUPPORT_SECONDS: f64 = 0.06;
+// Short notes are credible only if both independent heads agree. A bare
+// activation spike still has to meet the sustained-note support threshold.
+const FAST_SUPPORT_SECONDS: f64 = 0.030;
+const CLEAR_ONSET: f32 = 0.70;
 const RELEASE_SECONDS: f64 = 0.05;
 const ONSET_PAIR_RADIUS: f64 = 0.06;
 const ONSET_SUPPORT_WINDOW: f64 = 0.18;
@@ -181,6 +185,15 @@ fn evidence(source: &impl NoteFrames, note: usize, start: f64, end: f64) -> (f32
     (peak, supported_seconds)
 }
 
+fn supported(peak: f32, attack: f32, seconds: f64) -> bool {
+    let required = if attack >= CLEAR_ONSET && peak >= 0.4 {
+        FAST_SUPPORT_SECONDS
+    } else {
+        MIN_SUPPORT_SECONDS
+    };
+    seconds + TIME_EPSILON >= required
+}
+
 fn emit_interval(
     source: &impl NoteFrames,
     note: usize,
@@ -190,7 +203,7 @@ fn emit_interval(
     output: &mut EventCollector,
 ) {
     let (note_evidence, support) = evidence(source, note, start, end);
-    if support + TIME_EPSILON >= MIN_SUPPORT_SECONDS
+    if supported(note_evidence, onset_evidence, support)
         && (onset_evidence >= STRONG_ONSET || note_evidence >= STRONG_ACTIVITY)
     {
         output.push(NoteEvent {
@@ -266,9 +279,44 @@ fn decode_activity_run(
             (frame.time + ONSET_SUPPORT_WINDOW).min(end),
         );
         if nearby_note < ACTIVITY_START
-            || future_support + TIME_EPSILON < MIN_SUPPORT_SECONDS
+            || !supported(nearby_note, value, future_support)
         {
             continue;
+        }
+        // On bowed or noisy decays, the onset head can ride above its
+        // usual floor and produce a succession of weak local maxima. Look
+        // for recovery of pitch activity, a deep onset valley, or a clear
+        // attack before splitting the same ringing string again.
+        let trough = onset_lobe.map_or(0.0, |(_, valley)| valley);
+        if !attacks.is_empty() && value < CLEAR_ONSET {
+            let lo = first_overlapping(source, frame.time - ONSET_PAIR_RADIUS);
+            let floor = (lo..index)
+                .map(|i| source.frame(i).notes[note])
+                .fold(1.0, f32::min);
+            let (following, _) = evidence(
+                source, note, frame.time, (frame.time + ONSET_PAIR_RADIUS).min(end),
+            );
+            let background = (lo..index)
+                .map(|i| source.frame(i).onsets[note])
+                .fold(1.0, f32::min);
+            if following - floor < 0.15 && background > 0.10 {
+                // A weaker string of a real strum can stay active under
+                // the next stroke. Other, distinct pitch attacks corroborate
+                // that stroke if this pitch has its own prominent onset.
+                let mut nearby = first_overlapping(source, frame.time - 0.03)
+                    ..first_overlapping(source, frame.time + 0.03);
+                let strum = value - background >= 0.25 && nearby
+                    .any(|i| {
+                        let f = source.frame(i);
+                        f.onsets.iter().enumerate().any(|(pitch, &onset)| {
+                            pitch % 12 != note % 12 && onset >= CLEAR_ONSET
+                                && f.notes[pitch] >= ACTIVITY_START
+                        })
+                    });
+                if !strum {
+                    continue;
+                }
+            }
         }
         let (separate_lobe, weaker_peak) = if let Some((crest, valley)) = onset_lobe.as_mut() {
             let weaker = value < *crest;
@@ -286,7 +334,20 @@ fn decode_activity_run(
             (true, false)
         };
         if let Some(last) = attacks.last_mut() {
-            if frame.time - last.0 + TIME_EPSILON < MIN_ATTACK_SEPARATION {
+            // Two well-separated lobes can represent faster tremolo
+            // than the normal 60 ms grouping window. Coalesce shoulders.
+            let spacing = if frame.time - last.0 < MIN_ATTACK_SEPARATION
+                && value.min(last.1) >= CLEAR_ONSET
+                && value.min(last.1) - trough >= 0.4
+                && (index + 1..source.len())
+                    .take_while(|&i| source.frame(i).time - frame.time <= FAST_SUPPORT_SECONDS)
+                    .any(|i| value - source.frame(i).onsets[note] >= 0.20)
+            {
+                FAST_SUPPORT_SECONDS
+            } else {
+                MIN_ATTACK_SEPARATION
+            };
+            if frame.time - last.0 + TIME_EPSILON < spacing {
                 if value > last.1 {
                     *last = (frame.time, value);
                 }
@@ -318,7 +379,39 @@ fn decode_activity_run(
 }
 
 pub(crate) fn decode(source: &impl NoteFrames, duration: f64) -> NoteEvents {
-    decode_with_limit(source, duration, MAX_NOTE_EVENTS)
+    let mut notes = decode_with_limit(source, duration, MAX_NOTE_EVENTS);
+    suppress_octave_shadows(&mut notes.events);
+    notes
+}
+
+// A weak second harmonic sometimes triggers both model heads in the
+// same frames as a much stronger fundamental. Leave voiced octaves alone
+// when they have independent attacks, comparable strength or a longer tail.
+// Avoid all-pairs work by searching only adjacent attacks in sorted time.
+fn suppress_octave_shadows(events: &mut Vec<NoteEvent>) {
+    let mut keep = vec![true; events.len()];
+    let mut first = 0;
+    for (i, upper) in events.iter().enumerate() {
+        if upper.note_evidence >= STRONG_ACTIVITY {
+            continue;
+        }
+        while events[first].start < upper.start - 0.025 {
+            first += 1;
+        }
+        let mut simultaneous = events[first..].iter()
+            .take_while(|lower| lower.start <= upper.start + 0.025);
+        // A broad chord commonly doubles a pitch on another string.
+        // Keep it unless the upper event is particularly weak.
+        let margin = if simultaneous.clone().count() >= 4 { 0.35 } else { 0.20 };
+        keep[i] = !simultaneous.any(|lower| {
+            lower.midi + 12 == upper.midi
+                && lower.onset_evidence >= CLEAR_ONSET.max(upper.onset_evidence)
+                && lower.note_evidence >= upper.note_evidence + margin
+                && lower.end + 0.025 >= upper.end
+        });
+    }
+    let mut flags = keep.into_iter();
+    events.retain(|_| flags.next().unwrap_or(true));
 }
 
 fn decode_with_limit(source: &impl NoteFrames, duration: f64, limit: usize) -> NoteEvents {
@@ -356,7 +449,8 @@ fn decode_with_limit(source: &impl NoteFrames, duration: f64, limit: usize) -> N
             }
         }
         if let Some(first) = first {
-            decode_activity_run(source, note, first, previous_end, duration, &mut output);
+            let end = release.map_or(duration, |index| source.frame(index).start.min(duration));
+            decode_activity_run(source, note, first, previous_end, end, &mut output);
         }
     }
     output.finish()
@@ -400,6 +494,52 @@ mod tests {
             assert!(result.events.is_empty());
             assert!(!result.truncated);
             assert_eq!(result.coverage_end, 1.0);
+        }
+    }
+
+    #[test]
+    fn noisy_sustain_does_not_split_but_a_new_strong_pluck_survives() {
+        let mut input = frames(100);
+        activate(&mut input, 52, 0, 90, 0.75);
+        for frame in &mut input {
+            frame.onsets[52 - FIRST_MIDI_NOTE] = 0.24;
+        }
+        for (i, attack) in [(1, 0.86), (15, 0.52), (31, 0.59), (60, 0.83)] {
+            input[i].onsets[52 - FIRST_MIDI_NOTE] = attack;
+        }
+        let result = decode(&input, 1.0);
+        assert_eq!(result.events.len(), 2);
+        assert_eq!(result.events[0].end, 0.605);
+        assert_eq!(result.events[1].end, 0.9);
+    }
+
+    #[test]
+    fn clear_short_attacks_are_kept_without_extending_a_final_release() {
+        let mut input = frames(30);
+        activate(&mut input, 64, 0, 26, 0.72);
+        for i in [0, 5, 10, 15, 20] {
+            input[i].onsets[64 - FIRST_MIDI_NOTE] = 0.82;
+        }
+        let result = decode(&input, 0.30);
+        assert_eq!(result.events.len(), 5);
+        assert_eq!(result.events[4].end, 0.26);
+    }
+
+    #[test]
+    fn weak_coincident_octave_is_filtered_but_a_real_upper_voice_survives() {
+        for (start, end, strength, expected) in [
+            (11, 60, 0.46, 1),
+            (16, 60, 0.46, 2),
+            (11, 90, 0.46, 2),
+            (11, 60, 0.76, 2),
+        ] {
+            let mut input = frames(100);
+            activate(&mut input, 48, 10, 70, 0.85);
+            input[10].onsets[48 - FIRST_MIDI_NOTE] = 0.86;
+            activate(&mut input, 60, start, end, strength);
+            input[start].onsets[60 - FIRST_MIDI_NOTE] = 0.70;
+            let result = decode(&input, 1.0);
+            assert_eq!(result.events.len(), expected);
         }
     }
 
