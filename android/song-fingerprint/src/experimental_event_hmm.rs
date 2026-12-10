@@ -10,11 +10,12 @@ use crate::note_events::{self, NoteEvent, NoteEvents, NoteFrames, MAX_NOTE_EVENT
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-// Align the experimental model's admissibility with the already-shipped
-// Basic Pitch event decoder. Compare against the frozen 0.55/0.40 variant
-// on diverse real takes before considering any production change.
-const ONSET_MIN: f32 = 0.50;
-const MIN_ACTIVE: f32 = 0.35;
+// The previous broad lowering to 0.50 admitted 166 false events for 29
+// recovered notes. Retain the proven 0.55 strong onset threshold and allow
+// 0.50–0.55 only with independent recovery of the pitch-activity head.
+const ONSET_MIN: f32 = 0.55;
+const WEAK_ONSET_MIN: f32 = 0.50;
+const MIN_ACTIVE: f32 = 0.40;
 const MIN_SECONDS: f64 = 0.035;
 const ATTACK_SEPARATION: f64 = 0.065;
 const EPS: f64 = 1e-9;
@@ -141,6 +142,37 @@ fn emit(
     });
 }
 
+/// The model onset and note head must independently corroborate a borderline
+/// pluck. A weak lobe during constant ringing is not an event, regardless of
+/// its relationship to nearby reference material (which is never available).
+fn supported_onset(source: &impl NoteFrames, pitch: usize, index: usize) -> bool {
+    let frame = source.frame(index);
+    let onset = frame.onsets[pitch];
+    if onset >= ONSET_MIN {
+        return true;
+    }
+    if onset < WEAK_ONSET_MIN {
+        return false;
+    }
+    let mut floor = frame.notes[pitch];
+    for earlier in (0..index).rev() {
+        let prev = source.frame(earlier);
+        if frame.time - prev.time > 0.06 {
+            break;
+        }
+        floor = floor.min(prev.notes[pitch]);
+    }
+    let mut renewed = frame.notes[pitch];
+    for later in index..source.len() {
+        let next = source.frame(later);
+        if next.time - frame.time > 0.04 {
+            break;
+        }
+        renewed = renewed.max(next.notes[pitch]);
+    }
+    renewed >= 0.70 && renewed - floor >= 0.24
+}
+
 fn append_run(source: &impl NoteFrames, pitch: usize, first: usize, stop: usize,
               duration: f64, out: &mut Limited) {
     if stop <= first { return; }
@@ -162,7 +194,7 @@ fn append_run(source: &impl NoteFrames, pitch: usize, first: usize, stop: usize,
     for i in earliest..stop {
         let frame = source.frame(i);
         let onset = frame.onsets[pitch];
-        if onset < ONSET_MIN
+        if !supported_onset(source, pitch, i)
             || (i > 0 && onset <= source.frame(i - 1).onsets[pitch])
             || (i + 1 < source.len() && onset < source.frame(i + 1).onsets[pitch])
         {
@@ -274,13 +306,19 @@ mod tests {
     }
 
     #[test]
-    fn a_model_onset_just_above_baseline_threshold_marks_the_reattack() {
+    fn a_borderline_model_onset_needs_independent_pitch_head_recovery() {
         let mut data = frames(120);
         pluck(&mut data, 52, 10, 95);
         data[55].onsets[52 - FIRST_MIDI_NOTE] = 0.51;
-        let result = decode(&data, 1.2);
-        assert_eq!(result.events.len(), 2, "{:?}", result.events);
-        assert_eq!(result.events[1].onset_evidence, 0.51);
+        let stable = decode(&data, 1.2);
+        assert_eq!(stable.events.len(), 1, "{:?}", stable.events);
+        // The same onset lobe now accompanies a real renewed note head.
+        for frame in &mut data[50..55] {
+            frame.notes[52 - FIRST_MIDI_NOTE] = 0.42;
+        }
+        let plucked = decode(&data, 1.2);
+        assert_eq!(plucked.events.len(), 2, "{:?}", plucked.events);
+        assert_eq!(plucked.events[1].onset_evidence, 0.51);
     }
 
     #[test]
