@@ -553,7 +553,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                 val item = notes.getMap(index) ?: continue
                 val bytes = guitarPcm[item.getString("key")] ?: continue
                 val string = item.getDouble("string")
-                if (string !in 0.0..(GUITAR_SCORE_SLOTS - 1).toDouble() || string == 6.0 || string % 1 != 0.0) continue
+                if (string < 0 || string >= Int.MAX_VALUE.toDouble() || string == 6.0 || string % 1 != 0.0) continue
                 batch.add(GuitarScoreNote(string.toInt(), item.getDouble("atMs"), item.getDouble("endMs"), bytes))
             } catch (_: RuntimeException) {
                 // An entry with a missing key or the wrong bridge type cannot sound.
@@ -563,7 +563,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
 
     @ReactMethod @Synchronized fun cancelScoreNotes(session: Double, keepAtMs: ReadableArray?) {
-        val keep = if (keepAtMs == null) doubleArrayOf() else DoubleArray(minOf(GUITAR_SCORE_SLOTS, keepAtMs.size())) { index ->
+        val keep = if (keepAtMs == null) doubleArrayOf() else DoubleArray(keepAtMs.size()) { index ->
             try { keepAtMs.getDouble(index) } catch (_: RuntimeException) { -1.0 }
         }
         guitarMixer.cancelScoreNotes(session, keep)
@@ -585,7 +585,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
     private fun attackGuitarString(key: String, index: Int, volume: Float, intensity: Float) {
         val metronomeVoice = index == 6 && key.startsWith("metronome:wood:")
-        if (!instrumentPlaybackActive || recorder != null || (index !in 0 until GUITAR_SCORE_SLOTS || (index == 6 && !metronomeVoice))) return
+        if (!instrumentPlaybackActive || recorder != null || (index < 0 || (index == 6 && !metronomeVoice))) return
         if (metronomeVoice && isRecordedMetronome(key)) {
             fadeGuitar(guitarStrings.remove(index))
             playRecordedMetronome(key, volume, intensity)

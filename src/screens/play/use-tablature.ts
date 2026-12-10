@@ -49,7 +49,6 @@ import {
   TAB_MAX_NOTES,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
-  TAB_SCORE_SLOTS,
   TAB_METRONOME_SLOT,
   TabNote,
   Tablature
@@ -375,7 +374,9 @@ export class TablatureTransport {
     this.cancelScoreQueue();
     this.clearGates();
     if (["playing", "preparing", "countingIn"].includes(this.state.status)) {
-      const slots = this.state.tab.tracks?.length ? TAB_SCORE_SLOTS : 6;
+      const slots = this.state.tab.tracks?.length
+        ? this.state.tab.tracks.length * 6 + 7
+        : 6;
       for (let string = 0; string < slots; string++)
         if (string !== TAB_METRONOME_SLOT)
           performanceAudio.stopGuitarString(string);
@@ -864,9 +865,11 @@ export class TablatureTransport {
     cursor = this.cursor
   ) {
     const { notes } = this.score;
-    const maxKeys = Math.max(
-      WINDOW_KEYS,
-      ((this.state.tab.tracks?.length ?? 0) + 1) * 6
+    // The native sample cache is intentionally bounded, regardless of how
+    // many parts share the score. Keep room for live playing and the click.
+    const maxKeys = Math.min(
+      24,
+      Math.max(WINDOW_KEYS, ((this.state.tab.tracks?.length ?? 0) + 1) * 6)
     );
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();

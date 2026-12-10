@@ -17,7 +17,6 @@ import {
   roundTabTick,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
-  TAB_MAX_TRACKS,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   tabNoteDuration,
@@ -75,7 +74,7 @@ export function recordedGuitarScore(
       : raw.rhythmGrid && !raw.guitarEvidence && !raw.noteEvidenceWithoutVocals
         ? stereoGuitarParts(raw, duration)
         : undefined;
-    if (sources && sources.length >= 2 && sources.length <= TAB_MAX_TRACKS) {
+    if (sources && sources.length >= 2 && sources.length <= TAB_MAX_NOTES) {
       const parts = sources.flatMap((source) => {
         if (
           !record(source) ||

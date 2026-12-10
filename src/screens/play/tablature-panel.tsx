@@ -42,7 +42,6 @@ import Text from "../../components/styled-text";
 import {
   normalizeTablature,
   TAB_MAX_BARS,
-  TAB_MAX_TRACKS,
   emptyTablature,
   TAB_METERS,
   TAB_TUNING,
@@ -4113,9 +4112,18 @@ export function TablaturePanel({
           { bottom: footerHeight + 4 }
         ]}
       >
-        {Array.from({ length: tracks.length + 1 }, (_, index) => {
-          const selected = index === trackIndex;
-          return (
+        <VirtualizedList<number>
+          data={tracks}
+          getItem={(_, index) => index}
+          getItemCount={() => tracks.length + 1}
+          keyExtractor={(index) => String(index)}
+          initialNumToRender={8}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          style={{ maxHeight: Math.min(320, Math.max(120, height - footerHeight - 100)) }}
+          renderItem={({ item: index }) => {
+            const selected = index === trackIndex;
+            return (
             <Pressable
               key={index}
               accessibilityRole="menuitem"
@@ -4143,9 +4151,10 @@ export function TablaturePanel({
                 />
               )}
             </Pressable>
-          );
-        })}
-        {!readOnly && tracks.length + 1 < TAB_MAX_TRACKS && (
+            );
+          }}
+        />
+        {!readOnly && (
           <Pressable
             accessibilityRole="menuitem"
             accessibilityLabel={t("TabAddTrack")}

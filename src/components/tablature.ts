@@ -89,9 +89,8 @@ export interface TabRest {
   duration: number;
 }
 
-export const TAB_MAX_TRACKS = 4;
+// Audio voice 6 is reserved for the metronome, independent of the track count.
 export const TAB_METRONOME_SLOT = 6;
-export const TAB_SCORE_SLOTS = TAB_MAX_TRACKS * 6 + 1;
 
 export interface Tablature {
   /** Version 3 adds expression and fractional ticks; old documents retain their timing. */
@@ -587,8 +586,20 @@ export function normalizeTablature(
   // Each normalized track already records how many bars its notes and rests span.
   let barCount = scoreBars(tab, tablatureLength(tab));
   if (value.tracks !== undefined) {
-    if (!Array.isArray(value.tracks) || value.tracks.length >= TAB_MAX_TRACKS)
-      return undefined;
+    if (!Array.isArray(value.tracks)) return undefined;
+    // A document-wide event budget protects mobile memory without imposing a
+    // four-part (or other arbitrary instrument-count) restriction. This is
+    // larger than the maximum content of every legacy four-part document.
+    let budget = TAB_MAX_NOTES * 4 + 1024 - value.notes.length - inputRests.length;
+    for (const entry of value.tracks) {
+      if (
+        !record(entry) ||
+        !Array.isArray(entry.notes) ||
+        (entry.rests !== undefined && !Array.isArray(entry.rests))
+      ) return undefined;
+      budget -= 1 + entry.notes.length + (entry.rests?.length ?? 0);
+      if (budget < 0) return undefined;
+    }
     const tracks = [];
     for (const [index, entry] of value.tracks.entries()) {
       if (!record(entry) || entry.tracks !== undefined) return undefined;
