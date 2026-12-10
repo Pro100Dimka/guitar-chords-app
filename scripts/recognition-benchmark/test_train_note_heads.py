@@ -100,6 +100,9 @@ class TestTrainNoteHeads(unittest.TestCase):
             root = self.prepare(tmp)
             path = root / "corpus-manifest.csv"
             old = path.read_text()
+            (root / "validation" / "01_BN1_solo.npz").write_bytes(
+                (root / "validation" / "05_BN1_solo.npz").read_bytes()
+            )
             path.write_text(old.replace("05_BN1_solo,validation",
                                         "01_BN1_solo,validation"))
             with self.assertRaisesRegex(ValueError, "performer"):
@@ -114,7 +117,7 @@ class TestTrainNoteHeads(unittest.TestCase):
             root = self.prepare(tmp)
             val = root / "validation" / "05_BN1_solo.npz"
             with np.load(val, allow_pickle=False) as src:
-                values = dict(src.items())
+                values = {key: src[key].copy() for key in src.files}
             values["features"][3, 0, 0] = float("nan")
             np.savez_compressed(val, **values)
             with self.assertRaisesRegex(ValueError, "Corrupt"):
