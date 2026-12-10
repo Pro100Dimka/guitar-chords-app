@@ -71,7 +71,7 @@ def balanced_guitarset(items):
         if take not in ("comp", "solo"):
             leftovers.append(item)
             continue
-        family = rest.split("-", 1)[0]
+        family = arrangement.split("_", 1)[1].split("-", 1)[0]
         grouped.setdefault(player, {}).setdefault(family, {}).setdefault(
             arrangement, {}
         )[take] = item
