@@ -700,3 +700,153 @@ pub(crate) fn track(body: &[f32], treble: &[f32], step: f64, duration: f64) -> O
         bars,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: f64 = 256.0 / 16_000.0;
+
+    fn analyze(env: &[f32], duration: f64) -> Grid {
+        let grid = track(env, &vec![0.; env.len()], STEP, duration).expect("measurable pulse");
+        assert!(grid.confidence > 0.0 && grid.confidence <= 1.0);
+        let mut last = grid.bars[0].beats[0];
+        for (i, bar) in grid.bars.iter().enumerate() {
+            assert!(bar.beats.len() >= 2);
+            if i > 0 {
+                assert_eq!(bar.beats.len(), bar.numerator + 1);
+            }
+            assert!((last - bar.beats[0]).abs() < 1e-8);
+            assert!(bar.beats.windows(2).all(|pair| pair[1] > pair[0]));
+            last = *bar.beats.last().unwrap();
+        }
+        assert!(last + 1e-8 >= duration);
+        grid
+    }
+
+    fn pulses(bpm: f64, n: usize, d: usize, bars: usize, delay: f64) -> Grid {
+        let speed = bpm * d as f64 / 240.0;
+        let duration = (n * bars) as f64 / speed + delay;
+        let env: Vec<f32> = (0..(duration / STEP) as usize)
+            .map(|i| {
+                let phase = (i as f64 * STEP - delay) * speed;
+                if phase < 0.0 {
+                    return 0.0;
+                }
+                let index = phase as usize % n;
+                let level = if index == 0 {
+                    0.5
+                } else if d == 8 {
+                    if index % 3 == 0 {
+                        0.32
+                    } else {
+                        0.14
+                    }
+                } else {
+                    0.25
+                };
+                (level * (-phase.fract() * 12.0).exp()) as f32
+            })
+            .collect();
+        analyze(&env, duration)
+    }
+
+    #[test]
+    fn absolute_downbeats_do_not_drift_on_long_fractional_or_delayed_recordings() {
+        for (bpm, n, count, start) in [
+            (120.0, 3, 8, 0.0),
+            (119.6, 4, 90, 0.0),
+            (120.0, 4, 8, 0.43),
+            (145.2, 4, 24, 1.639),
+        ] {
+            let grid = pulses(bpm, n, 4, count, start);
+            assert_eq!(grid.bars.len(), count);
+            assert!((grid.tempo - bpm).abs() < 0.1);
+            for (i, bar) in grid.bars.iter().enumerate() {
+                assert_eq!((bar.numerator, bar.denominator), (n, 4));
+                let position = start + (i * n) as f64 * 60.0 / bpm;
+                assert!((bar.beats[0] - position).abs() < 0.04);
+            }
+        }
+    }
+
+    #[test]
+    fn accented_quarter_and_eighth_groupings_preserve_their_unit() {
+        for (n, d, bpm, bars) in [
+            (2, 4, 133.0, 14),
+            (3, 4, 120.0, 8),
+            (4, 4, 98.0, 8),
+            (5, 4, 115.0, 12),
+            (6, 8, 115.0, 12),
+            (7, 8, 115.0, 12),
+            (12, 8, 115.0, 12),
+            (6, 8, 92.0, 12),
+            (7, 8, 92.0, 12),
+            (12, 8, 92.0, 12),
+        ] {
+            let grid = pulses(bpm, n, d, bars, 0.0);
+            assert_eq!(grid.bars.len(), bars, "{n}/{d} @ {bpm}");
+            assert!((grid.tempo - bpm).abs() < 0.3);
+            for bar in grid.bars {
+                assert_eq!((bar.numerator, bar.denominator), (n, d), "{n}/{d} @ {bpm}");
+                assert_eq!(bar.beats.len(), n + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn pickup_and_changing_tempo_and_meter_share_one_contiguous_grid() {
+        for (m1, m2, bpm1, bpm2, pickup) in [
+            (3, 3, 110.0, 110.0, 1),
+            (4, 4, 110.0, 110.0, 2),
+            (4, 3, 90.0, 135.0, 0),
+            (3, 4, 135.0, 90.0, 0),
+            (4, 4, 100.0, 130.0, 0),
+            (4, 4, 120.0, 90.0, 0),
+        ] {
+            let mut t = 0.0;
+            let mut attacks = vec![];
+            let mut reference = vec![];
+            for (n, bpm, bars) in [(pickup, bpm1, 1), (m1, bpm1, 8), (m2, bpm2, 8)] {
+                if n == 0 {
+                    continue;
+                }
+                for _ in 0..bars {
+                    reference.push((n, t));
+                    for i in 0..n {
+                        attacks.push((t, if i == 0 && n > pickup { 0.7 } else { 0.2 }));
+                        t += 60.0 / bpm;
+                    }
+                }
+            }
+            let mut env = vec![0.; (t / STEP) as usize];
+            for (at, gain) in attacks {
+                for k in 0..12 {
+                    env[(at / STEP) as usize + k] = gain * (-(k as f32) / 4.0).exp();
+                }
+            }
+            let grid = analyze(&env, t);
+            assert_eq!(grid.bars.len(), reference.len(), "{bpm1} -> {bpm2}");
+            for (bar, (n, at)) in grid.bars.iter().zip(reference) {
+                assert_eq!(bar.beats.len(), n + 1);
+                assert!(
+                    (at - bar.beats[0]).abs() < 0.07,
+                    "{at} vs {} @ {bpm1} -> {bpm2}",
+                    bar.beats[0]
+                );
+            }
+            let mut out = String::new();
+            grid.append_json(&mut out);
+            assert_eq!(out.contains("\"pickup\":true"), pickup > 0);
+        }
+    }
+
+    #[test]
+    fn isolated_impulse_and_silence_do_not_supply_a_tempo() {
+        let mut body = vec![0.; 1200];
+        let treble = body.clone();
+        assert!(track(&body, &treble, STEP, 19.2).is_none());
+        body[60] = 1.0;
+        assert!(track(&body, &treble, STEP, 19.2).is_none());
+    }
+}
