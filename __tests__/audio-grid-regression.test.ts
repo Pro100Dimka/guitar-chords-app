@@ -211,3 +211,45 @@ test("a position shift releases only incompatible fretted voices and keeps measu
   expect(audioTime(tab, tabNoteEnd(tab, open))).toBe(2);
   expect(tab.notes.find((n) => n.fret === 19)).toBeTruthy();
 });
+
+test("short gates in a steady voice retain eighths without lengthening a true short attack", () => {
+  const result = recordedGuitarTablature(
+    {
+      tempo: 120,
+      noteEventsVersion: 1,
+      rhythmGrid: {
+        bars: [{ numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] }]
+      },
+      noteEvents: Array.from({ length: 8 }, (_, i) =>
+        event(i / 4, i / 4 + (i === 4 ? 0.061 : 0.18), i % 2 ? 57 : 52)
+      )
+    },
+    2
+  )!;
+  expect(result.notes.map((n) => n.duration)).toEqual([
+    12, 12, 12, 12, 3, 12, 12, 12
+  ]);
+  expect(result.notes[4].attackSeconds).toBe(1);
+  expect(result.notes[1].soundingSeconds).toBeCloseTo(0.18);
+  expect(result.rests).toEqual([{ tick: 51, duration: 9 }]);
+});
+test("polyphony keeps an independent bass release across a change in local pulse", () => {
+  const result = recordedGuitarTablature(
+    {
+      tempo: 120,
+      noteEventsVersion: 1,
+      rhythmGrid: { bars },
+      noteEvents: [event(1, 2.55, 40), event(1.5, 2, 64), event(2, 2.55, 66)]
+    },
+    4
+  )!;
+  expect(result.notes.find((n) => n.fret === 2)?.voice).toBe(2);
+  expect(result.notes[0].tie).toBe(true);
+  expect(audioTime(result, tabNoteEnd(result, result.notes[0]))).toBeCloseTo(
+    2.55,
+    4
+  );
+  expect(
+    result.notes.filter((n) => n.attackSeconds !== undefined)
+  ).toHaveLength(3);
+});

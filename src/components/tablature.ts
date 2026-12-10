@@ -59,6 +59,8 @@ export interface TabNote {
   duration?: number;
   /** Time in seconds measured before quantization, attached to the first attack. */
   soundingSeconds?: number;
+  /** Original sample time of a detected attack. Never used to move edited notes. */
+  attackSeconds?: number;
   attackKind?: "strum" | "muted" | "picking" | "arpeggio" | "single";
   velocity?: number;
   techniques?: TabTechnique[];
@@ -215,6 +217,11 @@ const noteFields = [
   optional(
     "attackKind",
     choice(["strum", "muted", "picking", "arpeggio", "single"] as const)
+  ),
+  optional(
+    "attackSeconds",
+    (v): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 901
   ),
   optional(
     "soundingSeconds",

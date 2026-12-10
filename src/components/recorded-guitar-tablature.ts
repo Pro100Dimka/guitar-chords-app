@@ -2,6 +2,7 @@ import { stereoGuitarParts } from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
 import {
   transcriptionClock,
+  resolveStringVoices,
   quantizeAttacks,
   writeMeasures
 } from "./transcription-grid";
@@ -272,6 +273,7 @@ export function recordedGuitarTablature(
       }
     }
     if (notes.length) {
+      resolveStringVoices(notes, clock);
       const score = writeMeasures(
         notes.filter((n) => tabNoteDuration(n) > 0),
         clock,
@@ -1070,6 +1072,7 @@ function placeTabAttack(
     string?: number;
     duration: number;
     soundingSeconds?: number;
+    attackSeconds?: number;
     tuplet?: TabNote["tuplet"];
     strength?: number;
     onset?: number;
@@ -1133,7 +1136,10 @@ function placeTabAttack(
               tick,
               duration: note.duration,
               ...(note.soundingSeconds
-                ? { soundingSeconds: note.soundingSeconds }
+                ? {
+                    soundingSeconds: note.soundingSeconds,
+                    attackSeconds: note.attackSeconds
+                  }
                 : {}),
               ...(note.tuplet ? { tuplet: note.tuplet } : {})
             }

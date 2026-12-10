@@ -1,5 +1,6 @@
 import {
   audioTick,
+  audioTime,
   barAt,
   barStart,
   readGrid,
@@ -188,8 +189,24 @@ function writtenLength(
   start: number,
   length: number,
   untilNext: number,
-  rate: number
+  rate: number,
+  division: number,
+  localIntervals: readonly number[]
 ) {
+  // A short gate inside a regular run often represents a complete value.
+  // Do not fill intentional silence, or trim another string's sustain.
+  const step = quarter / division;
+  if (
+    untilNext > 0 &&
+    untilNext <= quarter * 2 &&
+    length >= untilNext * 0.68 &&
+    length <= untilNext * 1.12 &&
+    lengths.some((n) => Math.abs(n - untilNext) < 0.002) &&
+    localIntervals.filter(
+      (n) => Math.abs(n - untilNext) < Math.min(0.15 * untilNext, rate * 0.035)
+    ).length >= 2
+  )
+    return untilNext;
   const tolerance = Math.min(rate * 0.045, length * 0.22);
   // A nearby reattack is a better release boundary than a short envelope dip.
   if (
@@ -205,8 +222,13 @@ function writtenLength(
     if (delta > tolerance) continue;
     const regular = Number.isInteger(Math.log2(quarter / value));
     const onGrid = Math.abs(start / value - Math.round(start / value)) < 0.001;
+    const onSubdivision =
+      Math.abs(value / step - Math.round(value / step)) < 0.001;
     const score =
-      delta / (tolerance || 1) + (regular ? 0 : 0.18) + (onGrid ? 0 : 0.12);
+      delta / (tolerance || 1) +
+      (regular ? 0 : 0.18) +
+      (onGrid ? 0 : 0.12) +
+      (onSubdivision ? 0 : 0.16);
     if (score < cost) {
       chosen = value;
       cost = score;
@@ -217,6 +239,15 @@ function writtenLength(
   );
 }
 export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
+  const localRate = (tick: number) => {
+    const bar = clock.grid[Math.min(clock.grid.length - 1, barAt(clock, tick))];
+    const unit = 96 / bar.denominator;
+    const start =
+      bar.tick +
+      Math.min(bar.beats.length - 2, Math.floor((tick - bar.tick) / unit)) *
+        unit;
+    return unit / (audioTime(clock, start + unit) - audioTime(clock, start));
+  };
   const rate = (clock.tempo * quarter) / 60;
   const groups: Cluster[] = [];
   const total = barStart(clock, clock.grid.length);
@@ -239,6 +270,7 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
   const ticks: number[] = [];
   const families: number[] = [];
   groups.forEach((group, i) => {
+    const rate = localRate(group.tick);
     const div = family(groups, i, rate);
     families.push(div);
     const previous = ticks[i - 1] ?? -Infinity;
@@ -258,12 +290,28 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
   const attacks = groups.map((group, i) => {
     const tick = ticks[i],
       div = families[i];
+    const localIntervals: number[] = [];
+    for (
+      let j = Math.max(1, i - 3);
+      j <= Math.min(i + 4, groups.length - 1);
+      j++
+    ) {
+      if (j !== i + 1) localIntervals.push(ticks[j] - ticks[j - 1]);
+    }
+    const rate = localRate(tick);
     const attack = group.notes.map((note) => {
       const raw = audioTick(clock, note.end) - audioTick(clock, note.start);
       const duration = roundTabTick(
         Math.min(
           total - tick,
-          writtenLength(tick, raw, (ticks[i + 1] ?? total) - tick, rate)
+          writtenLength(
+            tick,
+            raw,
+            (ticks[i + 1] ?? total) - tick,
+            rate,
+            div,
+            localIntervals
+          )
         )
       );
       const tuplet =
@@ -278,6 +326,7 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
       return {
         ...note,
         duration,
+        attackSeconds: note.start,
         soundingSeconds: note.end - note.start,
         ...(tuplet ? { tuplet } : {})
       };
@@ -327,6 +376,7 @@ export function writeMeasures(
       const part = { ...note, tick, duration: roundTabTick(next - tick) };
       if (next < release) part.tie = true;
       if (tick !== note.tick) {
+        delete part.attackSeconds;
         delete part.soundingSeconds;
         delete part.attackKind;
         delete part.pick;
@@ -354,4 +404,67 @@ export function writeMeasures(
     rests,
     chords
   };
+}
+
+// String identity is only known after fingering. Revisit releases backwards
+// so a lead note above a ringing bass is not treated as a bass reattack.
+export function resolveStringVoices(notes: TabNote[], clock: ScoreClock) {
+  const next: (TabNote | undefined)[] = [];
+  const end = barStart(clock, clock.grid.length);
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const note = notes[i],
+      following = next[note.string];
+    next[note.string] = note;
+    if (note.attackSeconds === undefined || note.soundingSeconds === undefined)
+      continue;
+    const available = (following?.tick ?? end) - note.tick;
+    const observedEnd = note.attackSeconds + note.soundingSeconds;
+    const written = tabNoteDuration(note);
+    const delta = audioTime(clock, note.tick + available) - observedEnd;
+    if (
+      following &&
+      available > 0 &&
+      Math.abs(delta) <= Math.min(0.045, note.soundingSeconds * 0.2) &&
+      lengths.some((n) => Math.abs(n - available) < 0.002) &&
+      !note.tuplet &&
+      Math.abs(written - available) <= 0.23 * available
+    )
+      note.duration = roundTabTick(available);
+    if (tabNoteDuration(note) > available)
+      note.duration = roundTabTick(available);
+    if (
+      note.tuplet &&
+      Math.abs(
+        tabNoteDuration(note) * note.tuplet.actual -
+          (96 / note.tuplet.denominator) * note.tuplet.normal
+      ) > 0.002
+    )
+      delete note.tuplet;
+  }
+  // Simultaneous equal spans form chords. Give overlapping, independently
+  // ending lines a consistent voice for notation and tied continuations.
+  const busy: number[] = [],
+    preferred: number[] = [];
+  let start = -1;
+  const chord = new Map<number, number>();
+  for (const n of notes) {
+    if (n.tick !== start) {
+      chord.clear();
+      start = n.tick;
+    }
+    const stop = tabTickEnd(n.tick, tabNoteDuration(n));
+    const prior = preferred[n.string];
+    let voice = chord.get(stop);
+    if (voice === undefined && prior !== undefined && busy[prior] <= start)
+      voice = prior;
+    if (voice === undefined) {
+      const idle = busy.findIndex((t) => t <= start);
+      voice = idle >= 0 ? idle : busy.length;
+    }
+    if (voice >= 4) continue;
+    busy[voice] = stop;
+    preferred[n.string] = voice;
+    chord.set(stop, voice);
+    if (voice > 0) n.voice = voice + 1;
+  }
 }

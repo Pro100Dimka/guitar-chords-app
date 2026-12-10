@@ -129,7 +129,9 @@ export function localSongFragment(
       if (first && note.tick + tabNoteDuration(note) >= toTick)
         delete first.tie;
       if (first && note.soundingSeconds !== undefined) {
-        const onset = audioTime(part, note.tick);
+        const onset = note.attackSeconds ?? audioTime(part, note.tick);
+        if (first.attackSeconds !== undefined)
+          first.attackSeconds = Math.max(0, onset - start);
         const remaining =
           Math.min(end, onset + note.soundingSeconds) - Math.max(start, onset);
         if (remaining > 0) first.soundingSeconds = remaining;
