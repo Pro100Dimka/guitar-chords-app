@@ -96,3 +96,5 @@ export function theoryChordDraft(
     };
   });
 }
+
+export { refineGuitarHarmony } from "./harmonic-events";

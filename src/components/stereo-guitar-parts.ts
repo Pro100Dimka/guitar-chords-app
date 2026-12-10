@@ -222,3 +222,97 @@ export function stereoGuitarParts(
     noteEventsTruncated: false
   }));
 }
+
+type Evidence = readonly [number, number, number, number];
+type Stream = "bass" | "percussion" | "voice" | "other" | "guitar" | "lead";
+export interface GuitarSourceMap {
+  roles: Map<Note, Stream>;
+  masks: Map<Note, Evidence>;
+  notes: Note[];
+}
+
+/** Per-event source masks come from the native spectral analysis. They
+ * share indices with the unmodified events, before any sort or filtering. */
+export function guitarSourceMap(
+  raw: Packet,
+  duration: number
+): GuitarSourceMap | undefined {
+  const data = raw.sourceEvidence as Packet | undefined;
+  if (
+    !data ||
+    data.version !== 1 ||
+    !Array.isArray(data.masks) ||
+    !Array.isArray(raw.noteEvents) ||
+    data.masks.length !== raw.noteEvents.length ||
+    raw.guitarEvidence ||
+    raw.guitarParts ||
+    raw.noteEvidenceWithoutVocals
+  )
+    return;
+  const notes = readNotes(raw, duration);
+  if (!notes) return;
+  const masks = new Map<Note, Evidence>();
+  for (let i = 0; i < data.masks.length; i++) {
+    const mask = data.masks[i];
+    if (
+      !Array.isArray(mask) ||
+      mask.length !== 4 ||
+      !mask.every((n) => Number.isInteger(n) && n >= 0 && n <= 100)
+    )
+      return;
+    masks.set(raw.noteEvents[i], mask as unknown as Evidence);
+  }
+  const roles = new Map<Note, Stream>();
+  const vibrato: Note[] = [];
+  for (const n of notes) {
+    const [tone, pluck, drift, noise] = masks.get(n)!;
+    let role: Stream = "guitar";
+    if (n.midi < 40) role = "bass";
+    else if (n.midi > 88) role = "other";
+    else if (noise >= 65 && tone < 35 && pluck < 20 && n.end - n.start < 0.14)
+      role = "percussion";
+    else if (
+      n.midi >= 52 &&
+      n.midi <= 81 &&
+      n.end - n.start > 0.27 &&
+      drift >= 58 &&
+      tone >= 35 &&
+      pluck < 20
+    )
+      vibrato.push(n);
+    roles.set(n, role);
+  }
+  // Sustained bends also occur on guitar. Require a recurring independently
+  // modulated line over a bass-supported mix before masking a vocal event.
+  const bass = notes.filter(
+    (n) =>
+      roles.get(n) === "bass" && n.onsetEvidence > 0.6 && n.noteEvidence > 0.55
+  );
+  if (bass.length >= 6 && vibrato.length >= 5) {
+    let cursor = 0;
+    for (const n of vibrato) {
+      while (cursor < notes.length && notes[cursor].start < n.start - 0.05)
+        cursor++;
+      let simultaneous = 0;
+      for (
+        let j = cursor;
+        j < notes.length && notes[j].start <= n.start + 0.05;
+        j++
+      )
+        if (notes[j] !== n && notes[j].onsetEvidence > 0.55) simultaneous++;
+      if (!simultaneous) roles.set(n, "voice");
+    }
+  }
+  return { roles, masks, notes };
+}
+
+export function prepareGuitarSources(raw: Packet, duration: number): Packet {
+  const map = guitarSourceMap(raw, duration);
+  if (!map) return raw;
+  const notes = map.notes.filter(
+    (n) => map.roles.get(n) !== "voice" && map.roles.get(n) !== "percussion"
+  );
+  return notes.length === map.notes.length
+    ? raw
+    : { ...raw, noteEvents: notes };
+}
