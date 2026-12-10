@@ -10,8 +10,11 @@ use crate::note_events::{self, NoteEvent, NoteEvents, NoteFrames, MAX_NOTE_EVENT
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-const ONSET_MIN: f32 = 0.55;
-const MIN_ACTIVE: f32 = 0.40;
+// Align the experimental model's admissibility with the already-shipped
+// Basic Pitch event decoder. Compare against the frozen 0.55/0.40 variant
+// on diverse real takes before considering any production change.
+const ONSET_MIN: f32 = 0.50;
+const MIN_ACTIVE: f32 = 0.35;
 const MIN_SECONDS: f64 = 0.035;
 const ATTACK_SEPARATION: f64 = 0.065;
 const EPS: f64 = 1e-9;
@@ -268,6 +271,16 @@ mod tests {
         let out = decode(&data, 1.2);
         assert_eq!(out.events.len(), 2, "{:?}", out.events);
         assert!(out.events[1].start - out.events[0].end >= 0.035);
+    }
+
+    #[test]
+    fn a_model_onset_just_above_baseline_threshold_marks_the_reattack() {
+        let mut data = frames(120);
+        pluck(&mut data, 52, 10, 95);
+        data[55].onsets[52 - FIRST_MIDI_NOTE] = 0.51;
+        let result = decode(&data, 1.2);
+        assert_eq!(result.events.len(), 2, "{:?}", result.events);
+        assert_eq!(result.events[1].onset_evidence, 0.51);
     }
 
     #[test]
