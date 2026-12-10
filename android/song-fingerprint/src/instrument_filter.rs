@@ -63,6 +63,60 @@ struct Frame {
     side: Vec<Complex32>,
     magnitude: [f32; BINS],
 }
+/// Instantaneous frequency in FFT bins, unwrapping phase around the nearest
+/// bin centre. Inter-frame phase resolves stretches smaller than a bin.
+fn frequency(prev: &Frame, now: &Frame, bin: usize) -> f32 {
+    let cross = now.mid[bin] * prev.mid[bin].conj();
+    // The hop is one quarter of the window, so the expected advance is
+    // an integer number of quarter turns. Avoid a trig pair per evaluation.
+    let residual = match bin % 4 {
+        0 => cross,
+        1 => Complex32::new(cross.im, -cross.re),
+        2 => -cross,
+        _ => Complex32::new(-cross.im, cross.re),
+    };
+    bin as f32 + residual.arg() / std::f32::consts::FRAC_PI_2
+}
+
+/// Piano partials often follow f_h = h f_0 sqrt(1+B h²). Require the
+/// second and third partials to agree on a substantial positive stiffness
+/// over several frames. Neither high pitch nor a sharp attack suffices.
+/// This is additional evidence, not a general piano/guitar discriminator.
+fn stretched_partials(frames: &VecDeque<Frame>, fundamental: usize) -> Option<[usize; 3]> {
+    let center = &frames[R];
+    let f = frequency(&frames[R - 1], center, fundamental);
+    let mut peaks = [fundamental; 3];
+    for h in 2..=3 {
+        let k = (f * h as f32).round() as usize;
+        if k < 2 || k + 2 >= BINS {
+            return None;
+        }
+        let mag = &center.magnitude;
+        let bin = (k - 1..=k + 1).max_by(|&a, &b| mag[a].total_cmp(&mag[b]))?;
+        if mag[bin] < mag[fundamental] * 0.025
+            || mag[bin] <= mag[bin - 1]
+            || mag[bin] <= mag[bin + 1]
+        {
+            return None;
+        }
+        peaks[h - 1] = bin;
+    }
+    let mut hits = 0;
+    for j in R - 2..=R + 2 {
+        let [base, second, third] = peaks.map(|k| frequency(&frames[j - 1], &frames[j], k));
+        if (base - f).abs() > f * 0.001 {
+            continue;
+        }
+        // First-order expansion of (f_h / (h f_1))² = (1+B h²)/(1+B).
+        let b2 = (second / (2. * base) - 1.) * (2. / 3.);
+        let b3 = (third / (3. * base) - 1.) * 0.25;
+        if (0.00025..=0.004).contains(&b3) && (b2 - b3).abs() < 0.45 * b3 {
+            hits += 1;
+        }
+    }
+    (hits >= 3).then_some(peaks)
+}
+
 #[derive(Default)]
 pub struct Evidence {
     pub accents: Vec<(f64, f64)>,
@@ -204,6 +258,32 @@ impl Separator {
             }
             est[k] = mask(&input, w);
             pan[k] = ((center.side[k] * center.mid[k].conj()).re * inv * inv).clamp(-1., 1.);
+        }
+        // Correct an attack-model ambiguity before measuring energy or
+        // extracting event masks. Move probability mass, preserving the
+        // six-source sum, and leave weak or unresolved fundamentals alone.
+        for k in 5..BINS / 3 {
+            if mag[k] < peak * 0.06
+                || mag[k] <= mag[k - 1]
+                || mag[k] <= mag[k + 1]
+                || est[k][KEYS] < 0.05
+            {
+                continue;
+            }
+            if let Some(bins) = stretched_partials(&self.spectra, k) {
+                for bin in bins {
+                    for row in &mut est[bin - 1..=bin + 1] {
+                        let share = 0.9 * row[GUITAR];
+                        row[GUITAR] -= share;
+                        row[KEYS] += share;
+                    }
+                }
+            }
+        }
+        for k in 0..BINS {
+            if mag[k] < floor * 6. {
+                continue;
+            }
             let power = mag[k] * mag[k];
             sum += power;
             for i in 0..6 {
@@ -222,10 +302,17 @@ impl Separator {
         let bass = energy[BASS] / sum.max(1.);
         let drums = energy[DRUMS] / sum.max(1.);
         let vocal = energy[VOCAL] / sum.max(1.);
+        let keys = energy[KEYS] / sum.max(1.);
         let sub = bands[0] / peak;
         let support = (sub * 1.6 - 0.48).clamp(0., 1.);
-        let concurrent =
-            (support * bass * 5. + drums * 1.5 + vocal * (side_peak / peak).min(1.)).clamp(0., 1.);
+        // The model already observes stereo energy. A missing side channel
+        // gives no reason to ignore a confidently classified voice. Discount
+        // diffuse keyboard uncertainty on a clean plucked instrument.
+        // Several uncertain classes share the same energy, so adding them
+        // can accidentally gate a solo guitar. Let either cue stand alone.
+        let rhythm = support * bass * 5. + drums * 1.5 + vocal * (side_peak / peak).min(1.);
+        let harmonic = vocal + (keys - 0.2).max(0.);
+        let concurrent = rhythm.max(harmonic).clamp(0., 1.);
         let weight = ((concurrent - 0.32) * 2.).clamp(0., 1.);
         self.mix += (weight - self.mix) * if weight > self.mix { 0.105 } else { 0.024 };
         let time = self.evidence.frames as f64 * HOP as f64 / 16000.;
@@ -330,6 +417,29 @@ mod tests {
         assert!(s.finish().is_empty());
         out
     }
+    #[test]
+    fn partial_stretch_distinguishes_harmonic_and_stiff_strings() {
+        fn estimate(b: f32) -> Option<[usize; 3]> {
+            let mut s = Separator::new(3);
+            let signal: Vec<_> = (0..8000)
+                .map(|i| {
+                    (1..=4)
+                        .map(|h| {
+                            let h = h as f32;
+                            let f = 387. * h * (1. + b * h * h).sqrt();
+                            (std::f32::consts::TAU * f * i as f32 / 16000.).sin() * 8000. / h
+                        })
+                        .sum::<f32>() as i16
+                })
+                .collect();
+            s.push(&signal, None).unwrap();
+            stretched_partials(&s.spectra, 25)
+        }
+        assert!(estimate(0.).is_none());
+        assert!(estimate(0.00005).is_none());
+        assert!(estimate(0.001).is_some());
+    }
+
     #[test]
     fn stems_reconstruct_each_sample_and_do_not_shift_at_chunk_boundaries() {
         let samples: Vec<i16> = (0..20173)
