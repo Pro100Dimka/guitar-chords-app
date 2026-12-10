@@ -1537,12 +1537,24 @@ fn trim_notes_at_silence(notes: &mut NoteEvents, envelope: &[f32]) {
         let mut index = silence.partition_point(|&(_, end)| end <= note.start);
         if let Some(&(start, end)) = silence.get(index) {
             if start <= note.start {
-                note.start = end;
+                // An attack whose timestamp falls in digitized silence is not
+                // a confirmed new pluck at the first audible sample AFTER the
+                // gap. Keep residual activity for diagnostics, not a fake onset.
+                if note.start < end {
+                    note.start = end;
+                    note.onset_evidence = 0.0;
+                    note.onset_rise_evidence = 0.0;
+                }
                 index += 1;
             }
         }
         if let Some(&(start, _)) = silence.get(index) {
-            note.end = note.end.min(start);
+            if start < note.end {
+                note.end = start;
+                // This end was imposed by PCM silence, not an observed
+                // release transition of this specific pitch model head.
+                note.offset_fall_evidence = 0.0;
+            }
         }
         note.end > note.start
     });
@@ -1578,6 +1590,8 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
         truncated: false,
         coverage_end: 0.512,
     };
+    notes.events[0].offset_fall_evidence = 0.8;
+    notes.events[2].onset_rise_evidence = 0.45;
     let mut envelope = [0.0002; 32];
     envelope[10..18].fill(1.0 / 32768.0);
     envelope[22..24].fill(0.0);
@@ -1585,8 +1599,11 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
 
     assert_eq!(notes.events.len(), 3);
     assert!((notes.events[0].end - 0.16).abs() < 1e-9);
+    assert_eq!(notes.events[0].offset_fall_evidence, 0.0);
     assert_eq!(notes.events[1].midi, 59);
     assert!((notes.events[1].start - 0.288).abs() < 1e-9);
+    assert_eq!(notes.events[1].onset_evidence, 0.0);
+    assert_eq!(notes.events[1].onset_rise_evidence, 0.0);
     assert_eq!(notes.events[2].end, 0.51);
     assert_eq!(notes.coverage_end, 0.512);
 }
