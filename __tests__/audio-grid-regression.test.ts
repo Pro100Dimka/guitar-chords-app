@@ -349,3 +349,63 @@ test.each([event(3.9, 5.1), event(4.2, 5.9)])(
     );
   }
 );
+
+const straightBar = (noteEvents: ReturnType<typeof event>[]) =>
+  recordedGuitarTablature(
+    {
+      tempo: 120,
+      rhythmGrid: {
+        bars: [{ numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] }]
+      },
+      noteEventsVersion: 1,
+      noteEvents
+    },
+    2
+  )!;
+
+test("a repeated brush shares one musical value despite staggered starts and damped releases", () => {
+  const tab = straightBar(
+    Array.from({ length: 8 }, (_, i) =>
+      [40, 47, 52].map((midi, string) =>
+        event(i / 4 + 0.009 * string, i / 4 + 0.16, midi)
+      )
+    ).flat()
+  );
+  expect(tab.notes.map((n) => n.duration)).toEqual(Array(24).fill(12));
+  expect(tab.notes[2].soundingSeconds).toBeCloseTo(0.142);
+  expect(tab.notes[2].attackSeconds).toBeCloseTo(0.018);
+  expect(tab.rests).toEqual([]);
+});
+
+test("natural overlap in a picked figure cannot erase a longer bass or a real short note", () => {
+  const tab = straightBar(
+    Array.from({ length: 8 }, (_, i) =>
+      event(
+        i / 4,
+        Math.min(2, i / 4 + (i === 0 ? 0.5 : i === 5 ? 0.0625 : 0.32)),
+        [40, 47, 52, 55][i % 4]
+      )
+    )
+  );
+  expect(tab.notes.map((n) => n.duration)).toEqual([
+    24, 12, 12, 12, 12, 3, 12, 12
+  ]);
+  expect(tab.notes[1].soundingSeconds).toBeCloseTo(0.32);
+  expect(tab.rests).toEqual([{ tick: 63, duration: 9 }]);
+});
+
+test("a long-short triplet correctly tags both the quarter and the eighth", () => {
+  const tab = straightBar(
+    Array.from({ length: 4 }, (_, i) => [
+      event(i / 2, i / 2 + 0.3, 45),
+      event(i / 2 + 1 / 3, i / 2 + 0.49, 52)
+    ]).flat()
+  );
+  expect(tab.notes.map((n) => n.tuplet?.denominator)).toEqual([
+    4, 8, 4, 8, 4, 8, 4, 8
+  ]);
+  expect(tab.notes.map((n) => n.duration)).toEqual([
+    16, 8, 16, 8, 16, 8, 16, 8
+  ]);
+  expect(tab.rests).toEqual([]);
+});

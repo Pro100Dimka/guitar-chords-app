@@ -197,20 +197,22 @@ function writtenLength(
   untilNext: number,
   rate: number,
   division: number,
-  localIntervals: readonly number[]
+  gates: readonly number[],
+  sweepDelay: number,
+  chord: boolean
 ) {
-  // A short gate inside a regular run often represents a complete value.
-  // Do not fill intentional silence, or trim another string's sustain.
+  // Evidence for articulation is the recurrence of the attack spacing,
+  // not the decay of one string. Treat the spread of a brush as part of
+  // the gesture, but keep isolated short notes and independent voices.
   const step = quarter / division;
+  const span = length + sweepDelay;
   if (
-    untilNext > 0 &&
-    untilNext <= quarter * 2 &&
-    length >= untilNext * 0.68 &&
-    length <= untilNext * 1.12 &&
-    lengths.some((n) => Math.abs(n - untilNext) < 0.002) &&
-    localIntervals.filter(
-      (n) => Math.abs(n - untilNext) < Math.min(0.15 * untilNext, rate * 0.035)
-    ).length >= 2
+    gates.length >= 2 &&
+    length >= untilNext * 0.5 &&
+    ((length >= untilNext * 0.68 && length <= untilNext * 1.12) ||
+      (span >= untilNext * (chord ? 0.58 : 0.68) &&
+        span <= untilNext * 1.37 &&
+        gates.filter((g) => Math.abs(g - span / untilNext) < 0.23).length >= 2))
   )
     return untilNext;
   const tolerance = Math.min(rate * 0.045, length * 0.22);
@@ -291,43 +293,73 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
       tick = roundTabTick(group.tick);
     ticks.push(Math.min(total - 0.75, Math.max(tick, previous)));
   });
-  // Resolve all pitches snapped to a single tick in the same hand position.
-  // Separate clusters can collide at the pickup or the last writable tick.
+  // Measure each gesture's typical gate once. Adjacent chords may have
+  // different numbers of ringing strings; each attack gets one vote.
+  const gates = groups.map((group, i) => {
+    const gap = (ticks[i + 1] ?? total) - ticks[i];
+    if (gap <= 0) return 0;
+    const notes = group.notes;
+    const release =
+      notes.length === 1
+        ? notes[0].end
+        : notes.map((n) => n.end).sort((a, b) => a - b)[
+            Math.floor(notes.length / 2)
+          ];
+    return (audioTick(clock, release) - group.tick) / gap;
+  });
   const attacks = groups.map((group, i) => {
     const tick = ticks[i],
       div = families[i];
-    const localIntervals: number[] = [];
-    for (
-      let j = Math.max(1, i - 3);
-      j <= Math.min(i + 4, groups.length - 1);
-      j++
-    ) {
-      if (j !== i + 1) localIntervals.push(ticks[j] - ticks[j - 1]);
-    }
     const rate = localRate(tick);
+    const gap = (ticks[i + 1] ?? total) - tick;
+    const nearby: number[] = [];
+    if (
+      gap > 0 &&
+      gap <= quarter * 2 &&
+      lengths.some((n) => Math.abs(n - gap) < 0.002)
+    ) {
+      const tolerance = Math.min(0.15 * gap, rate * 0.035);
+      for (
+        let j = Math.max(0, i - 4);
+        j <= Math.min(i + 4, groups.length - 1);
+        j++
+      ) {
+        const interval = (ticks[j + 1] ?? total) - ticks[j];
+        if (j !== i && Math.abs(interval - gap) < tolerance)
+          nearby.push(gates[j]);
+      }
+    }
     const attack = group.notes.map((note) => {
-      const raw = audioTick(clock, note.end) - audioTick(clock, note.start);
+      const onsetTick = audioTick(clock, note.start);
+      const raw = audioTick(clock, note.end) - onsetTick;
       const duration = roundTabTick(
         Math.min(
           total - tick,
           writtenLength(
             tick,
             raw,
-            (ticks[i + 1] ?? total) - tick,
+            gap,
             rate,
             div,
-            localIntervals
+            nearby,
+            Math.max(0, onsetTick - group.tick),
+            group.notes.length > 1
           )
         )
       );
+      // A triplet quarter in a long-short figure spans two triplet
+      // eighths. Its denominator follows the written duration, not the
+      // finest subdivision observed in the neighborhood.
+      const actual = div === 5 ? 5 : div % 3 === 0 ? 3 : 0;
+      const normal = actual === 5 ? 4 : 2;
+      const denominator = actual
+        ? Math.round((96 * normal) / (duration * actual))
+        : 0;
       const tuplet =
-        (div === 5 || div % 3 === 0) &&
-        Math.abs(duration * div - quarter) < 0.002
-          ? {
-              actual: div === 5 ? 5 : 3,
-              normal: div === 5 ? 4 : 2,
-              denominator: div === 5 ? 16 : (8 * div) / 3
-            }
+        actual &&
+        [1, 2, 4, 8, 16, 32, 64, 128].includes(denominator) &&
+        Math.abs(duration * actual - (96 * normal) / denominator) < 0.002
+          ? { actual, normal, denominator }
           : undefined;
       return {
         ...note,
@@ -339,6 +371,7 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
     });
     return { tick, attack };
   });
+  // Resolve colliding pickup or final attacks in the same hand position.
   const merged: typeof attacks = [];
   for (const group of attacks) {
     const last = merged.at(-1);
