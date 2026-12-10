@@ -13,6 +13,7 @@ const { tabNoteEnd, TAB_TUNING } = require(
 );
 const { audioTime } = require(root + "/src/components/score-grid.ts");
 
+/** @type {[string, number[], number, number, number][]} */
 const cases = [
   // Inter-onset spacings in ticks, physical gate fraction, strings per attack,
   // intended written gate. Detached and overlapping voices are both included.
@@ -27,6 +28,13 @@ const cases = [
   ["rests", [6, 18], 0.54, 1, 0.5],
   ["long", [12], 1.97, 1, 2]
 ];
+/**
+ * @param {number} tempo
+ * @param {number[]} sequence
+ * @param {number} gate
+ * @param {number} count
+ * @param {number} written
+ */
 function makeEvents(tempo, sequence, gate, count, written) {
   let seed = 9843 + tempo;
   const jitter = () =>
@@ -79,6 +87,7 @@ for (const [name, sequence, gate, count, written] of cases) {
       count,
       written
     );
+    /** @type {import("../../src/components/tablature").Tablature | undefined} */
     const tab = recordedGuitarTablature(raw, duration);
     const attacks = (tab?.notes ?? []).filter((n) => n.attackSeconds != null);
     let exact = 0,
