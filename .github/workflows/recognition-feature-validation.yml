@@ -69,4 +69,4 @@ jobs:
           workspaces: android/song-fingerprint
           cache-bin: false
       - name: Note-onset, polyphony and audio regression tests
-        run: cargo test --locked --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
+        run: CARGO_PROFILE_RELEASE_LTO=false cargo test --release --locked --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
