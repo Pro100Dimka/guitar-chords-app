@@ -10,6 +10,8 @@ on:
       - scripts/recognition-benchmark/test_selection.py
       - scripts/recognition-benchmark/tempo_octaves.py
       - scripts/recognition-benchmark/test_tempo_octaves.py
+      - scripts/recognition-benchmark/notation_error_audit.py
+      - scripts/recognition-benchmark/test_notation_error_audit.py
       - scripts/recognition-benchmark/guitar_event_targets.py
       - scripts/recognition-benchmark/test_guitar_event_targets.py
       - scripts/recognition-benchmark/join_note_heads.py
@@ -38,6 +40,7 @@ jobs:
           python scripts/recognition-benchmark/test_selection.py
           python scripts/recognition-benchmark/test_event_diagnostics.py
           python scripts/recognition-benchmark/test_tempo_octaves.py
+          python scripts/recognition-benchmark/test_notation_error_audit.py
           python scripts/recognition-benchmark/test_guitar_event_targets.py
           python scripts/recognition-benchmark/test_join_note_heads.py
           python scripts/recognition-benchmark/test_metrics.py
