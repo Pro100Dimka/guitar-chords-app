@@ -521,6 +521,10 @@ function separateParts(map: GuitarSourceMap, notes: Note[], duration: number) {
       for (const n of c.notes) selected.add(n);
   }
   if (selected.size < 5) return;
+  return partition(notes, selected, duration);
+}
+
+function partition(notes: Note[], selected: Set<Note>, duration: number) {
   return [
     notes.filter((n) => !selected.has(n)),
     notes.filter((n) => selected.has(n))
@@ -530,6 +534,81 @@ function separateParts(map: GuitarSourceMap, notes: Note[], duration: number) {
     noteEventsVersion: 1,
     noteEventsTruncated: false
   }));
+}
+
+// Two picked parts need not contain any chords. Require separate pan lobes,
+// recurring overlaps with different pitches and a change in which player
+// attacks first. A fixed-delay double or a succession of mono sections
+// cannot establish an independent instrument.
+function opposedPicking(map: GuitarSourceMap, notes: Note[], duration: number) {
+  if (!map.stems.size) return;
+  const sides: [Note[], Note[]] = [[], []];
+  let strong = 0;
+  for (const n of notes) {
+    if (
+      map.roles.get(n) !== "guitar" ||
+      n.onsetEvidence < 0.5 ||
+      n.noteEvidence < 0.4 ||
+      n.end - n.start < 0.065 ||
+      map.masks.get(n)![1] < 15
+    )
+      continue;
+    const [voice, drums, bass, guitar, keys, other, pan] = map.stems.get(n)!;
+    if (guitar < 25 || guitar <= Math.max(voice, drums, bass, keys, other))
+      continue;
+    strong++;
+    if (Math.abs(pan) >= 20) sides[pan > 0 ? 1 : 0].push(n);
+  }
+  if (sides[0].length + sides[1].length < strong * 0.5) return;
+  for (const row of sides) {
+    if (row.length < 8 || new Set(row.map((n) => n.midi % 12)).size < 3) return;
+  }
+  // Collapse simultaneous plucks only for the independence test. Keep
+  // individual pan observations for assignment, even on shared downbeats.
+  const [a, b] = sides.map((row) => {
+    const strokes: Note[] = [];
+    for (const n of row) {
+      const last = strokes[strokes.length - 1];
+      if (!last || n.start - last.start > 0.045) strokes.push(n);
+      else if (n.end > last.end)
+        strokes[strokes.length - 1] = { ...n, start: last.start };
+    }
+    return strokes;
+  });
+  let i = 0,
+    j = 0,
+    first = 0,
+    second = 0;
+  while (i < a.length && j < b.length) {
+    const x = a[i],
+      y = b[j];
+    if (Math.abs(x.start - y.start) < 0.08) {
+      i++;
+      j++;
+    } else if (Math.min(x.end, y.end) - Math.max(x.start, y.start) >= 0.06) {
+      if (x.midi % 12 !== y.midi % 12) {
+        if (x.start < y.start) first++;
+        else second++;
+      }
+      i++;
+      j++;
+    } else if (x.start < y.start) i++;
+    else j++;
+  }
+  if (
+    !first ||
+    !second ||
+    first + second < Math.max(5, Math.min(a.length, b.length) * 0.12)
+  )
+    return;
+  const direction = sides[0].length < sides[1].length ? -1 : 1;
+  const selected = new Set(
+    notes.filter(
+      (n) =>
+        map.roles.get(n) === "guitar" && map.stems.get(n)![6] * direction > 8
+    )
+  );
+  return partition(notes, selected, duration);
 }
 
 export function prepareGuitarSources(raw: Packet, duration: number): Packet {
@@ -564,7 +643,8 @@ export function prepareGuitarSources(raw: Packet, duration: number): Packet {
   });
   const parts =
     raw.rhythmGrid && !raw.capo && !raw.tuning
-      ? separateParts(map, notes, duration)
+      ? (separateParts(map, notes, duration) ??
+        opposedPicking(map, notes, duration))
       : undefined;
   if (parts) return { ...raw, noteEvents: notes, guitarParts: parts };
   return notes.length === map.notes.length

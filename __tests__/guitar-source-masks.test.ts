@@ -218,3 +218,64 @@ test("a fresh short pluck survives a same-pitch masked vocal tail", () => {
     raw.noteEvents.slice(2)
   );
 });
+
+test("independent picked voices can cross without chords, a delayed copy cannot", () => {
+  const mixed = (kind: "duet" | "delay" | "octave" | "center" | "voice") => {
+    const left = packet([48], 12).noteEvents.map((n, i) => ({
+      ...n,
+      midi: n.midi + (i % 4),
+      start: n.start + 0.18
+    }));
+    const right = left.map((n, i) => {
+      const shift = kind === "delay" || i % 2 === 0 ? 0.1 : -0.1;
+      return {
+        ...n,
+        start: n.start + shift,
+        end: n.end + shift,
+        midi:
+          kind === "octave"
+            ? n.midi + 12
+            : kind === "delay"
+              ? n.midi
+              : 67 - (i % 5)
+      };
+    });
+    const noteEvents = [...left, ...right];
+    return {
+      noteEvents,
+      noteEventsVersion: 1,
+      rhythmGrid: {},
+      sourceEvidence: {
+        version: 1,
+        masks: noteEvents.map(() => [70, 56, 5, 0])
+      },
+      separation: {
+        version: 1,
+        route: 3,
+        events: noteEvents.map((n, i) =>
+          i >= left.length && kind === "voice"
+            ? [76, 0, 2, 12, 5, 5, 42]
+            : [
+                3,
+                1,
+                0,
+                85,
+                7,
+                4,
+                kind === "center" ? 0 : i >= left.length ? 42 : -58
+              ]
+        )
+      }
+    };
+  };
+  const duet = mixed("duet");
+  const parts = prepareGuitarSources(duet, 6).guitarParts as {
+    noteEvents: typeof duet.noteEvents;
+  }[];
+  expect(parts.map((p) => p.noteEvents.length)).toEqual([12, 12]);
+  expect(new Set(parts.flatMap((p) => p.noteEvents))).toEqual(
+    new Set(duet.noteEvents)
+  );
+  for (const kind of ["delay", "octave", "center", "voice"] as const)
+    expect(prepareGuitarSources(mixed(kind), 6).guitarParts).toBeUndefined();
+});
