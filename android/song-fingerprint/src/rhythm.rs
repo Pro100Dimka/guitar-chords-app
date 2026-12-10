@@ -745,6 +745,39 @@ fn pulse_train(
     if !(0.05..=2.4).contains(&median) {
         return None;
     }
+    // Beating partials can cause several small rises during one decay.
+    // Collapse only declining peaks that fit *inside* a supported interval.
+    // No pitch/attack event is removed from the note path.
+    let rise = |p: Pulse| {
+        let at = (p.at * rate).round() as usize;
+        x[at.saturating_sub(1)..(at + 3).min(x.len())]
+            .iter()
+            .copied()
+            .fold(0., f64::max)
+    };
+    let mut keep = 0;
+    for i in 1..n {
+        let dt = pulses[i].at - pulses[keep].at;
+        if dt < (0.6 * median).min(0.20) && rise(pulses[i]) < 0.40 * rise(pulses[keep]) {
+            let mut j = i + 1;
+            while j < n && pulses[j].at - pulses[keep].at < 0.6 * median {
+                j += 1;
+            }
+            if j < n
+                && (pulses[j].at - pulses[keep].at - median).abs() < 0.12 * median
+                && pulses[keep].level > pulses[i].level * 1.10
+            {
+                continue;
+            }
+        }
+        keep += 1;
+        pulses[keep] = pulses[i];
+    }
+    pulses.truncate(keep + 1);
+    let n = pulses.len();
+    if n < 8 {
+        return None;
+    }
     // Pre-screen locally, so a tempo change or a short syncopation does
     // not by itself imply a loss of pulse. Outliers are handled by the
     // irregular tracker. Never discard attacks to fit a hypothesis.
@@ -784,11 +817,12 @@ fn pulse_train(
     level.sort_by(f64::total_cmp);
     let bottom = level[n / 10];
     let top = level[n - 1 - n / 40];
-    if top < bottom * 1.23 {
-        return None;
-    }
     for p in &mut pulses {
-        p.level = ((p.level - bottom) / (0.75 * (top - bottom))).clamp(0., 1.);
+        p.level = if top < bottom * 1.23 {
+            0.0
+        } else {
+            ((p.level - bottom) / (0.75 * (top - bottom))).clamp(0., 1.)
+        };
     }
     // Close the last subdivision from the recent *played* pulse, even
     // when the final note is muted. A file's right edge may be arbitrarily
@@ -809,6 +843,85 @@ fn pulse_train(
         level: 0.,
     });
     Some(pulses)
+}
+
+// A compressed picked figure may have almost no dynamic contrast. Test for
+// a recurring pattern of spectral brightness, using the first difference
+// to full-band RMS ratio as a cheap centroid proxy. Accept a bar only if a
+// darker initial note returns for at least four cycles on a regular lattice.
+// Otherwise defer to the adaptive tracker; a fast attack rate alone is
+// insufficient evidence for a short quarter.
+fn repeating_figure(pulses: &[Pulse], body: &[f32], treble: &[f32], rate: f64) -> Option<Grid> {
+    let count = pulses.len() - 1;
+    let step = (pulses[count].at - pulses[0].at) / count as f64;
+    if count < 12
+        || pulses
+            .windows(2)
+            .any(|pair| (pair[1].at - pair[0].at - step).abs() > (step * 0.12).max(1.5 / rate))
+    {
+        return None;
+    }
+    let mut colour = Vec::with_capacity(count);
+    for p in &pulses[..count] {
+        let lo = (p.at * rate).round() as usize;
+        let hi = (lo + (step.min(0.12) * rate).ceil() as usize).min(body.len());
+        if lo >= hi {
+            return None;
+        }
+        let energy = |a: &[f32]| a[lo..hi].iter().map(|&x| (x as f64).powi(2)).sum::<f64>();
+        colour.push((energy(treble) / energy(body).max(1e-10)).sqrt());
+    }
+    let mean = colour.iter().sum::<f64>() / count as f64;
+    let power = colour.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+    if power < 0.01 * count as f64 * mean.powi(2) || mean < 0.01 {
+        return None;
+    }
+    let mut best = None;
+    let mut score = 0.0;
+    for n in [4, 3, 5, 2] {
+        for div in 1..=4 {
+            let span = n * div;
+            let tempo = 60.0 / (step * div as f64);
+            if count < 4 * span || count % span != 0 || !(40.0..=240.0).contains(&tempo) {
+                continue;
+            }
+            let bass = colour.iter().step_by(span).sum::<f64>() * span as f64 / count as f64;
+            if bass >= mean * 0.90 {
+                continue;
+            }
+            let loss = colour
+                .iter()
+                .zip(&colour[span..])
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>();
+            let repeat = 1.0 - loss * count as f64 / (2. * power * (count - span) as f64);
+            if repeat < 0.80 {
+                continue;
+            }
+            let value = repeat
+                - 0.08 * (tempo / 110.).log2().powi(2)
+                - 0.005 * span as f64
+                - if n == 4 { 0. } else { 0.04 };
+            if value > score {
+                score = value;
+                best = Some((n, div, tempo));
+            }
+        }
+    }
+    let (n, div, tempo) = best?;
+    let bars = (0..count)
+        .step_by(n * div)
+        .map(|i| Bar {
+            numerator: n,
+            denominator: 4,
+            beats: (0..=n).map(|j| pulses[i + j * div].at).collect(),
+        })
+        .collect();
+    Some(Grid {
+        tempo,
+        confidence: score * 0.8,
+        bars,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1046,10 +1159,21 @@ fn track_active(
     }
     let rate = step.recip();
     let x = onset_strength(body, treble, rate);
-    if let Some(g) =
-        pulse_train(&x, body, treble, rate, duration).and_then(|p| train_grid(&p, rate))
-    {
-        return Some(g);
+    if let Some(pulses) = pulse_train(&x, body, treble, rate, duration) {
+        let accented = pulses.iter().any(|p| p.level > 0.);
+        let grid = if accented {
+            train_grid(&pulses, rate)
+        } else {
+            None
+        };
+        if grid.as_ref().is_none_or(|g| g.confidence < 0.90) {
+            if let Some(colour) = repeating_figure(&pulses, body, treble, rate) {
+                return Some(colour);
+            }
+        }
+        if grid.is_some() {
+            return grid;
+        }
     }
     let local = tempo_path(&x, rate);
     let clarity = local.as_ref().map_or(0.0, |p| p.1);
@@ -1237,6 +1361,31 @@ mod tests {
             let mut out = String::new();
             grid.append_json(&mut out);
             assert_eq!(out.contains("\"pickup\":true"), pickup > 0);
+        }
+    }
+
+    #[test]
+    fn repeating_brightness_resolves_compressed_arpeggios() {
+        let gap = 20;
+        for n in [3, 4, 5] {
+            let size = n * 2 * gap * 10;
+            let mut body = vec![0.; size];
+            let mut treble = vec![0.; size];
+            for t in (0..size).step_by(gap) {
+                let phase = t / gap % (2 * n);
+                body[t] = 0.5;
+                treble[t] = if phase == 0 {
+                    0.04
+                } else if phase == n {
+                    0.1
+                } else {
+                    0.07
+                };
+            }
+            let grid = track(&body, &treble, STEP, size as f64 * STEP).unwrap();
+            assert_eq!(grid.bars.len(), 10);
+            assert!(grid.bars.iter().all(|b| b.numerator == n));
+            assert!((grid.tempo - 30. / (gap as f64 * STEP)).abs() < 0.2);
         }
     }
 
