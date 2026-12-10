@@ -75,7 +75,7 @@ impl Analyzer {
         if let Some(s) = &mut self.sources {
             let tail = s.finish();
             if self.route == 3 {
-                self.chords.source_accents = std::mem::take(&mut s.evidence.accents);
+                self.chords.source_accents = Some(std::mem::take(&mut s.evidence.accents));
             }
             self.consume(&tail)?;
         }

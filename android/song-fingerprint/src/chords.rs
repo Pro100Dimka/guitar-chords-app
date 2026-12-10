@@ -256,7 +256,35 @@ pub struct ChordAnalyzer {
     finished: bool,
     note_analyzer: NoteAnalyzer,
     notes: NoteStorage,
-    pub(crate) source_accents: Vec<(f64, f64)>,
+    pub(crate) source_accents: Option<Vec<(f64, f64)>>,
+}
+
+// A bass attack and its upper partials are correlated evidence. The
+// metrical tracker spreads each vote across six envelope samples. Let the
+// strongest cue in that interval support the mix once, without compounding.
+fn pool_accent_evidence(mut cues: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    cues.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let width = 6.0 * ENVELOPE_HOP as f64 / SAMPLE_RATE as f64;
+    let mut pooled: Vec<(f64, f64)> = Vec::new();
+    for (time, strength) in cues {
+        let vote = strength * 0.3;
+        if let Some(last) = pooled.last_mut() {
+            if time - last.0 < width {
+                if vote > last.1 {
+                    *last = (time, vote);
+                }
+                continue;
+            }
+        }
+        pooled.push((time, vote));
+    }
+    pooled
+}
+
+#[test]
+fn overlapping_source_cues_count_once() {
+    let pooled = pool_accent_evidence(vec![(0.6, 0.6), (0.12, 1.0), (0.1, 0.6), (0.1, 0.6)]);
+    assert_eq!(pooled, vec![(0.12, 0.3), (0.6, 0.18)]);
 }
 
 impl Default for ChordAnalyzer {
@@ -307,7 +335,7 @@ impl ChordAnalyzer {
             finished: false,
             note_analyzer: NoteAnalyzer::new(),
             notes: NoteStorage::default(),
-            source_accents: Vec::new(),
+            source_accents: None,
         }
     }
 
@@ -485,9 +513,9 @@ impl ChordAnalyzer {
         // Rhythmic evidence is independent of whether notes resolve into
         // chords. Silent and aperiodic inputs can still return no pulse.
         let mut cues = sources::rhythm_cues(&self.frames);
-        if !self.source_accents.is_empty() {
-            cues.append(&mut self.source_accents);
-            cues.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(mut accents) = self.source_accents.take() {
+            cues.append(&mut accents);
+            cues = pool_accent_evidence(cues);
         }
         let rhythm_grid = rhythm::track_with_cues(
             &self.envelope,
