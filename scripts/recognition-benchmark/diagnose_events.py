@@ -43,6 +43,23 @@ def nearby_classification(note, predictions):
     return "no_nearby_prediction"
 
 
+def extra_classification(note, references):
+    """Proximity association only; a harmonic neighbor is NOT proof of leakage."""
+    t, _, midi = note
+    same = min((abs(t - r[0]) for r in references if r[2] == midi),
+               default=math.inf)
+    if same <= 0.05:
+        return "same_pitch_competition"
+    if same <= 0.15:
+        return "same_pitch_shift_50_to_150ms"
+    near = [r[2] - midi for r in references if abs(t - r[0]) <= 0.05]
+    if any(delta in (-12, -19, -24, -28) for delta in near):
+        return "possible_harmonic_shadow"
+    if any(abs(delta) in (1, 2) for delta in near):
+        return "nearby_pitch_neighbor"
+    return "no_nearby_reference"
+
+
 def describe(reference_notes, events):
     predicted = sorted(
         (float(note["start"]), float(note["end"]), int(note["midi"]))
@@ -53,6 +70,7 @@ def describe(reference_notes, events):
     missed = unmatched(reference_notes, (ref for ref, _ in matches))
     extra = unmatched(predicted, (pred for _, pred in matches))
     counts = collections.Counter(nearby_classification(m, predicted) for m in missed)
+    extras = collections.Counter(extra_classification(p, reference_notes) for p in extra)
     offsets = [p[1] - r[1] for r, p in matches]
     early = sum(x < -max(0.05, .2 * (r[1] - r[0]))
                 for (r, p), x in zip(matches, offsets))
@@ -86,6 +104,11 @@ def describe(reference_notes, events):
         **{key: counts[key] for key in [
             "competing_same_pitch", "same_pitch_shift_50_to_150ms",
             "near_octave", "near_semitone", "no_nearby_prediction"
+        ]},
+        **{"extra_" + key: extras[key] for key in [
+            "same_pitch_competition", "same_pitch_shift_50_to_150ms",
+            "possible_harmonic_shadow", "nearby_pitch_neighbor",
+            "no_nearby_reference"
         ]}
     }
 
@@ -168,6 +191,17 @@ def main():
         ("near_octave", "Near-time octave"),
         ("near_semitone", "Near-time ±1–2 semitones"),
         ("no_nearby_prediction", "No close prediction")
+    ]:
+        count = sum(int(r[key]) for r in rows if r["version"] == "after")
+        lines.append(f"| {label} | {count} |")
+    lines += ["", "## Extra-onset proximity breakdown (after, all 24 full takes)", "",
+              "| Diagnostic neighbor | Count |", "|---|---:|"]
+    for key,label in [
+        ("extra_same_pitch_competition", "Same-pitch reference already assigned"),
+        ("extra_same_pitch_shift_50_to_150ms", "Same pitch, onset shifted 50–150 ms"),
+        ("extra_possible_harmonic_shadow", "Potential +12/+19/+24/+28 semitone harmonic"),
+        ("extra_nearby_pitch_neighbor", "Near-time ±1–2-semitone reference"),
+        ("extra_no_nearby_reference", "No nearby reference"),
     ]:
         count = sum(int(r[key]) for r in rows if r["version"] == "after")
         lines.append(f"| {label} | {count} |")
