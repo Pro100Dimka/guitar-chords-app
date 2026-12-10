@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import { tablatureNoteCount } from "../../components/tablature-tracks";
 import React, {
   useCallback,
@@ -61,11 +66,7 @@ import {
   useTablaturePosition,
   type PositionSource
 } from "../play/use-tablature";
-import {
-  sameTablature,
-  tabBarTicks,
-  tablatureLength
-} from "../../components/tablature";
+import { sameTablature, tablatureLength } from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import {
   pageBackground,
@@ -970,13 +971,10 @@ function SongTablature({
     () => ({ ...transport.tab, tempo: value.tempo }),
     [transport.tab, value.tempo]
   );
-  const barTicks = tabBarTicks(tab);
-  const bars = useMemo(
-    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
-    [tab, barTicks]
-  );
+
+  const bars = useMemo(() => measureCount(tab, tablatureLength(tab)), [tab]);
   const bar = useTablaturePosition(transport, (tick) =>
-    Math.min(bars - 1, Math.floor(tick / barTicks))
+    Math.min(bars - 1, barAt(tab, tick))
   );
   const availableWidth = Math.max(1, Math.min(width - 56, 720));
   const pairStart = bar - (bar % 2);
@@ -1054,7 +1052,7 @@ function SongTablature({
             icon="chevron-left"
             label={t("TabPreviousBar")}
             disabled={bar === 0}
-            onPress={() => seek((bar - 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar - 1))}
           />
           <Text style={styles.segmentText}>
             {t("TabBarOf", { current: bar + 1, total: bars })}
@@ -1065,7 +1063,7 @@ function SongTablature({
             icon="chevron-right"
             label={t("TabNextBar")}
             disabled={bar >= bars - 1}
-            onPress={() => seek((bar + 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar + 1))}
           />
         </View>
         {previewWidth > availableWidth ? (
@@ -1199,7 +1197,14 @@ export function SongPlayback({
   useEffect(() => {
     if (score && status === "playing") {
       if (cursor) onPosition(...cursor(tick));
-      else onPosition(tick / tabBarTicks(score));
+      else {
+        const bar = barAt(score, tick);
+        onPosition(
+          bar +
+            (tick - barStart(score, bar)) /
+              (barStart(score, bar + 1) - barStart(score, bar))
+        );
+      }
     }
   }, [tick, score, cursor, status, onPosition]);
   useEffect(() => {
@@ -1207,7 +1212,7 @@ export function SongPlayback({
       const start =
         startTick ??
         score.chords?.[startIndex]?.tick ??
-        startIndex * tabBarTicks(score);
+        barStart(score, startIndex);
       const next = { ...score, tempo: value.tempo };
       const previous = loaded.current;
       const sameMusic =

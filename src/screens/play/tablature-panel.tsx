@@ -1,4 +1,11 @@
 import {
+  barAt,
+  barStart,
+  barOffset,
+  scoreBars as measureCount,
+  beatAt
+} from "../../components/score-grid";
+import {
   replaceTablatureTrack,
   tablatureTrack
 } from "../../components/tablature-tracks";
@@ -39,9 +46,9 @@ import {
   emptyTablature,
   TAB_METERS,
   TAB_TUNING,
-  tabBarTicks,
   tabEventOffset,
   tabBeatTicks,
+  tabBarTicks,
   tabNoteDuration,
   tabNoteSymbols,
   roundTabTick,
@@ -333,8 +340,8 @@ export function tablatureSystemLayout(
   bars: number,
   scale: number
 ) {
-  const start = bar * tabBarTicks(tab),
-    end = (bar + bars) * tabBarTicks(tab);
+  const start = barStart(tab, bar),
+    end = barStart(tab, bar + bars);
   const notes = staffNotes(tab.notes, start, end);
   const steps = notes.map(
     (note) => writtenPitch(note, tab.tuning, tab.keySignature).step
@@ -345,12 +352,12 @@ export function tablatureSystemLayout(
   const effects = lineTechniques.filter((technique) =>
     notes.some((note) => note.techniques?.includes(technique))
   ).length;
-  const columns = new Set(
-    Array.from(
-      { length: Math.ceil((end - start) / tabBeatTicks(tab)) },
-      (_, index) => start + index * tabBeatTicks(tab)
-    )
-  );
+  const columns = new Set<number>();
+  for (let i = bar; i < bar + bars; i++) {
+    const from = barStart(tab, i),
+      to = barStart(tab, i + 1);
+    for (let at = from; at < to; at += beatAt(tab, from)) columns.add(at);
+  }
   notes.forEach((note) => columns.add(Math.max(start, note.tick)));
   staffRests(tab.rests, start, end)?.forEach((rest) => {
     if (rest.tick >= start) columns.add(rest.tick);
@@ -930,7 +937,7 @@ function StaffPlayhead({
   cellWidth,
   start,
   end,
-  barTicks,
+  tab,
   top,
   height,
   bar,
@@ -946,7 +953,7 @@ function StaffPlayhead({
   cellWidth: number;
   start: number;
   end: number;
-  barTicks: number;
+  tab: Tablature;
   top: number;
   height: number;
   bar: number;
@@ -974,15 +981,16 @@ function StaffPlayhead({
     (at: number) => {
       const bounded = Math.max(start, Math.min(end, at));
       if (bounded === end) return columns.length * cellWidth;
-      const measure = Math.floor(bounded / barTicks) * barTicks;
+      const row = barAt(tab, bounded);
+      const measure = barStart(tab, row);
       const from = Math.max(start, measure);
-      const to = Math.min(end, measure + barTicks);
+      const to = Math.min(end, barStart(tab, row + 1));
       const left = columnAtTick(columns, from) * cellWidth;
       const right =
         (to === end ? columns.length : columnAtTick(columns, to)) * cellWidth;
       return left + ((bounded - from) / (to - from)) * (right - left);
     },
-    [barTicks, cellWidth, columns, end, start]
+    [tab, cellWidth, columns, end, start]
   );
   const offset = useRef(new Animated.Value(smooth ? xAtTime(tick) : x)).current;
   useLayoutEffect(() => {
@@ -1198,10 +1206,13 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const rangeStartX = useRef<number | null>(null);
   const dragRange = useRef<{ start: number; end: number } | null>(null);
   const cursorDrag = useRef<{ cell: Selection; y: number } | null>(null);
-  const barTicks = tabBarTicks(tab);
-  const beatTicks = tabBeatTicks(tab);
-  const start = fromTick ?? bar * barTicks;
-  const staffEnd = toTick ?? (bar + barCount) * barTicks;
+  const meter = tab.grid?.[bar];
+  const numerator = meter?.numerator ?? tab.beatsPerBar;
+  const denominator = meter?.denominator ?? tab.beatUnit ?? 4;
+  const barTicks = barStart(tab, bar + 1) - barStart(tab, bar);
+  const beatTicks = 96 / denominator;
+  const start = fromTick ?? barStart(tab, bar);
+  const staffEnd = toTick ?? barStart(tab, bar + barCount);
   const editable = !!onCell && !readOnly;
   const NoteTarget = readOnly && !onSeek ? View : Pressable;
   const selectedTick = selected?.tick ?? selectedRest;
@@ -1232,10 +1243,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
         let position = Math.max(start, note.tick);
         position < Math.min(end, staffEnd);
       ) {
-        const next = Math.min(
-          end,
-          (Math.floor(position / barTicks) + 1) * barTicks
-        );
+        const next = Math.min(end, barStart(tab, barAt(tab, position) + 1));
         times.add(position);
         entries.set(`${note.string}:${position}`, {
           note,
@@ -1258,25 +1266,22 @@ const TablatureStaff = React.memo(function TablatureStaff({
       notes: entries,
       rests: pauses
     };
-  }, [tab.notes, tab.rests, start, barTicks, staffEnd]);
+  }, [tab, start, staffEnd]);
   const columns = useMemo(() => {
-    const step = Math.max(1, Math.round((editable ? grid : beatTicks) * 960));
     const times = new Set([start]);
-    for (
-      let barStart = bar * barTicks;
-      barStart < staffEnd;
-      barStart += barTicks
-    ) {
+    for (let index = bar; barStart(tab, index) < staffEnd; index++) {
+      const from = barStart(tab, index);
+      const step = Math.max(
+        1,
+        Math.round((editable ? grid : beatAt(tab, from)) * 960)
+      );
       const first =
-        barStart * 960 +
-        Math.max(0, Math.ceil(Math.round((start - barStart) * 960) / step)) *
-          step;
-      for (
-        let at = first;
-        at < Math.round(Math.min(staffEnd, barStart + barTicks) * 960);
-        at += step
-      )
-        times.add(at / 960);
+        from * 960 +
+        Math.max(0, Math.ceil(Math.round((start - from) * 960) / step)) * step;
+      const stop = Math.round(
+        Math.min(staffEnd, barStart(tab, index + 1)) * 960
+      );
+      for (let at = first; at < stop; at += step) times.add(at / 960);
     }
     eventTimes.forEach((tick) => times.add(tick));
     if (editable) {
@@ -1303,25 +1308,20 @@ const TablatureStaff = React.memo(function TablatureStaff({
     )
       times.add(selectedTick);
     return [...times].sort((a, b) => a - b);
-  }, [
-    eventTimes,
-    tab.emptyPositions,
-    tab.notes,
-    bar,
-    start,
-    barTicks,
-    beatTicks,
-    editable,
-    grid,
-    selectedTick,
-    staffEnd
-  ]);
+  }, [eventTimes, bar, start, tab, editable, grid, selectedTick, staffEnd]);
   const prefixWidth = bar === 0 && !compact && !reading ? 64 : 0;
   const fifths = tab.keySignature?.fifths ?? 0;
   const keySteps = (
     fifths < 0 ? [41, 44, 40, 43, 39, 42, 38] : [45, 42, 46, 43, 40, 44, 41]
   ).slice(0, Math.abs(fifths));
-  const showMeter = notation && bar === 0 && start === 0;
+  const previousMeter = tab.grid?.[bar - 1];
+  const showMeter =
+    notation &&
+    start === barStart(tab, bar) &&
+    (!bar ||
+      (!!meter &&
+        (previousMeter?.numerator !== numerator ||
+          previousMeter?.denominator !== denominator)));
   const labelWidth = reading
     ? Math.max(
         32,
@@ -1483,11 +1483,11 @@ const TablatureStaff = React.memo(function TablatureStaff({
     );
   }, [notes, notation, plainPreview, staffEnd, start]);
   const beamTicks =
-    tab.beatUnit === 8 && tab.beatsPerBar % 3 === 0 ? beatTicks * 3 : beatTicks;
+    denominator === 8 && numerator % 3 === 0 ? beatTicks * 3 : beatTicks;
   const incompleteBars = useMemo(() => {
     if (!editable) return [];
-    const first = bar * barTicks;
-    const last = (bar + barCount) * barTicks;
+    const first = barStart(tab, bar);
+    const last = barStart(tab, bar + barCount);
     const row = {
       ...tab,
       notes: staffNotes(tab.notes, first, last),
@@ -1500,7 +1500,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       ({ coverage }) =>
         coverage.covered < coverage.expected - 1 / 960 || coverage.overflow
     );
-  }, [tab, bar, barCount, barTicks, editable]);
+  }, [tab, bar, barCount, editable]);
   const beginRange = (
     position: number,
     noteDuration: number,
@@ -1551,7 +1551,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       } else if (chosen && onCursorMove) {
         cursorDrag.current = { cell, y: event?.nativeEvent.pageY ?? 0 };
       } else {
-        onBarLongPress(Math.floor(cell.tick / barTicks), touchPoint(event));
+        onBarLongPress(barAt(tab, cell.tick), touchPoint(event));
       }
     }
   );
@@ -1715,7 +1715,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       rests.get(position)?.duration ?? 0
     );
   const beatPosition = (position: number) =>
-    Number((1 + (position % barTicks) / beatTicks).toFixed(2));
+    Number((1 + barOffset(tab, position) / beatTicks).toFixed(2));
   const rangeCallbacks = {
     begin: (startX: number, x: number) => {
       const gridStart = labelWidth + prefixWidth;
@@ -1814,7 +1814,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               </SvgText>
             ))}
             {showMeter &&
-              [tab.beatsPerBar, tab.beatUnit ?? 4].map((value, index) => (
+              [numerator, denominator].map((value, index) => (
                 <SvgText
                   key={index}
                   x={labelWidth - 9 * readingScale}
@@ -1891,23 +1891,23 @@ const TablatureStaff = React.memo(function TablatureStaff({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("TabMeterValue", {
-              beats: tab.beatsPerBar,
-              unit: tab.beatUnit ?? 4
+              beats: numerator,
+              unit: denominator
             })}
             disabled={!onMeter || disabled}
             onPress={onMeter}
             style={styles.staffMeter}
           >
             <Text style={styles.staffMeterText}>
-              {tab.beatsPerBar}/{tab.beatUnit ?? 4}
+              {numerator}/{denominator}
             </Text>
           </Pressable>
         </View>
       )}
       <View style={styles.staffContent}>
         {pendingRepeatStart != null &&
-          pendingRepeatStart * barTicks >= start &&
-          pendingRepeatStart * barTicks < staffEnd && (
+          barStart(tab, pendingRepeatStart) >= start &&
+          barStart(tab, pendingRepeatStart) < staffEnd && (
             <View
               pointerEvents="none"
               accessible
@@ -1915,7 +1915,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               style={[
                 styles.repeatMark,
                 {
-                  left: xAtTick(pendingRepeatStart * barTicks),
+                  left: xAtTick(barStart(tab, pendingRepeatStart)),
                   top: barLineTop
                 }
               ]}
@@ -1926,12 +1926,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
         {tab.repeats?.flatMap(({ startBar, endBar }) =>
           [
             {
-              tick: startBar * barTicks,
+              tick: barStart(tab, startBar),
               label: "TabRepeatStart",
               symbol: "|:"
             },
             {
-              tick: (endBar + 1) * barTicks,
+              tick: barStart(tab, endBar + 1),
               label: "TabRepeatEnd",
               symbol: ":|"
             }
@@ -2020,29 +2020,31 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 <Text
                   allowFontScaling={!reading}
                   accessibilityRole={
-                    (onSeek || onBarLongPress) && position % barTicks === 0
+                    (onSeek || onBarLongPress) && barOffset(tab, position) === 0
                       ? "button"
                       : undefined
                   }
                   accessibilityLabel={
-                    onBarLongPress && position % barTicks === 0
+                    onBarLongPress && barOffset(tab, position) === 0
                       ? t("TabBarActions", {
-                          bar: Math.floor(position / barTicks) + 1
+                          bar: barAt(tab, position) + 1
                         })
-                      : onSeek && position % barTicks === 0
+                      : onSeek && barOffset(tab, position) === 0
                         ? t("TabPracticeSeekBar", {
-                            bar: Math.floor(position / barTicks) + 1
+                            bar: barAt(tab, position) + 1
                           })
                         : undefined
                   }
                   onPress={
-                    !disabled && onBarLongPress && position % barTicks === 0
+                    !disabled &&
+                    onBarLongPress &&
+                    barOffset(tab, position) === 0
                       ? (event) =>
                           onBarLongPress(
-                            Math.floor(position / barTicks),
+                            barAt(tab, position),
                             touchPoint(event)
                           )
-                      : onSeek && position % barTicks === 0
+                      : onSeek && barOffset(tab, position) === 0
                         ? () => onSeek(position)
                         : undefined
                   }
@@ -2050,7 +2052,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     !disabled && onBarLongPress
                       ? (event) =>
                           onBarLongPress(
-                            Math.floor(position / barTicks),
+                            barAt(tab, position),
                             touchPoint(event)
                           )
                       : undefined
@@ -2066,8 +2068,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     (plainPreview
                       ? ""
                       : notation
-                        ? !editable && position % barTicks === 0
-                          ? Math.floor(position / barTicks) + 1
+                        ? !editable && barOffset(tab, position) === 0
+                          ? barAt(tab, position) + 1
                           : ""
                         : multiBar
                           ? index === Math.floor(columns.length / 2)
@@ -2094,7 +2096,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 rhythmOnly={plainPreview}
                 barTicks={barTicks}
                 eighthGroupTicks={
-                  tab.beatsPerBar === 4 && (tab.beatUnit ?? 4) === 4
+                  numerator === 4 && denominator === 4
                     ? beatTicks * 2
                     : beamTicks
                 }
@@ -2157,13 +2159,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
             <View style={[styles.barLine, styles.barStart]} />
             {columns.map((position, index) =>
               index > 0 &&
-              (position % barTicks === 0 ||
-                (!notation && !plainPreview && position % beatTicks === 0)) ? (
+              (barOffset(tab, position) === 0 ||
+                (!notation &&
+                  !plainPreview &&
+                  barOffset(tab, position) % beatAt(tab, position) === 0)) ? (
                 <View
                   key={position}
                   style={[
                     styles.barLine,
-                    position % barTicks !== 0 && styles.beatLine,
+                    barOffset(tab, position) !== 0 && styles.beatLine,
                     { left: index * cellWidth }
                   ]}
                 />
@@ -2191,7 +2195,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         key={position}
                         string={string}
                         tick={position}
-                        bar={Math.floor(position / barTicks) + 1}
+                        bar={barAt(tab, position) + 1}
                         beat={beatPosition(position)}
                         selected={chosen}
                         disabled={disabled}
@@ -2239,11 +2243,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
                           {
                             string: 6 - string,
                             fret: note.fret,
-                            bar: Math.floor(note.tick / barTicks) + 1,
+                            bar: barAt(tab, note.tick) + 1,
                             beat: Number(
-                              (1 + (note.tick % barTicks) / beatTicks).toFixed(
-                                2
-                              )
+                              (
+                                1 +
+                                barOffset(tab, note.tick) / beatTicks
+                              ).toFixed(2)
                             )
                           }
                         )}, ${t("TabDurationValue", { duration: durationLabel(tabNoteDuration(note)) })}`}
@@ -2423,11 +2428,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         accessibilityLabel={`${rest.tick < start ? `${t("TabContinuation")}, ` : ""}${t(
                           "TabRestDescription",
                           {
-                            bar: Math.floor(rest.tick / barTicks) + 1,
+                            bar: barAt(tab, rest.tick) + 1,
                             beat: Number(
-                              (1 + (rest.tick % barTicks) / beatTicks).toFixed(
-                                2
-                              )
+                              (
+                                1 +
+                                barOffset(tab, rest.tick) / beatTicks
+                              ).toFixed(2)
                             ),
                             duration: durationLabel(rest.duration)
                           }
@@ -2507,7 +2513,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   };
                 else
                   onBarLongPress?.(
-                    Math.floor(target.cell.tick / barTicks),
+                    barAt(tab, target.cell.tick),
                     touchPoint(event)
                   );
               }}
@@ -2598,7 +2604,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               cellWidth={cellWidth}
               start={start}
               end={staffEnd}
-              barTicks={barTicks}
+              tab={tab}
               top={playheadTop}
               height={
                 notation
@@ -2632,9 +2638,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
           {!!incompleteBars.length && (
             <View style={styles.durationWarnings}>
               {incompleteBars.map(({ index, coverage }) => {
-                const left = xAtTick(Math.max(start, index * barTicks));
+                const left = xAtTick(Math.max(start, barStart(tab, index)));
                 const right = xAtTick(
-                  Math.min(staffEnd, (index + 1) * barTicks)
+                  Math.min(staffEnd, barStart(tab, index + 1))
                 );
                 return (
                   <View
@@ -2642,7 +2648,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     testID={`tab-invalid-duration-${index}`}
                     accessibilityLabel={t("TabInvalidDuration", {
                       actual: Number((coverage.covered / beatTicks).toFixed(2)),
-                      expected: tab.beatsPerBar
+                      expected: coverage.expected / beatTicks
                     })}
                     style={[
                       styles.invalidDuration,
@@ -2651,7 +2657,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   >
                     <Text style={styles.invalidDurationText}>
                       {Number((coverage.covered / beatTicks).toFixed(2))}/
-                      {tab.beatsPerBar}
+                      {numerator}
                       {coverage.overflow ? "+" : ""}
                     </Text>
                   </View>
@@ -2685,13 +2691,14 @@ function staffDocument(
   count: number,
   totalBars: number
 ): Tablature {
-  const size = tabBarTicks(tab),
-    start = bar * size,
-    end = (bar + count) * size;
+  const start = barStart(tab, bar),
+    end = barStart(tab, bar + count);
   const empty = sortedEmptyPositions(tab.emptyPositions);
   return {
     version: tab.version,
     tempo: tab.tempo,
+    grid: tab.grid,
+    sourceTempo: tab.sourceTempo,
     beatsPerBar: tab.beatsPerBar,
     beatUnit: tab.beatUnit,
     barCount: totalBars,
@@ -2802,9 +2809,9 @@ export function TablaturePanel({
     () => (visible ? releasePlayPress : undefined),
     [visible, releasePlayPress]
   );
-  const barTicks = tabBarTicks(tab);
+
   const playbackBar = useTablaturePosition(transport, (tick) =>
-    Math.floor(tick / barTicks)
+    barAt(tab, tick)
   );
   const [full, setFull] = useState(standalone);
   const [scoreMode, setScoreMode] =
@@ -2873,7 +2880,7 @@ export function TablaturePanel({
     time: number;
   } | null>(null);
   const length = useMemo(() => tablatureLength(score), [score]);
-  const bars = length / barTicks;
+  const bars = measureCount(tab, length);
   const bar = Math.max(0, Math.min(page, bars - 1));
   const recording = status === "recording";
   const countingIn = status === "countingIn";
@@ -2928,7 +2935,7 @@ export function TablaturePanel({
       );
   const cursor = selection ?? {
     string: 5,
-    tick: restSelection ?? bar * barTicks
+    tick: restSelection ?? barStart(tab, bar)
   };
   const emptyPositions = sortedEmptyPositions(tab.emptyPositions);
   const emptyDuration = emptyPositions
@@ -2954,15 +2961,15 @@ export function TablaturePanel({
   useEffect(() => {
     if (moving) return;
     const selectedAt = selection?.tick ?? restSelection;
-    const start = bar * barTicks;
+    const start = barStart(tab, bar);
     if (
       selectedAt !== null &&
-      (selectedAt < start || selectedAt >= start + barTicks)
+      (selectedAt < start || selectedAt >= barStart(tab, bar + 1))
     ) {
       setSelection({ string: selection?.string ?? 5, tick: start });
       setRestSelection(null);
     }
-  }, [bar, barTicks, moving, selection, restSelection]);
+  }, [bar, tab, moving, selection, restSelection]);
   // A loaded shorter document must never leave insertion aimed outside its page.
   useEffect(() => {
     if (selection && selection.tick >= length)
@@ -2988,7 +2995,7 @@ export function TablaturePanel({
     if (!keypadExpanded) setKeypadMode("frets");
     setKeypadExpanded(true);
     setRestSelection(null);
-    setPage(Math.floor(note.tick / barTicks));
+    setPage(barAt(tab, note.tick));
     setEditError(null);
     preview(chordAt(tab.notes, note.tick));
   };
@@ -3004,7 +3011,7 @@ export function TablaturePanel({
     let at = roundTabTick(cell.tick);
     if (!chordAt(tab.notes, at).some((note) => note.string === cell.string))
       at = reservedDottedEnd(tab.notes, { ...cell, tick: at });
-    if (at >= TAB_MAX_BARS * barTicks) {
+    if (at >= barStart(tab, TAB_MAX_BARS)) {
       setEditError("TabEditLimit");
       return;
     }
@@ -3017,7 +3024,7 @@ export function TablaturePanel({
     transport.seek(at);
     if (!keypadExpanded) setKeypadMode("frets");
     setKeypadExpanded(true);
-    setPage(Math.floor(at / barTicks));
+    setPage(barAt(tab, at));
     setRestSelection(null);
     setEditError(null);
   };
@@ -3035,7 +3042,7 @@ export function TablaturePanel({
     setRestSelection(rest.tick);
     if (!keypadExpanded) setKeypadMode("frets");
     setKeypadExpanded(true);
-    setPage(Math.floor(rest.tick / barTicks));
+    setPage(barAt(tab, rest.tick));
     setEditError(null);
   };
   const closeEditor = () => {
@@ -3328,7 +3335,7 @@ export function TablaturePanel({
       }
     }
     const target = roundTabTick(next);
-    if (target >= TAB_MAX_BARS * barTicks) return;
+    if (target >= barStart(tab, TAB_MAX_BARS)) return;
     selectCell({ ...cursor, tick: target });
   };
   const selectRange = (
@@ -3429,7 +3436,7 @@ export function TablaturePanel({
       transport.setRange(null);
       setSelection({ ...cursor, tick: at });
       setRestSelection(null);
-      setPage(Math.floor(at / barTicks));
+      setPage(barAt(tab, at));
     }
   };
   const convertToRest = () => {
@@ -3461,7 +3468,7 @@ export function TablaturePanel({
     const next = { ...selectedRest, ...patch };
     if (edit((finish) => putTabRest(tab, next, selectedRest.tick, finish))) {
       setRestSelection(next.tick);
-      setPage(Math.floor(next.tick / barTicks));
+      setPage(barAt(tab, next.tick));
       transport.seek(next.tick);
     }
   };
@@ -3494,7 +3501,7 @@ export function TablaturePanel({
     setInsertDuration(next);
   };
   const choosePage = (next: number) => {
-    const tick = next * barTicks;
+    const tick = barStart(tab, next);
     cancelPreview();
     transport.pause();
     transport.seek(tick);
@@ -3608,7 +3615,9 @@ export function TablaturePanel({
     if (!accepted) return;
     if (copied) setBarClipboard(copied);
     setSelectedBar(null);
-    choosePage(Math.min(target, tablatureLength(accepted) / barTicks - 1));
+    choosePage(
+      Math.min(target, measureCount(accepted, tablatureLength(accepted)) - 1)
+    );
   };
   const rowsForTrack = useMemo(() => {
     const rowsByTrack = new Map<
@@ -4219,12 +4228,13 @@ export function TablaturePanel({
     return first === null
       ? noteRange
       : {
-          start: first * barTicks,
-          end:
-            ((selectedBar === null ? first : (lastSelectedBar ?? first)) + 1) *
-            barTicks
+          start: barStart(tab, first),
+          end: barStart(
+            tab,
+            (selectedBar === null ? first : (lastSelectedBar ?? first)) + 1
+          )
         };
-  }, [selectedBar, lastSelectedBar, barRangeAnchor, noteRange, barTicks]);
+  }, [selectedBar, lastSelectedBar, barRangeAnchor, noteRange, tab]);
   const copyingMultiple =
     selectedBar !== null && (lastSelectedBar ?? selectedBar) > selectedBar;
   return (
@@ -4338,7 +4348,7 @@ export function TablaturePanel({
                     ? t("TabRecording")
                     : status === "preparing"
                       ? t("TabPreparing")
-                      : `${Math.round(transport.practiceBpm)} ♩ BPM · ${tab.beatsPerBar}/${tab.beatUnit ?? 4}`}
+                      : `${Number(transport.practiceBpm.toFixed(2))} ♩ BPM · ${tab.grid?.[bar]?.numerator ?? tab.beatsPerBar}/${tab.grid?.[bar]?.denominator ?? tab.beatUnit ?? 4}`}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -4797,7 +4807,7 @@ export function TablaturePanel({
                     scoreBars={bars}
                     initialWidth={width - 2 * editorPaperInset}
                     bar={item.bar}
-                    barCount={Math.ceil(item.end / barTicks) - item.bar}
+                    barCount={measureCount(tab, item.end) - item.bar}
                     fromTick={item.start}
                     toTick={item.end}
                     tick={
@@ -4908,7 +4918,7 @@ export function TablaturePanel({
                 canDelete={!!selected || !!selectedRest}
                 navigationDisabled={{
                   left: position <= 0,
-                  right: position + duration >= TAB_MAX_BARS * barTicks,
+                  right: position + duration >= barStart(tab, TAB_MAX_BARS),
                   up: cursor.string >= 5,
                   down: cursor.string <= 0
                 }}
@@ -4948,7 +4958,7 @@ export function TablaturePanel({
                   onPress={() => {
                     cancelPreview();
                     transport.rewind();
-                    setPage(Math.floor((range?.start ?? 0) / barTicks));
+                    setPage(barAt(tab, range?.start ?? 0));
                   }}
                 />
                 {playback}
@@ -5077,9 +5087,7 @@ export function TablaturePanel({
                           setNoteRange(null);
                           transport.setRange(null);
                           transport.seek(position);
-                          setPage(
-                            Math.floor(position / tabBarTicks(changed.tab))
-                          );
+                          setPage(barAt(changed.tab, position));
                           setEditorSection("score");
                         }}
                       />

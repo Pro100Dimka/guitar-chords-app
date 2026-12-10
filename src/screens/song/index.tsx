@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import React, {
   useCallback,
   useEffect,
@@ -73,7 +78,6 @@ import {
 import { db } from "../../components/database";
 import {
   TAB_TICKS_PER_BEAT,
-  tabBarTicks,
   tabEventOffset,
   tablatureLength,
   isTablaturePreview
@@ -171,11 +175,13 @@ const SongDetail: React.FC = () => {
     [preferences.tablature, song, verifiedTabPreview]
   );
   const scoreWidth = screenWidth - insets.left - insets.right - 40;
-  const scoreBarTicks = savedTabPreview ? tabBarTicks(savedTabPreview) : 0;
+
   const scoreBars = useMemo(
     () =>
-      savedTabPreview ? tablatureLength(savedTabPreview) / scoreBarTicks : 0,
-    [savedTabPreview, scoreBarTicks]
+      savedTabPreview
+        ? measureCount(savedTabPreview, tablatureLength(savedTabPreview))
+        : 0,
+    [savedTabPreview]
   );
   const savedTabRows = useMemo(
     () =>
@@ -634,7 +640,7 @@ const SongDetail: React.FC = () => {
           ? tick < 0 || tick >= textScoreEnd
           : textScore.chords?.length
             ? index >= textScore.chords.length
-            : index * tabBarTicks(textScore) >= textScoreEnd)
+            : barStart(textScore, index) >= textScoreEnd)
       ) {
         Alert.alert(t("SongLineWithoutTabs"));
         return;
@@ -682,10 +688,12 @@ const SongDetail: React.FC = () => {
       const cues = savedTabPreview?.chords;
       const index = cues?.length
         ? Math.max(0, tabEventOffset(cues, tick + 1 / 960) - 1)
-        : Math.floor(tick / scoreBarTicks);
+        : savedTabPreview
+          ? barAt(savedTabPreview, tick)
+          : 0;
       selectPlaybackLine(index, tick);
     },
-    [savedTabPreview, selectPlaybackLine, scoreBarTicks]
+    [savedTabPreview, selectPlaybackLine]
   );
   const introLabel = t("LocalChordsIntro");
   const content = useMemo(() => {
@@ -1028,7 +1036,7 @@ const SongDetail: React.FC = () => {
                   scoreBars={scoreBars}
                   initialWidth={scoreWidth}
                   bar={item.bar}
-                  barCount={Math.ceil(item.end / scoreBarTicks) - item.bar}
+                  barCount={measureCount(savedTabPreview, item.end) - item.bar}
                   fromTick={item.start}
                   toTick={item.end}
                   readOnly
