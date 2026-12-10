@@ -210,11 +210,21 @@ export function recordedGuitarTablature(
       !(event.onsetEvidence >= 0 && event.onsetEvidence <= 1)
     )
       continue;
+    // A weak model onset is usable only when the independent pitch head
+    // corroborates a reattack. Older native responses have no rise field.
+    const rise =
+      typeof event.onsetRiseEvidence === "number" &&
+      Number.isFinite(event.onsetRiseEvidence) &&
+      event.onsetRiseEvidence >= 0.28 &&
+      event.onsetRiseEvidence <= 1 &&
+      event.onsetEvidence >= 0.32
+        ? event.onsetRiseEvidence
+        : 0;
     const note = {
       start: event.start,
       end: event.end,
       midi: event.midi,
-      onset: event.onsetEvidence,
+      onset: Math.max(event.onsetEvidence, rise),
       guitarLevel:
         typeof event.guitarLevel === "number" &&
         Number.isFinite(event.guitarLevel)
@@ -222,7 +232,7 @@ export function recordedGuitarTablature(
           : undefined,
       strength: event.noteEvidence
     };
-    if (event.onsetEvidence >= 0.48) events.push(note);
+    if (event.onsetEvidence >= 0.48 || rise > 0) events.push(note);
     if (
       event.midi >= 28 &&
       event.midi < TAB_TUNING[0] &&

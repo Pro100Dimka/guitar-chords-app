@@ -178,6 +178,33 @@ test("labels a changing gesture without synthesizing a preset", () => {
   expect(tab.notes.filter((n) => n.attackKind)).toHaveLength(events.length);
 });
 
+test("keeps independently corroborated weak reattacks without admitting bare pitch bumps", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      rhythmGrid: {
+        bars: [{ numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] }]
+      },
+      noteEventsVersion: 1,
+      noteEvents: [
+        event(0.105, 0.405, 52, 0.92),
+        {
+          ...event(0.405, 0.9, 52, 0.42),
+          onsetRiseEvidence: 0.44
+        },
+        event(1.02, 1.6, 57, 0.4)
+      ]
+    },
+    2
+  )!;
+  const attacks = tab.notes
+    .filter((n) => n.attackSeconds !== undefined)
+    .map((n) => n.attackSeconds);
+  expect(attacks).toHaveLength(2);
+  expect(attacks![0]).toBeCloseTo(0.105);
+  expect(attacks![1]).toBeCloseTo(0.405);
+});
+
 test("an unmetered passage retains its exact releases, padding and continuations", () => {
   const tab = recordedGuitarTablature(
     {

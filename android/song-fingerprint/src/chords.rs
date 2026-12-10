@@ -130,13 +130,17 @@ impl Analysis {
             }
             let _ = write!(
                 out,
-                "{{\"start\":{:.6},\"end\":{:.6},\"midi\":{},\"noteEvidence\":{:.4},\"onsetEvidence\":{:.4}}}",
+                "{{\"start\":{:.6},\"end\":{:.6},\"midi\":{},\"noteEvidence\":{:.4},\"onsetEvidence\":{:.4}",
                 event.start,
                 event.end,
                 event.midi,
                 event.note_evidence,
                 event.onset_evidence
             );
+            if event.onset_rise_evidence > 0.0 {
+                let _ = write!(out, ",\"onsetRiseEvidence\":{:.4}", event.onset_rise_evidence);
+            }
+            out.push('}');
         }
         out.push_str("],\"transients\":[");
         for (index, time) in self.transients.iter().enumerate() {
@@ -1558,6 +1562,7 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
         midi,
         note_evidence: 0.8,
         onset_evidence: 0.8,
+        onset_rise_evidence: 0.0,
     };
     let mut notes = NoteEvents {
         events: vec![
@@ -1609,6 +1614,7 @@ mod tests {
                     midi: 64,
                     note_evidence: 0.8,
                     onset_evidence: 0.9,
+                    onset_rise_evidence: 0.0,
                 }],
                 truncated: false,
                 coverage_end: 1.0,

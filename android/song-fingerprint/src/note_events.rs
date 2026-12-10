@@ -34,6 +34,9 @@ pub struct NoteEvent {
     pub note_evidence: f32,
     /// The confirmed onset peak at the start; zero for activity-only events.
     pub onset_evidence: f32,
+    /// Independent pitch-head recovery at a weak model onset. Zero means
+    /// no inferred reattack; this is evidence strength, not a probability.
+    pub onset_rise_evidence: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +203,7 @@ fn emit_interval(
     start: f64,
     end: f64,
     onset_evidence: f32,
+    onset_rise_evidence: f32,
     output: &mut EventCollector,
 ) {
     let (note_evidence, support) = evidence(source, note, start, end);
@@ -212,7 +216,38 @@ fn emit_interval(
             midi: FIRST_MIDI_NOTE + note,
             note_evidence,
             onset_evidence,
+            onset_rise_evidence,
         });
+    }
+}
+
+/// A plucked reattack can be visible as a renewed rise in the pitch head when
+/// the independent onset head remains subthreshold. Require both a weak model
+/// onset and a substantial rise after an already active note; isolated harmonic
+/// and decay fluctuations do not qualify.
+fn reattack_pitch_rise(source: &impl NoteFrames, note: usize, index: usize) -> f32 {
+    let frame = source.frame(index);
+    if frame.notes[note] < 0.70 {
+        return 0.0;
+    }
+    let mut previous_low = frame.notes[note];
+    let mut sustained = 0.0;
+    let from = first_overlapping(source, (frame.time - 0.055).max(0.0));
+    for earlier in from..index {
+        let prior = source.frame(earlier);
+        if prior.time >= frame.time {
+            break;
+        }
+        previous_low = previous_low.min(prior.notes[note]);
+        if prior.notes[note] >= ACTIVITY_START {
+            sustained += (prior.end - prior.start).max(0.0);
+        }
+    }
+    let rise = frame.notes[note] - previous_low;
+    if sustained + TIME_EPSILON >= 0.035 && rise >= 0.28 {
+        rise
+    } else {
+        0.0
     }
 }
 
@@ -231,7 +266,7 @@ fn decode_activity_run(
     // The onset head may lead the frame head. Keep the lead bounded and never
     // move an event into a preceding activity run of the same pitch.
     let search_start = (start - ONSET_PAIR_RADIUS).max(previous_end).max(0.0);
-    let mut attacks: Vec<(f64, f32)> = Vec::new();
+    let mut attacks: Vec<(f64, f32, f32)> = Vec::new();
     // The current onset lobe's crest and the lowest value since that crest.
     // Keep this separate from event timing, including local peaks coalesced
     // within 60 ms, so a later ripple cannot reuse an earlier lobe's valley.
@@ -253,8 +288,16 @@ fn decode_activity_run(
         } else {
             0.0
         };
+        // The independent pitch head can confirm a weaker model onset at a
+        // genuine re-pluck. Do not infer the first attack or promote onset-free
+        // ringing; these are only supported reattacks of an existing note.
+        let onset_rise_evidence = if !attacks.is_empty() && (0.32..STRONG_ONSET).contains(&value) {
+            reattack_pitch_rise(source, note, index)
+        } else {
+            0.0
+        };
         // Select the leading frame of a flat maximum, not every plateau frame.
-        if value < STRONG_ONSET || value <= before {
+        if (value < STRONG_ONSET && onset_rise_evidence == 0.0) || value <= before {
             continue;
         }
         // A flat shelf can still rise to a higher peak. Inspect its far edge
@@ -358,23 +401,23 @@ fn decode_activity_run(
         // suppress only a weaker shallow ripple after a stronger onset peak.
         // Rising/equal peaks remain ambiguous and retain the previous behavior.
         // Never require recovery of the note head's preceding activity peak.
-        if weaker_peak && !separate_lobe {
+        if weaker_peak && !separate_lobe && onset_rise_evidence == 0.0 {
             continue;
         }
-        attacks.push((frame.time, value));
+        attacks.push((frame.time, value, onset_rise_evidence));
     }
     if attacks.is_empty() {
-        emit_interval(source, note, start, end, 0.0, output);
+        emit_interval(source, note, start, end, 0.0, 0.0, output);
         return;
     }
     // A late confirmed reattack must not erase an earlier strong sustained
     // note. An activity-only prefix has onsetEvidence=0, not a fabricated attack.
     if attacks[0].0 > start {
-        emit_interval(source, note, start, attacks[0].0, 0.0, output);
+        emit_interval(source, note, start, attacks[0].0, 0.0, 0.0, output);
     }
-    for (index, &(attack, strength)) in attacks.iter().enumerate() {
+    for (index, &(attack, strength, rise)) in attacks.iter().enumerate() {
         let next = attacks.get(index + 1).map_or(end, |event| event.0);
-        emit_interval(source, note, attack, next, strength, output);
+        emit_interval(source, note, attack, next, strength, rise, output);
     }
 }
 
@@ -541,6 +584,30 @@ mod tests {
             let result = decode(&input, 1.0);
             assert_eq!(result.events.len(), expected);
         }
+    }
+
+    #[test]
+    fn a_supported_pitch_rise_recovers_a_weak_repluck_but_not_a_decay_bump() {
+        let mut input = frames(100);
+        activate(&mut input, 52, 10, 90, 0.8);
+        input[10].onsets[52 - FIRST_MIDI_NOTE] = 0.92;
+        // The string stays active, but a new pluck follows a 50ms dip.
+        activate(&mut input, 52, 35, 40, 0.40);
+        activate(&mut input, 52, 40, 90, 0.84);
+        input[40].onsets[52 - FIRST_MIDI_NOTE] = 0.42;
+        let result = decode(&input, 1.0);
+        assert_eq!(result.events.len(), 2);
+        assert_eq!(result.events[0].end, 0.405);
+        assert_eq!(result.events[1].start, 0.405);
+        assert_eq!(result.events[1].onset_evidence, 0.42);
+        assert!(result.events[1].onset_rise_evidence >= 0.4);
+
+        // A new spectral bump without an independent model-onset cue is
+        // still part of a single ringing string, not a fabricated reattack.
+        input[40].onsets[52 - FIRST_MIDI_NOTE] = 0.24;
+        let stable = decode(&input, 1.0);
+        assert_eq!(stable.events.len(), 1);
+        assert_eq!(stable.events[0].onset_rise_evidence, 0.0);
     }
 
     #[test]
@@ -862,7 +929,7 @@ mod tests {
     #[test]
     fn json_rounding_never_retains_an_empty_interval() {
         let mut output = EventCollector::new(1, 1.0000004);
-        output.push(NoteEvent { start: 0.2000001, end: 0.2000002, midi: 60, note_evidence: 0.8, onset_evidence: 0.8 });
+        output.push(NoteEvent { start: 0.2000001, end: 0.2000002, midi: 60, note_evidence: 0.8, onset_evidence: 0.8, onset_rise_evidence: 0.0 });
         let result = output.finish();
         assert!(result.events.is_empty());
         assert!(!result.truncated);
