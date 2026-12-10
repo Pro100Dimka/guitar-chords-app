@@ -5,6 +5,7 @@
 //! enters this module. Confidence describes evidence strength, not probability.
 use crate::chord_notes::{NoteAnalyzer, NoteFrame, FIRST_MIDI_NOTE, NOTE_COUNT};
 use crate::note_events::{self, NoteEvents, MAX_NOTE_EVENTS, NOTE_EVENTS_VERSION};
+use crate::rhythm;
 use chfft::RFft1D;
 use std::f32::consts::PI;
 use std::fmt::Write;
@@ -67,6 +68,7 @@ pub struct Analysis {
     pub segments: Vec<Segment>,
     pub key: Option<String>,
     pub tempo: Option<f64>,
+    rhythm_grid: Option<rhythm::Grid>,
     pub note_events: NoteEvents,
     pub transients: Vec<f64>,
     low_octave_support: Vec<(f64, usize)>,
@@ -88,9 +90,12 @@ impl Analysis {
         out.push_str(",\"tempo\":");
         match self.tempo {
             Some(tempo) => {
-                let _ = write!(out, "{tempo:.2}");
+                let _ = write!(out, "{tempo:.6}");
             }
             None => out.push_str("null"),
+        }
+        if let Some(grid) = &self.rhythm_grid {
+            grid.append_json(&mut out);
         }
         out.push_str(",\"segments\":[");
         for (i, segment) in self.segments.iter().enumerate() {
@@ -456,26 +461,27 @@ impl ChordAnalyzer {
             .map(|s| s.end - s.start)
             .sum();
         let musical = musical_frames >= 20 && recognized >= duration / 3.0;
+        // Rhythmic evidence is independent of whether notes resolve into
+        // chords. Silent and aperiodic inputs can still return no pulse.
+        let rhythm_grid = rhythm::track(
+            &self.envelope,
+            &self.transient_envelope,
+            ENVELOPE_HOP as f64 / SAMPLE_RATE as f64,
+            duration,
+        );
         Ok(Analysis {
             duration,
             segments,
             note_events,
             low_octave_support,
-            transients: if musical {
-                strum_transients(&self.transient_envelope, &self.envelope)
-            } else {
-                Vec::new()
-            },
+            transients: strum_transients(&self.transient_envelope, &self.envelope),
             key: if musical {
                 estimate_key(&histogram)
             } else {
                 None
             },
-            tempo: if musical {
-                estimate_tempo(&self.envelope)
-            } else {
-                None
-            },
+            tempo: rhythm_grid.as_ref().map(|grid| grid.tempo),
+            rhythm_grid,
         })
     }
 }
@@ -1520,88 +1526,6 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
     assert_eq!(notes.coverage_end, 0.512);
 }
 
-fn estimate_tempo(envelope: &[f32]) -> Option<f64> {
-    let rate = SAMPLE_RATE as f64 / ENVELOPE_HOP as f64;
-    if envelope.len() < (rate * 8.0) as usize {
-        return None;
-    }
-    let mut onset = vec![0.0; envelope.len()];
-    for i in 2..envelope.len() {
-        onset[i] =
-            ((1.0 + envelope[i] * 100.0).ln() - (1.0 + envelope[i - 2] * 100.0).ln()).max(0.0);
-    }
-    let mean = onset.iter().sum::<f32>() / onset.len() as f32;
-    if mean < 0.001 {
-        return None;
-    }
-    for value in &mut onset {
-        *value = (*value - mean).max(0.0);
-    }
-    let min_lag = (rate * 60.0 / 200.0).floor() as usize;
-    let max_lag = (rate * 60.0 / 60.0).ceil() as usize;
-    let mut autocorrelation = vec![0.0f64; max_lag + 2];
-    for lag in min_lag - 1..=max_lag + 1 {
-        let mut numerator = 0.0f64;
-        let mut energy_a = 0.0f64;
-        let mut energy_b = 0.0f64;
-        for i in lag..onset.len() {
-            let a = onset[i] as f64;
-            let b = onset[i - lag] as f64;
-            numerator += a * b;
-            energy_a += a * a;
-            energy_b += b * b;
-        }
-        autocorrelation[lag] = numerator / (energy_a * energy_b).sqrt().max(1e-10);
-    }
-    let peaks: Vec<usize> = (min_lag..=max_lag)
-        .filter(|&lag| {
-            autocorrelation[lag] > autocorrelation[lag - 1]
-                && autocorrelation[lag] >= autocorrelation[lag + 1]
-        })
-        .collect();
-    let strongest = peaks
-        .iter()
-        .map(|&lag| autocorrelation[lag])
-        .fold(0.0, f64::max);
-    // A clear pulse train repeats at every multiple of its period. Prefer its
-    // first strong peak, otherwise half-time can win solely through bin rounding.
-    let clear_pulse = if strongest > 0.6 {
-        peaks
-            .iter()
-            .copied()
-            .find(|&lag| autocorrelation[lag] > strongest * 0.6 && autocorrelation[lag] > 0.5)
-    } else {
-        None
-    };
-    let best = clear_pulse.or_else(|| {
-        peaks.into_iter().max_by(|&a, &b| {
-            // A broad log-tempo prior favors the musical pulse over half-time
-            // and triplet groupings; this is an estimate, never a beat annotation.
-            let prior =
-                |lag: usize| (-0.8 * ((rate * 60.0 / lag as f64) / 110.0).log2().powi(2)).exp();
-            (autocorrelation[a] * prior(a)).total_cmp(&(autocorrelation[b] * prior(b)))
-        })
-    })?;
-    if autocorrelation[best] < 0.16 {
-        return None;
-    }
-    let left = autocorrelation[best - 1];
-    let center = autocorrelation[best];
-    let right = autocorrelation[best + 1];
-    let denominator = left - 2.0 * center + right;
-    let shift = if denominator.abs() > 1e-8 {
-        (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
-    } else {
-        0.0
-    };
-    let tempo = rate * 60.0 / (best as f64 + shift);
-    if (60.0..=200.0).contains(&tempo) {
-        Some(tempo)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,6 +1544,7 @@ mod tests {
             }],
             key: None,
             tempo: None,
+            rhythm_grid: None,
             note_events: NoteEvents {
                 events: vec![note_events::NoteEvent {
                     start: 0.125,
@@ -2147,7 +2072,32 @@ mod tests {
     }
 
     #[test]
+    fn percussive_mix_without_chords_still_exposes_pulse_grid_over_bridge() {
+        let mut analyzer = ChordAnalyzer::new();
+        let mut pcm = vec![0; SAMPLE_RATE * 12];
+        for i in 0..24 {
+            let start = i * SAMPLE_RATE / 2;
+            pcm[start..start + 100].fill(if i % 3 == 0 { 24_000 } else { 10_000 });
+        }
+        for part in pcm.chunks(8173) {
+            analyzer.push(part).unwrap();
+        }
+        let result = analyzer.finish().unwrap();
+        assert!(result.segments.iter().all(|s| s.chord == "N"));
+        assert!((result.tempo.unwrap() - 120.0).abs() < 0.5);
+        assert!(result.json().contains("\"rhythmGrid\":{"));
+        let grid = result.rhythm_grid.unwrap();
+        assert_eq!(grid.bars.len(), 8);
+        assert!(grid.bars.iter().all(|b| b.numerator == 3 && b.denominator == 4));
+    }
+
+    #[test]
     fn periodic_strums_have_their_pulse_tempo() {
+        let estimate_tempo = |envelope: &[f32]| {
+            let step = ENVELOPE_HOP as f64 / SAMPLE_RATE as f64;
+            rhythm::track(envelope, &vec![0.0; envelope.len()], step, envelope.len() as f64 * step)
+                .map(|grid| grid.tempo)
+        };
         for bpm in [75.0, 98.0, 120.0, 160.0, 195.0] {
             let envelope: Vec<f32> = (0..1500)
                 .map(|i| {

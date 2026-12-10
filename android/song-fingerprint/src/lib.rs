@@ -4,6 +4,8 @@ mod signature_format;
 #[cfg(feature = "offline-chords")]
 mod chords;
 #[cfg(feature = "offline-chords")]
+mod rhythm;
+#[cfg(feature = "offline-chords")]
 mod chord_notes;
 #[cfg(feature = "offline-chords")]
 mod note_events;
