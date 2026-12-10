@@ -71,13 +71,17 @@ jobs:
         working-directory: work
         run: |
           python ../current/scripts/recognition-benchmark/test_metrics.py
-          python ../current/scripts/recognition-benchmark/run_audio.py ../baseline before --dataset GuitarSet --split train --limit 24 -j 3
-          python ../current/scripts/recognition-benchmark/run_audio.py ../current after --dataset GuitarSet --split train --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/test_selection.py
+          python ../current/scripts/recognition-benchmark/run_audio.py ../baseline before --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/run_audio.py ../current after --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
           python ../current/scripts/recognition-benchmark/evaluate.py before --dataset GuitarSet --split train --partial
           python ../current/scripts/recognition-benchmark/evaluate.py after --dataset GuitarSet --split train --partial
           python - <<'PY'
           import csv
+          import subprocess
+          from collections import Counter
           from pathlib import Path
+          from statistics import mean
           def summary(version):
               path=Path(version)/'train-summary.csv'
               with path.open(encoding='utf-8-sig') as stream:
@@ -85,14 +89,52 @@ jobs:
               assert int(row['count']) == 24, (version, row['count'])
               return row
           before,after = summary('before'), summary('after')
+          def details(version):
+              with (Path(version)/'train.csv').open(encoding='utf-8-sig') as stream:
+                  return {row['id']:row for row in csv.DictReader(stream)}
+          before_rows,after_rows = details('before'),details('after')
+          assert before_rows.keys() == after_rows.keys() and len(after_rows) == 24
+          counts = Counter(key.split('_',1)[0] for key in after_rows)
+          assert set(counts) == {f'{n:02d}' for n in range(6)}
+          assert set(counts.values()) == {4}, counts
+          assert sum(k.endswith('_comp') for k in after_rows) == 12
+          assert sum(k.endswith('_solo') for k in after_rows) == 12
+          def commit(path):
+              return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+          assert commit('../baseline').startswith('29884a6')
           keys=['native_precision','native_recall','native_f1','native_release_recall','tab_precision','tab_recall','tab_f1','tab_duration_recall','tab_tempo_ok','bar_f1']
           lines=['# Stage 5: isolated GuitarSet development comparison','',
-                 'Fixed baseline: 29884a6; candidate: '+Path('../current/.git/HEAD').read_text().strip(), '',
-                 '24 complete GuitarSet microphone takes from the TRAIN split. No reference labels were provided to inference.','',
+                 'Baseline: '+commit('../baseline')+'; candidate: '+commit('../current'), '',
+                 '24 complete GuitarSet TRAIN microphone takes; four from each of six players, including 12 accompaniment and 12 solo takes. Fixed selection before measurement. No reference labels entered inference.','',
                  '| Metric | Baseline | Candidate | Change (percentage points) |','|---|---:|---:|---:|']
           for k in keys:
               old=float(before.get(k) or 0)*100; new=float(after.get(k) or 0)*100
               lines.append(f'| {k} | {old:.2f}% | {new:.2f}% | {new-old:+.2f} |')
+          lines += ['', '### Acoustic context breakdown', '',
+                    '| Input | Number of takes | Reference notes | Native F1 before | Native F1 after | Correct onset change | Miss change | Extra change |',
+                    '|---|---:|---:|---:|---:|---:|---:|---:|']
+          for suffix,label in [('_comp','Accompaniment'),('_solo','Solo')]:
+              ids=[k for k in sorted(after_rows) if k.endswith(suffix)]
+              old=[before_rows[k] for k in ids]
+              new=[after_rows[k] for k in ids]
+              total=lambda rows,key: sum(int(row[key]) for row in rows)
+              average=lambda rows,key: mean(float(row[key]) for row in rows)*100
+              lines.append(
+                  f'| {label} | {len(ids)} | {total(new,"reference_notes")} | '
+                  f'{average(old,"native_f1"):.2f}% | {average(new,"native_f1"):.2f}% | '
+                  f'{total(new,"native_matches")-total(old,"native_matches"):+d} | '
+                  f'{total(new,"native_missed")-total(old,"native_missed"):+d} | '
+                  f'{total(new,"native_extra")-total(old,"native_extra"):+d} |'
+              )
+          lines += ['', '### Every development take', '',
+                    '| Take | Note F1 before | Note F1 after | Note F1 change (pp) | Tab duration recall after |',
+                    '|---|---:|---:|---:|---:|']
+          for key in sorted(after_rows):
+              prior,now=before_rows[key],after_rows[key]
+              old_f1=float(prior['native_f1'])*100
+              new_f1=float(now['native_f1'])*100
+              dur=float(now['tab_duration_recall'])*100
+              lines.append(f'| {key} | {old_f1:.2f}% | {new_f1:.2f}% | {new_f1-old_f1:+.2f} | {dur:.2f}% |')
           lines += ['', 'Development subset only. The 120 withheld GuitarSet microphone takes, Slakh multi-guitar mixes, and mobile device performance are NOT covered.']
           Path('paired-results.md').write_text('\n'.join(lines)+'\n')
           print('\n'.join(lines))
