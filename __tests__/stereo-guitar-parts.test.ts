@@ -1,6 +1,9 @@
 import { recordedGuitarScore } from "../src/components/recorded-guitar-tablature";
 import { TAB_TUNING, type TabNote } from "../src/components/tablature";
-import { stereoGuitarParts } from "../src/components/stereo-guitar-parts";
+import {
+  prepareGuitarSources,
+  stereoGuitarParts
+} from "../src/components/stereo-guitar-parts";
 
 const note = (start: number, midi: number, length = 0.46) => ({
   start,
@@ -137,4 +140,53 @@ test("stereo import keeps separate pitch ranges on the full-mix 3/4 clock", () =
   expect(other.notes.every((n) => midi(n) >= 55)).toBe(true);
   expect(score!.notes[0].tick).toBe(0);
   expect(other.notes[0].tick).toBeGreaterThan(0);
+});
+
+function ensemble(channels: number[], echo = false, sequential = false) {
+  const parts = channels
+    .flatMap((pan, j) =>
+      Array.from({ length: 18 }, (_, i) => {
+        const start = i * 0.8 + j * 0.14 + (sequential ? j * 18 : 0);
+        return {
+          event: note(start, 41 + (i % 5) + (echo ? 0 : j * 7), 0.78),
+          pan
+        };
+      })
+    )
+    .sort((a, b) => a.event.start - b.event.start);
+  const raw = {
+    ...packet(parts.map((x) => x.event)),
+    rhythmGrid: {},
+    sourceEvidence: { version: 1, masks: parts.map(() => [80, 50, 0, 0]) },
+    separation: {
+      version: 1,
+      route: 3,
+      events: parts.map((x) => [4, 2, 2, 85, 3, 4, x.pan])
+    }
+  };
+  return { raw, parts };
+}
+
+test.each(
+  [
+    [-88, 0, 78],
+    [-90, -34, 25, 84]
+  ].map((channels) => ({ channels }))
+)("partitions each attack once across $channels", ({ channels }) => {
+  const { raw } = ensemble(channels);
+  const parts = prepareGuitarSources(raw, 60).guitarParts as {
+    noteEvents: Note[];
+  }[];
+  expect(parts).toHaveLength(channels.length);
+  expect(new Set(parts.flatMap((p) => p.noteEvents))).toEqual(
+    new Set(raw.noteEvents)
+  );
+  expect(parts.every((x) => x.noteEvents.length === 18)).toBe(true);
+});
+test("delays and sequential pan automation do not make an ensemble", () => {
+  for (const { raw } of [
+    ensemble([-90, 0, 90], true),
+    ensemble([-90, 0, 90], false, true)
+  ])
+    expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
 });

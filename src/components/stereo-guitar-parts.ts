@@ -611,6 +611,137 @@ function opposedPicking(map: GuitarSourceMap, notes: Note[], duration: number) {
   return partition(notes, selected, duration);
 }
 
+// A persistent peak in the pan distribution is a candidate, not a track.
+// Confirm independence by overlapping, separately articulated phrases. Fixed
+// copies, octave doubling and panning between sections are negative controls.
+function spatialEnsemble(
+  map: GuitarSourceMap,
+  notes: Note[],
+  duration: number
+) {
+  if (!map.stems.size) return;
+  const pan = (n: Note) => map.stems.get(n)![6];
+  const reliable = notes.filter((n) => {
+    const [v, d, b, g, k, o] = map.stems.get(n)!;
+    return (
+      map.roles.get(n) === "guitar" &&
+      n.onsetEvidence >= 0.5 &&
+      n.noteEvidence >= 0.4 &&
+      n.end - n.start >= 0.065 &&
+      g >= 35 &&
+      g > Math.max(v, d, b, k, o)
+    );
+  });
+  if (reliable.length < 24) return;
+  const counts = new Float32Array(201);
+  for (const n of reliable) {
+    const x = pan(n) + 100;
+    for (let j = Math.max(x - 14, 0); j <= Math.min(x + 14, 200); j++)
+      counts[j] += (15 - Math.abs(x - j)) * n.noteEvidence;
+  }
+  const peaks: number[] = [];
+  while (peaks.length < 4) {
+    const top = counts.indexOf(Math.max(...counts));
+    if (counts[top] < 50) break;
+    peaks.push(top - 100);
+    counts.fill(0, Math.max(0, top - 37), Math.min(201, top + 38));
+  }
+  if (peaks.length < 3) return;
+  const candidates = peaks
+    .map((x) => {
+      const row = reliable.filter((n) => Math.abs(pan(n) - x) <= 18);
+      const events: Note[] = [];
+      for (const n of row) {
+        const last = events[events.length - 1];
+        if (!last || n.start - last.start > 0.045) events.push(n);
+        else if (n.end > last.end)
+          events[events.length - 1] = { ...n, start: last.start };
+      }
+      const colors = row.map((n) => map.masks.get(n)![1]).sort((a, b) => a - b);
+      return { x, events, color: colors[Math.floor(colors.length / 2)] };
+    })
+    .filter(
+      (c) =>
+        c.events.length >= 8 &&
+        new Set(c.events.map((n) => n.midi % 12)).size >= 3
+    );
+  if (candidates.length < 3) return;
+  const distinct = (a: Note[], b: Note[]) => {
+    const different = (src: Note[], other: Note[]) => {
+      let j = 0,
+        count = 0;
+      const windows = new Set<number>();
+      for (const n of src) {
+        while (j + 1 < other.length && other[j + 1].start < n.start - 0.055)
+          j++;
+        const z = other[j];
+        if (
+          z.start > n.start - 0.055 ||
+          z.end < n.start + 0.035 ||
+          z.midi % 12 === n.midi % 12
+        )
+          continue;
+        if (other[j + 1] && other[j + 1].start < n.start + 0.055) continue;
+        count++;
+        windows.add(Math.floor(n.start));
+      }
+      return count >= 3 && windows.size >= 3;
+    };
+    // Separate delay copies can overlap their originals. Look for a fixed
+    // signed lag with the same pitch movement in either direction.
+    const shorter = a.length <= b.length ? a : b;
+    const longer = shorter === a ? b : a;
+    const lag = new Map<number, number>();
+    let j = 0;
+    for (const n of shorter) {
+      while (j < longer.length && longer[j].start < n.start - 0.65) j++;
+      const seen = new Set<number>();
+      for (
+        let k = j;
+        k < longer.length && longer[k].start <= n.start + 0.65;
+        k++
+      ) {
+        const t = longer[k];
+        if (t.midi % 12 !== n.midi % 12) continue;
+        const offset = Math.round((t.start - n.start) / 0.04);
+        for (const v of [offset, offset + 1]) seen.add(v);
+      }
+      for (const v of seen) lag.set(v, (lag.get(v) ?? 0) + 1);
+    }
+    return (
+      Math.max(0, ...lag.values()) < shorter.length * 0.7 &&
+      different(a, b) &&
+      different(b, a)
+    );
+  };
+  const accepted: typeof candidates = [];
+  for (const c of candidates)
+    if (accepted.every((o) => distinct(c.events, o.events))) accepted.push(c);
+  if (accepted.length < 3) return;
+  const groups = accepted.map(() => [] as Note[]);
+  for (const n of notes) {
+    const costs = accepted.map(({ x, color }, i) => {
+      const prev = groups[i][groups[i].length - 1];
+      const continuity =
+        prev && n.start - prev.start < 0.45
+          ? Math.min(10, Math.abs(n.midi - prev.midi))
+          : 0;
+      return (
+        Math.abs(pan(n) - x) +
+        0.12 * Math.abs(color - map.masks.get(n)![1]) +
+        continuity
+      );
+    });
+    groups[costs.indexOf(Math.min(...costs))].push(n);
+  }
+  return groups.map((noteEvents) => ({
+    noteEvents,
+    duration,
+    noteEventsVersion: 1,
+    noteEventsTruncated: false
+  }));
+}
+
 export function prepareGuitarSources(
   raw: Packet,
   duration: number,
@@ -650,7 +781,8 @@ export function prepareGuitarSources(
   });
   const parts =
     raw.rhythmGrid && !raw.capo && !raw.tuning
-      ? (separateParts(map, notes, duration) ??
+      ? (spatialEnsemble(map, notes, duration) ??
+        separateParts(map, notes, duration) ??
         opposedPicking(map, notes, duration))
       : undefined;
   if (parts) return { ...raw, noteEvents: notes, guitarParts: parts };
