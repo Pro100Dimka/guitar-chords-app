@@ -6,7 +6,8 @@ import {
 import {
   TAB_METERS,
   tabNoteEnd,
-  tablatureLength
+  tablatureLength,
+  normalizeTablature
 } from "../src/components/tablature";
 import { tabBarCoverage } from "../src/screens/play/tablature-editor";
 import { audioTime } from "../src/components/score-grid";
@@ -394,6 +395,27 @@ const straightBar = (noteEvents: ReturnType<typeof event>[]) =>
     },
     2
   )!;
+
+test("preserves independent acoustic release evidence across score normalization", () => {
+  const input = [
+    { ...event(0, 0.18, 52), offsetFallEvidence: 0.79 },
+    event(0.5, 0.67, 55)
+  ];
+  const tab = straightBar(input);
+  expect(tab.notes[0].offsetEvidence).toBeCloseTo(0.79);
+  expect(tab.notes[0].soundingSeconds).toBeCloseTo(0.18);
+  expect(tab.notes[0].attackSeconds).toBeCloseTo(0);
+  const reopened = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+  expect(reopened.notes[0].offsetEvidence).toBeCloseTo(0.79);
+  expect(reopened.notes[0].soundingSeconds).toBeCloseTo(0.18);
+  expect(reopened.notes[0].duration).toBe(tab.notes[0].duration);
+  expect(
+    normalizeTablature({
+      ...tab,
+      notes: [{ ...tab.notes[0], offsetEvidence: 1.2 }, ...tab.notes.slice(1)]
+    })
+  ).toBeUndefined();
+});
 
 test("a repeated brush shares one musical value despite staggered starts and damped releases", () => {
   const tab = straightBar(

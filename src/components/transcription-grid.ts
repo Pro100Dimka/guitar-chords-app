@@ -26,6 +26,7 @@ type Pitch = {
   onset?: number;
   strength?: number;
   guitarLevel?: number;
+  offsetEvidence?: number;
   string?: number;
 };
 export type ScoreClock = Pick<
@@ -410,6 +411,7 @@ export function writeMeasures(
       if (tick !== note.tick) {
         delete part.attackSeconds;
         delete part.soundingSeconds;
+        delete part.offsetEvidence;
         if (note.ringTicks !== undefined)
           part.ringTicks = roundTabTick(
             Math.max(part.duration, note.ringTicks + note.tick - tick)

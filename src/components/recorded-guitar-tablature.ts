@@ -54,6 +54,7 @@ type DetectedPitch = {
   onset?: number;
   strength?: number;
   guitarLevel?: number;
+  offsetEvidence?: number;
   string?: number;
 };
 
@@ -230,7 +231,14 @@ export function recordedGuitarTablature(
         Number.isFinite(event.guitarLevel)
           ? event.guitarLevel
           : undefined,
-      strength: event.noteEvidence
+      strength: event.noteEvidence,
+      offsetEvidence:
+        typeof event.offsetFallEvidence === "number" &&
+        Number.isFinite(event.offsetFallEvidence) &&
+        event.offsetFallEvidence > 0 &&
+        event.offsetFallEvidence <= 1
+          ? event.offsetFallEvidence
+          : undefined
     };
     if (event.onsetEvidence >= 0.48 || rise > 0) events.push(note);
     if (
@@ -1145,6 +1153,7 @@ function placeTabAttack(
     duration: number;
     soundingSeconds?: number;
     attackSeconds?: number;
+    offsetEvidence?: number;
     tuplet?: TabNote["tuplet"];
     strength?: number;
     onset?: number;
@@ -1213,7 +1222,10 @@ function placeTabAttack(
                     attackSeconds: note.attackSeconds
                   }
                 : {}),
-              ...(note.tuplet ? { tuplet: note.tuplet } : {})
+              ...(note.tuplet ? { tuplet: note.tuplet } : {}),
+              ...(note.offsetEvidence !== undefined
+                ? { offsetEvidence: note.offsetEvidence }
+                : {})
             }
           ],
           fixed: placement.fixed + Number(note.string !== undefined),

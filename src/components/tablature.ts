@@ -60,6 +60,9 @@ export interface TabNote {
   duration?: number;
   /** Time in seconds measured before quantization, attached to the first attack. */
   soundingSeconds?: number;
+  /** Native note-head fall observed near this event's physical release.
+   * This evidence is not a score duration and is not calibrated probability. */
+  offsetEvidence?: number;
   /** Maximum total sustain, including the written value, for a measured Let Ring. */
   ringTicks?: number;
   /** Sounding fraction of a notated gesture with a measured common damping. */
@@ -268,6 +271,11 @@ const noteFields = [
     "soundingSeconds",
     (v): v is number =>
       typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 901
+  ),
+  optional(
+    "offsetEvidence",
+    (v): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1
   ),
   optional(
     "ringTicks",
