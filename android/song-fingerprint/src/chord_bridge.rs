@@ -115,6 +115,21 @@ impl Analyzer {
                 }
                 let _ = write!(out, "{:?}", row.map(|n| n / count.max(1)));
             }
+            out.push_str("],\"levels\":[");
+            for (i, n) in result.note_events.events.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let start = (n.start / 0.016).round() as usize;
+                let level = e
+                    .guitar_rms
+                    .iter()
+                    .skip(start.saturating_sub(1))
+                    .take(5)
+                    .copied()
+                    .fold(0., f32::max);
+                let _ = write!(out, "{}", level.round() as u32);
+            }
             out.push_str("]}}");
         }
         Ok(out)

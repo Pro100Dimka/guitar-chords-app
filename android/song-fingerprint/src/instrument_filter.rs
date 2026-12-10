@@ -69,6 +69,7 @@ pub struct Evidence {
     // Soft source probabilities and signed stereo position at each semitone.
     pub pitches: Vec<[[i8; 7]; 55]>,
     pub frames: usize,
+    pub guitar_rms: Vec<f32>,
     pub weighted: f64,
 }
 
@@ -257,8 +258,14 @@ impl Separator {
                 row.map(|v| (100. * v / total.max(1.)).round() as i8)
             }));
         }
+        // Relative attack energy, independent of note model confidence.
+        self.evidence.guitar_rms.push(energy[GUITAR].sqrt());
         self.evidence.frames += 1;
-        self.evidence.weighted += self.mix as f64;
+        // A sustained competing source should approach the guitar stem.
+        // Isolated transient spikes on a solo performance do not open the gate.
+        let isolation = ((self.mix - 0.20) / 0.58).clamp(0., 1.);
+        let isolation = isolation * isolation * (3. - 2. * isolation);
+        self.evidence.weighted += isolation as f64;
         let mut filtered = center.mid.clone();
         for (k, s) in filtered.iter_mut().enumerate() {
             let p = est[k];
@@ -266,11 +273,11 @@ impl Separator {
                 1 => 1. - p[VOCAL],
                 2 => p[GUITAR],
                 3 => {
-                    // Restore uncertain bins from the original rather than patching
-                    // missing notes from a guessed progression. Retain bass for harmony.
-                    let foreign =
-                        p[VOCAL] + p[DRUMS] + 0.38 * p[BASS] + 0.64 * p[KEYS] + 0.52 * p[OTHER];
-                    1. - self.mix * foreign * (1. - p[GUITAR]) * 0.86
+                    // Smoothly crossfade between unmodified audio and the guitar
+                    // estimate. Retain some fundamental and harmonic evidence
+                    // for inversions instead of discarding contested bins.
+                    let support = 0.18 * p[BASS] + 0.08 * p[KEYS] + 0.08 * p[OTHER];
+                    1. - isolation * (1. - p[GUITAR] - support)
                 }
                 4..=9 => p[self.route - 4],
                 10 => p[GUITAR] * (0.5 + pan[k] * 1.8).clamp(0., 1.),
