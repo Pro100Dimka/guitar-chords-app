@@ -417,7 +417,10 @@ export function writeMeasures(
         delete part.pick;
         delete part.accent;
       }
-      if (tick !== note.tick || next < release) delete part.tuplet;
+      if (tick !== note.tick || next < release) {
+        delete part.tuplet;
+        delete part.gateRatio;
+      }
       written.push(part);
       tick = next;
     }

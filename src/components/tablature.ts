@@ -62,6 +62,8 @@ export interface TabNote {
   soundingSeconds?: number;
   /** Maximum total sustain, including the written value, for a measured Let Ring. */
   ringTicks?: number;
+  /** Sounding fraction of a notated gesture with a measured common damping. */
+  gateRatio?: number;
   /** Original sample time of a detected attack. Never used to move edited notes. */
   attackSeconds?: number;
   attackKind?: "strum" | "muted" | "picking" | "arpeggio" | "single";
@@ -209,6 +211,27 @@ export function tabNoteEnd(tab: Tablature, note: TabNote): number {
   return Math.min(end, rest?.tick ?? end);
 }
 
+/** The written beat still occupies its full slot when a brush is damped.
+ * A dimensionless gate scales with tempo edits and practice speed. Ties,
+ * fermatas and explicit resonance take priority over old articulation. */
+export function tabPlaybackEnd(tab: Tablature, note: TabNote): number {
+  const end = tabNoteEnd(tab, note);
+  if (
+    !note.gateRatio ||
+    note.tie ||
+    note.fermata ||
+    note.techniques?.includes("letRing")
+  )
+    return end;
+  return Math.min(
+    end,
+    tabTickEnd(
+      note.tick,
+      Math.max(1 / 960, tabNoteDuration(note) * note.gateRatio)
+    )
+  );
+}
+
 const techniqueCount = Object.keys(TAB_TECHNIQUES).length;
 
 // Build validators once; field order also determines the canonical saved JSON.
@@ -251,6 +274,11 @@ const noteFields = [
       v > 0 &&
       v <= TAB_MAX_BARS * 12 * TAB_TICKS_PER_BEAT &&
       Math.abs(roundTabTick(v) - v) < 1e-8
+  ),
+  optional(
+    "gateRatio",
+    (v): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 1
   ),
   optional("velocity", (entry): entry is number => integer(entry, 1, 127)),
   optional(

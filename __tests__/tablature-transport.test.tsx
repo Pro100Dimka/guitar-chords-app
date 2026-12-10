@@ -2575,3 +2575,37 @@ test("follows measured beat times through a meter change and does not reattack a
   expect(transport.getSnapshot().status).toBe("idle");
   jest.mocked(performanceAudio.guitarString).mockReset();
 });
+
+test.each([false, true])(
+  "a short brush stops at its measured gate without moving the next attack (native %s)",
+  async (native) => {
+    performanceAudio.scoreSchedulingSupported = native;
+    transport.replaceTab({
+      ...emptyTablature(120),
+      version: 3,
+      notes: [
+        { string: 1, fret: 0, tick: 0, duration: 6, gateRatio: 0.6 },
+        { string: 2, fret: 2, tick: 0, duration: 6, gateRatio: 0.6 },
+        { string: 1, fret: 3, tick: 6, duration: 12 }
+      ]
+    });
+    await transport.play();
+    if (native) {
+      const calls = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls;
+      const first = calls[0][2];
+      expect(first.map((n) => n.string)).toEqual([1, 2]);
+      for (const n of first) expect(n.endMs - n.atMs).toBeCloseTo(75, 3);
+    } else {
+      const stop = jest.mocked(performanceAudio.stopGuitarString);
+      stop.mockClear();
+      await jest.advanceTimersByTimeAsync(74);
+      expect(stop).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(stop.mock.calls).toEqual([[1], [2]]);
+      await jest.advanceTimersByTimeAsync(49);
+      expect(performanceAudio.guitarString).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(performanceAudio.guitarString).toHaveBeenCalledTimes(3);
+    }
+  }
+);

@@ -195,6 +195,10 @@ export function resolvePhraseDurations(
         note.ringTicks = sustain;
         note.techniques = [...(note.techniques ?? []), "letRing"];
       }
+      // The entire brush is stopped together; the attack spread of its
+      // individual strings must not be reinterpreted as staggered rests.
+      if (connected && chord && gate < 1)
+        note.gateRatio = Math.round(gate * 1000) / 1000;
       note.duration = duration;
       const tuplet = writtenTuplet(duration);
       if (tuplet) note.tuplet = tuplet;

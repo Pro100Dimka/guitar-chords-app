@@ -158,3 +158,32 @@ test("the duration decoder follows a transition to detached notes, then a damped
     [102, 114, 126, 138].map((tick) => ({ tick, duration: 6 }))
   );
 });
+
+test("a damped phrase keeps the full written values and the common release through save and trim", () => {
+  const span = 30 / 72;
+  const tab = passage(
+    Array.from({ length: 16 }, (_, i) =>
+      [40, 47, 52].map((midi, k) =>
+        note(i * span + k * 0.009, (i + 0.63) * span, midi)
+      )
+    ).flat()
+  );
+  const restored = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+  expect(restored.rests).toHaveLength(0);
+  expect(restored.notes).toHaveLength(48);
+  expect(
+    restored.notes.every((n) => n.duration === 12 && n.gateRatio === 0.63)
+  ).toBe(true);
+  const cut = localSongFragment(
+    {
+      artist: "",
+      title: "",
+      duration: 16 * span,
+      segments: [],
+      tablature: restored
+    },
+    { start: 0.8 * span, end: 3 * span }
+  ).tablature!;
+  expect(cut.notes).toHaveLength(6);
+  expect(audioTime(cut, cut.notes[0].tick)).toBeCloseTo(0.2 * span, 4);
+});

@@ -128,6 +128,13 @@ export function localSongFragment(
       const [first] = clipped;
       if (first && note.tick + tabNoteDuration(note) >= toTick)
         delete first.tie;
+      if (first && note.gateRatio !== undefined) {
+        const release = rebase(
+          Math.min(toTick, note.tick + tabNoteDuration(note) * note.gateRatio)
+        );
+        if (release <= first.tick) return [];
+        first.gateRatio = Math.min(1, (release - first.tick) / first.duration);
+      }
       if (first && note.ringTicks !== undefined) {
         const release = rebase(Math.min(toTick, note.tick + note.ringTicks));
         first.ringTicks = roundTabTick(

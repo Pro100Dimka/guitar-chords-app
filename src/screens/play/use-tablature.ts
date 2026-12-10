@@ -40,7 +40,7 @@ import {
   tabBarTicks,
   tabBeatTicks,
   tabNoteDuration,
-  tabNoteEnd,
+  tabPlaybackEnd,
   tabEventOffset,
   tabTickEnd,
   roundTabTick,
@@ -213,10 +213,10 @@ export class TablatureTransport {
       !score.tracks?.length ||
       (!note.tie && !note.techniques?.includes("letRing"))
     )
-      return tabNoteEnd(this.score, note);
-    if (note.string < 6) return tabNoteEnd(score, note);
+      return tabPlaybackEnd(this.score, note);
+    if (note.string < 6) return tabPlaybackEnd(score, note);
     const track = score.tracks[Math.floor((note.string - 1) / 6) - 1];
-    return tabNoteEnd(
+    return tabPlaybackEnd(
       {
         ...track,
         barCount: score.barCount,
@@ -419,10 +419,7 @@ export class TablatureTransport {
       (gate && (!gate.voice || gate.end > note.tick))
     )
       return undefined;
-    const end = Math.min(
-      boundary,
-      tabTickEnd(note.tick, tabNoteDuration(note))
-    );
+    const end = Math.min(boundary, tabPlaybackEnd(this.score, note));
     // Keep overlapping notes on one string with the existing voice/tie logic.
     // A bounded scan also leaves unusually dense imported passages on that path.
     for (

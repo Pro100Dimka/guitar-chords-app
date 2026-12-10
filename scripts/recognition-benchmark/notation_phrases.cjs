@@ -8,7 +8,7 @@ require(root + "/scripts/load-app-typescript.cjs");
 const { recordedGuitarTablature } = require(
   root + "/src/components/recorded-guitar-tablature.ts"
 );
-const { TAB_TUNING, tabNoteEnd } = require(
+const { TAB_TUNING, tabNoteEnd, tabPlaybackEnd = tabNoteEnd } = require(
   root + "/src/components/tablature.ts"
 );
 const { audioTime } = require(root + "/src/components/score-grid.ts");
@@ -99,7 +99,7 @@ function packet(tempo, kind) {
 }
 
 console.log(
-  "kind,tempo,expected,exact_written,missing,extra,playback_offsets,let_ring"
+  "kind,tempo,expected,exact_written,missing,extra,playback_offsets,let_ring,transport_offsets"
 );
 for (const kind of [
   "sixteenths",
@@ -131,6 +131,7 @@ for (const kind of [
     let exact = 0,
       missing = 0,
       playback = 0,
+      transport = 0,
       ring = 0;
     for (const { start, end, midi, ticks } of expected) {
       const k = notes.findIndex(
@@ -149,6 +150,13 @@ for (const kind of [
         Math.max(0.05, (end - start) * 0.2)
       )
         playback++;
+      // Preserve the original tabNoteEnd diagnostic above. The transport
+      // additionally applies the measured gate for a damped attack.
+      if (
+        Math.abs(audioTime(tab, tabPlaybackEnd(tab, n)) - end) <=
+        Math.max(0.05, (end - start) * 0.2)
+      )
+        transport++;
       if (n.techniques?.includes("letRing")) ring++;
     }
     console.log(
@@ -160,7 +168,8 @@ for (const kind of [
         missing,
         notes.length,
         playback,
-        ring
+        ring,
+        transport
       ].join(",")
     );
   }
