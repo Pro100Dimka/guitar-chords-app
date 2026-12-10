@@ -1,10 +1,17 @@
+import {
+  barAt,
+  barStart,
+  scoreBars,
+  readGrid,
+  type ScoreBar
+} from "./score-grid";
 import { songFieldLimits } from "../@interfaces";
 
 /** Musical ticks always count quarter notes, independently of the meter. */
 export const TAB_TICKS_PER_BEAT = 24;
 export const TAB_DEFAULT_TEMPO = 80;
-export const TAB_MAX_NOTES = 8192;
-export const TAB_MAX_BARS = 256;
+export const TAB_MAX_NOTES = 32768;
+export const TAB_MAX_BARS = 1536;
 export const TAB_TUNING = [40, 45, 50, 55, 59, 64] as const;
 export const TAB_METERS = [
   [2, 2],
@@ -50,6 +57,8 @@ export interface TabNote {
   tick: number;
   /** Optional only for legacy callers. Normalized notes always have duration. */
   duration?: number;
+  /** Time in seconds measured before quantization, attached to the first attack. */
+  soundingSeconds?: number;
   velocity?: number;
   techniques?: TabTechnique[];
   bend?: number;
@@ -87,6 +96,10 @@ export interface Tablature {
   barCount?: number;
   /** Source audio time, in seconds, corresponding to score tick zero. */
   audioOffset?: number;
+  grid?: ScoreBar[];
+  sourceTempo?: number;
+  /** No reliable pulse. Seconds are stored on a neutral quarter-per-second clock. */
+  unmetered?: boolean;
   notes: TabNote[];
   tuning?: number[];
   rests?: TabRest[];
@@ -198,6 +211,11 @@ const choice =
   (entry: unknown): entry is T =>
     typeof entry === "string" && choices.includes(entry as T);
 const noteFields = [
+  optional(
+    "soundingSeconds",
+    (v): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 901
+  ),
   optional("velocity", (entry): entry is number => integer(entry, 1, 127)),
   optional(
     "bend",
@@ -254,7 +272,11 @@ export function normalizeTablature(
   if (
     !record(value) ||
     ![1, 2, 3].includes(value.version as number) ||
-    !integer(value.tempo, 40, 200) ||
+    typeof value.tempo !== "number" ||
+    !Number.isFinite(value.tempo) ||
+    (value.version !== 3 && !Number.isInteger(value.tempo)) ||
+    value.tempo < 40 ||
+    value.tempo > 200 ||
     !integer(value.beatsPerBar, 1, 32) ||
     (value.beatUnit !== undefined &&
       ![2, 4, 8].includes(value.beatUnit as number)) ||
@@ -273,7 +295,26 @@ export function normalizeTablature(
   if (value.notes.length + inputRests.length > TAB_MAX_NOTES) return undefined;
   const beatUnit = (value.beatUnit ?? 4) as 2 | 4 | 8;
   const barTicks = (value.beatsPerBar * TAB_TICKS_PER_BEAT * 4) / beatUnit;
-  const end = TAB_MAX_BARS * barTicks;
+  const grid = readGrid(value.grid, TAB_MAX_BARS);
+  if (
+    value.grid !== undefined &&
+    (!grid ||
+      grid[0].numerator !== value.beatsPerBar ||
+      grid[0].denominator !== beatUnit)
+  )
+    return;
+  const sourceTempo = value.sourceTempo ?? value.tempo;
+  if (
+    typeof sourceTempo !== "number" ||
+    !Number.isFinite(sourceTempo) ||
+    sourceTempo < 40 ||
+    sourceTempo > 200
+  )
+    return;
+  const end = barStart(
+    { beatsPerBar: value.beatsPerBar, beatUnit, grid, tempo: value.tempo },
+    TAB_MAX_BARS
+  );
   const musicalTick = (
     tick: unknown,
     min: number,
@@ -442,9 +483,11 @@ export function normalizeTablature(
     beatsPerBar: value.beatsPerBar,
     beatUnit,
     barCount: (value.barCount as number | undefined) ?? 1,
+    ...(grid ? { grid, sourceTempo } : {}),
+    ...(value.unmetered === true ? { unmetered: true } : {}),
     ...(typeof value.audioOffset === "number" &&
     value.audioOffset > 0 &&
-    value.audioOffset < 1.5
+    value.audioOffset <= 900
       ? { audioOffset: value.audioOffset }
       : {}),
     notes,
@@ -473,7 +516,7 @@ export function normalizeTablature(
       : {})
   };
   // Each normalized track already records how many bars its notes and rests span.
-  let barCount = tablatureLength(tab) / barTicks;
+  let barCount = scoreBars(tab, tablatureLength(tab));
   if (value.tracks !== undefined) {
     if (!Array.isArray(value.tracks) || value.tracks.length >= TAB_MAX_TRACKS)
       return undefined;
@@ -485,7 +528,9 @@ export function normalizeTablature(
         unchanged === entry &&
         unchanged.tempo === tab.tempo &&
         unchanged.beatsPerBar === tab.beatsPerBar &&
-        unchanged.beatUnit === tab.beatUnit
+        unchanged.beatUnit === tab.beatUnit &&
+        !tab.grid &&
+        !unchanged.grid
       ) {
         tracks.push(unchanged);
         barCount = Math.max(barCount, unchanged.barCount ?? 1);
@@ -493,6 +538,8 @@ export function normalizeTablature(
       }
       const track = normalizeTablature({
         ...entry,
+        grid: tab.grid,
+        sourceTempo: tab.sourceTempo,
         tempo: tab.tempo,
         beatsPerBar: tab.beatsPerBar,
         beatUnit: tab.beatUnit,
@@ -523,7 +570,7 @@ export function normalizeTablature(
         typeof entry.duration !== "number" ||
         !Number.isFinite(entry.duration) ||
         entry.duration <= 0 ||
-        entry.tick + entry.duration > tab.barCount * barTicks
+        entry.tick + entry.duration > barStart(tab, tab.barCount)
       )
         continue;
       const key = `${entry.string}:${roundTabTick(entry.tick)}`;
@@ -604,6 +651,15 @@ export function tablatureLength(tab: Tablature): number {
     lastEnd = Math.max(lastEnd, tabTickEnd(note.tick, tabNoteDuration(note)));
   for (const rest of tab.rests ?? [])
     lastEnd = Math.max(lastEnd, tabTickEnd(rest.tick, rest.duration));
+  if (tab.grid?.length)
+    return barStart(
+      tab,
+      Math.max(
+        tab.grid.length,
+        tab.barCount ?? 1,
+        barAt(tab, Math.max(0, lastEnd - 1 / 1920)) + 1
+      )
+    );
   return Math.max(
     (tab.barCount ?? 1) * barTicks,
     Math.ceil(lastEnd / barTicks) * barTicks,
@@ -641,9 +697,7 @@ export function tablatureText(value: Tablature): string {
 
 /** The caller has already validated and normalized all events. */
 export function normalizedTablatureText(tab: Tablature): string {
-  const barTicks = tabBarTicks(tab);
-  const beatTicks = tabBeatTicks(tab);
-  const bars = tablatureLength(tab) / barTicks;
+  const bars = scoreBars(tab, tablatureLength(tab));
   const output = [
     `TAB · ${tab.tempo} BPM · ${tab.beatsPerBar}/${tab.beatUnit}`,
     ""
@@ -652,7 +706,10 @@ export function normalizedTablatureText(tab: Tablature): string {
   let restOffset = 0;
   const allRests = tab.rests ?? [];
   for (let bar = 0; bar < bars; bar++) {
-    const start = bar * barTicks;
+    const start = barStart(tab, bar);
+    const barTicks = barStart(tab, bar + 1) - start;
+    const meter = tab.grid?.[bar];
+    const beatTicks = meter ? 96 / meter.denominator : tabBeatTicks(tab);
     const notes: TabNote[] = [];
     while (
       noteOffset < tab.notes.length &&
@@ -673,7 +730,7 @@ export function normalizedTablatureText(tab: Tablature): string {
       rests.push(allRests[index]);
     const ticks = new Set(
       Array.from(
-        { length: tab.beatsPerBar },
+        { length: barTicks / beatTicks },
         (_, beat) => start + beat * beatTicks
       )
     );
@@ -682,7 +739,14 @@ export function normalizedTablatureText(tab: Tablature): string {
     const columns = [...ticks].sort((a, b) => a - b);
     const strings = Array.from({ length: 6 }, () => new Map<number, number>());
     for (const note of notes) strings[note.string].set(note.tick, note.fret);
-    output.push(`${bar + 1}`);
+    output.push(
+      meter &&
+        (meter.pickup ||
+          meter.numerator !== tab.grid?.[bar - 1]?.numerator ||
+          meter.denominator !== tab.grid?.[bar - 1]?.denominator)
+        ? `${bar + 1} · ${meter.numerator}/${meter.denominator}`
+        : `${bar + 1}`
+    );
     for (let string = 5; string >= 0; string--) {
       const line = columns
         .map((tick) => {
@@ -718,7 +782,26 @@ export function normalizedTablatureText(tab: Tablature): string {
       .split("\n")
       .filter((line) => !tabStringLine.test(line))
       .join("\n");
-    if (length + compact.length > songFieldLimits.content) break;
+    if (length + compact.length + 2 > songFieldLimits.content) {
+      // Give each measure space in the preview, even in very dense scores.
+      // Cut only at complete events. All voices stay in the stored document.
+      const blocks = full.split("\n\n");
+      const allowance = Math.floor(songFieldLimits.content / blocks.length) - 4;
+      return blocks
+        .map((item) => {
+          const rhythm = item
+            .split("\n")
+            .filter((line) => !tabStringLine.test(line))
+            .join("\n");
+          if (rhythm.length <= allowance) return rhythm;
+          const boundary = rhythm.lastIndexOf("; ", allowance - 2);
+          return (
+            rhythm.slice(0, boundary < 0 ? rhythm.indexOf("\n") : boundary) +
+            " …"
+          );
+        })
+        .join("\n\n");
+    }
     summary.push(compact);
     length += compact.length + 2;
   }
