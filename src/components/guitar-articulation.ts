@@ -87,10 +87,7 @@ export function markAttack(
   // Use adjacent gestures on the local score clock. A fixed window in
   // seconds loses slow phrases and crosses rests in fast ones.
   const connected = (a: Group, b: Group) =>
-    a.attack.length === 1 &&
-    b.attack.length === 1 &&
-    b.tick - a.tick <= 24 &&
-    b.attack[0].start - a.attack[0].start <= 1.5;
+    b.tick - a.tick <= 24 && b.attack[0].start - a.attack[0].start <= 1.5;
   let first = index,
     last = index;
   while (
@@ -105,7 +102,13 @@ export function markAttack(
     connected(groups[last], groups[last + 1])
   )
     last++;
-  const run = groups.slice(first, last + 1).map((g) => g.attack[0]);
+  // Fingerpicking can alternate individual plucks with pinches.
+  // Only single attacks contribute pitch direction, but a pinch does
+  // not constitute a rest in the surrounding figure.
+  const run = groups
+    .slice(first, last + 1)
+    .filter((g) => g.attack.length === 1)
+    .map((g) => g.attack[0]);
   if (run.length < 3) return;
   let leaps = 0,
     overlap = 0,

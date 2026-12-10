@@ -136,3 +136,13 @@ test("slow detached arpeggios remain picking and cannot extend across a rest or 
     "single"
   ]);
 });
+
+test("pinching two strings in a picking figure does not split the surrounding plucks", () => {
+  const groups = [[40], [52, 59], [47], [55, 64], [52]].map((pitches, i) => ({
+    tick: i * 12,
+    attack: pitches.map((midi) => ({ midi, start: i / 4, end: i / 4 + 0.39 }))
+  }));
+  const n: TabNote = { tick: 24, string: 1, fret: 2 };
+  markAttack([n], groups, 2, [40, 45, 50, 55, 59, 64]);
+  expect(n.attackKind).toBe("picking");
+});
