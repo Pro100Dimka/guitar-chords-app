@@ -77,6 +77,8 @@ jobs:
           python ../current/scripts/recognition-benchmark/run_audio.py ../current after --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
           python ../current/scripts/recognition-benchmark/evaluate.py before --dataset GuitarSet --split train --partial
           python ../current/scripts/recognition-benchmark/evaluate.py after --dataset GuitarSet --split train --partial
+          python ../current/scripts/recognition-benchmark/bar_phase_diagnostics.py \
+            after/train.csv after/train-barlines.csv --output phase-audit.csv
           python - <<'PY'
           import csv
           import subprocess
@@ -157,4 +159,7 @@ jobs:
             work/after/train-summary.csv
             work/paired-event-diagnostics.md
             work/paired-event-diagnostics.csv
+            work/phase-audit.csv
+            work/after/train-barlines.csv
+            work/before/train-barlines.csv
           retention-days: 14
