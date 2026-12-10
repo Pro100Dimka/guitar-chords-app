@@ -473,11 +473,13 @@ impl ChordAnalyzer {
         let musical = musical_frames >= 20 && recognized >= duration / 3.0;
         // Rhythmic evidence is independent of whether notes resolve into
         // chords. Silent and aperiodic inputs can still return no pulse.
-        let rhythm_grid = rhythm::track(
+        let cues = sources::rhythm_cues(&self.frames);
+        let rhythm_grid = rhythm::track_with_cues(
             &self.envelope,
             &self.transient_envelope,
             ENVELOPE_HOP as f64 / SAMPLE_RATE as f64,
             duration,
+            &cues,
         );
         Ok(Analysis {
             masks: sources::Masks::new(&self.frames, &note_events.events),
