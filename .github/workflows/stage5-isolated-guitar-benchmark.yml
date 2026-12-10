@@ -38,9 +38,17 @@ jobs:
         with:
           workspaces: current/android/song-fingerprint
           cache-bin: false
+      - name: Install the audio decoder required by the real-audio runner
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          command -v ffmpeg
+          ffmpeg -version | head -n 1
       - name: Verify tools and install benchmark dependencies
         run: |
-          ffmpeg -version | head -n 1
+          command -v ffmpeg
           python -m pip install -r current/scripts/recognition-benchmark/requirements.txt
           npm ci --prefix baseline --no-audit --no-fund
           npm ci --prefix current --no-audit --no-fund
