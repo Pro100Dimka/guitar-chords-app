@@ -72,6 +72,7 @@ jobs:
         run: |
           python ../current/scripts/recognition-benchmark/test_metrics.py
           python ../current/scripts/recognition-benchmark/test_selection.py
+          python ../current/scripts/recognition-benchmark/test_event_diagnostics.py
           python ../current/scripts/recognition-benchmark/run_audio.py ../baseline before --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
           python ../current/scripts/recognition-benchmark/run_audio.py ../current after --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
           python ../current/scripts/recognition-benchmark/evaluate.py before --dataset GuitarSet --split train --partial
@@ -99,13 +100,17 @@ jobs:
           assert set(counts.values()) == {4}, counts
           assert sum(k.endswith('_comp') for k in after_rows) == 12
           assert sum(k.endswith('_solo') for k in after_rows) == 12
+          families = {key.split('_')[1].split('-')[0] for key in after_rows}
+          assert len(families) == 10, families
+          speeds = {key.split('_')[1].split('-')[1] for key in after_rows}
+          assert len(speeds) >= 8, speeds
           def commit(path):
               return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
           assert commit('../baseline').startswith('29884a6')
           keys=['native_precision','native_recall','native_f1','native_release_recall','tab_precision','tab_recall','tab_f1','tab_duration_recall','tab_tempo_ok','bar_f1']
           lines=['# Stage 5: isolated GuitarSet development comparison','',
                  'Baseline: '+commit('../baseline')+'; candidate: '+commit('../current'), '',
-                 '24 complete GuitarSet TRAIN microphone takes; four from each of six players, including 12 accompaniment and 12 solo takes. Fixed selection before measurement. No reference labels entered inference.','',
+                 '24 complete GuitarSet TRAIN microphone takes: four from each of six performers, 12 accompaniment + 12 solo takes, 10 training backing families and at least eight nominal tempi. Fixed selection before measurement. No reference labels entered inference.','',
                  '| Metric | Baseline | Candidate | Change (percentage points) |','|---|---:|---:|---:|']
           for k in keys:
               old=float(before.get(k) or 0)*100; new=float(after.get(k) or 0)*100
@@ -139,6 +144,7 @@ jobs:
           Path('paired-results.md').write_text('\n'.join(lines)+'\n')
           print('\n'.join(lines))
           PY
+          python ../current/scripts/recognition-benchmark/diagnose_events.py before after
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -149,4 +155,6 @@ jobs:
             work/before/train-summary.csv
             work/after/train.csv
             work/after/train-summary.csv
+            work/paired-event-diagnostics.md
+            work/paired-event-diagnostics.csv
           retention-days: 14
