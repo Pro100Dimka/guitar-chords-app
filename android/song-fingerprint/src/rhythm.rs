@@ -1636,6 +1636,42 @@ mod tests {
     }
 
     #[test]
+    fn whole_second_edges_and_multiple_rest_bars_survive_hop_rounding() {
+        // Neither one second nor the pulse needs to be a multiple of the
+        // RMS hop. Check absolute time and the full bar sequence.
+        for bpm in [74., 103., 151.] {
+            let eighth = 30. / bpm;
+            for k in 1..=5 {
+                for (start, tail, rest) in [
+                    (k as f64, 0., 0),
+                    (0., k as f64, 0),
+                    (k as f64, k as f64, 0),
+                    (0., 0., k),
+                ] {
+                    let duration = start + (10 + rest) as f64 * 8. * eighth + tail;
+                    let mut body = vec![0.; (duration / STEP) as usize];
+                    for i in 0..80 {
+                        let t = start + (i + if i >= 40 { rest * 8 } else { 0 }) as f64 * eighth;
+                        let pos = (t / STEP).round() as usize;
+                        body[pos] = match i % 8 {
+                            0 => 0.8,
+                            2 | 4 | 6 => 0.47,
+                            _ => 0.14,
+                        };
+                    }
+                    let grid = track(&body, &vec![0.; body.len()], STEP, duration).unwrap();
+                    assert_eq!(grid.bars.len(), 10 + rest, "{bpm} {start} {tail} {rest}");
+                    assert!((grid.tempo / bpm - 1.).abs() < 0.01);
+                    for (i, bar) in grid.bars.iter().enumerate() {
+                        assert_eq!((bar.numerator, bar.denominator), (4, 4));
+                        assert!((bar.beats[0] - start - i as f64 * 8. * eighth).abs() < 2. * STEP);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn isolated_impulse_and_silence_do_not_supply_a_tempo() {
         let mut body = vec![0.; 1200];
         let treble = body.clone();
