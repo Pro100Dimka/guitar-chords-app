@@ -1457,7 +1457,9 @@ export class TablatureTransport {
       this.position = position;
       if (!this.restoreHeld(position, bounds.start)) return;
       const nextRepeat = this.nextRepeat(bounds);
-      boundary = nextRepeat ? (nextRepeat.endBar + 1) * barTicks : bounds.end;
+      boundary = nextRepeat
+        ? barStart(this.state.tab, nextRepeat.endBar + 1)
+        : bounds.end;
       if (!this.soundUntil(position, boundary)) return;
       if (!this.clickUntil(position, bounds.end)) return;
     }
