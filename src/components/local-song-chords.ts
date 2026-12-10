@@ -10,7 +10,11 @@ import { FileSystem } from "react-native-file-access";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
-import { chordPattern, theoryChordDraft } from "./chord-theory";
+import {
+  chordPattern,
+  refineGuitarHarmony,
+  theoryChordDraft
+} from "./chord-theory";
 import { recordedGuitarScore } from "./recorded-guitar-tablature";
 import { normalizedTablatureText } from "./tablature";
 import {
@@ -355,6 +359,7 @@ export async function recognizeLocalSong(
       theoryChordDraft(result.segments, result.key ?? null),
       result.duration
     );
+    segments = refineGuitarHarmony(raw, segments, result.duration);
     let lyricWords: LyricWord[] | undefined;
     let lyricsError: LocalLyricsError | undefined;
     if (transcription) {
@@ -855,11 +860,12 @@ export async function recognizeDevSong(
     const raw: unknown = await response.json();
     const result = decodeLocalChords(raw);
     if (job.cancelled) throw new Error("Cancelled");
-    const segments = recoverRecurringChordChanges(
+    let segments = recoverRecurringChordChanges(
       raw,
       theoryChordDraft(result.segments, result.key ?? null),
       result.duration
     );
+    segments = refineGuitarHarmony(raw, segments, result.duration);
     const accompaniment = await recognizeAccompaniment(
       raw,
       result,

@@ -3,7 +3,7 @@
 const process = require("node:process");
 require("./load-app-typescript.cjs");
 async function main() {
-  const { theoryChordDraft } = require("../src/components/chord-theory.ts");
+  const { theoryChordDraft, refineGuitarHarmony } = require("../src/components/chord-theory.ts");
   const {
     inferSongAccompaniment,
     recoverRecurringChordChanges,
@@ -13,11 +13,11 @@ async function main() {
   for await (const chunk of process.stdin) input += chunk;
   const raw = JSON.parse(input);
   const { guitarEvidence, guitarParts, ...result } = raw;
-  const segments = recoverRecurringChordChanges(
+  const segments = refineGuitarHarmony(raw, recoverRecurringChordChanges(
     result,
     theoryChordDraft(result.segments, result.key ?? null),
     result.duration
-  );
+  ),result.duration);
   const rhythmInput = guitarEvidence
     ? {
         tempo: result.tempo,

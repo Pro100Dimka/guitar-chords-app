@@ -1,4 +1,4 @@
-import { stereoGuitarParts } from "./stereo-guitar-parts";
+import { prepareGuitarSources, stereoGuitarParts } from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
 import {
   transcriptionClock,
@@ -57,6 +57,7 @@ export function recordedGuitarScore(
   segments: readonly ChordSegment[],
   accompaniment?: SongAccompaniment
 ) {
+  if (record(raw)) raw = prepareGuitarSources(raw, duration);
   if (record(raw)) {
     const sources = Array.isArray(raw.guitarParts)
       ? raw.guitarParts
