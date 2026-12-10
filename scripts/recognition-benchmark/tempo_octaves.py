@@ -17,7 +17,15 @@ def tempo_category(predicted, reference, tolerance=0.02):
     bpm = float(predicted)
     if truth <= 0 or bpm <= 0:
         return "missing"
-    for label, ratio in (("correct", 1.0), ("double", 2.0), ("half", 0.5)):
+    # A regularly picked guitar part often creates 3:2 and 4:3 metrical
+    # aliasing, not merely the familiar 2:1 octave. This is post-inference
+    # diagnostics only: NO label, reference tempo or song ID enters recognition.
+    for label, ratio in (
+        ("correct", 1.0),
+        ("double", 2.0), ("half", 0.5),
+        ("three_halves", 1.5), ("two_thirds", 2.0 / 3.0),
+        ("four_thirds", 4.0 / 3.0), ("three_quarters", 0.75),
+    ):
         if abs(bpm / (truth * ratio) - 1.0) <= tolerance + 1e-12:
             return label
     return "other"
@@ -62,7 +70,10 @@ if __name__ == "__main__":
     options = cli.parse_args()
     totals, rows = audit(options.scores_csv, options.output)
     print(f"Tempo reference files: {len(rows)}")
-    for category in ("correct", "double", "half", "other", "missing"):
+    for category in (
+        "correct", "double", "half", "three_halves", "two_thirds",
+        "four_thirds", "three_quarters", "other", "missing"
+    ):
         print(f"{category}: {totals[category]}")
     for row in rows:
         if row["tab_class"] != "correct":
