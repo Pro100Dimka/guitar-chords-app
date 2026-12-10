@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from train_note_heads import (
-    TemporalNoteHeads, evaluate, make_window, read_example, records, train
+    TemporalNoteHeads, calibrate_validation, evaluate, make_window, read_example, records, train
 )
 
 
@@ -90,10 +90,38 @@ class TestTrainNoteHeads(unittest.TestCase):
             self.assertEqual(state["train_players"], ["00", "01"])
             self.assertEqual(state["validation_players"], ["05"])
             self.assertIn("onset", state["validation_frame_metrics"])
+            self.assertEqual(
+                set(state["validation_calibration"]), {"sustain", "onset", "offset"}
+            )
+            self.assertEqual(set(info["validation_threshold_sweep"]),
+                             {"sustain", "onset", "offset"})
+            self.assertIn("DEVELOPMENT validation", info["threshold_selection_warning"])
             self.assertIn("offset", state["validation_frame_metrics"])
             self.assertIn("sustain", state["validation_frame_metrics"])
             self.assertLessEqual(info["best_validation_macro_frame_f1"], 1)
             self.assertGreater(info["model_parameters"], 1000)
+
+    def test_validation_calibration_counts_every_positive_and_negative(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            _, val = records(root)
+            model = TemporalNoteHeads(8)
+            sweep = calibrate_validation(
+                model, val, window=64, context=20, device=torch.device("cpu"),
+                thresholds=(0.3, 0.5, 0.9)
+            )
+            self.assertEqual(set(sweep), {"sustain", "onset", "offset"})
+            for name in sweep:
+                rows = sweep[name]["sweep"]
+                self.assertEqual([r["threshold"] for r in rows], [0.3, 0.5, 0.9])
+                self.assertEqual(len({r["tp"] + r["fn"] for r in rows}), 1)
+                self.assertGreaterEqual(rows[0]["fp"], rows[1]["fp"])
+                self.assertGreaterEqual(rows[1]["fp"], rows[2]["fp"])
+                self.assertIn(sweep[name]["selected_on_validation"], rows)
+            with self.assertRaisesRegex(ValueError, "Calibration thresholds"):
+                calibrate_validation(
+                    model, val, 64, 20, torch.device("cpu"), thresholds=(0.0, 1.0)
+                )
 
     def test_deny_any_overlap_or_locked_test(self):
         with TemporaryDirectory() as tmp:
