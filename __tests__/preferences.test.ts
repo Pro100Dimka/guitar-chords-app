@@ -2008,3 +2008,13 @@ test.each([
     });
   }
 );
+
+test("a saved recognition draft retains fractional tempo and a slash bass", () => {
+  const timing = { tempo: 207.25, cues: [{ chord: "D/F#", beats: 2 }] };
+  const saved = normalizeSongPreferences({
+    tempo: timing.tempo,
+    chordTiming: timing
+  });
+  expect(saved.tempo).toBe(timing.tempo);
+  expect(saved.chordTiming).toEqual(timing);
+});

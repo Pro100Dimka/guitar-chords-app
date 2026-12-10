@@ -787,7 +787,7 @@ export function localChordDraft(
   if (!content.trim() && result.tablature)
     content = normalizedTablatureText(result.tablature);
   const chordTiming =
-    tempo && tempo >= 40 && tempo <= 200 && cues.length
+    tempo && tempo >= 30 && tempo <= 300 && cues.length
       ? {
           tempo,
           cues: cues.map((cue, index) => ({
