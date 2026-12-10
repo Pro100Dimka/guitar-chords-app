@@ -59,6 +59,7 @@ export interface TabNote {
   duration?: number;
   /** Time in seconds measured before quantization, attached to the first attack. */
   soundingSeconds?: number;
+  attackKind?: "strum" | "muted" | "picking" | "arpeggio" | "single";
   velocity?: number;
   techniques?: TabTechnique[];
   bend?: number;
@@ -211,6 +212,10 @@ const choice =
   (entry: unknown): entry is T =>
     typeof entry === "string" && choices.includes(entry as T);
 const noteFields = [
+  optional(
+    "attackKind",
+    choice(["strum", "muted", "picking", "arpeggio", "single"] as const)
+  ),
   optional(
     "soundingSeconds",
     (v): v is number =>

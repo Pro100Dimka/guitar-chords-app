@@ -312,6 +312,7 @@ export function writeMeasures(
       if (next < release) part.tie = true;
       if (tick !== note.tick) {
         delete part.soundingSeconds;
+        delete part.attackKind;
         delete part.pick;
         delete part.accent;
       }

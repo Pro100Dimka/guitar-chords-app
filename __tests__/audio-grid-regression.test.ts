@@ -143,3 +143,32 @@ test("a measured pulse beyond the manual tempo slider keeps the source score", (
   expect(tab?.tempo).toBe(tempo);
   expect(tab?.notes[0].duration).toBe(24);
 });
+test("labels a changing gesture without synthesizing a preset", () => {
+  const events = [
+    event(0, 0.28, 40),
+    event(0.009, 0.32, 47),
+    event(0.019, 0.31, 52),
+    event(0.5, 0.55, 52),
+    event(0.5, 0.56, 59),
+    event(1, 1.9, 40),
+    event(1.25, 2, 47),
+    event(1.5, 2.6, 52),
+    event(1.75, 2.6, 59)
+  ];
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      rhythmGrid: { bars },
+      noteEventsVersion: 1,
+      noteEvents: events
+    },
+    4
+  )!;
+  expect(tab.notes[0]).toMatchObject({
+    attackKind: "strum",
+    pick: "downBrush"
+  });
+  expect(tab.notes[3].attackKind).toBe("muted");
+  expect(tab.notes.some((n) => n.attackKind === "arpeggio")).toBe(true);
+  expect(tab.notes.filter((n) => n.attackKind)).toHaveLength(events.length);
+});

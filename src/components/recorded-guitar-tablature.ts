@@ -1,3 +1,4 @@
+import { markAttack } from "./guitar-articulation";
 import {
   transcriptionClock,
   quantizeAttacks,
@@ -247,8 +248,10 @@ export function recordedGuitarTablature(
     const tuning = open.map((p) => p + capo);
     const notes: TabNote[] = [],
       active: (TabNote | undefined)[] = [];
-    for (const { tick, attack } of quantizeAttacks(events, clock)) {
+    const groups = quantizeAttacks(events, clock);
+    for (const [index, { tick, attack }] of groups.entries()) {
       const choices = placeTabAttack(attack, tick, active, tuning, 24 - capo);
+      markAttack(choices, groups, index, tuning);
       for (const choice of choices) {
         const previous = active[choice.string];
         if (previous?.duration && previous.tick + previous.duration > tick)
