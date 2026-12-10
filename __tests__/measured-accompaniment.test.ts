@@ -86,3 +86,53 @@ test("a local accent follows isolated energy independently of confidence or inpu
   expect(stroke(0.001)).toBe("accent");
   expect(stroke(0)).toBeUndefined();
 });
+
+test.each<[number[], TabNote["pick"]]>([
+  [[0, 0, 0.011, 0.022], "downBrush"],
+  [[0.022, 0.011, 0.011, 0], "upBrush"],
+  [[0, 0, 0, 0], undefined],
+  [[0, 0.011, 0, 0.022], undefined],
+  [[0, 0, 0.011, 0.011], undefined]
+])(
+  "brush direction uses separated string groups, including simultaneous frames %j",
+  (times, expected) => {
+    const tuning = [40, 45, 50, 55];
+    const notes: TabNote[] = tuning.map((_, string) => ({
+      tick: 0,
+      string,
+      fret: 0
+    }));
+    const attack = tuning
+      .map((midi, i) => ({ midi, start: times[i], end: 0.4 }))
+      .sort((a, b) => a.start - b.start);
+    markAttack(notes, [{ tick: 0, attack }], 0, tuning);
+    expect(notes.map((n) => n.pick)).toEqual(
+      Array(notes.length).fill(expected)
+    );
+  }
+);
+
+test("slow detached arpeggios remain picking and cannot extend across a rest or a scale", () => {
+  const groups = [40, 47, 52, 55, 64, 65, 67, 69].map((midi, i) => {
+    const start = i * 0.8 + (i >= 4 ? 2.4 : 0);
+    return {
+      tick: i * 24 + (i >= 4 ? 72 : 0),
+      attack: [{ midi, start, end: start + 0.4 }]
+    };
+  });
+  const kinds = groups.map(({ tick }, i) => {
+    const n: TabNote = { tick, string: 0, fret: 0 };
+    markAttack([n], groups, i, [40, 45, 50, 55, 59, 64]);
+    return n.attackKind;
+  });
+  expect(kinds).toEqual([
+    "picking",
+    "picking",
+    "picking",
+    "picking",
+    "single",
+    "single",
+    "single",
+    "single"
+  ]);
+});

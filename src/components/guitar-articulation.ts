@@ -8,6 +8,34 @@ type Attack = {
 };
 type Group = { tick: number; attack: Attack[] };
 
+// A detector frame can contain adjacent strings hit too close together
+// to order. Require three distinct frame times with non-interleaved
+// string ranges. MIDI sort order within a frame is not pick direction.
+function brushDirection(
+  choices: TabNote[],
+  attack: Attack[],
+  tuning: readonly number[]
+) {
+  if (choices.length < 3) return;
+  const frames: { time: number; low: number; high: number }[] = [];
+  for (const note of attack) {
+    const string = choices.find(
+      (n) => tuning[n.string] + n.fret === note.midi
+    )?.string;
+    if (string === undefined) continue;
+    const last = frames.at(-1);
+    if (last && last.time === note.start) {
+      last.low = Math.min(string, last.low);
+      last.high = Math.max(string, last.high);
+    } else frames.push({ time: note.start, low: string, high: string });
+  }
+  if (frames.length < 3 || frames.at(-1)!.time - frames[0].time < 0.008) return;
+  if (frames.every((f, i) => !i || f.low > frames[i - 1].high))
+    return "downBrush";
+  if (frames.every((f, i) => !i || f.high < frames[i - 1].low))
+    return "upBrush";
+}
+
 /** Classify actual attacks without prescribing a repeating pattern. Simultaneous
  * pitches alone do not reveal pick direction. Only mark a brush when their
  * order in the original (unquantized) recording supports it. */
@@ -46,21 +74,7 @@ export function markAttack(
   if (choices.length >= 2) {
     const damped =
       short && next != null && next - start > 0.15 && spread < 0.02;
-    const strings = attack
-      .map(
-        (n) => choices.find((c) => tuning[c.string] + c.fret === n.midi)?.string
-      )
-      .filter((s): s is number => s !== undefined);
-    const direction =
-      spread >= 0.008 &&
-      strings.length >= 3 &&
-      attack.every((n, i) => !i || n.start > attack[i - 1].start)
-        ? strings.every((s, i) => !i || s > strings[i - 1])
-          ? "downBrush"
-          : strings.every((s, i) => !i || s < strings[i - 1])
-            ? "upBrush"
-            : undefined
-        : undefined;
+    const direction = brushDirection(choices, attack, tuning);
     for (const note of choices) {
       note.attackKind = damped ? "muted" : "strum";
       if (damped) note.techniques = ["palmMute"];
@@ -70,22 +84,36 @@ export function markAttack(
   }
   const note = choices[0];
   note.attackKind = "single";
-  const run: Attack[] = [];
-  for (
-    let i = Math.max(0, index - 3);
-    i <= Math.min(groups.length - 1, index + 3);
-    i++
-  ) {
-    const a = groups[i].attack;
-    if (a.length !== 1 || Math.abs(a[0].start - start) > 1.1) continue;
-    run.push(a[0]);
-  }
+  // Use adjacent gestures on the local score clock. A fixed window in
+  // seconds loses slow phrases and crosses rests in fast ones.
+  const connected = (a: Group, b: Group) =>
+    a.attack.length === 1 &&
+    b.attack.length === 1 &&
+    b.tick - a.tick <= 24 &&
+    b.attack[0].start - a.attack[0].start <= 1.5;
+  let first = index,
+    last = index;
+  while (
+    first > 0 &&
+    index - first < 3 &&
+    connected(groups[first - 1], groups[first])
+  )
+    first--;
+  while (
+    last + 1 < groups.length &&
+    last - index < 3 &&
+    connected(groups[last], groups[last + 1])
+  )
+    last++;
+  const run = groups.slice(first, last + 1).map((g) => g.attack[0]);
   if (run.length < 3) return;
-  let overlap = 0,
+  let leaps = 0,
+    overlap = 0,
     asc = 0,
     desc = 0;
   for (let j = 1; j < run.length; j++) {
     if (run[j].start < run[j - 1].end - 0.035) overlap++;
+    if (Math.abs(run[j].midi - run[j - 1].midi) >= 3) leaps++;
     if (run[j].midi > run[j - 1].midi) asc++;
     if (run[j].midi < run[j - 1].midi) desc++;
   }
@@ -94,6 +122,9 @@ export function markAttack(
   if (span >= 7 && overlap >= 2 && Math.max(asc, desc) >= run.length - 2) {
     note.attackKind = "arpeggio";
     note.pick = "arpeggio";
-  } else if (span >= 5 && (overlap >= 1 || (asc && desc)))
+  } else if (
+    span >= 5 &&
+    (overlap >= 1 || (asc && desc) || (span >= 7 && leaps >= 2))
+  )
     note.attackKind = "picking";
 }
