@@ -11,6 +11,8 @@ mod chord_notes;
 mod note_events;
 #[cfg(feature = "experimental-note-hmm")]
 mod experimental_event_hmm;
+#[cfg(feature = "experimental-hybrid")]
+mod experimental_hybrid;
 #[cfg(feature = "offline-chords")]
 mod chord_bridge;
 #[cfg(feature = "offline-chords")]
