@@ -117,7 +117,7 @@ export function transcriptionClock(
   duration: number
 ): ScoreClock | undefined {
   const bpm =
-    typeof raw.tempo === "number" && raw.tempo >= 40 && raw.tempo <= 200
+    typeof raw.tempo === "number" && raw.tempo >= 30 && raw.tempo <= 300
       ? raw.tempo
       : undefined;
   const rhythm = raw.rhythmGrid;

@@ -275,8 +275,8 @@ export function normalizeTablature(
     typeof value.tempo !== "number" ||
     !Number.isFinite(value.tempo) ||
     (value.version !== 3 && !Number.isInteger(value.tempo)) ||
-    value.tempo < 40 ||
-    value.tempo > 200 ||
+    value.tempo < (value.version === 3 && value.grid ? 30 : 40) ||
+    value.tempo > (value.version === 3 && value.grid ? 300 : 200) ||
     !integer(value.beatsPerBar, 1, 32) ||
     (value.beatUnit !== undefined &&
       ![2, 4, 8].includes(value.beatUnit as number)) ||
@@ -307,8 +307,8 @@ export function normalizeTablature(
   if (
     typeof sourceTempo !== "number" ||
     !Number.isFinite(sourceTempo) ||
-    sourceTempo < 40 ||
-    sourceTempo > 200
+    sourceTempo < 30 ||
+    sourceTempo > 300
   )
     return;
   const end = barStart(

@@ -124,7 +124,11 @@ export function recordedGuitarTablature(
   if (!Number.isFinite(duration) || duration <= 0 || duration > 900) return;
   if (
     raw.tempo != null &&
-    !(typeof raw.tempo === "number" && raw.tempo >= 40 && raw.tempo <= 200)
+    !(
+      typeof raw.tempo === "number" &&
+      raw.tempo >= (raw.rhythmGrid ? 30 : 40) &&
+      raw.tempo <= (raw.rhythmGrid ? 300 : 200)
+    )
   )
     return;
   // A neutral clock for unmetered material is not an estimated song tempo.

@@ -128,3 +128,18 @@ test("shares native beat anchors across separately tuned parts and allows mid-ba
   expect(tab.notes[0]).toMatchObject({ tick: 96, string: 0, fret: 0 });
   expect(tab.chords).toEqual([{ tick: 96, name: "D/F#" }]);
 });
+test("a measured pulse beyond the manual tempo slider keeps the source score", () => {
+  const tempo = 200.115656;
+  const beats = [0, 1, 2, 3, 4].map((n) => (n * 60) / tempo);
+  const tab = recordedGuitarTablature(
+    {
+      tempo,
+      noteEventsVersion: 1,
+      noteEvents: [event(0, beats[1])],
+      rhythmGrid: { bars: [{ numerator: 4, denominator: 4, beats }] }
+    },
+    beats[4]
+  );
+  expect(tab?.tempo).toBe(tempo);
+  expect(tab?.notes[0].duration).toBe(24);
+});
