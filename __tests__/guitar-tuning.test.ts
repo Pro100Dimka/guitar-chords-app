@@ -129,6 +129,32 @@ test("a measured solo can move up the neck and retain the same shape after retun
   expect(render(3)).toEqual(solo);
 });
 
+test.each([false, true])(
+  "a sustained sweep reserves later strings before the initial open-string choice (reversed %s)",
+  (reversed) => {
+    const pitches = [45, 50, 55, 59, 64, 69];
+    if (reversed) pitches.reverse();
+    const noteEvents = pitches.map((midi, i) => ({
+      midi,
+      start: i / 8,
+      end: 0.96,
+      noteEvidence: 0.88,
+      onsetEvidence: 0.81
+    }));
+    const tab = recordedGuitarScore(
+      { ...clock, noteEventsVersion: 1, noteEvents },
+      12,
+      []
+    )!;
+    expect(tab.notes.map((n) => n.string)).toEqual(
+      reversed ? [5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5]
+    );
+    expect(tab.notes.map((n) => TAB_TUNING[n.string] + n.fret)).toEqual(
+      pitches
+    );
+  }
+);
+
 test("a single grip, a narrow phrase and a contradictory low note do not imply a capo", () => {
   const shifted = TAB_TUNING.map((m) => m + 3);
   for (const grips of [

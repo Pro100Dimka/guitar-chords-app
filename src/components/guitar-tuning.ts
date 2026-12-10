@@ -33,20 +33,25 @@ const candidates: Candidate[] = [
 // Do not silently omit a difficult note when comparing two tunings.
 function positionCost(pitches: number[], { tuning, capo }: Candidate) {
   let best = Infinity,
-    open = 0;
+    open = 0,
+    strings = 0,
+    solutions = 0;
   function place(
     i: number,
     from: number,
     lo: number,
     hi: number,
     cost: number,
-    mask: number
+    mask: number,
+    occupied: number
   ) {
     if (i === pitches.length) {
+      solutions++;
       cost += Math.max(0, hi - lo) * 0.4;
       if (cost < best) {
         best = cost;
         open = mask;
+        strings = occupied;
       }
       return;
     }
@@ -58,12 +63,63 @@ function positionCost(pitches: number[], { tuning, capo }: Candidate) {
       const max = Math.max(hi, fret);
       if (max - min > 5) continue;
       const next = cost + (fret ? 1 + fret / 6 : 0) + (i ? (s - from) / 4 : 0);
-      if (next < best)
-        place(i + 1, s + 1, min, max, next, fret ? mask : mask | (1 << s));
+      place(
+        i + 1,
+        s + 1,
+        min,
+        max,
+        next,
+        fret ? mask : mask | (1 << s),
+        occupied | (1 << s)
+      );
     }
   }
-  place(0, 0, Infinity, 0, 0, 0);
-  return { cost: best / pitches.length, open };
+  place(0, 0, Infinity, 0, 0, 0, 0);
+  return { cost: best / pitches.length, open, strings, solutions };
+}
+
+/** A swept chord can span several written attacks. Reserve the strings
+ * together only when there is one physically feasible ordered assignment.
+ * Repeated plucks that release before the next attack remain independent. */
+export function assignRingingPositions(
+  groups: readonly { attack: (Pitch & { string?: number })[] }[],
+  setup: Candidate
+) {
+  // A re-entrant user tuning need not follow pitch order.
+  if (setup.tuning.some((p, s) => s > 0 && p <= setup.tuning[s - 1])) return;
+  for (let i = 0; i < groups.length; i++) {
+    const start = groups[i].attack[0].start;
+    let stop = Infinity;
+    let j = i;
+    const notes: (Pitch & { string?: number })[] = [];
+    for (; j < groups.length; j++) {
+      const row = groups[j].attack;
+      const last = row[row.length - 1].start;
+      if (last > stop - 0.055 || last - start > 1.6) break;
+      if (notes.length + row.length > 6) {
+        notes.length = 0;
+        break;
+      }
+      for (const n of row) stop = Math.min(stop, n.end);
+      if (last > stop - 0.055) break;
+      notes.push(...row);
+    }
+    if (notes.length < 4 || j <= i + 1) continue;
+    const lastAttack = notes[notes.length - 1].start;
+    if (i && groups[i - 1].attack.some((n) => n.end >= lastAttack + 0.055))
+      continue;
+    const ascending = notes[0].midi < notes[notes.length - 1].midi;
+    if (!ascending) notes.reverse();
+    if (notes.some((n, k) => k && n.midi < notes[k - 1].midi)) continue;
+    const pitches = notes.map((n) => n.midi);
+    if (new Set(pitches).size < pitches.length - 1) continue;
+    const fit = positionCost(pitches, setup);
+    if (fit.solutions !== 1) continue;
+    let cursor = 0;
+    for (let s = 0; s < 6; s++)
+      if (fit.strings & (1 << s)) notes[cursor++].string = s;
+    i = j - 1;
+  }
 }
 
 function chooseTuning(

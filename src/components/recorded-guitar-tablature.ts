@@ -1,4 +1,4 @@
-import { inferGuitarTuning } from "./guitar-tuning";
+import { assignRingingPositions, inferGuitarTuning } from "./guitar-tuning";
 import {
   guitarSourceMap,
   type GuitarSourceMap,
@@ -300,12 +300,14 @@ export function recordedGuitarTablature(
     const playable = inferred ? events.filter(inferred.playable) : events;
     assignMelodyPositions(playable, tuning, 24 - capo);
     const groups = quantizeAttacks(playable, clock);
-    for (const [index, { tick, attack }] of groups.entries()) {
-      // A collapsed pickup or tail is a joint assignment even when the
-      // detector initially reported several isolated melody attacks.
+    // A collapsed pickup or tail is a joint assignment even when the
+    // detector initially reported several isolated melody attacks.
+    for (const { attack } of groups)
       if (attack.length > 1)
         for (const note of attack)
           if (note.string !== undefined) delete note.string;
+    assignRingingPositions(groups, { tuning, capo });
+    for (const [index, { tick, attack }] of groups.entries()) {
       const choices = placeTabAttack(attack, tick, active, tuning, 24 - capo);
       releaseForPosition(choices, active, tick);
       markAttack(choices, groups, index, tuning);
