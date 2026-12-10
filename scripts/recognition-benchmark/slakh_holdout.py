@@ -8,13 +8,14 @@ import collections
 import concurrent.futures
 import csv
 import hashlib
+import itertools
 import json
 import os
-from pathlib import Path
 import runpy
 import subprocess
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 
 import mido
 
@@ -88,7 +89,7 @@ def prepare(task):
     return (
         key,
         len(ref["notes"]),
-        len(set(r[4] for r in ref["notes"])),
+        len({r[4] for r in ref["notes"]}),
         len(ref["bars"]),
         len(ref["meters"]),
         ref.get("tempo"),
@@ -133,7 +134,7 @@ def read_midi(src, duration):
                     tones.append((start, tick, pitch, ti, program))
     ticks = sorted(tempi)
     seconds = [0.0]
-    for first, last in zip(ticks, ticks[1:]):
+    for first, last in itertools.pairwise(ticks):
         seconds.append(seconds[-1] + mido.tick2second(last - first, tpq, tempi[first]))
 
     def sec(tick):
@@ -154,7 +155,7 @@ def read_midi(src, duration):
                 end_tick = max(end_tick, tick)
     meters = []
     bars = []
-    entry = list(sorted(signatures.items()))
+    entry = sorted(signatures.items())
     for i, (start, sig) in enumerate(entry):
         n, d = sig
         stop = min(entry[i + 1][0] if i + 1 < len(entry) else end_tick, end_tick)
@@ -171,7 +172,7 @@ def read_midi(src, duration):
         "bars": bars,
         "meters": meters,
         "programs": {
-            i: sorted(set(v[4] for v in tones if v[3] == i))
+            i: sorted({v[4] for v in tones if v[3] == i})
             for i in sorted({e[3] for e in tones})
         },
         "unpaired": unpaired,

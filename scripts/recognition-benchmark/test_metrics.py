@@ -3,8 +3,10 @@
 import unittest
 
 from evaluate import (
-    compute,
     chord_key,
+    compare_bar_lines,
+    compare_tracks,
+    compute,
     gesture_recall,
     interval_accuracy,
     note_stats,
@@ -116,6 +118,70 @@ class TestMetrics(unittest.TestCase):
         truth = [(0, 0.2, 50, 0.5, 0), (0.01, 0.2, 57, 0.5, 0), (0.5, 0.72, 54, 0.5, 0)]
         pred = [(0.03, 0.25, 50, 0.5, 0.2, "strum")]
         self.assertEqual(gesture_recall(truth, pred, [(0, 1, "strum")]), 0.5)
+
+    def test_bar_count_alone_does_not_imply_aligned_downbeats(self):
+        data, lines = compare_bar_lines([0, 2, 4], [0.02, 2.09, 3.95])
+        self.assertEqual(data["bar_exact"], 1)
+        self.assertEqual(data["bar_matches"], 2)
+        self.assertEqual(data["bar_missed"], 1)
+        self.assertEqual(data["bar_extra"], 1)
+        self.assertEqual(data["bar_all_correct"], 0)
+        self.assertEqual(
+            [x["status"] for x in lines], ["match", "missed", "match", "extra"]
+        )
+        self.assertAlmostEqual(lines[2]["error_ms"], -50)
+
+    def test_one_guitar_cannot_be_used_to_score_two_simultaneous_parts(self):
+        truth = [(0, 0.25, 50, 0.5, 3), (0, 0.25, 55, 0.5, 6)]
+        pred = [[0, 0.25, p, 0.5, 0.25, None, 0] for p in [50, 55]]
+        data, tracks = compare_tracks(truth, pred)
+        self.assertEqual(data["track_recall"], 0.5)
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(sum(t["missed"] for t in tracks), 1)
+        pred[0][6] = 4
+        self.assertEqual(compare_tracks(truth, pred)[0]["track_f1"], 1)
+        self.assertEqual(compare_tracks(truth, [])[0]["track_f1"], 0)
+
+    def test_measured_played_and_written_length_are_independent(self):
+        raw = {"duration": 3, "tempo": 120}
+        ref = {"notes": [(0, 0.16, 42, 0.5, 0)]}
+        tab = {
+            "tempo": 120,
+            "beatsPerBar": 4,
+            "notes": [
+                {
+                    "tick": 0,
+                    "duration": 12,
+                    "string": 0,
+                    "fret": 2,
+                    "attackSeconds": 0,
+                    "soundingSeconds": 0.16,
+                }
+            ],
+        }
+        d, _ = compute("", "", raw, {"tab": tab, "reopened": tab}, ref)
+        self.assertEqual(d["tab_physical_duration_recall"], 1)
+        self.assertEqual(d["tab_notated_duration_recall"], 1)
+        self.assertEqual(d["tab_duration_recall"], 0)
+        self.assertEqual(d["reopen_timing_exact"], 1)
+
+    def test_save_speed_drift_survives_exclusion_of_technical_meter(self):
+        raw = {"duration": 6, "tempo": None}
+        ref = {"notes": [(4, 5, 45)], "bars": [0, 4], "tempo": 60}
+        tab = {
+            "tempo": 60,
+            "unmetered": True,
+            "beatsPerBar": 4,
+            "notes": [{"tick": 96, "duration": 24, "string": 1, "fret": 0}],
+        }
+        d, _ = compute("", "", raw, {"tab": tab, "reopened": {**tab, "tempo": 80}}, ref)
+        self.assertEqual(d["tab_matches"], 1)
+        self.assertEqual(d["reopened_matches"], 0)
+        self.assertEqual(d["reopened_missed"], 1)
+        self.assertEqual(d["reopened_extra"], 1)
+        self.assertEqual(d["reopen_changed_notes"], 1)
+        self.assertEqual(d["reopen_max_drift_ms"], 1250)
+        self.assertEqual(d["reopened_bar_f1"], 0)
 
 
 if __name__ == "__main__":

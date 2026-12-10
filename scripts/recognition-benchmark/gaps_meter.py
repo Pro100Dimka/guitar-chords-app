@@ -56,11 +56,12 @@ def check(row, archive, output):
     first = max(0, sync[0][1])
     end = min(duration, sync[-1][1])
     source = output / "raw" / (key + ".json")
-    result = output / "scores" / (key + ".json")
+    path = output / "scores" / (key + ".json")
     raw = json.loads(source.read_bytes()) if source.exists() else {}
-    score = json.loads(result.read_bytes()) if result.exists() else {}
+    score = json.loads(path.read_bytes()) if path.exists() else {}
     tab = prediction(score.get("tab"), raw)
     _, _, meters = to_music(tab, duration)
+    _, _, restored = to_music(prediction(score.get("reopened"), raw), duration)
     return {
         **result,
         "coverage": "supported"
@@ -69,6 +70,9 @@ def check(row, archive, output):
         "meter": f"{signature[0]}/{signature[1]}",
         "from_s": first,
         "to_s": end,
+        "reopened_accuracy": interval_accuracy(
+            [(first, end, list(signature))], restored, duration
+        ),
         "accuracy": interval_accuracy(
             [(first, end, list(signature))], meters, duration
         ),
