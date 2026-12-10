@@ -130,3 +130,27 @@ same singing annotations when the actual voice is absent. Report the two
 counts and their signed difference separately for each annotator. These
 coincidences indicate likely leakage, without proving attribution of each note.
 They exclude vocal harmonics and any singing notes already matched to guitar.
+
+## Overlap with other instruments in the Slakh runs
+
+After exporting A, B, C and D to separate folders under phase2/slakh-routes,
+run the following from the benchmark working directory.
+
+```sh
+python "$BENCH/test_instrument_overlap.py"
+python "$BENCH/instrument_overlap.py" phase2/holdout phase2/slakh-routes phase2/slakh-routes/instrument-overlap.csv
+```
+
+This is an additional diagnostic after scoring. It reads existing JSON scores
+and hashed MIDI. It checks that reference guitar pitches and onsets agree
+with the independently parsed MIDI tempo map. First match and set aside all
+correct guitar predictions using the existing 50 ms onset and pitch criterion.
+For the remaining extras, match each MIDI instrument family independently.
+Zero-based General MIDI programs 0–7 and 16–23 form the piano and organ group,
+32–39 the bass group, 24–31 guitars. Other programs go into a residual group.
+Exclude channel 10 because percussion note numbers do not encode sounding pitch.
+The pooled nonguitar count matches to all three groups together and counts each
+predicted note at most once. Individual groups can overlap, so do not sum them.
+Separate octave diagnostics compare extras against bass or guitar pitches raised
+by 12 semitones. These coincidences show where to investigate. Note density,
+doubled parts and MIDI notes not audible in the mix may also produce matches.
