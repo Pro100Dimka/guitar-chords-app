@@ -32,6 +32,7 @@ def infer(lib, mid, side=None, view="mix"):
     create = {
         "mix": lib.freetune_chords_new_route,
         "side": lib.freetune_chords_new,
+        "plain": lib.freetune_chords_new,
         "filtered": lib.freetune_chords_new_filtered_side
     }[view]
     create.argtypes = [ct.c_int] if view == "mix" else []
@@ -63,7 +64,7 @@ def infer(lib, mid, side=None, view="mix"):
         lib.freetune_chords_free(handle)
     if abs(data["duration"] - len(mid) / 32000) > 0.0005:
         raise ValueError("Clock mismatch")
-    if view == "mix":
+    if view in ("mix", "plain"):
         return data
     keys = ["noteEvents", "noteEventsVersion", "noteEventsTruncated",
             "transients", "lowOctaveSupport"]
