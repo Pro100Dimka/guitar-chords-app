@@ -7,8 +7,6 @@ on:
   push:
     branches: [feature/universal-audio-recognition]
     paths:
-      - scripts/recognition-benchmark/train_note_heads.py
-      - scripts/recognition-benchmark/test_train_note_heads.py
       - .github/workflows/stage5-broad-three-head-training.yml
   workflow_dispatch:
 
@@ -16,7 +14,7 @@ permissions:
   contents: read
 concurrency:
   group: stage5-broad-three-head-training-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   research-training:
