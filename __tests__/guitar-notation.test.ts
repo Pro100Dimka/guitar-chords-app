@@ -1,5 +1,9 @@
 import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
-import { normalizeTablature, tabNoteEnd } from "../src/components/tablature";
+import {
+  normalizeTablature,
+  tabPlaybackEnd,
+  tabNoteEnd
+} from "../src/components/tablature";
 import { audioTime } from "../src/components/score-grid";
 import { tablatureMusicXml } from "../src/components/tablature-score";
 import { localSongFragment } from "../src/components/local-song-fragment";
@@ -186,4 +190,22 @@ test("a damped phrase keeps the full written values and the common release throu
   ).tablature!;
   expect(cut.notes).toHaveLength(6);
   expect(audioTime(cut, cut.notes[0].tick)).toBeCloseTo(0.2 * span, 4);
+});
+
+test("a connected picked gesture can stop before its written beat", () => {
+  const unit = 30 / 72;
+  const tab = passage(
+    Array.from({ length: 16 }, (_, i) =>
+      note(i * unit, (i + 0.78) * unit, [40, 47, 55][i % 3])
+    )
+  );
+  expect(tab.rests).toEqual([]);
+  for (const n of tab.notes) {
+    expect(n.duration).toBe(12);
+    expect(tabNoteEnd(tab, n)).toBe(n.tick + 12);
+    expect(audioTime(tab, tabPlaybackEnd(tab, n))).toBeCloseTo(
+      n.attackSeconds! + n.soundingSeconds!,
+      4
+    );
+  }
 });

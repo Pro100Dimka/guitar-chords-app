@@ -195,9 +195,9 @@ export function resolvePhraseDurations(
         note.ringTicks = sustain;
         note.techniques = [...(note.techniques ?? []), "letRing"];
       }
-      // The entire brush is stopped together; the attack spread of its
-      // individual strings must not be reinterpreted as staggered rests.
-      if (connected && chord && gate < 1)
+      // Preserve the heard release even if a regular picked phrase is
+      // written legato. A brush has one common stop across all strings.
+      if (connected && gate < 1)
         note.gateRatio = Math.round(gate * 1000) / 1000;
       note.duration = duration;
       const tuplet = writtenTuplet(duration);
