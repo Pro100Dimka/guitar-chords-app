@@ -232,6 +232,31 @@ export interface GuitarSourceMap {
   notes: Note[];
 }
 
+function phraseNeighbors(notes: Note[], anchors: Set<Note>) {
+  const near = new Set<Note>();
+  if (!anchors.size) return near;
+  for (const direction of [1, -1]) {
+    const recent = new Map<number, number>();
+    for (
+      let i = direction === 1 ? 0 : notes.length - 1;
+      i >= 0 && i < notes.length;
+      i += direction
+    ) {
+      const n = notes[i];
+      for (let pitch = n.midi - 5; pitch <= n.midi + 5; pitch++) {
+        const at = recent.get(pitch);
+        if (at !== undefined && Math.abs(n.start - at) <= 1.5) {
+          near.add(n);
+          break;
+        }
+      }
+      // Do not use a note as its own corroborating event.
+      if (anchors.has(n)) recent.set(n.midi, n.start);
+    }
+  }
+  return near;
+}
+
 /** Per-event source masks come from the native spectral analysis. They
  * share indices with the unmodified events, before any sort or filtering. */
 export function guitarSourceMap(
@@ -287,7 +312,11 @@ export function guitarSourceMap(
   // into several apparent attacks. Only borrow confidence within the same
   // register and phrase. Two bounded sweeps avoid scanning whole songs per note.
   const vocal = new Set<Note>();
-  for (const [n, [singing, , , guitar]] of stems) {
+  const keyboard = new Set<Note>();
+  for (const n of notes) {
+    const estimate = stems.get(n);
+    if (!estimate) continue;
+    const [singing, , , guitar, keys] = estimate;
     const [tone, pluck, drift] = masks.get(n)!;
     if (
       singing >= 55 &&
@@ -298,33 +327,25 @@ export function guitarSourceMap(
       n.end - n.start >= 0.18
     )
       vocal.add(n);
+    // Stretched partials can accompany a strong hammer attack. An isolated
+    // bright pluck, even with a large keys estimate, is insufficient.
+    if (keys >= 55 && tone >= 55 && drift < 25 && n.end - n.start > 0.15)
+      keyboard.add(n);
   }
-  const nearVocal = new Set<Note>();
-  for (const direction of [1, -1]) {
-    const recent = new Map<number, number>();
-    for (
-      let i = direction === 1 ? 0 : notes.length - 1;
-      i >= 0 && i < notes.length;
-      i += direction
-    ) {
-      const n = notes[i];
-      if (vocal.has(n)) recent.set(n.midi, n.start);
-      for (let pitch = n.midi - 5; pitch <= n.midi + 5; pitch++) {
-        const at = recent.get(pitch);
-        if (at !== undefined && Math.abs(n.start - at) <= 1.25) {
-          nearVocal.add(n);
-          break;
-        }
-      }
-    }
-  }
+  // Require a recurring vocal line before suppressing neighboring fragments.
+  // One bent guitar string can also carry a strong vibrato estimate.
+  const confirmed = phraseNeighbors([...vocal], vocal);
+  const nearVocal = phraseNeighbors(notes, confirmed);
+  const nearKeys = phraseNeighbors(notes, keyboard);
   // Classify by local evidence. A bass entrance in the outro must never
   // reclassify an earlier guitar, keyboard or vocal passage.
   let lastBass = -Infinity;
+  const maskedEnd = new Map<number, { end: number; role: Stream }>();
   for (const n of notes) {
     const [tone, pluck, drift, noise] = masks.get(n)!;
     const estimate = stems.get(n);
     let role: Stream = "guitar";
+    let inherited = false;
     if (n.midi < 40) {
       role = "bass";
       if (n.onsetEvidence > 0.6 && n.noteEvidence > 0.55) lastBass = n.start;
@@ -333,11 +354,23 @@ export function guitarSourceMap(
       role = "percussion";
     else if (estimate) {
       const [singing, drums, low, guitar, keys, other] = estimate;
+      const preceding = maskedEnd.get(n.midi);
       if (
-        vocal.has(n) ||
+        preceding &&
+        Math.abs(n.start - preceding.end) < 0.035 &&
+        pluck < 10 &&
+        n.end - n.start < 0.18
+      ) {
+        // A new attack on another string can split the tail of a rejected
+        // source. Only follow the same pitch when there is no new pluck.
+        role = preceding.role;
+        inherited = true;
+      } else if (
+        (vocal.has(n) &&
+          (singing >= 75 || (pluck < 20 && drift >= 30 && singing >= 65))) ||
         (nearVocal.has(n) &&
           guitar < 40 &&
-          pluck < 50 &&
+          pluck < 60 &&
           tone >= 35 &&
           (singing >= 45 ||
             (singing + other >= 55 &&
@@ -345,6 +378,15 @@ export function guitarSourceMap(
               (drift >= 15 || pluck < 25))))
       )
         role = "voice";
+      else if (
+        nearKeys.has(n) &&
+        keys >= 40 &&
+        tone >= 55 &&
+        drift < 25 &&
+        n.end - n.start > 0.15 &&
+        keys >= guitar * 0.8
+      )
+        role = "other";
       else if (pluck < 27 && guitar < 23) {
         if (
           low >= 62 &&
@@ -362,6 +404,9 @@ export function guitarSourceMap(
           role = "other";
       }
     }
+    if (!inherited && (role === "voice" || role === "other"))
+      maskedEnd.set(n.midi, { end: n.end, role });
+    else maskedEnd.delete(n.midi);
     roles.set(n, role);
   }
   return { roles, masks, notes, stems };

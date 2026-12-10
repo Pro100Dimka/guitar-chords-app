@@ -145,3 +145,76 @@ test("a strongly plucked bend and a distant weak note are not a singer's continu
     raw.noteEvents.slice(1)
   );
 });
+
+test("recurring keyboard evidence can outweigh a sharp attack, isolated plucks survive", () => {
+  const raw = packet([75], 3);
+  raw.noteEvents[2].start += 4;
+  raw.noteEvents[2].end += 4;
+  const input = {
+    ...raw,
+    sourceEvidence: {
+      version: 1,
+      masks: raw.noteEvents.map(() => [81, 74, 7, 0])
+    },
+    separation: {
+      version: 1,
+      route: 3,
+      events: raw.noteEvents.map(() => [1, 0, 0, 17, 79, 3, 0])
+    }
+  };
+  expect(prepareGuitarSources(input, 6).noteEvents).toEqual(
+    raw.noteEvents.slice(2)
+  );
+});
+
+test("an isolated ambiguous bend cannot erase nearby real plucks", () => {
+  const raw = packet([51], 3);
+  const input = {
+    ...raw,
+    sourceEvidence: {
+      version: 1,
+      masks: [
+        [80, 15, 3, 0],
+        [75, 23, 32, 0],
+        [75, 30, 0, 0]
+      ]
+    },
+    separation: {
+      version: 1,
+      route: 3,
+      events: raw.noteEvents.map(() => [57, 1, 0, 24, 0, 18, 0])
+    }
+  };
+  expect(prepareGuitarSources(input, 2).noteEvents).toEqual(raw.noteEvents);
+});
+
+test("a fresh short pluck survives a same-pitch masked vocal tail", () => {
+  const raw = packet([65], 3);
+  raw.noteEvents[0].end = 0.49;
+  raw.noteEvents[1].end = 0.63;
+  raw.noteEvents[2].start = 0.64;
+  raw.noteEvents[2].end = 0.71;
+  const input = {
+    ...raw,
+    sourceEvidence: {
+      version: 1,
+      masks: [
+        [72, 12, 47, 0],
+        [70, 1, 0, 0],
+        [80, 63, 0, 0]
+      ]
+    },
+    separation: {
+      version: 1,
+      route: 3,
+      events: [
+        [84, 0, 0, 4, 0, 12, 0],
+        [25, 0, 0, 43, 0, 32, 0],
+        [1, 1, 0, 85, 1, 12, 0]
+      ]
+    }
+  };
+  expect(prepareGuitarSources(input, 2).noteEvents).toEqual(
+    raw.noteEvents.slice(2)
+  );
+});
