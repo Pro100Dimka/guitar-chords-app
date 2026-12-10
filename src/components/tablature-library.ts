@@ -109,7 +109,7 @@ export async function saveTablature({
   practice?: TabPracticeSettings;
 }): Promise<number> {
   const tab = normalizeTablature(tablature);
-  if (!tablatureHasEvents(tab)) throw new Error("TablatureInvalid");
+  if (!tab || !tablatureHasEvents(tab)) throw new Error("TablatureInvalid");
   const name = title.trim();
   if (!name) throw new Error("FieldRequired");
   if (name.length > songFieldLimits.title) throw new Error("FileTooLarge");
