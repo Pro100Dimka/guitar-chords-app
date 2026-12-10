@@ -227,6 +227,7 @@ type Evidence = readonly [number, number, number, number];
 type Stream = "bass" | "percussion" | "voice" | "other" | "guitar" | "lead";
 export interface GuitarSourceMap {
   roles: Map<Note, Stream>;
+  stems: Map<Note, number[]>;
   masks: Map<Note, Evidence>;
   notes: Note[];
 }
@@ -261,6 +262,25 @@ export function guitarSourceMap(
     )
       return;
     masks.set(raw.noteEvents[i], mask as unknown as Evidence);
+  }
+  const stems = new Map<Note, number[]>();
+  const estimates = raw.separation as Packet | undefined;
+  if (
+    estimates?.version === 1 &&
+    estimates.route === 3 &&
+    Array.isArray(estimates.events) &&
+    estimates.events.length === notes.length &&
+    estimates.events.every(
+      (r) =>
+        Array.isArray(r) &&
+        r.length === 7 &&
+        r.every(
+          (v, i) => Number.isInteger(v) && v < 101 && v >= (i === 6 ? -100 : 0)
+        )
+    )
+  ) {
+    for (let i = 0; i < notes.length; i++)
+      stems.set(raw.noteEvents[i], estimates.events[i]);
   }
   const roles = new Map<Note, Stream>();
   const vibrato: Note[] = [];
@@ -303,15 +323,173 @@ export function guitarSourceMap(
       if (!simultaneous) roles.set(n, "voice");
     }
   }
-  return { roles, masks, notes };
+  // A spectral estimate never vetoes a confident pluck on its own.
+  // Distinguish a sustained modulated lead, a low bass line, a broadband
+  // transient and a stationary keyboard bed from a fretted instrument.
+  for (const [n, [singing, drums, low, guitar, keys, other]] of stems) {
+    const [tone, pluck, drift, noise] = masks.get(n)!;
+    if (guitar >= 45 && pluck >= 32 && n.midi >= 40 && n.midi <= 88)
+      roles.set(n, "guitar");
+    else if (
+      n.midi >= 40 &&
+      n.midi <= 88 &&
+      bass.length >= 5 &&
+      pluck < 27 &&
+      guitar < 23
+    ) {
+      if (singing >= 55 && drift >= 37 && n.end - n.start > 0.18)
+        roles.set(n, "voice");
+      else if (low >= 62 && n.midi <= 49 && n.end - n.start > 0.13)
+        roles.set(n, "bass");
+      else if (drums >= 65 && noise >= 40 && tone < 30)
+        roles.set(n, "percussion");
+      else if (
+        Math.max(keys, other) >= 68 &&
+        drift < 12 &&
+        n.end - n.start > 0.6
+      )
+        roles.set(n, "other");
+    }
+  }
+  return { roles, masks, notes, stems };
+}
+
+type Cluster = {
+  notes: Note[];
+  at: number;
+  end: number;
+  pan: number;
+  pitch: number;
+};
+// Separate attacks, never pitch copies. An octave, a second pan of the same
+// strum or a monophonic singer over a chord cannot establish two guitars.
+function separateParts(map: GuitarSourceMap, notes: Note[], duration: number) {
+  if (!map.stems.size) return;
+  const clusters: Cluster[] = [];
+  const selected = new Set<Note>();
+  for (let i = 0; i < notes.length; ) {
+    const at = notes[i].start;
+    const group: Note[] = [];
+    while (i < notes.length && notes[i].start - at <= 0.045) {
+      const n = notes[i++];
+      if (
+        map.roles.get(n) === "guitar" &&
+        n.onsetEvidence >= 0.5 &&
+        n.noteEvidence >= 0.39 &&
+        n.end - n.start >= 0.065
+      )
+        group.push(n);
+    }
+    if (!group.length) continue;
+    const pan = group.map((n) => map.stems.get(n)![6]).sort((a, b) => a - b);
+    clusters.push({
+      notes: group,
+      at,
+      end: Math.max(...group.map((n) => n.end)),
+      pan: pan[Math.floor(pan.length / 2)],
+      pitch: Math.min(...group.map((n) => n.midi))
+    });
+  }
+  const anchors = clusters.filter(
+    (c) =>
+      c.notes.length >= 2 && c.notes.some((n) => map.stems.get(n)![3] >= 24)
+  );
+  if (anchors.length < 5) return;
+  // Count independently articulated movements over ringing harmony. Use
+  // spatial contrast for stereo and repeated fingering conflicts for mono.
+  let a = 0,
+    spatial = 0,
+    impossible = 0;
+  const pairs: { c: Cluster; anchor: Cluster }[] = [];
+  for (const c of clusters) {
+    while (a + 1 < anchors.length && anchors[a + 1].at < c.at - 0.065) a++;
+    const anchor = anchors[a];
+    if (
+      c.at - anchor.at < 0.065 ||
+      c.at - anchor.at > 1.4 ||
+      c.at >= anchor.end - 0.045 ||
+      c.notes.length > 2
+    )
+      continue;
+    const sustained = anchor.notes.filter((n) => n.end > c.at + 0.045);
+    if (
+      sustained.length < 2 ||
+      c.pitch < anchor.pitch + 7 ||
+      sustained.some((n) => c.notes.some((b) => b.midi === n.midi))
+    )
+      continue;
+    if (
+      !c.notes.every((n) => {
+        const [voice, drums, , g] = map.stems.get(n)!;
+        return g >= 25 && g > voice && g > drums && map.masks.get(n)![1] >= 13;
+      })
+    )
+      continue;
+    pairs.push({ c, anchor });
+    if (Math.abs(c.pan - anchor.pan) >= 32) spatial++;
+    const chord = [...sustained, ...c.notes];
+    // Standard tuning: only one string can play below A2, two below D3,
+    // etc. At the other end only the highest strings reach high pitches.
+    if (
+      chord.length > 6 ||
+      [45, 50, 55, 59, 64].some(
+        (p, i) => chord.filter((n) => n.midi < p).length > i + 1
+      ) ||
+      [64, 69, 74, 79, 83].some(
+        (p, i) => chord.filter((n) => n.midi > p).length > 5 - i
+      )
+    )
+      impossible++;
+  }
+  if (pairs.length < 6 || new Set(pairs.map((x) => x.anchor)).size < 4) return;
+  const left = pairs.filter(({ c, anchor }) => c.pan - anchor.pan >= 32).length;
+  const right = spatial - left;
+  const wide = Math.max(left, right) >= Math.max(5, pairs.length * 0.6);
+  if (!wide && impossible < 4) return;
+  const median = (values: number[]) =>
+    values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const lead = median(pairs.map((x) => x.c.pan)),
+    bed = median(pairs.map((x) => x.anchor.pan));
+  const register = median(pairs.map((x) => x.c.pitch));
+  // Keep the intro with its first instrument until there is direct evidence
+  // of a second voice. Continue that line across rests in the accompaniment.
+  for (const c of clusters) {
+    if (c.at < pairs[0].c.at || c.notes.length > 2) continue;
+    if (
+      wide
+        ? Math.abs(c.pan - lead) + 8 < Math.abs(c.pan - bed)
+        : c.pitch >= register - 5
+    )
+      for (const n of c.notes) selected.add(n);
+  }
+  if (selected.size < 5) return;
+  return [
+    notes.filter((n) => !selected.has(n)),
+    notes.filter((n) => selected.has(n))
+  ].map((noteEvents) => ({
+    noteEvents,
+    duration,
+    noteEventsVersion: 1,
+    noteEventsTruncated: false
+  }));
 }
 
 export function prepareGuitarSources(raw: Packet, duration: number): Packet {
   const map = guitarSourceMap(raw, duration);
   if (!map) return raw;
-  const notes = map.notes.filter(
-    (n) => map.roles.get(n) !== "voice" && map.roles.get(n) !== "percussion"
-  );
+  const notes = map.notes.filter((n) => {
+    const role = map.roles.get(n);
+    return (
+      role !== "voice" &&
+      role !== "percussion" &&
+      !(n.midi >= 40 && n.midi <= 88 && (role === "bass" || role === "other"))
+    );
+  });
+  const parts =
+    raw.rhythmGrid && !raw.capo && !raw.tuning
+      ? separateParts(map, notes, duration)
+      : undefined;
+  if (parts) return { ...raw, noteEvents: notes, guitarParts: parts };
   return notes.length === map.notes.length
     ? raw
     : { ...raw, noteEvents: notes };

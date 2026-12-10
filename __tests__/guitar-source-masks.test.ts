@@ -45,3 +45,34 @@ test("repeated voicings support an inversion but an alternating bass can refute 
     guitarSourceMap(inversion, 2.5)?.roles.get(inversion.noteEvents[0])
   ).toBe("bass");
 });
+
+test("a later panned melody needs independent overlapping guitar attacks", () => {
+  const raw = packet([40, 47, 52], 10);
+  const lead = packet([69], 8).noteEvents.map((n) => ({
+    ...n,
+    start: n.start + 1.17,
+    end: n.end + 1.1
+  }));
+  const all = [...raw.noteEvents, ...lead];
+  const mix = {
+    ...raw,
+    noteEvents: all,
+    rhythmGrid: {},
+    sourceEvidence: { version: 1, masks: all.map(() => [70, 56, 10, 2]) },
+    separation: {
+      route: 3,
+      version: 1,
+      events: all.map((n) => [5, 0, 0, 74, 3, 18, n.midi === 69 ? 55 : -43])
+    }
+  };
+  const parts = prepareGuitarSources(mix, 5).guitarParts as {
+    noteEvents: typeof all;
+  }[];
+  expect(parts.map((p) => p.noteEvents.length)).toEqual([30, 8]);
+  expect(parts[1].noteEvents[0].start).toBe(1.17);
+  expect(new Set(parts.flatMap((p) => p.noteEvents)).size).toBe(all.length);
+  for (const m of mix.separation.events) m[6] = 0;
+  expect(prepareGuitarSources(mix, 5).guitarParts).toBeUndefined();
+  mix.separation.events.pop();
+  expect(prepareGuitarSources(mix, 5).guitarParts).toBeUndefined();
+});
