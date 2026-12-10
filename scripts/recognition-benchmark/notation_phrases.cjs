@@ -15,15 +15,20 @@ const { audioTime } = require(root + "/src/components/score-grid.ts");
 
 // Performed quarter has 24 score ticks. Vary pulse over the phrase;
 // neither the intervals nor the release envelope are perfectly regular.
+/**
+ * @param {number} tempo
+ * @param {string} kind
+ */
 function packet(tempo, kind) {
   let seed = Math.round(tempo * 71);
   const noise = () =>
     ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
   const t = [0.1];
   for (let beat = 1; beat <= 16; beat++)
-    t.push(t.at(-1) + (60 / tempo) * (1 + noise() * 0.055));
+    t.push(t[beat - 1] + (60 / tempo) * (1 + noise() * 0.055));
+  /** @param {number} tick */
   const time = (tick) => {
-    if (tick >= 384) return t.at(-1);
+    if (tick >= 384) return t[t.length - 1];
     const i = Math.floor(tick / 24);
     return t[i] + (t[i + 1] - t[i]) * (tick / 24 - i);
   };
@@ -32,8 +37,18 @@ function packet(tempo, kind) {
     denominator: 4,
     beats: t.slice(i, i + 5)
   }));
-  const noteEvents = [],
-    expected = [];
+  /** @typedef {{start:number, end:number, midi:number}} PerformedNote */
+  /** @type {(PerformedNote & {noteEvidence:number, onsetEvidence:number})[]} */
+  const noteEvents = [];
+  /** @type {(PerformedNote & {ticks:number})[]} */
+  const expected = [];
+  /**
+   * @param {number} tick
+   * @param {number} ticks
+   * @param {number} midi
+   * @param {number} release
+   * @param {number} [jitter]
+   */
   const add = (tick, ticks, midi, release, jitter = 0.011 * noise()) => {
     const start = time(tick) + jitter;
     const end = Math.min(time(384), time(release) + noise() * 0.008);
