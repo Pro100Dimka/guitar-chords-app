@@ -34,7 +34,7 @@ class TestJoinNoteHeads(unittest.TestCase):
         self.assertEqual(data["features"].shape[1:], (88, 2))
         self.assertEqual(data["labels"].shape, data["loss_mask"].shape)
         self.assertEqual(data["labels"].shape[2], 3)
-        self.assertEqual(data["features"][12, 52-21].tolist(), [.8, .9])
+        np.testing.assert_allclose(data["features"][12, 52-21], [.8, .9], atol=1e-6)
         self.assertEqual(data["labels"][:, 52-21, 1].sum(), 1)
         self.assertEqual(data["labels"][:, 52-21, 2].sum(), 1)
         self.assertEqual(data["labels"][:, 52-21, 0].max(), 1)
