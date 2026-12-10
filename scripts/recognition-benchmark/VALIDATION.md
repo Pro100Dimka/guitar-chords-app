@@ -86,4 +86,7 @@ for route in C D; do
   python "$BENCH/run_audio.py" "$NEW" "$out" --stage tab --split train
   python "$BENCH/evaluate.py" "$out" --split train
 done
+python "$BENCH/route_overlap.py" phase2/devC phase2/devD phase2/devC
 ```
+
+The overlap diagnostic reads only development IDs. Match raw C and D predictions one-to-one by exact MIDI and a 50 ms onset window. Shared attacks are scored against the complete reference for each respective route. For attacks unique to either route, first match the other route against truth and reserve all of its hits. Only an unclaimed labelled onset can make the unique prediction a further correct hit. These two diagnostics have different denominators. Do not sum their hits. The summary bins note, onset and guitar evidence into fixed quarter-width ranges and shows pooled precision in each range. It never changes the recognition path.

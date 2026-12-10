@@ -17,9 +17,8 @@ from pathlib import Path
 
 import mido
 from mir_eval import chord
-from scipy.optimize import linear_sum_assignment
-
 from run_audio import tasks
+from scipy.optimize import linear_sum_assignment
 from slakh_holdout import manifest
 
 

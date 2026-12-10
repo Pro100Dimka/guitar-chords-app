@@ -13,9 +13,19 @@ from evaluate import (
     to_music,
 )
 from local_tempo import overlap, playback_tempi
+from route_overlap import marginal
 
 
 class TestMetrics(unittest.TestCase):
+    def test_extra_route_cannot_reclaim_an_already_matched_reference(self):
+        truth = [(0.04, 0.20, 40), (0.10, 0.25, 45)]
+        base = [(0.00, 0.20, 40, 0)]
+        second = [(0.08, 0.2, 40, 0), (0.09, 0.2, 45, 1)]
+        self.assertEqual(
+            [(shared, hit) for _, shared, hit in marginal(truth, base, second)],
+            [(False, False), (False, True)],
+        )
+
     def test_local_tempo_counts_missing_time_and_half_speed_as_errors(self):
         ref = [(0, 2, 120), (2, 3, 60)]
         tab = {
