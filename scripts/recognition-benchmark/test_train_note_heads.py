@@ -12,7 +12,8 @@ import numpy as np
 import torch
 
 from train_note_heads import (
-    TemporalNoteHeads, calibrate_validation, evaluate, make_window, read_example, records, train
+    TemporalNoteHeads, calibrate_validation, evaluate, make_window,
+    native_head_baseline, read_example, records, train
 )
 
 
@@ -96,6 +97,14 @@ class TestTrainNoteHeads(unittest.TestCase):
             self.assertEqual(set(info["validation_threshold_sweep"]),
                              {"sustain", "onset", "offset"})
             self.assertIn("DEVELOPMENT validation", info["threshold_selection_warning"])
+            self.assertFalse(info["mobile_integration_approved"])
+            self.assertEqual(
+                set(info["native_head_baseline_frame"]), {"sustain", "onset"}
+            )
+            for key in ("sustain", "onset"):
+                self.assertLessEqual(
+                    info["native_head_baseline_frame"][key]["frame_f1"], 1.0
+                )
             self.assertIn("offset", state["validation_frame_metrics"])
             self.assertIn("sustain", state["validation_frame_metrics"])
             self.assertLessEqual(info["best_validation_macro_frame_f1"], 1)
@@ -122,6 +131,18 @@ class TestTrainNoteHeads(unittest.TestCase):
                 calibrate_validation(
                     model, val, 64, 20, torch.device("cpu"), thresholds=(0.0, 1.0)
                 )
+
+    def test_native_control_uses_identical_masks_and_denominators(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            _, val = records(root)
+            native = native_head_baseline(val)
+            self.assertEqual(set(native), {"sustain", "onset"})
+            self.assertEqual(native["sustain"]["fn"], 0)
+            self.assertEqual(native["onset"]["fn"], 0)
+            self.assertGreater(native["sustain"]["tp"], 0)
+            self.assertGreater(native["onset"]["tp"], 0)
+            self.assertEqual(native["onset"]["fp"], 0)
 
     def test_deny_any_overlap_or_locked_test(self):
         with TemporaryDirectory() as tmp:
