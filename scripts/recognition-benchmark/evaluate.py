@@ -161,7 +161,7 @@ def note_stats(ref, pred):
         "release_recall": offsets / max(1, len(ref)),
         "release_given_hit": offsets / max(1, n),
     }
-    if ref and len(ref[0]) >= 4 and (not pred or len(pred[0]) >= 4):
+    if ref and len(ref[0]) >= 4 and ref[0][3] is not None and (not pred or len(pred[0]) >= 4):
         d["notated_duration_recall"] = sum(
             abs(p[3] - r[3]) <= 1 / 48 + 1e-9 for r, p in pairs
         ) / len(ref)
