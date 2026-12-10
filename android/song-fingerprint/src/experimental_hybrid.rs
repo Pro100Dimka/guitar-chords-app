@@ -3,6 +3,7 @@
 //! Disabled in Android/iOS release builds. Must outperform both base engines
 //! on independently chosen TRAIN/dev audio before any consideration for shipping.
 use crate::note_events::{self, NoteEvent, NoteEvents, NoteFrames, MAX_NOTE_EVENTS};
+use std::collections::{BTreeSet, HashMap};
 
 const MIN_FALLBACK_ONSET: f32 = 0.75;
 const MIN_FALLBACK_PITCH: f32 = 0.70;
@@ -14,16 +15,31 @@ pub(crate) fn merge_events(mut temporal: NoteEvents, original: NoteEvents) -> No
     // Strong new attacks may have failed the temporal occupancy transition.
     // Do not duplicate them when the Viterbi decoder already captured a
     // slightly earlier/later instance of the SAME pitch and pluck.
+    // A long recording may have thousands of detected attacks. Comparing
+    // every original event with every temporal event is quadratic and defeats
+    // the mobile memory/latency constraints. Index microsecond onset stamps
+    // by pitch and use a bounded B-tree interval query instead.
+    const MICROS: f64 = 1_000_000.0;
+    let tolerance = (SAME_ATTACK_SECONDS * MICROS).round() as i64;
+    let mut seen: HashMap<usize, BTreeSet<i64>> = HashMap::new();
+    for note in &temporal.events {
+        let stamp = (note.start * MICROS).round() as i64;
+        seen.entry(note.midi).or_default().insert(stamp);
+    }
     for note in original.events {
         if note.onset_evidence < MIN_FALLBACK_ONSET
             || note.note_evidence < MIN_FALLBACK_PITCH
-            || temporal.events.iter().any(|old|
-                old.midi == note.midi
-                    && (old.start - note.start).abs() <= SAME_ATTACK_SECONDS
-            )
         {
             continue;
         }
+        let stamp = (note.start * MICROS).round() as i64;
+        let pitches = seen.entry(note.midi).or_default();
+        if pitches.range(stamp.saturating_sub(tolerance)..=stamp.saturating_add(tolerance))
+            .next().is_some()
+        {
+            continue;
+        }
+        pitches.insert(stamp);
         temporal.events.push(note);
     }
     temporal.events.sort_by(|a, b| a.start.total_cmp(&b.start)
@@ -75,6 +91,19 @@ mod tests {
         assert_eq!(joined.events.iter().map(|e|e.midi).collect::<Vec<_>>(), vec![52,57]);
         assert_eq!(joined.coverage_end, 5.0);
         assert!(!joined.truncated);
+    }
+
+    #[test]
+    fn repeated_original_plucks_do_not_enter_twice_inside_one_attack_window() {
+        let output = merge_events(events(vec![]), events(vec![
+            note(0.2, 52, .9, .8),
+            note(0.23, 52, .9, .8),
+            note(0.5, 52, .9, .8),
+            note(0.24, 57, .9, .8),
+        ]));
+        assert_eq!(output.events.len(), 3);
+        assert_eq!(output.events.iter().map(|e| e.midi).collect::<Vec<_>>(),
+                   vec![52, 57, 52]);
     }
 
     #[test]
