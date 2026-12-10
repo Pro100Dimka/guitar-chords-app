@@ -2612,6 +2612,7 @@ test.each([false, true])(
 
 
 test("stopping a sparse arrangement does not visit every empty part's six slots", async () => {
+  performanceAudio.multiTrackScoreSupported = true;
   const blank = emptyTablature();
   transport.replaceTab({
     ...blank,
