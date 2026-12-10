@@ -60,3 +60,44 @@ test("rejects backwards, missing, non-finite and inconsistent beat anchors", () 
     ).toBeUndefined();
   }
 });
+
+import {
+  tabBarCoverage,
+  copyTabBar,
+  deleteTabBar,
+  insertTabBar
+} from "../src/screens/play/tablature-editor";
+import { indexStaffRows } from "../src/screens/play/tablature-rows";
+import { tablatureMusicXml } from "../src/components/tablature-score";
+test("editor, virtualized staff and notation export use the same real measures", () => {
+  const tab = normalizeTablature({
+    ...source,
+    rests: [
+      { tick: 0, duration: 24 },
+      { tick: 24, duration: 72 },
+      { tick: 96, duration: 84 }
+    ]
+  })!;
+  expect(tabBarCoverage(tab, 0)).toEqual({
+    expected: 24,
+    covered: 24,
+    overflow: false
+  });
+  expect(tabBarCoverage(tab, 2)).toEqual({
+    expected: 84,
+    covered: 84,
+    overflow: false
+  });
+  expect(copyTabBar(tab, 2).ticks).toBe(84);
+  const rows = indexStaffRows(tab, 280, 6);
+  expect(rows.get(rows.atTick(96)).start).toBe(96);
+  expect(rows.get(rows.count - 1).end).toBe(180);
+  const xml = tablatureMusicXml(tab, "A");
+  expect(xml).toContain('implicit="yes"');
+  expect(xml).toContain("<beats>7</beats><beat-type>8</beat-type>");
+  const inserted = insertTabBar(tab, 1).tab!;
+  expect(barStart(inserted, 3)).toBe(168);
+  const restored = deleteTabBar(inserted, 1).tab!;
+  expect(restored.rests).toEqual(tab.rests);
+  expect(audioTime(restored, 180)).toBeCloseTo(6.67);
+});

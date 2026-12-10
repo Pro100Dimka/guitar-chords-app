@@ -1,6 +1,6 @@
+import { barAt, barStart, scoreBars } from "../../components/score-grid";
 import { dottedNoteEnd } from "./tablature-editor";
 import {
-  tabBarTicks,
   tabBeatTicks,
   tabEventOffset,
   tabNoteDuration,
@@ -90,15 +90,14 @@ export function indexStaffRows(
   length = tablatureLength(tab)
 ) {
   const step = Math.max(1, Math.round(grid * 960));
-  const barSize = tabBarTicks(tab) * 960;
-  const bars = (length * 960) / barSize;
+  const bars = scoreBars(tab, length);
   const capacity = Math.max(6, Math.floor((width - 64) / 22));
   const extraByBar = new Map<number, Set<number>>();
   const add = ({ tick }: { tick: number }) => {
     const units = Math.round(tick * 960);
-    const offset = units % barSize;
+    const bar = barAt(tab, units / 960);
+    const offset = units - barStart(tab, bar) * 960;
     if (offset % step === 0) return;
-    const bar = Math.floor(units / barSize);
     let ticks = extraByBar.get(bar);
     if (!ticks) {
       ticks = new Set();
@@ -118,7 +117,15 @@ export function indexStaffRows(
   let remaining = 0;
   for (let bar = 0; bar < bars; bar++) {
     const extra = extraByBar.get(bar);
+    const barSize = (barStart(tab, bar + 1) - barStart(tab, bar)) * 960;
     const columns = Math.ceil(barSize / step) + (extra?.size ?? 0);
+    if (
+      tab.grid &&
+      bar &&
+      (tab.grid[bar]?.denominator !== tab.grid[bar - 1]?.denominator ||
+        tab.grid[bar]?.numerator !== tab.grid[bar - 1]?.numerator)
+    )
+      remaining = 0;
     if (columns <= remaining) {
       remaining -= columns;
       continue;
@@ -149,7 +156,7 @@ export function indexStaffRows(
         after && rank(after - 1) === column
           ? extra[after - 1]
           : (column - after) * step;
-      return (bar * barSize + offset) / 960;
+      return barStart(tab, bar) + offset / 960;
     };
     const column = (index - first) * capacity;
     const row = {
@@ -157,7 +164,7 @@ export function indexStaffRows(
       start: tickAtColumn(column),
       end:
         index + 1 === (next?.first ?? count)
-          ? ((next?.bar ?? bars) * barSize) / 960
+          ? barStart(tab, next?.bar ?? bars)
           : tickAtColumn(column + capacity)
     };
     if (recent.size >= 64) recent.delete(recent.keys().next().value!);
@@ -170,11 +177,11 @@ export function indexStaffRows(
     const raw = tick * 960;
     const nearest = Math.round(raw);
     const units = Math.abs(raw - nearest) < 0.000001 ? nearest : raw;
-    const bar = Math.floor(units / barSize);
+    const bar = barAt(tab, units / 960);
     const groupIndex = upperBound(groups.length, (i) => groups[i].bar, bar) - 1;
     const group = groups[groupIndex];
     if (bar !== group.bar) return (groups[groupIndex + 1]?.first ?? count) - 1;
-    const offset = units - bar * barSize;
+    const offset = units - barStart(tab, bar) * 960;
     const priorExtras = upperBound(
       group.extra.length,
       (i) => group.extra[i],

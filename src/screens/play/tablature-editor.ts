@@ -1,3 +1,9 @@
+import {
+  barStart,
+  scoreBars,
+  barWidth,
+  type ScoreBar
+} from "../../components/score-grid";
 import { selectedChordShape } from "../../components/acoustic-player";
 import { scoreRoot } from "../../components/tablature-score";
 import {
@@ -27,6 +33,7 @@ export type TabEditResult =
 export interface TabBarClipboard {
   ticks: number;
   barCount?: number;
+  widths?: number[];
   chords?: Tablature["chords"];
   emptyPositions?: Tablature["emptyPositions"];
   notes: TabNote[];
@@ -111,7 +118,7 @@ function result(
   finish: FinishTabEdit = normalizeTablature,
   value: Tablature
 ): TabEditResult {
-  const maxEnd = TAB_MAX_BARS * tabBarTicks(value);
+  const maxEnd = barStart(value, TAB_MAX_BARS);
   if (
     value.notes.length + (value.rests?.length ?? 0) > TAB_MAX_NOTES ||
     (value.barCount ?? 1) > TAB_MAX_BARS ||
@@ -289,12 +296,18 @@ export function changeTabMeter(
   finish?: FinishTabEdit
 ): TabEditResult {
   const previousLength = tablatureLength(tab);
-  const next = { ...tab, beatsPerBar, beatUnit };
-  const oldTicks = tabBarTicks(tab);
+  const next = {
+    ...tab,
+    grid: undefined,
+    sourceTempo: undefined,
+    beatsPerBar,
+    beatUnit
+  };
+
   const newTicks = tabBarTicks(next);
   const repeats = tab.repeats?.map(({ startBar, endBar }) => ({
-    startBar: Math.floor((startBar * oldTicks) / newTicks),
-    endBar: Math.ceil(((endBar + 1) * oldTicks) / newTicks) - 1
+    startBar: Math.floor(barStart(tab, startBar) / newTicks),
+    endBar: Math.ceil(barStart(tab, endBar + 1) / newTicks) - 1
   }));
   if (
     repeats?.some(
@@ -346,12 +359,20 @@ export function copyTabBars(
   first: number,
   last: number
 ): TabBarClipboard {
-  const ticks = tabBarTicks(tab);
-  const start = first * ticks;
-  const end = (last + 1) * ticks;
+  const start = barStart(tab, first),
+    end = barStart(tab, last + 1);
+  const ticks = barStart(tab, first + 1) - start;
   return {
     ticks,
     ...(last > first ? { barCount: last - first + 1 } : {}),
+    ...(tab.grid
+      ? {
+          widths: Array.from(
+            { length: last - first + 1 },
+            (_, i) => barStart(tab, first + i + 1) - barStart(tab, first + i)
+          )
+        }
+      : {}),
     chords: tab.chords
       ?.slice(
         tabEventOffset(tab.chords, start),
@@ -385,6 +406,48 @@ const clipRest = <T extends TabRest>(rest: T, end: number): T => ({
   duration: Math.min(rest.duration, end - rest.tick)
 });
 
+// Structural edits preserve the unaffected local tempi. Rebase both tick
+// and audio coordinates once instead of stretching the remaining music.
+function spliceMeasure(
+  tab: Tablature,
+  bar: number,
+  insert: boolean
+): Partial<Tablature> {
+  if (!tab.grid || bar >= tab.grid.length) return {};
+  const rows = tab.grid.slice();
+  if (insert) {
+    const source = rows[bar];
+    rows.splice(bar, 0, source);
+  } else rows.splice(bar, 1);
+  if (!rows.length) return { grid: undefined, sourceTempo: undefined };
+  let tick = 0,
+    time = tab.grid[0].beats[0];
+  const grid = rows.map((source, index): ScoreBar => {
+    const { numerator, denominator } = source;
+    const partial = source.beats.length <= numerator;
+    const beats = source.beats.map((v) => time + (v - source.beats[0]));
+    if (partial && index > 0) {
+      const step = (beats.at(-1)! - beats[0]) / (beats.length - 1);
+      while (beats.length <= numerator) beats.push(beats.at(-1)! + step);
+    }
+    const row = {
+      tick,
+      numerator,
+      denominator,
+      beats,
+      ...(partial && index === 0 ? { pickup: true as const } : {})
+    };
+    tick += barWidth(row);
+    time = beats.at(-1)!;
+    return row;
+  });
+  return {
+    grid,
+    beatsPerBar: grid[0].numerator,
+    beatUnit: grid[0].denominator
+  };
+}
+
 /** Insert before bar, or append when bar equals the current bar count. */
 export function insertTabBar(
   tab: Tablature,
@@ -392,15 +455,17 @@ export function insertTabBar(
   clipboard?: TabBarClipboard,
   finish?: FinishTabEdit
 ): TabEditResult {
-  const ticks = tabBarTicks(tab);
-  const count = tablatureLength(tab) / ticks;
+  if (bar === 0 && tab.grid?.[0].pickup) bar = 1;
+  const count = scoreBars(tab, tablatureLength(tab));
+  const ticks = barStart(tab, bar + 1) - barStart(tab, bar);
   if (bar < 0 || bar > count || count >= TAB_MAX_BARS)
     return { error: "TabEditLimit" };
   if (clipboard && clipboard.ticks !== ticks)
     return { error: "TabClipboardMeter" };
-  const start = bar * ticks;
+  const start = barStart(tab, bar);
   return result(finish, {
     ...tab,
+    ...spliceMeasure(tab, bar, true),
     barCount: count + 1,
     emptyPositions: [
       ...(tab.emptyPositions ?? []).map((entry) =>
@@ -457,13 +522,14 @@ export function deleteTabBar(
   bar: number,
   finish?: FinishTabEdit
 ): TabEditResult {
-  const ticks = tabBarTicks(tab);
-  const count = tablatureLength(tab) / ticks;
+  const count = scoreBars(tab, tablatureLength(tab));
+  const ticks = barStart(tab, bar + 1) - barStart(tab, bar);
   if (bar < 0 || bar >= count) return { error: "TabEditLimit" };
-  const start = bar * ticks;
+  const start = barStart(tab, bar);
   const end = start + ticks;
   return result(finish, {
     ...tab,
+    ...spliceMeasure(tab, bar, false),
     barCount: Math.max(1, count - 1),
     emptyPositions: tab.emptyPositions?.flatMap((entry) =>
       entry.tick < start
@@ -507,14 +573,20 @@ export function pasteTabBar(
   clipboard: TabBarClipboard,
   finish?: FinishTabEdit
 ): TabEditResult {
-  const ticks = tabBarTicks(tab);
-  const count = tablatureLength(tab) / ticks;
+  const count = scoreBars(tab, tablatureLength(tab));
+  const ticks = barStart(tab, bar + 1) - barStart(tab, bar);
   if (clipboard.ticks !== ticks) return { error: "TabClipboardMeter" };
   const stop = bar + (clipboard.barCount ?? 1);
   if (bar < 0 || bar >= count || stop > TAB_MAX_BARS)
     return { error: "TabEditLimit" };
-  const start = bar * ticks;
-  const end = stop * ticks;
+  const start = barStart(tab, bar);
+  const end = barStart(tab, stop);
+  for (let i = bar; i < stop; i++)
+    if (
+      barStart(tab, i + 1) - barStart(tab, i) !==
+      (clipboard.widths?.[i - bar] ?? clipboard.ticks)
+    )
+      return { error: "TabClipboardMeter" };
   return result(finish, {
     ...tab,
     barCount: Math.max(count, stop),
@@ -551,9 +623,9 @@ export function pasteTabBar(
 
 /** Rhythm coverage counts simultaneous chord notes once, including tied sustains. */
 export function tabBarCoverage(tab: Tablature, bar: number) {
-  const size = tabBarTicks(tab),
-    start = bar * size,
-    end = start + size;
+  const start = barStart(tab, bar),
+    end = barStart(tab, bar + 1),
+    size = end - start;
   const events: { start: number; end: number; tied: boolean }[] = [];
   const add = (tick: number, duration: number, tied: boolean) => {
     if (tick >= end) return;
@@ -635,7 +707,7 @@ export function deleteTabSelection(
     : tab.rests;
   return result(finish, {
     ...tab,
-    barCount: tablatureLength(tab) / tabBarTicks(tab),
+    barCount: scoreBars(tab, tablatureLength(tab)),
     notes,
     rests,
     emptyPositions: [
@@ -690,7 +762,7 @@ export function pasteTabSelection(
   return result(finish, {
     ...tab,
     version: 3,
-    barCount: Math.max(tab.barCount ?? 1, Math.ceil(end / tabBarTicks(tab))),
+    barCount: Math.max(tab.barCount ?? 1, scoreBars(tab, end)),
     notes: [...tab.notes, ...notes],
     rests: [
       ...rests,

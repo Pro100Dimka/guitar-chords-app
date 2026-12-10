@@ -1,8 +1,8 @@
+import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
-  tabBarTicks,
   tabEventOffset,
   tabNoteDuration,
   tabTickEnd,
@@ -154,7 +154,6 @@ function writtenDurations(ticks: number): number[] {
 
 /** A pitched score, with no TAB staff or string/fret instructions. */
 function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
-  const barTicks = tabBarTicks(tab);
   const tuning = tab.tuning ?? TAB_TUNING;
   const notesAt = new Map(
     tab.notes.map((note) => [`${note.string}:${note.tick}`, note])
@@ -227,8 +226,12 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
   const rests = tab.rests ?? [];
   let restOffset = 0;
   const bars = Array.from({ length: barCount }, (_, bar) => {
-    const start = bar * barTicks;
-    const end = start + barTicks;
+    const start = barStart(tab, bar),
+      end = barStart(tab, bar + 1),
+      barTicks = end - start;
+    const measure = tab.grid?.[bar],
+      previous = tab.grid?.[bar - 1];
+    const meter = `<time><beats>${measure?.numerator ?? tab.beatsPerBar}</beats><beat-type>${measure?.denominator ?? tab.beatUnit ?? 4}</beat-type></time>`;
     const data = voices
       .map((voice, index) => {
         const groups = voice.groups;
@@ -340,8 +343,11 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
       .join("");
     const attributes =
       bar === 0
-        ? `<attributes><divisions>${xmlDuration(TAB_TICKS_PER_BEAT)}</divisions>${tab.keySignature ? `<key><fifths>${tab.keySignature.fifths}</fifths><mode>${tab.keySignature.mode}</mode></key>` : ""}<time><beats>${tab.beatsPerBar}</beats><beat-type>${tab.beatUnit ?? 4}</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose></attributes>`
-        : "";
+        ? `<attributes><divisions>${xmlDuration(TAB_TICKS_PER_BEAT)}</divisions>${tab.keySignature ? `<key><fifths>${tab.keySignature.fifths}</fifths><mode>${tab.keySignature.mode}</mode></key>` : ""}${meter}<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose></attributes>`
+        : measure?.numerator !== previous?.numerator ||
+            measure?.denominator !== previous?.denominator
+          ? `<attributes>${meter}</attributes>`
+          : "";
     const startRepeat = tab.repeats?.some((repeat) => repeat.startBar === bar);
     const endRepeat = tab.repeats?.some((repeat) => repeat.endBar === bar);
     const symbols =
@@ -355,14 +361,14 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
             `<direction placement="above"><direction-type><words>${escapeXml(name)}</words></direction-type><offset>${xmlDuration(tick - start)}</offset></direction>`
         )
         .join("") ?? "";
-    return `<measure number="${bar + 1}">${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
+    return `<measure number="${bar + 1}"${measure?.pickup ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
   });
   return bars.join("\n");
 }
 
 export function tablatureMusicXml(tab: Tablature, title: string): string {
   const count = (tab.tracks?.length ?? 0) + 1;
-  const barCount = tablatureLength(tab) / tabBarTicks(tab);
+  const barCount = scoreBars(tab, tablatureLength(tab));
   const parts = Array.from({ length: count }, (_, index) => ({
     id: `P${index + 1}`,
     name: count === 1 ? "Guitar" : `Guitar ${index + 1}`,
