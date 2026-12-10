@@ -8,6 +8,7 @@ import contextlib
 import csv
 import io
 import json
+from itertools import zip_longest
 import multiprocessing
 import os
 import runpy
@@ -43,6 +44,23 @@ def tasks():
     if Path("synth.tsv").exists():
         data.extend((x["id"], x["split"], "synth") for x in table("synth.tsv"))
     return data
+
+
+def balanced_guitarset(items):
+    """Round-robin whole training takes across performers, without audio labels.
+
+    Selection is deterministic and includes accompaniment and solo takes. A
+    naive first-N lexical slice would sample only player 00, hiding performer
+    variability and making the development subset misleading.
+    """
+    groups = {}
+    for item in items:
+        if item[2] != "GuitarSet":
+            raise ValueError("Balanced selection requires GuitarSet takes")
+        player = item[0].split("_", 1)[0]
+        groups.setdefault(player, []).append(item)
+    rows = [sorted(groups[key]) for key in sorted(groups)]
+    return [item for round_ in zip_longest(*rows) for item in round_ if item]
 
 
 def run(item):
@@ -138,6 +156,8 @@ if __name__ == "__main__":
     a.add_argument("--dataset", choices=["GuitarSet", "GAPS", "synth", "EGSet12"])
     a.add_argument("--split", choices=["train", "test"])
     a.add_argument("--limit", type=int)
+    a.add_argument("--balanced-guitarset", action="store_true",
+                   help="round-robin development takes across players; GuitarSet train only")
     a.add_argument("--stage", choices=["raw", "tab", "both"], default="both")
     args = a.parse_args()
     repo = args.repo.resolve()
@@ -161,6 +181,10 @@ if __name__ == "__main__":
     items.sort(
         key=lambda x: (x[1] != "train", x[2] != "GuitarSet", x[0].split("_")[0], x[0])
     )
+    if args.balanced_guitarset:
+        if args.dataset != "GuitarSet" or args.split != "train":
+            a.error("--balanced-guitarset is only valid for --dataset GuitarSet --split train")
+        items = balanced_guitarset(items)
     items = items[: args.limit]
     started = time.monotonic()
     if args.stage != "tab":
