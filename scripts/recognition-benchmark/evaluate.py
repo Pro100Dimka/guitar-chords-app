@@ -233,7 +233,9 @@ def to_music(tab, duration):
                 idx = len(notes) - 1
             if note.get("tie"):
                 tie[string] = end, pitch, idx
-    return notes, bars, meters
+    # Unmetered tablatures carry a layout clock. Their notes still play, but
+    # technical page dividers provide no evidence for tempo, meter or downbeats.
+    return (notes, [], []) if tab.get("unmetered") else (notes, bars, meters)
 
 
 def interval_accuracy(ref, pred, duration, key=lambda value, app: value):
@@ -281,9 +283,16 @@ def gesture_recall(reference, prediction, labels):
     return hits / max(1, len(truth))
 
 
+def prediction(tab, raw):
+    """Legacy imports stored an 80 BPM fallback without an unmetered flag."""
+    if not tab or tab.get("grid") or raw.get("tempo") is not None:
+        return tab
+    return {**tab, "unmetered": True}
+
+
 def compute(key, ds, raw, score, ref):
     dur = raw["duration"]
-    tab = score["tab"]
+    tab = prediction(score.get("tab"), raw)
     native = [(n["start"], n["end"], n["midi"]) for n in raw.get("noteEvents", [])]
     pred, bars, meters = to_music(tab, dur)
     truth = ref["notes"]
@@ -316,7 +325,7 @@ def compute(key, ds, raw, score, ref):
     if "tempo" in ref:
         d["reference_tempo"] = ref["tempo"]
         d["native_tempo"] = raw.get("tempo")
-        d["tab_tempo"] = tab.get("tempo") if tab else None
+        d["tab_tempo"] = tab.get("tempo") if tab and not tab.get("unmetered") else None
         for source in ["native", "tab"]:
             d[source + "_tempo_ok"] = int(
                 abs((d[source + "_tempo"] or 0) / ref["tempo"] - 1) <= 0.02
@@ -325,7 +334,7 @@ def compute(key, ds, raw, score, ref):
         for name, s in [("native", raw), ("app", score)]:
             d[name + "_chord_accuracy"] = interval_accuracy(
                 ref["chords"],
-                [(x["start"], x["end"], x["chord"]) for x in s["segments"]],
+                [(x["start"], x["end"], x["chord"]) for x in s.get("segments", [])],
                 dur,
                 chord_key,
             )
@@ -411,9 +420,22 @@ def main():
             "id": key,
             "title": meta.get(key, {}).get("title", key),
         }
-        d, slices = compute(
-            key, ds, json.loads(file.read_bytes()), json.loads(score.read_bytes()), ref
-        )
+        # A missing result never removes a labelled file from the full run.
+        if file.exists():
+            raw = json.loads(file.read_bytes())
+        else:
+            folder = {
+                "GuitarSet": "gset",
+                "GAPS": "gaps",
+                "EGSet12": "electric",
+                "synth": "synth",
+            }[ds]
+            raw = {"duration": (Path(folder) / (key + ".pcm")).stat().st_size / 32000}
+            info["missing_native"] = 1
+        inferred = json.loads(score.read_bytes()) if score.exists() else {}
+        if not score.exists():
+            info["missing_score"] = 1
+        d, slices = compute(key, ds, raw, inferred, ref)
         rows.append({**info, **d})
         parts.extend({**info, **part} for part in slices)
     write(out / (args.split + ".csv"), rows)

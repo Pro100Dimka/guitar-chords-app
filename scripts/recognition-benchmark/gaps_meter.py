@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from evaluate import interval_accuracy, to_music, write
+from evaluate import interval_accuracy, prediction, to_music, write
 from fetch_public import retrieve
 
 SUPPORTED = {(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)}
@@ -55,7 +55,11 @@ def check(row, archive, output):
     sync = json.loads(times)
     first = max(0, sync[0][1])
     end = min(duration, sync[-1][1])
-    tab = json.loads((output / "scores" / (key + ".json")).read_text())["tab"]
+    source = output / "raw" / (key + ".json")
+    result = output / "scores" / (key + ".json")
+    raw = json.loads(source.read_bytes()) if source.exists() else {}
+    score = json.loads(result.read_bytes()) if result.exists() else {}
+    tab = prediction(score.get("tab"), raw)
     _, _, meters = to_music(tab, duration)
     return {
         **result,

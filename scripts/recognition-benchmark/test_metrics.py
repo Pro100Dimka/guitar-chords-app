@@ -2,7 +2,14 @@
 
 import unittest
 
-from evaluate import chord_key, gesture_recall, interval_accuracy, note_stats, to_music
+from evaluate import (
+    compute,
+    chord_key,
+    gesture_recall,
+    interval_accuracy,
+    note_stats,
+    to_music,
+)
 
 
 class TestMetrics(unittest.TestCase):
@@ -64,6 +71,46 @@ class TestMetrics(unittest.TestCase):
         self.assertAlmostEqual(notes[0][1], 1.075)
         self.assertEqual(notes[0][2:5], [47, 1, 0.52])
         self.assertEqual(bars, [0.8])
+
+    def test_no_tempo_cannot_earn_a_correct_default(self):
+        for tempo, flag in [(60, True), (80, False)]:
+            tab = {
+                "tempo": tempo,
+                "beatsPerBar": 4,
+                "unmetered": flag,
+                "notes": [{"string": 0, "fret": 2, "tick": 0}],
+            }
+            d, _ = compute(
+                "",
+                "",
+                {"duration": 2},
+                {"tab": tab},
+                {"bars": [0], "meter": [4, 4], "tempo": tempo, "notes": [(0, 1, 42)]},
+            )
+            self.assertEqual(d["tab_matches"], 1)
+            self.assertEqual(d["tab_bars"], 0)
+            self.assertEqual(d["bar_f1"], 0)
+            self.assertEqual(d["tab_tempo_ok"], 0)
+            self.assertEqual(d["meter_accuracy"], 0)
+
+    def test_missed_result_and_tempo_octaves(self):
+        ref = {
+            "notes": [(0, 1, 50)],
+            "tempo": 90,
+            "meter": [4, 4],
+            "chords": [(0, 2, "E:maj")],
+        }
+        for tempo in [None, 45, 180]:
+            tab = {"tempo": tempo, "notes": [], "beatsPerBar": 3} if tempo else None
+            d, _ = compute("", "", {"duration": 2, "tempo": tempo}, {"tab": tab}, ref)
+            for key in (
+                "tab_tempo_ok",
+                "native_tempo_ok",
+                "app_chord_accuracy",
+                "meter_accuracy",
+                "tab_recall",
+            ):
+                self.assertEqual(d[key], 0)
 
     def test_attack_diagnostic(self):
         truth = [(0, 0.2, 50, 0.5, 0), (0.01, 0.2, 57, 0.5, 0), (0.5, 0.72, 54, 0.5, 0)]
