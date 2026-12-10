@@ -3,7 +3,11 @@ import {
   recordedGuitarTablature,
   recordedGuitarScore
 } from "../src/components/recorded-guitar-tablature";
-import { TAB_METERS, tabNoteEnd, tablatureLength } from "../src/components/tablature";
+import {
+  TAB_METERS,
+  tabNoteEnd,
+  tablatureLength
+} from "../src/components/tablature";
 import { tabBarCoverage } from "../src/screens/play/tablature-editor";
 import { audioTime } from "../src/components/score-grid";
 
