@@ -23,7 +23,7 @@ def fragment(x):
 def pair(bank, voices):
     stems, _ = scene()
     pan = rng.uniform(-.95, .95, (6, 1))
-    pan[:3] *= rng.choice([.01, .1, .4, 1.], p=[.43, .32, .15, .1])
+    pan[:3] *= rng.choice([.01, .1, .4, 1.], p=[.32, .23, .15, .3])
     if rng.random() < .78:
         stems[3] = fragment(bank[rng.integers(len(bank))]) * rng.uniform(.09, .42)
     if rng.random() < .62:
@@ -43,6 +43,8 @@ def pair(bank, voices):
         if rng.random() < .52:
             delay = rng.integers(12, 1410)
             side[k, delay:] += stems[k, :-delay] * rng.uniform(-.28, .28)
+    if rng.random() < .23:
+        side.fill(0.)
     return np.stack((stems, side))
 
 
@@ -107,7 +109,7 @@ def main(gset, archive):
         assert checksum(file) == r['pcm_sha256']
         return np.fromfile(file,'<i2')
     bank = [load(r) for r in takes[::3]]
-    x, y = (np.concatenate(a) for a in zip(*(sample(bank, voices) for _ in range(360))))
+    x, y = (np.concatenate(a) for a in zip(*(sample(bank, voices) for _ in range(480))))
     del bank, voices
     # Adam on soft ideal power-ratio masks. Hold the final scenes out of the optimizer.
     w = [rng.normal(0, (1.5/n)**.5, (n+1,m)).astype('f') for n,m in [(32,32),(32,16),(16,6)]]

@@ -34,6 +34,8 @@ pub(super) struct Spatial {
     // Forget old instrumentation over a phrase, not at PCM packet boundaries.
     competition: f32,
     width: f32,
+    side_voice: f32,
+    side_slope: f32,
     projected: [f32; BINS],
     retained: [f32; BINS],
 }
@@ -43,6 +45,8 @@ impl Default for Spatial {
         Self {
             competition: 0.,
             width: 0.,
+            side_voice: 0.,
+            side_slope: 0.,
             projected: [0.; BINS],
             retained: [1.; BINS],
         }
@@ -86,12 +90,17 @@ impl Spatial {
             .sqrt()
             / peak;
         if width < 0.0001 {
+            follow(&mut self.side_voice, 0., 0.1, 0.1);
             follow(&mut self.width, 0., 0.2, 0.12);
             follow(&mut self.competition, 0., 0.2, 0.12);
             return;
         }
         let bands = [(1, 5), (5, 16), (16, 60), (60, 150), (150, 512)]
             .map(|(lo, hi)| a[lo..hi].iter().copied().fold(0., f32::max));
+        let mut voice_energy = 0.;
+        let mut side_energy = 0.;
+        let mut ms = 0.;
+        let mut ss = 0.;
         let mut mass = [0f32; 6];
         let mut guitar_side = 0.;
         let mut total = 0.;
@@ -143,6 +152,20 @@ impl Spatial {
                 x[30] = acceleration(frames[R - 1].mid[k], mid, frames[R + 1].mid[k], floor);
                 x[31] = acceleration(frames[R - 1].side[k], side, frames[R + 1].side[k], floor);
                 p = estimate(&x);
+                // Remove the stereo prior and re-evaluate the strongest lateral
+                // partials as mono. A lateral singer reverses the usual mix.
+                if (5..210).contains(&k) && w > 0.15 && side.norm() > peak * width * 0.08 {
+                    x[4..10].fill(0.);
+                    x[30] = x[31];
+                    x[31] = 0.;
+                    let independent = estimate(&x);
+                    let energy = side.norm_sqr();
+                    voice_energy += energy * (independent[VOCAL] + 0.35 * independent[OTHER]);
+                    side_energy += energy;
+                    let confidence = independent[VOCAL] + p[VOCAL] + 0.2 * independent[OTHER];
+                    ms += confidence * (mid * side.conj()).re;
+                    ss += confidence * energy;
+                }
                 // Preserve the original stiff-string evidence on central keys.
                 if est[k][KEYS] > 0.7 && w < 0.08 {
                     let delta = p[GUITAR] * est[k][KEYS];
@@ -181,6 +204,15 @@ impl Spatial {
         follow(&mut self.width, wide, 0.12, 0.055);
         let presence = ((self.width - 0.045) / 0.19).clamp(0., 1.);
         let density = ((self.competition - 0.09) / 0.38).clamp(0., 1.);
+        let lateral_voice = voice_energy / side_energy.max(1.);
+        follow(&mut self.side_voice, lateral_voice, 0.08, 0.028);
+        // Scalar least-squares prediction of the shared interference. Limit
+        // the inverse for narrow images and never project a near-mono field.
+        if ss > 0. {
+            follow(&mut self.side_slope, (ms / ss).clamp(-3., 3.), 0.09, 0.09);
+        }
+        let reject = ((self.side_voice - 0.32) / 0.31).clamp(0., 1.)
+            * ((self.side_slope.abs() - 0.45) / 0.4).clamp(0., 1.);
         let steering = (left_power - right_power) / (left_power + right_power + 1.);
         for k in 0..BINS {
             let p = est[k];
@@ -215,9 +247,11 @@ impl Spatial {
                 + aligned * (self.projected[k] / self.width.max(0.36));
             let limit = a[k] * 1.6;
             let candidate = reference * (limit / reference.norm().max(limit).max(1e-8)).min(1.);
-            let selected = candidate * self.retained[k];
+            let clean = mid - side * self.side_slope;
+            let mask = self.retained[k].sqrt();
+            let selected = candidate * mask * (1. - reject) + clean * reject;
             let active = if neural {
-                density.max(presence)
+                density.max(presence).max(reject)
             } else {
                 presence
             };
