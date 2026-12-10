@@ -411,10 +411,17 @@ export function writeMeasures(
 export function resolveStringVoices(notes: TabNote[], clock: ScoreClock) {
   const next: (TabNote | undefined)[] = [];
   const end = barStart(clock, clock.grid.length);
+  const handLimit = Array<number>(25).fill(end);
   for (let i = notes.length - 1; i >= 0; i--) {
     const note = notes[i],
       following = next[note.string];
     next[note.string] = note;
+    // A restoration to the next attack on this string must not undo a
+    // release forced by a position shift on another string.
+    if (note.fret > 0) {
+      for (let fret = 1; fret < handLimit.length; fret++)
+        if (Math.abs(note.fret - fret) > 5) handLimit[fret] = note.tick;
+    }
     if (note.attackSeconds === undefined || note.soundingSeconds === undefined)
       continue;
     const available = (following?.tick ?? end) - note.tick;
@@ -423,6 +430,7 @@ export function resolveStringVoices(notes: TabNote[], clock: ScoreClock) {
     const delta = audioTime(clock, note.tick + available) - observedEnd;
     if (
       following &&
+      following.tick <= handLimit[note.fret] &&
       available > 0 &&
       Math.abs(delta) <= Math.min(0.045, note.soundingSeconds * 0.2) &&
       lengths.some((n) => Math.abs(n - available) < 0.002) &&

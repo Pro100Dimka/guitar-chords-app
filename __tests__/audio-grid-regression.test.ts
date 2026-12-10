@@ -1,3 +1,4 @@
+import { resolveStringVoices } from "../src/components/transcription-grid";
 import {
   recordedGuitarTablature,
   recordedGuitarScore
@@ -252,4 +253,51 @@ test("polyphony keeps an independent bass release across a change in local pulse
   expect(
     result.notes.filter((n) => n.attackSeconds !== undefined)
   ).toHaveLength(3);
+});
+
+test("rounding a string release cannot reopen an incompatible fretted position", () => {
+  const notes = [
+    {
+      string: 0,
+      fret: 1,
+      tick: 0,
+      duration: 21,
+      attackSeconds: 0,
+      soundingSeconds: 0.5
+    },
+    {
+      string: 2,
+      fret: 9,
+      tick: 21,
+      duration: 3,
+      attackSeconds: 0.44,
+      soundingSeconds: 0.055
+    },
+    {
+      string: 0,
+      fret: 1,
+      tick: 24,
+      duration: 12,
+      attackSeconds: 0.5,
+      soundingSeconds: 0.25
+    }
+  ];
+  resolveStringVoices(notes, {
+    tempo: 120,
+    beatsPerBar: 4,
+    grid: [
+      { tick: 0, numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] }
+    ]
+  });
+  expect(notes[0].duration).toBe(21);
+  expect(notes[0].soundingSeconds).toBe(0.5);
+  notes[0].fret = 0;
+  resolveStringVoices(notes, {
+    tempo: 120,
+    beatsPerBar: 4,
+    grid: [
+      { tick: 0, numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] }
+    ]
+  });
+  expect(notes[0].duration).toBe(24);
 });
