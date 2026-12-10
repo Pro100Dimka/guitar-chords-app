@@ -67,3 +67,10 @@ test.each([30, 225, 300])(
     ).toBeUndefined();
   }
 );
+
+test("silent padding after the final grid edge keeps the measured pattern windows", () => {
+  const { raw, duration } = fixture(225, 188);
+  expect(inferSongAccompaniment(raw, duration + 8)).toEqual(
+    inferSongAccompaniment(raw, duration)
+  );
+});

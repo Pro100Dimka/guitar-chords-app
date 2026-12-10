@@ -1041,9 +1041,9 @@ type AnalysisWindow = {
 // Keep the pickup with the opening phrase. Each later change of meter or
 // sustained tempo starts a fresh window. Measure the local quarter pulse
 // from the complete grid even when the file cuts off during the final bar.
-function measuredWindows(value: unknown, duration: number) {
+function measuredWindows(value: unknown, duration: number, lastAttack: number) {
   const grid = object(value) && readGrid(value.bars, TAB_MAX_BARS);
-  if (!grid || grid.at(-1)!.beats.at(-1)! < duration - 0.001) return;
+  if (!grid || grid.at(-1)!.beats.at(-1)! <= lastAttack) return;
   const bars = grid.filter((bar) => bar.beats[0] < duration);
   if (!bars.length) return;
   const windows: AnalysisWindow[] = [];
@@ -1101,10 +1101,14 @@ function* accompanimentWork(
   )
     return;
   const tempo = value.tempo;
-  const measured = measuredWindows(value.rhythmGrid, duration);
-  if (!measured && (duration < 8 || tempo < 40 || tempo > 200)) return;
   const attacks = attacksFrom(value, duration);
   if (attacks.length < 8) return;
+  const measured = measuredWindows(
+    value.rhythmGrid,
+    duration,
+    attacks.at(-1)!.time
+  );
+  if (!measured && (duration < 8 || tempo < 40 || tempo > 200)) return;
   const ranges: AnalysisWindow[] = measured ?? [];
   if (!measured) {
     // Preserve the windowing and half-window recovery of older analyses.

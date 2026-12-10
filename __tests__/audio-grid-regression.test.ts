@@ -301,3 +301,51 @@ test("rounding a string release cannot reopen an incompatible fretted position",
   });
   expect(notes[0].duration).toBe(24);
 });
+
+test("preserves a native 9/8 grid when the recording ends in silence", () => {
+  const raw = {
+    tempo: 120,
+    rhythmGrid: {
+      bars: [
+        {
+          numerator: 9,
+          denominator: 8,
+          beats: Array.from({ length: 10 }, (_, i) => 0.75 + i / 4)
+        }
+      ]
+    },
+    noteEventsVersion: 1,
+    noteEvents: Array.from({ length: 9 }, (_, i) =>
+      event(0.75 + i / 4, 0.98 + i / 4)
+    )
+  };
+  const clean = recordedGuitarTablature(raw, 3)!;
+  expect(clean).toMatchObject({
+    barCount: 1,
+    audioOffset: 0.75,
+    beatsPerBar: 9,
+    beatUnit: 8
+  });
+  expect(recordedGuitarTablature(raw, 11)).toEqual(clean);
+  expect(tabBarCoverage(clean, 0).covered).toBe(108);
+});
+
+test.each([event(3.9, 5.1), event(4.2, 5.9)])(
+  "an incomplete grid cannot discard a late attack or a sustained tail",
+  (last) => {
+    const tab = recordedGuitarTablature(
+      {
+        tempo: 120,
+        rhythmGrid: { bars },
+        noteEventsVersion: 1,
+        noteEvents: [event(1, 1.2), last]
+      },
+      6
+    )!;
+    expect(tab.grid).toBeUndefined();
+    expect(audioTime(tab, tabNoteEnd(tab, tab.notes.at(-1)!))).toBeCloseTo(
+      last.end,
+      3
+    );
+  }
+);

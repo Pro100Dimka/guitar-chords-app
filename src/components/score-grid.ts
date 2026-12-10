@@ -32,7 +32,11 @@ export function readGrid(
     const { numerator, denominator, beats, pickup, incomplete } = row;
     if (
       !(
-        denominator === 4 ? [2, 3, 4, 5] : denominator === 8 ? [6, 7, 12] : []
+        denominator === 4
+          ? [2, 3, 4, 5]
+          : denominator === 8
+            ? [6, 7, 9, 12]
+            : []
       ).includes(numerator) ||
       (pickup !== undefined && (pickup !== true || grid.length !== 0)) ||
       (incomplete !== undefined &&

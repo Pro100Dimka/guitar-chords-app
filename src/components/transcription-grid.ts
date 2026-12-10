@@ -127,11 +127,16 @@ export function transcriptionClock(
     rhythm && typeof rhythm === "object" && "bars" in rhythm
       ? readGrid(rhythm.bars, TAB_MAX_BARS)
       : undefined;
+  // The tracker may omit silent file padding. Reject an early cutoff
+  // only when the measured part actually continues beyond the grid.
+  const edge = bars?.at(-1)?.beats.at(-1);
   const pulse =
     bars &&
     bpm &&
     bars[0].beats[0] < duration &&
-    bars.at(-1)!.beats.at(-1)! >= duration - Math.min(0.15, 6 / bpm)
+    edge !== undefined &&
+    (edge >= duration ||
+      notes.every(({ start, end }) => start < edge && end <= edge + 0.15))
       ? { grid: bars, tempo: bpm }
       : regularPulse(notes, duration, bpm);
   if (!pulse) return;
