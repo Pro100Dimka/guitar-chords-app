@@ -371,13 +371,15 @@ export class TablatureTransport {
     this.preparedWindow = undefined;
     this.countInClock = undefined;
     stopMetronomeSounds(this.metronomeVoice);
+    // Only active or recently scheduled voices need a native stop. Iterating
+    // every theoretical slot is O(track count) bridge calls even for silence.
+    const sounding = new Set([0, 1, 2, 3, 4, 5]);
+    for (const string of this.gates.keys()) sounding.add(string);
+    for (const note of this.queued.keys()) sounding.add(note.string);
     this.cancelScoreQueue();
     this.clearGates();
     if (["playing", "preparing", "countingIn"].includes(this.state.status)) {
-      const slots = this.state.tab.tracks?.length
-        ? this.state.tab.tracks.length * 6 + 7
-        : 6;
-      for (let string = 0; string < slots; string++)
+      for (const string of sounding)
         if (string !== TAB_METRONOME_SLOT)
           performanceAudio.stopGuitarString(string);
       this.onNotes([]);

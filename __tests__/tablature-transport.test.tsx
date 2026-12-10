@@ -2609,3 +2609,27 @@ test.each([false, true])(
     }
   }
 );
+
+
+test("stopping a sparse arrangement does not visit every empty part's six slots", async () => {
+  const blank = emptyTablature();
+  transport.replaceTab({
+    ...blank,
+    notes: [],
+    tracks: Array.from({ length: 120 }, (_, index) => ({
+      ...blank,
+      notes: index === 119
+        ? [{ string: 0, fret: 0, tick: 0, duration: 24 }]
+        : []
+    }))
+  });
+  await transport.play();
+  expect(performanceAudio.guitarString).toHaveBeenCalledWith(
+    expect.any(String),
+    721
+  );
+  jest.mocked(performanceAudio.stopGuitarString).mockClear();
+  transport.pause();
+  expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(721);
+  expect(performanceAudio.stopGuitarString).toHaveBeenCalledTimes(7);
+});
