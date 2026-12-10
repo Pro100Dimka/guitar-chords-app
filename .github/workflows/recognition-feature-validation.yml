@@ -28,6 +28,10 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Install pinned dependencies
         run: npm ci
       - name: Typecheck
@@ -42,6 +46,17 @@ jobs:
           __tests__/tablature-transport.test.tsx
           __tests__/tablature-panel.test.tsx
           __tests__/guitar-tuning.test.ts
+      - name: Kotlin mixer and React Native bridge regression suite
+        run: |
+          KOTLIN_BIN=$(readlink -f "$(command -v kotlinc)")
+          pwsh ./test-native.ps1 -KotlinLib "$(dirname "$KOTLIN_BIN")/../lib" -OutputDirectory "$RUNNER_TEMP/freetune-native-checks"
+      - name: Parse iOS Swift audio source when the host has Swift
+        run: |
+          if command -v swiftc >/dev/null; then
+            swiftc -frontend -parse ios/PerformanceAudio.swift
+          else
+            echo 'Swift unavailable on this runner; iOS compilation not validated'
+          fi
 
   native-note-detector:
     runs-on: ubuntu-latest
