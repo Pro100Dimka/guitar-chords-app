@@ -1541,9 +1541,16 @@ fn trim_notes_at_silence(notes: &mut NoteEvents, envelope: &[f32]) {
                 // a confirmed new pluck at the first audible sample AFTER the
                 // gap. Keep residual activity for diagnostics, not a fake onset.
                 if note.start < end {
+                    // Model-onset timestamps can lead the real waveform by a
+                    // frame. Keep independently detected attacks in the final
+                    // 30ms before audio resumes; do not claim earlier attacks
+                    // anywhere in a demonstrably silent block.
+                    let too_early = end - note.start > 0.030;
                     note.start = end;
-                    note.onset_evidence = 0.0;
-                    note.onset_rise_evidence = 0.0;
+                    if too_early {
+                        note.onset_evidence = 0.0;
+                        note.onset_rise_evidence = 0.0;
+                    }
                 }
                 index += 1;
             }
@@ -1606,6 +1613,30 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
     assert_eq!(notes.events[1].onset_rise_evidence, 0.0);
     assert_eq!(notes.events[2].end, 0.51);
     assert_eq!(notes.coverage_end, 0.512);
+}
+
+#[cfg(test)]
+#[test]
+fn model_onset_just_before_audio_resumes_keeps_its_independent_attack() {
+    let mut notes = NoteEvents {
+        events: vec![note_events::NoteEvent {
+            start: 0.273,
+            end: 0.48,
+            midi: 52,
+            note_evidence: 0.8,
+            onset_evidence: 0.86,
+            onset_rise_evidence: 0.0,
+            offset_fall_evidence: 0.0,
+        }],
+        truncated: false,
+        coverage_end: 0.512,
+    };
+    let mut envelope = [0.0_f32; 32];
+    envelope[18..].fill(0.02);
+    trim_notes_at_silence(&mut notes, &envelope);
+    assert_eq!(notes.events.len(), 1);
+    assert!((notes.events[0].start - 0.288).abs() < 1e-9);
+    assert_eq!(notes.events[0].onset_evidence, 0.86);
 }
 
 #[cfg(test)]
