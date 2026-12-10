@@ -2,6 +2,12 @@
 
 The model and audio are supplied locally. No labels, MIDI, metadata lookup or
 network access participate in waveform estimation. See SEPARATION.md.
+
+For a smaller CPU run add --low-memory --threads 1. This changes the model
+context to 3.8 seconds, so treat it as a separate experiment. Staging uses
+temporary storage in the output directory (three stereo float32 streams).
+Measure one recording per process for independent Linux peak RSS figures.
+Timing includes decode, inference and encoding, but excludes model loading.
 """
 
 import argparse
@@ -9,6 +15,7 @@ import hashlib
 import json
 import resource
 import subprocess
+import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -126,6 +133,150 @@ def run(model, path, out, mp3):
     print(json.dumps(profile, ensure_ascii=False), flush=True)
 
 
+@torch.inference_mode()
+def stream_predictions(model, mix):
+    """Emit finalized overlap-add blocks in time order, retaining just one window.
+
+    The low-memory experiment pads raw stereo before applying the single
+    recording-wide offset/scale. Never renormalize individual windows.
+    """
+    n = mix.shape[-1]
+    size = int(model.segment * model.samplerate)
+    if n == 0 or size < 2:
+        raise ValueError("Audio and prediction windows must be nonempty")
+    ref = mix.mean(0)
+    bias = ref.mean()
+    scale = ref.std(unbiased=n > 1).clamp(min=1e-6)
+    del ref
+    indices = [model.sources.index(name) for name in ("vocals", "guitar")]
+    ramp = torch.arange(1, size + 1).float()
+    weights = torch.minimum(ramp, ramp.flip(0)) / size
+    summed = torch.zeros((2, 2, size))
+    total = torch.zeros(size)
+    starts = windows(n, size)
+    written = 0
+    for i, start in enumerate(starts):
+        count = min(size, n - start)
+        left = (size - count) // 2
+        crop = slice(left, left + count)
+        frame = TensorChunk(mix[None], start, count).padded(size)
+        stems = model((frame - bias) / scale)[0, indices, :, crop]
+        summed[..., :count] += stems * weights[crop]
+        total[:count] += weights[crop]
+        # The next stride can shrink near the end. Only retire the prefix
+        # that will never receive a contribution from another window.
+        length = starts[i + 1] - start if i + 1 < len(starts) else count
+        if start != written or length <= 0 or total[:length].min() <= 0:
+            raise RuntimeError("Incomplete overlap-add coverage")
+        block = summed[..., :length] * (scale / total[:length])
+        block[0] = mix[:, start : start + length] - block[0]
+        if not block.isfinite().all():
+            raise RuntimeError("Invalid source estimate")
+        yield block
+        written += length
+        if written < n:
+            summed = torch.roll(summed, -length, -1)
+            summed[..., size - length :] = 0
+            total = torch.roll(total, -length)
+            total[size - length :] = 0
+    if written != n:
+        raise RuntimeError("Source duration changed")
+
+
+def run_low_memory(model, path, out, mp3):
+    """Disk-backed stereo input and projections, timed from decode to final files."""
+    start = time.monotonic()
+    cpu_start = time.process_time()
+    source = MONO if path.suffix.lower() == ".pcm" else []
+    if source and path.stat().st_size % 2:
+        raise ValueError("Odd number of bytes in mono s16le file")
+    original = path.stat().st_size // 2 if source else None
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        work = Path(tmp)
+        decoded = work / "input.f32"
+        subprocess.run(
+            FFMPEG + source + ["-i", str(path)] + STEREO + [str(decoded)], check=True
+        )
+        if not decoded.stat().st_size or decoded.stat().st_size % 8:
+            raise ValueError(f"Empty or incomplete stereo input: {path}")
+        mix = torch.from_numpy(
+            np.memmap(decoded, mode="c", dtype="<f4").reshape(-1, 2).T
+        )
+        frames = mix.shape[-1]
+        labels = ("instrumental", "guitar")
+        paths = [work / f"{label}.f32" for label in labels]
+        peaks = [0.0, 0.0]
+        blocks = 0
+        inference_start = time.monotonic()
+        with paths[0].open("wb") as instrumental, paths[1].open("wb") as guitar:
+            for block in stream_predictions(model, mix):
+                blocks += 1
+                for i, dest in enumerate((instrumental, guitar)):
+                    peaks[i] = max(peaks[i], block[i].abs().max().item())
+                    waveform = block[i].T.contiguous().numpy()
+                    waveform.astype("<f4", copy=False).tofile(dest)
+        del mix
+        duration = frames / model.samplerate
+        profile = {
+            "id": path.stem,
+            "low_memory": True,
+            "seconds": duration,
+            "segment_seconds": float(model.segment),
+            "threads": torch.get_num_threads(),
+            "input_stereo_frames": frames,
+            "windows": blocks,
+            "separation_and_spool_elapsed": time.monotonic() - inference_start,
+        }
+        for label, scratch, peak in zip(labels, paths, peaks):
+            if scratch.stat().st_size != frames * 8:
+                raise RuntimeError(f"Incomplete stereo projection: {label}")
+            prefix = f"{path.stem}-{label}"
+            # The same file-wide attenuation feeds both encoders, including
+            # windows before the loudest peak. No MP3 round trip for analysis.
+            gain = 1 / max(1, peak / 0.99)
+            volume = f"volume={gain}"
+            listen = (
+                [
+                    "-af", volume,
+                    "-c:a", "libmp3lame",
+                    "-b:a", "192k",
+                    str(out / f"{prefix}.mp3"),
+                ]
+                if mp3
+                else []
+            )
+            pcm = out / f"{prefix}.pcm"
+            filters = volume
+            if original:
+                filters += f",aresample=16000,atrim=end_sample={original}"
+            subprocess.run(
+                FFMPEG
+                + STEREO
+                + ["-i", str(scratch)]
+                + listen
+                + ["-af", filters]
+                + MONO
+                + [str(pcm)],
+                check=True,
+            )
+            written = pcm.stat().st_size // 2
+            if (original and written != original) or abs(written - duration * 16000) > 1:
+                raise RuntimeError(f"Output duration changed: {prefix}")
+            profile[label + "_gain"] = gain
+            profile[label + "_pcm_frames"] = written
+    profile["elapsed"] = time.monotonic() - start
+    profile["process_cpu_seconds_excluding_ffmpeg"] = time.process_time() - cpu_start
+    # Real-time factor is wall time per input second, not per overlap-add
+    # frame or MP3 channel. Peak RSS is a process high-water mark on Linux.
+    profile["real_time_factor"] = profile["elapsed"] / duration
+    profile["audio_seconds_per_wall_second"] = duration / profile["elapsed"]
+    profile["process_peak_mib"] = (
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    )
+    print(json.dumps(profile, ensure_ascii=False), flush=True)
+    return profile
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
@@ -133,6 +284,10 @@ def main():
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--mp3", action="store_true")
     parser.add_argument("--threads", type=int, default=3)
+    parser.add_argument(
+        "--low-memory", action="store_true",
+        help="Use 3.8 s context and disk-backed overlap-add instead of the reference path",
+    )
     args = parser.parse_args()
     if len({p.stem for p in args.inputs}) != len(args.inputs):
         parser.error("Use distinct input stems")
@@ -141,9 +296,14 @@ def main():
     torch.set_num_threads(args.threads)
     torch.set_num_interop_threads(1)
     model = load(args.checkpoint)
+    runner = run
+    if args.low_memory:
+        model.use_train_segment = False
+        model.segment = 3.8
+        runner = run_low_memory
     args.out.mkdir(parents=True, exist_ok=False)
     for path in args.inputs:
-        run(model, path, args.out, args.mp3)
+        runner(model, path, args.out, args.mp3)
 
 
 if __name__ == "__main__":
