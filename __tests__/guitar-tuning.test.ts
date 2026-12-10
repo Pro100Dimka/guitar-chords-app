@@ -101,6 +101,34 @@ test("each isolated guitar uses its own tuning on the shared grid", () => {
   expect(score.tracks?.[0].capo).toBe(3);
 });
 
+test("a measured solo can move up the neck and retain the same shape after retuning", () => {
+  const pitches = [58, 60, 62, 64, 65, 67, 65, 64, 62, 60, 58, 57];
+  const render = (shift: number) => {
+    const input = {
+      ...clock,
+      noteEventsVersion: 1,
+      noteEvents: pitches.map((midi, i) => ({
+        midi: midi + shift,
+        start: i * 0.25,
+        end: i * 0.25 + 0.22,
+        noteEvidence: 0.9,
+        onsetEvidence: 0.97
+      })),
+      tuning: TAB_TUNING.map((n) => n + Math.min(0, shift)),
+      capo: Math.max(0, shift)
+    };
+    const score = recordedGuitarScore(input, 12, [])!;
+    expect(score.notes.map((n) => score.tuning![n.string] + n.fret)).toEqual(
+      pitches.map((p) => p + shift)
+    );
+    return score.notes.map(({ string, fret }) => ({ string, fret }));
+  };
+  const solo = render(0);
+  expect(solo.some(({ fret }) => fret >= 5)).toBe(true);
+  expect(render(-2)).toEqual(solo);
+  expect(render(3)).toEqual(solo);
+});
+
 test("a single grip, a narrow phrase and a contradictory low note do not imply a capo", () => {
   const shifted = TAB_TUNING.map((m) => m + 3);
   for (const grips of [

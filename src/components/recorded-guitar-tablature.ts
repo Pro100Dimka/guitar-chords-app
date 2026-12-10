@@ -297,11 +297,15 @@ export function recordedGuitarTablature(
       inferred?.tuning ?? (specified ?? TAB_TUNING).map((p) => p + capo);
     const notes: TabNote[] = [],
       active: (TabNote | undefined)[] = [];
-    const groups = quantizeAttacks(
-      inferred ? events.filter(inferred.playable) : events,
-      clock
-    );
+    const playable = inferred ? events.filter(inferred.playable) : events;
+    assignMelodyPositions(playable, tuning, 24 - capo);
+    const groups = quantizeAttacks(playable, clock);
     for (const [index, { tick, attack }] of groups.entries()) {
+      // A collapsed pickup or tail is a joint assignment even when the
+      // detector initially reported several isolated melody attacks.
+      if (attack.length > 1)
+        for (const note of attack)
+          if (note.string !== undefined) delete note.string;
       const choices = placeTabAttack(attack, tick, active, tuning, 24 - capo);
       releaseForPosition(choices, active, tick);
       markAttack(choices, groups, index, tuning);
@@ -967,7 +971,12 @@ function recordedRests(
   return rests;
 }
 
-function assignMelodyPositions(events: DetectedPitch[]) {
+function assignMelodyPositions(
+  events: DetectedPitch[],
+  tuning?: readonly number[],
+  maxFret = 24
+) {
+  const openStrings = tuning ?? TAB_TUNING;
   type Position = {
     string: number;
     fret: number;
@@ -976,6 +985,16 @@ function assignMelodyPositions(events: DetectedPitch[]) {
   };
   const isSingle = (index: number) => {
     const note = events[index];
+    // Sequential attacks are not necessarily a melody. If the preceding
+    // two strings are still sounding, let the polyphonic solver assign this
+    // gesture instead of prematurely cutting an arpeggio to one voice.
+    if (
+      tuning &&
+      index >= 2 &&
+      events[index - 2].end > note.start + 0.05 &&
+      events[index - 1].end > note.start + 0.05
+    )
+      return false;
     return (
       note.string === undefined &&
       [events[index - 1], events[index + 1]].every(
@@ -1002,12 +1021,12 @@ function assignMelodyPositions(events: DetectedPitch[]) {
         // always pulling the phrase back toward the lowest available fret.
         const preferredFret = Math.max(
           2,
-          Math.min(7, (note.midi - TAB_TUNING[1]) / 3)
+          Math.min(7, (note.midi - openStrings[1]) / 3)
         );
         const options: Position[] = [];
-        TAB_TUNING.forEach((open, string) => {
+        openStrings.forEach((open, string) => {
           const fret = note.midi - open;
-          if (fret < 0 || fret > 24) return;
+          if (fret < 0 || fret > maxFret) return;
           const positionCost =
             (fret === 0 ? 0.5 : Math.abs(fret - preferredFret) * 0.28) +
             Math.max(0, fret - 15) * 0.4;
