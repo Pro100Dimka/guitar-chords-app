@@ -286,7 +286,7 @@ export function recordedGuitarTablature(
       raw.capo >= 0 &&
       raw.capo <= 12
         ? raw.capo
-        : inferred?.capo ?? 0;
+        : (inferred?.capo ?? 0);
     const specified =
       Array.isArray(raw.tuning) &&
       raw.tuning.length === 6 &&
