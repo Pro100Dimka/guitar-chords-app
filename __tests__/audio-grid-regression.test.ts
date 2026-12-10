@@ -3,7 +3,7 @@ import {
   recordedGuitarTablature,
   recordedGuitarScore
 } from "../src/components/recorded-guitar-tablature";
-import { tabNoteEnd, tablatureLength } from "../src/components/tablature";
+import { TAB_METERS, tabNoteEnd, tablatureLength } from "../src/components/tablature";
 import { tabBarCoverage } from "../src/screens/play/tablature-editor";
 import { audioTime } from "../src/components/score-grid";
 
@@ -328,6 +328,7 @@ test("preserves a native 9/8 grid when the recording ends in silence", () => {
   });
   expect(recordedGuitarTablature(raw, 11)).toEqual(clean);
   expect(tabBarCoverage(clean, 0).covered).toBe(108);
+  expect(TAB_METERS).toContainEqual([clean.beatsPerBar, clean.beatUnit]);
 });
 
 test.each([event(3.9, 5.1), event(4.2, 5.9)])(

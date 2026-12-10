@@ -21,6 +21,7 @@ export const TAB_METERS = [
   [5, 4],
   [6, 8],
   [7, 8],
+  [9, 8],
   [12, 8]
 ] as const;
 export const TAB_TECHNIQUES = {
