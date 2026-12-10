@@ -1,0 +1,149 @@
+import { recordedGuitarScore } from "../src/components/recorded-guitar-tablature";
+import { normalizeTablature, TAB_TUNING } from "../src/components/tablature";
+
+const shapes = [
+  [0, 0, 2, 2, 0, 0],
+  [0, 2, 2, 0, 3, 0],
+  [3, 2, 0, 0, 3, 3],
+  [null, 0, 2, 2, 0, 0],
+  [null, 3, 2, 0, 1, 0],
+  [0, 2, 2, 1, 0, 0]
+];
+
+function part(open: readonly number[], picking: boolean, grips = shapes) {
+  const noteEvents = Array.from({ length: 12 }, (_, i) =>
+    grips[i % grips.length].flatMap((fret, string) =>
+      fret === null
+        ? []
+        : [
+            {
+              midi: open[string] + fret,
+              start: i + string * (picking ? 0.125 : 0.004),
+              end: i + 0.91,
+              noteEvidence: 0.86,
+              onsetEvidence: 0.93
+            }
+          ]
+    )
+  ).flat();
+  return { duration: 12, noteEventsVersion: 1, noteEvents };
+}
+const clock = {
+  tempo: 120,
+  rhythmGrid: {
+    bars: Array.from({ length: 6 }, (_, i) => ({
+      numerator: 4,
+      denominator: 4,
+      beats: [0, 0.5, 1, 1.5, 2].map((t) => t + i * 2)
+    }))
+  }
+};
+const packet = (input: ReturnType<typeof part>) => ({
+  ...input,
+  ...clock,
+  separation: {
+    version: 1,
+    route: 3,
+    events: input.noteEvents.map(() => [4, 1, 3, 85, 4, 3, 0])
+  },
+  sourceEvidence: {
+    version: 1,
+    masks: input.noteEvents.map(() => [90, 65, 1, 1])
+  }
+});
+
+test.each([
+  [0, 0],
+  [-1, 0],
+  [-2, 0],
+  [-3, 0],
+  [-4, 0],
+  [0, 2],
+  [-1, 2],
+  [-2, 2],
+  [-3, 2],
+  [2, 0],
+  [5, 0],
+  [9, 0]
+])(
+  "infers full transposition %i and extra sixth-string drop %i from independent grips",
+  (shift, drop) => {
+    const open = TAB_TUNING.map((n, i) => n + shift - (i === 0 ? drop : 0));
+    for (const picking of [true, false]) {
+      const raw = packet(part(open, picking));
+      const before = JSON.stringify(raw);
+      const tab = recordedGuitarScore(raw, 12, [])!;
+      const saved = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+      expect(saved.tuning ?? TAB_TUNING).toEqual(open);
+      expect(saved.capo ?? 0).toBe(Math.max(0, shift));
+      expect(
+        saved.notes.filter((n) => n.attackSeconds !== undefined)
+      ).toHaveLength(raw.noteEvents.length);
+      expect(JSON.stringify(raw)).toEqual(before);
+    }
+  }
+);
+
+test("each isolated guitar uses its own tuning on the shared grid", () => {
+  const lower = TAB_TUNING.map((m) => m - 2);
+  const higher = TAB_TUNING.map((m) => m + 3);
+  const score = recordedGuitarScore(
+    {
+      ...clock,
+      guitarParts: [part(lower, true), part(higher, false)]
+    },
+    12,
+    []
+  )!;
+  expect(score.tuning).toEqual(lower);
+  expect(score.capo).toBeUndefined();
+  expect(score.tracks?.[0].tuning).toEqual(higher);
+  expect(score.tracks?.[0].capo).toBe(3);
+});
+
+test("a single grip, a narrow phrase and a contradictory low note do not imply a capo", () => {
+  const shifted = TAB_TUNING.map((m) => m + 3);
+  for (const grips of [
+    [shapes[0]],
+    shapes.map((grip) => [null, null, ...grip.slice(2)])
+  ]) {
+    expect(
+      recordedGuitarScore(packet(part(shifted, false, grips)), 12, [])!.tuning
+    ).toBeUndefined();
+  }
+  const input = part(shifted, false);
+  input.noteEvents.push({
+    ...input.noteEvents[0],
+    start: 11.91,
+    end: 12,
+    midi: 40
+  });
+  const score = recordedGuitarScore(packet(input), 12, [])!;
+  expect(score.tuning).toBeUndefined();
+  expect(score.notes.at(-1)).toMatchObject({ string: 0, fret: 0 });
+});
+
+test("guitar source confidence and explicit settings take priority over an easier fingering", () => {
+  const lower = part(
+    TAB_TUNING.map((m) => m - 3),
+    false
+  );
+  const raw = packet(lower);
+  raw.noteEvents.forEach(({ midi }, i) => {
+    if (midi < 40) raw.separation.events[i] = [0, 0, 92, 6, 0, 2, 0];
+  });
+  expect(recordedGuitarScore(raw, 12, [])!.tuning).toBeUndefined();
+  const up = packet(
+    part(
+      TAB_TUNING.map((m) => m + 4),
+      false
+    )
+  );
+  expect(recordedGuitarScore({ ...up, capo: 0 }, 12, [])!.capo).toBeUndefined();
+  expect(
+    recordedGuitarScore({ ...up, tuning: TAB_TUNING }, 12, [])!.tuning
+  ).toEqual(TAB_TUNING);
+  expect(
+    recordedGuitarScore({ ...up, sourceEvidence: undefined }, 12, [])!.tuning
+  ).toBeUndefined();
+});

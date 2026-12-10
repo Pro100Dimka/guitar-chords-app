@@ -1,3 +1,4 @@
+import { inferGuitarTuning } from "./guitar-tuning";
 import {
   guitarSourceMap,
   type GuitarSourceMap,
@@ -57,70 +58,6 @@ type DetectedPitch = {
   string?: number;
 };
 
-// Infer only the lowest open pitch needed by repeated, independently
-// plucked chord voicings. A bass player below E2 is not a tuning change.
-// An ordinary movable shape cannot disambiguate a capo from a barre.
-function droppedSixth(source?: GuitarSourceMap) {
-  if (!source?.stems.size) return;
-  // Keep per-pitch evidence so a stray lower bass or an unrelated
-  // instrument cannot reset a confirmed voicing earlier in the song.
-  const candidates = Array.from({ length: 4 }, () => ({
-    last: -Infinity,
-    observations: 0,
-    joined: 0,
-    supported: new Set<number>()
-  }));
-  for (let i = 0; i < source.notes.length; i++) {
-    const n = source.notes[i];
-    if (n.midi >= 40 || n.midi < 36) continue;
-    const [voice, drums, bass, guitar, keys, other] = source.stems.get(n)!;
-    if (guitar < 40 || guitar <= Math.max(voice, drums, bass, keys, other))
-      continue;
-    const candidate = candidates[n.midi - 36];
-    candidate.supported.add(n.start);
-    if (
-      n.noteEvidence < 0.55 ||
-      n.onsetEvidence < 0.6 ||
-      n.end - n.start < 0.1 ||
-      source.masks.get(n)![1] < 30 ||
-      n.start - candidate.last < 0.09
-    )
-      continue;
-    candidate.observations++;
-    candidate.last = n.start;
-    const upper = new Set<number>();
-    let j = i;
-    while (j > 0 && source.notes[j - 1].start >= n.start - 0.055) j--;
-    while (
-      j < source.notes.length &&
-      source.notes[j].start <= n.start + 0.055 &&
-      upper.size < 2
-    ) {
-      const u = source.notes[j++];
-      if (
-        u.midi >= 45 &&
-        source.roles.get(u) === "guitar" &&
-        u.noteEvidence >= 0.5 &&
-        u.end > n.start + 0.08
-      )
-        upper.add(u.midi);
-    }
-    if (upper.size >= 2) candidate.joined++;
-  }
-  const index = candidates.findIndex(
-    ({ joined, observations }) => joined >= 4 && joined >= observations * 0.8
-  );
-  if (index < 0) return;
-  return {
-    open: [index + 36, ...TAB_TUNING.slice(1)],
-    // Lowering the sixth string must not admit bass-player events that
-    // now happen to fit on the instrument.
-    playable: (n: DetectedPitch) =>
-      n.midi >= 40 ||
-      (n.midi >= index + 36 && candidates[n.midi - 36].supported.has(n.start))
-  };
-}
-
 export function recordedGuitarScore(
   raw: unknown,
   duration: number,
@@ -157,7 +94,10 @@ export function recordedGuitarScore(
             noteEventsTruncated: source.noteEventsTruncated
           },
           duration,
-          segments
+          segments,
+          undefined,
+          mixSources,
+          !mixSources && Array.isArray(raw.guitarParts)
         );
         return part ? [part] : [];
       });
@@ -212,7 +152,8 @@ export function recordedGuitarTablature(
   duration: number,
   segments: readonly ChordSegment[] = [],
   accompaniment?: SongAccompaniment,
-  source?: GuitarSourceMap
+  source?: GuitarSourceMap,
+  isolatedPart = false
 ) {
   if (!record(raw)) return;
   if (!Number.isFinite(duration) || duration <= 0 || duration > 900) return;
@@ -330,27 +271,30 @@ export function recordedGuitarTablature(
       );
       events.sort((a, b) => a.start - b.start || a.midi - b.midi);
     }
+    const inferred =
+      raw.capo == null && raw.tuning == null
+        ? inferGuitarTuning(
+            events,
+            evidence.noteEvents,
+            source ?? guitarSourceMap(raw, duration),
+            isolatedPart || evidence !== raw
+          )
+        : undefined;
     const capo =
       typeof raw.capo === "number" &&
       Number.isInteger(raw.capo) &&
       raw.capo >= 0 &&
       raw.capo <= 12
         ? raw.capo
-        : 0;
-    const inferred =
-      !capo &&
-      raw.tuning == null &&
-      evidence === raw &&
-      events.some((n) => n.midi >= 36 && n.midi < 40)
-        ? droppedSixth(source ?? guitarSourceMap(raw, duration))
-        : undefined;
-    const open =
+        : inferred?.capo ?? 0;
+    const specified =
       Array.isArray(raw.tuning) &&
       raw.tuning.length === 6 &&
       raw.tuning.every((n) => Number.isInteger(n) && n >= 24 && n <= 88 - capo)
         ? (raw.tuning as number[])
-        : (inferred?.open ?? TAB_TUNING);
-    const tuning = open.map((p) => p + capo);
+        : undefined;
+    const tuning =
+      inferred?.tuning ?? (specified ?? TAB_TUNING).map((p) => p + capo);
     const notes: TabNote[] = [],
       active: (TabNote | undefined)[] = [];
     const groups = quantizeAttacks(
@@ -381,7 +325,7 @@ export function recordedGuitarTablature(
         ...clock,
         barCount: clock.grid.length,
         ...score,
-        ...(capo || open !== TAB_TUNING ? { tuning } : {}),
+        ...(inferred || capo || specified ? { tuning } : {}),
         ...(capo ? { capo } : {})
       });
     }
