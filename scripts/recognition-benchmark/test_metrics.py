@@ -10,6 +10,7 @@ from evaluate import (
     gesture_recall,
     interval_accuracy,
     note_stats,
+    tempo_hit,
     to_music,
 )
 from local_tempo import overlap, playback_tempi
@@ -17,6 +18,12 @@ from route_overlap import marginal
 
 
 class TestMetrics(unittest.TestCase):
+    def test_inclusive_tempo_tolerance(self):
+        for value in (147, 153):
+            self.assertEqual(tempo_hit(value, 150), 1)
+        for value in (None, 146.999, 153.001, 75, 300):
+            self.assertEqual(tempo_hit(value, 150), 0)
+
     def test_extra_route_cannot_reclaim_an_already_matched_reference(self):
         truth = [(0.04, 0.20, 40), (0.10, 0.25, 45)]
         base = [(0.00, 0.20, 40, 0)]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import mido
 from compare_runs import read, write
-from evaluate import prediction
+from evaluate import prediction, tempo_hit
 
 
 @functools.cache
@@ -82,7 +82,7 @@ def overlap(reference, spans):
             a, b, observed = spans[pos]
             length = min(stop, b) - max(start, a)
             covered += length
-            if abs(observed / bpm - 1) <= 0.02 + 1e-12:
+            if tempo_hit(observed, bpm):
                 correct += length
             pos += 1
         yield {

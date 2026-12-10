@@ -403,6 +403,11 @@ def compare_tracks(reference_notes, notes):
     }, rows
 
 
+def tempo_hit(value, reference):
+    """Inclusive two-percent tolerance, including exactly 98 or 102 vs 100."""
+    return int(value is not None and abs(value - reference) <= 0.02 * reference + 1e-10)
+
+
 def score_timeline(tab, dur, ref, pred, bars, meters):
     truth = ref["notes"]
     d = {
@@ -432,7 +437,7 @@ def score_timeline(tab, dur, ref, pred, bars, meters):
         )
     if "tempo" in ref:
         d["tab_tempo"] = tab.get("tempo") if tab and not tab.get("unmetered") else None
-        d["tab_tempo_ok"] = int(abs((d["tab_tempo"] or 0) / ref["tempo"] - 1) <= 0.02)
+        d["tab_tempo_ok"] = tempo_hit(d["tab_tempo"], ref["tempo"])
     return d, barlines, tracks
 
 
@@ -473,9 +478,7 @@ def compute(key, ds, raw, score, ref, detailed=None):
     if "tempo" in ref:
         d["reference_tempo"] = ref["tempo"]
         d["native_tempo"] = raw.get("tempo")
-        d["native_tempo_ok"] = int(
-            abs((d["native_tempo"] or 0) / ref["tempo"] - 1) <= 0.02
-        )
+        d["native_tempo_ok"] = tempo_hit(d["native_tempo"], ref["tempo"])
     reopened = prediction(score.get("reopened"), raw)
     replay, saved_bars, saved_meters = to_music(reopened, dur)
     for stage, data, notes, starts, signatures in [
