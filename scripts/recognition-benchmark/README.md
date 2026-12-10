@@ -2,6 +2,8 @@
 
 These are desktop validation tools. They use the mobile Rust streaming C ABI and the app's TypeScript chord, accompaniment and tablature functions. Neither the public recordings nor their labels are shipped with the app. Network access is used only to prepare dependencies and public evaluation material. The offline analysis runs on mono PCM, without identity lookups, lyric APIs, injected stems or reference data.
 
+The Node adapter calls `recognizeLocalSong` with lyrics upload disabled. It stubs the picker, native analyzer return value, and platform file APIs, and disables fetch. Both revisions receive the original Rust JSON, including optional side channels when supplied. The public benchmark uses mono. This includes the optional secondary pattern pass and app validation. An earlier component-only comparison omitted the secondary pass. The integrated runner is the primary result.
+
 ## Sources
 
 - [GAPS v1.1](https://huggingface.co/datasets/xavriley/GAPS/tree/b4c89a33a639c7ae903e74102dfbb3e147e1417f), Riley et al., ISMIR 2024. The list contains 100 different titles. Keep all 30 official test assignments held out, with 70 shorter works from the training pool for development. Compare fine-aligned MIDI events and manually reviewed syncpoint downbeats. The last syncpoint is the terminal boundary. Ignore the constant MIDI header tempo and meter since these are alignment defaults. These are mostly solo classical performances with natural tempo changes. A score-derived release time is not an acoustic measurement.
