@@ -1,18 +1,25 @@
 //! Worker-owned streaming analyzer. Handles never cross the React Native bridge.
 use crate::chords::ChordAnalyzer;
+use crate::instrument_filter::Separator;
 use crate::side_filter::SideFilter;
 use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 struct Analyzer {
     chords: ChordAnalyzer,
+    sources: Option<Box<Separator>>,
+    original: Vec<i16>,
+    route: usize,
     filter: Option<Box<SideFilter>>,
 }
 
-fn new_analyzer(filtered: bool) -> *mut c_void {
+fn new_analyzer(filtered: bool, route: usize) -> *mut c_void {
     catch_unwind(|| {
         Box::into_raw(Box::new(Analyzer {
             chords: ChordAnalyzer::new(),
+            sources: (route != 0).then(|| Box::new(Separator::new(route))),
+            original: Vec::new(),
+            route,
             filter: filtered.then(|| Box::new(SideFilter::new())),
         }))
         .cast()
@@ -22,12 +29,96 @@ fn new_analyzer(filtered: bool) -> *mut c_void {
 
 #[no_mangle]
 pub extern "C" fn freetune_chords_new() -> *mut c_void {
-    new_analyzer(false)
+    new_analyzer(false, 0)
 }
 
 #[no_mangle]
 pub extern "C" fn freetune_chords_new_filtered_side() -> *mut c_void {
-    new_analyzer(true)
+    new_analyzer(true, 0)
+}
+
+/// A = 0 (unmodified), B = 1 (remove singing), C = 2 (guitar),
+/// D = 3 (mix rhythm, source accents and confidence-weighted guitar analysis).
+#[no_mangle]
+pub extern "C" fn freetune_chords_new_route(route: i32) -> *mut c_void {
+    if !(0..=3).contains(&route) {
+        return std::ptr::null_mut();
+    }
+    new_analyzer(false, route as usize)
+}
+
+impl Analyzer {
+    fn consume(&mut self, projection: &[i16]) -> Result<(), &'static str> {
+        if self.route == 3 {
+            self.chords
+                .push_sources(&self.original[..projection.len()], projection)?;
+            self.original.drain(..projection.len());
+            Ok(())
+        } else {
+            self.chords.push(projection)
+        }
+    }
+    fn append(&mut self, mid: &[i16], side: Option<&[i16]>) -> Result<(), &'static str> {
+        if let Some(s) = &mut self.sources {
+            let projection = s.push(mid, side)?;
+            if self.route == 3 {
+                self.original.extend_from_slice(mid);
+            }
+            self.consume(&projection)
+        } else if let Some(filter) = &mut self.filter {
+            self.chords.push(&filter.push(mid)?)
+        } else {
+            self.chords.push(mid)
+        }
+    }
+    fn finish(&mut self) -> Result<String, &'static str> {
+        if let Some(s) = &mut self.sources {
+            let tail = s.finish();
+            if self.route == 3 {
+                self.chords.source_accents = std::mem::take(&mut s.evidence.accents);
+            }
+            self.consume(&tail)?;
+        }
+        if let Some(filter) = &mut self.filter {
+            let tail = filter.finish();
+            if !tail.is_empty() {
+                self.chords.push(&tail)?;
+            }
+        }
+        let result = self.chords.finish()?;
+        let mut out = result.json();
+        if let Some(s) = &self.sources {
+            use std::fmt::Write;
+            let e = &s.evidence;
+            out.pop();
+            let _ = write!(
+                out,
+                r#","separation":{{"version":1,"route":{},"mixWeight":{:.5},"events":["#,
+                self.route,
+                e.weighted / e.frames.max(1) as f64
+            );
+            for (i, n) in result.note_events.events.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let mut row = [0i32; 7];
+                let mut count = 0;
+                if (34..=88).contains(&n.midi) {
+                    let start = (n.start / 0.064).round() as usize;
+                    let end = ((n.end / 0.064).ceil() as usize).clamp(start + 1, start + 9);
+                    for f in e.pitches.iter().take(end).skip(start) {
+                        count += 1;
+                        for (v, &val) in row.iter_mut().zip(f[n.midi - 34].iter()) {
+                            *v += val as i32;
+                        }
+                    }
+                }
+                let _ = write!(out, "{:?}", row.map(|n| n / count.max(1)));
+            }
+            out.push_str("]}}");
+        }
+        Ok(out)
+    }
 }
 
 /// Caller must own a live handle returned by new, exclusively on one worker.
@@ -38,19 +129,26 @@ pub unsafe extern "C" fn freetune_chords_push(
     samples: *const i16,
     count: usize,
 ) -> i32 {
+    freetune_chords_push_stereo(handle, samples, std::ptr::null(), count)
+}
+
+/// Both channels must have count samples on the same 16 kHz clock. Side is
+/// (left-right)/2. A null pointer means a mono recording.
+#[no_mangle]
+pub unsafe extern "C" fn freetune_chords_push_stereo(
+    handle: *mut c_void,
+    samples: *const i16,
+    side: *const i16,
+    count: usize,
+) -> i32 {
     if handle.is_null() || samples.is_null() || count > 16_384 {
         return 2;
     }
     catch_unwind(AssertUnwindSafe(|| {
         let analyzer = &mut *handle.cast::<Analyzer>();
         let samples = std::slice::from_raw_parts(samples, count);
-        let result = if let Some(filter) = &mut analyzer.filter {
-            filter
-                .push(samples)
-                .and_then(|filtered| analyzer.chords.push(&filtered))
-        } else {
-            analyzer.chords.push(samples)
-        };
+        let side = (!side.is_null()).then(|| std::slice::from_raw_parts(side, count));
+        let result = analyzer.append(samples, side);
         match result {
             Ok(()) => 0,
             Err("AudioTooLong") => 1,
@@ -68,17 +166,10 @@ pub unsafe extern "C" fn freetune_chords_finish(handle: *mut c_void) -> *mut c_c
     }
     catch_unwind(AssertUnwindSafe(|| {
         let analyzer = &mut *handle.cast::<Analyzer>();
-        if let Some(filter) = &mut analyzer.filter {
-            let tail = filter.finish();
-            if !tail.is_empty() && analyzer.chords.push(&tail).is_err() {
-                return std::ptr::null_mut();
-            }
-        }
         analyzer
-            .chords
             .finish()
             .ok()
-            .and_then(|result| CString::new(result.json()).ok())
+            .and_then(|result| CString::new(result).ok())
             .map_or(std::ptr::null_mut(), CString::into_raw)
     }))
     .unwrap_or(std::ptr::null_mut())
@@ -98,6 +189,39 @@ mod android {
     use jni::objects::{JObject, JShortArray};
     use jni::sys::{jint, jlong, jstring};
     use jni::JNIEnv;
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_createSources(
+        _env: JNIEnv<'_>,
+        _object: JObject<'_>,
+    ) -> jlong {
+        freetune_chords_new_route(3) as jlong
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_pushStereo(
+        env: JNIEnv<'_>,
+        _object: JObject<'_>,
+        handle: jlong,
+        mid: JShortArray<'_>,
+        side: JShortArray<'_>,
+        count: jint,
+    ) -> jint {
+        if handle == 0 || !(0..=16384).contains(&count) {
+            return 2;
+        }
+        let mut m = vec![0i16; count as usize];
+        let mut s = vec![0i16; count as usize];
+        for (input, buf) in [(&mid, &mut m), (&side, &mut s)] {
+            if !matches!(env.get_array_length(input),Ok(length) if length>=count)
+                || env.get_short_array_region(input, 0, buf).is_err()
+            {
+                return 2;
+            }
+        }
+        unsafe {
+            freetune_chords_push_stereo(handle as *mut c_void, m.as_ptr(), s.as_ptr(), m.len())
+        }
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_create(
@@ -175,6 +299,34 @@ mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_routes_preserve_length_and_support_stereo() {
+        unsafe {
+            assert!(freetune_chords_new_route(4).is_null());
+            let mid: Vec<_> = (0..16923)
+                .map(|t| (6000. * (t as f32 * 0.08).sin()) as i16)
+                .collect();
+            for route in 0..4 {
+                let h = freetune_chords_new_route(route);
+                assert!(!h.is_null());
+                for x in mid.chunks(997) {
+                    assert_eq!(
+                        freetune_chords_push_stereo(h, x.as_ptr(), x.as_ptr(), x.len()),
+                        0
+                    );
+                }
+                let result = freetune_chords_finish(h);
+                assert!(!result.is_null());
+                let s = std::ffi::CStr::from_ptr(result).to_str().unwrap();
+                assert!(
+                    s.contains(r#""duration":1.057688"#) || s.contains(r#""duration":1.057687"#)
+                );
+                assert_eq!(s.contains(r#""separation""#), route != 0);
+                crate::freetune_fingerprint_free(result);
+                freetune_chords_free(h);
+            }
+        }
+    }
     #[test]
     fn c_bridge_streams_and_rejects_invalid_or_finished_input() {
         unsafe {

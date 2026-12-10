@@ -256,6 +256,7 @@ pub struct ChordAnalyzer {
     finished: bool,
     note_analyzer: NoteAnalyzer,
     notes: NoteStorage,
+    pub(crate) source_accents: Vec<(f64, f64)>,
 }
 
 impl Default for ChordAnalyzer {
@@ -306,18 +307,28 @@ impl ChordAnalyzer {
             finished: false,
             note_analyzer: NoteAnalyzer::new(),
             notes: NoteStorage::default(),
+            source_accents: Vec::new(),
         }
     }
 
     pub fn push(&mut self, pcm: &[i16]) -> Result<(), &'static str> {
+        self.push_sources(pcm, pcm)
+    }
+
+    // Original samples drive the common metrical clock. A source projection
+    // drives pitch detection, delayed by exactly the same number of samples.
+    pub(crate) fn push_sources(&mut self, pcm: &[i16], notes: &[i16]) -> Result<(), &'static str> {
+        if pcm.len() != notes.len() {
+            return Err("StereoLength");
+        }
         if self.finished {
             return Err("AnalysisFinished");
         }
         if pcm.len() > MAX_SAMPLES.saturating_sub(self.samples) {
             return Err("AudioTooLong");
         }
-        for chunk in pcm.chunks(16_384) {
-            match self.note_analyzer.push16k(chunk) {
+        for (chunk, source) in pcm.chunks(16_384).zip(notes.chunks(16_384)) {
+            match self.note_analyzer.push16k(source) {
                 Ok(frames) => self.notes.extend(frames),
                 Err(error) => {
                     self.finished = true;
@@ -473,7 +484,11 @@ impl ChordAnalyzer {
         let musical = musical_frames >= 20 && recognized >= duration / 3.0;
         // Rhythmic evidence is independent of whether notes resolve into
         // chords. Silent and aperiodic inputs can still return no pulse.
-        let cues = sources::rhythm_cues(&self.frames);
+        let mut cues = sources::rhythm_cues(&self.frames);
+        if !self.source_accents.is_empty() {
+            cues.append(&mut self.source_accents);
+            cues.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        }
         let rhythm_grid = rhythm::track_with_cues(
             &self.envelope,
             &self.transient_envelope,
