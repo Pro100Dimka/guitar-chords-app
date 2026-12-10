@@ -4,7 +4,6 @@ import math
 import unittest
 
 import numpy as np
-
 from source_metrics import si_sdr
 
 
