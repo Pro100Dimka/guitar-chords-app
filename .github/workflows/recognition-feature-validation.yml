@@ -1,0 +1,57 @@
+name: recognition-feature-validation
+
+on:
+  push:
+    branches:
+      - feature/universal-audio-recognition
+    paths:
+      - src/components/**
+      - src/screens/play/**
+      - android/song-fingerprint/**
+      - android/app/src/main/java/com/freetune/**
+      - ios/PerformanceAudio.swift
+      - __tests__/**
+      - .github/workflows/recognition-feature-validation.yml
+  workflow_dispatch:
+
+concurrency:
+  group: recognition-feature-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  transcription:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install pinned dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit --pretty false
+      - name: Track, rhythm, import and editor regression tests
+        run: >-
+          npx jest --runInBand
+          __tests__/multitrack-unbounded.test.ts
+          __tests__/stereo-guitar-parts.test.ts
+          __tests__/audio-grid-regression.test.ts
+          __tests__/tablature.test.ts
+          __tests__/tablature-transport.test.tsx
+          __tests__/tablature-panel.test.tsx
+          __tests__/guitar-tuning.test.ts
+
+  native-note-detector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - name: Note-onset, polyphony and audio regression tests
+        run: cargo test --locked --manifest-path android/song-fingerprint/Cargo.toml
