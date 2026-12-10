@@ -11,6 +11,16 @@ import {
   performedTick,
   musicalTick
 } from "../src/components/score-grid";
+import {
+  tabBarCoverage,
+  copyTabBar,
+  deleteTabBar,
+  insertTabBar
+} from "../src/screens/play/tablature-editor";
+import { indexStaffRows } from "../src/screens/play/tablature-rows";
+import { tablatureMusicXml } from "../src/components/tablature-score";
+import { localSongFragment } from "../src/components/local-song-fragment";
+
 const source = {
   version: 3,
   tempo: 119.6,
@@ -61,14 +71,6 @@ test("rejects backwards, missing, non-finite and inconsistent beat anchors", () 
   }
 });
 
-import {
-  tabBarCoverage,
-  copyTabBar,
-  deleteTabBar,
-  insertTabBar
-} from "../src/screens/play/tablature-editor";
-import { indexStaffRows } from "../src/screens/play/tablature-rows";
-import { tablatureMusicXml } from "../src/components/tablature-score";
 test("editor, virtualized staff and notation export use the same real measures", () => {
   const tab = normalizeTablature({
     ...source,
@@ -100,4 +102,28 @@ test("editor, virtualized staff and notation export use the same real measures",
   const restored = deleteTabBar(inserted, 1).tab!;
   expect(restored.rests).toEqual(tab.rests);
   expect(audioTime(restored, 180)).toBeCloseTo(6.67);
+});
+test("cutting inside an opening beat preserves absolute alignment for every track", () => {
+  const part = {
+    ...source,
+    notes: [
+      { string: 0, fret: 0, tick: 48, duration: 24 },
+      { string: 0, fret: 2, tick: 108, duration: 12 }
+    ]
+  };
+  const tab = normalizeTablature({ ...part, tracks: [part] })!;
+  const fragment = localSongFragment(
+    { artist: "", title: "", segments: [], duration: 6.67, tablature: tab },
+    { start: 3.42, end: 5.11 }
+  ).tablature!;
+  expect(fragment.tracks?.[0].notes).toEqual(fragment.notes);
+  expect(fragment.barCount).toBe(2);
+  expect(audioTime(fragment, fragment.notes[0].tick)).toBeCloseTo(
+    3.73 - 3.42,
+    4
+  );
+  expect(audioTime(fragment, fragment.notes[1].tick)).toBeCloseTo(5 - 3.42, 4);
+  expect(
+    audioTime(fragment, fragment.notes[1].tick + fragment.notes[1].duration!)
+  ).toBeCloseTo(5.11 - 3.42, 4);
 });
