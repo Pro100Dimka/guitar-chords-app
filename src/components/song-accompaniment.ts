@@ -1,3 +1,5 @@
+import { readGrid } from "./score-grid";
+import { TAB_MAX_BARS } from "./tablature";
 import { chordPattern } from "./chord-theory";
 import { allRhythms } from "./accompaniment-patterns.ts";
 import { selectedChordShape } from "./acoustic-player";
@@ -1028,6 +1030,61 @@ function approximateStrum(rows: Candidate[][]): string | undefined {
     )[0]?.[0];
 }
 
+type AnalysisWindow = {
+  start: number;
+  end: number;
+  tempo: number;
+  middle?: number;
+  change?: boolean;
+};
+
+// Keep the pickup with the opening phrase. Each later change of meter or
+// sustained tempo starts a fresh window. Measure the local quarter pulse
+// from the complete grid even when the file cuts off during the final bar.
+function measuredWindows(value: unknown, duration: number) {
+  const grid = object(value) && readGrid(value.bars, TAB_MAX_BARS);
+  if (!grid || grid.at(-1)!.beats.at(-1)! < duration - 0.001) return;
+  const bars = grid.filter((bar) => bar.beats[0] < duration);
+  if (!bars.length) return;
+  const windows: AnalysisWindow[] = [];
+  const bpm = bars.map(
+    ({ beats, denominator }) =>
+      (240 * (beats.length - 1)) / (denominator * (beats.at(-1)! - beats[0]))
+  );
+  if (bpm.some((n) => n < 15 || n > 600)) return;
+  for (let first = 0; first < bars.length; ) {
+    const bar = bars[first];
+    let next = first,
+      quarters = 0;
+    const changed = (i: number, j: number) =>
+      bars[i].numerator !== bars[j].numerator ||
+      bars[i].denominator !== bars[j].denominator ||
+      Math.abs(bpm[i] / bpm[j] - 1) > 0.08;
+    while (
+      next < bars.length &&
+      next - first < (bar.pickup ? 5 : 4) &&
+      !changed(next, first)
+    ) {
+      const { beats, denominator } = bars[next++];
+      quarters += (4 * (beats.length - 1)) / denominator;
+    }
+    const start = bar.beats[0],
+      end = bars[next - 1].beats.at(-1)!;
+    windows.push({
+      start,
+      end: Math.min(end, duration),
+      tempo: (60 * quarters) / (end - start),
+      middle:
+        next - first > 1
+          ? bars[Math.floor((first + next) / 2)].beats[0]
+          : undefined,
+      change: first > 0 && changed(first, first - 1)
+    });
+    first = next;
+  }
+  return windows;
+}
+
 function* accompanimentWork(
   value: unknown,
   duration: number
@@ -1035,26 +1092,39 @@ function* accompanimentWork(
   if (
     !object(value) ||
     !finite(duration) ||
-    duration < 8 ||
+    duration < 1 ||
     duration > 900 ||
     !finite(value.tempo) ||
-    value.tempo < 40 ||
-    value.tempo > 200 ||
+    value.tempo < 30 ||
+    value.tempo > 300 ||
     value.noteEventsTruncated === true
   )
     return;
   const tempo = value.tempo;
+  const measured = measuredWindows(value.rhythmGrid, duration);
+  if (!measured && (duration < 8 || tempo < 40 || tempo > 200)) return;
   const attacks = attacksFrom(value, duration);
   if (attacks.length < 8) return;
-  // Four-bar windows keep changes local; a minimum eight seconds limits noise
-  // and bounds a 15-minute result to 113 editable sections.
-  const window = Math.max(8, (16 * 60) / tempo);
+  const ranges: AnalysisWindow[] = measured ?? [];
+  if (!measured) {
+    // Preserve the windowing and half-window recovery of older analyses.
+    const window = Math.max(8, (16 * 60) / tempo);
+    for (let start = 0; start < duration; start += window) {
+      const end = Math.min(start + window, duration);
+      ranges.push({
+        start,
+        end,
+        tempo,
+        middle: end - start >= window * 0.95 ? (start + end) / 2 : undefined
+      });
+    }
+  }
+  const changes = new Set(ranges.filter((r) => r.change).map((r) => r.start));
   const sections: AccompanimentSection[] = [];
   const rows: Candidate[][] = [];
   let passage: Candidate[][] = [];
   const windows: AccompanimentSection[] = [];
-  for (let start = 0; start < duration; start += window) {
-    const end = Math.min(duration, start + window);
+  for (const { start, end, tempo } of ranges) {
     rows.push(choose(attacks, start, end, tempo));
     yield;
   }
@@ -1071,14 +1141,10 @@ function* accompanimentWork(
       allRhythms.filter((preset) => preset.division === 4).map(({ id }) => id)
     );
     for (const [index, row] of rows.entries()) {
-      const start = index * window;
-      const ranked = choose(
-        stereoAttacks,
-        start,
-        Math.min(duration, start + window),
-        tempo,
-        true
-      ).sort((a, b) => b.score - a.score);
+      const { start, end, tempo } = ranges[index];
+      const ranked = choose(stereoAttacks, start, end, tempo, true).sort(
+        (a, b) => b.score - a.score
+      );
       const best = ranked[0];
       stereoAlternates.push(ranked);
       if (
@@ -1136,7 +1202,7 @@ function* accompanimentWork(
           attacks,
           candidate.start,
           candidate.end,
-          tempo,
+          ranges[index].tempo,
           candidate.preset
         ).some((item) => item.fit >= 0.3 && item.chordFit >= 0.16)
       )
@@ -1149,8 +1215,7 @@ function* accompanimentWork(
     // The same chord shape can be partly masked in several sections. Assess
     // those sections together before accepting any recurring strum.
     const partialRows: Candidate[][] = [];
-    for (let start = 0; start < duration; start += window) {
-      const end = Math.min(duration, start + window);
+    for (const { start, end, tempo } of ranges) {
       partialRows.push(
         choose(attacks, start, end, tempo, true).filter(
           (candidate) => candidate.chordFit >= 0.15
@@ -1181,6 +1246,11 @@ function* accompanimentWork(
   });
   let wideAttacks: Attack[] | undefined;
   for (const [index, row] of rows.entries()) {
+    const { start, end, tempo, middle, change } = ranges[index];
+    if (change) {
+      windows.push(...stablePassage(passage));
+      passage = [];
+    }
     const reliable = reliableRows[index];
     const neighbors = [
       ...(reliableRows[index - 1] ?? []),
@@ -1224,8 +1294,6 @@ function* accompanimentWork(
       // A separated or masked guitar can leave just two notes of a stroke.
       // Use dyads only to corroborate a strum already established elsewhere;
       // they cannot establish a new pattern or replace a picking passage.
-      const start = index * window;
-      const end = Math.min(duration, start + window);
       const recover = (from: number, to: number) =>
         choose(attacks, from, to, tempo, fallback).find(
           (candidate) => candidate.fit >= 0.34 && candidate.chordFit >= 0.18
@@ -1261,9 +1329,8 @@ function* accompanimentWork(
         }
       }
       if (partial) passage.push([partial]);
-      else if (fallback && end - start >= window * 0.95) {
-        // A break or transition can dilute an otherwise clear half-window.
-        const middle = (start + end) / 2;
+      else if (fallback && middle !== undefined) {
+        // Split measured passages only at an actual bar boundary.
         const adjacent = (offset: number) =>
           stereoRows[index + offset]?.preset === fallback ||
           reliableRows[index + offset]?.some(
@@ -1323,6 +1390,7 @@ function* accompanimentWork(
     if (
       previous &&
       previous.preset === selected.preset &&
+      !changes.has(selected.start) &&
       Math.abs(previous.end - selected.start) < 0.001
     ) {
       previous.fit =
