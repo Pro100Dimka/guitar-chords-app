@@ -105,7 +105,10 @@ export interface Tablature {
   /** No reliable pulse. Seconds are stored on a neutral quarter-per-second clock. */
   unmetered?: boolean;
   notes: TabNote[];
+  /** Sounding open pitches, already including the capo for playback. */
   tuning?: number[];
+  /** Physical fret of a capo. Frets in notes are relative to it. */
+  capo?: number;
   rests?: TabRest[];
   emptyPositions?: (TabRest & Pick<TabNote, "string">)[];
   chords?: { tick: number; name: string }[];
@@ -300,6 +303,8 @@ export function normalizeTablature(
       (!Array.isArray(value.tuning) ||
         value.tuning.length !== 6 ||
         !value.tuning.every((pitch) => integer(pitch, 24, 88)))) ||
+    (value.capo !== undefined &&
+      (!integer(value.capo, 0, 12) || (value.capo > 0 && !value.tuning))) ||
     (value.rests !== undefined && !Array.isArray(value.rests))
   )
     return undefined;
@@ -505,6 +510,9 @@ export function normalizeTablature(
       : {}),
     notes,
     ...(Array.isArray(value.tuning) ? { tuning: [...value.tuning] } : {}),
+    ...(typeof value.capo === "number" && value.capo > 0
+      ? { capo: value.capo }
+      : {}),
     rests,
     ...(key ? { keySignature: key as TabKey } : {}),
     ...(repeats.length ? { repeats } : {}),

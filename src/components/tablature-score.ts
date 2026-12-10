@@ -160,13 +160,19 @@ function tablatureMusicXmlMeasures(
   asTab: boolean
 ): string {
   const tuning = tab.tuning ?? TAB_TUNING;
+  // MusicXML staff-tuning describes the strings before fitting the capo.
+  // The sounding pitches below already include it.
+  const capo = tab.capo ?? 0;
   const clef = asTab
     ? `<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines>${tuning
         .map((midi, i) => {
-          const { letter, alter, octave } = scorePitch(midi, tab.keySignature);
+          const { letter, alter, octave } = scorePitch(
+            midi - capo,
+            tab.keySignature
+          );
           return `<staff-tuning line="${i + 1}"><tuning-step>${pitchLetters[letter]}</tuning-step>${alter ? `<tuning-alter>${alter}</tuning-alter>` : ""}<tuning-octave>${octave}</tuning-octave></staff-tuning>`;
         })
-        .join("")}</staff-details>`
+        .join("")}${capo ? `<capo>${capo}</capo>` : ""}</staff-details>`
     : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
   const notesAt = new Map(
     tab.notes.map((note) => [`${note.string}:${note.tick}`, note])

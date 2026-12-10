@@ -2,6 +2,8 @@ import {
   recordedGuitarScore,
   recordedGuitarTablature
 } from "../src/components/recorded-guitar-tablature";
+import { normalizeTablature } from "../src/components/tablature";
+import { tablatureMusicXml } from "../src/components/tablature-score";
 
 const sequence = (bottom: number, shifted = 0, bass = 4) => {
   const noteEvents = Array.from({ length: 8 }, (_, i) =>
@@ -108,4 +110,21 @@ test("inferred tuning cannot override a caller's capo or tuning on import", () =
   expect(recordedGuitarScore({ ...raw, tuning }, 12, [])?.tuning).toEqual(
     tuning
   );
+});
+
+test("a saved capo changes the sounding note once and leaves the physical string tuning intact", () => {
+  const tab = recordedGuitarScore(
+    { ...throughImport(false), tuning: [36, 43, 48, 53, 57, 62], capo: 2 },
+    12,
+    []
+  )!;
+  const restored = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+  expect(restored.capo).toBe(2);
+  expect(restored.tuning).toEqual([38, 45, 50, 55, 59, 64]);
+  expect(restored.notes[0]).toMatchObject({ string: 0, fret: 0 });
+  const xml = tablatureMusicXml(restored, "Test", true);
+  expect(xml).toContain('<staff-tuning line="1"><tuning-step>C</tuning-step>');
+  expect(xml).toContain("<capo>2</capo></staff-details>");
+  expect(xml).toContain("<pitch><step>D</step><octave>2</octave></pitch>");
+  expect(normalizeTablature({ ...tab, capo: 1.5 })).toBeUndefined();
 });

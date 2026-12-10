@@ -381,7 +381,8 @@ export function recordedGuitarTablature(
         ...clock,
         barCount: clock.grid.length,
         ...score,
-        ...(capo || open !== TAB_TUNING ? { tuning } : {})
+        ...(capo || open !== TAB_TUNING ? { tuning } : {}),
+        ...(capo ? { capo } : {})
       });
     }
     return;
