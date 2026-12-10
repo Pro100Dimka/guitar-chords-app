@@ -12,6 +12,8 @@ use std::fmt::Write;
 
 #[path = "chord_voicing.rs"]
 mod voicing;
+#[path = "source_masks.rs"]
+mod sources;
 
 pub const SAMPLE_RATE: usize = 16_000;
 pub const MAX_SAMPLES: usize = SAMPLE_RATE * 900;
@@ -50,6 +52,7 @@ const STATES: usize = UNKNOWN + 1;
 
 #[derive(Clone)]
 struct Feature {
+    spectrum: sources::Spectrum,
     chroma: [f32; 12],
     bass: [f32; 12],
     rms: f32,
@@ -67,6 +70,7 @@ pub struct Segment {
 
 #[derive(Debug, Clone)]
 pub struct Analysis {
+    masks: sources::Masks,
     pub duration: f64,
     pub segments: Vec<Segment>,
     pub key: Option<String>,
@@ -97,6 +101,7 @@ impl Analysis {
             }
             None => out.push_str("null"),
         }
+        self.masks.append(&mut out);
         if let Some(grid) = &self.rhythm_grid {
             grid.append_json(&mut out);
         }
@@ -376,6 +381,7 @@ impl ChordAnalyzer {
                 )
             });
             self.frames.push(Feature {
+                spectrum: sources::measure(&spectrum),
                 chroma: [0.0; 12],
                 bass: [0.0; 12],
                 rms,
@@ -474,6 +480,7 @@ impl ChordAnalyzer {
             duration,
         );
         Ok(Analysis {
+            masks: sources::Masks::new(&self.frames, &note_events.events),
             duration,
             segments,
             note_events,
@@ -1537,6 +1544,7 @@ mod tests {
     #[test]
     fn analysis_json_preserves_chord_fields_and_exposes_note_event_coverage() {
         let result = Analysis {
+            masks: sources::Masks::default(),
             transients: vec![0.25],
             low_octave_support: Vec::new(),
             duration: 1.0,
