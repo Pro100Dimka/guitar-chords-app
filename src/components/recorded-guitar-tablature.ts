@@ -85,7 +85,12 @@ export function recordedGuitarScore(
         );
         return part ? [part] : [];
       });
-      if (parts.length === sources.length) {
+      // An invalid optional stem cannot invalidate two aligned ones. A
+      // generated split however must retain both halves of the original mix.
+      if (
+        parts.length >= 2 &&
+        (Array.isArray(raw.guitarParts) || parts.length === sources.length)
+      ) {
         const [first, ...tracks] = parts;
         const score = normalizeTablature({ ...first, tracks });
         if (score) return score;
