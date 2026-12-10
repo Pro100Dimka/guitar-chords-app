@@ -149,6 +149,19 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
     if (!Number.isSafeInteger(id) || id <= 0) return;
     const previous = get().songs[id];
     if (
+      previous?.tablature?.unmetered &&
+      patch.tempo !== undefined &&
+      !("tablature" in patch) &&
+      patch.tempo !== previous.tempo &&
+      Number.isFinite(patch.tempo) &&
+      patch.tempo >= 40 &&
+      patch.tempo <= 200
+    )
+      patch = {
+        ...patch,
+        tablature: { ...previous.tablature, tempo: patch.tempo }
+      };
+    if (
       previous &&
       Object.entries(patch).every(([key, value]) =>
         Object.is(previous[key as keyof SongPreferences], value)
@@ -347,8 +360,9 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
       )
         shapes[chord] = index;
     });
+  const tablature = normalizeTablature(song.tablature);
   return {
-    tablature: normalizeTablature(song.tablature),
+    tablature,
     chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
     accompaniment: (["tabs", "pattern"] as const).find(
@@ -421,7 +435,9 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         .slice(0, 128)
         .map(([key, rhythm]) => [key, normalizeRhythm(rhythm)])
     ),
-    tempo: number(song.tempo, 80, 30, 300)
+    tempo: tablature?.unmetered
+      ? tablature.tempo
+      : number(song.tempo, 80, 30, 300)
   };
 }
 export function preserveSongPreferenceChanges(

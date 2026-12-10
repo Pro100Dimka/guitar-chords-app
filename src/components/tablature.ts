@@ -931,3 +931,9 @@ function normalizedLegacyText(tab: Tablature): string {
   }
   return output.join("\n").trimEnd();
 }
+
+/** Without a reliable pulse, the score owns the seconds-to-tick conversion.
+ * Old saves may have copied the generic song tempo over this clock. */
+export function songPlaybackTab(tab: Tablature, tempo: number): Tablature {
+  return tab.unmetered || tempo === tab.tempo ? tab : { ...tab, tempo };
+}

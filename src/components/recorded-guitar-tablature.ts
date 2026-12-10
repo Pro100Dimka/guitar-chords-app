@@ -414,7 +414,6 @@ export function recordedGuitarTablature(
     version: 3,
     tempo,
     beatsPerBar: 4,
-    ...(raw.tempo == null ? { unmetered: true } : {}),
     barCount,
     ...(offset ? { audioOffset: offset / ticksPerSecond } : {}),
     notes: scoreNotes,

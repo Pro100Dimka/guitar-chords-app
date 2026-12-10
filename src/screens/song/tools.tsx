@@ -66,7 +66,11 @@ import {
   useTablaturePosition,
   type PositionSource
 } from "../play/use-tablature";
-import { sameTablature, tablatureLength } from "../../components/tablature";
+import {
+  sameTablature,
+  songPlaybackTab,
+  tablatureLength
+} from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import {
   pageBackground,
@@ -954,7 +958,7 @@ function SongTablature({
       loaded.current = undefined;
       return;
     }
-    const next = { ...score, tempo: value.tempo };
+    const next = songPlaybackTab(score, value.tempo);
     const sameMusic =
       previous && sameTablature(previous, { ...next, tempo: previous.tempo });
     if (sameMusic) {
@@ -968,7 +972,7 @@ function SongTablature({
     loaded.current = next;
   }, [score, value.tempo, replaceTab, setPlaybackTempo, play]);
   const tab = useMemo(
-    () => ({ ...transport.tab, tempo: value.tempo }),
+    () => songPlaybackTab(transport.tab, value.tempo),
     [transport.tab, value.tempo]
   );
 
@@ -1213,7 +1217,7 @@ export function SongPlayback({
         startTick ??
         score.chords?.[startIndex]?.tick ??
         barStart(score, startIndex);
-      const next = { ...score, tempo: value.tempo };
+      const next = songPlaybackTab(score, value.tempo);
       const previous = loaded.current;
       const sameMusic =
         previous &&
