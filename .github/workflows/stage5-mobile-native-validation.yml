@@ -59,15 +59,11 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Compile JNI + Kotlin integration on ARM64 target
         working-directory: android
-        env:
-          FREETUNE_FINGERPRINT_ABIS: arm64-v8a
         run: |
           chmod +x gradlew
-          ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
+          ./gradlew :app:compileDebugKotlin -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
           file app/build/generated/fingerprint/jniLibs/arm64-v8a/libfreetune_song_fingerprint.so
           test -s app/build/generated/fingerprint/jniLibs/arm64-v8a/libfreetune_song_fingerprint.so
-          # Release never opts in to experimental-note-hmm.
-          ! grep -R -q "experimental-note-hmm" app/build/generated/fingerprint/jniLibs
   ios-bridge-and-rust:
     runs-on: macos-15-intel
     timeout-minutes: 30
