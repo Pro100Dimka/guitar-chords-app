@@ -756,3 +756,25 @@ test("saved guitar tracks retain independent parts and share the score length", 
   expect(partOne).toContain("<step>E</step>");
   expect(partTwo).toContain("<step>D</step>");
 });
+
+test("MusicXML TAB preserves tuning, physical strings, sounding pitch and ties", () => {
+  const t = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    tuning: [38, 45, 50, 55, 59, 64],
+    notes: [
+      { tick: 0, duration: 24, string: 0, fret: 0, tie: true },
+      { tick: 24, duration: 24, string: 0, fret: 0 }
+    ]
+  })!;
+  const tab = tablatureMusicXml(t, "Drop D", true);
+  expect(tab).toContain("<sign>TAB</sign>");
+  expect(tab).toContain(
+    '<staff-tuning line="1"><tuning-step>D</tuning-step><tuning-octave>2</tuning-octave>'
+  );
+  expect(tab).toContain("<pitch><step>D</step><octave>2</octave></pitch>");
+  expect(tab).toContain(
+    '<tied type="start"/><technical><string>6</string><fret>0</fret>'
+  );
+  expect(tablatureMusicXml(t, "Drop D")).not.toContain("<technical>");
+});
