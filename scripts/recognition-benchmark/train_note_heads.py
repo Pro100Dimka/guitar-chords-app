@@ -171,6 +171,48 @@ def evaluate(model, takes, window, context, device):
     return result
 
 
+# Calibration uses the named validation performer only, after the checkpoint
+# is selected by the existing, frozen 0.5-threshold metric. It cannot make
+# validation results independent and MUST NOT be represented as TEST accuracy.
+VALIDATION_THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995)
+
+
+def calibrate_validation(model, takes, window, context, device,
+                         thresholds=VALIDATION_THRESHOLDS):
+    """Fixed-grid per-head threshold sweep, keeping all validation negatives."""
+    thresholds = tuple(float(value) for value in thresholds)
+    if not thresholds or any(not (0 < t < 1) for t in thresholds):
+        raise ValueError("Calibration thresholds must be finite and within (0,1)")
+    counts = np.zeros((len(thresholds), CHANNELS, 3), dtype=np.int64)
+    model.eval()
+    for _, path in takes:
+        x, y, mask = read_example(path)
+        probabilities = infer_example(model, x, window, context, device)
+        actual = y >= .5
+        valid = mask >= .5
+        for i, threshold in enumerate(thresholds):
+            guessed = probabilities >= threshold
+            counts[i, :, 0] += (guessed & actual & valid).sum((0, 1))
+            counts[i, :, 1] += (guessed & ~actual & valid).sum((0, 1))
+            counts[i, :, 2] += (~guessed & actual & valid).sum((0, 1))
+    result = {}
+    for head, name in enumerate(OUTPUTS):
+        rows = []
+        for i, threshold in enumerate(thresholds):
+            tp, fp, fn = (int(value) for value in counts[i, head])
+            rows.append({
+                "threshold": threshold, "tp": tp, "fp": fp, "fn": fn,
+                "precision": tp / max(1, tp + fp),
+                "recall": tp / max(1, tp + fn),
+                "frame_f1": 2 * tp / max(1, 2 * tp + fp + fn),
+            })
+        # Favor a more conservative threshold on an F1 tie, never select
+        # separately by song or by an oracle test score.
+        chosen = max(rows, key=lambda row: (row["frame_f1"], row["threshold"]))
+        result[name] = {"selected_on_validation": chosen, "sweep": rows}
+    return result
+
+
 def train(corpus, output, *, epochs=8, width=24, window=256,
           context=24, batch_size=4, max_windows_per_take=32, seed=37,
           learning_rate=0.0008, device="cpu"):
@@ -230,8 +272,22 @@ def train(corpus, output, *, epochs=8, width=24, window=256,
                 "validation_frame_metrics": stats,
             }, output)
         print(json.dumps(stats, sort_keys=True), flush=True)
+    # Reopen the actual chosen epoch: the last epoch may be worse.
+    checkpoint = torch.load(output, map_location=where, weights_only=True)
+    model.load_state_dict(checkpoint["model"])
+    calibration = calibrate_validation(model, valid_takes, window, context, where)
+    checkpoint["validation_calibration"] = {
+        name: calibration[name]["selected_on_validation"]["threshold"]
+        for name in OUTPUTS
+    }
+    torch.save(checkpoint, output)
     summary = {
         "best_epoch": best_epoch, "best_validation_macro_frame_f1": best,
+        "validation_threshold_sweep": calibration,
+        "threshold_selection_warning": (
+            "Thresholds tuned on already-inspected DEVELOPMENT validation player. "
+            "Optimistic and not proof of new event-level or held-out test performance."
+        ),
         "train_takes": len(train_takes), "validation_takes": len(valid_takes),
         "model_parameters": sum(p.numel() for p in model.parameters()),
         "class_positive_weights_from_train_only": weights.cpu().tolist(),
