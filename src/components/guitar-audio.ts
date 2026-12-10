@@ -39,13 +39,21 @@ export function tabNoteExpression(
   note: TabNote,
   tempo: number
 ): GuitarExpression | undefined {
+  // Detected arpeggios already place each pluck on its own score tick.
+  // Only a chord entered as a roll needs a synthetic per-string delay.
+  const pick =
+    note.pick === "arpeggio" &&
+    note.attackKind === "arpeggio" &&
+    note.attackSeconds !== undefined
+      ? undefined
+      : note.pick;
   if (
     !(
       note.techniques?.length ||
       note.velocity !== undefined ||
       note.accent ||
       note.fade ||
-      note.pick
+      pick
     )
   )
     return undefined;
@@ -56,7 +64,7 @@ export function tabNoteExpression(
     bendRelease: note.bendRelease,
     accent: note.accent,
     fade: note.fade,
-    pick: note.pick,
+    pick,
     seconds: Math.min(
       6,
       Math.max(
