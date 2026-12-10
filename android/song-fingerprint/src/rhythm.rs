@@ -761,9 +761,9 @@ fn pulse_train(
     let mut keep = 0;
     for i in 1..n {
         let dt = pulses[i].at - pulses[keep].at;
-        if dt < (0.6 * median).min(0.20) && rise(pulses[i]) < 0.40 * rise(pulses[keep]) {
+        if dt < (0.85 * median).min(0.30) && rise(pulses[i]) < 0.40 * rise(pulses[keep]) {
             let mut j = i + 1;
-            while j < n && pulses[j].at - pulses[keep].at < 0.6 * median {
+            while j < n && pulses[j].at - pulses[keep].at < 0.85 * median {
                 j += 1;
             }
             if j < n
@@ -1204,14 +1204,44 @@ pub(crate) fn track_with_cues(
     } else {
         end as f64 * step
     };
-    let mut grid = track_active(
-        &body[start..end],
-        &treble[start..end],
-        step,
-        active - offset,
-        cues,
-        offset,
-    )?;
+    let spans: Vec<_> = (start..=end)
+        .filter(|&i| i == end || audible(i))
+        .scan(start, |last, i| {
+            let result = (*last, i);
+            *last = i;
+            Some(result)
+        })
+        .filter(|&(a, b)| ((b - a) as f64 * step) > 1.0)
+        .collect();
+    let mut grid = if spans.is_empty() {
+        None
+    } else {
+        bridge_rests(&spans, start, end, |a, b| {
+            if (b - a) as f64 * step < 3. {
+                return None;
+            }
+            let right = if b == end { active } else { b as f64 * step };
+            track_active(
+                &body[a..b],
+                &treble[a..b],
+                step,
+                right - a as f64 * step,
+                cues,
+                a as f64 * step,
+            )
+            .map(|g| (g, (a - start) as f64 * step))
+        })
+    }
+    .or_else(|| {
+        track_active(
+            &body[start..end],
+            &treble[start..end],
+            step,
+            active - offset,
+            cues,
+            offset,
+        )
+    })?;
     for bar in &mut grid.bars {
         for t in &mut bar.beats {
             *t += offset;
@@ -1227,6 +1257,69 @@ pub(crate) fn track_with_cues(
         *last = duration;
     }
     Some(grid)
+}
+
+// Across an actual break, require independently recovered meters, local
+// tempi and phases to agree. Insert only complete measures of rest. If
+// they disagree the continuous tracker is safer (e.g. a fermata).
+fn bridge_rests(
+    spans: &[(usize, usize)],
+    mut from: usize,
+    end: usize,
+    analyze: impl Fn(usize, usize) -> Option<(Grid, f64)>,
+) -> Option<Grid> {
+    let mut bars: Vec<Bar> = Vec::new();
+    let mut confidence: f64 = 1.;
+    for (to, next) in spans.iter().map(|&(a, b)| (a + 1, b)).chain([(end, end)]) {
+        let (mut part, offset) = analyze(from, to)?;
+        from = next;
+        if part.confidence < 0.5 {
+            return None;
+        }
+        confidence = confidence.min(part.confidence);
+        for bar in &mut part.bars {
+            for beat in &mut bar.beats {
+                *beat += offset;
+            }
+        }
+        if let Some(left) = bars.last() {
+            let right = part.bars.first()?;
+            let n = left.numerator;
+            let d = left.denominator;
+            if n != right.numerator || d != right.denominator || right.beats.len() != n + 1 {
+                return None;
+            }
+            let a = *left.beats.last()?;
+            let b = right.beats[0];
+            let width = a - left.beats[0];
+            if width <= 0. || ((right.beats[n] - b) / width - 1.).abs() > 0.06 {
+                return None;
+            }
+            let count = ((b - a) / width).round();
+            if count < 1. || count > 128. || (b - a - count * width).abs() > 0.10 {
+                return None;
+            }
+            let beat = (b - a) / (count * n as f64);
+            for k in 0..count as usize {
+                bars.push(Bar {
+                    numerator: n,
+                    denominator: d,
+                    beats: (0..=n).map(|j| a + (k * n + j) as f64 * beat).collect(),
+                });
+            }
+        }
+        bars.extend(part.bars);
+    }
+    let quarters = bars
+        .iter()
+        .map(|bar| 4. * (bar.beats.len() - 1) as f64 / bar.denominator as f64)
+        .sum::<f64>();
+    let duration = bars.last()?.beats.last()? - bars.first()?.beats[0];
+    Some(Grid {
+        tempo: 60. * quarters / duration,
+        confidence,
+        bars,
+    })
 }
 
 fn track_active(
@@ -1488,6 +1581,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn silent_measure_keeps_the_clock_and_later_beats() {
+        let gap = 18;
+        let mut body = vec![0.; 11 * gap * 8];
+        for i in 0..11 * 8 {
+            if i / 8 != 5 {
+                body[i * gap] = if i % 8 == 0 {
+                    1.
+                } else if i % 2 == 0 {
+                    0.55
+                } else {
+                    0.2
+                };
+            }
+        }
+        let grid = analyze(&body, body.len() as f64 * STEP);
+        assert_eq!(grid.bars.len(), 11);
+        assert!((grid.bars[6].beats[0] - 48. * gap as f64 * STEP).abs() < STEP);
+    }
     #[test]
     fn digital_padding_leaves_music_on_its_original_clock() {
         let mut body = vec![0.; 1800];
