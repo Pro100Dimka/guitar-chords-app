@@ -110,3 +110,23 @@ kotlin_src=android/app/src/main/java/com/freetune
 kotlinc -jvm-target 17 -classpath "$ANDROID_JAR:$RN_CLASSES" "$kotlin_src/OfflineChordAnalysisModule.kt" "$kotlin_src/ChordPcmStream.kt" scripts/recognition-benchmark/StereoClock.kt -d /tmp/stereo-clock.jar
 kotlin -J-Djava.library.path=android/song-fingerprint/target/release -classpath "/tmp/stereo-clock.jar:$ANDROID_JAR:$RN_CLASSES" com.freetune.StereoClockKt
 ```
+
+## Do extra notes follow the singer?
+
+This diagnostic was added after the main comparison. It does not change any
+acceptance metric or recognizer. Run it on the saved A–D outputs.
+
+```sh
+python "$BENCH/test_vocal_leakage.py"
+python "$BENCH/vocal_leakage.py" phase2/routes2 synth phase2/routes/vocadito.zip phase2/routes2/leakage.csv
+```
+
+Match reopened predictions to both reference guitar parts first. Match the
+remaining extras to each of the two Vocadito note annotations separately,
+rounding frequency to nearest MIDI pitch and using the existing one-to-one
+50 ms onset window. Repeat the annotations at the exact decoded sample period
+used in prepare_routes.py. The counterfactual counts coincidences with the
+same singing annotations when the actual voice is absent. Report the two
+counts and their signed difference separately for each annotator. These
+coincidences indicate likely leakage, without proving attribution of each note.
+They exclude vocal harmonics and any singing notes already matched to guitar.
