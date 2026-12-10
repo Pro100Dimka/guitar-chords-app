@@ -1,0 +1,140 @@
+import { recordedGuitarScore } from "../src/components/recorded-guitar-tablature";
+import { TAB_TUNING, type TabNote } from "../src/components/tablature";
+import { stereoGuitarParts } from "../src/components/stereo-guitar-parts";
+
+const note = (start: number, midi: number, length = 0.46) => ({
+  start,
+  midi,
+  end: start + length,
+  noteEvidence: 0.82,
+  onsetEvidence: 0.84
+});
+type Note = ReturnType<typeof note>;
+const attacks = (pitches: number[], offset: number, count = 10) =>
+  Array.from({ length: count }, (_, i) =>
+    pitches.map((p, j) => note(i * 0.5 + offset + j * 0.009, p + (i % 2)))
+  ).flat();
+const packet = (noteEvents: Note[]) => ({
+  noteEvents,
+  noteEventsVersion: 1,
+  noteEventsTruncated: false
+});
+const primary = attacks([40, 47, 52], 0);
+const spatial = attacks([55, 59, 62], 0.23);
+const stereo = (main = primary, side = spatial) => ({
+  ...packet([...side, ...main]),
+  stereoNoteEvidence: packet(side),
+  filteredStereoNoteEvidence: packet(
+    side.map(({ start, midi }) => note(start + 0.018, midi))
+  )
+});
+
+test("partitions mix events once, retaining ambiguous events, timing and dynamics", () => {
+  const extra = [note(0.03, 32), note(0.17, 70), note(5.3, 45)];
+  const input = stereo([...primary, ...extra]);
+  input.stereoNoteEvidence = packet([...spatial, extra[1], note(5.1, 88)]);
+  const before = JSON.stringify(input);
+  const result = stereoGuitarParts(input, 6);
+  expect(result).toHaveLength(2);
+  const [first, second] = result!.map((part) => part.noteEvents as Note[]);
+  expect(first).toEqual(expect.arrayContaining([...primary, ...extra]));
+  expect(second).toEqual(spatial);
+  expect(new Set([...first, ...second]).size).toBe(input.noteEvents.length);
+  expect(first.length + second.length).toBe(input.noteEvents.length);
+  expect(JSON.stringify(input)).toBe(before);
+});
+
+test("an independent panned channel can identify one of two off-center parts", () => {
+  const raw = {
+    ...packet([...primary, ...spatial]),
+    stereoNoteEvidence: packet([...primary, ...spatial]),
+    pannedChannelNoteEvidence: packet(spatial)
+  };
+  expect(stereoGuitarParts(raw, 6)?.map((p) => p.noteEvents)).toEqual([
+    primary,
+    spatial
+  ]);
+  // Filtering the same side signal does not provide pan direction.
+  expect(
+    stereoGuitarParts(
+      {
+        ...raw,
+        pannedChannelNoteEvidence: undefined,
+        filteredStereoNoteEvidence: packet(spatial)
+      },
+      6
+    )
+  ).toBeUndefined();
+});
+
+test("rejects vocals, octave doubles, one instrument and nonoverlapping sections", () => {
+  for (const input of [
+    stereo(attacks([65], 0)),
+    stereo(attacks([52, 64], 0)),
+    stereo(primary, attacks([53, 65], 0.18)),
+    stereo([], spatial),
+    stereo(primary, attacks([53, 57, 60], 0)),
+    stereo(primary, attacks([53, 57, 60], 6)),
+    stereo(primary, attacks([53, 57, 60], 0.1, 2))
+  ])
+    expect(stereoGuitarParts(input, 12)).toBeUndefined();
+});
+
+test("bad optional views, duplicate source events and inconsistent timebases cannot force a split", () => {
+  const raw = stereo();
+  const side = raw.stereoNoteEvidence;
+  for (const stereoNoteEvidence of [
+    undefined,
+    null,
+    { ...side, duration: 8 },
+    { ...side, noteEventsVersion: 2 },
+    { ...side, noteEventsTruncated: true },
+    packet([...spatial, note(NaN, 44)]),
+    packet([...spatial, note(5.9, 42)]),
+    packet([...spatial, { ...note(5.3, 60), onsetEvidence: 1.3 }])
+  ])
+    expect(
+      stereoGuitarParts({ ...raw, stereoNoteEvidence }, 6)
+    ).toBeUndefined();
+  expect(
+    stereoGuitarParts(
+      { ...raw, noteEvents: [...raw.noteEvents, primary[0]] },
+      6
+    )
+  ).toBeUndefined();
+  expect(
+    stereoGuitarParts({ ...raw, filteredStereoNoteEvidence: undefined }, 6)
+  ).toBeUndefined();
+  expect(stereoGuitarParts(raw, NaN)).toBeUndefined();
+});
+
+test("uses an available lower open string and respects the capo", () => {
+  const dropD = stereo(primary, attacks([38, 45], 0.2));
+  // Avoid a shared pitch between the two streams in this control.
+  const tuning = [38, 45, 50, 55, 59, 64];
+  expect(stereoGuitarParts(dropD, 6)).toBeUndefined();
+  expect(stereoGuitarParts({ ...dropD, tuning }, 6)).toHaveLength(2);
+  expect(stereoGuitarParts({ ...dropD, tuning, capo: 2 }, 6)).toBeUndefined();
+});
+
+test("stereo import keeps separate pitch ranges on the full-mix 3/4 clock", () => {
+  const bars = Array.from({ length: 4 }, (_, i) => ({
+    numerator: 3,
+    denominator: 4,
+    beats: [0, 0.5, 1, 1.5].map((beat) => i * 1.5 + beat)
+  }));
+  const raw = { ...stereo(), duration: 6, tempo: 120, rhythmGrid: { bars } };
+  const score = recordedGuitarScore(raw, 6, []);
+  expect(score?.tracks).toHaveLength(1);
+  const other = score!.tracks![0];
+  expect(score!.grid).toHaveLength(4);
+  expect(other.grid).toEqual(score!.grid);
+  expect(other.beatsPerBar).toBe(3);
+  const midi = (n: TabNote) => TAB_TUNING[n.string] + n.fret;
+  expect(score!.notes.map(midi)).toEqual(expect.arrayContaining([40, 47, 52]));
+  expect(other.notes.map(midi)).toEqual(expect.arrayContaining([55, 59, 62]));
+  expect(score!.notes.every((n) => midi(n) < 55)).toBe(true);
+  expect(other.notes.every((n) => midi(n) >= 55)).toBe(true);
+  expect(score!.notes[0].tick).toBe(0);
+  expect(other.notes[0].tick).toBeGreaterThan(0);
+});

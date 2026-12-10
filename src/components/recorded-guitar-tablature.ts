@@ -1,3 +1,4 @@
+import { stereoGuitarParts } from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
 import {
   transcriptionClock,
@@ -55,9 +56,13 @@ export function recordedGuitarScore(
   segments: readonly ChordSegment[],
   accompaniment?: SongAccompaniment
 ) {
-  if (record(raw) && Array.isArray(raw.guitarParts)) {
-    const sources = raw.guitarParts;
-    if (sources.length >= 2 && sources.length <= TAB_MAX_TRACKS) {
+  if (record(raw)) {
+    const sources = Array.isArray(raw.guitarParts)
+      ? raw.guitarParts
+      : raw.rhythmGrid && !raw.guitarEvidence && !raw.noteEvidenceWithoutVocals
+        ? stereoGuitarParts(raw, duration)
+        : undefined;
+    if (sources && sources.length >= 2 && sources.length <= TAB_MAX_TRACKS) {
       const parts = sources.flatMap((source) => {
         if (
           !record(source) ||
@@ -80,7 +85,7 @@ export function recordedGuitarScore(
         );
         return part ? [part] : [];
       });
-      if (parts.length >= 2) {
+      if (parts.length === sources.length) {
         const [first, ...tracks] = parts;
         const score = normalizeTablature({ ...first, tracks });
         if (score) return score;
