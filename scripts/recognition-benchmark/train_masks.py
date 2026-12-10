@@ -6,7 +6,6 @@ Rust. Keep this generator independent from all benchmark signal generators.
 """
 import numpy as np
 from scipy.signal import lfilter
-from sklearn.neural_network import MLPClassifier
 
 rng = np.random.default_rng(7139)
 rate = 16000
@@ -105,6 +104,7 @@ def rows():
 
 
 if __name__ == '__main__':
+    from sklearn.neural_network import MLPClassifier
     x,y = map(np.concatenate,zip(*(rows() for _ in range(216))))
     net = MLPClassifier(hidden_layer_sizes=(24,12), batch_size=512, max_iter=24,
                         learning_rate_init=0.004,random_state=41)
