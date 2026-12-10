@@ -35,13 +35,10 @@ pub(crate) fn merge_events(mut temporal: NoteEvents, original: NoteEvents) -> No
         temporal.events.truncate(MAX_NOTE_EVENTS);
         temporal.truncated = true;
     }
-    temporal.coverage_end = temporal.coverage_end.min(original_coverage_floor());
+    // Retain the temporal decoder's existing coverage guarantee; the
+    // fallback does not truncate any prior temporal result.
     temporal
 }
-
-// No separate coverage loss is introduced by an empty merge: the temporal
-// decoder's explicit earliest-drop coverage remains authoritative.
-fn original_coverage_floor() -> f64 { f64::INFINITY }
 
 pub(crate) fn decode(source: &impl NoteFrames, duration: f64) -> NoteEvents {
     let temporal = crate::experimental_event_hmm::decode(source, duration);
