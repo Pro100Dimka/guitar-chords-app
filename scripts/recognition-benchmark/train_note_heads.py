@@ -171,6 +171,37 @@ def evaluate(model, takes, window, context, device):
     return result
 
 
+
+def native_head_baseline(takes):
+    """Same frame-level truth and masks, but unmodified native model heads.
+
+    Pitch activity at 0.35 and model onset at 0.55 are research probes, not
+    the full event decoder's true time-window matching or end-to-end tab F1.
+    No pretrained, independently supervised native offset channel exists.
+    """
+    counts = np.zeros((2, 3), dtype=np.int64)
+    for _, path in takes:
+        raw, truth, mask = read_example(path)
+        probes = (raw[..., 0] >= .35, raw[..., 1] >= .55)
+        for k in range(2):
+            actual = truth[..., k] > .5
+            valid = mask[..., k] > .5
+            predicted = probes[k]
+            counts[k, 0] += int((predicted & actual & valid).sum())
+            counts[k, 1] += int((predicted & ~actual & valid).sum())
+            counts[k, 2] += int((~predicted & actual & valid).sum())
+    result = {}
+    for i, name in enumerate(OUTPUTS[:2]):
+        tp, fp, fn = map(int, counts[i])
+        result[name] = {
+            "tp": tp, "fp": fp, "fn": fn,
+            "precision": tp / max(1, tp + fp),
+            "recall": tp / max(1, tp + fn),
+            "frame_f1": 2 * tp / max(1, 2 * tp + fp + fn),
+        }
+    return result
+
+
 # Calibration uses the named validation performer only, after the checkpoint
 # is selected by the existing, frozen 0.5-threshold metric. It cannot make
 # validation results independent and MUST NOT be represented as TEST accuracy.
@@ -276,6 +307,14 @@ def train(corpus, output, *, epochs=8, width=24, window=256,
     checkpoint = torch.load(output, map_location=where, weights_only=True)
     model.load_state_dict(checkpoint["model"])
     calibration = calibrate_validation(model, valid_takes, window, context, where)
+    native_baseline = native_head_baseline(valid_takes)
+    # A useful frame-level signal is only a necessary first gate. It is not
+    # sufficient to justify mobile deployment without full event/score tests.
+    development_gate = all(
+        calibration[name]["selected_on_validation"]["frame_f1"]
+        > native_baseline[name]["frame_f1"]
+        for name in OUTPUTS[:2]
+    ) and calibration["offset"]["selected_on_validation"]["frame_f1"] >= 0.10
     checkpoint["validation_calibration"] = {
         name: calibration[name]["selected_on_validation"]["threshold"]
         for name in OUTPUTS
@@ -284,6 +323,9 @@ def train(corpus, output, *, epochs=8, width=24, window=256,
     summary = {
         "best_epoch": best_epoch, "best_validation_macro_frame_f1": best,
         "validation_threshold_sweep": calibration,
+        "native_head_baseline_frame": native_baseline,
+        "development_frame_signal_gate_passed": bool(development_gate),
+        "mobile_integration_approved": False,
         "threshold_selection_warning": (
             "Thresholds tuned on already-inspected DEVELOPMENT validation player. "
             "Optimistic and not proof of new event-level or held-out test performance."
