@@ -1213,6 +1213,11 @@ fn musical_activity(body: &[f32], treble: &[f32], step: f64) -> Vec<bool> {
         // hiss. Check spectral colour too, including at shared edges.
         values.copy_from_slice(&treble[start..start + window]);
         let high = *values.select_nth_unstable_by(window / 2, f32::total_cmp).1;
+        // A stationary, dark event may be a quiet low string, especially
+        // in a pickup. Require broadband energy when both envelopes exist.
+        if high > 0. && high < 0.5 * floor {
+            continue;
+        }
         for i in start..start + window {
             if level(i) <= floor * 1.7 && (treble[i] - high).abs() <= floor * 0.6 {
                 active[i] = false;
@@ -1764,6 +1769,19 @@ mod tests {
         assert_eq!(active.iter().position(|&a| a), Some(40));
         assert!(active[510]);
         assert!(active[560..].iter().all(|&a| !a));
+    }
+
+    #[test]
+    fn low_string_with_stationary_envelope_is_not_broadband_padding() {
+        let mut body = vec![0.002; 400];
+        let mut high = vec![0.0002; body.len()];
+        for i in (38..370).step_by(15) {
+            body[i] = 0.35;
+            high[i] = 0.06;
+        }
+        let active = musical_activity(&body, &high, STEP);
+        assert!(active[..38].iter().all(|&a| a));
+        assert!(active[370..].iter().all(|&a| a));
     }
 
     #[test]
