@@ -641,7 +641,9 @@ function spatialEnsemble(
       counts[j] += (15 - Math.abs(x - j)) * n.noteEvidence;
   }
   const peaks: number[] = [];
-  while (peaks.length < 4) {
+  // Pan is sampled on 201 finite bins; suppression consumes at least 38
+  // bins per peak. Stop when evidence runs out, not at a fixed track count.
+  while (true) {
     const top = counts.indexOf(Math.max(...counts));
     if (counts[top] < 50) break;
     peaks.push(top - 100);

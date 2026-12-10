@@ -170,7 +170,8 @@ function ensemble(channels: number[], echo = false, sequential = false) {
 test.each(
   [
     [-88, 0, 78],
-    [-90, -34, 25, 84]
+    [-90, -34, 25, 84],
+    [-90, -45, 0, 45, 90]
   ].map((channels) => ({ channels }))
 )("partitions each attack once across $channels", ({ channels }) => {
   const { raw } = ensemble(channels);
@@ -186,7 +187,9 @@ test.each(
 test("delays and sequential pan automation do not make an ensemble", () => {
   for (const { raw } of [
     ensemble([-90, 0, 90], true),
-    ensemble([-90, 0, 90], false, true)
+    ensemble([-90, 0, 90], false, true),
+    ensemble([-90, -45, 0, 45, 90], true),
+    ensemble([-90, -45, 0, 45, 90], false, true)
   ])
     expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
 });
