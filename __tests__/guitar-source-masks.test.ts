@@ -76,3 +76,72 @@ test("a later panned melody needs independent overlapping guitar attacks", () =>
   mix.separation.events.pop();
   expect(prepareGuitarSources(mix, 5).guitarParts).toBeUndefined();
 });
+
+test("vocal and keyboard filtering never depends on a distant bass entrance", () => {
+  const intro = packet([57, 65, 69], 4);
+  const reference = intro.noteEvents.filter((n) => n.midi === 65);
+  for (const count of [0, 4, 5, 6, 14]) {
+    const bass = packet([36], count).noteEvents.map((n) => ({
+      ...n,
+      start: n.start + 15,
+      end: n.end + 15
+    }));
+    const noteEvents = [...intro.noteEvents, ...bass].map((n) => ({
+      ...n,
+      end: n.start + 0.7
+    }));
+    const raw = {
+      noteEvents,
+      noteEventsVersion: 1,
+      sourceEvidence: {
+        version: 1,
+        masks: noteEvents.map((n) => [
+          75,
+          n.midi === 65 ? 50 : 10,
+          n.midi === 57 ? 64 : 0,
+          0
+        ])
+      },
+      separation: {
+        version: 1,
+        route: 3,
+        events: noteEvents.map((n) =>
+          n.midi === 57
+            ? [76, 2, 1, 15, 4, 2, 0]
+            : n.midi === 69
+              ? [1, 1, 1, 5, 90, 2, 0]
+              : [0, 0, 0, 95, 2, 3, 0]
+        )
+      }
+    };
+    const clean = prepareGuitarSources(raw, 24).noteEvents as typeof noteEvents;
+    expect(clean.filter((n) => n.start < 10).map((n) => n.start)).toEqual(
+      reference.map((n) => n.start)
+    );
+  }
+});
+
+test("a strongly plucked bend and a distant weak note are not a singer's continuation", () => {
+  const raw = packet([62], 3);
+  raw.noteEvents[2].start += 4;
+  raw.noteEvents[2].end += 4;
+  const input = {
+    ...raw,
+    sourceEvidence: {
+      version: 1,
+      masks: [
+        [80, 16, 40, 0],
+        [75, 71, 42, 0],
+        [75, 18, 0, 0]
+      ]
+    },
+    separation: {
+      version: 1,
+      route: 3,
+      events: raw.noteEvents.map(() => [68, 1, 0, 19, 0, 12, 0])
+    }
+  };
+  expect(prepareGuitarSources(input, 6).noteEvents).toEqual(
+    raw.noteEvents.slice(1)
+  );
+});

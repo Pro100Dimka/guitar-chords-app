@@ -283,73 +283,86 @@ export function guitarSourceMap(
       stems.set(raw.noteEvents[i], estimates.events[i]);
   }
   const roles = new Map<Note, Stream>();
-  const vibrato: Note[] = [];
+  // A strongly modulated vocal event may be fragmented by the note model
+  // into several apparent attacks. Only borrow confidence within the same
+  // register and phrase. Two bounded sweeps avoid scanning whole songs per note.
+  const vocal = new Set<Note>();
+  for (const [n, [singing, , , guitar]] of stems) {
+    const [tone, pluck, drift] = masks.get(n)!;
+    if (
+      singing >= 55 &&
+      guitar < 30 &&
+      tone >= 35 &&
+      pluck < 50 &&
+      drift >= 16 &&
+      n.end - n.start >= 0.18
+    )
+      vocal.add(n);
+  }
+  const nearVocal = new Set<Note>();
+  for (const direction of [1, -1]) {
+    const recent = new Map<number, number>();
+    for (
+      let i = direction === 1 ? 0 : notes.length - 1;
+      i >= 0 && i < notes.length;
+      i += direction
+    ) {
+      const n = notes[i];
+      if (vocal.has(n)) recent.set(n.midi, n.start);
+      for (let pitch = n.midi - 5; pitch <= n.midi + 5; pitch++) {
+        const at = recent.get(pitch);
+        if (at !== undefined && Math.abs(n.start - at) <= 1.25) {
+          nearVocal.add(n);
+          break;
+        }
+      }
+    }
+  }
+  // Classify by local evidence. A bass entrance in the outro must never
+  // reclassify an earlier guitar, keyboard or vocal passage.
+  let lastBass = -Infinity;
   for (const n of notes) {
     const [tone, pluck, drift, noise] = masks.get(n)!;
+    const estimate = stems.get(n);
     let role: Stream = "guitar";
-    if (n.midi < 40) role = "bass";
-    else if (n.midi > 88) role = "other";
+    if (n.midi < 40) {
+      role = "bass";
+      if (n.onsetEvidence > 0.6 && n.noteEvidence > 0.55) lastBass = n.start;
+    } else if (n.midi > 88) role = "other";
     else if (noise >= 65 && tone < 35 && pluck < 20 && n.end - n.start < 0.14)
       role = "percussion";
-    else if (
-      n.midi >= 52 &&
-      n.midi <= 81 &&
-      n.end - n.start > 0.27 &&
-      drift >= 58 &&
-      tone >= 35 &&
-      pluck < 20
-    )
-      vibrato.push(n);
+    else if (estimate) {
+      const [singing, drums, low, guitar, keys, other] = estimate;
+      if (
+        vocal.has(n) ||
+        (nearVocal.has(n) &&
+          guitar < 40 &&
+          pluck < 50 &&
+          tone >= 35 &&
+          (singing >= 45 ||
+            (singing + other >= 55 &&
+              singing >= 10 &&
+              (drift >= 15 || pluck < 25))))
+      )
+        role = "voice";
+      else if (pluck < 27 && guitar < 23) {
+        if (
+          low >= 62 &&
+          n.midi <= 49 &&
+          n.end - n.start > 0.13 &&
+          n.start - lastBass < 1.5
+        )
+          role = "bass";
+        else if (drums >= 65 && noise >= 40 && tone < 30) role = "percussion";
+        else if (
+          Math.max(keys, other) >= 68 &&
+          drift < 12 &&
+          n.end - n.start > 0.6
+        )
+          role = "other";
+      }
+    }
     roles.set(n, role);
-  }
-  // Sustained bends also occur on guitar. Require a recurring independently
-  // modulated line over a bass-supported mix before masking a vocal event.
-  const bass = notes.filter(
-    (n) =>
-      roles.get(n) === "bass" && n.onsetEvidence > 0.6 && n.noteEvidence > 0.55
-  );
-  if (bass.length >= 6 && vibrato.length >= 5) {
-    let cursor = 0;
-    for (const n of vibrato) {
-      while (cursor < notes.length && notes[cursor].start < n.start - 0.05)
-        cursor++;
-      let simultaneous = 0;
-      for (
-        let j = cursor;
-        j < notes.length && notes[j].start <= n.start + 0.05;
-        j++
-      )
-        if (notes[j] !== n && notes[j].onsetEvidence > 0.55) simultaneous++;
-      if (!simultaneous) roles.set(n, "voice");
-    }
-  }
-  // A spectral estimate never vetoes a confident pluck on its own.
-  // Distinguish a sustained modulated lead, a low bass line, a broadband
-  // transient and a stationary keyboard bed from a fretted instrument.
-  for (const [n, [singing, drums, low, guitar, keys, other]] of stems) {
-    const [tone, pluck, drift, noise] = masks.get(n)!;
-    if (guitar >= 45 && pluck >= 32 && n.midi >= 40 && n.midi <= 88)
-      roles.set(n, "guitar");
-    else if (
-      n.midi >= 40 &&
-      n.midi <= 88 &&
-      bass.length >= 5 &&
-      pluck < 27 &&
-      guitar < 23
-    ) {
-      if (singing >= 55 && drift >= 37 && n.end - n.start > 0.18)
-        roles.set(n, "voice");
-      else if (low >= 62 && n.midi <= 49 && n.end - n.start > 0.13)
-        roles.set(n, "bass");
-      else if (drums >= 65 && noise >= 40 && tone < 30)
-        roles.set(n, "percussion");
-      else if (
-        Math.max(keys, other) >= 68 &&
-        drift < 12 &&
-        n.end - n.start > 0.6
-      )
-        roles.set(n, "other");
-    }
   }
   return { roles, masks, notes, stems };
 }
