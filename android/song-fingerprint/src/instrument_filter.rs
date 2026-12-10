@@ -65,6 +65,7 @@ struct Frame {
     side: Vec<Complex32>,
     magnitude: [f32; BINS],
     field: [f32; BINS],
+    lateral: [f32; BINS],
 }
 /// Instantaneous frequency in FFT bins, unwrapping phase around the nearest
 /// bin centre. Inter-frame phase resolves stretches smaller than a bin.
@@ -207,6 +208,7 @@ impl Separator {
         };
         self.input.drain(..HOP);
         let frame = Frame {
+            lateral: std::array::from_fn(|i| side[i].norm()),
             field: std::array::from_fn(|i| (mid[i].norm_sqr() + side[i].norm_sqr()).sqrt()),
             magnitude: std::array::from_fn(|i| mid[i].norm()),
             mid,

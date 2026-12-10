@@ -69,6 +69,50 @@ fn acceleration(prev: Complex32, now: Complex32, next: Complex32, floor: f32) ->
     ((norm * now.norm_sqr() - (z * now.conj() * now.conj()).re) / scale).clamp(0., 2.)
 }
 
+// Classify the *actual* difference signal, independently of the six-source
+// ensemble. A mono fold of a right-panned singer would otherwise look like
+// spatial evidence for a guitar. Compare forward and backward spectral flux.
+fn lateral_voice(frames: &VecDeque<Frame>) -> f32 {
+    const EDGES: [usize; 17] = [
+        1, 5, 7, 10, 14, 19, 25, 33, 44, 58, 77, 102, 136, 182, 240, 320, 513,
+    ];
+    static HEAD: OnceLock<Vec<f32>> = OnceLock::new();
+    let params = HEAD.get_or_init(|| {
+        let w: Vec<f32> = include_str!("../models/lateral-voice.txt")
+            .split_whitespace()
+            .map(|v| v.parse().expect("lateral weights"))
+            .collect();
+        assert_eq!(w.len(), 625);
+        w
+    });
+    let a = &frames[R].lateral;
+    let mut features = [0.; 24];
+    for (j, edges) in EDGES.windows(2).enumerate() {
+        features[j] = a[edges[0]..edges[1]].iter().copied().fold(0., f32::max);
+    }
+    let peak = features[..16].iter().copied().fold(0., f32::max).max(1e-10);
+    for x in &mut features[..16] {
+        *x = (*x / peak + 0.001).ln() / 3.;
+    }
+    for (j, t) in [16, 12, 9, 7, 4, 0].into_iter().enumerate() {
+        let b = &frames[t].lateral;
+        let mut flux = 0.;
+        let mut sum = 1e-10;
+        for k in 0..BINS {
+            flux += (a[k] - b[k]).abs();
+            sum += a[k] + b[k];
+        }
+        features[16 + j] = flux / sum;
+    }
+    for (j, band) in [&a[..60], &a[60..]].into_iter().enumerate() {
+        features[22 + j] =
+            band.iter().copied().fold(0., f32::max) / (band.iter().sum::<f32>() + 1e-10);
+    }
+    let h: [f32; 24] = layer(&features, params, true);
+    let [v]: [f32; 1] = layer(&h, &params[600..], false);
+    1. / (1. + (-v).exp())
+}
+
 impl Spatial {
     pub(super) fn process(
         &mut self,
@@ -204,14 +248,19 @@ impl Spatial {
         follow(&mut self.width, wide, 0.12, 0.055);
         let presence = ((self.width - 0.045) / 0.19).clamp(0., 1.);
         let density = ((self.competition - 0.09) / 0.38).clamp(0., 1.);
-        let lateral_voice = voice_energy / side_energy.max(1.);
+        let local = voice_energy / side_energy.max(1.);
+        let lateral_voice = if neural && width > 0.04 {
+            0.83 * lateral_voice(frames) + 0.17 * local
+        } else {
+            local
+        };
         follow(&mut self.side_voice, lateral_voice, 0.08, 0.028);
         // Scalar least-squares prediction of the shared interference. Limit
         // the inverse for narrow images and never project a near-mono field.
         if ss > 0. {
             follow(&mut self.side_slope, (ms / ss).clamp(-3., 3.), 0.09, 0.09);
         }
-        let reject = ((self.side_voice - 0.32) / 0.31).clamp(0., 1.)
+        let reject = ((self.side_voice - 0.47) / 0.30).clamp(0., 1.)
             * ((self.side_slope.abs() - 0.45) / 0.4).clamp(0., 1.);
         let steering = (left_power - right_power) / (left_power + right_power + 1.);
         for k in 0..BINS {
