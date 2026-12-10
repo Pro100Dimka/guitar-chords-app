@@ -742,7 +742,7 @@ fn pulse_train(
         .map(|a| a[1].at - a[0].at)
         .collect::<Vec<_>>();
     let median = *gaps.select_nth_unstable_by((n - 1) / 2, f64::total_cmp).1;
-    if !(0.05..=1.6).contains(&median) || duration - pulses[n - 1].at > median * 3.0 {
+    if !(0.05..=2.4).contains(&median) {
         return None;
     }
     // Pre-screen locally, so a tempo change or a short syncopation does
@@ -790,8 +790,22 @@ fn pulse_train(
     for p in &mut pulses {
         p.level = ((p.level - bottom) / (0.75 * (top - bottom))).clamp(0., 1.);
     }
+    // Close the last subdivision from the recent *played* pulse, even
+    // when the final note is muted. A file's right edge may be arbitrarily
+    // far away. If the sound really sustains, let beat_path cover the tail.
+    let mut recent = intervals[intervals.len().saturating_sub(5)..].to_vec();
+    recent.sort_by(f64::total_cmp);
+    let period = recent[recent.len() / 2];
+    let predicted = pulses[n - 1].at + period;
+    if duration > predicted + 0.6 * period {
+        return None;
+    }
     pulses.push(Pulse {
-        at: duration,
+        at: if (predicted - duration).abs() < 1. / rate {
+            duration
+        } else {
+            predicted
+        },
         level: 0.,
     });
     Some(pulses)
@@ -974,7 +988,60 @@ pub(crate) fn track_with_cues(
     duration: f64,
     cues: &[(f64, f64)],
 ) -> Option<Grid> {
-    if body.len() != treble.len() || duration < 2.5 {
+    if body.len() != treble.len()
+        || !step.is_finite()
+        || step <= 0.0
+        || !duration.is_finite()
+        || duration < 2.5
+    {
+        return None;
+    }
+    // Only remove contiguous digital silence at the outside edges. Preserve
+    // rests, the original PCM clock and the positions of independent cues.
+    // One PCM16 least significant bit also covers dither on a silent bed.
+    let audible = |i: usize| body[i].max(treble[i]) > 1.0 / 32768.0;
+    let start = (0..body.len()).find(|&i| audible(i))?;
+    let end = (0..body.len()).rfind(|&i| audible(i))? + 1;
+    let offset = start as f64 * step;
+    let active = if end == body.len() {
+        duration
+    } else {
+        end as f64 * step
+    };
+    let mut grid = track_active(
+        &body[start..end],
+        &treble[start..end],
+        step,
+        active - offset,
+        cues,
+        offset,
+    )?;
+    for bar in &mut grid.bars {
+        for t in &mut bar.beats {
+            *t += offset;
+        }
+    }
+    // RMS hops quantize onset and release independently. Retain a known
+    // recording edge within that uncertainty (also avoids overshooting an
+    // exactly cut loop), never treat a long digital pad as a musical cue.
+    let first = grid.bars.first()?.beats[0];
+    let (last, before) = grid.bars.last_mut()?.beats.split_last_mut()?;
+    if (*last - duration).abs() <= 2.0 * step && duration > *before.last()? {
+        grid.tempo *= (*last - first) / (duration - first);
+        *last = duration;
+    }
+    Some(grid)
+}
+
+fn track_active(
+    body: &[f32],
+    treble: &[f32],
+    step: f64,
+    duration: f64,
+    cues: &[(f64, f64)],
+    offset: f64,
+) -> Option<Grid> {
+    if body.len() < 5 || duration <= 0. {
         return None;
     }
     let rate = step.recip();
@@ -1008,7 +1075,10 @@ pub(crate) fn track_with_cues(
     // but cannot invent a beat or make rhythm depend on chord recognition.
     let mut emphasis = x;
     for &(time, vote) in cues {
-        let at = (time * rate).round() as usize;
+        if time < offset || time >= offset + duration {
+            continue;
+        }
+        let at = ((time - offset) * rate).round() as usize;
         for i in at.saturating_sub(2)..(at + 4).min(emphasis.len()) {
             emphasis[i] *= 1. + 0.30 * vote;
         }
@@ -1167,6 +1237,41 @@ mod tests {
             let mut out = String::new();
             grid.append_json(&mut out);
             assert_eq!(out.contains("\"pickup\":true"), pickup > 0);
+        }
+    }
+
+    #[test]
+    fn digital_padding_leaves_music_on_its_original_clock() {
+        let mut body = vec![0.; 1800];
+        for i in 0..64 {
+            let at = i * 24;
+            body[at] = match i % 8 {
+                0 => 1.0,
+                2 | 4 | 6 => 0.6,
+                _ => 0.2,
+            };
+        }
+        let original = track(&body, &vec![0.; body.len()], STEP, body.len() as f64 * STEP).unwrap();
+        assert_eq!(original.bars.len(), 8);
+        for (leading, trailing) in [(0, 60), (85, 500), (600, 120)] {
+            let mut padded = vec![0.; leading];
+            padded.extend(&body[..1536]);
+            padded.resize(padded.len() + trailing, 0.);
+            let grid = track(
+                &padded,
+                &vec![0.; padded.len()],
+                STEP,
+                padded.len() as f64 * STEP,
+            )
+            .unwrap();
+            assert!((grid.tempo - original.tempo).abs() < 1e-8);
+            assert_eq!(grid.bars.len(), original.bars.len());
+            for (a, b) in grid.bars.iter().zip(&original.bars) {
+                assert_eq!((a.numerator, a.denominator), (4, 4));
+                for (i, j) in a.beats.iter().zip(&b.beats) {
+                    assert!((i - j - leading as f64 * STEP).abs() < 1e-8);
+                }
+            }
         }
     }
 
