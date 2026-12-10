@@ -41,6 +41,21 @@ These categories are **proximity hypotheses**, not physical-source proof. A pred
 
 Worst note F1 on `04_SS2-107-Ab_comp`: **63.51%** (51 missed and 157 extra), followed by `04_SS1-100-C#_comp`: **67.26%** (10 missed, 138 extra). Their tab-duration recalls were respectively **22.41% and 25.31%**. Avoid tuning specifically to their names; use them as examples of broader dynamics/strumming challenges, then evaluate on other styles and held-out performers.
 
+## Independent rhythmic and note-length error localization
+
+Four of 24 score tempos were approximately double the independently annotated quarter-note tempo (all were genuine GuitarSet recordings, not synthetic pulse checks):
+
+| Style/take | Reference quarter BPM | Detected BPM |
+|---|---:|---:|
+| `01_Funk1-97-C_comp` | 97 | 194.0605 |
+| `03_Rock1-90-C#_solo` | 90 | 180.0000 |
+| `03_Rock2-85-F_comp` | 85 | 169.9395 |
+| `03_Rock2-85-F_solo` | 85 | 169.8683 |
+
+Do **not** halve any specific title or force all 160–200 BPM estimates to half: that would manufacture wrong rhythms on genuinely fast performances. The root problem is ambiguity between a beat and a guitar's repeated subdivision; retain both hypotheses and use independent metrical accents and a larger unseen set.
+
+On the same 24 takes, **native acoustic release recall averaged 61.60%** while exported tab-duration recall averaged **56.30%**. Both use all reference attacks as the denominator, but one assesses absolute physical note-off and the other assesses predicted playback length, so their 5.30-percentage-point separation is **not a causal estimate**. It does indicate that both acoustic release recovery **and** audio-to-score notation need focused experiments. The two weakest accompaniment takes had native release recalls **27.16% and 24.57%** and score duration recalls **25.31% and 22.41%**; neither source separation nor BPM-only fixes can plausibly explain all errors there.
+
 ## Decisions
 
 1. The weak-pitch-rise option improves native recall by only **one matched note**, not enough to warrant declaring Stage 5 complete or a ≥95% detection result.
