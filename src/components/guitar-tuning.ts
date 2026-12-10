@@ -257,6 +257,9 @@ export function inferGuitarTuning(
   };
   if (source?.stems.size) {
     const selected = new Set(packetNotes);
+    for (const [lateral, original] of source.projectedByLateral ?? []) {
+      if (selected.has(lateral)) selected.add(original);
+    }
     for (const n of source.notes) {
       if (!selected.has(n) || n.midi < 35 || n.midi > 88) continue;
       const [voice, drums, bass, guitar, keys, other] = source.stems.get(n)!;

@@ -229,6 +229,7 @@ export interface GuitarSourceMap {
   roles: Map<Note, Stream>;
   stems: Map<Note, number[]>;
   masks: Map<Note, Evidence>;
+  projectedByLateral?: Map<Note, Note>;
   notes: Note[];
 }
 
@@ -825,13 +826,21 @@ function recoverLateral(
     byPitch.set(n.midi, row);
   }
   const cursor = new Map<number, number>();
+  const linked = new Map<Note, Note>();
   const retained = projected.filter((n) => {
-    if (n.midi < 40 || !active[bucket(n)]) return true;
+    if (n.midi < 40) return true;
     const row = byPitch.get(n.midi) ?? [];
     let i = cursor.get(n.midi) ?? 0;
     while (i < row.length && row[i].start < n.start - 0.055) i++;
     cursor.set(n.midi, i);
-    if (row[i]?.start <= n.start + 0.055) return false;
+    // Link across a phrase boundary too. Keep the source evidence aligned to
+    // the original analysis for tuning without replacing a lateral release.
+    if (row[i]?.start <= n.start + 0.055) {
+      cursor.set(n.midi, i + 1);
+      linked.set(row[i], n);
+      return false;
+    }
+    if (!active[bucket(n)]) return true;
 
     const [v, d, b, g, k, o, pan] = map.stems.get(n)!;
     const [, pluck] = map.masks.get(n)!;
@@ -843,6 +852,7 @@ function recoverLateral(
     );
   });
   if (!selected.length || selected.length + retained.length > 24000) return;
+  map.projectedByLateral = linked;
   return [...retained, ...selected].sort(
     (a, b) => a.start - b.start || a.midi - b.midi
   );
