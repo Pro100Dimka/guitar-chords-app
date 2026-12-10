@@ -240,6 +240,25 @@ fn coherent_beats(x: &[f64], period: f64, rate: f64, duration: f64) -> Option<Ve
     }
     let shift = phase - if phase > 0.5 { 1.0 } else { 0.0 };
     let mut anchor = (onset as f64 - 0.5 + period * shift).max(0.0);
+    // A phrase bounded by the same pulse phase at both ends provides
+    // additional evidence on syncopated music. Only consider that phase
+    // near the first audible attack, with recurrent on-beat energy.
+    let span = (duration * rate - (onset as f64 - 0.5).max(0.0)) / period;
+    let margin = (span - span.round()).abs();
+    if margin < 0.15 && span > 8.0 && shift.abs() > 0.18 {
+        let mut strength = 0.0;
+        let mut total = 0.0;
+        for (j, &v) in bins.iter().enumerate() {
+            let distance = (j as f64 / n as f64 - (span - span.round())).abs();
+            let distance = (distance - distance.round()).abs();
+            strength += v * (-0.5 * (distance / 0.095).powi(2)).exp();
+            total += v;
+        }
+        if strength > total * 0.22 {
+            anchor = ((onset as f64 - 0.5) * 0.5 + (duration * rate - span.round() * period) * 0.5)
+                .max(0.);
+        }
+    }
     let mut beats = vec![];
     while anchor < duration * rate - 0.08 * period {
         let radius = (0.13 * period).min(5.0);
@@ -621,7 +640,17 @@ fn bar_path(x: &[f64], beats: &[f64], rate: f64, uncertainty: f64) -> Vec<Bar> {
                 })
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .unwrap();
+            // Soft phrase-closure prior. Never manufacture a bar by
+            // dividing track duration: only resolve competing accent paths.
+            let closure = if pos + m.span == end && end % m.span == 0 {
+                uncertainty * anchor * 1.5
+            } else if pos + m.span > end {
+                -uncertainty * anchor * 1.5
+            } else {
+                0.0
+            };
             let score = score
+                + closure
                 + measure_score(m, pos, &accents, seconds, uncertainty)
                 + repetition(m, pos, &accents);
             let next = (pos + m.span).min(end);
@@ -663,12 +692,298 @@ fn bar_path(x: &[f64], beats: &[f64], rate: f64, uncertainty: f64) -> Vec<Bar> {
     bars
 }
 
+// A fast attack need not be a beat. For a locally regular sequence of
+// attacks evaluate complete measures, jointly inferring subdivision, phase,
+// quarter tempo and meter. With no reliable hierarchy prefer the general
+// (irregular / missing-attack) tracker rather than guessing a downbeat.
+#[derive(Clone, Copy)]
+struct Pulse {
+    at: f64,
+    level: f64,
+}
+
+fn pulse_train(
+    x: &[f64],
+    body: &[f32],
+    treble: &[f32],
+    rate: f64,
+    duration: f64,
+) -> Option<Vec<Pulse>> {
+    let mut pulses = Vec::new();
+    let mut energy = 0.0;
+    for i in 0..x.len() {
+        if x[i] < 0.08 || (i > 0 && x[i] <= x[i - 1]) || (i + 1 < x.len() && x[i] < x[i + 1]) {
+            continue;
+        }
+        let lo = i.saturating_sub(1);
+        let hi = (i + 3).min(x.len());
+        let peak = (lo..hi)
+            .map(|t| body[t] as f64 + 1.6 * treble[t] as f64)
+            .fold(0., f64::max);
+        let d = x[i] - x[lo];
+        let h = d + x[i] - x[(i + 1).min(x.len() - 1)];
+        let offset = if h > 1e-8 && i > 0 {
+            (d / h - 0.5).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        pulses.push(Pulse {
+            at: ((i as f64 + offset - 0.5) / rate).max(0.),
+            level: peak,
+        });
+        energy += peak;
+    }
+    let n = pulses.len();
+    if n < 8 || energy / (n as f64) < 0.001 {
+        return None;
+    }
+    let mut gaps = pulses
+        .windows(2)
+        .map(|a| a[1].at - a[0].at)
+        .collect::<Vec<_>>();
+    let median = *gaps.select_nth_unstable_by((n - 1) / 2, f64::total_cmp).1;
+    if !(0.05..=1.6).contains(&median) || duration - pulses[n - 1].at > median * 3.0 {
+        return None;
+    }
+    // Pre-screen locally, so a tempo change or a short syncopation does
+    // not by itself imply a loss of pulse. Outliers are handled by the
+    // irregular tracker. Never discard attacks to fit a hypothesis.
+    let intervals = pulses
+        .windows(2)
+        .map(|a| a[1].at - a[0].at)
+        .collect::<Vec<_>>();
+    let smooth = intervals
+        .windows(2)
+        .filter(|w| (w[0] - w[1]).abs() <= 0.022_f64.max(0.1 * w[0]))
+        .count();
+    if smooth * 5 < (n - 2) * 3 {
+        return None;
+    }
+    // Half-step displacements between otherwise regular pulses. Correct
+    // the inferred grid only. Played notes retain the syncopation.
+    for i in 2..n - 2 {
+        let left = pulses[i - 1].at - pulses[i - 2].at;
+        let right = pulses[i + 2].at - pulses[i + 1].at;
+        let mean = (left + right) * 0.5;
+        let mid = (pulses[i - 1].at + pulses[i + 1].at) * 0.5;
+        if (left - right).abs() < 0.18 * mean
+            && ((mid - pulses[i - 1].at) / mean - 1.0).abs() < 0.15
+            && (((mid - pulses[i].at) / mean).abs() - 0.5).abs() < 0.18
+        {
+            pulses[i].at = mid;
+        }
+    }
+
+    // Robust relative dynamic range. A single loud peak should not mask
+    // quieter downbeats or level differences between regular subdivisions.
+    let mut level = gaps;
+    level.clear();
+    for p in &pulses {
+        level.push(p.level)
+    }
+    level.sort_by(f64::total_cmp);
+    let bottom = level[n / 10];
+    let top = level[n - 1 - n / 40];
+    if top < bottom * 1.23 {
+        return None;
+    }
+    for p in &mut pulses {
+        p.level = ((p.level - bottom) / (0.75 * (top - bottom))).clamp(0., 1.);
+    }
+    pulses.push(Pulse {
+        at: duration,
+        level: 0.,
+    });
+    Some(pulses)
+}
+
+#[derive(Clone, Copy)]
+struct Grouping {
+    n: usize,
+    d: usize,
+    div: usize,
+    span: usize,
+}
+impl Grouping {
+    fn expected(self, slot: usize, variant: usize) -> f64 {
+        if slot == 0 {
+            return 1.0;
+        }
+        let beat = slot * self.d;
+        if beat % (4 * self.div) != 0 {
+            return 0.;
+        }
+        let unit = beat / (4 * self.div);
+        if self.d == 4 {
+            return if self.div == 1 { 0.0 } else { 0.48 };
+        }
+        let group = if self.n == 7 {
+            [[2, 4], [3, 5], [2, 5], [3, 6]][variant].contains(&unit)
+        } else {
+            unit % 3 == 0
+        };
+        if group {
+            0.48
+        } else if self.div > 2 {
+            0.13
+        } else {
+            0.0
+        }
+    }
+}
+fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
+    const METERS: [(usize, usize); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
+    let mut choices = vec![];
+    for (n, d) in METERS {
+        for div in [1, 2, 3, 4, 6, 8] {
+            if d == 8 && div % 2 != 0 {
+                continue;
+            }
+            choices.push(Grouping {
+                n,
+                d,
+                div,
+                span: n * 4 * div / d,
+            });
+        }
+    }
+    let count = pulses.len() - 1;
+    let states = choices.len();
+    // Costs need only the maximal next bar. The compact predecessor
+    // table keeps reconstruction memory linear in detected onsets.
+    let ring = choices.iter().map(|m| m.span).max()? + 1;
+    let mut best = vec![f64::INFINITY; ring * states];
+    let mut links = vec![u8::MAX; (count + 1) * states];
+    let mut global = vec![(f64::INFINITY, 0); count + 1];
+    for start in 0..count {
+        for (j, &m) in choices.iter().enumerate() {
+            let end = start + m.span;
+            if end > count {
+                continue;
+            }
+            let gaps = &pulses[start..=end];
+            let spacing = (pulses[end].at - pulses[start].at) / m.span as f64;
+            let bpm = 60.0 / (spacing * m.div as f64);
+            if !(38.0..=205.0).contains(&bpm) {
+                continue;
+            }
+            let mut cost = best[(start % ring) * states + j];
+            let mut prev = j;
+            let (base, leader) = global[start];
+            let change = if choices[leader].n == m.n && choices[leader].d == m.d {
+                0.27
+            } else {
+                0.95
+            };
+            if base + change < cost {
+                prev = leader;
+                cost = base + change;
+            }
+            let first = start as f64 * 0.05 + if start == 0 { 0.0 } else { 0.28 };
+            if start < m.span && start * m.n % m.span == 0 && first < cost {
+                cost = first;
+                prev = usize::MAX;
+            }
+            if !cost.is_finite() {
+                continue;
+            }
+            let jitter = (1.3 / rate).max(spacing * 0.09);
+            let mut time_loss = 0.0;
+            for pair in gaps.windows(2) {
+                let diff = ((pair[1].at - pair[0].at - spacing).abs() - jitter).max(0.0);
+                time_loss += (diff / spacing).powi(2).min(1.0);
+            }
+            let mut pattern = f64::INFINITY;
+            for variant in 0..if m.n == 7 { 4 } else { 1 } {
+                let mut loss = 0.0;
+                for (slot, p) in gaps[..m.span].iter().enumerate() {
+                    let target = m.expected(slot, variant);
+                    let err = p.level - target;
+                    loss += err * err * if slot == 0 { 1.5 } else { 1.0 };
+                }
+                pattern = pattern.min(loss);
+            }
+            let prior = 0.008 * (bpm / 115.0).log2().powi(2)
+                + if m.d == 4 && m.div == 3 {
+                    0.008
+                } else if m.div > 4 {
+                    0.02
+                } else {
+                    0.0
+                };
+            cost += pattern + time_loss * 1.5 + prior * m.span as f64;
+            if cost < best[(end % ring) * states + j] {
+                best[(end % ring) * states + j] = cost;
+                links[end * states + j] = prev as u8;
+                if cost < global[end].0 {
+                    global[end] = (cost, j);
+                }
+            }
+        }
+        best[(start % ring) * states..(start % ring + 1) * states].fill(f64::INFINITY);
+    }
+    let (score, mut state) = global[count];
+    let quality = score / count as f64;
+    if quality > 0.08 {
+        return None;
+    }
+    let mut bars = vec![];
+    let mut end = count;
+    let mut quarters = 0.0;
+    while end > 0 {
+        let m = choices[state];
+        let link = links[end * states + state];
+        let start = end - m.span;
+        let make = |s: usize, k: usize| Bar {
+            numerator: m.n,
+            denominator: m.d,
+            beats: (0..=k).map(|j| pulses[s + j * m.span / m.n].at).collect(),
+        };
+        quarters += m.span as f64 / m.div as f64;
+        bars.push(make(start, m.n));
+        if link == u8::MAX {
+            if start > 0 {
+                quarters += start as f64 / m.div as f64;
+                bars.push(make(0, start * m.n / m.span));
+            }
+            break;
+        }
+        state = link as usize;
+        end = start;
+    }
+    if bars.len() < 3 {
+        return None;
+    }
+    bars.reverse();
+    Some(Grid {
+        tempo: 60.0 * quarters / (pulses[count].at - pulses[0].at),
+        confidence: (1.0 - quality * 6.0).clamp(0.1, 1.0),
+        bars,
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn track(body: &[f32], treble: &[f32], step: f64, duration: f64) -> Option<Grid> {
+    track_with_cues(body, treble, step, duration, &[])
+}
+
+pub(crate) fn track_with_cues(
+    body: &[f32],
+    treble: &[f32],
+    step: f64,
+    duration: f64,
+    cues: &[(f64, f64)],
+) -> Option<Grid> {
     if body.len() != treble.len() || duration < 2.5 {
         return None;
     }
     let rate = step.recip();
     let x = onset_strength(body, treble, rate);
+    if let Some(g) =
+        pulse_train(&x, body, treble, rate, duration).and_then(|p| train_grid(&p, rate))
+    {
+        return Some(g);
+    }
     let local = tempo_path(&x, rate);
     let clarity = local.as_ref().map_or(0.0, |p| p.1);
     let stable = if clarity < 0.62 {
@@ -682,9 +997,23 @@ pub(crate) fn track(body: &[f32], treble: &[f32], step: f64, duration: f64) -> O
         let (period, confidence) = local?;
         (beat_path(&x, &period, rate, duration)?, confidence)
     };
-    let uncertainty =
-        ((0.70 - clarity) * 2.0).clamp(0.0, if stable.is_some() { 1.0 } else { 0.35 });
-    let bars = bar_path(&x, &beats, rate, uncertainty);
+    let uncertainty = if stable.is_some() {
+        // Periodicity alone is not evidence for a new meter. Require
+        // coherent accent changes even in synchronous bass/percussion.
+        ((0.70 - clarity) * 2.).clamp(0.65, 1.0)
+    } else {
+        ((0.70 - clarity) * 2.0).clamp(0.0, 0.35)
+    };
+    // A low-frequency attack or a change in chroma supports a downbeat,
+    // but cannot invent a beat or make rhythm depend on chord recognition.
+    let mut emphasis = x;
+    for &(time, vote) in cues {
+        let at = (time * rate).round() as usize;
+        for i in at.saturating_sub(2)..(at + 4).min(emphasis.len()) {
+            emphasis[i] *= 1. + 0.30 * vote;
+        }
+    }
+    let bars = bar_path(&emphasis, &beats, rate, uncertainty);
     let quarters = bars
         .iter()
         .map(|bar| (bar.beats.len() - 1) as f64 * 4.0 / bar.denominator as f64)
@@ -848,5 +1177,52 @@ mod tests {
         assert!(track(&body, &treble, STEP, 19.2).is_none());
         body[60] = 1.0;
         assert!(track(&body, &treble, STEP, 19.2).is_none());
+    }
+    #[test]
+    fn subdivisions_do_not_double_the_periodic_beat_or_halve_fast_quarters() {
+        for (bpm, n, d, div, bars) in [
+            (80.0, 4, 4, 1, 12),
+            (80.0, 4, 4, 2, 12),
+            (90.0, 4, 4, 2, 12),
+            (80.0, 6, 8, 2, 12),
+            (90.0, 12, 8, 2, 12),
+            (160.0, 4, 4, 1, 11),
+            (180.0, 4, 4, 1, 11),
+            (200.0, 4, 4, 1, 11),
+            (108.0, 4, 4, 4, 18),
+            (137.0, 3, 4, 3, 10),
+        ] {
+            let span = n * 4 * div / d;
+            let tick = 60.0 / bpm / div as f64;
+            let duration = tick * (bars * span) as f64;
+            let mut body = vec![0.; (duration / STEP) as usize];
+            for j in 0..bars * span {
+                let unit = (j % span) * n;
+                let level = if unit == 0 {
+                    1.0
+                } else if unit % span != 0 {
+                    0.2
+                } else if d == 8 && (unit / span) % 3 != 0 {
+                    0.24
+                } else {
+                    0.54
+                };
+                let pos = (j as f64 * tick / STEP).round() as usize;
+                body[pos] = level;
+            }
+            let grid = analyze(&body, duration);
+            assert!(
+                (grid.tempo - bpm).abs() < 0.2,
+                "{bpm} {n}/{d} division {div}: {}",
+                grid.tempo
+            );
+            assert_eq!(grid.bars.len(), bars);
+            for (i, bar) in grid.bars.iter().enumerate() {
+                assert_eq!((bar.numerator, bar.denominator), (n, d));
+                for (k, &time) in bar.beats.iter().enumerate() {
+                    assert!((time - (i * n + k) as f64 * 240. / (bpm * d as f64)).abs() < 0.03);
+                }
+            }
+        }
     }
 }
