@@ -12,6 +12,8 @@ on:
       - scripts/recognition-benchmark/test_tempo_octaves.py
       - scripts/recognition-benchmark/guitar_event_targets.py
       - scripts/recognition-benchmark/test_guitar_event_targets.py
+      - scripts/recognition-benchmark/join_note_heads.py
+      - scripts/recognition-benchmark/test_join_note_heads.py
       - .github/workflows/stage5-diagnostics-tests.yml
   workflow_dispatch:
 
@@ -37,4 +39,5 @@ jobs:
           python scripts/recognition-benchmark/test_event_diagnostics.py
           python scripts/recognition-benchmark/test_tempo_octaves.py
           python scripts/recognition-benchmark/test_guitar_event_targets.py
+          python scripts/recognition-benchmark/test_join_note_heads.py
           python scripts/recognition-benchmark/test_metrics.py
