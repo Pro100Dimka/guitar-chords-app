@@ -15,7 +15,8 @@ import {
   type TabRest,
   type Tablature
 } from "./tablature";
-import { resolvePhraseDurations, writtenTuplet } from "./phrase-durations";
+import { resolvePhraseDurations } from "./phrase-durations";
+import { writtenTuplet } from "./note-values";
 import type { ChordSegment } from "./local-song-chords";
 
 type Pitch = {
@@ -418,7 +419,10 @@ export function writeMeasures(
         delete part.accent;
       }
       if (tick !== note.tick || next < release) {
-        delete part.tuplet;
+        const tuplet =
+          note.tuplet && writtenTuplet(part.duration, note.tuplet.actual);
+        if (tuplet) part.tuplet = tuplet;
+        else delete part.tuplet;
         delete part.gateRatio;
       }
       written.push(part);

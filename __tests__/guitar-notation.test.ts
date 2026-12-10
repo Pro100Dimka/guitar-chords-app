@@ -1,3 +1,4 @@
+import { writeMeasures } from "../src/components/transcription-grid";
 import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
 import {
   normalizeTablature,
@@ -208,4 +209,40 @@ test("a connected picked gesture can stop before its written beat", () => {
       4
     );
   }
+});
+
+test("a triplet across the bar keeps both tied values and a following triplet rest", () => {
+  const layout = { tempo: 125, beatsPerBar: 4, barCount: 2 };
+  const score = writeMeasures(
+    [
+      {
+        tick: 88,
+        duration: 16,
+        string: 0,
+        fret: 0,
+        tuplet: { actual: 3, normal: 2, denominator: 4 },
+        attackSeconds: 1.76
+      },
+      {
+        tick: 112,
+        duration: 8,
+        string: 1,
+        fret: 0,
+        tuplet: { actual: 3, normal: 2, denominator: 8 },
+        attackSeconds: 2.24
+      }
+    ],
+    layout,
+    []
+  );
+  expect(score.notes.map((n) => n.tuplet?.denominator)).toEqual([8, 8, 8]);
+  expect(score.notes[1].attackSeconds).toBeUndefined();
+  const tab = normalizeTablature({ version: 3, ...layout, ...score })!;
+  expect(tabNoteEnd(tab, tab.notes[0])).toBe(104);
+  const xml = tablatureMusicXml(tab, "Triplets");
+  expect(xml).toContain(
+    "<rest/><duration>7680</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes>"
+  );
+  expect(xml).toContain('<tie type="start"/>');
+  expect(xml).toContain('<tie type="stop"/>');
 });

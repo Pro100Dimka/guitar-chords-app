@@ -1,3 +1,4 @@
+import { writtenTuplet } from "./note-values";
 import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import {
@@ -136,6 +137,11 @@ function noteType(ticks: number, tuplet?: TabNote["tuplet"]) {
   }
   return "";
 }
+
+const timeModification = (tuplet?: TabNote["tuplet"]) =>
+  tuplet
+    ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
+    : "";
 
 function writtenDurations(ticks: number): number[] {
   let remaining = xmlDuration(ticks);
@@ -292,7 +298,13 @@ function tablatureMusicXmlMeasures(
           if (xmlDuration(ticks) === xmlDuration(barTicks))
             return rest(ticks, "", true);
           return writtenDurations(ticks)
-            .map((length) => rest(length, noteType(length)))
+            .map((length) => {
+              const tuplet = writtenTuplet(length);
+              return rest(
+                length,
+                noteType(length, tuplet) + timeModification(tuplet)
+              );
+            })
             .join("");
         };
         const gap = (until: number) => {
@@ -341,10 +353,7 @@ function tablatureMusicXmlMeasures(
                   const tuplet =
                     group.start === note.tick && group.end === noteEnd
                       ? note.tuplet
-                      : undefined;
-                  const timeModification = tuplet
-                    ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
-                    : "";
+                      : note.tuplet && writtenTuplet(ticks, note.tuplet.actual);
                   const ring =
                     !tiedFrom && note.techniques?.includes("letRing")
                       ? '<tied type="let-ring"/>'
@@ -360,7 +369,7 @@ function tablatureMusicXmlMeasures(
                     position || mute
                       ? `<technical>${position}${mute}</technical>`
                       : "";
-                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification}${ties.length || ring || fingering ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${ring}${fingering}</notations>` : ""}</note>`;
+                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${ties.length || ring || fingering ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${ring}${fingering}</notations>` : ""}</note>`;
                 })
                 .join("")
             );

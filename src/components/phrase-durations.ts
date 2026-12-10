@@ -1,26 +1,7 @@
 import { audioTick, audioTime } from "./score-grid";
 import { roundTabTick, tabNoteDuration, type TabNote } from "./tablature";
 import type { ScoreClock } from "./transcription-grid";
-
-const values = [1, 2, 4, 8, 16, 32, 64, 128];
-const near = (a: number, b: number) => Math.abs(a - b) < 0.002;
-export function writtenTuplet(ticks: number, division?: number) {
-  for (const [actual, normal] of [
-    [3, 2],
-    [5, 4]
-  ]) {
-    if (division && division % actual !== 0) continue;
-    const denominator = Math.round((96 * normal) / (ticks * actual));
-    if (
-      values.includes(denominator) &&
-      near(ticks * actual, (96 * normal) / denominator)
-    )
-      return { actual, normal, denominator };
-  }
-}
-const musical = (ticks: number) =>
-  values.some((d) => near(ticks, 96 / d) || near(ticks, 144 / d)) ||
-  !!writtenTuplet(ticks);
+import { isWrittenDuration, writtenTuplet } from "./note-values";
 
 // A player can allow a string to resonate across subsequent plucks without
 // writing it as a separate sustained line. Infer articulation over a sequence
@@ -80,7 +61,7 @@ function gesture(
     common:
       gap > 0 &&
       gap <= 48 &&
-      musical(gap) &&
+      isWrittenDuration(gap) &&
       Number.isFinite(gate) &&
       (!chord || last - firstRelease <= Math.min(0.055, 0.22 * span)),
     resonant: false,
@@ -96,7 +77,8 @@ function costs(g: Gesture) {
   // Compare release with gesture onset, including brush spread. A short
   // single note surrounded by ordinary attacks must still leave a rest.
   const connected = gate >= (chord ? 0.55 : 0.68) && gate <= 1.18;
-  const detached = !chord && musical(gap / 2) && Math.abs(gate - 0.5) <= 0.12;
+  const detached =
+    !chord && isWrittenDuration(gap / 2) && Math.abs(gate - 0.5) <= 0.12;
   // Require recurring three-way overlaps to enter Ring. Smoothly tolerate
   // a shortened tail at a reattack, but don't collapse two legato voices.
   const ring =
@@ -176,7 +158,7 @@ export function resolvePhraseDurations(
       mode === Mode.Detached &&
       !chord &&
       Math.abs(gate - 0.5) <= 0.18 &&
-      musical(gap / 2);
+      isWrittenDuration(gap / 2);
     const connected =
       mode === Mode.Connected && gate >= (chord ? 0.48 : 0.61) && gate <= 1.18;
     if (!ring && !detached && !connected) continue;
