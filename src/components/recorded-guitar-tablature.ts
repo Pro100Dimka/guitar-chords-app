@@ -1,7 +1,11 @@
 import {
+  transcriptionClock,
+  quantizeAttacks,
+  writeMeasures
+} from "./transcription-grid";
+import {
   normalizeTablature,
   roundTabTick,
-  TAB_DEFAULT_TEMPO,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
   TAB_MAX_TRACKS,
@@ -63,11 +67,15 @@ export function recordedGuitarScore(
         const part = recordedGuitarTablature(
           {
             tempo: raw.tempo,
+            rhythmGrid: raw.rhythmGrid,
+            tuning: source.tuning ?? raw.tuning,
+            capo: source.capo ?? raw.capo,
             noteEvents: source.noteEvents,
             noteEventsVersion: source.noteEventsVersion,
             noteEventsTruncated: source.noteEventsTruncated
           },
-          duration
+          duration,
+          segments
         );
         return part ? [part] : [];
       });
@@ -113,15 +121,14 @@ export function recordedGuitarTablature(
   accompaniment?: SongAccompaniment
 ) {
   if (!record(raw)) return;
-  const tempo =
-    typeof raw.tempo === "number"
-      ? Math.round(raw.tempo)
-      : Math.min(
-          TAB_DEFAULT_TEMPO,
-          Math.floor((TAB_MAX_BARS * 240) / duration)
-        );
-  if (!(tempo >= 40 && tempo <= 200)) return;
-
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 900) return;
+  if (
+    raw.tempo != null &&
+    !(typeof raw.tempo === "number" && raw.tempo >= 40 && raw.tempo <= 200)
+  )
+    return;
+  // A neutral clock for unmetered material is not an estimated song tempo.
+  const tempo = typeof raw.tempo === "number" ? raw.tempo : 60;
   const isolated = raw.guitarEvidence;
   const evidence =
     record(isolated) &&
@@ -143,8 +150,7 @@ export function recordedGuitarTablature(
 
   const ticksPerSecond = (tempo * TAB_TICKS_PER_BEAT) / 60;
   const barTicks = TAB_TICKS_PER_BEAT * 4;
-  let barCount = Math.ceil((duration * ticksPerSecond) / barTicks);
-  if (barCount < 1 || barCount > TAB_MAX_BARS) return;
+  let barCount = Math.ceil((duration * ticksPerSecond) / barTicks - 1e-6);
 
   const events: DetectedPitch[] = [];
   const bass: DetectedPitch[] = [];
@@ -198,6 +204,72 @@ export function recordedGuitarTablature(
     record(stereo) ? stereo.transients : undefined,
     duration
   );
+  events.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  // Pre-grid arrangements with a saved pattern carry their own attack phase.
+  // Reinterpreting their first note as a downbeat would shift edited passages.
+  const legacyPhase =
+    !raw.rhythmGrid && raw.tempo != null && accompaniment?.sections.length;
+  const clock = legacyPhase
+    ? undefined
+    : transcriptionClock(raw, events, duration);
+  if (clock) {
+    // Stereo views can join a dropout, but must not replace a phrase with
+    // a known preset or a repeated chord shape from another passage.
+    if (evidence === raw && filteredNotes.length && sideNotes.length) {
+      joinSustainedNoteFragments(
+        events,
+        [filteredNotes, sideNotes],
+        [
+          sortedTransientTimes(transients, duration),
+          filteredTransients,
+          sideTransients
+        ]
+      );
+      events.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    }
+    const capo =
+      typeof raw.capo === "number" &&
+      Number.isInteger(raw.capo) &&
+      raw.capo >= 0 &&
+      raw.capo <= 12
+        ? raw.capo
+        : 0;
+    const open =
+      Array.isArray(raw.tuning) &&
+      raw.tuning.length === 6 &&
+      raw.tuning.every((n) => Number.isInteger(n) && n >= 24 && n <= 88 - capo)
+        ? (raw.tuning as number[])
+        : TAB_TUNING;
+    const tuning = open.map((p) => p + capo);
+    const notes: TabNote[] = [],
+      active: (TabNote | undefined)[] = [];
+    for (const { tick, attack } of quantizeAttacks(events, clock)) {
+      const choices = placeTabAttack(attack, tick, active, tuning, 24 - capo);
+      for (const choice of choices) {
+        const previous = active[choice.string];
+        if (previous?.duration && previous.tick + previous.duration > tick)
+          previous.duration = roundTabTick(tick - previous.tick);
+        active[choice.string] = choice;
+        notes.push(choice);
+      }
+    }
+    if (notes.length) {
+      const score = writeMeasures(
+        notes.filter((n) => tabNoteDuration(n) > 0),
+        clock,
+        segments
+      );
+      return normalizeTablature({
+        version: 3,
+        ...clock,
+        barCount: clock.grid.length,
+        ...score,
+        ...(capo || open !== TAB_TUNING ? { tuning } : {})
+      });
+    }
+    return;
+  }
+  if (barCount < 1 || barCount > TAB_MAX_BARS) return;
   if (evidence === raw && accompaniment)
     recoverPickingFundamentals(
       events,
@@ -306,6 +378,7 @@ export function recordedGuitarTablature(
     version: 3,
     tempo,
     beatsPerBar: 4,
+    ...(raw.tempo == null ? { unmetered: true } : {}),
     barCount,
     ...(offset ? { audioOffset: offset / ticksPerSecond } : {}),
     notes: scoreNotes,
@@ -907,9 +980,19 @@ function assignMelodyPositions(events: DetectedPitch[]) {
 }
 
 function placeTabAttack(
-  attack: readonly { midi: number; string?: number; duration: number }[],
+  attack: readonly {
+    midi: number;
+    string?: number;
+    duration: number;
+    soundingSeconds?: number;
+    tuplet?: TabNote["tuplet"];
+    strength?: number;
+    onset?: number;
+  }[],
   tick: number,
-  active: readonly (TabNote | undefined)[]
+  active: readonly (TabNote | undefined)[],
+  tuning?: readonly number[],
+  maxFret = 24
 ) {
   type Placement = { notes: TabNote[]; fixed: number; cost: number };
   const better = (a: Placement, b: Placement) =>
@@ -920,28 +1003,55 @@ function placeTabAttack(
   const empty: Placement = { notes: [], fixed: 0, cost: 0 };
   let placements = new Map([[0, empty]]);
   // A six-bit mask makes the assignment joint while bounding it to 64 states.
+  const fretted = active
+    .filter((n) => n && n.fret > 0 && n.tick + tabNoteDuration(n) > tick - 24)
+    .map((n) => n!.fret);
+  const center =
+    fretted.reduce((a, b) => a + b, 0) / Math.max(1, fretted.length);
   for (const note of attack) {
     const updated = new Map(placements);
-    TAB_TUNING.forEach((open, string) => {
+    (tuning ?? TAB_TUNING).forEach((open, string) => {
       const fret = note.midi - open;
       if (
         (note.string !== undefined && note.string !== string) ||
         fret < 0 ||
-        fret > 24
+        fret > maxFret
       )
         return;
       const previous = active[string];
       const remaining = previous
         ? Math.max(0, previous.tick + (previous.duration ?? 0) - tick)
         : 0;
-      const cost = fret + Math.min(12, remaining) * 2;
+      const cost = !tuning
+        ? fret + Math.min(12, remaining) * 2
+        : fret * 0.35 +
+          (fret && center ? Math.abs(fret - center) * 0.75 : 0) +
+          (remaining > 0 && previous?.fret !== fret
+            ? Math.min(16, remaining * 2)
+            : 0) -
+          ((note.strength ?? 0) + (note.onset ?? 0)) * 4;
       const bit = 1 << string;
       for (const [mask, placement] of placements) {
         if (mask & bit) continue;
+        if (
+          tuning &&
+          fret &&
+          placement.notes.some((n) => n.fret > 0 && Math.abs(n.fret - fret) > 5)
+        )
+          continue;
         const candidate: Placement = {
           notes: [
             ...placement.notes,
-            { string, fret, tick, duration: note.duration }
+            {
+              string,
+              fret,
+              tick,
+              duration: note.duration,
+              ...(note.soundingSeconds
+                ? { soundingSeconds: note.soundingSeconds }
+                : {}),
+              ...(note.tuplet ? { tuplet: note.tuplet } : {})
+            }
           ],
           fixed: placement.fixed + Number(note.string !== undefined),
           cost: placement.cost + cost

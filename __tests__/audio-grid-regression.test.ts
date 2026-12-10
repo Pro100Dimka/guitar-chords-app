@@ -1,0 +1,130 @@
+import {
+  recordedGuitarTablature,
+  recordedGuitarScore
+} from "../src/components/recorded-guitar-tablature";
+import { tabNoteEnd, tablatureLength } from "../src/components/tablature";
+import { tabBarCoverage } from "../src/screens/play/tablature-editor";
+import { audioTime } from "../src/components/score-grid";
+
+const event = (
+  start: number,
+  end: number,
+  midi = 52,
+  onsetEvidence = 0.75
+) => ({ start, end, midi, onsetEvidence, noteEvidence: 0.9 });
+const score = (
+  count: number,
+  beats: number,
+  bpm: number,
+  division: number,
+  lead = 0,
+  withTempo = true
+) => {
+  const duration = lead + (count * beats * 60) / bpm;
+  return recordedGuitarTablature(
+    {
+      tempo: withTempo ? bpm : null,
+      segments: [],
+      noteEventsVersion: 1,
+      noteEvents: Array.from({ length: count * beats * division }, (_, i) => {
+        const start = lead + (i * 60) / bpm / division;
+        return event(
+          start,
+          start + 60 / bpm / division - 0.02,
+          [40, 47, 52, 55][i % 4],
+          i % (beats * division) === 0 ? 0.98 : 0.67
+        );
+      })
+    },
+    duration
+  )!;
+};
+test.each([
+  [8, 3, 120],
+  [90, 4, 119.6],
+  [13, 5, 114.85],
+  [31, 3, 77.3],
+  [75, 4, 156.72]
+])("keeps full bars %i × %i/4 at %f", (n, m, bpm) => {
+  const tab = score(n, m, bpm, 1);
+  expect(tab.tempo).toBe(bpm);
+  expect(tab.beatsPerBar).toBe(m);
+  expect(tab.barCount).toBe(n);
+  expect(audioTime(tab, tablatureLength(tab))).toBeCloseTo(
+    (n * m * 60) / bpm,
+    5
+  );
+});
+test("short releases give eight written eighths and a complete measure", () => {
+  const tab = score(1, 4, 120, 2);
+  expect(tab.notes.map((n) => n.duration)).toEqual(Array(8).fill(12));
+  expect(tab.notes[0].soundingSeconds).toBeCloseTo(0.23);
+  expect(tabBarCoverage(tab, 0)).toEqual({
+    covered: 96,
+    expected: 96,
+    overflow: false
+  });
+  expect(tab.rests).toEqual([]);
+});
+test("unknown chords cannot override the pulse or initial silence", () => {
+  const tab = score(12, 4, 137, 1, 2.73, false);
+  expect(tab.tempo).toBeCloseTo(137);
+  expect(tab.audioOffset).toBeCloseTo(2.73);
+  expect(tab.notes[0].tick).toBe(0);
+  expect(tab.barCount).toBe(12);
+});
+const bars = [
+  { numerator: 3, denominator: 4, beats: [0, 0.5, 1, 1.5] },
+  { numerator: 4, denominator: 4, beats: [1.5, 2, 2.55, 3.2, 4] }
+];
+test("ties continuing strings across a meter change without stealing another voice", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      rhythmGrid: { bars },
+      noteEventsVersion: 1,
+      noteEvents: [event(1, 2, 40), event(1.5, 2.55, 64)]
+    },
+    4
+  )!;
+  expect(tab.notes[0]).toMatchObject({
+    string: 0,
+    tick: 48,
+    duration: 24,
+    tie: true
+  });
+  expect(tabNoteEnd(tab, tab.notes[0])).toBe(96);
+  expect(tab.notes.find((n) => n.string === 5)).toMatchObject({
+    tick: 72,
+    duration: 48
+  });
+  expect(tab.rests).toEqual([
+    { tick: 0, duration: 48 },
+    { tick: 120, duration: 48 }
+  ]);
+});
+test("shares native beat anchors across separately tuned parts and allows mid-bar changes", () => {
+  const part = {
+    duration: 4,
+    noteEventsVersion: 1,
+    noteEvents: [event(2, 3.2, 38)],
+    tuning: [38, 45, 50, 55, 59, 64]
+  };
+  const tab = recordedGuitarScore(
+    {
+      tempo: 120,
+      rhythmGrid: { bars },
+      guitarParts: [part, { ...part, capo: 2, noteEvents: [event(2, 3.2, 40)] }]
+    },
+    4,
+    [{ start: 2, end: 4, chord: "D/F#", confidence: 0.88 }]
+  )!;
+  expect(tab.tracks?.[0].grid).toEqual(tab.grid);
+  expect(tab.tracks?.[0].notes[0]).toMatchObject({
+    tick: 96,
+    string: 0,
+    fret: 0
+  });
+  expect(tab.notes[0]).toMatchObject({ tick: 96, string: 0, fret: 0 });
+  expect(tab.chords).toEqual([{ tick: 96, name: "D/F#" }]);
+});
