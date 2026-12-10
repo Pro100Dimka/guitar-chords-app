@@ -31,7 +31,7 @@ PALETTES = [
 ]
 
 
-def make_piece(index):
+def make_piece(index, dest=Path("synth"), guitar_dir=None):
     rng = np.random.default_rng(97_127 + index)
     genre = ["pop", "rock", "metal"][index % 3]
     bpm = [91.75, 118.4, 151.1][index % 3] + rng.uniform(-6, 6)
@@ -154,6 +154,8 @@ def make_piece(index):
             notes.append((onset, onset + duration, int(pitch), q_len, lane))
         drive = [0.33, 1.12, 2.4][index % 3]
         mix += np.tanh(drive * bus) / drive
+    if guitar_dir is not None:
+        guitars = mix.copy()
     for onset, pitch, duration in bass:
         add(mix, onset, 0.54 * pluck(pitch, duration))
     for onset, kind, weight in drums:
@@ -165,6 +167,11 @@ def make_piece(index):
         )
         add(mix, onset, weight * signal * np.exp(-time * (70 if kind == "hat" else 30)))
     pcm = (mix / max(1, np.max(np.abs(mix))) * 29200).astype("<i2")
+    if guitar_dir is not None:
+        stem = guitars / max(1, np.max(np.abs(mix))) * 29200
+        if np.max(np.abs(stem)) > 32767:
+            raise OverflowError("Clipped guitar stem")
+        (guitar_dir / (key + ".pcm")).write_bytes(stem.astype("<i2").tobytes())
     ref = {
         "notes": sorted(notes),
         "bars": bars,
@@ -175,8 +182,8 @@ def make_piece(index):
     }
     if not variable:
         ref["tempo"] = bpm
-    Path("synth", key + ".pcm").write_bytes(pcm.tobytes())
-    Path("synth", key + ".json").write_text(json.dumps(ref))
+    (dest / (key + ".pcm")).write_bytes(pcm.tobytes())
+    (dest / (key + ".json")).write_text(json.dumps(ref))
     return [
         key,
         "test",
