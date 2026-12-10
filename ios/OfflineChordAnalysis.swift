@@ -105,7 +105,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       ? (try? preferredRhythmChannel(audio, buffer: buffer, session: session))
       : nil
     try session.check()
-    guard let analyzer = freetune_chords_new() else { throw error("AudioAnalysisFailed") }
+    guard let analyzer = freetune_chords_new_route(3) else { throw error("AudioAnalysisFailed") }
     let sideAnalyzer = format.channelCount == 2 ? freetune_chords_new() : nil
     let filteredAnalyzer = sideAnalyzer == nil ? nil
       : pannedChannel == nil ? freetune_chords_new_filtered_side() : freetune_chords_new()
@@ -114,9 +114,28 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       if let sideAnalyzer = sideAnalyzer { freetune_chords_free(sideAnalyzer) }
       if let filteredAnalyzer = filteredAnalyzer { freetune_chords_free(filteredAnalyzer) }
     }
+    // Keep the unfiltered side signal separate from the auxiliary high-pass view.
+    var spatial = [[Int16]]()
+    let spatialStream: ChordPCMStream? = format.channelCount == 2
+      ? ChordPCMStream(rate: format.sampleRate) { samples, count in
+          try session.check()
+          spatial.append(Array(samples.prefix(count)))
+        }
+      : nil
     let stream = ChordPCMStream(rate: format.sampleRate) { samples, count in
       try session.check()
-      let status = samples.withUnsafeBufferPointer { freetune_chords_push(analyzer, $0.baseAddress, UInt(count)) }
+      let status: Int32
+      if spatialStream != nil {
+        guard spatial.first?.count == count else { throw error("AudioAnalysisFailed") }
+        let side = spatial.removeFirst()
+        status = samples.withUnsafeBufferPointer { mid in
+          side.withUnsafeBufferPointer { difference in
+            freetune_chords_push_stereo(analyzer, mid.baseAddress, difference.baseAddress, UInt(count))
+          }
+        }
+      } else {
+        status = samples.withUnsafeBufferPointer { freetune_chords_push(analyzer, $0.baseAddress, UInt(count)) }
+      }
       if status == 1 { throw error("AudioTooLong") }
       guard status == 0 else { throw error("AudioAnalysisFailed") }
     }
@@ -167,6 +186,9 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
           guard value.isFinite else { throw error("UnsupportedPcmFormat") }
           mono += value
         }
+        if let spatialStream = spatialStream {
+          try spatialStream.append((Double(samples[0][frame]) - Double(samples[1][frame])) * 16384)
+        }
         try stream.append(mono / Double(format.channelCount) * 32768)
         if let sideStream = sideStream, !sideFailed {
           let side = (Double(samples[0][frame]) - Double(samples[1][frame])) * 0.5
@@ -185,7 +207,9 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         }
       }
     }
+    try spatialStream?.finish()
     try stream.finish()
+    guard spatial.isEmpty else { throw error("AudioAnalysisFailed") }
     if let pannedStream = pannedStream, !filteredFailed {
       do { try pannedStream.finish() }
       catch { filteredFailed = true }

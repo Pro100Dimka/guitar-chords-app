@@ -223,17 +223,28 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder.start()
             val clipPcm = clipStart?.let { ByteBuffer.allocate(15 * 16000 * 2).order(ByteOrder.LITTLE_ENDIAN) }
             if (clipPcm == null) {
-                analyzer = OfflineChordAnalyzer.create()
+                analyzer = OfflineChordAnalyzer.createSources()
                 if (analyzer == 0L) throw IllegalStateException("AudioAnalysisFailed")
             }
+            // An unfiltered side channel, resampled with the identical kernel.
+            // Flushing the final resampler delay may emit a full and a partial buffer.
+            val spatial = java.util.ArrayDeque<ShortArray>()
+            var spatialStream: ChordPcmStream? = null
             val resampler = ChordPcmStream(rate) { samples, count ->
                 job.check()
                 if (clipPcm != null) {
                     repeat(minOf(count, clipPcm.remaining() / 2)) { clipPcm.putShort(samples[it]) }
-                } else when (OfflineChordAnalyzer.push(analyzer, samples, count)) {
-                    0 -> Unit
-                    1 -> throw IllegalStateException("AudioTooLong")
-                    else -> throw IllegalStateException("AudioAnalysisFailed")
+                } else {
+                    val status = if (spatialStream != null) {
+                        val side = spatial.pollFirst()
+                        if (side == null || side.size != count) throw IllegalStateException("AudioAnalysisFailed")
+                        OfflineChordAnalyzer.pushStereo(analyzer, samples, side, count)
+                    } else OfflineChordAnalyzer.push(analyzer, samples, count)
+                    when (status) {
+                        0 -> Unit
+                        1 -> throw IllegalStateException("AudioTooLong")
+                        else -> throw IllegalStateException("AudioAnalysisFailed")
+                    }
                 }
             }
             val info = MediaCodec.BufferInfo()
@@ -290,6 +301,10 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                                 hasDecodedFrames = true
                                 if (clipPcm == null && channels == 2) {
                                     stereo = ChordStereoEvidence(rate, job::check)
+                                    spatialStream = ChordPcmStream(rate) { samples, count ->
+                                        job.check()
+                                        spatial.addLast(samples.copyOf(count))
+                                    }
                                 }
                             }
                             for (frame in 0 until frames) {
@@ -303,7 +318,11 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                                     mono += sample
                                     if (channel == 0) left = sample
                                 }
-                                if (channels == 2) stereo?.append(left - mono * 0.5)
+                                if (channels == 2) {
+                                    val difference = left - mono * 0.5
+                                    stereo?.append(difference)
+                                    spatialStream?.append(difference)
+                                }
                                 if (clipStartUs != null && clipEndUs != null) {
                                     val timeUs = info.presentationTimeUs + frame * 1_000_000L / rate
                                     if (timeUs >= clipEndUs) { clipDone = true; break }
@@ -318,7 +337,9 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     }
                 }
             }
+            spatialStream?.finish()
             resampler.finish()
+            if (spatial.isNotEmpty()) throw IllegalStateException("AudioAnalysisFailed")
             job.check()
             if (clipPcm != null) return writeClip(clipPcm, job)
             if (resampler.outputFrames < 16000L) throw IllegalStateException("AudioTooShort")
@@ -403,6 +424,8 @@ private class ChordAnalysisJob {
 internal object OfflineChordAnalyzer {
     init { System.loadLibrary("freetune_song_fingerprint") }
     external fun create(): Long
+    external fun createSources(): Long
+    external fun pushStereo(handle: Long, mid: ShortArray, side: ShortArray, count: Int): Int
     external fun createFilteredSide(): Long
     external fun push(handle: Long, samples: ShortArray, count: Int): Int
     external fun finish(handle: Long): String?
