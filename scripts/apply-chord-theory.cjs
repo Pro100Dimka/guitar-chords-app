@@ -21,6 +21,7 @@ async function main() {
   const rhythmInput = guitarEvidence
     ? {
         tempo: result.tempo,
+        rhythmGrid: result.rhythmGrid,
         noteEvents: guitarEvidence.noteEvents,
         noteEventsVersion: guitarEvidence.noteEventsVersion,
         noteEventsTruncated: guitarEvidence.noteEventsTruncated,

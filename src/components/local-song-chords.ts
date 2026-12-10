@@ -194,6 +194,7 @@ async function recognizeAccompaniment(
   const evidence = guitar
     ? {
         tempo: raw.tempo,
+        rhythmGrid: raw.rhythmGrid,
         noteEvents: guitar.noteEvents,
         noteEventsVersion: guitar.noteEventsVersion,
         noteEventsTruncated: guitar.noteEventsTruncated
@@ -214,6 +215,7 @@ async function recognizeAccompaniment(
       await inferSongAccompanimentAsync(
         {
           tempo: raw.tempo,
+          rhythmGrid: raw.rhythmGrid,
           noteEvents: filtered.noteEvents,
           noteEventsVersion: filtered.noteEventsVersion,
           noteEventsTruncated: filtered.noteEventsTruncated,
