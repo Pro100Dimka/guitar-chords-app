@@ -202,6 +202,31 @@ def native(task):
     return key, r["duration"], r["elapsedSeconds"]
 
 
+def replay(repo, output):
+    """Use the same offline picker, SQLite submission and playback as the 486."""
+    scores = output / "scores"
+    scores.mkdir(exist_ok=True, parents=True)
+    with subprocess.Popen(
+        ["node", str(Path(__file__).with_name("score.cjs")), str(repo.resolve())],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as node:
+        for item in manifest():
+            name = item["id"] + ".json"
+            source, target = output / "raw" / name, scores / name
+            if target.exists():
+                raise FileExistsError(target)
+            node.stdin.write(source.read_bytes().strip() + b"\n")
+            node.stdin.flush()
+            data = node.stdout.readline()
+            if "tab" not in json.loads(data):
+                raise ValueError(f"Missing response for {name}")
+            target.write_bytes(data)
+        node.stdin.close()
+        if node.wait():
+            raise RuntimeError("App replay failed")
+
+
 if __name__ == "__main__":
     os.environ.setdefault("RAYON_NUM_THREADS", "1")
     a = argparse.ArgumentParser()
@@ -209,9 +234,14 @@ if __name__ == "__main__":
     a.add_argument("--repo", type=Path)
     a.add_argument("--output", type=Path)
     a.add_argument("--library", type=Path)
+    a.add_argument("--stage", choices=["raw", "tab"], default="raw")
     a.add_argument("-j", type=int, default=5)
     args = a.parse_args()
-    if args.repo:
+    if args.stage == "tab":
+        if not args.repo or not args.output:
+            a.error("specify --repo and --output for the tab replay")
+        replay(args.repo, args.output)
+    elif args.repo:
         if not args.output:
             a.error("specify --output for native inference")
         lib = (

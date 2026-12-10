@@ -12,9 +12,36 @@ from evaluate import (
     note_stats,
     to_music,
 )
+from local_tempo import overlap, playback_tempi
 
 
 class TestMetrics(unittest.TestCase):
+    def test_local_tempo_counts_missing_time_and_half_speed_as_errors(self):
+        ref = [(0, 2, 120), (2, 3, 60)]
+        tab = {
+            "tempo": 120,
+            "grid": [
+                {"beats": [0.25, 0.5, 0.75, 1.0], "denominator": 8},
+                {"beats": [1, 2, 3], "denominator": 4},
+            ],
+        }
+        spans = playback_tempi(tab, 3)
+        results = list(overlap(ref, spans))
+        self.assertEqual(results[0]["accuracy"], 0.375)
+        self.assertEqual(results[0]["covered_s"], 1.75)
+        self.assertEqual(results[1]["accuracy"], 1)
+        self.assertFalse(playback_tempi({**tab, "unmetered": True}, 3))
+        self.assertEqual(next(overlap(ref, []))["accuracy"], 0)
+
+    def test_local_tempo_follows_saved_speed(self):
+        tab = {
+            "tempo": 80,
+            "sourceTempo": 120,
+            "grid": [{"beats": [0.5, 1, 1.5], "denominator": 4}],
+        }
+        spans = playback_tempi(tab, 2)
+        self.assertEqual(spans, [(0.5, 1.25, 80), (1.25, 2.0, 80)])
+
     def test_pitches_are_not_folded_and_cannot_be_reused(self):
         s = note_stats(
             [(0, 0.25, 42), (0.04, 0.31, 42), (0.5, 0.80, 55)],
