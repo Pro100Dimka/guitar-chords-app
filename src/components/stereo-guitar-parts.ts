@@ -1,7 +1,7 @@
 /**
  * The stereo difference and its harmonic mask are correlated observations,
- * not two independent microphones. Use them only to assign existing mix
- * attacks. Never duplicate a note from another view of the recording.
+ * not two independent microphones. Keep separate track assignment and
+ * recovery of missing lateral attacks mutually exclusive.
  */
 type Note = {
   midi: number;
@@ -742,6 +742,112 @@ function spatialEnsemble(
   }));
 }
 
+// The side analyzer runs on the original difference before masking. Revisit
+// lateral attacks hidden by subtraction. The filtered view is corroboration,
+// never an additional vote or another stream of notes to append.
+function recoverLateral(
+  raw: Packet,
+  map: GuitarSourceMap,
+  projected: Note[],
+  duration: number
+) {
+  if (!finite(duration) || duration <= 0 || duration > 900) return;
+  const side = readNotes(raw.stereoNoteEvidence, duration);
+  const check = readNotes(
+    raw.filteredStereoNoteEvidence ?? raw.pannedChannelNoteEvidence,
+    duration
+  );
+  if (!side || !check || !map.stems.size || !raw.rhythmGrid) return;
+  const usable = (n: Note) =>
+    n.midi >= 40 &&
+    n.midi <= 88 &&
+    n.noteEvidence >= 0.4 &&
+    n.onsetEvidence >= 0.48;
+  const lateral = side.filter(usable);
+  if (!lateral.length) return;
+  const verified = matching(lateral, check);
+  const common = matching(lateral, projected);
+  const anchors = chordAttacks(lateral);
+  const window = Math.max(
+    2,
+    Math.min(5, 420 / (finite(raw.tempo) && raw.tempo > 0 ? raw.tempo : 100))
+  );
+  const segments = Array.from(
+    { length: Math.ceil(duration / window) + 1 },
+    () => ({ side: 0, check: 0, shared: 0, shape: 0, main: 0 })
+  );
+  const bucket = (n: { start: number }) => Math.floor(n.start / window);
+  for (const n of lateral) {
+    const s = segments[bucket(n)];
+    s.side++;
+    if (verified.has(n)) s.check++;
+    if (common.has(n)) s.shared++;
+  }
+  for (const chord of anchors) segments[bucket(chord)].shape++;
+  for (const n of projected) if (usable(n)) segments[bucket(n)].main++;
+  // Find the minimum-cost sequence of projections. Require enough tonal
+  // agreement across microphones to avoid choosing an isolated panned voice.
+  const path: number[][] = [];
+  let costs = [0, 0];
+  for (const s of segments) {
+    const ratio = s.shared / Math.max(1, Math.min(s.side, s.main));
+    const coverage = s.side / Math.max(1, s.main);
+    const eligible =
+      s.check >= 2 && s.shared >= 2 && (s.shape > 0 || ratio >= 0.4);
+    const support = eligible
+      ? Math.min(1, coverage) * ((0.55 * s.check) / s.side + 0.45 * ratio)
+      : 0;
+    const prev = costs;
+    const origin = [0, 1].map((k) =>
+      prev[k] <= prev[1 - k] + 0.27 ? k : 1 - k
+    );
+    costs = origin.map(
+      (j, k) => prev[j] + (j === k ? 0 : 0.27) + (k === 0 ? support : 0.34)
+    );
+    path.push(origin);
+  }
+  let state = costs[0] <= costs[1] ? 0 : 1;
+  const active = segments.map(() => false);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    active[i] =
+      state === 1 && segments[i].shared >= 2 && segments[i].check >= 2;
+    state = path[i][state];
+  }
+  if (!active.some(Boolean)) return;
+  // In a lateral phrase the unmasked attack times and releases stay together.
+  // A reliable centre pluck can coexist with that phrase. Keep it unless the
+  // same string motion is already present in the selected view.
+  const selected = lateral.filter((n) => active[bucket(n)]);
+  const byPitch = new Map<number, Note[]>();
+  for (const n of selected) {
+    const row = byPitch.get(n.midi) ?? [];
+    row.push(n);
+    byPitch.set(n.midi, row);
+  }
+  const cursor = new Map<number, number>();
+  const retained = projected.filter((n) => {
+    if (n.midi < 40 || !active[bucket(n)]) return true;
+    const row = byPitch.get(n.midi) ?? [];
+    let i = cursor.get(n.midi) ?? 0;
+    while (i < row.length && row[i].start < n.start - 0.055) i++;
+    cursor.set(n.midi, i);
+    if (row[i]?.start <= n.start + 0.055) return false;
+
+    const [v, d, b, g, k, o, pan] = map.stems.get(n)!;
+    const [, pluck] = map.masks.get(n)!;
+    return (
+      g > Math.max(v, d, b, k, o) &&
+      pluck >= 25 &&
+      (Math.abs(pan) < 28 ||
+        (n.noteEvidence >= 0.68 && n.onsetEvidence >= 0.75))
+    );
+  });
+  if (!selected.length || selected.length + retained.length > 24000) return;
+  return [...retained, ...selected].sort(
+    (a, b) => a.start - b.start || a.midi - b.midi
+  );
+}
+
 export function prepareGuitarSources(
   raw: Packet,
   duration: number,
@@ -786,6 +892,8 @@ export function prepareGuitarSources(
         opposedPicking(map, notes, duration))
       : undefined;
   if (parts) return { ...raw, noteEvents: notes, guitarParts: parts };
+  const fused = recoverLateral(raw, map, notes, duration);
+  if (fused) return { ...raw, noteEvents: fused };
   return notes.length === map.notes.length
     ? raw
     : { ...raw, noteEvents: notes };

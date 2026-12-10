@@ -190,3 +190,42 @@ test("delays and sequential pan automation do not make an ensemble", () => {
   ])
     expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
 });
+
+test("recovers missing lateral plucks once and keeps an independent centre attack", () => {
+  const side = Array.from({ length: 24 }, (_, i) =>
+    note(i * 0.25, 48 + (i % 5), 0.18)
+  );
+  const center = note(3.12, 63, 0.38);
+  const plucks = [...side.filter((_, i) => i % 4 !== 1), center].sort(
+    (a, b) => a.start - b.start
+  );
+  const raw = {
+    ...packet(plucks),
+    tempo: 120,
+    rhythmGrid: {},
+    sourceEvidence: { version: 1, masks: plucks.map(() => [80, 50, 0, 0]) },
+    separation: {
+      version: 1,
+      route: 3,
+      events: plucks.map((n) => [4, 2, 2, 85, 3, 4, n === center ? 0 : 70])
+    }
+  };
+  const view = {
+    stereoNoteEvidence: packet(side),
+    filteredStereoNoteEvidence: packet(
+      side.map((n) => note(n.start + 0.012, n.midi, 0.18))
+    )
+  };
+  const result = prepareGuitarSources({ ...raw, ...view }, 6);
+  expect(result.noteEvents).toEqual(
+    [...side, center].sort((a, b) => a.start - b.start)
+  );
+  expect(prepareGuitarSources(raw, 6).noteEvents).toEqual(plucks);
+  const voice = packet(side.map((n) => note(n.start, n.midi + 20, 0.18)));
+  expect(
+    prepareGuitarSources(
+      { ...raw, stereoNoteEvidence: voice, filteredStereoNoteEvidence: voice },
+      6
+    ).noteEvents
+  ).toEqual(plucks);
+});
