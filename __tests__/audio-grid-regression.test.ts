@@ -193,3 +193,21 @@ test("an unmetered passage retains its exact releases, padding and continuations
       overflow: false
     });
 });
+
+test("a position shift releases only incompatible fretted voices and keeps measured sustain", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: 120,
+      rhythmGrid: { bars },
+      noteEventsVersion: 1,
+      noteEvents: [event(0, 2, 41), event(0, 2, 45), event(1, 2, 83)]
+    },
+    4
+  )!;
+  const low = tab.notes.find((n) => n.string === 0)!;
+  const open = tab.notes.find((n) => n.string === 1)!;
+  expect(low.soundingSeconds).toBe(2);
+  expect(audioTime(tab, tabNoteEnd(tab, low))).toBe(1);
+  expect(audioTime(tab, tabNoteEnd(tab, open))).toBe(2);
+  expect(tab.notes.find((n) => n.fret === 19)).toBeTruthy();
+});

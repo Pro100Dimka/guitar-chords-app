@@ -261,6 +261,7 @@ export function recordedGuitarTablature(
     const groups = quantizeAttacks(events, clock);
     for (const [index, { tick, attack }] of groups.entries()) {
       const choices = placeTabAttack(attack, tick, active, tuning, 24 - capo);
+      releaseForPosition(choices, active, tick);
       markAttack(choices, groups, index, tuning);
       for (const choice of choices) {
         const previous = active[choice.string];
@@ -331,7 +332,7 @@ export function recordedGuitarTablature(
       accompaniment
     );
   events.sort((a, b) => a.start - b.start || a.midi - b.midi);
-  assignMelodyPositions(events);
+  if (raw.tempo != null) assignMelodyPositions(events);
 
   const notes: TabNote[] = [];
   const active: (TabNote | undefined)[] = [];
@@ -350,7 +351,14 @@ export function recordedGuitarTablature(
         ? [{ ...note, duration: roundTabTick(end - tick) }]
         : [];
     });
-    for (const choice of placeTabAttack(attack, tick, active)) {
+    const choices = placeTabAttack(
+      attack,
+      tick,
+      active,
+      raw.tempo == null ? TAB_TUNING : undefined
+    );
+    if (raw.tempo == null) releaseForPosition(choices, active, tick);
+    for (const choice of choices) {
       const previous = active[choice.string];
       if (previous?.duration && previous.tick + previous.duration > tick)
         previous.duration = roundTabTick(tick - previous.tick);
@@ -1007,6 +1015,56 @@ function assignMelodyPositions(events: DetectedPitch[]) {
   }
 }
 
+// One hand can move only after releasing the previous fretted position.
+// Choose the five-fret span retaining most of the still-sounding voices.
+// Open strings and the underlying acoustic measurements are never shortened.
+function displacedNotes(
+  attack: readonly TabNote[],
+  active: readonly (TabNote | undefined)[],
+  tick: number
+) {
+  const frets = attack.filter((n) => n.fret).map((n) => n.fret);
+  if (!frets.length) return [];
+  const held = active.filter(
+    (n): n is TabNote =>
+      !!n &&
+      n.fret > 0 &&
+      tabTickEnd(n.tick, tabNoteDuration(n)) > tick &&
+      !attack.some((a) => a.string === n.string)
+  );
+  if (!held.length) return [];
+  let best = held,
+    loss = Infinity;
+  const from = Math.max(1, Math.max(...frets) - 5);
+  const to = Math.min(...frets);
+  for (let min = from; min <= to; min++) {
+    const displaced = held.filter((n) => n.fret < min || n.fret > min + 5);
+    if (!displaced.length) return [];
+    const cost = displaced.reduce(
+      (sum, n) =>
+        sum +
+        1 +
+        Math.min(1, (n.tick + tabNoteDuration(n) - tick) / TAB_TICKS_PER_BEAT),
+      0
+    );
+    if (cost < loss) {
+      best = displaced;
+      loss = cost;
+    }
+  }
+  return best;
+}
+function releaseForPosition(
+  attack: readonly TabNote[],
+  active: readonly (TabNote | undefined)[],
+  tick: number
+) {
+  for (const note of displacedNotes(attack, active, tick)) {
+    note.duration = roundTabTick(tick - note.tick);
+    delete note.tuplet;
+  }
+}
+
 function placeTabAttack(
   attack: readonly {
     midi: number;
@@ -1092,8 +1150,17 @@ function placeTabAttack(
     placements = updated;
   }
   let best = empty;
-  for (const placement of placements.values())
+  for (const placement of placements.values()) {
+    // Prefer an equivalent voicing that lets the held strings ring.
+    if (tuning) {
+      for (const n of displacedNotes(placement.notes, active, tick))
+        placement.cost += Math.min(
+          16,
+          (n.tick + tabNoteDuration(n) - tick) * 2
+        );
+    }
     if (better(placement, best)) best = placement;
+  }
   return best.notes;
 }
 

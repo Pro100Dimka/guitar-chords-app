@@ -253,7 +253,9 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
       tick = roundTabTick(group.tick);
     ticks.push(Math.min(total - 0.75, Math.max(tick, previous)));
   });
-  return groups.map((group, i) => {
+  // Resolve all pitches snapped to a single tick in the same hand position.
+  // Separate clusters can collide at the pickup or the last writable tick.
+  const attacks = groups.map((group, i) => {
     const tick = ticks[i],
       div = families[i];
     const attack = group.notes.map((note) => {
@@ -282,6 +284,13 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
     });
     return { tick, attack };
   });
+  const merged: typeof attacks = [];
+  for (const group of attacks) {
+    const last = merged.at(-1);
+    if (last?.tick === group.tick) last.attack.push(...group.attack);
+    else merged.push(group);
+  }
+  return merged;
 }
 
 /** Tie each string independently. Rests are silence across all voices,
