@@ -1,3 +1,4 @@
+import { measuredAccompaniment } from "./measured-accompaniment";
 /* global __DEV__ */
 import { NativeModules, Platform, TurboModuleRegistry } from "react-native";
 import {
@@ -250,6 +251,40 @@ async function recognizeAccompaniment(
       cancelled
     )
   );
+}
+
+async function performanceFromAudio(
+  raw: unknown,
+  result: ReturnType<typeof decodeLocalChords>,
+  segments: ChordSegment[],
+  cancelled: () => boolean
+) {
+  // Gridded attacks carry their own timing. Match presets only for
+  // legacy evidence or if the new score could not be constructed.
+  let accompaniment =
+    record(raw) && raw.rhythmGrid
+      ? undefined
+      : await recognizeAccompaniment(raw, result, segments, cancelled);
+  const tablature = recordedGuitarScore(
+    raw,
+    result.duration,
+    segments,
+    accompaniment
+  );
+  if (!tablature && record(raw) && raw.rhythmGrid)
+    accompaniment = await recognizeAccompaniment(
+      raw,
+      result,
+      segments,
+      cancelled
+    );
+  return {
+    tablature,
+    accompaniment:
+      record(raw) && raw.rhythmGrid
+        ? measuredAccompaniment(tablature, accompaniment, result.duration)
+        : accompaniment
+  };
 }
 
 let active: { cancelled: boolean; controller?: AbortController } | undefined;
@@ -510,7 +545,7 @@ export async function recognizeLocalSong(
       }
     }
     if (job.cancelled) throw new Error("Cancelled");
-    const accompaniment = await recognizeAccompaniment(
+    const { tablature, accompaniment } = await performanceFromAudio(
       raw,
       result,
       segments,
@@ -521,12 +556,7 @@ export async function recognizeLocalSong(
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
       lyricWords,
       lyricsError,
-      tablature: recordedGuitarScore(
-        raw,
-        result.duration,
-        segments,
-        accompaniment
-      ),
+      tablature,
       accompaniment,
       segments,
       observedSegments: segments.some((segment) => segment.theoryAdjusted)
@@ -648,6 +678,7 @@ export function localChordDraft(
   const accompaniment = result.accompaniment;
   const rhythmSections: SongAccompaniment["sections"] = [];
   for (const section of accompaniment?.sections ?? []) {
+    if (!section.preset) continue;
     const previous = rhythmSections.at(-1);
     if (
       previous?.preset === section.preset &&
@@ -866,7 +897,7 @@ export async function recognizeDevSong(
       result.duration
     );
     segments = refineGuitarHarmony(raw, segments, result.duration);
-    const accompaniment = await recognizeAccompaniment(
+    const { tablature, accompaniment } = await performanceFromAudio(
       raw,
       result,
       segments,
@@ -878,12 +909,7 @@ export async function recognizeDevSong(
       ...(record(raw) && raw.lyricWords !== undefined
         ? { lyricWords: decodeLyricWords(raw.lyricWords, result.duration) }
         : {}),
-      tablature: recordedGuitarScore(
-        raw,
-        result.duration,
-        segments,
-        accompaniment
-      ),
+      tablature,
       accompaniment,
       segments,
       observedSegments: segments.some((s) => s.theoryAdjusted)
