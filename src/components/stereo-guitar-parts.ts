@@ -611,7 +611,11 @@ function opposedPicking(map: GuitarSourceMap, notes: Note[], duration: number) {
   return partition(notes, selected, duration);
 }
 
-export function prepareGuitarSources(raw: Packet, duration: number): Packet {
+export function prepareGuitarSources(
+  raw: Packet,
+  duration: number,
+  observeSources?: (source: GuitarSourceMap) => void
+): Packet {
   const projection = raw.separation as Packet | undefined;
   const levels = projection?.levels;
   if (
@@ -633,6 +637,9 @@ export function prepareGuitarSources(raw: Packet, duration: number): Packet {
   }
   const map = guitarSourceMap(raw, duration);
   if (!map) return raw;
+  // Observe the aligned map once. After event filtering, the native
+  // per-index evidence cannot be zipped back onto the remaining events.
+  observeSources?.(map);
   const notes = map.notes.filter((n) => {
     const role = map.roles.get(n);
     return (

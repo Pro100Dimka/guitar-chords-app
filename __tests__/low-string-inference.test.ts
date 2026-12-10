@@ -1,4 +1,7 @@
-import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
+import {
+  recordedGuitarScore,
+  recordedGuitarTablature
+} from "../src/components/recorded-guitar-tablature";
 
 const sequence = (bottom: number, shifted = 0, bass = 4) => {
   const noteEvents = Array.from({ length: 8 }, (_, i) =>
@@ -41,4 +44,68 @@ test("a bass line, an explicit tuning and ambiguous capo placement take preceden
   expect(
     recordedGuitarTablature({ ...sequence(38), tuning: explicit }, 4)!.tuning
   ).toEqual(explicit);
+});
+
+function throughImport(stereo: boolean) {
+  const raw = sequence(38);
+  const view = {
+    duration: 12,
+    noteEventsVersion: 1,
+    noteEvents: raw.noteEvents.map((n) => ({ ...n }))
+  };
+  return {
+    ...raw,
+    duration: 12,
+    rhythmGrid: {
+      bars: Array.from({ length: 6 }, (_, i) => ({
+        numerator: 4,
+        denominator: 4,
+        beats: [0, 0.5, 1, 1.5, 2].map((t) => 2 * i + t)
+      }))
+    },
+    ...(stereo
+      ? { stereoNoteEvidence: view, filteredStereoNoteEvidence: view }
+      : {})
+  };
+}
+
+test.each([false, true])(
+  "a distant bass, voice or keyboard cannot erase a dropped-string intro (stereo %s)",
+  (stereo) => {
+    const original = recordedGuitarScore(throughImport(stereo), 12, [])!;
+    expect(original.notes).toHaveLength(24);
+    for (const [pitch, stem, mask] of [
+      [28, [0, 0, 90, 5, 0, 5, 0], [85, 60, 4, 2]],
+      [38, [0, 0, 90, 5, 0, 5, 0], [85, 60, 4, 2]],
+      [65, [95, 0, 0, 5, 0, 0, 0], [70, 0, 50, 1]],
+      [62, [1, 0, 0, 3, 94, 2, 0], [70, 2, 1, 0]]
+    ] as [number, number[], number[]][]) {
+      const raw = throughImport(stereo);
+      raw.noteEvents.push({
+        start: 10,
+        end: 10.7,
+        midi: pitch,
+        noteEvidence: 0.95,
+        onsetEvidence: 0.96
+      });
+      raw.separation.events.push(stem);
+      raw.sourceEvidence.masks.push(mask);
+      const before = JSON.stringify(raw);
+      const score = recordedGuitarScore(raw, 12, [])!;
+      expect(score.tuning).toEqual([38, 45, 50, 55, 59, 64]);
+      expect(score.notes).toEqual(original.notes);
+      expect(score.tracks).toBeUndefined();
+      expect(JSON.stringify(raw)).toBe(before);
+    }
+  }
+);
+test("inferred tuning cannot override a caller's capo or tuning on import", () => {
+  const raw = throughImport(true);
+  expect(recordedGuitarScore({ ...raw, capo: 2 }, 12, [])?.tuning).toEqual([
+    42, 47, 52, 57, 61, 66
+  ]);
+  const tuning = [37, 45, 50, 55, 59, 64];
+  expect(recordedGuitarScore({ ...raw, tuning }, 12, [])?.tuning).toEqual(
+    tuning
+  );
 });
