@@ -74,3 +74,16 @@ python "$BENCH/compare_runs.py" "$root" --ablation
 ```
 
 `summary.csv` reports quality rates as percentages, counts as totals and resource use per condition. `songs.csv` reports each file and its timing, RSS and input hash, with quality rates as fractions.
+
+## Development-only comparison
+
+For a separate experiment on the 240 development GuitarSet takes and 70 development GAPS recordings use `--train-only` before inference. The runner accepts this switch only with the existing manifest. It orders the 310 files by PCM hash. Evaluate each input pair across routes on the same checkout. Partial reports during processing are for diagnostics. The final comparison requires all 310 pairs.
+
+```bash
+for route in C D; do
+  out="phase2/dev$route"
+  nice -n 5 python "$BENCH/run_routes.py" "$out" --library "$LIB" --set existing --train-only --route "$route" -j 2
+  python "$BENCH/run_audio.py" "$NEW" "$out" --stage tab --split train
+  python "$BENCH/evaluate.py" "$out" --split train
+done
+```

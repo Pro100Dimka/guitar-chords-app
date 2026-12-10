@@ -78,6 +78,8 @@ def sources(args):
     if args.set == "existing":
         with Path(__file__).with_name("inputs.csv").open() as f:
             for row in csv.DictReader(f):
+                if args.train_only and row["split"] != "train":
+                    continue
                 d = {
                     "GuitarSet": "gset",
                     "EGSet12": "electric",
@@ -107,11 +109,20 @@ def main():
         "--set", choices=["existing", "slakh", "mix", "vocal", "guitar"], required=True
     )
     parser.add_argument("--route", choices=list("ABCD"), required=True)
+    parser.add_argument(
+        "--train-only",
+        action="store_true",
+        help="Only the original development recordings",
+    )
     parser.add_argument("--holdout", type=Path, default=Path("phase2/holdout"))
     parser.add_argument("--challenge", type=Path, default=Path("phase2/routes"))
     parser.add_argument("-j", type=int, default=4)
     args = parser.parse_args()
+    if args.train_only and args.set != "existing":
+        parser.error("Only the existing dataset has a training split")
     jobs = [(*x, args.route, args.library, args.output) for x in sources(args)]
+    if args.train_only:
+        jobs.sort(key=lambda task: task[2])
     for folder in ["raw", "scores"]:
         (args.output / folder).mkdir(parents=True, exist_ok=True)
     if any((args.output / "raw").glob("*.json")):
