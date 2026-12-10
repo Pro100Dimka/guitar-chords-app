@@ -46,10 +46,8 @@ async function main() {
       observedSegments: result.segments,
       segments,
       accompaniment,
-      ...(guitarParts && {
-        tablature: require("../src/components/recorded-guitar-tablature.ts")
-          .recordedGuitarScore(raw, result.duration, segments, accompaniment)
-      }),
+      tablature: require("../src/components/recorded-guitar-tablature.ts")
+        .recordedGuitarScore(raw, result.duration, segments, accompaniment),
       variant: guitarEvidence
         ? "theory accompaniment draft using isolated guitar"
         : "theory accompaniment draft"

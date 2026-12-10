@@ -70,6 +70,7 @@ def render(plan, bank, ffmpeg):
         notes = event["notes"]
         if not notes:
             continue
+        track = event.get("track", 0)
         if event["chord"] != last_chord:
             boundary = int(time * RATE)
             fade_start = max(chord_start, boundary - int(.012 * RATE))
@@ -83,8 +84,9 @@ def render(plan, bank, ffmpeg):
             active.clear()
             chord_start = boundary
         elif hit == "X":
-            for string in list(active):
-                damp(string, int(time * RATE))
+            for key in list(active):
+                if key[0] == track:
+                    damp(key, int(time * RATE))
         last_chord = event["chord"]
         if hit in ("B", "A"):
             bass = min(notes, key=lambda n: n["midi"])
@@ -98,9 +100,10 @@ def render(plan, bank, ffmpeg):
         soft = hit == "U" or any(c.isdigit() for c in event["pattern"])
         for index, note in enumerate(selected):
             sweep = .014 if hit == "S" else .037 if hit == "U" else .065
-            offset = index / max(1, len(selected) - 1) * sweep
+            offset = 0 if event["chord"] == "tab" else index / max(1, len(selected) - 1) * sweep
             start = int((time + offset) * RATE)
-            damp(note["string"], start)
+            key = (track, note["string"])
+            damp(key, start)
             sample = voice(note, soft).copy()
             if "duration" in note:
                 sample = sample[:max(1, round(note["duration"] * RATE))]
@@ -116,7 +119,7 @@ def render(plan, bank, ffmpeg):
             pan = .15 + .7 * note["string"] / 5
             contribution = sample[:, None] * np.array([np.sqrt(1-pan), np.sqrt(pan)])
             mix[start:end] += contribution
-            active[note["string"]] = (start, end, contribution)
+            active[key] = (start, end, contribution)
     peak = float(np.max(np.abs(mix)))
     if peak < 1e-7:
         raise ValueError("Preview contains no audible events")
