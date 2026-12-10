@@ -361,7 +361,7 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
             `<direction placement="above"><direction-type><words>${escapeXml(name)}</words></direction-type><offset>${xmlDuration(tick - start)}</offset></direction>`
         )
         .join("") ?? "";
-    return `<measure number="${bar + 1}"${measure?.pickup ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
+    return `<measure number="${bar + 1}"${measure?.pickup || measure?.incomplete ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
   });
   return bars.join("\n");
 }

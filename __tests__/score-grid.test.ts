@@ -118,6 +118,11 @@ test("cutting inside an opening beat preserves absolute alignment for every trac
   ).tablature!;
   expect(fragment.tracks?.[0].notes).toEqual(fragment.notes);
   expect(fragment.barCount).toBe(2);
+  expect(fragment.grid?.at(-1)?.incomplete).toBe(true);
+  expect(audioTime(fragment, tablatureLength(fragment))).toBeCloseTo(
+    5.11 - 3.42,
+    5
+  );
   expect(audioTime(fragment, fragment.notes[0].tick)).toBeCloseTo(
     3.73 - 3.42,
     4

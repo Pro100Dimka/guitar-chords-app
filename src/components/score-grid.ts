@@ -8,6 +8,8 @@ export interface ScoreBar {
   denominator: 4 | 8;
   beats: number[];
   pickup?: true;
+  /** A selection may end within its last measure. */
+  incomplete?: true;
 }
 type Timeline = Pick<
   Tablature,
@@ -27,16 +29,18 @@ export function readGrid(
     time = -1;
   for (const row of value) {
     if (!row || typeof row !== "object") return;
-    const { numerator, denominator, beats, pickup } = row;
+    const { numerator, denominator, beats, pickup, incomplete } = row;
     if (
       !(
         denominator === 4 ? [2, 3, 4, 5] : denominator === 8 ? [6, 7, 12] : []
       ).includes(numerator) ||
       (pickup !== undefined && (pickup !== true || grid.length !== 0)) ||
+      (incomplete !== undefined &&
+        (incomplete !== true || grid.length !== value.length - 1)) ||
       !Array.isArray(beats) ||
       beats.length < 2 ||
       beats.length > numerator + 1 ||
-      (!pickup && beats.length !== numerator + 1) ||
+      (!pickup && !incomplete && beats.length !== numerator + 1) ||
       (row.tick !== undefined && row.tick !== tick) ||
       !beats.every(
         (b: unknown, i: number) =>
@@ -53,7 +57,8 @@ export function readGrid(
       numerator,
       denominator,
       beats: [...beats],
-      ...(pickup ? { pickup: true } : {})
+      ...(pickup ? { pickup: true } : {}),
+      ...(incomplete ? { incomplete: true } : {})
     };
     if (grid.length) bar.beats[0] = time;
     if (bar.beats[1] <= bar.beats[0]) return;

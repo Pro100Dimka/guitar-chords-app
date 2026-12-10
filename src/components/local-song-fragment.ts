@@ -50,22 +50,27 @@ export function localSongFragment(
   const tab = result.tablature;
   const fromTick = tab ? Math.max(0, roundTabTick(audioTick(tab, start))) : 0;
   const toTick = tab ? Math.max(0, roundTabTick(audioTick(tab, end))) : 0;
-  // Keep anchors inside the selected range. If the cut lands between
-  // beats, shorten just the opening beat and re-time its events below.
+  // Clip partial beats at both edges and re-time attacks on the shortened spans.
   const grid = readGrid(
-    tab?.grid?.flatMap(({ numerator, denominator, beats }) => {
-      if (beats[0] >= end || beats.at(-1)! <= start) return [];
-      const inside = beats.filter((t) => t > start);
-      if (beats[0] <= start) inside.unshift(start);
-      return [
-        {
-          numerator,
-          denominator,
-          beats: inside.map((t) => t - start),
-          ...(inside.length <= numerator ? { pickup: true as const } : {})
-        }
-      ];
-    }),
+    tab?.grid?.flatMap(
+      ({ numerator, denominator, beats, pickup, incomplete }) => {
+        if (beats[0] >= end || beats.at(-1)! <= start) return [];
+        const inside = beats.filter((t) => t > start && t < end);
+        if (beats[0] <= start) inside.unshift(start);
+        if (beats.at(-1)! >= end) inside.push(end);
+        return [
+          {
+            numerator,
+            denominator,
+            beats: inside.map((t) => t - start),
+            ...(pickup || start > beats[0] ? { pickup: true as const } : {}),
+            ...(incomplete || end < beats.at(-1)!
+              ? { incomplete: true as const }
+              : {})
+          }
+        ];
+      }
+    ),
     TAB_MAX_BARS
   );
   const clock = tab && {
@@ -81,7 +86,12 @@ export function localSongFragment(
       ? roundTabTick(
           Math.max(
             0,
-            audioTick(clock, Math.max(0, audioTime(tab, tick) - start))
+            audioTick(
+              clock,
+              tick === toTick
+                ? end - start
+                : Math.max(0, audioTime(tab, tick) - start)
+            )
           )
         )
       : roundTabTick(tick - fromTick);
@@ -113,7 +123,20 @@ export function localSongFragment(
     barCount:
       grid?.length ??
       Math.max(1, Math.ceil((toTick - fromTick) / tabBarTicks(part))),
-    notes: part.notes.flatMap((note) => cropEvent(note, tabNoteDuration(note))),
+    notes: part.notes.flatMap((note) => {
+      const clipped = cropEvent(note, tabNoteDuration(note));
+      const [first] = clipped;
+      if (first && note.tick + tabNoteDuration(note) >= toTick)
+        delete first.tie;
+      if (first && note.soundingSeconds !== undefined) {
+        const onset = audioTime(part, note.tick);
+        const remaining =
+          Math.min(end, onset + note.soundingSeconds) - Math.max(start, onset);
+        if (remaining > 0) first.soundingSeconds = remaining;
+        else delete first.soundingSeconds;
+      }
+      return clipped;
+    }),
     rests: part.rests?.flatMap((rest) => cropEvent(rest, rest.duration)),
     emptyPositions: part.emptyPositions?.flatMap((item) =>
       cropEvent(item, item.duration)

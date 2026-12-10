@@ -426,7 +426,8 @@ function spliceMeasure(
     const { numerator, denominator } = source;
     const partial = source.beats.length <= numerator;
     const beats = source.beats.map((v) => time + (v - source.beats[0]));
-    if (partial && index > 0) {
+    const incomplete = source.incomplete && index === rows.length - 1;
+    if (partial && index > 0 && !incomplete) {
       const step = (beats.at(-1)! - beats[0]) / (beats.length - 1);
       while (beats.length <= numerator) beats.push(beats.at(-1)! + step);
     }
@@ -435,7 +436,8 @@ function spliceMeasure(
       numerator,
       denominator,
       beats,
-      ...(partial && index === 0 ? { pickup: true as const } : {})
+      ...(source.pickup && index === 0 ? { pickup: true as const } : {}),
+      ...(incomplete ? { incomplete: true as const } : {})
     };
     tick += barWidth(row);
     time = beats.at(-1)!;
