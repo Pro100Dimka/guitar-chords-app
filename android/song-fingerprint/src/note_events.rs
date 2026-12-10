@@ -204,7 +204,7 @@ fn supported(peak: f32, attack: f32, seconds: f64) -> bool {
 /// Independent offset observation: was a fall in the pitch head actually
 /// observed beyond the candidate end? Reattacks may cut an interval without
 /// supplying any evidence that the old string was muted.
-fn offset_fall_evidence(source: &impl NoteFrames, note: usize, end: f64) -> f32 {
+pub(crate) fn offset_fall_evidence(source: &impl NoteFrames, note: usize, end: f64) -> f32 {
     let mut before = 0.0_f32;
     let mut after = 1.0_f32;
     let mut low_seconds = 0.0;
@@ -478,7 +478,7 @@ pub(crate) fn decode(source: &impl NoteFrames, duration: f64) -> NoteEvents {
 // same frames as a much stronger fundamental. Leave voiced octaves alone
 // when they have independent attacks, comparable strength or a longer tail.
 // Avoid all-pairs work by searching only adjacent attacks in sorted time.
-fn suppress_octave_shadows(events: &mut Vec<NoteEvent>) {
+pub(crate) fn suppress_octave_shadows(events: &mut Vec<NoteEvent>) {
     let mut keep = vec![true; events.len()];
     let mut first = 0;
     for (i, upper) in events.iter().enumerate() {

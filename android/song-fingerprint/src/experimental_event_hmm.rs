@@ -212,10 +212,7 @@ mod tests {
     use super::*;
     use crate::chord_notes::NoteFrame;
 
-    impl NoteFrames for Vec<NoteFrame> {
-        fn len(&self) -> usize { Vec::len(self) }
-        fn frame(&self, index: usize) -> &NoteFrame { &self[index] }
-    }
+    // Vec<NoteFrame> implements NoteFrames in the shared note-events tests.
 
     fn frames(n: usize) -> Vec<NoteFrame> {
         (0..n).map(|i| NoteFrame {

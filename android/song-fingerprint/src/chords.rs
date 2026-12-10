@@ -508,7 +508,10 @@ impl ChordAnalyzer {
         voicing::refine(&self.notes, &mut segments);
         // This independent decoder reads the same immutable model observations.
         // Neither its events nor any inferred playing style affect chord labels.
+        #[cfg(not(feature = "experimental-note-hmm"))]
         let mut note_events = note_events::decode(&self.notes, duration);
+        #[cfg(feature = "experimental-note-hmm")]
+        let mut note_events = crate::experimental_event_hmm::decode(&self.notes, duration);
         trim_notes_at_silence(&mut note_events, &self.envelope);
         let low_octave_support = low_octave_support(&self.frames, &note_events.events);
         let recognized: f64 = segments

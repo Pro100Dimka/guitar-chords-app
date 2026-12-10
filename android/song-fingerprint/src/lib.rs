@@ -9,6 +9,8 @@ mod rhythm;
 mod chord_notes;
 #[cfg(feature = "offline-chords")]
 mod note_events;
+#[cfg(feature = "experimental-note-hmm")]
+mod experimental_event_hmm;
 #[cfg(feature = "offline-chords")]
 mod chord_bridge;
 #[cfg(feature = "offline-chords")]

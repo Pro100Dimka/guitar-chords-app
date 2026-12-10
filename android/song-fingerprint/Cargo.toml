@@ -10,6 +10,8 @@ crate-type = ["cdylib", "staticlib"]
 
 [features]
 offline-chords = ["dep:tract-nnef", "dep:num-complex"]
+# Research-only replacement decoder; never enabled by Android/iOS release builds.
+experimental-note-hmm = ["offline-chords"]
 
 [dependencies]
 jni = "0.21.1"
