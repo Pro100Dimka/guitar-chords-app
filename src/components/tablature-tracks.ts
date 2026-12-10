@@ -50,15 +50,17 @@ export const physicalScoreString = (slot: number) =>
 export function scorePlaybackTab(tab: Tablature): Tablature {
   if (!tab.tracks?.length) return tab;
   const tuning = [...(tab.tuning ?? TAB_TUNING), 0];
-  const notes: TabNote[] = [...tab.notes];
+  const parts = [tab, ...tab.tracks];
+  const hasSolo = parts.some((part) => part.solo);
+  const audible = (part: Tablature) =>
+    hasSolo ? part.solo === true : part.muted !== true;
+  const notes: TabNote[] = audible(tab) ? [...tab.notes] : [];
   tab.tracks.forEach((track, index) => {
+    // Preserve physical string slot numbers even when a part is muted.
     tuning.push(...(track.tuning ?? TAB_TUNING));
-    notes.push(
-      ...track.notes.map((note) => ({
-        ...note,
-        string: scoreStringSlot(index + 1, note.string)
-      }))
-    );
+    if (!audible(track)) return;
+    for (const note of track.notes)
+      notes.push({ ...note, string: scoreStringSlot(index + 1, note.string) });
   });
   return {
     ...tab,

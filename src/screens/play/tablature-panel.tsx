@@ -4080,7 +4080,15 @@ export function TablaturePanel({
     cancelPreview();
   };
   const tracks = score.tracks ?? [];
-  const trackLabel = (index: number) => `${t("guitar")} ${index + 1}`;
+  const trackLabel = (index: number) =>
+    (index === 0 ? score.trackName : tracks[index - 1]?.trackName) ||
+    `${t("guitar")} ${index + 1}`;
+  const toggleTrackMix = (index: number, key: "muted" | "solo") => {
+    const part = tablatureTrack(score, index);
+    scoreTransport.setTab(
+      replaceTablatureTrack(score, index, { ...part, [key]: !part[key] })
+    );
+  };
   const addTrack = () => {
     if (
       scoreTransport.setTab({
@@ -4126,33 +4134,61 @@ export function TablaturePanel({
           renderItem={({ item: index }) => {
             const selected = index === trackIndex;
             return (
-              <Pressable
-                key={index}
-                accessibilityRole="menuitem"
-                accessibilityLabel={trackLabel(index)}
-                accessibilityState={{ selected }}
-                onPress={() => selectTrack(index)}
-                style={[
-                  styles.actionsMenuItem,
-                  selected && styles.actionsMenuPressed
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="guitar-acoustic"
-                  size={17}
-                  color={palette.glass.accent}
-                />
-                <Text style={[styles.actionsMenuLabel, styles.trackMenuLabel]}>
-                  {trackLabel(index)}
-                </Text>
-                {selected && (
+              <View key={index} style={styles.trackMenuRow}>
+                <Pressable
+                  accessibilityRole="menuitem"
+                  accessibilityLabel={trackLabel(index)}
+                  accessibilityState={{ selected }}
+                  onPress={() => selectTrack(index)}
+                  style={[
+                    styles.actionsMenuItem,
+                    styles.trackMenuChoice,
+                    selected && styles.actionsMenuPressed
+                  ]}
+                >
                   <MaterialCommunityIcons
-                    name="check"
+                    name="guitar-acoustic"
                     size={17}
                     color={palette.glass.accent}
                   />
-                )}
-              </Pressable>
+                  <Text style={[styles.actionsMenuLabel, styles.trackMenuLabel]}>
+                    {trackLabel(index)}
+                  </Text>
+                  {selected && (
+                    <MaterialCommunityIcons
+                      name="check"
+                      size={17}
+                      color={palette.glass.accent}
+                    />
+                  )}
+                </Pressable>
+                {(["muted", "solo"] as const).map((key) => {
+                  const active = !!(index === 0 ? score[key] : tracks[index - 1]?.[key]);
+                  return (
+                    <Pressable
+                      key={key}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${key === "muted" ? "Mute" : "Solo"} ${trackLabel(index)}`}
+                      accessibilityState={{ selected: active }}
+                      onPress={() => toggleTrackMix(index, key)}
+                      style={[
+                        styles.trackAudioToggle,
+                        active && styles.actionsMenuPressed
+                      ]}
+                    >
+                      {key === "muted" ? (
+                        <MaterialCommunityIcons
+                          name={active ? "volume-off" : "volume-high"}
+                          size={17}
+                          color={palette.glass.accent}
+                        />
+                      ) : (
+                        <Text style={styles.scoreModeLabel}>S</Text>
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </View>
             );
           }}
         />
@@ -5167,6 +5203,14 @@ const styles = StyleSheet.create({
   },
   trackMenuLabel: { flex: 1 },
   trackMenu: { right: 6 },
+  trackMenuRow: { flexDirection: "row", alignItems: "center" },
+  trackMenuChoice: { flex: 1 },
+  trackAudioToggle: {
+    width: 34,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center"
+  },
   trackFooterOpen: { zIndex: 21 },
   trackChip: {
     minHeight: 36,

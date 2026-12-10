@@ -418,7 +418,9 @@ export function tablatureMusicXml(
   const barCount = scoreBars(tab, tablatureLength(tab));
   const parts = Array.from({ length: count }, (_, index) => ({
     id: `P${index + 1}`,
-    name: count === 1 ? "Guitar" : `Guitar ${index + 1}`,
+    name:
+      tablatureTrack(tab, index).trackName ||
+      (count === 1 ? "Guitar" : `Guitar ${index + 1}`),
     measures: tablatureMusicXmlMeasures(
       count === 1 ? tab : tablatureTrack(tab, index),
       barCount,

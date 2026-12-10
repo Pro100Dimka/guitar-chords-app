@@ -119,6 +119,10 @@ export interface Tablature {
   arrangementSource?: { name: string; url: string };
   keySignature?: TabKey;
   repeats?: TabRepeat[];
+  /** Optional identity and mix state for independent score parts. */
+  trackName?: string;
+  muted?: boolean;
+  solo?: boolean;
   tracks?: Omit<Tablature, "tracks">[];
 }
 
@@ -564,6 +568,13 @@ export function normalizeTablature(
     ...(key ? { keySignature: key as TabKey } : {}),
     ...(repeats.length ? { repeats } : {}),
     ...(chords.length ? { chords } : {}),
+    ...(typeof value.trackName === "string" &&
+    value.trackName.trim().length > 0 &&
+    value.trackName.length <= 80
+      ? { trackName: value.trackName.trim() }
+      : {}),
+    ...(value.muted === true ? { muted: true } : {}),
+    ...(value.solo === true ? { solo: true } : {}),
     ...(record(value.arrangementSource) &&
     typeof value.arrangementSource.name === "string" &&
     value.arrangementSource.name.length <= 100 &&

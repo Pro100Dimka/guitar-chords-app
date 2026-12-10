@@ -55,3 +55,41 @@ test("legacy one-track scores remain unchanged", () => {
   expect(normalizeTablature(legacy)?.notes).toHaveLength(1);
   expect(scorePlaybackTab(legacy)).toBe(legacy);
 });
+
+
+test("Mute and Solo preserve tracks and selectively route playback", () => {
+  const base = manyPartScore();
+  const muted = normalizeTablature({
+    ...base,
+    tracks: base.tracks!.map((track, i) => ({
+      ...track,
+      muted: i === 0
+    }))
+  })!;
+  expect(scorePlaybackTab(muted).notes).toHaveLength(7);
+  const mixed = normalizeTablature({
+    ...muted,
+    tracks: muted.tracks!.map((track, i) => ({
+      ...track,
+      solo: i === 4
+    }))
+  })!;
+  expect(scorePlaybackTab(mixed).notes.map((note) => note.string)).toEqual([31]);
+  expect(mixed.tracks).toHaveLength(8);
+  expect(JSON.parse(JSON.stringify(mixed)).tracks[4].solo).toBe(true);
+});
+
+test("part names are portable in MusicXML without changing recorded pitches", () => {
+  const original = manyPartScore();
+  const renamed = normalizeTablature({
+    ...original,
+    tracks: original.tracks!.map((track, i) => ({
+      ...track,
+      ...(i === 2 ? { trackName: "Guitar & Lead" } : {})
+    }))
+  })!;
+  expect(renamed.tracks![2].trackName).toBe("Guitar & Lead");
+  expect(tablatureMusicXml(renamed, "Song")).toContain(
+    "<part-name>Guitar &amp; Lead</part-name>"
+  );
+});
