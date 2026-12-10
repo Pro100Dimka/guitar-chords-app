@@ -25,6 +25,10 @@ Examples for investigation, **not song-name rules**: `01_Funk2-119-G_comp` loses
 
 Post-inference only HMM diagnostic report shows 83 missed attacks within 50–150ms of a same-pitch prediction, 96 near-time octave, 442 with no close prediction; 80 extras near possible harmonic relatives, 217 near delayed same-pitch truth and 478 with no nearby reference. **These are associations, not proven source causes.**
 
+## Linux-host processing cost (not phone latency)
+
+The same GitHub Actions job logged a cumulative **41.142 s** of native-analyzer elapsed time for the standard decoder and **43.226 s** for the experimental Viterbi decoder across **710.416 s** of audio (24 takes). Sum-of-call real-time factors: **0.05791** vs **0.06085**, respectively. The experimental change increased summed native elapsed time by about **5.1%** on that CI host. Per-file processes ran concurrently with three workers and include native initialization; these figures are *host diagnostic only*, not RAM or speed on Android/iOS, and are not a controlled CPU-cycle benchmark.
+
 ## Decision and next experiment
 
 **Do not replace production**: the +1.76 pp tab F1 is promising but the -2 pp recall and -1.50 pp release recall are unacceptable for the user's ≥95% recall/duration goal. Keep the baseline pipeline, multitrack, Mute/Solo and all export functionality unchanged.
