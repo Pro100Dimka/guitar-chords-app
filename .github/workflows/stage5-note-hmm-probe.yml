@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: stage5-note-hmm-probe-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   isolated-note-hmm:
     runs-on: ubuntu-latest
