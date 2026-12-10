@@ -96,7 +96,8 @@ def sample_training(train, rng, max_positive=10000, max_negative=14000):
     rows, labels, masks = [], [], []
     for path in train:
         raw, y, mask, _ = load(path)
-        x = features(raw).reshape(-1, features(raw).shape[-1])
+        expanded = features(raw)
+        x = expanded.reshape(-1, expanded.shape[-1])
         true = y.reshape(-1, 3)
         valid = mask.reshape(-1, 3)
         positives = np.flatnonzero((true * valid).sum(axis=-1) > 0)
@@ -122,7 +123,7 @@ def sigmoid(z):
 
 
 def infer(x, weights):
-    normalized = (x - weights["mean"]) / weights["std"]
+    normalized = np.clip((x - weights["mean"]) / weights["std"], -20, 20)
     hidden = np.maximum(0.0, normalized @ weights["w1"] + weights["b1"])
     return sigmoid(hidden @ weights["w2"] + weights["b2"])
 
@@ -246,7 +247,8 @@ def evaluate(model, files):
              "native_head_proxy": {"matched":0,"missed":0,"extra":0}}
     for path in files:
         raw, truth, masks, seconds = load(path)
-        values = infer(features(raw).reshape(-1, model["w1"].shape[0]), model).reshape(truth.shape)
+        expanded = features(raw)
+        values = infer(expanded.reshape(-1, expanded.shape[-1]), model).reshape(truth.shape)
         native = np.stack((raw[..., 0] >= .35, raw[..., 1] >= .55), axis=-1)
         for j, name in enumerate(HEADS):
             metric = frame_stats(truth[...,j], values[...,j], masks[...,j])
