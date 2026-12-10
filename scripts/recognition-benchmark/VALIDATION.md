@@ -90,3 +90,23 @@ python "$BENCH/route_overlap.py" phase2/devC phase2/devD phase2/devC
 ```
 
 The overlap diagnostic reads only development IDs. Match raw C and D predictions one-to-one by exact MIDI and a 50 ms onset window. Shared attacks are scored against the complete reference for each respective route. For attacks unique to either route, first match the other route against truth and reserve all of its hits. Only an unclaimed labelled onset can make the unique prediction a further correct hit. These two diagnostics have different denominators. Do not sum their hits. The summary bins note, onset and guitar evidence into fixed quarter-width ranges and shows pooled precision in each range. It never changes the recognition path.
+
+## Kotlin and JNI smoke test on a Linux build host
+
+The optional [StereoClock](StereoClock.kt) probe uses the production resampler
+and native declarations, including `createSources` and `pushStereo`.
+Build the host library with JNI entry points enabled and compile the three
+Kotlin files together. From the repository root, set ANDROID_JAR to platform
+36's android.jar and RN_CLASSES to the classes.jar from react-android 0.84.1.
+The extra cfg applies only to the root Rust crate for this probe. This tests
+buffer lengths, JNI symbol resolution and event production in a JVM. It cannot
+validate MediaCodec, R8, deployment on a phone or iOS decoding.
+
+```sh
+cd android/song-fingerprint
+CARGO_PROFILE_RELEASE_LTO=false cargo rustc --locked --release --lib --features offline-chords -- --cfg 'target_os="android"' -Aexplicit_builtin_cfgs_in_flags
+cd ../..
+kotlin_src=android/app/src/main/java/com/freetune
+kotlinc -jvm-target 17 -classpath "$ANDROID_JAR:$RN_CLASSES" "$kotlin_src/OfflineChordAnalysisModule.kt" "$kotlin_src/ChordPcmStream.kt" scripts/recognition-benchmark/StereoClock.kt -d /tmp/stereo-clock.jar
+kotlin -J-Djava.library.path=android/song-fingerprint/target/release -classpath "/tmp/stereo-clock.jar:$ANDROID_JAR:$RN_CLASSES" com.freetune.StereoClockKt
+```
