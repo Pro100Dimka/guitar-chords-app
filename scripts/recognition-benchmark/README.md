@@ -54,3 +54,15 @@ python "$BENCH/gaps_meter.py" after
 ```
 
 This supplementary analysis checks exact meter over the interval between the first and last syncpoints on the 87 scores containing one explicit static time signature. It reports both all static files and those within the seven requested meters. Thirteen other pieces remain in the main evaluation but have no static meter result. The primary benchmark methodology is unchanged.
+
+## Structural score audit
+
+Run the same revised validator on both sets. This measures gaps or overflow on
+the written timeline, ties, string conflicts, fretted range including holds,
+time ordering and playback clock reversibility. A fully covered measure can
+still have a wrong meter or downbeat in the original recording.
+
+```sh
+node "$BENCH/audit_scores.cjs" "$NEW" before/scores > before/structure.csv
+node "$BENCH/audit_scores.cjs" "$NEW" after/scores > after/structure.csv
+```
