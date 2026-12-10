@@ -1,4 +1,11 @@
 import {
+  barAt,
+  barStart,
+  beatAt,
+  performedTick,
+  musicalTick
+} from "../../components/score-grid";
+import {
   physicalScoreString,
   replaceTablatureTrack,
   scorePlaybackTab,
@@ -279,10 +286,12 @@ export class TablatureTransport {
   }
   private nextPulseTick(position: number) {
     if (!this.state.practice.metronome) return Infinity;
+    const tab = this.state.tab;
+    const start = tab.grid ? barStart(tab, barAt(tab, position)) : 0;
     const ticks =
-      tabBeatTicks(this.state.tab) /
+      beatAt(tab, position) /
       metronomeDivision(usePreferences.getState().metronome);
-    return (Math.floor(position / ticks + 1e-8) + 1) * ticks;
+    return start + (Math.floor((position - start) / ticks + 1e-8) + 1) * ticks;
   }
   private playbackDelay(position: number, boundary: number) {
     const tick = Math.min(
@@ -314,14 +323,19 @@ export class TablatureTransport {
       .sort(([a], [b]) => a - b)
       .map(([tick, duration]) => {
         extra += duration;
-        return { tick, release: tick + extra };
+        return { tick, release: performedTick(this.state.tab, tick) + extra };
       });
   }
   private performanceTick(tick: number) {
     this.updateFermatas();
     const previous =
       this.fermatas[tabEventOffset(this.fermatas, tick, true) - 1];
-    return tick + (previous ? previous.release - previous.tick : 0);
+    return (
+      performedTick(this.state.tab, tick) +
+      (previous
+        ? previous.release - performedTick(this.state.tab, previous.tick)
+        : 0)
+    );
   }
   private scoreTick(performance: number) {
     this.updateFermatas();
@@ -334,8 +348,17 @@ export class TablatureTransport {
     }
     const previous = this.fermatas[low - 1];
     const next = this.fermatas[low];
+    const raw = musicalTick(
+      this.state.tab,
+      performance -
+        (previous
+          ? previous.release - performedTick(this.state.tab, previous.tick)
+          : 0)
+    );
     const tick =
-      performance - (previous ? previous.release - previous.tick : 0);
+      this.state.tab.grid && Math.abs(roundTabTick(raw) - raw) < 1e-8
+        ? roundTabTick(raw)
+        : raw;
     return next && tick >= next.tick ? Math.max(0, next.tick - 1 / 960) : tick;
   }
   private cancel() {
@@ -607,7 +630,7 @@ export class TablatureTransport {
     let position = this.currentPosition();
     const repeat =
       this.state.status === "playing" ? this.nextRepeat(bounds) : undefined;
-    if (repeat && position >= (repeat.endBar + 1) * tabBarTicks(this.state.tab))
+    if (repeat && position >= barStart(this.state.tab, repeat.endBar + 1))
       position = this.consumeRepeat(repeat.startBar);
     this.position =
       this.state.loop && position >= bounds.end
@@ -1027,9 +1050,13 @@ export class TablatureTransport {
     settings: MetronomeSettings,
     pulse: number,
     beatMs: number,
-    latenessMs: number
+    latenessMs: number,
+    tick = 0
   ): boolean {
-    const { beatsPerBar, beatUnit } = this.state.tab;
+    const tab = this.state.tab;
+    const bar = tab.grid?.[barAt(tab, tick)];
+    const beatsPerBar = bar?.numerator ?? tab.beatsPerBar,
+      beatUnit = bar?.denominator ?? tab.beatUnit;
     try {
       playMetronomePulse(
         settings,
@@ -1048,13 +1075,21 @@ export class TablatureTransport {
   }
   private clickUntil(position: number, end: number): boolean {
     const settings = usePreferences.getState().metronome;
-    const pulseTicks =
-      tabBeatTicks(this.state.tab) / metronomeDivision(settings);
-    const pulse = Math.min(
-      Math.floor(position / pulseTicks + 1e-8),
-      Math.ceil(end / pulseTicks) - 1
-    );
-    const tick = pulse * pulseTicks;
+    const tab = this.state.tab;
+    const at = Math.min(position, end - 1 / 1920);
+    const bar = barAt(tab, at);
+    const start = tab.grid ? barStart(tab, bar) : 0;
+    const beat = beatAt(tab, at);
+    const subdivision = metronomeDivision(settings);
+    const pulseTicks = beat / subdivision;
+    const offset = Math.floor((at - start) / pulseTicks + 1e-8);
+    const measure = tab.grid?.[bar];
+    const pulse =
+      offset +
+      (measure?.pickup
+        ? (measure.numerator + 1 - measure.beats.length) * subdivision
+        : 0);
+    const tick = start + offset * pulseTicks;
     if (tick <= this.lastClickTick + 0.00001) return true;
     this.lastClickTick = tick;
     // Only the newest, still-timely pulse can sound after a stalled JS frame.
@@ -1066,8 +1101,10 @@ export class TablatureTransport {
     return this.click(
       settings,
       pulse,
-      tabBeatTicks(this.state.tab) / this.rate(),
-      (position - tick) / this.rate()
+      (performedTick(tab, tick + beat) - performedTick(tab, tick)) /
+        this.rate(),
+      (performedTick(tab, position) - performedTick(tab, tick)) / this.rate(),
+      tick
     );
   }
   private startCountIn(
@@ -1148,9 +1185,7 @@ export class TablatureTransport {
   private nextScoreBoundary() {
     const bounds = this.bounds();
     const repeat = this.nextRepeat(bounds);
-    return repeat
-      ? (repeat.endBar + 1) * tabBarTicks(this.state.tab)
-      : bounds.end;
+    return repeat ? barStart(this.state.tab, repeat.endBar + 1) : bounds.end;
   }
   private primeScoreQueue(position: number) {
     if (!performanceAudio.scoreSchedulingSupported) return;
@@ -1329,7 +1364,6 @@ export class TablatureTransport {
   private nextRepeat(bounds: TabRange) {
     const { repeats } = this.state.tab;
     if (!repeats?.length) return;
-    const barTicks = tabBarTicks(this.state.tab);
     // Normalized repeat ranges are ordered and never overlap.
     let first = 0;
     let end = repeats.length;
@@ -1337,20 +1371,20 @@ export class TablatureTransport {
       const middle = (first + end) >>> 1;
       const { startBar, endBar } = repeats[middle];
       if (
-        startBar * barTicks < bounds.start ||
-        (endBar + 1) * barTicks <= this.clock.tick
+        barStart(this.state.tab, startBar) < bounds.start ||
+        barStart(this.state.tab, endBar + 1) <= this.clock.tick
       ) {
         first = middle + 1;
       } else end = middle;
     }
     for (let index = first; index < repeats.length; index++) {
       const repeat = repeats[index];
-      if ((repeat.endBar + 1) * barTicks > bounds.end) return;
+      if (barStart(this.state.tab, repeat.endBar + 1) > bounds.end) return;
       if (!this.playedRepeats.has(repeat.startBar)) return repeat;
     }
   }
   private consumeRepeat(startBar: number) {
-    const start = startBar * tabBarTicks(this.state.tab);
+    const start = barStart(this.state.tab, startBar);
     this.playedRepeats.add(startBar);
     this.consumedTick = start - 1;
     this.lastClickTick = start - 1 / 960;
@@ -1360,9 +1394,10 @@ export class TablatureTransport {
     if (!this.active || this.state.status !== "playing") return;
     const bounds = this.bounds();
     let position = this.currentPosition();
-    const barTicks = tabBarTicks(this.state.tab);
     const repeat = this.nextRepeat(bounds);
-    let boundary = repeat ? (repeat.endBar + 1) * barTicks : bounds.end;
+    let boundary = repeat
+      ? barStart(this.state.tab, repeat.endBar + 1)
+      : bounds.end;
     if (!this.soundUntil(position, boundary)) return;
     if (repeat && position >= boundary) {
       void this.begin(this.consumeRepeat(repeat.startBar));

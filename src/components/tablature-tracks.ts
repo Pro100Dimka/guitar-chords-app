@@ -7,6 +7,8 @@ export function tablatureTrack(tab: Tablature, index: number): Tablature {
   }
   return {
     ...tab.tracks[index - 1],
+    grid: tab.grid,
+    sourceTempo: tab.sourceTempo,
     tempo: tab.tempo,
     beatsPerBar: tab.beatsPerBar,
     beatUnit: tab.beatUnit,
@@ -27,6 +29,8 @@ export function replaceTablatureTrack(
   tracks[index - 1] = part;
   return {
     ...score,
+    grid: part.grid,
+    sourceTempo: part.sourceTempo,
     tempo: part.tempo,
     beatsPerBar: part.beatsPerBar,
     beatUnit: part.beatUnit,

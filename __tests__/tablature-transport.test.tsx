@@ -2536,3 +2536,42 @@ test("recording the second guitar replaces only that track and is undoable", () 
   transport.undo();
   expect(transport.getSnapshot().tab.tracks?.[0].notes).toEqual([second]);
 });
+
+test("follows measured beat times through a meter change and does not reattack a tie", async () => {
+  const tab: Tablature = {
+    ...emptyTablature(120, 3),
+    version: 3,
+    tempo: 119.6,
+    sourceTempo: 119.6,
+    grid: [
+      { tick: 0, numerator: 3, denominator: 4, beats: [2, 2.5, 3.01, 3.6] },
+      {
+        tick: 72,
+        numerator: 6,
+        denominator: 8,
+        beats: [3.6, 3.91, 4.2, 4.44, 4.69, 4.91, 5.16]
+      }
+    ],
+    notes: [
+      { string: 1, fret: 0, tick: 0, duration: 24 },
+      { string: 1, fret: 2, tick: 48, duration: 24, tie: true },
+      { string: 1, fret: 2, tick: 72, duration: 12 },
+      { string: 1, fret: 0, tick: 84, duration: 12 },
+      { string: 2, fret: 0, tick: 120, duration: 12 }
+    ]
+  };
+  expect(transport.replaceTab(tab)).toBe(true);
+  const hits: number[] = [];
+  const start = timerClock().now();
+  jest.mocked(performanceAudio.guitarString).mockImplementation(() => {
+    hits.push(timerClock().now() - start);
+  });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(3300);
+  expect(hits.length).toBe(4);
+  [0, 1010, 1910, 2690].forEach((deadline, i) =>
+    expect(Math.abs(hits[i] - deadline)).toBeLessThanOrEqual(1)
+  );
+  expect(transport.getSnapshot().status).toBe("idle");
+  jest.mocked(performanceAudio.guitarString).mockReset();
+});
