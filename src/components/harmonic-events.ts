@@ -149,6 +149,46 @@ function identify(current: TheoryChord, group: Stroke[]): string | undefined {
   if (best !== decoded || (multi >= 2 && lowestRoot)) return best.label;
 }
 
+// Spectral context straddles a change. Move a shared edge to the first
+// local stroke that actually introduces the next harmony. In particular,
+// don't quantize a syncopated change to the nearest beat or move a rest.
+function alignChanges(segments: TheoryChord[], strokes: Stroke[]) {
+  let first = 0;
+  for (let i = 1; i < segments.length; i++) {
+    const a = segments[i - 1],
+      b = segments[i];
+    const left = byLabel.get(a.chord.split("/")[0]);
+    const right = byLabel.get(b.chord.split("/")[0]);
+    if (
+      !left ||
+      !right ||
+      Math.abs(a.end - b.start) > 0.0001 ||
+      left.mask === right.mask
+    )
+      continue;
+    const radius = Math.min(
+      0.32,
+      (a.end - a.start) * 0.33,
+      (b.end - b.start) * 0.33
+    );
+    while (first < strokes.length && strokes[first].time < b.start - 0.32)
+      first++;
+    for (let j = first; j < strokes.length; j++) {
+      const { time, pcs, bass, weight } = strokes[j];
+      if (time > b.start + radius) break;
+      if (time < b.start - radius || weight < 0.55 || pcs.length < 2) continue;
+      if (
+        !pcs.every((p) => right.pcs.includes(p)) ||
+        !pcs.some((p) => !left.pcs.includes(p))
+      )
+        continue;
+      if (bass % 12 !== right.root && !pcs.includes(right.root)) continue;
+      a.end = b.start = time;
+      break;
+    }
+  }
+}
+
 export function refineGuitarHarmony(
   raw: unknown,
   segments: TheoryChord[],
@@ -195,5 +235,6 @@ export function refineGuitarHarmony(
             }
       );
   }
+  alignChanges(output, strokes);
   return output;
 }
