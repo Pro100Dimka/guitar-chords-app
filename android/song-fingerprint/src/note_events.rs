@@ -207,7 +207,9 @@ fn supported(peak: f32, attack: f32, seconds: f64) -> bool {
 fn offset_fall_evidence(source: &impl NoteFrames, note: usize, end: f64) -> f32 {
     let mut before = 0.0_f32;
     let mut after = 1.0_f32;
-    let mut after_seconds = 0.0;
+    let mut low_seconds = 0.0;
+    let mut recovered = false;
+    let mut observed_low = false;
     for i in first_overlapping(source, (end - 0.08).max(0.0))..source.len() {
         let frame = source.frame(i);
         if frame.start >= end + 0.07 {
@@ -217,13 +219,24 @@ fn offset_fall_evidence(source: &impl NoteFrames, note: usize, end: f64) -> f32 
             before = before.max(frame.notes[note]);
         } else {
             let overlap = (frame.end.min(end + 0.07) - frame.start.max(end)).max(0.0);
-            if overlap > 0.0 {
+            if overlap <= 0.0 {
+                continue;
+            }
+            if frame.notes[note] < ACTIVITY_END {
+                low_seconds += overlap;
                 after = after.min(frame.notes[note]);
-                after_seconds += overlap;
+                observed_low = true;
+            } else if observed_low && frame.notes[note] >= ACTIVITY_START {
+                // A temporary dropout followed by renewed pitch activity
+                // cannot establish a physical note-off. The next onset is
+                // modeled separately, without manufacturing a release.
+                recovered = true;
             }
         }
     }
-    if before >= ACTIVITY_START && after_seconds >= 0.02 && after < ACTIVITY_END {
+    // A single low activation frame is not proof of damping. Demand
+    // sustained subthreshold activity after the candidate offset.
+    if before >= ACTIVITY_START && low_seconds >= 0.030 && !recovered {
         (before - after).clamp(0.0, 1.0)
     } else {
         0.0
@@ -562,6 +575,29 @@ mod tests {
         for frame in &mut frames[first..end] {
             frame.notes[midi - FIRST_MIDI_NOTE] = value;
         }
+    }
+
+    #[test]
+    fn offset_evidence_requires_sustained_release_not_a_single_dropout() {
+        let midi = 52;
+        let mut input = frames(100);
+        activate(&mut input, midi, 10, 90, 0.80);
+        for frame in &mut input[40..42] {
+            frame.notes[midi - FIRST_MIDI_NOTE] = 0.05;
+        }
+        assert_eq!(offset_fall_evidence(&input, midi - FIRST_MIDI_NOTE, 0.40), 0.0);
+
+        // Even a longer quiet patch is ambiguous if the same pitch
+        // immediately recovers without a newly resolved note event.
+        for frame in &mut input[42..45] {
+            frame.notes[midi - FIRST_MIDI_NOTE] = 0.05;
+        }
+        assert_eq!(offset_fall_evidence(&input, midi - FIRST_MIDI_NOTE, 0.40), 0.0);
+
+        for frame in &mut input[45..90] {
+            frame.notes[midi - FIRST_MIDI_NOTE] = 0.05;
+        }
+        assert!(offset_fall_evidence(&input, midi - FIRST_MIDI_NOTE, 0.40) > 0.70);
     }
 
     #[test]
