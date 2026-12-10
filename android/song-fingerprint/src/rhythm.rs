@@ -111,10 +111,17 @@ fn periodicity(x: &[f64], max_lag: usize) -> Vec<f64> {
     acf
 }
 
+#[derive(Clone, Copy)]
+struct PulsePeriod {
+    frames: f64,
+    confidence: f64,
+    unanimous: bool,
+}
+
 // Short-window autocorrelation can lock on the displacement of a syncopated
 // attack instead of the pulse. Test a slower-varying hypothesis as well. Beat,
 // binary/ternary subdivisions and subharmonics vote for a common frequency.
-fn coherent_period(x: &[f64], rate: f64) -> Option<(f64, f64)> {
+fn coherent_period(x: &[f64], rate: f64) -> Option<PulsePeriod> {
     const SIZE: usize = 16384;
     let len = x.len();
     if len < (rate * 7.0) as usize {
@@ -173,11 +180,25 @@ fn coherent_period(x: &[f64], rate: f64) -> Option<(f64, f64)> {
         .iter()
         .filter(|&v| (*v / bpm - 1.0).abs() < 0.02)
         .count();
-    if support * 4 < count * 3 || support < votes.len() {
+    // A change from fingerpicking to strumming can shift the largest
+    // peak by an octave. Keep this candidate for the multiband test only.
+    // A genuine change of tempo still goes to the local tracker.
+    if votes.len() * 4 < count * 3
+        || support * 3 < count
+        || votes.iter().any(|&vote| {
+            [0.5, 1., 2.]
+                .iter()
+                .all(|octave| (vote / bpm / octave - 1.).abs() >= 0.02)
+        })
+    {
         return None;
     }
     let bpm = refine_coherent_tempo(x, rate, bpm)?;
-    Some((rate * 60.0 / bpm, (score / (count as f64 * 2.0)).min(1.0)))
+    Some(PulsePeriod {
+        frames: rate * 60.0 / bpm,
+        confidence: (score / (count as f64 * 2.0)).min(1.0),
+        unanimous: support == votes.len(),
+    })
 }
 
 // Resolve fractional BPM below the spectral bin width. A short-window
@@ -210,6 +231,180 @@ fn refine_coherent_tempo(x: &[f64], rate: f64, bpm: f64) -> Option<f64> {
         return None;
     }
     Some(value)
+}
+
+// Relative onset weight in [body, transient] for the metrical test.
+// These are accent hypotheses, never synthesized attacks. A pickup can
+// shift their phase, even on a strongly periodic signal.
+fn beat_weight(j: usize, n: usize, d: usize, quarter: usize) -> [f64; 2] {
+    let unit = 4 * quarter / d;
+    let grouped = if d == 4 {
+        j % unit == 0
+    } else if n == 7 {
+        j % (2 * unit) == 0
+    } else {
+        j % (3 * unit) == 0
+    };
+    if j == 0 {
+        [1., 0.18]
+    } else if grouped {
+        [0.52, 0.65]
+    } else if j % (quarter / 2) == 0 {
+        [0.24, 0.26]
+    } else if quarter >= 4 && j % (quarter / 4) == 0 {
+        [0.08, 0.1]
+    } else {
+        [0., 0.]
+    }
+}
+
+// Compare the observed phrase against competing bar lengths and quarter
+// octaves on the same clock. The fixed analysis lattice lets a fast
+// hi-hat or an arpeggio run between beats without creating extra measures.
+// Level and colour are folded separately: a kick may lie below the mix
+// envelope even as a snare dominates the upper band on secondary beats.
+fn phrase_meter(
+    x: &[f64],
+    body: &[f32],
+    treble: &[f32],
+    period: f64,
+    rate: f64,
+    duration: f64,
+) -> Option<Grid> {
+    let beats = coherent_beats(x, period, rate, duration)?;
+    let slots = 4 * (beats.len() - 1);
+    // Require two independent 16-pulse phrases on the same clock
+    // regardless of meter. Short loops rarely resolve octave ambiguity.
+    if slots < 128 {
+        return None;
+    }
+    let mut colour = Vec::with_capacity(slots);
+    let mut energy = [0.; 2];
+    for j in 0..slots {
+        let t = time_at(&beats, j as f64 / 4.);
+        // The same two-frame tolerance as accent(), with the channels
+        // sampled together. No full-length extra band buffers.
+        let frame = (t * rate).round() as usize;
+        let mut sample = [0f64; 2];
+        for i in frame.saturating_sub(2)..(frame + 3).min(x.len()) {
+            let b = body[i] as f64;
+            let h = treble[i] as f64;
+            sample[0] = sample[0].max(x[i] * b / (b + 3. * h + 0.0001).sqrt());
+            sample[1] = sample[1].max(x[i] * h.sqrt());
+        }
+        for k in 0..2 {
+            energy[k] += sample[k] * sample[k];
+        }
+        colour.push(sample);
+    }
+    // Near-collinear bands (e.g. a solo acoustic player) provide no
+    // independent metrical evidence. Keep the single-source tracker.
+    let cross = colour.iter().map(|v| v[0] * v[1]).sum::<f64>();
+    let correlation = cross / (energy[0] * energy[1]).sqrt().max(1e-10);
+    if correlation > 0.97 || energy[1] <= 0. {
+        return None;
+    }
+    let mut best = 0.;
+    let mut chosen = None;
+    // Four slots per detected pulse. Test double, original, half and
+    // quarter tempo (rapid sixteenths) with the same observations.
+    for q in [2, 4, 8, 16] {
+        let bpm = 240. * rate / (q as f64 * period);
+        if !(40.0..=240.).contains(&bpm) {
+            continue;
+        }
+        for (n, d) in [
+            (4, 4),
+            (3, 4),
+            (2, 4),
+            (5, 4),
+            (6, 8),
+            (7, 8),
+            (9, 8),
+            (12, 8),
+        ] {
+            let unit = 4 * q / d;
+            let width = n * unit;
+            if slots < width * 5 {
+                continue;
+            }
+            let mut fold = vec![[0.; 2]; width];
+            for (i, e) in colour.iter().enumerate() {
+                for k in 0..2 {
+                    fold[i % width][k] += e[k];
+                }
+            }
+            // Mean-centre the accent pattern, then normalize both bands
+            // by the energy of all observations, not the folded mean.
+            let mut model: Vec<_> = (0..width).map(|j| beat_weight(j, n, d, q)).collect();
+            let mut norm = [0.; 2];
+            for k in 0..2 {
+                let mean = model.iter().map(|a| a[k]).sum::<f64>() / width as f64;
+                for v in &mut model {
+                    v[k] -= mean;
+                    norm[k] += v[k] * v[k];
+                }
+                norm[k] = (norm[k] * energy[k] * slots as f64 / width as f64)
+                    .sqrt()
+                    .max(1e-6);
+            }
+            for phase in (0..width).step_by(unit) {
+                let mut value = [0.; 2];
+                for j in 0..width {
+                    for k in 0..2 {
+                        value[k] += model[j][k] * fold[(phase + j) % width][k];
+                    }
+                }
+                // Strong secondary accents can contradict the proposed
+                // bar. Never pick an octave solely from the fastest peaks.
+                let down = fold[phase][0];
+                let rival = (0..width)
+                    .filter(|&i| i != phase)
+                    .map(|i| fold[i][0])
+                    .fold(0., f64::max);
+                let lead = (down - rival) / (down + rival).max(1e-8);
+                let prior = 0.05 * (q as f64 / 4.).log2().abs();
+                let score = (2. * value[0] / norm[0] + value[1] / norm[1]) / 3.
+                    + 0.12 * lead.min(0.15)
+                    - prior
+                    - if phase == 0 { 0. } else { 0.05 };
+
+                if score > best {
+                    best = score;
+                    chosen = Some((n, d, unit, width, phase));
+                }
+            }
+        }
+    }
+    let (n, d, unit, width, phase) = chosen?;
+    if best < 0.6 {
+        return None;
+    }
+    let bar = |at: usize, count: usize| Bar {
+        numerator: n,
+        denominator: d,
+        beats: (0..=count)
+            .map(|j| time_at(&beats, (at + j * unit) as f64 / 4.))
+            .collect(),
+    };
+    let mut bars = vec![];
+    if phase > 0 {
+        bars.push(bar(0, phase / unit));
+    }
+    for at in (phase..slots).step_by(width) {
+        bars.push(bar(at, n));
+    }
+    let seconds = bars.last()?.beats.last()? - bars.first()?.beats[0];
+    let units = bars.iter().map(|bar| bar.beats.len() - 1).sum::<usize>();
+    let tempo = 240. * units as f64 / (d as f64 * seconds);
+    if !(30.0..=300.).contains(&tempo) {
+        return None;
+    }
+    Some(Grid {
+        tempo,
+        bars,
+        confidence: best.clamp(0., 1.),
+    })
 }
 
 // Stable tempo need not mean a metronomic performance. Estimate the phase
@@ -1406,13 +1601,34 @@ fn track_active(
     }
     let local = tempo_path(&x, rate);
     let clarity = local.as_ref().map_or(0.0, |p| p.1);
-    let stable = if clarity < 0.62 {
+    let stable = if clarity < 0.62 || treble.iter().any(|&v| v > 0.) {
         coherent_period(&x, rate)
     } else {
         None
     };
-    let (beats, confidence) = if let Some((p, score)) = stable {
-        (coherent_beats(&x, p, rate, duration)?, score)
+    // Bass, drum and chroma-change cues can support an existing attack
+    // but cannot introduce a new beat on their own.
+    let mut emphasis = x.clone();
+    for &(time, vote) in cues {
+        if time < offset || time >= offset + duration {
+            continue;
+        }
+        let at = ((time - offset) * rate).round() as usize;
+        for i in at.saturating_sub(2)..(at + 4).min(emphasis.len()) {
+            emphasis[i] *= 1. + 0.30 * vote;
+        }
+    }
+    if let Some(pulse) = stable {
+        if let Some(grid) = phrase_meter(&emphasis, body, treble, pulse.frames, rate, duration) {
+            return Some(grid);
+        }
+    }
+    let stable = stable.filter(|p| p.unanimous && clarity < 0.62);
+    let (beats, confidence) = if let Some(pulse) = stable {
+        (
+            coherent_beats(&x, pulse.frames, rate, duration)?,
+            pulse.confidence,
+        )
     } else {
         let (period, confidence) = local?;
         (beat_path(&x, &period, rate, duration)?, confidence)
@@ -1424,18 +1640,6 @@ fn track_active(
     } else {
         ((0.70 - clarity) * 2.0).clamp(0.0, 0.35)
     };
-    // A low-frequency attack or a change in chroma supports a downbeat,
-    // but cannot invent a beat or make rhythm depend on chord recognition.
-    let mut emphasis = x;
-    for &(time, vote) in cues {
-        if time < offset || time >= offset + duration {
-            continue;
-        }
-        let at = ((time - offset) * rate).round() as usize;
-        for i in at.saturating_sub(2)..(at + 4).min(emphasis.len()) {
-            emphasis[i] *= 1. + 0.30 * vote;
-        }
-    }
     let bars = bar_path(&emphasis, &beats, rate, uncertainty);
     let quarters = bars
         .iter()
