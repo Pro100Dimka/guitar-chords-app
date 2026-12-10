@@ -8,6 +8,8 @@ on:
       - scripts/recognition-benchmark/test_event_diagnostics.py
       - scripts/recognition-benchmark/run_audio.py
       - scripts/recognition-benchmark/test_selection.py
+      - scripts/recognition-benchmark/tempo_octaves.py
+      - scripts/recognition-benchmark/test_tempo_octaves.py
       - .github/workflows/stage5-diagnostics-tests.yml
   workflow_dispatch:
 
@@ -31,4 +33,5 @@ jobs:
         run: |
           python scripts/recognition-benchmark/test_selection.py
           python scripts/recognition-benchmark/test_event_diagnostics.py
+          python scripts/recognition-benchmark/test_tempo_octaves.py
           python scripts/recognition-benchmark/test_metrics.py
