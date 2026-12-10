@@ -1,5 +1,7 @@
 //! Streaming source estimates. The same masks feed synthesis, note detection
 //! and independent rhythm cues. No access to decoded pitches or song metadata.
+#[path = "spatial_filter.rs"]
+mod spatial;
 use chfft::RFft1D;
 use num_complex::Complex32;
 use std::collections::VecDeque;
@@ -62,6 +64,7 @@ struct Frame {
     mid: Vec<Complex32>,
     side: Vec<Complex32>,
     magnitude: [f32; BINS],
+    field: [f32; BINS],
 }
 /// Instantaneous frequency in FFT bins, unwrapping phase around the nearest
 /// bin centre. Inter-frame phase resolves stretches smaller than a bin.
@@ -141,6 +144,7 @@ pub struct Separator {
     smooth: [f32; BINS],
     levels: [f32; 6],
     mix: f32,
+    spatial: Box<spatial::Spatial>,
     pub evidence: Evidence,
 }
 impl Separator {
@@ -161,6 +165,7 @@ impl Separator {
             smooth: [0.; BINS],
             levels: [0.; 6],
             mix: 0.,
+            spatial: Box::default(),
             evidence: Evidence::default(),
         }
     }
@@ -202,6 +207,7 @@ impl Separator {
         };
         self.input.drain(..HOP);
         let frame = Frame {
+            field: std::array::from_fn(|i| (mid[i].norm_sqr() + side[i].norm_sqr()).sqrt()),
             magnitude: std::array::from_fn(|i| mid[i].norm()),
             mid,
             side,
@@ -322,32 +328,9 @@ impl Separator {
                 .accents
                 .push((time, (strength * self.mix) as f64));
         }
-        if self.evidence.frames % 4 == 0 {
-            self.evidence.pitches.push(std::array::from_fn(|i| {
-                let f = 440. * 2f32.powf((i as f32 + 34. - 69.) / 12.) * SIZE as f32 / 16000.;
-                let mut row = [0.; 7];
-                let mut total = 0.;
-                for h in 1..=5 {
-                    let k = (f * h as f32).round() as usize;
-                    if k + 1 >= BINS {
-                        break;
-                    }
-                    let k = (k - 1..=k + 1)
-                        .max_by(|a, b| mag[*a].total_cmp(&mag[*b]))
-                        .unwrap();
-                    let amp = mag[k] / h as f32;
-                    for i in 0..6 {
-                        row[i] += amp * est[k][i]
-                    }
-                    row[6] += amp * pan[k];
-                    total += amp;
-                }
-                row.map(|v| (100. * v / total.max(1.)).round() as i8)
-            }));
-        }
         // Relative attack energy, independent of note model confidence.
         self.evidence.guitar_rms.push(energy[GUITAR].sqrt());
-        self.evidence.frames += 1;
+
         // A sustained competing source should approach the guitar stem.
         // Isolated transient spikes on a solo performance do not open the gate.
         let isolation = ((self.mix - 0.20) / 0.58).clamp(0., 1.);
@@ -371,7 +354,7 @@ impl Separator {
                 11 => p[GUITAR] * (0.5 - pan[k] * 1.8).clamp(0., 1.),
                 _ => 1.,
             };
-            let gain = if self.evidence.frames == 1 {
+            let gain = if self.evidence.frames == 0 {
                 raw
             } else {
                 0.8 * raw + 0.2 * self.smooth[k]
@@ -379,6 +362,41 @@ impl Separator {
             self.smooth[k] = gain;
             *s *= gain;
         }
+        let stereo = matches!(self.route, 3 | 12) && side_peak > 0.;
+        if matches!(self.route, 3 | 12) {
+            self.spatial.process(
+                &self.spectra,
+                &mut est,
+                &mut pan,
+                &mut filtered,
+                self.route == 3,
+            );
+        }
+        let mag = if stereo { &center.field } else { mag };
+        if self.evidence.frames % 4 == 0 {
+            self.evidence.pitches.push(std::array::from_fn(|i| {
+                let f = 440. * 2f32.powf((i as f32 + 34. - 69.) / 12.) * SIZE as f32 / 16000.;
+                let mut row = [0.; 7];
+                let mut total = 0.;
+                for h in 1..=5 {
+                    let k = (f * h as f32).round() as usize;
+                    if k + 1 >= BINS {
+                        break;
+                    }
+                    let k = (k - 1..=k + 1)
+                        .max_by(|a, b| mag[*a].total_cmp(&mag[*b]))
+                        .unwrap();
+                    let amp = mag[k] / h as f32;
+                    for i in 0..6 {
+                        row[i] += amp * est[k][i]
+                    }
+                    row[6] += amp * pan[k];
+                    total += amp;
+                }
+                row.map(|v| (100. * v / total.max(1.)).round() as i8)
+            }));
+        }
+        self.evidence.frames += 1;
         self.spectra.pop_front();
         for (i, s) in self.fft.backward(&filtered).into_iter().enumerate() {
             self.overlap[i] += s * self.window[i];
@@ -464,5 +482,59 @@ mod tests {
             .all(|(a, b)| (a - i32::from(*b)).abs() <= 4));
         assert_eq!(separate(&samples, 3, 4096), separate(&samples, 3, 373));
         assert_eq!(separate(&[0; 16000], 2, 128), [0; 16000]);
+    }
+}
+
+#[cfg(test)]
+mod spatial_tests {
+    use super::*;
+    fn project(mid: &[i16], side: Option<&[i16]>, chunk: usize) -> Vec<i16> {
+        let mut s = Separator::new(3);
+        let mut y = Vec::new();
+        for (j, b) in mid.chunks(chunk).enumerate() {
+            let start = j * chunk;
+            y.extend(s.push(b, side.map(|x| &x[start..start + b.len()])).unwrap());
+        }
+        y.extend(s.finish());
+        assert_eq!(mid.len(), y.len());
+        y
+    }
+    #[test]
+    fn center_is_preserved_and_side_can_restore_cancelled_partials() {
+        let p: Vec<i16> = (0..32_317)
+            .map(|i| {
+                let t = i as f32 / 16000.;
+                ((t * std::f32::consts::TAU * 246.94).sin() * 9000. * (-3. * (t % 0.4)).exp())
+                    as i16
+            })
+            .collect();
+        let z = vec![0; p.len()];
+        assert_eq!(project(&p, Some(&z), 511), project(&p, None, 4096));
+        let recovered = project(&z, Some(&p), 513);
+        assert!(recovered.iter().filter(|n| n.abs() > 100).count() > p.len() / 4);
+        assert_eq!(recovered, project(&z, Some(&p), 4096));
+        assert_eq!(project(&z, Some(&z), 376), z);
+    }
+    #[test]
+    fn swapping_the_channels_preserves_mask_levels_and_mirrors_pan() {
+        let mid: Vec<_> = (0..16000)
+            .map(|i| ((i as f32 * 0.117).sin() * 6000.) as i16)
+            .collect();
+        let side: Vec<_> = mid.iter().map(|x| x / 2).collect();
+        let reverse: Vec<_> = side.iter().map(|x| -x).collect();
+        assert_eq!(
+            project(&mid, Some(&side), 2000),
+            project(&mid, Some(&reverse), 2000)
+        );
+        let mut a = Separator::new(3);
+        let mut b = Separator::new(3);
+        a.push(&mid, Some(&side)).unwrap();
+        b.push(&mid, Some(&reverse)).unwrap();
+        for (x, y) in a.evidence.pitches.iter().zip(&b.evidence.pitches) {
+            for (p, q) in x.iter().zip(y) {
+                assert_eq!(&p[..6], &q[..6]);
+                assert_eq!(p[6], -q[6]);
+            }
+        }
     }
 }

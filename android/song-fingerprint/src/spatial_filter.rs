@@ -1,0 +1,227 @@
+//! Stereo STFT front end for the pitch estimator. There is one complex output
+//! per bin; no summation of note lists from correlated channel projections.
+use super::{layer, Frame, BASS, BINS, DRUMS, GUITAR, KEYS, OTHER, R, VOCAL};
+use num_complex::Complex32;
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+fn weights() -> &'static [f32] {
+    static NET: OnceLock<Vec<f32>> = OnceLock::new();
+    NET.get_or_init(|| {
+        let weights: Vec<f32> = include_str!("../models/spatial-masks.txt")
+            .split_whitespace()
+            .map(|x| x.parse().expect("embedded stereo model"))
+            .collect();
+        assert_eq!(weights.len(), 32 * 33 + 16 * 33 + 6 * 17);
+        weights
+    })
+}
+
+fn estimate(input: &[f32; 32]) -> [f32; 6] {
+    let w = weights();
+    let a: [f32; 32] = layer(input, w, true);
+    let b: [f32; 16] = layer(&a, &w[1056..], true);
+    let y: [f32; 6] = layer(&b, &w[1584..], false);
+    let peak = y.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let p = y.map(|v| (v - peak).exp());
+    let total = p.iter().sum::<f32>();
+    p.map(|v| v / total)
+}
+
+type Matrix = [[f32; 6]; BINS];
+
+pub(super) struct Spatial {
+    // Forget old instrumentation over a phrase, not at PCM packet boundaries.
+    competition: f32,
+    width: f32,
+    projected: [f32; BINS],
+    retained: [f32; BINS],
+}
+
+impl Default for Spatial {
+    fn default() -> Self {
+        Self {
+            competition: 0.,
+            width: 0.,
+            projected: [0.; BINS],
+            retained: [1.; BINS],
+        }
+    }
+}
+
+fn follow(value: &mut f32, observation: f32, attack: f32, release: f32) {
+    *value += (observation - *value)
+        * if observation > *value {
+            attack
+        } else {
+            release
+        };
+}
+
+fn acceleration(prev: Complex32, now: Complex32, next: Complex32, floor: f32) -> f32 {
+    let z = prev * next;
+    let norm = z.norm();
+    let scale = (norm + floor * floor) * (now.norm_sqr() + floor * floor);
+    ((norm * now.norm_sqr() - (z * now.conj() * now.conj()).re) / scale).clamp(0., 2.)
+}
+
+impl Spatial {
+    pub(super) fn process(
+        &mut self,
+        frames: &VecDeque<Frame>,
+        est: &mut Matrix,
+        pan: &mut [f32; BINS],
+        signal: &mut [Complex32],
+        neural: bool,
+    ) {
+        let center = &frames[R];
+        let a = &center.field;
+        let peak = a.iter().copied().fold(0., f32::max).max(1.);
+        let floor = peak * 1e-4;
+        let width = center
+            .side
+            .iter()
+            .map(|z| z.norm_sqr())
+            .fold(0., f32::max)
+            .sqrt()
+            / peak;
+        if width < 0.0001 {
+            follow(&mut self.width, 0., 0.2, 0.12);
+            follow(&mut self.competition, 0., 0.2, 0.12);
+            return;
+        }
+        let bands = [(1, 5), (5, 16), (16, 60), (60, 150), (150, 512)]
+            .map(|(lo, hi)| a[lo..hi].iter().copied().fold(0., f32::max));
+        let mut mass = [0f32; 6];
+        let mut guitar_side = 0.;
+        let mut total = 0.;
+        let mut area = 0.;
+        let mut spatial = [0.; BINS];
+        let mut left_power = 0.;
+        let mut right_power = 0.;
+        for k in 1..BINS {
+            if a[k] < 0.001 * peak {
+                continue;
+            }
+            let mid = center.mid[k];
+            let side = center.side[k];
+            let inv = 1. / (a[k] + floor);
+            let cross = mid * side.conj() * inv * inv;
+            let w = side.norm() * inv;
+            let ratio = |x: f32| ((x + floor) * inv).ln().clamp(-5., 5.) * 0.4;
+            let space = |t: usize| frames[t].side[k].norm() / (frames[t].field[k] + floor);
+            let mut p = est[k];
+            if neural {
+                let mut x = [0.; 32];
+                x[0] = ((k + 1) as f32).log2() * 0.35;
+                x[1] = k.min(12) as f32 / 6.;
+                x[2] = k.min(50) as f32 / 25.;
+                x[3] = ratio(peak);
+                x[4] = w * 2.;
+                x[5] = width * 2.;
+                x[6] = cross.re.abs() * 4.;
+                x[7] = cross.im.abs() * 4.;
+                x[8] = space(R - 3) * 2.;
+                x[9] = space(R + 3) * 2.;
+                for (i, d) in [1, 2, 5, 12].into_iter().enumerate() {
+                    x[10 + i] = ratio((a[k.saturating_sub(d)] + a[(k + d).min(BINS - 1)]) * 0.5)
+                }
+                for (i, t) in [0, 5, 7, 9, 11, 16].into_iter().enumerate() {
+                    x[14 + i] = ratio(frames[t].field[k]);
+                }
+                for (i, b) in [k / 2, k / 3, 2 * k, 3 * k, 4 * k].into_iter().enumerate() {
+                    x[20 + i] = ratio(
+                        a[b.saturating_sub(1).min(BINS - 1)..=(b + 1).min(BINS - 1)]
+                            .iter()
+                            .copied()
+                            .fold(0., f32::max),
+                    );
+                }
+                for i in 0..5 {
+                    x[25 + i] = ratio(bands[i]);
+                }
+                x[30] = acceleration(frames[R - 1].mid[k], mid, frames[R + 1].mid[k], floor);
+                x[31] = acceleration(frames[R - 1].side[k], side, frames[R + 1].side[k], floor);
+                p = estimate(&x);
+                // Preserve the original stiff-string evidence on central keys.
+                if est[k][KEYS] > 0.7 && w < 0.08 {
+                    let delta = p[GUITAR] * est[k][KEYS];
+                    p[GUITAR] -= delta;
+                    p[KEYS] += delta;
+                }
+                est[k] = p;
+            }
+            let l = (mid + side).norm_sqr();
+            let r = (mid - side).norm_sqr();
+            pan[k] = (l - r) / (l + r + floor * floor);
+            // A stationary lateral harmonic should outvote a broadband side transient.
+            let stable = (space(R - 3).min(space(R + 3)) * w).sqrt();
+            let power = a[k].powf(1.4);
+            spatial[k] = (stable * 0.6 + w * 0.4).clamp(0., 1.);
+            if (5..260).contains(&k) {
+                total += power;
+                for i in 0..6 {
+                    mass[i] += p[i] * power;
+                }
+                let g = if neural { p[GUITAR] } else { 1. };
+                area += power * g;
+                guitar_side += power * g * spatial[k];
+                left_power += l * g;
+                right_power += r * g;
+            }
+        }
+        let sum = total.max(1.);
+        let wide = guitar_side / area.max(1.);
+        let conflict = if neural {
+            (mass[VOCAL] + mass[KEYS] + mass[DRUMS] + mass[BASS] + 0.5 * mass[OTHER]) / sum
+        } else {
+            wide
+        };
+        follow(&mut self.competition, conflict, 0.14, 0.045);
+        follow(&mut self.width, wide, 0.12, 0.055);
+        let presence = ((self.width - 0.045) / 0.19).clamp(0., 1.);
+        let density = ((self.competition - 0.09) / 0.38).clamp(0., 1.);
+        let steering = (left_power - right_power) / (left_power + right_power + 1.);
+        for k in 0..BINS {
+            let p = est[k];
+            let mid = center.mid[k];
+            let side = center.side[k];
+            let evidence = spatial[k];
+            let spread = (evidence / (self.width + 0.025)).clamp(0., 1.);
+            // Retain independently plucked central guitar even during singing.
+            let competing = if neural { 1. - p[GUITAR] } else { 1. };
+            let lateral = presence * (1. - (1. - density) * (1. - spread));
+            let centered = (1. - spread) * competing;
+            let side_weight = lateral * (spread + (1. - spread) * competing);
+            let suppression = if neural {
+                (density * competing * (0.65 + 0.35 * (1. - spread)) + presence * centered * 0.35)
+                    .min(0.97)
+            } else {
+                presence * centered
+            };
+            follow(&mut self.projected[k], side_weight, 0.54, 0.32);
+            follow(&mut self.retained[k], 1. - suppression, 0.6, 0.66);
+            // Steer to the stronger channel for hard pans. With two wide
+            // sources, fold each bin towards its own phase-compatible side.
+            let direction = if pan[k].abs() > 0.04 {
+                pan[k].signum()
+            } else if steering < 0. {
+                -1.
+            } else {
+                1.
+            };
+            let aligned = side * direction;
+            let reference = mid * (1. - self.projected[k])
+                + aligned * (self.projected[k] / self.width.max(0.36));
+            let limit = a[k] * 1.6;
+            let candidate = reference * (limit / reference.norm().max(limit).max(1e-8)).min(1.);
+            let selected = candidate * self.retained[k];
+            let active = if neural {
+                density.max(presence)
+            } else {
+                presence
+            };
+            signal[k] = signal[k] * (1. - active) + selected * active;
+        }
+    }
+}

@@ -37,9 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "B" => 1,
         "C" => 2,
         "D" => 3,
+        "E" => 12,
+        "F" => 3,
         n => n.parse::<usize>()?,
     };
-    if route > 11 {
+    if route > 12 {
         return Err("unknown route".into());
     }
     let (mut mid, length) = open_pcm(&args[2])?;
