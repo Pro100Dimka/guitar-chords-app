@@ -1,0 +1,125 @@
+"""Synthetic smoke checks for the desktop-only 3-output acoustic postprocessor.
+
+No claims about GuitarSet or actual model accuracy arise from these fixtures.
+"""
+import csv
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+import torch
+
+from train_note_heads import (
+    TemporalNoteHeads, evaluate, make_window, read_example, records, train
+)
+
+
+def sample(path, shift=0):
+    n = 192
+    x = np.zeros((n, 88, 2), np.float32)
+    y = np.zeros((n, 88, 3), np.float32)
+    m = np.ones_like(y)
+    for pitch, onset, offset in ((52 - 21, 20 + shift, 67 + shift),
+                                 (59 - 21, 98 - shift, 154 - shift)):
+        x[onset:offset, pitch, 0] = 0.82
+        x[onset, pitch, 1] = 0.94
+        y[onset:offset, pitch, 0] = 1
+        y[onset, pitch, 1] = 1
+        y[offset, pitch, 2] = 1
+    np.savez_compressed(
+        path, features=x, labels=y, loss_mask=m,
+        frame_seconds=np.arange(n, dtype=np.float64) * 256 / 22050
+    )
+
+
+class TestTrainNoteHeads(unittest.TestCase):
+    def prepare(self, directory):
+        root = Path(directory)
+        entries = []
+        for ident, split, shift in (
+            ("00_BN1_solo", "train", 0),
+            ("01_Funk1_comp", "train", 6),
+            ("05_BN1_solo", "validation", 3),
+        ):
+            (root / split).mkdir(parents=True, exist_ok=True)
+            sample(root / split / (ident + ".npz"), shift)
+            entries.append({"id": ident, "split": split})
+        with (root / "corpus-manifest.csv").open("w", newline="") as out:
+            writer = csv.DictWriter(out, fieldnames=["id", "split"])
+            writer.writeheader()
+            writer.writerows(entries)
+        return root
+
+    def test_three_independent_heads_and_center_only_gradient(self):
+        model = TemporalNoteHeads(8)
+        features, targets, masks = make_window(
+            np.ones((40, 88, 2), np.float32),
+            np.ones((40, 88, 3), np.float32),
+            np.ones((40, 88, 3), np.float32),
+            start=0, window=32, context=16
+        )
+        self.assertEqual(features.shape, (2, 64, 88))
+        self.assertEqual(targets.shape, (3, 64, 88))
+        self.assertEqual(masks.shape, (3, 64, 88))
+        self.assertEqual(float(masks[:, :16].sum()), 0.0)
+        self.assertEqual(float(masks[:, 48:].sum()), 0.0)
+        self.assertEqual(model(features.unsqueeze(0)).shape, (1, 3, 64, 88))
+
+    def test_train_validate_and_save_only_independent_player(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            train_files, validation_files = records(root)
+            self.assertEqual(len(train_files), 2)
+            self.assertEqual(len(validation_files), 1)
+            x, y, mask = read_example(validation_files[0][1])
+            self.assertEqual((x.shape, y.shape, mask.shape),
+                             ((192, 88, 2), (192, 88, 3), (192, 88, 3)))
+            torch.set_num_threads(2)
+            out = root / "experiment.pt"
+            info = train(root, out, epochs=1, width=8, window=64, context=20,
+                         batch_size=2, max_windows_per_take=2, seed=3)
+            self.assertEqual(info["train_takes"], 2)
+            self.assertEqual(info["validation_takes"], 1)
+            self.assertEqual(info["best_epoch"], 1)
+            self.assertTrue(out.is_file())
+            self.assertTrue(out.with_suffix(".metrics.json").is_file())
+            state = torch.load(out, map_location="cpu", weights_only=True)
+            self.assertEqual(state["heads"], ("sustain", "onset", "offset"))
+            self.assertEqual(state["train_players"], ["00", "01"])
+            self.assertEqual(state["validation_players"], ["05"])
+            self.assertIn("onset", state["validation_frame_metrics"])
+            self.assertIn("offset", state["validation_frame_metrics"])
+            self.assertIn("sustain", state["validation_frame_metrics"])
+            self.assertLessEqual(info["best_validation_macro_frame_f1"], 1)
+            self.assertGreater(info["model_parameters"], 1000)
+
+    def test_deny_any_overlap_or_locked_test(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            path = root / "corpus-manifest.csv"
+            old = path.read_text()
+            path.write_text(old.replace("05_BN1_solo,validation",
+                                        "01_BN1_solo,validation"))
+            with self.assertRaisesRegex(ValueError, "performer"):
+                records(root)
+            path.write_text(old.replace("05_BN1_solo,validation",
+                                        "05_BN1_solo,test"))
+            with self.assertRaisesRegex(ValueError, "Locked test"):
+                records(root)
+
+    def test_missing_validation_and_malformed_data_fail_closed(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            val = root / "validation" / "05_BN1_solo.npz"
+            with np.load(val, allow_pickle=False) as src:
+                values = dict(src.items())
+            values["features"][3, 0, 0] = float("nan")
+            np.savez_compressed(val, **values)
+            with self.assertRaisesRegex(ValueError, "Corrupt"):
+                read_example(val)
+
+
+if __name__ == "__main__":
+    unittest.main()
