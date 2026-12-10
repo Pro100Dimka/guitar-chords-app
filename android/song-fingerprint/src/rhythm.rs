@@ -1172,6 +1172,56 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
     })
 }
 
+// Estimate the floor from overlapping short, stationary regions. In a
+// recording with long decays a global low percentile can be *below* the
+// noise on an edit or an MP3 tail. Conversely the floor at one edge is
+// not evidence against quiet notes elsewhere. Limit each estimate to
+// its supporting frames, and never rewrite the input to the onset tracker.
+fn musical_activity(body: &[f32], treble: &[f32], step: f64) -> Vec<bool> {
+    let level = |i: usize| body[i].max(treble[i]);
+    let mut active: Vec<_> = (0..body.len()).map(|i| level(i) > 1.0 / 32768.0).collect();
+    let window = (0.19 / step).round().clamp(6., 32.) as usize;
+    if body.len() < window {
+        return active;
+    }
+    // Estimate a typical attack from local maxima. A clipped sample or
+    // a long rest should not set the gate for the entire recording.
+    let mut peaks: Vec<_> = body
+        .chunks(window)
+        .zip(treble.chunks(window))
+        .map(|(b, t)| b.iter().chain(t).copied().fold(0., f32::max))
+        .filter(|&p| p > 0.)
+        .collect();
+    if peaks.len() < 4 {
+        return active;
+    }
+    let index = 19 * peaks.len() / 20;
+    let ceiling = *peaks.select_nth_unstable_by(index, f32::total_cmp).1 / 16.;
+    let mut values = [0f32; 32];
+    let last = body.len() - window;
+    for start in (0..last).step_by(window / 6).chain([last]) {
+        for (i, value) in values[..window].iter_mut().enumerate() {
+            *value = level(start + i);
+        }
+        let values = &mut values[..window];
+        values.sort_unstable_by(f32::total_cmp);
+        let floor = values[window / 2];
+        if floor == 0. || floor > ceiling || values[window * 4 / 5] > 1.5 * values[window / 5] {
+            continue;
+        }
+        // A weak low-frequency decay can be quieter than the adjacent
+        // hiss. Check spectral colour too, including at shared edges.
+        values.copy_from_slice(&treble[start..start + window]);
+        let high = *values.select_nth_unstable_by(window / 2, f32::total_cmp).1;
+        for i in start..start + window {
+            if level(i) <= floor * 1.7 && (treble[i] - high).abs() <= floor * 0.6 {
+                active[i] = false;
+            }
+        }
+    }
+    active
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn track(body: &[f32], treble: &[f32], step: f64, duration: f64) -> Option<Grid> {
     track_with_cues(body, treble, step, duration, &[])
@@ -1192,10 +1242,8 @@ pub(crate) fn track_with_cues(
     {
         return None;
     }
-    // Only remove contiguous digital silence at the outside edges. Preserve
-    // rests, the original PCM clock and the positions of independent cues.
-    // One PCM16 least significant bit also covers dither on a silent bed.
-    let audible = |i: usize| body[i].max(treble[i]) > 1.0 / 32768.0;
+    let activity = musical_activity(body, treble, step);
+    let audible = |i: usize| activity[i];
     let start = (0..body.len()).find(|&i| audible(i))?;
     let end = (0..body.len()).rfind(|&i| audible(i))? + 1;
     let offset = start as f64 * step;
@@ -1633,6 +1681,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn edits_with_nonzero_background_preserve_the_music_clock_and_internal_rest() {
+        let mut seed = 17_u32;
+        let mut jitter = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            0.9 + 0.2 * (seed as f32 / u32::MAX as f32)
+        };
+        for (bpm, div) in [
+            (56.4, 4),
+            (73.8, 4),
+            (80., 2),
+            (90., 2),
+            (125.3, 2),
+            (178., 1),
+        ] {
+            let tick = 60. / (bpm * div as f64);
+            let pre = 43;
+            let width = div * 4;
+            let end = pre + (11. * width as f64 * tick / STEP).round() as usize;
+            let len = end + 101;
+            let mut source = vec![0.; len];
+            for j in 0..11 * width {
+                if j / width == 5 {
+                    continue;
+                }
+                let gain = if j % width == 0 {
+                    0.8
+                } else if j % div == 0 {
+                    0.5
+                } else {
+                    0.16
+                };
+                let pos = pre + (j as f64 * tick / STEP).round() as usize;
+                for k in 0..(0.8 * tick / STEP) as usize {
+                    source[pos + k] = gain * (-10. * k as f64 * STEP / tick).exp() as f32;
+                }
+            }
+            let duration = len as f64 * STEP;
+            let clean = track(&source, &vec![0.; len], STEP, duration).unwrap();
+            assert_eq!(clean.bars.len(), 11);
+            assert!((clean.tempo / bpm - 1.).abs() < 0.01);
+            for db in [-92., -87., -72., -54., -43.] {
+                let mut body = source.clone();
+                let mut high = vec![0.; len];
+                let noise = 10_f32.powf(db / 20.);
+                for i in 0..len {
+                    let bar = (i as f64 - pre as f64) * STEP / (tick * width as f64);
+                    if i < pre || i >= end || (5.0..5.99).contains(&bar) {
+                        body[i] = noise * jitter();
+                        high[i] = 1.4 * noise * jitter();
+                    }
+                }
+                let result = track(&body, &high, STEP, duration).unwrap();
+                assert_eq!(result.bars.len(), clean.bars.len(), "{bpm} at {db}");
+                assert!((result.tempo / clean.tempo - 1.).abs() < 0.001);
+                for (a, b) in result.bars.iter().zip(&clean.bars) {
+                    assert_eq!((a.numerator, a.denominator), (4, 4));
+                    assert!(a
+                        .beats
+                        .iter()
+                        .zip(&b.beats)
+                        .all(|(x, y)| (x - y).abs() < STEP));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_pickup_and_last_attack_above_local_floor_survive_loud_middle() {
+        let mut env = vec![0.0001; 600];
+        env[40] = 0.0007;
+        for i in (110..485).step_by(17) {
+            env[i] = 0.8;
+        }
+        for i in 0..36 {
+            env[510 + i] = 0.001 * (-0.07 * i as f32).exp();
+        }
+        let active = musical_activity(&env, &vec![0.; env.len()], STEP);
+        assert_eq!(active.iter().position(|&a| a), Some(40));
+        assert!(active[510]);
+        assert!(active[560..].iter().all(|&a| !a));
     }
 
     #[test]
