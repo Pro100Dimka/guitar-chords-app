@@ -140,6 +140,9 @@ impl Analysis {
             if event.onset_rise_evidence > 0.0 {
                 let _ = write!(out, ",\"onsetRiseEvidence\":{:.4}", event.onset_rise_evidence);
             }
+            if event.offset_fall_evidence > 0.0 {
+                let _ = write!(out, ",\"offsetFallEvidence\":{:.4}", event.offset_fall_evidence);
+            }
             out.push('}');
         }
         out.push_str("],\"transients\":[");
@@ -1563,6 +1566,7 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
         note_evidence: 0.8,
         onset_evidence: 0.8,
         onset_rise_evidence: 0.0,
+        offset_fall_evidence: 0.0,
     };
     let mut notes = NoteEvents {
         events: vec![
@@ -1615,6 +1619,7 @@ mod tests {
                     note_evidence: 0.8,
                     onset_evidence: 0.9,
                     onset_rise_evidence: 0.0,
+                    offset_fall_evidence: 0.0,
                 }],
                 truncated: false,
                 coverage_end: 1.0,

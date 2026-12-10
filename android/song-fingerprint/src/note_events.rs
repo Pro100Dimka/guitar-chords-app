@@ -37,6 +37,10 @@ pub struct NoteEvent {
     /// Independent pitch-head recovery at a weak model onset. Zero means
     /// no inferred reattack; this is evidence strength, not a probability.
     pub onset_rise_evidence: f32,
+    /// Strength of a sustained note-head fall after this interval. An end
+    /// created by another attack or the file boundary has no release evidence.
+    /// This is NOT a calibrated probability or a score duration.
+    pub offset_fall_evidence: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -197,6 +201,35 @@ fn supported(peak: f32, attack: f32, seconds: f64) -> bool {
     seconds + TIME_EPSILON >= required
 }
 
+/// Independent offset observation: was a fall in the pitch head actually
+/// observed beyond the candidate end? Reattacks may cut an interval without
+/// supplying any evidence that the old string was muted.
+fn offset_fall_evidence(source: &impl NoteFrames, note: usize, end: f64) -> f32 {
+    let mut before = 0.0_f32;
+    let mut after = 1.0_f32;
+    let mut after_seconds = 0.0;
+    for i in first_overlapping(source, (end - 0.08).max(0.0))..source.len() {
+        let frame = source.frame(i);
+        if frame.start >= end + 0.07 {
+            break;
+        }
+        if frame.time < end {
+            before = before.max(frame.notes[note]);
+        } else {
+            let overlap = (frame.end.min(end + 0.07) - frame.start.max(end)).max(0.0);
+            if overlap > 0.0 {
+                after = after.min(frame.notes[note]);
+                after_seconds += overlap;
+            }
+        }
+    }
+    if before >= ACTIVITY_START && after_seconds >= 0.02 && after < ACTIVITY_END {
+        (before - after).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 fn emit_interval(
     source: &impl NoteFrames,
     note: usize,
@@ -217,6 +250,7 @@ fn emit_interval(
             note_evidence,
             onset_evidence,
             onset_rise_evidence,
+            offset_fall_evidence: offset_fall_evidence(source, note, end),
         });
     }
 }
@@ -623,6 +657,10 @@ mod tests {
         assert!(result.events.iter().all(|event| event.midi == 64));
         assert_eq!(result.events[0].onset_evidence, 0.9);
         assert_eq!(result.events[1].onset_evidence, 0.7);
+        // The first event ends at the next pluck (not an observed mute).
+        // The second ends at a measured note-head fall into silence.
+        assert_eq!(result.events[0].offset_fall_evidence, 0.0);
+        assert!(result.events[1].offset_fall_evidence > 0.7);
     }
 
     #[test]
@@ -929,7 +967,7 @@ mod tests {
     #[test]
     fn json_rounding_never_retains_an_empty_interval() {
         let mut output = EventCollector::new(1, 1.0000004);
-        output.push(NoteEvent { start: 0.2000001, end: 0.2000002, midi: 60, note_evidence: 0.8, onset_evidence: 0.8, onset_rise_evidence: 0.0 });
+        output.push(NoteEvent { start: 0.2000001, end: 0.2000002, midi: 60, note_evidence: 0.8, onset_evidence: 0.8, onset_rise_evidence: 0.0, offset_fall_evidence: 0.0 });
         let result = output.finish();
         assert!(result.events.is_empty());
         assert!(!result.truncated);
