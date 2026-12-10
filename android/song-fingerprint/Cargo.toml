@@ -12,6 +12,9 @@ crate-type = ["cdylib", "staticlib"]
 offline-chords = ["dep:tract-nnef", "dep:num-complex"]
 # Research-only replacement decoder; never enabled by Android/iOS release builds.
 experimental-note-hmm = ["offline-chords"]
+# Desktop research-only raw Basic Pitch activations for training new heads.
+# Never enabled by Android/iOS production build.gradle or Swift.
+offline-note-features = ["offline-chords"]
 
 [dependencies]
 jni = "0.21.1"

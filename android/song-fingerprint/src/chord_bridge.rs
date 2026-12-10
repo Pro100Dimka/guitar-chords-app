@@ -132,6 +132,8 @@ impl Analyzer {
             }
             out.push_str("]}}");
         }
+        #[cfg(feature = "offline-note-features")]
+        self.chords.append_training_frame_heads_json(&mut out);
         Ok(out)
     }
 }

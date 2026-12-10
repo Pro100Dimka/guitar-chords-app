@@ -324,6 +324,53 @@ impl ChordAnalyzer {
         self.notes.get(index)
     }
 
+    #[cfg(feature = "offline-note-features")]
+    pub(crate) fn append_training_frame_heads_json(&self, out: &mut String) {
+        // Bound diagnostic JSON memory. The training data are short recorded
+        // GuitarSet takes; a 15-minute user song must never be serialized
+        // into millions of raw model activations by this optional feature.
+        const MAX_EXPORTED_FRAMES: usize = 8_000;
+        if !out.ends_with('}') {
+            return;
+        }
+        out.pop();
+        if self.retained_note_frame_count() > MAX_EXPORTED_FRAMES {
+            out.push_str(",\"rawFrameHeadsVersion\":1,\"rawFrameHeadsTruncated\":true}");
+            return;
+        }
+        out.push_str(",\"rawFrameHeadsVersion\":1,\"rawFrameHeadsTruncated\":false,\"rawFrameHeads\":[");
+        let mut first = true;
+        let _: Result<(), std::fmt::Error> = self.visit_note_frames(|frame| {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let _ = write!(
+                out,
+                "[{:.9},{:.9},{:.9},[",
+                frame.time, frame.start, frame.end
+            );
+            for (i, strength) in frame.notes.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let value = if strength.is_finite() { *strength } else { 0.0 };
+                let _ = write!(out, "{value:.5}");
+            }
+            out.push_str("],[");
+            for (i, strength) in frame.onsets.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let value = if strength.is_finite() { *strength } else { 0.0 };
+                let _ = write!(out, "{value:.5}");
+            }
+            out.push_str("]]");
+            Ok(true)
+        });
+        out.push_str("]}");
+    }
+
     pub fn new() -> Self {
         Self {
             fft: RFft1D::new(WINDOW),
@@ -1640,6 +1687,29 @@ fn model_onset_just_before_audio_resumes_keeps_its_independent_attack() {
     assert_eq!(notes.events.len(), 1);
     assert!((notes.events[0].start - 0.288).abs() < 1e-9);
     assert_eq!(notes.events[0].onset_evidence, 0.86);
+}
+
+#[cfg(all(test, feature = "offline-note-features"))]
+#[test]
+fn offline_training_export_exposes_three_exact_source_time_fields_and_both_model_heads() {
+    let mut detector = ChordAnalyzer::new();
+    let mut head = NoteFrame {
+        time: 0.0,
+        start: 0.0,
+        end: 0.005,
+        notes: [0.0; NOTE_COUNT],
+        onsets: [0.0; NOTE_COUNT],
+    };
+    head.notes[64 - FIRST_MIDI_NOTE] = 0.4321;
+    head.onsets[64 - FIRST_MIDI_NOTE] = 0.8765;
+    detector.notes.extend(vec![head]);
+    let mut out = String::from("{\"engine\":\"test\"}");
+    detector.append_training_frame_heads_json(&mut out);
+    assert!(out.starts_with("{\"engine\":\"test\",\"rawFrameHeadsVersion\":1"));
+    assert!(out.contains("\"rawFrameHeadsTruncated\":false,\"rawFrameHeads\":[[0.000000000,0.000000000,0.005000000,["));
+    assert!(out.contains("0.43210"));
+    assert!(out.contains("0.87650"));
+    assert!(out.ends_with("]]]}"));
 }
 
 #[cfg(test)]
