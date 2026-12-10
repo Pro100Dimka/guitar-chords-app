@@ -288,10 +288,17 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
  * never the envelope gap of one string while another is ringing. */
 export function writeMeasures(
   notes: readonly TabNote[],
-  clock: ScoreClock,
+  clock:
+    | ScoreClock
+    | {
+        tempo: number;
+        beatsPerBar: number;
+        barCount: number;
+        grid?: undefined;
+      },
   segments: readonly ChordSegment[]
 ) {
-  const end = barStart(clock, clock.grid.length);
+  const end = barStart(clock, clock.grid ? clock.grid.length : clock.barCount);
   const written: TabNote[] = [];
   const rests: TabRest[] = [];
   let sounding = 0;
@@ -325,7 +332,7 @@ export function writeMeasures(
   fill(end);
   const chords: { tick: number; name: string }[] = [];
   for (const segment of segments) {
-    if (segment.chord === "N" || segment.end <= clock.grid[0].beats[0])
+    if (segment.chord === "N" || segment.end <= (clock.grid?.[0].beats[0] ?? 0))
       continue;
     const tick = Math.max(0, roundTabTick(audioTick(clock, segment.start)));
     if (tick >= end) continue;

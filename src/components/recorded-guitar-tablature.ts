@@ -362,6 +362,17 @@ export function recordedGuitarTablature(
   }
 
   if (!notes.length) return;
+  if (raw.tempo == null) {
+    // The tab editor needs page boundaries even without a measured pulse.
+    // Preserve the unquantized times and do not expose these as detected beats.
+    const layout = { tempo, beatsPerBar: 4, barCount };
+    return normalizeTablature({
+      version: 3,
+      ...layout,
+      unmetered: true,
+      ...writeMeasures(notes, layout, segments)
+    });
+  }
   const offset = accompaniment ? openingScoreOffset(notes) : 0;
   if (accompaniment && filteredTransients.length && sideTransients.length)
     addMutedPickingStrokes(

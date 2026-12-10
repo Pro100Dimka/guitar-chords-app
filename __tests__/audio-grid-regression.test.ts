@@ -172,3 +172,24 @@ test("labels a changing gesture without synthesizing a preset", () => {
   expect(tab.notes.some((n) => n.attackKind === "arpeggio")).toBe(true);
   expect(tab.notes.filter((n) => n.attackKind)).toHaveLength(events.length);
 });
+
+test("an unmetered passage retains its exact releases, padding and continuations", () => {
+  const tab = recordedGuitarTablature(
+    {
+      tempo: null,
+      noteEventsVersion: 1,
+      noteEvents: [event(0.6, 4.31, 45), event(4.9, 6.25, 61)]
+    },
+    7.11
+  )!;
+  expect(tab.unmetered).toBe(true);
+  expect(tab.grid).toBeUndefined();
+  expect(tab.notes[0].tie).toBe(true);
+  expect(audioTime(tab, tabNoteEnd(tab, tab.notes[0]))).toBeCloseTo(4.31, 4);
+  for (let i = 0; i < tab.barCount!; i++)
+    expect(tabBarCoverage(tab, i)).toEqual({
+      covered: 96,
+      expected: 96,
+      overflow: false
+    });
+});
