@@ -4113,44 +4113,46 @@ export function TablaturePanel({
         ]}
       >
         <VirtualizedList<number>
-          data={tracks}
+          data={{ count: tracks.length + 1 }}
           getItem={(_, index) => index}
-          getItemCount={() => tracks.length + 1}
+          getItemCount={(data) => data.count}
           keyExtractor={(index) => String(index)}
           initialNumToRender={8}
           maxToRenderPerBatch={10}
           windowSize={5}
-          style={{ maxHeight: Math.min(320, Math.max(120, height - footerHeight - 100)) }}
+          style={{
+            maxHeight: Math.min(320, Math.max(120, height - footerHeight - 100))
+          }}
           renderItem={({ item: index }) => {
             const selected = index === trackIndex;
             return (
-            <Pressable
-              key={index}
-              accessibilityRole="menuitem"
-              accessibilityLabel={trackLabel(index)}
-              accessibilityState={{ selected }}
-              onPress={() => selectTrack(index)}
-              style={[
-                styles.actionsMenuItem,
-                selected && styles.actionsMenuPressed
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="guitar-acoustic"
-                size={17}
-                color={palette.glass.accent}
-              />
-              <Text style={[styles.actionsMenuLabel, styles.trackMenuLabel]}>
-                {trackLabel(index)}
-              </Text>
-              {selected && (
+              <Pressable
+                key={index}
+                accessibilityRole="menuitem"
+                accessibilityLabel={trackLabel(index)}
+                accessibilityState={{ selected }}
+                onPress={() => selectTrack(index)}
+                style={[
+                  styles.actionsMenuItem,
+                  selected && styles.actionsMenuPressed
+                ]}
+              >
                 <MaterialCommunityIcons
-                  name="check"
+                  name="guitar-acoustic"
                   size={17}
                   color={palette.glass.accent}
                 />
-              )}
-            </Pressable>
+                <Text style={[styles.actionsMenuLabel, styles.trackMenuLabel]}>
+                  {trackLabel(index)}
+                </Text>
+                {selected && (
+                  <MaterialCommunityIcons
+                    name="check"
+                    size={17}
+                    color={palette.glass.accent}
+                  />
+                )}
+              </Pressable>
             );
           }}
         />
