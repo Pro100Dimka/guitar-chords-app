@@ -10,6 +10,9 @@ use chfft::RFft1D;
 use std::f32::consts::PI;
 use std::fmt::Write;
 
+#[path = "chord_voicing.rs"]
+mod voicing;
+
 pub const SAMPLE_RATE: usize = 16_000;
 pub const MAX_SAMPLES: usize = SAMPLE_RATE * 900;
 const WINDOW: usize = 8192;
@@ -449,7 +452,8 @@ impl ChordAnalyzer {
         let spans = root_spans(&path, &scores, duration);
         // Scores/backtracking are no longer needed while pooling native notes.
         drop(scores);
-        let segments = infer_quality(&self.notes, &spans);
+        let mut segments = infer_quality(&self.notes, &spans);
+        voicing::refine(&self.notes, &mut segments);
         // This independent decoder reads the same immutable model observations.
         // Neither its events nor any inferred playing style affect chord labels.
         let mut note_events = note_events::decode(&self.notes, duration);
@@ -1946,7 +1950,11 @@ mod tests {
                                         .sum::<f64>()
                             })
                             .collect();
-                        let expected = chord_name(root + if minor { 12 } else { 0 });
+                        let mut expected = chord_name(root + if minor { 12 } else { 0 });
+                        if notes[0] != 0 {
+                            expected.push('/');
+                            expected.push_str(NAMES[(root + notes[0]) % 12]);
+                        }
                         let (correct, segments) =
                             correct_duration(&normalized_pcm(&samples), &expected);
                         if correct <= 2.7 {
