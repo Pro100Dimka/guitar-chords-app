@@ -1,3 +1,4 @@
+import { markAttack } from "../src/components/guitar-articulation";
 import {
   measuredAccompaniment,
   performedStrokes
@@ -62,4 +63,26 @@ test("directions and omissions are required for exact preset agreement", () => {
   );
   delete tab.notes[1].pick;
   expect(measuredAccompaniment(tab, undefined, 2)!.sections[0].preset).toBe("");
+});
+
+test("a local accent follows isolated energy independently of confidence or input gain", () => {
+  const stroke = (scale: number) => {
+    const groups = [12, 19, 14, 48, 16, 10, 9].map((level, i) => ({
+      tick: 12 * i,
+      attack: [
+        {
+          midi: 40,
+          start: i / 4,
+          end: i / 4 + 0.18,
+          guitarLevel: scale * level
+        }
+      ]
+    }));
+    const n: TabNote = { string: 0, fret: 0, tick: 36 };
+    markAttack([n], groups, 3, [40, 45, 50, 55, 59, 64]);
+    return n.accent;
+  };
+  expect(stroke(1)).toBe("accent");
+  expect(stroke(0.001)).toBe("accent");
+  expect(stroke(0)).toBeUndefined();
 });

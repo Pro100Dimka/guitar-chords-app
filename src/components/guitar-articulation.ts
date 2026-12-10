@@ -1,6 +1,11 @@
 import type { TabNote } from "./tablature";
 
-type Attack = { start: number; end: number; midi: number };
+type Attack = {
+  start: number;
+  end: number;
+  midi: number;
+  guitarLevel?: number;
+};
 type Group = { tick: number; attack: Attack[] };
 
 /** Classify actual attacks without prescribing a repeating pattern. Simultaneous
@@ -18,6 +23,26 @@ export function markAttack(
   const spread = attack.at(-1)!.start - start;
   const short = attack.every((n) => n.end - n.start < 0.085);
   const next = groups[index + 1]?.attack[0].start;
+  const level = (g: Group) =>
+    g.attack.reduce((l, n) => Math.max(l, n.guitarLevel ?? 0), 0);
+  const energy = level(groups[index]);
+  if (energy > 0) {
+    const around = groups
+      .slice(Math.max(0, index - 5), index + 6)
+      .filter(
+        (g) => g !== groups[index] && Math.abs(g.attack[0].start - start) <= 2.5
+      )
+      .map(level)
+      .filter((v) => v > 0)
+      .sort((a, b) => a - b);
+    if (around.length >= 3) {
+      const ratio = energy / around[Math.floor(around.length / 2)];
+      for (const note of choices) {
+        if (ratio >= 1.8) note.accent = "accent";
+        else if (ratio < 0.55) note.velocity = 48;
+      }
+    }
+  }
   if (choices.length >= 2) {
     const damped =
       short && next != null && next - start > 0.15 && spread < 0.02;
@@ -27,7 +52,9 @@ export function markAttack(
       )
       .filter((s): s is number => s !== undefined);
     const direction =
-      spread >= 0.008 && strings.length >= 3
+      spread >= 0.008 &&
+      strings.length >= 3 &&
+      attack.every((n, i) => !i || n.start > attack[i - 1].start)
         ? strings.every((s, i) => !i || s > strings[i - 1])
           ? "downBrush"
           : strings.every((s, i) => !i || s < strings[i - 1])

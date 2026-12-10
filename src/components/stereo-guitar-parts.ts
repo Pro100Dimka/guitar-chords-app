@@ -475,6 +475,25 @@ function separateParts(map: GuitarSourceMap, notes: Note[], duration: number) {
 }
 
 export function prepareGuitarSources(raw: Packet, duration: number): Packet {
+  const projection = raw.separation as Packet | undefined;
+  const levels = projection?.levels;
+  if (
+    projection?.version === 1 &&
+    projection.route === 3 &&
+    Array.isArray(levels) &&
+    Array.isArray(raw.noteEvents) &&
+    levels.length === raw.noteEvents.length &&
+    levels.every((v) => finite(v) && v >= 0)
+  ) {
+    // Carry levels by event identity through filtering and track assignment.
+    raw = {
+      ...raw,
+      noteEvents: raw.noteEvents.map((n, i) => ({
+        ...n,
+        guitarLevel: levels[i]
+      }))
+    };
+  }
   const map = guitarSourceMap(raw, duration);
   if (!map) return raw;
   const notes = map.notes.filter((n) => {

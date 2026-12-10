@@ -48,6 +48,7 @@ type DetectedPitch = {
   midi: number;
   onset?: number;
   strength?: number;
+  guitarLevel?: number;
   string?: number;
 };
 
@@ -194,6 +195,11 @@ export function recordedGuitarTablature(
       end: event.end,
       midi: event.midi,
       onset: event.onsetEvidence,
+      guitarLevel:
+        typeof event.guitarLevel === "number" &&
+        Number.isFinite(event.guitarLevel)
+          ? event.guitarLevel
+          : undefined,
       strength: event.noteEvidence
     };
     if (event.onsetEvidence >= 0.48) events.push(note);

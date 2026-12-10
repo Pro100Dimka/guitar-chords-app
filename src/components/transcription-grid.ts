@@ -23,6 +23,7 @@ type Pitch = {
   midi: number;
   onset?: number;
   strength?: number;
+  guitarLevel?: number;
   string?: number;
 };
 export type ScoreClock = Pick<
