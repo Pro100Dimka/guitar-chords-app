@@ -60,6 +60,8 @@ export interface TabNote {
   duration?: number;
   /** Time in seconds measured before quantization, attached to the first attack. */
   soundingSeconds?: number;
+  /** Maximum total sustain, including the written value, for a measured Let Ring. */
+  ringTicks?: number;
   /** Original sample time of a detected attack. Never used to move edited notes. */
   attackSeconds?: number;
   attackKind?: "strum" | "muted" | "picking" | "arpeggio" | "single";
@@ -174,10 +176,18 @@ export function tabNoteEnd(tab: Tablature, note: TabNote): number {
   let end = tabTickEnd(note.tick, tabNoteDuration(note));
   const ringing = note.techniques?.includes("letRing");
   if (!note.tie && !ringing) return end;
+  const limit =
+    ringing && note.ringTicks !== undefined
+      ? Math.max(end, tabTickEnd(note.tick, note.ringTicks))
+      : Infinity;
   let tied = !!note.tie;
   let i = tabEventOffset(tab.notes, note.tick, true);
   for (; i < tab.notes.length; i++) {
     const next = tab.notes[i];
+    if (!tied && next.tick >= limit) {
+      end = Math.max(end, limit);
+      break;
+    }
     if (next.string !== note.string) continue;
     if (tied && next.tick === end && next.fret === note.fret) {
       end = tabTickEnd(next.tick, tabNoteDuration(next));
@@ -187,12 +197,13 @@ export function tabNoteEnd(tab: Tablature, note: TabNote): number {
       tied = false;
       if (!ringing) break;
       if (next.tick >= end) {
-        end = next.tick;
+        end = Math.max(end, Math.min(next.tick, limit));
         break;
       }
     }
   }
-  if (ringing && i === tab.notes.length) end = tablatureLength(tab);
+  if (ringing && i === tab.notes.length)
+    end = Math.max(end, Math.min(tablatureLength(tab), limit));
   const rests = tab.rests ?? [];
   const rest = rests[tabEventOffset(rests, note.tick)];
   return Math.min(end, rest?.tick ?? end);
@@ -231,6 +242,15 @@ const noteFields = [
     "soundingSeconds",
     (v): v is number =>
       typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 901
+  ),
+  optional(
+    "ringTicks",
+    (v): v is number =>
+      typeof v === "number" &&
+      Number.isFinite(v) &&
+      v > 0 &&
+      v <= TAB_MAX_BARS * 12 * TAB_TICKS_PER_BEAT &&
+      Math.abs(roundTabTick(v) - v) < 1e-8
   ),
   optional("velocity", (entry): entry is number => integer(entry, 1, 127)),
   optional(

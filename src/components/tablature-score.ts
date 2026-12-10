@@ -345,10 +345,22 @@ function tablatureMusicXmlMeasures(
                   const timeModification = tuplet
                     ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
                     : "";
-                  const fingering = asTab
-                    ? `<technical><string>${6 - note.string}</string><fret>${note.fret}</fret></technical>`
+                  const ring =
+                    !tiedFrom && note.techniques?.includes("letRing")
+                      ? '<tied type="let-ring"/>'
+                      : "";
+                  const mute =
+                    !tiedFrom && note.techniques?.includes("palmMute")
+                      ? "<other-technical>P.M.</other-technical>"
+                      : "";
+                  const position = asTab
+                    ? `<string>${6 - note.string}</string><fret>${note.fret}</fret>`
                     : "";
-                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification}${ties.length || asTab ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${fingering}</notations>` : ""}</note>`;
+                  const fingering =
+                    position || mute
+                      ? `<technical>${position}${mute}</technical>`
+                      : "";
+                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification}${ties.length || ring || fingering ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${ring}${fingering}</notations>` : ""}</note>`;
                 })
                 .join("")
             );

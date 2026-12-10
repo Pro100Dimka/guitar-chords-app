@@ -128,6 +128,12 @@ export function localSongFragment(
       const [first] = clipped;
       if (first && note.tick + tabNoteDuration(note) >= toTick)
         delete first.tie;
+      if (first && note.ringTicks !== undefined) {
+        const release = rebase(Math.min(toTick, note.tick + note.ringTicks));
+        first.ringTicks = roundTabTick(
+          Math.max(first.duration, release - first.tick)
+        );
+      }
       if (first && note.soundingSeconds !== undefined) {
         const onset = note.attackSeconds ?? audioTime(part, note.tick);
         if (first.attackSeconds !== undefined)
