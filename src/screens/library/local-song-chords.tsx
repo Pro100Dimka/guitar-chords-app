@@ -24,9 +24,17 @@ import {
 import palette from "../../theme/palette";
 import {
   chordSection,
-  parseChordRange
+  parseChordRange,
+  type ChordRange
 } from "../../components/offline-chord-section";
 import { localSongFragment } from "../../components/local-song-fragment";
+import { audioTick } from "../../components/score-grid";
+import {
+  roundTabTick,
+  tabNoteDuration,
+  tabTickEnd,
+  type Tablature
+} from "../../components/tablature";
 import notices from "../../../assets/offline-chords-notices.json";
 import { lyricsServiceURL } from "../../components/song-lyrics-service";
 import { LYRICS_CONSENT_VERSION } from "../../components/song-lyrics-service";
@@ -52,6 +60,21 @@ const fragmentTime = (seconds: number) => {
   const remainder = ((centiseconds % 6000) / 100).toFixed(2);
   return `${minutes}:${remainder.padStart(5, "0")}`;
 };
+
+function overlapsNotes(tab: Tablature, range: ChordRange) {
+  // Match localSongFragment's shared clock and half-open crop boundaries.
+  const from = Math.max(0, roundTabTick(audioTick(tab, range.start)));
+  const to = roundTabTick(audioTick(tab, range.end));
+  return (
+    from < to &&
+    [tab, ...(tab.tracks ?? [])].some(({ notes }) =>
+      notes.some(
+        (note) =>
+          note.tick < to && tabTickEnd(note.tick, tabNoteDuration(note)) > from
+      )
+    )
+  );
+}
 
 export default function LocalSongChords({
   onEdit,
@@ -90,6 +113,12 @@ export default function LocalSongChords({
     result?.lyricWords?.some(
       (word) => word.start < range.end && word.end > range.start
     );
+  const canOpen = !!(
+    range &&
+    (selectedChords.length ||
+      selectionHasWords ||
+      (result?.tablature && overlapsNotes(result.tablature, range)))
+  );
   const editDraft = (next: LocalSongResult) =>
     onEdit(
       localChordDraft(
@@ -222,10 +251,9 @@ export default function LocalSongChords({
           glass
           primary
           label={t("LocalChordsFragmentOpen")}
-          disabled={!range || (!selectedChords.length && !selectionHasWords)}
+          disabled={!canOpen}
           onPress={() => {
-            if (!range || (!selectedChords.length && !selectionHasWords))
-              return;
+            if (!range || !canOpen) return;
             try {
               editDraft(localSongFragment(result, range));
             } catch (failure) {
