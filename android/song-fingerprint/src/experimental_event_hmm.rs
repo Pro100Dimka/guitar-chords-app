@@ -86,12 +86,15 @@ fn active_path(source: &impl NoteFrames, pitch: usize) -> Vec<bool> {
         let activity = frame.notes[pitch].clamp(0., 1.);
         let onset = frame.onsets[pitch].clamp(0., 1.);
         let rise = (activity - last_activity).max(0.);
-        let emission_on = (activity - 0.47) * 6.0;
-        let emission_off = (0.47 - activity) * 6.0;
+        // A short acoustic dropout must cost less than two state changes.
+        // These transition costs are research hypotheses and will be
+        // compared with real reference attacks before any production use.
+        let emission_on = (activity - 0.40) * 2.5;
+        let emission_off = -emission_on;
         let off_hold = off;
-        let off_release = on - 1.7;
+        let off_release = on - 3.6;
         let on_hold = on;
-        let on_attack = off - 2.5 + onset * 3.2 + rise * 2.0;
+        let on_attack = off - 3.2 + onset * 3.2 + rise * 2.0;
         step[0] = off_release > off_hold; // previous ON when current OFF
         step[1] = on_hold >= on_attack;    // previous ON when current ON
         let next_off = emission_off + off_hold.max(off_release);
@@ -255,6 +258,16 @@ mod tests {
         for f in &mut data[50..52] { f.notes[52 - FIRST_MIDI_NOTE] = 0.0; }
         let out = decode(&data, 1.2);
         assert_eq!(out.events.len(), 1, "{:?}", out.events);
+    }
+
+    #[test]
+    fn five_frame_real_gap_preserves_two_independent_note_events() {
+        let mut data = frames(120);
+        pluck(&mut data, 52, 10, 50);
+        pluck(&mut data, 52, 55, 95);
+        let out = decode(&data, 1.2);
+        assert_eq!(out.events.len(), 2, "{:?}", out.events);
+        assert!(out.events[1].start - out.events[0].end >= 0.035);
     }
 
     #[test]
