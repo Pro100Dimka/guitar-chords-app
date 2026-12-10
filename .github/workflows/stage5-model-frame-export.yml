@@ -1,0 +1,56 @@
+name: stage5-model-frame-export
+
+# Offline TRAINING-ONLY neural target pipeline. This feature is opt-in;
+# Android/iOS shipping builds never include raw model-frame JSON.
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - android/song-fingerprint/Cargo.toml
+      - android/song-fingerprint/src/chords.rs
+      - android/song-fingerprint/src/chord_bridge.rs
+      - scripts/recognition-benchmark/guitar_event_targets.py
+      - scripts/recognition-benchmark/test_guitar_event_targets.py
+      - .github/workflows/stage5-model-frame-export.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-model-frame-export-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  supervised-note-heads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/recognition-benchmark/requirements.txt
+      - name: Install pinned offline label dependencies
+        run: python -m pip install -r scripts/recognition-benchmark/requirements.txt
+      - name: Validate exact model-seam clocks and sealed train/test split
+        run: python scripts/recognition-benchmark/test_guitar_event_targets.py
+      - name: Test research-only Rust model-head export
+        run: |
+          cargo test --release --locked \
+            --features offline-chords,offline-note-features \
+            --manifest-path android/song-fingerprint/Cargo.toml \
+            offline_training_export_exposes_three_exact_source_time_fields_and_both_model_heads
+      - name: Confirm default production engine compiles without research feature
+        run: |
+          cargo test --release --locked \
+            --features offline-chords \
+            --manifest-path android/song-fingerprint/Cargo.toml \
+            note_events::tests::empty_and_silent_frames_report_complete_coverage
