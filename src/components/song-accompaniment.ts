@@ -1,3 +1,4 @@
+import { chordPattern } from "./chord-theory";
 import { allRhythms } from "./accompaniment-patterns.ts";
 import { selectedChordShape } from "./acoustic-player";
 import type { ChordSegment } from "./local-song-chords";
@@ -110,9 +111,8 @@ function attacksFrom(
         segment.start > attack.time ||
         segment.end <= attack.time ||
         typeof segment.chord !== "string" ||
-        !/^[A-G](?:#|b)?(?:m|5|sus2|sus4|6|m6|7|maj7|m7|dim|aug|add9|madd9)?$/.test(
-          segment.chord
-        )
+        segment.chord === "N" ||
+        !chordPattern.test(segment.chord)
       )
         continue;
       if (!voicings.has(segment.chord)) {
@@ -1043,7 +1043,7 @@ function* accompanimentWork(
     value.noteEventsTruncated === true
   )
     return;
-  const tempo = Math.round(value.tempo * 10) / 10;
+  const tempo = value.tempo;
   const attacks = attacksFrom(value, duration);
   if (attacks.length < 8) return;
   // Four-bar windows keep changes local; a minimum eight seconds limits noise

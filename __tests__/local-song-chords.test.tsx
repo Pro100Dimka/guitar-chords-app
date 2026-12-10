@@ -2245,3 +2245,12 @@ test("fragment boundaries preserve source timestamps for preview and trim aligne
   });
   expect(data.tablature.notes[0].tick).toBe(24);
 });
+
+test("accepts native extensions and slash bass without rounding a fractional source tempo",()=>{
+  const chords=["Am9/E","Bm7b5","D7sus4/A","Gmaj9/B","F7#9","GmMaj7","Cdim7","A7b5"];
+  const raw={...result, duration:chords.length,tempo:119.625,segments:chords.map((chord,i)=>({start:i,end:i+1,chord,confidence:.7}))};
+  const chart=decodeLocalChords(raw);
+  expect(chart.segments.map(s=>s.chord)).toEqual(chords);
+  expect(()=>decodeLocalChords({...raw,segments:[{...raw.segments[0],chord:"A9/invalid"}]})).toThrow();
+  expect(localChordDraft({...chart,tempo:raw.tempo,title:"",artist:""},"Test").tempo).toBe(raw.tempo);
+});

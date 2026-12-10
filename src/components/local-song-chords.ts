@@ -10,7 +10,7 @@ import { FileSystem } from "react-native-file-access";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
-import { theoryChordDraft } from "./chord-theory";
+import { chordPattern, theoryChordDraft } from "./chord-theory";
 import { recordedGuitarScore } from "./recorded-guitar-tablature";
 import { normalizedTablatureText } from "./tablature";
 import {
@@ -125,9 +125,6 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
-const chordPattern =
-  /^(?:N|[A-G](?:#|b)?(?:m|5|sus2|sus4|6|m6|7|maj7|m7|dim|aug|add9|madd9)?)$/;
-
 export function decodeLocalChords(
   value: unknown
 ): Pick<LocalSongChords, "duration" | "segments" | "key"> {
@@ -652,7 +649,10 @@ export function localChordDraft(
       previous.end = section.end;
     else rhythmSections.push({ ...section });
   }
-  const tempo = accompaniment?.tempo ?? result.tempo;
+  const tempo =
+    result.tempo ??
+    accompaniment?.tempo ??
+    (result.tablature?.unmetered ? undefined : result.tablature?.tempo);
   const words = withoutOpeningMusicCue(result.lyricWords ?? []);
   const firstChord = segments.find(({ chord }) => chord !== "N");
   const firstWord = words[0];
@@ -805,7 +805,11 @@ export function localChordDraft(
     content,
     ...(rhythm ? { rhythm } : {}),
     ...(result.tablature ? { tablature: result.tablature } : {}),
-    ...(chordTiming ? { chordTiming, tempo } : {}),
+    ...(chordTiming
+      ? { chordTiming, tempo }
+      : result.tablature && tempo
+        ? { tempo }
+        : {}),
     fk_band: {
       id: "",
       name: result.artist,

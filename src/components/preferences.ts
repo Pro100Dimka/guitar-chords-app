@@ -419,7 +419,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         .slice(0, 128)
         .map(([key, rhythm]) => [key, normalizeRhythm(rhythm)])
     ),
-    tempo: Math.round(number(song.tempo, 80, 40, 200))
+    tempo: number(song.tempo, 80, 40, 200)
   };
 }
 export function preserveSongPreferenceChanges(

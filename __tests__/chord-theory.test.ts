@@ -45,7 +45,8 @@ test("contextual chord estimates retain their original labels and do not mutate 
   ];
   const original = JSON.stringify(input);
   const output = theoryChordDraft(input, "Am");
-  expect(output.map((s) => s.chord)).toEqual(["Dm", "Dm", "Dm"]);
+  expect(output.map((s) => s.chord)).toEqual(["Dm7", "Dm", "Dm"]);
+  expect(output[0]).toEqual(input[0]);
   expect(output[2]).toMatchObject({
     observedChord: "D5",
     theoryAdjusted: true,

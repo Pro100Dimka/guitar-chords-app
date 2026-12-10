@@ -1,3 +1,6 @@
+export const chordPattern =
+  /^(?:N|[A-G](?:#|b)?(?:m|5|sus2|sus4|6|m6|7|maj7|m7|dim|aug|add9|madd9|7sus4|dim7|m7b5|mMaj7|9|m9|maj9|7b5|7#5|7b9|7#9)?(?:\/[A-G](?:#|b)?)?)$/;
+
 /** A tonal accompaniment draft. Contextual suggestions preserve their source labels. */
 export interface TheoryChord {
   start: number;
@@ -69,11 +72,6 @@ export function theoryChordDraft(
     if (!chord) return segment;
     const expected = triads.get(chord.root);
     if (!expected) return segment;
-    const family = major.has(chord.quality)
-      ? names[chord.root]
-      : minor.has(chord.quality)
-        ? names[chord.root] + "m"
-        : null;
     const rootVotes = votes.get(chord.root);
     const vote = rootVotes?.get(expected);
     const total = [...(rootVotes?.values() ?? [])].reduce(
@@ -82,21 +80,19 @@ export function theoryChordDraft(
     );
     const corroborated =
       !!vote && total > 0 && vote.weight / total >= 0.8 && vote.count >= 2;
-    const simplify = family === expected && segment.chord !== expected;
+    // A compatible third gives no evidence that a seventh or ninth is absent.
     const weakAlteration =
       (chord.quality === "dim" || chord.quality === "aug") &&
       segment.confidence < 0.35;
     const infer =
       (ambiguous.has(chord.quality) || weakAlteration) && corroborated;
-    if (!simplify && !infer) return segment;
+    if (!infer) return segment;
     return {
       ...segment,
       chord: expected,
       observedChord: segment.chord,
       theoryAdjusted: true,
-      confidence: infer
-        ? Math.min(segment.confidence, 0.45)
-        : segment.confidence
+      confidence: Math.min(segment.confidence, 0.45)
     };
   });
 }
