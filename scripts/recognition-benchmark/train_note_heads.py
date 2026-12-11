@@ -111,7 +111,9 @@ def make_window(x, y, mask, start, window, context):
             torch.from_numpy(valid.transpose(2, 0, 1).copy()))
 
 
-def training_weights(takes):
+def training_weights(takes, positive_cap=50.0):
+    if not (1.0 <= positive_cap <= 100.0):
+        raise ValueError("Invalid positive-event loss weight cap")
     # Calculate class balance from TRAIN data only. Bound rare-onset weights.
     positives = np.zeros(CHANNELS, dtype=np.float64)
     totals = np.zeros(CHANNELS, dtype=np.float64)
@@ -121,7 +123,7 @@ def training_weights(takes):
         totals += mask.sum((0, 1), dtype=np.float64)
     if np.any(positives <= 0):
         raise ValueError("Missing positive TRAIN labels for one acoustic head")
-    return np.clip((totals - positives) / positives, 1, 50).astype(np.float32)
+    return np.clip((totals - positives) / positives, 1.0, positive_cap).astype(np.float32)
 
 
 def per_head_loss(logits, truth, mask, weights):
@@ -246,7 +248,7 @@ def calibrate_validation(model, takes, window, context, device,
 
 def train(corpus, output, *, epochs=8, width=24, window=256,
           context=24, batch_size=4, max_windows_per_take=32, seed=37,
-          learning_rate=0.0008, device="cpu"):
+          learning_rate=0.0008, device="cpu", positive_weight_cap=50.0):
     if (epochs < 1 or width < 4 or window < 32 or context < 16
             or batch_size < 1 or max_windows_per_take < 1):
         raise ValueError("Invalid training configuration")
@@ -257,7 +259,7 @@ def train(corpus, output, *, epochs=8, width=24, window=256,
     rng = random.Random(seed)
     where = torch.device(device)
     model = TemporalNoteHeads(width).to(where)
-    weights = torch.tensor(training_weights(train_takes), device=where)
+    weights = torch.tensor(training_weights(train_takes, positive_weight_cap), device=where)
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     best, best_epoch, report = -1.0, None, []
     output = Path(output)
@@ -333,6 +335,7 @@ def train(corpus, output, *, epochs=8, width=24, window=256,
         "train_takes": len(train_takes), "validation_takes": len(valid_takes),
         "model_parameters": sum(p.numel() for p in model.parameters()),
         "class_positive_weights_from_train_only": weights.cpu().tolist(),
+        "positive_weight_cap": positive_weight_cap,
         "validation_history": report,
         "limits": "Frame-only GuitarSet development validation. No event F1, "
                   "independent holdout, source separation, full-song GP5 or mobile performance claim.",
@@ -355,13 +358,15 @@ def main():
     ap.add_argument("--max-windows-per-take", type=int, default=32)
     ap.add_argument("--seed", type=int, default=37)
     ap.add_argument("--learning-rate", type=float, default=0.0008)
+    ap.add_argument("--positive-weight-cap", type=float, default=50.0)
     ap.add_argument("--device", default="cpu")
     args = ap.parse_args()
     train(args.corpus, args.output, epochs=args.epochs, width=args.width,
           window=args.window, context=args.context,
           batch_size=args.batch_size,
           max_windows_per_take=args.max_windows_per_take, seed=args.seed,
-          learning_rate=args.learning_rate, device=args.device)
+          learning_rate=args.learning_rate, device=args.device,
+          positive_weight_cap=args.positive_weight_cap)
 
 
 if __name__ == "__main__":
