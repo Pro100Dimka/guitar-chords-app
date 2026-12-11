@@ -13,7 +13,7 @@ import torch
 
 from train_note_heads import (
     TemporalNoteHeads, calibrate_validation, evaluate, make_window,
-    native_head_baseline, read_example, records, train
+    native_head_baseline, read_example, records, train, training_weights
 )
 
 
@@ -131,6 +131,21 @@ class TestTrainNoteHeads(unittest.TestCase):
                 calibrate_validation(
                     model, val, 64, 20, torch.device("cpu"), thresholds=(0.0, 1.0)
                 )
+
+    def test_class_weight_cap_is_train_only_and_does_not_modify_labels(self):
+        with TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            training, _ = records(root)
+            default = training_weights(training)
+            conservative = training_weights(training, positive_cap=8)
+            self.assertEqual(default.shape, (3,))
+            self.assertTrue(np.all(conservative >= 1.0))
+            self.assertTrue(np.all(conservative <= 8.0))
+            self.assertTrue(np.all(conservative <= default))
+            with self.assertRaisesRegex(ValueError, "Invalid positive-event"):
+                training_weights(training, positive_cap=0)
+            with self.assertRaisesRegex(ValueError, "Invalid positive-event"):
+                training_weights(training, positive_cap=101)
 
     def test_native_control_uses_identical_masks_and_denominators(self):
         with TemporaryDirectory() as tmp:
