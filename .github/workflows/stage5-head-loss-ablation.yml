@@ -1,0 +1,131 @@
+name: stage5-head-loss-ablation
+
+# Research-only training on 24 actual GuitarSet microphone takes.
+# Runs feature-gated native heads; annotations NEVER enter audio inference.
+# Trained postprocessor is not bundled with Android/iOS; no 95% claim.
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - .github/workflows/stage5-head-loss-ablation.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-head-loss-ablation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  research-training:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: current/android/song-fingerprint
+          cache-bin: false
+      - name: Install pinned CPU-only analysis and ML dependencies
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          python -m pip install -r current/scripts/recognition-benchmark/requirements.txt
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+          python current/scripts/recognition-benchmark/test_train_note_heads.py
+      - name: Download pinned free public GuitarSet microphone tracks and labels
+        run: |
+          mkdir -p work
+          cd work
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1' -o mono.zip
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/annotation.zip?download=1' -o annotation.zip
+          echo '275966d6610ac34999b58426beb119c3  mono.zip' | md5sum --check
+          echo 'b39b78e63d3446f2e54ddb7a54df9b10  annotation.zip' | md5sum --check
+          printf 'id\tsplit\ttitle\n' > gaps.tsv
+      - name: Build offline Rust model-head exporter, NEVER a shipping feature
+        run: |
+          cargo build --release --locked --features offline-chords,offline-note-features \
+            --manifest-path current/android/song-fingerprint/Cargo.toml --lib
+          cp current/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/heads.so
+          sha256sum work/heads.so > work/heads-library-sha256.txt
+      - name: Analyze 24 genuine diverse training takes with NO reference in inference
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/run_audio.py ../current native-heads \
+            --library "$(pwd)/heads.so" --dataset GuitarSet --split train \
+            --balanced-guitarset --limit 24 --stage raw -j 2
+          test "$(find native-heads/raw -maxdepth 1 -name '*.json' | wc -l)" -eq 24
+      - name: Verify PCM hashes, seal validation player and join three output labels
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/prepare_note_head_corpus.py \
+            --manifest ../current/scripts/recognition-benchmark/inputs.csv \
+            --pcm-dir gset --annotations annotation.zip --native-dir native-heads/raw \
+            --output corpus --validation-player 05
+          python - <<'PY'
+          import csv
+          from collections import Counter
+          with open('corpus/corpus-manifest.csv',newline='') as f:
+              rows=list(csv.DictReader(f))
+          assert len(rows)==24, len(rows)
+          assert Counter(r['split'] for r in rows)=={'train':20,'validation':4}
+          assert {r['id'].split('_')[0] for r in rows if r['split']=='validation'}=={'05'}
+          assert len({r['id'].split('_')[1].split('-')[0] for r in rows})==10
+          print('Verified 24 labelled real guitar takes with disjoint validation player.')
+          PY
+      - name: Compare sparse-event cap 50 versus 8 using identical real-guitar train/validation audio
+        working-directory: work
+        run: |
+          for cap in 50 8; do
+            python ../current/scripts/recognition-benchmark/train_note_heads.py \
+              --corpus corpus --output "heads-cap-${cap}.pt" \
+              --epochs 3 --width 16 --window 256 --context 24 \
+              --max-windows-per-take 16 --batch-size 4 --seed 37 --device cpu \
+              --positive-weight-cap "$cap"
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          runs={label:json.loads(Path(f'heads-cap-{label}.metrics.json').read_text()) for label in (50,8)}
+          assert all(x['train_takes']==20 and x['validation_takes']==4 for x in runs.values())
+          assert [runs[n]['positive_weight_cap'] for n in (50,8)]==[50.,8.]
+          lines=[
+            '# Stage 5: real-guitar sparse-event class weighting A/B','',
+            '20 GuitarSet TRAIN development takes and 4 development validation takes (performer 05 excluded from training),'
+            ' identical native Basic Pitch features and random seed. Model checkpoint selected with original fixed 0.5 frame F1.'
+            ' Separate threshold sweep uses DEVELOPMENT validation only, so scores are not held-out release evidence.','',
+            '| Metric | Cap 50 (prior) | Cap 8 (conservative) |',
+            '|---|---:|---:|'
+          ]
+          for key in ('sustain','onset','offset'):
+              a=runs[50]['validation_threshold_sweep'][key]['selected_on_validation']
+              b=runs[8]['validation_threshold_sweep'][key]['selected_on_validation']
+              lines.append(f"| {key} validated frame F1 at calibrated threshold | {a['frame_f1']*100:.2f}% (t={a['threshold']}) | {b['frame_f1']*100:.2f}% (t={b['threshold']}) |")
+          lines += ['', 'No measured end-to-end note-event/score F1, no independent trained acoustic offset confirmation, no Android/iOS integration. Do NOT promote any candidate solely from this development sweep.']
+          Path('class-weight-readout.md').write_text('\n'.join(lines)+'\n')
+          print('\n'.join(lines))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage5-sparse-event-weighting-24-guitarset
+          path: |
+            work/class-weight-readout.md
+            work/heads-cap-50.metrics.json
+            work/heads-cap-8.metrics.json
+            work/corpus/corpus-manifest.csv
+          
+          retention-days: 14
