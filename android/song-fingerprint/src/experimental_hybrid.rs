@@ -79,12 +79,12 @@ mod tests {
 
     #[test]
     fn only_high_confidence_missing_attacks_reenter_temporal_track() {
-        let temporal = events(vec![note(0.1, 52, .81, .90)]);
+        let temporal = events(vec![note(0.1, 52, 0.81, 0.90)]);
         let original = events(vec![
-            note(.12, 52, .9, .9), // already covered, no duplicate
-            note(.8, 57, .77, .81), // independent clearly heard note
-            note(1.1, 59, .74, .99), // below onset corroboration
-            note(1.4, 60, .9, .69), // below pitch corroboration
+            note(0.12, 52, 0.9, 0.9), // already covered, no duplicate
+            note(0.8, 57, 0.77, 0.81), // independent clearly heard note
+            note(1.1, 59, 0.74, 0.99), // below onset corroboration
+            note(1.4, 60, 0.9, 0.69), // below pitch corroboration
         ]);
         let joined = merge_events(temporal, original);
         assert_eq!(joined.events.len(), 2);
@@ -96,10 +96,10 @@ mod tests {
     #[test]
     fn repeated_original_plucks_do_not_enter_twice_inside_one_attack_window() {
         let output = merge_events(events(vec![]), events(vec![
-            note(0.2, 52, .9, .8),
-            note(0.23, 52, .9, .8),
-            note(0.5, 52, .9, .8),
-            note(0.24, 57, .9, .8),
+            note(0.2, 52, 0.9, 0.8),
+            note(0.23, 52, 0.9, 0.8),
+            note(0.5, 52, 0.9, 0.8),
+            note(0.24, 57, 0.9, 0.8),
         ]));
         assert_eq!(output.events.len(), 3);
         assert_eq!(output.events.iter().map(|e| e.midi).collect::<Vec<_>>(),
@@ -108,8 +108,8 @@ mod tests {
 
     #[test]
     fn same_pitch_replucks_outside_70ms_remain_separate() {
-        let joined = merge_events(events(vec![note(.1, 52, .8, .9)]),
-                                  events(vec![note(.3, 52, .9, .9)]));
+        let joined = merge_events(events(vec![note(0.1, 52, 0.8, 0.9)]),
+                                  events(vec![note(0.3, 52, 0.9, 0.9)]));
         assert_eq!(joined.events.len(), 2);
         assert!(joined.events[0].start < joined.events[1].start);
     }
