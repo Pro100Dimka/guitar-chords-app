@@ -6,6 +6,15 @@ inside FreeTune's container. The file can be placed through the existing paired
 USB House Arrest connection. No filename, GP5 content, tempo, meter or reference
 notes are read from the marker. No recording is copied or uploaded.
 
+For a diagnostic device preview, build with
+`python scripts/build-ios-preview.py <native-artifact> --diagnostics --output <diagnostic.ipa>`.
+This explicitly opt-in bundle captures its first accepted import automatically,
+including after Sideloadly installs it into a new container. Its Metro bundle
+SHA256 is recorded in the diagnostic manifest. A per-bundle consumed file keeps
+subsequent imports off; the explicit marker can still arm another run. Ordinary
+bundles contain no activation prelude. This avoids relying on a marker placed
+in a container that an installation may replace.
+
 The next accepted file selection consumes the marker and writes a new directory
 under `Documents/recognition-diagnostics/<timestamp>-<random>/`. Cancelling the
 picker does not consume it. Another import requires another marker. Output
@@ -15,6 +24,8 @@ stages are numbered so optional guitar parts cannot overwrite one another:
   separation route/levels, note evidence, full-mix rhythm and stereo views.
   A string bridge response is additionally retained as `native-wire`.
 - `sources`: the packet after source selection/recovery and per-event source roles.
+- `harmonic-attacks`, when source evidence is available: immutable before/after
+  snapshots of the post-projection harmonic-head decision.
 - `accepted-events`: validated attacks before fragment joining and fingering.
 - `rhythm`: the incoming grid and tempo and the selected score clock, or null.
 - `playable-events`: post-joining events and inferred tuning/capo.

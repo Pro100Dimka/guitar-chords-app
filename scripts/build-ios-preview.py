@@ -74,7 +74,7 @@ def require_installed_versions():
             raise ValueError(f"{package} does not match package-lock.json. Run npm ci.")
 
 
-def compile_bundle(work):
+def compile_bundle(work, diagnostics=False):
     js = work / "index.jsbundle"
     assets = work / "resources"
     assets.mkdir()
@@ -88,6 +88,13 @@ def compile_bundle(work):
         cwd=ROOT,
         check=True,
     )
+    if diagnostics:
+        import hashlib
+        bundle = js.read_bytes()
+        token = hashlib.sha256(bundle).hexdigest()
+        prelude = f'globalThis.__FREETUNE_DIAGNOSTIC_BUNDLE__ = "{token}";\n'
+        js.write_bytes(prelude.encode("utf-8") + bundle)
+        print(f"One-import diagnostics bundle SHA256: {token}", flush=True)
     compiler = ROOT / "node_modules/hermes-compiler/hermesc/win64-bin/hermesc.exe"
     hbc = work / "main.jsbundle"
     subprocess.run([str(compiler), "-emit-binary", "-O", "-out", str(hbc), str(js)], check=True)
@@ -101,7 +108,7 @@ def compile_bundle(work):
     return hbc, resources
 
 
-def package_preview(base, output, manifest):
+def package_preview(base, output, manifest, diagnostics=False):
     source = manifest["source"]
     changed = require_compatible_source(source)
     require_installed_versions()
@@ -132,7 +139,7 @@ def package_preview(base, output, manifest):
 
         started = time.perf_counter()
         work = Path(tmp)
-        bundle, resources = compile_bundle(work)
+        bundle, resources = compile_bundle(work, diagnostics)
         print(f"Metro and Hermes: {time.perf_counter() - started:.1f}s", flush=True)
         if bundle.read_bytes()[:12] != version:
             raise ValueError("Hermes bytecode version differs from the native runtime.")
@@ -165,6 +172,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path, help="Directory of the unsigned CI device artifact")
     parser.add_argument("--output", type=Path, default=ROOT / "build/ios-preview/FreeTune-preview.ipa")
+    parser.add_argument("--diagnostics", action="store_true", help="Capture the first accepted import once per JS bundle in this app container")
     args = parser.parse_args()
     lines = (args.baseline / "ios-release-manifest.txt").read_text(encoding="utf-8").splitlines()
     header = dict(line.split("=", 1) for line in lines[:2])
@@ -175,6 +183,7 @@ def main():
         args.baseline / "FreeTune-unsigned-device.ipa",
         args.output.resolve(),
         {"source": header["source"], "build": lines[6]},
+        diagnostics=args.diagnostics,
     )
     print(f"Preview IPA: {args.output.resolve()} ({time.perf_counter() - started:.1f}s)")
 

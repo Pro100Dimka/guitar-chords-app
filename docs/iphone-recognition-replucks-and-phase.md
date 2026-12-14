@@ -99,3 +99,37 @@ written-duration tolerance 1/48 quarter, barline tolerance 70 ms. The pulse stil
 needs an independently supported musical hierarchy. Written durations, late
 arrangement alignment, dense vocal attribution and guitar-part separation remain
 unfinished; the above measurements must not be read as completion of those tasks.
+
+## Source-route ablation and decoder parity check
+
+All three desktop routes process the full 319.2-second FFmpeg-decoded recording,
+then use the same frozen initial alignment, exact pitches and one-to-one 50 ms
+matching on the first eight reference measures:
+
+| Native note input | Matched | Missed | Extra |
+| --- | --- | --- | --- |
+| Original mix, route 0 | 98 | 30 | 118 |
+| Guitar mask, route 2 | 91 | 37 | 115 |
+| Current adaptive processing, route 3 | 97 | 31 | 110 |
+
+The available guitar mask loses seven reference matches to remove three extras
+relative to the mix. This does not justify replacing the phone's adaptive route.
+Route 2's standalone rhythm detector receives the processed signal, whereas
+mobile route 3 tracks rhythm on the original mix; its tempo/notation must not be
+represented as the phone feature's result. No HTDemucs result is substituted.
+
+`stereo_probe.py --route {0,1,2,3}` makes the source ablation explicit, with route
+3 remaining its default. `ios_frontend_probe.py` separately reproduces the Swift
+high-pass, preferred-channel decision, 257-phase sinc conversion and Int16
+rounding at the original file sample rate. The polyphase implementation produces
+the same complete native JSON as its vector evaluation on this recording.
+
+This still **fails device decoder parity**. FFmpeg yields 14,076,720 source
+frames at 44.1 kHz / 319.2 seconds. The device's native duration is 319.242437
+seconds, and its events/grid differ. The MP3 packet metadata reports 1,105
+leading skipped samples; compressed-audio priming/padding is a remaining decoder
+boundary to investigate. FFmpeg explicitly accounts for decoder delay when
+writing the leading skip ([FFmpeg source](https://www.ffmpeg.org/doxygen/trunk/mp3enc_8c_source.html)).
+No song-specific time shift is added to recognition to conceal this difference.
+Only replay **after captured device native JSON** has established exact device
+score parity so far.

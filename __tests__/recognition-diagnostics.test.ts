@@ -16,10 +16,56 @@ jest.mock("react-native-file-access", () => ({
 }));
 
 beforeEach(() => {
+  delete (
+    globalThis as typeof globalThis & {
+      __FREETUNE_DIAGNOSTIC_BUNDLE__?: string;
+    }
+  ).__FREETUNE_DIAGNOSTIC_BUNDLE__;
   jest.clearAllMocks();
   jest.mocked(FileSystem.mkdir).mockResolvedValue(undefined as never);
   jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
   jest.mocked(FileSystem.writeFile).mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  delete (
+    globalThis as typeof globalThis & {
+      __FREETUNE_DIAGNOSTIC_BUNDLE__?: string;
+    }
+  ).__FREETUNE_DIAGNOSTIC_BUNDLE__;
+});
+
+test("a diagnostic preview arms itself once in a fresh installed container", async () => {
+  const token = "a".repeat(64);
+  (
+    globalThis as typeof globalThis & {
+      __FREETUNE_DIAGNOSTIC_BUNDLE__?: string;
+    }
+  ).__FREETUNE_DIAGNOSTIC_BUNDLE__ = token;
+  const files = new Set<string>();
+  jest
+    .mocked(FileSystem.exists)
+    .mockImplementation(async (path) => files.has(path));
+  jest.mocked(FileSystem.mkdir).mockImplementation(async (path) => {
+    files.add(path);
+    return undefined as never;
+  });
+  jest.mocked(FileSystem.writeFile).mockImplementation(async (path) => {
+    files.add(path);
+  });
+  const run = await beginRecognitionDiagnostics();
+  expect(run).toBeDefined();
+  run!.trace("native", {});
+  await run!.finish("complete");
+  expect(await beginRecognitionDiagnostics()).toBeUndefined();
+  expect(FileSystem.unlink).not.toHaveBeenCalled();
+  const manifest = jest
+    .mocked(FileSystem.writeFile)
+    .mock.calls.find(([path]) => path.endsWith("/manifest.json"));
+  expect(JSON.parse(manifest![1])).toMatchObject({
+    diagnosticBundle: token,
+    status: "complete"
+  });
 });
 
 test("normal imports do not create diagnostic files", async () => {
