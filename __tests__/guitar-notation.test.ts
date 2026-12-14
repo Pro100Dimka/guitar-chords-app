@@ -190,6 +190,21 @@ test("a picked line needs pairwise resonance, while a sustained pedal bass keeps
   expect(bass.tie).toBe(true);
 });
 
+test("a short arpeggio establishes written spacing before a rest without requiring long detector tails", () => {
+  const unit = 60 / 72 / 4;
+  const tab = passage(
+    Array.from({ length: 8 }, (_, i) =>
+      note(i * unit, (i + 1.8) * unit, [52, 55, 59][i % 3])
+    )
+  );
+  expect(
+    tab.notes.filter((n) => n.tick < 36).every((n) => n.duration === 6)
+  ).toBe(true);
+  expect(tab.notes.some((n) => n.ringTicks && n.ringTicks > n.duration!)).toBe(
+    true
+  );
+});
+
 test("the duration decoder follows a transition to detached notes, then a damped brush", () => {
   const unit = 60 / 72 / 4;
   const picked = Array.from({ length: 16 }, (_, i) =>

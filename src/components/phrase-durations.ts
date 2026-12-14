@@ -86,7 +86,7 @@ function costs(g: Gesture) {
       ? g.resonant
         ? gate > 2.3
           ? -0.95
-          : -0.12
+          : -0.65
         : 0.22
       : 1.15;
   return [0, connected ? -0.72 : 1.2, detached ? -0.7 : 1.2, ring];
@@ -113,7 +113,7 @@ export function resolvePhraseDurations(
       c = gestures[i];
     if (
       [a, b, c].every((g) => g.chord) ||
-      [a, b, c].some((g) => g.stop - g.first > 2)
+      [a, b, c].some((g) => g.stop - g.first > 3)
     )
       continue;
     const threeStrings = notes
@@ -129,8 +129,8 @@ export function resolvePhraseDurations(
                   x.string !== y.string &&
                   y.string !== z.string &&
                   x.string !== z.string &&
-                  x.tick + tabNoteDuration(x) > y.tick &&
-                  y.tick + tabNoteDuration(y) > z.tick
+                  x.tick + tabNoteDuration(x) >= y.tick &&
+                  y.tick + tabNoteDuration(y) >= z.tick
               )
           )
       );
@@ -149,9 +149,9 @@ export function resolvePhraseDurations(
   gestures.forEach((g, i) => {
     if (!(g.gate > 1.2) || !isWrittenDuration(g.gap) || g.gap > 24) return;
     const around = gestures.slice(Math.max(0, i - 4), i + 5);
-    if (g.stop - g.first > 2) return;
+    if (g.stop - g.first > 3) return;
     const regular = around.filter(
-      (other) => other.gap === g.gap && other.stop - other.first <= 2
+      (other) => other.gap === g.gap && other.stop - other.first <= 3
     );
     if (
       regular.length < 5 ||
@@ -238,7 +238,11 @@ export function resolvePhraseDurations(
           audioTime(clock, note.tick + gap) - audioTime(clock, note.tick);
         // A pedal bass lasting far longer than the surrounding gestures is
         // an independent voice, even while other strings form an arpeggio.
-        if ((note.soundingSeconds ?? 0) / span > Math.max(4, typicalGate * 2))
+        const heardGate = (note.soundingSeconds ?? 0) / span;
+        if (
+          heardGate > Math.max(4, typicalGate * 2) ||
+          (typicalGate < 1.6 && heardGate > typicalGate * 1.45)
+        )
           continue;
         const release = audioTick(
           clock,
@@ -251,7 +255,6 @@ export function resolvePhraseDurations(
           note.ringTicks = sustain;
           note.techniques = [...(note.techniques ?? []), "letRing"];
         } else {
-          const heardGate = note.soundingSeconds! / span;
           if (heardGate < 0.6 || heardGate > 1.18) continue;
           if (heardGate < 1)
             note.gateRatio = Math.round(heardGate * 1000) / 1000;
