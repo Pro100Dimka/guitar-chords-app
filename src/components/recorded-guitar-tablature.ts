@@ -76,7 +76,12 @@ export function recordedGuitarScore(
         ? stereoGuitarParts(raw, duration)
         : undefined;
     if (sources && sources.length >= 2 && sources.length <= TAB_MAX_NOTES) {
-      const picking = accompaniment && { ...accompaniment, sections: accompaniment.sections.filter(({ kind }) => kind === "picking") };
+      const picking = accompaniment && {
+        ...accompaniment,
+        sections: accompaniment.sections.filter(
+          ({ kind }) => kind === "picking"
+        )
+      };
       const parts = sources.flatMap((source) => {
         if (
           !record(source) ||

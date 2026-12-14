@@ -1,6 +1,7 @@
 import { barAt, barStart, scoreBars } from "../../components/score-grid";
 import { dottedNoteEnd } from "./tablature-editor";
 import {
+  tabBarTicks,
   tabBeatTicks,
   tabEventOffset,
   tabNoteDuration,
@@ -33,6 +34,7 @@ function sameEventPositions<T extends { tick: number }>(
 export function sameStaffRowInputs(left: Tablature, right: Tablature) {
   return (
     tabBarTicks(left) === tabBarTicks(right) &&
+    left.grid === right.grid &&
     sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
     sameEventPositions(left.rests, right.rests) &&
     sameEventPositions(left.emptyPositions, right.emptyPositions)

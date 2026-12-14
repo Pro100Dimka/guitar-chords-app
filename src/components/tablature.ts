@@ -216,30 +216,27 @@ export function tabNoteEnd(tab: Tablature, note: TabNote): number {
     ringing && note.ringTicks !== undefined
       ? Math.max(end, tabTickEnd(note.tick, note.ringTicks))
       : Infinity;
-  let tied = !!note.tie;
-  let i = tabEventOffset(tab.notes, note.tick, true);
-  for (; i < tab.notes.length; i++) {
-    const next = tab.notes[i];
-    if (!tied && next.tick >= limit) {
-      end = Math.max(end, limit);
-      break;
-    }
-    if (next.string !== note.string) continue;
-    if (tied && next.tick === end && next.fret === note.fret) {
+  const notes = tabNotesByString(tab.notes)[note.string] ?? [];
+  if (note.tie) {
+    for (
+      let i = tabEventOffset(notes, note.tick, true);
+      i < notes.length;
+      i++
+    ) {
+      const next = notes[i];
+      if (next.tick !== end || next.fret !== note.fret) break;
       end = tabTickEnd(next.tick, tabNoteDuration(next));
-      tied = !!next.tie;
-      if (!tied && !ringing) break;
-    } else {
-      tied = false;
-      if (!ringing) break;
-      if (next.tick >= end) {
-        end = Math.max(end, Math.min(next.tick, limit));
-        break;
-      }
+      if (!next.tie) break;
     }
   }
-  if (ringing && i === tab.notes.length)
-    end = Math.max(end, Math.min(tablatureLength(tab), limit));
+  if (ringing)
+    end = Math.max(
+      end,
+      Math.min(
+        notes[tabEventOffset(notes, end)]?.tick ?? tablatureLength(tab),
+        limit
+      )
+    );
   const rests = tab.rests ?? [];
   const rest = rests[tabEventOffset(rests, note.tick)];
   return Math.min(end, rest?.tick ?? end);
@@ -445,7 +442,8 @@ export function normalizeTablature(
     inputRests === previous.rests &&
     value.version === previous.version &&
     value.beatsPerBar === previous.beatsPerBar &&
-    beatUnit === previous.beatUnit
+    beatUnit === previous.beatUnit &&
+    value.grid === previous.grid
   ) {
     notes = previous.notes;
     rests = previous.rests;
@@ -679,13 +677,15 @@ export function normalizeTablature(
     // A document-wide event budget protects mobile memory without imposing a
     // four-part (or other arbitrary instrument-count) restriction. This is
     // larger than the maximum content of every legacy four-part document.
-    let budget = TAB_MAX_NOTES * 4 + 1024 - value.notes.length - inputRests.length;
+    let budget =
+      TAB_MAX_NOTES * 4 + 1024 - value.notes.length - inputRests.length;
     for (const entry of value.tracks) {
       if (
         !record(entry) ||
         !Array.isArray(entry.notes) ||
         (entry.rests !== undefined && !Array.isArray(entry.rests))
-      ) return undefined;
+      )
+        return undefined;
       budget -= 1 + entry.notes.length + (entry.rests?.length ?? 0);
       if (budget < 0) return undefined;
     }
@@ -708,15 +708,18 @@ export function normalizeTablature(
         barCount = Math.max(barCount, unchanged.barCount ?? 1);
         continue;
       }
-      const track = normalizeTablature({
-        ...entry,
-        grid: tab.grid,
-        sourceTempo: tab.sourceTempo,
-        tempo: tab.tempo,
-        beatsPerBar: tab.beatsPerBar,
-        beatUnit: tab.beatUnit,
-        repeats: undefined
-      }, unchanged);
+      const track = normalizeTablature(
+        {
+          ...entry,
+          grid: tab.grid,
+          sourceTempo: tab.sourceTempo,
+          tempo: tab.tempo,
+          beatsPerBar: tab.beatsPerBar,
+          beatUnit: tab.beatUnit,
+          repeats: undefined
+        },
+        unchanged
+      );
       if (!track) return undefined;
       tracks.push(track);
       barCount = Math.max(barCount, track.barCount ?? 1);

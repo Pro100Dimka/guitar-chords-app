@@ -79,7 +79,12 @@ test("score comparison serializes only the amended section of a shared score", (
 });
 
 test("editing another part reuses validated primary notes until the tick bounds change", () => {
-  const chord = { string: 0, fret: 5, tick: 20000, duration: 24 };
+  const chord = {
+    string: 0,
+    fret: 5,
+    tick: TAB_MAX_BARS * 48 + 24,
+    duration: 24
+  };
   const previous = normalizeTablature({
     ...emptyTablature(),
     notes: [chord],

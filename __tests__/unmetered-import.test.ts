@@ -82,7 +82,7 @@ test("unmetered audio survives submit, teardown, load and actual transport sched
   jest
     .mocked(getAllItems)
     .mockImplementation(async ({ filters }) =>
-      filters === "key LIKE ?" ? rows : []
+      filters?.startsWith("key LIKE ?") ? rows : []
     );
   const result = await recognizeLocalSong(() => {});
   expect(result.tempo).toBeUndefined();
