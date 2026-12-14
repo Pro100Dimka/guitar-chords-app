@@ -426,34 +426,19 @@ fn coherent_beats(x: &[f64], period: f64, rate: f64, duration: f64) -> Option<Ve
             power += value * (-0.5 * (distance as f64 / 2.0).powi(2)).exp();
         }
         let offset = i as f64 / n as f64;
-        // The first observed attack helps resolve phase ambiguities.
-        power *= 1.0 + 2.5 * (-0.5 * (offset.min(1.0 - offset) / 0.10).powi(2)).exp();
+        // The first attack contributes one observation, not a multiplier on
+        // every subsequent attack at that phase. A pickup must not outweigh
+        // the pulse established by the rest of the performance.
+        power += x[onset] * (-0.5 * (offset.min(1.0 - offset) / 0.10).powi(2)).exp();
         if power > best {
             best = power;
             phase = offset;
         }
     }
     let shift = phase - if phase > 0.5 { 1.0 } else { 0.0 };
+    // An edit or a ringing tail can end anywhere within the pulse. File
+    // duration must not reset an audio-supported phase to the first attack.
     let mut anchor = (onset as f64 - 0.5 + period * shift).max(0.0);
-    // A phrase bounded by the same pulse phase at both ends provides
-    // additional evidence on syncopated music. Only consider that phase
-    // near the first audible attack, with recurrent on-beat energy.
-    let span = (duration * rate - (onset as f64 - 0.5).max(0.0)) / period;
-    let margin = (span - span.round()).abs();
-    if margin < 0.15 && span > 8.0 && shift.abs() > 0.18 {
-        let mut strength = 0.0;
-        let mut total = 0.0;
-        for (j, &v) in bins.iter().enumerate() {
-            let distance = (j as f64 / n as f64 - (span - span.round())).abs();
-            let distance = (distance - distance.round()).abs();
-            strength += v * (-0.5 * (distance / 0.095).powi(2)).exp();
-            total += v;
-        }
-        if strength > total * 0.22 {
-            anchor = ((onset as f64 - 0.5) * 0.5 + (duration * rate - span.round() * period) * 0.5)
-                .max(0.);
-        }
-    }
     let mut beats = vec![];
     while anchor < duration * rate - 0.08 * period {
         let radius = (0.13 * period).min(5.0);
@@ -821,7 +806,10 @@ fn bar_path(x: &[f64], beats: &[f64], rate: f64, uncertainty: f64) -> Vec<Bar> {
                 best[pos][j] = if pos == 0 {
                     0.0
                 } else {
-                    -0.32 - uncertainty * (6.0 + 14.0 * anchor)
+                    // Periodicity uncertainty is not downbeat evidence.
+                    // Bound the preference for the initial attack to a single
+                    // accent, so repeated phrase evidence can establish a pickup.
+                    -0.32 - 0.5 * anchor
                 };
             }
             let (i, score) = (0..METERS.len())
@@ -1705,6 +1693,55 @@ mod tests {
             })
             .collect();
         analyze(&env, duration)
+    }
+
+    #[test]
+    fn a_strong_pickup_does_not_force_the_first_attack_to_be_a_downbeat() {
+        let rate = 100.0;
+        for meter in [3, 4, 5] {
+            let count = 1 + meter * 12;
+            let beats: Vec<_> = (0..=count).map(|i| i as f64 * 0.5).collect();
+            let mut x = vec![0.0; (count + 1) * 50];
+            for beat in 0..count {
+                x[beat * 50] = if beat == 0 {
+                    1.0
+                } else if (beat - 1) % meter == 0 {
+                    0.8
+                } else {
+                    0.3
+                };
+            }
+            let bars = bar_path(&x, &beats, rate, 0.8);
+            assert_eq!(bars[0].beats.len(), 2, "missing pickup in {meter}/4");
+            for (i, bar) in bars.iter().skip(1).enumerate() {
+                assert_eq!((bar.numerator, bar.denominator), (meter, 4));
+                assert!((bar.beats[0] - (1 + i * meter) as f64 * 0.5).abs() < 0.02);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pickup_does_not_outvote_the_repeated_pulse_phase() {
+        let rate = 100.0;
+        let period = 50.0;
+        for lead in [10, 43, 137] {
+            let mut x = vec![0.0; lead + 48 * 50];
+            // A softer offbeat starts the recording. The subsequent stronger
+            // attacks establish the other half of the pulse throughout it.
+            for beat in 0..48 {
+                x[lead + beat * 50] = 0.4;
+                x[lead + beat * 50 + 25] = 0.7;
+            }
+            let duration = x.len() as f64 / rate;
+            let beats = coherent_beats(&x, period, rate, duration).unwrap();
+            for &time in beats.iter().skip(1).take(beats.len() - 2) {
+                let position = (time * rate - lead as f64 - 25.0) / period;
+                assert!(
+                    (position - position.round()).abs() < 0.06,
+                    "first attack biased the pulse: lead={lead}, beat={time}"
+                );
+            }
+        }
     }
 
     #[test]
