@@ -1,0 +1,25 @@
+name: ios-recognition-validation
+on:
+  push:
+    branches: [codex/mobile-audio-import]
+    paths: [.github/workflows/ios-recognition-validation.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  swift-rust-recognition:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - name: Test production Swift decoding and Rust recognition on WAV and AAC
+        run: python3 test-ios-offline-chords.py
+      - name: Test iOS recognition cancellation and retry
+        run: python3 test-ios-recognition.py
