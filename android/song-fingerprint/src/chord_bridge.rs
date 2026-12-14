@@ -11,6 +11,7 @@ struct Analyzer {
     original: Vec<i16>,
     route: usize,
     filter: Option<Box<SideFilter>>,
+    beats: Option<crate::beat_model::Analyzer>,
 }
 
 fn new_analyzer(filtered: bool, route: usize) -> *mut c_void {
@@ -21,6 +22,7 @@ fn new_analyzer(filtered: bool, route: usize) -> *mut c_void {
             original: Vec::new(),
             route,
             filter: filtered.then(|| Box::new(SideFilter::new())),
+            beats: (!filtered && route == 3).then(crate::beat_model::Analyzer::new),
         }))
         .cast()
     })
@@ -59,7 +61,7 @@ impl Analyzer {
         }
     }
     fn append(&mut self, mid: &[i16], side: Option<&[i16]>) -> Result<(), &'static str> {
-        if let Some(s) = &mut self.sources {
+        let result = if let Some(s) = &mut self.sources {
             let projection = s.push(mid, side)?;
             if self.route == 3 {
                 self.original.extend_from_slice(mid);
@@ -69,7 +71,11 @@ impl Analyzer {
             self.chords.push(&filter.push(mid)?)
         } else {
             self.chords.push(mid)
+        };
+        if result.is_ok() {
+            if let Some(beats) = &mut self.beats { beats.push(mid); }
         }
+        result
     }
     fn finish(&mut self) -> Result<String, &'static str> {
         if let Some(s) = &mut self.sources {
@@ -85,8 +91,29 @@ impl Analyzer {
                 self.chords.push(&tail)?;
             }
         }
-        let result = self.chords.finish()?;
+        let mut result = self.chords.finish()?;
+        let mut beat_status = "disabled";
+        if let Some(beats) = self.beats.take() {
+            match beats.finish() {
+                Ok(logits) => {
+                    beat_status = "insufficient-evidence";
+                    if let Some(grid) = crate::rhythm::learned_clock(&logits, result.rhythm_grid.as_ref(), result.duration) {
+                        let start = grid.bars[0].beats[0];
+                        if result.note_events.events.iter().all(|n| n.start >= start - 0.035) {
+                            result.tempo = Some(grid.tempo);
+                            result.rhythm_grid = Some(grid);
+                            beat_status = "small0-hierarchy-v1";
+                        } else {
+                            beat_status = "small0-pickup-fallback";
+                        }
+                    }
+                }
+                Err(error) => beat_status = error,
+            }
+        }
         let mut out = result.json();
+        out.pop();
+        out.push_str(&format!(",\"rhythmEngine\":\"{beat_status}\"}}"));
         if let Some(s) = &self.sources {
             use std::fmt::Write;
             let e = &s.evidence;

@@ -75,7 +75,7 @@ pub struct Analysis {
     pub segments: Vec<Segment>,
     pub key: Option<String>,
     pub tempo: Option<f64>,
-    rhythm_grid: Option<rhythm::Grid>,
+    pub(crate) rhythm_grid: Option<rhythm::Grid>,
     pub note_events: NoteEvents,
     pub transients: Vec<f64>,
     low_octave_support: Vec<(f64, usize)>,

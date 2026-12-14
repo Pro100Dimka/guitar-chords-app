@@ -878,6 +878,369 @@ fn bar_path(x: &[f64], beats: &[f64], rate: f64, uncertainty: f64) -> Vec<Bar> {
     bars
 }
 
+fn learned_peaks(logits: &[[f32; 2]]) -> Vec<f64> {
+    let mut peaks = vec![];
+    let mut mean = -10.0f64;
+    let mut count = 0usize;
+    for i in 0..logits.len() {
+        if logits[i][0] <= 0.0
+            || logits[i.saturating_sub(3)..(i + 4).min(logits.len())]
+                .iter()
+                .any(|v| v[0] > logits[i][0])
+        {
+            continue;
+        }
+        if i as f64 - mean <= 1.0 {
+            count += 1;
+            mean += (i as f64 - mean) / count as f64;
+            *peaks.last_mut().unwrap() = mean / 50.0;
+        } else {
+            mean = i as f64;
+            count = 1;
+            peaks.push(mean / 50.0);
+        }
+    }
+    peaks
+}
+
+fn beat_agreement(path: &[f64], peaks: &[f64]) -> f64 {
+    let mut cursor = 0;
+    let mut hits = 0;
+    for &t in path {
+        while cursor < peaks.len() && peaks[cursor] < t - 0.07 {
+            cursor += 1;
+        }
+        if cursor < peaks.len() && peaks[cursor] <= t + 0.07 {
+            hits += 1;
+            cursor += 1;
+        }
+    }
+    // F0.5: prioritize confirmed beats while still accounting for omitted
+    // learned peaks. Each peak and proposed beat is consumed at most once.
+    1.25 * hits as f64 / (path.len() as f64 + 0.25 * peaks.len() as f64).max(1.0)
+}
+
+/// Learned beat and downbeat heads have different jobs. Compare octave
+/// hypotheses by balanced peak agreement (a dense path must not win by count),
+/// then infer the primitive repeating downbeat-strength pattern. In particular,
+/// a weaker mid-bar accent is not automatically a second equally strong bar.
+/// The existing detector remains the fallback for compound/ambiguous material.
+pub(crate) fn learned_clock(
+    logits: &[[f32; 2]],
+    original: Option<&Grid>,
+    duration: f64,
+) -> Option<Grid> {
+    if logits.len() < 400 || logits.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    if original.is_some_and(|g| g.bars.iter().any(|b| b.denominator != 4)) {
+        return None;
+    }
+    let softplus = |v: f32| (v as f64).max(0.0) + (-(v as f64).abs()).exp().ln_1p();
+    let mut beat: Vec<_> = logits.iter().map(|v| softplus(v[0])).collect();
+    let mut sorted = beat.clone();
+    sorted.sort_by(f64::total_cmp);
+    let scale = sorted[sorted.len() * 95 / 100].max(0.1);
+    for v in &mut beat {
+        *v /= scale;
+    }
+    let (periods, clarity) = tempo_path(&beat, 50.0)?;
+    if clarity < 0.2 {
+        return None;
+    }
+    let peaks = learned_peaks(logits);
+    if peaks.len() < 8 {
+        return None;
+    }
+    let mut physical: Vec<_> = original
+        .into_iter()
+        .flat_map(|g| &g.bars)
+        .flat_map(|b| &b.beats)
+        .copied()
+        .collect();
+    physical.sort_by(f64::total_cmp);
+    physical.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let base = original.map(|g| 3000.0 / g.tempo).unwrap_or_else(|| {
+        let mut p = periods.clone();
+        p.sort_by(f64::total_cmp);
+        p[p.len() / 2]
+    });
+    // Follow actual tempo changes in the original full-mix clock. Octave
+    // selection changes the metrical interpretation, never acoustic seconds.
+    let anchors: Vec<_> = (0..logits.len())
+        .map(|i| {
+            let t = i as f64 / 50.0;
+            if physical.len() < 10 {
+                return base;
+            }
+            let pos = physical.partition_point(|&v| v < t);
+            let a = pos.saturating_sub(4).min(physical.len() - 2);
+            let b = (pos + 4).min(physical.len() - 1);
+            let mut gaps: Vec<_> = physical[a..=b]
+                .windows(2)
+                .map(|w| (w[1] - w[0]) * 50.0)
+                .collect();
+            gaps.sort_by(f64::total_cmp);
+            gaps[gaps.len() / 2]
+        })
+        .collect();
+    let sample = |at: f64, head: usize| {
+        let i = ((at * 50.0).round() as usize).min(logits.len() - 1);
+        logits[i.saturating_sub(2)..(i + 3).min(logits.len())]
+            .iter()
+            .map(|v| v[head] as f64)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let mut best: Option<(f64, Vec<f64>, f64)> = None;
+    for octave in [0.5f64, 1.0, 2.0] {
+        let bpm = 3000.0 / (base * octave);
+        if !(30.0..=300.0).contains(&bpm) {
+            continue;
+        }
+        let p: Vec<_> = periods
+            .iter()
+            .zip(&anchors)
+            .map(|(&p, &a)| {
+                let target = a * octave;
+                let mut p = p;
+                while p < target / 2f64.sqrt() {
+                    p *= 2.0;
+                }
+                while p > target * 2f64.sqrt() {
+                    p /= 2.0;
+                }
+                p
+            })
+            .collect();
+        let Some(path) = beat_path(&beat, &p, 50.0, duration) else {
+            continue;
+        };
+        let support =
+            path.iter().filter(|&&t| sample(t, 0) > 0.0).count() as f64 / path.len() as f64;
+        let log_support = path
+            .iter()
+            .map(|&t| {
+                let x = sample(t, 0);
+                -((-x).max(0.0) + (-x.abs()).exp().ln_1p())
+            })
+            .sum::<f64>()
+            / path.len() as f64;
+        let score = beat_agreement(&path, &peaks) + 0.01 * log_support - 0.02 * octave.log2().abs();
+        if best.as_ref().is_none_or(|old| score > old.0) {
+            best = Some((score, path, support));
+        }
+    }
+    let (score, mut path, support) = best?;
+    if score < 0.55 || support < 0.6 || path.len() < 16 {
+        return None;
+    }
+    let mut accents: Vec<_> = path
+        .iter()
+        .map(|&t| {
+            let x = sample(t, 1);
+            x.max(0.0) + (-x.abs()).exp().ln_1p()
+        })
+        .collect();
+    // Local standardization gives a quiet verse an equal vote. A chorus
+    // changing level cannot erase the alternating strong/weak hierarchy.
+    for window in accents.chunks_mut(32) {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let sd = (window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / window.len() as f64)
+            .sqrt()
+            .max(0.5);
+        for v in window {
+            *v = (*v - mean) / sd;
+        }
+    }
+    let mut meters = vec![];
+    for n in 2..=7 {
+        if path.len() < 4 * n {
+            continue;
+        }
+        let a = &accents[..accents.len() - n];
+        let b = &accents[n..];
+        let power =
+            (a.iter().map(|v| v * v).sum::<f64>() * b.iter().map(|v| v * v).sum::<f64>()).sqrt();
+        if power < 1e-8 {
+            continue;
+        }
+        let correlation = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>() / power;
+        // Prefer a primitive cycle to a redundant multiple of the same bar.
+        meters.push((correlation - 0.02 * n as f64, n, correlation));
+    }
+    meters.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let &(_, n, correlation) = meters.first()?;
+    if !(2..=5).contains(&n) {
+        // The app writes larger/compound meters with eighth-note units.
+        // Retain that detector rather than emit an unsupported 6/4 or 7/4.
+        return None;
+    }
+    if correlation < 0.55
+        || meters
+            .iter()
+            .skip(1)
+            .filter(|m| m.1 % n != 0)
+            .any(|m| meters[0].0 - m.0 < 0.08)
+    {
+        return None;
+    }
+    let mut phases: Vec<_> = (0..n)
+        .map(|phase| {
+            let values: Vec<_> = accents.iter().skip(phase).step_by(n).collect();
+            (
+                values.iter().copied().sum::<f64>() / values.len() as f64,
+                phase,
+            )
+        })
+        .collect();
+    phases.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if phases[0].0 - phases[1].0 < 0.3 {
+        return None;
+    }
+    let phase = phases[0].1;
+    // Keep sub-frame full-mix attack timing where the independent clocks
+    // agree. This changes the score clock, never the retained note events.
+    for i in 0..path.len() {
+        let t = path[i];
+        let pos = physical.partition_point(|&v| v < t);
+        let close = physical
+            .get(pos)
+            .into_iter()
+            .chain(pos.checked_sub(1).and_then(|p| physical.get(p)))
+            .min_by(|a, b| (*a - t).abs().total_cmp(&(*b - t).abs()));
+        if let Some(&close) = close {
+            let interval = if i > 0 { t - path[i - 1] } else { base / 50.0 };
+            if (close - t).abs() < 0.065f64.min(interval * 0.12) {
+                path[i] = close;
+            }
+        }
+    }
+    if path.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let mut gaps: Vec<_> = path.windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    let tempo = 60.0 / gaps[gaps.len() / 2];
+    let tail = path
+        .windows(2)
+        .rev()
+        .take(8)
+        .map(|w| w[1] - w[0])
+        .sum::<f64>()
+        / 8.0;
+    while (path.len() - 1) % n != phase || *path.last()? < duration {
+        path.push(path.last()? + tail);
+    }
+    let mut bars = vec![];
+    let mut start = 0;
+    if phase > 0 {
+        bars.push(Bar {
+            numerator: n,
+            denominator: 4,
+            beats: path[..=phase].to_vec(),
+        });
+        start = phase;
+    }
+    while start + n < path.len() {
+        bars.push(Bar {
+            numerator: n,
+            denominator: 4,
+            beats: path[start..=start + n].to_vec(),
+        });
+        start += n;
+    }
+    Some(Grid {
+        tempo,
+        confidence: support.min(correlation),
+        bars,
+    })
+}
+
+#[cfg(test)]
+mod learned_tests {
+    use super::*;
+
+    #[test]
+    fn pulse_hypotheses_and_primitive_meter_are_selected_independently() {
+        for (bpm, old_bpm, n, weak_upbeats) in [
+            (80., 160., 4, false),
+            (120., 60., 4, false),
+            (90., 90., 3, false),
+            (100., 100., 5, false),
+            (120., 120., 4, true),
+        ] {
+            let duration = 40f64;
+            let mut logits = vec![[-8f32; 2]; (duration * 50.) as usize];
+            let mut at = 0.3f64;
+            let mut index = 0;
+            while at < duration {
+                let center = (at * 50.).round() as isize;
+                for d in -3isize..=3 {
+                    let frame = center + d;
+                    if frame < 0 || frame as usize >= logits.len() {
+                        continue;
+                    }
+                    let level = 8. - 2. * (d * d) as f32;
+                    logits[frame as usize][0] = (level
+                        - if weak_upbeats && index % 2 == 1 {
+                            6.5
+                        } else {
+                            0.
+                        })
+                    .max(-8.);
+                    if index % n == 0 {
+                        logits[frame as usize][1] = level.max(-8.);
+                    } else if n == 4 && index % 4 == 2 {
+                        logits[frame as usize][1] = (level - 5.).max(-8.);
+                    }
+                }
+                at += 60. / bpm;
+                index += 1;
+            }
+            let seconds = 60. / old_bpm;
+            let bars = (0..((duration / seconds / 4.).ceil() as usize))
+                .map(|bar| Bar {
+                    numerator: 4,
+                    denominator: 4,
+                    beats: (0..=4)
+                        .map(|b| 0.3 + (bar * 4 + b) as f64 * seconds)
+                        .collect(),
+                })
+                .collect();
+            let original = Grid {
+                tempo: old_bpm,
+                confidence: 0.9,
+                bars,
+            };
+            let grid =
+                learned_clock(&logits, Some(&original), duration).expect("clear learned hierarchy");
+            assert!(
+                (grid.tempo - bpm).abs() < 3.,
+                "{bpm} from {old_bpm}: {}",
+                grid.tempo
+            );
+            assert!(
+                grid.bars
+                    .iter()
+                    .all(|b| b.numerator == n && b.denominator == 4),
+                "{bpm} meter {n}"
+            );
+            assert!(*grid.bars.last().unwrap().beats.last().unwrap() >= duration);
+        }
+    }
+
+    #[test]
+    fn stationary_or_nonfinite_heads_cannot_replace_a_clock() {
+        assert!(learned_clock(&vec![[-8.; 2]; 2000], None, 40.).is_none());
+        assert!(learned_clock(&vec![[f32::NAN; 2]; 2000], None, 40.).is_none());
+    }
+
+    #[test]
+    fn a_learned_peak_cannot_confirm_two_proposed_beats() {
+        assert!((beat_agreement(&[0.97, 1.01], &[1.0]) - 5.0 / 9.0).abs() < 1e-9);
+    }
+}
+
 // A fast attack need not be a beat. For a locally regular sequence of
 // attacks evaluate complete measures, jointly inferring subdivision, phase,
 // quarter tempo and meter. With no reliable hierarchy prefer the general

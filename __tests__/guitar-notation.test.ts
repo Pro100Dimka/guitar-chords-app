@@ -141,6 +141,55 @@ test("two interleaved strings with overestimated tails keep their independent re
   ).toBe(true);
 });
 
+test("a regular picked phrase keeps pinches and timing variation without writing detector tails", () => {
+  const unit = 60 / 72 / 4;
+  const events = Array.from({ length: 32 }, (_, i) => {
+    const start = i * unit + (i === 7 ? 0.035 : 0);
+    const end = Math.min(32, i + 3.6) * unit;
+    const pitches = [45, 52, 59, 64];
+    return [
+      note(start, end, pitches[i % 4]),
+      ...(i >= 8 && i % 4 === 1 ? [note(start, end, 64)] : [])
+    ];
+  }).flat();
+  const tab = passage(events);
+  const restored = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+  const attacks = restored.notes.filter((n) => n.attackSeconds !== undefined);
+  expect(attacks).toHaveLength(events.length);
+  expect(attacks.find((n) => n.attackSeconds === events[7].start)?.tick).toBe(
+    42
+  );
+  expect(
+    attacks
+      .filter((n) => n.tick >= 48 && n.tick < 144)
+      .every((n) => n.duration === 6)
+  ).toBe(true);
+  expect(attacks.some((n) => n.ringTicks && n.ringTicks > n.duration!)).toBe(
+    true
+  );
+  expect(attacks.map((n) => n.attackSeconds).sort((a, b) => a! - b!)).toEqual(
+    events.map((n) => n.start).sort((a, b) => a - b)
+  );
+});
+
+test("a picked line needs pairwise resonance, while a sustained pedal bass keeps its voice", () => {
+  const unit = 60 / 72 / 4;
+  const plucks = Array.from({ length: 32 }, (_, i) =>
+    note(i * unit, Math.min(32, i + 1.8) * unit, [52, 55, 59][i % 3])
+  );
+  const picked = passage(plucks);
+  expect(
+    picked.notes.filter((n) => n.tick < 168).every((n) => n.duration === 6)
+  ).toBe(true);
+  const polyphonic = passage([note(0, 32 * unit, 40), ...plucks]);
+  const bass = polyphonic.notes.find(
+    (n) => n.attackSeconds === 0 && n.string === 0
+  )!;
+  expect(bass.soundingSeconds).toBeCloseTo(32 * unit);
+  expect(bass.duration).toBe(96);
+  expect(bass.tie).toBe(true);
+});
+
 test("the duration decoder follows a transition to detached notes, then a damped brush", () => {
   const unit = 60 / 72 / 4;
   const picked = Array.from({ length: 16 }, (_, i) =>

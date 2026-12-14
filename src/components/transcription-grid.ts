@@ -167,7 +167,7 @@ function family(group: Cluster[], i: number, rate: number) {
     chosen = 1;
   const start = Math.max(0, i - 4),
     end = Math.min(group.length, i + 5);
-  const tolerance = Math.min(0.08 * quarter, 0.024 * rate);
+  const tolerance = Math.min(0.12 * quarter, 0.04 * rate);
   for (const division of divisions) {
     const step = quarter / division;
     let error = 0;
@@ -291,7 +291,8 @@ export function quantizeAttacks(notes: readonly Pitch[], clock: ScoreClock) {
     const previous = ticks[i - 1] ?? -Infinity;
     const next = groups[i + 1]?.tick ?? Infinity;
     const shift = Math.min(
-      rate * 0.032,
+      rate * 0.055,
+      (quarter / div) * 0.22,
       (next - group.tick) * 0.45,
       (group.tick - previous) * 0.45
     );

@@ -362,7 +362,7 @@ fn resample_kernel() -> &'static [[f32; RESAMPLE_TAPS]] {
     })
 }
 
-struct BandlimitedResampler {
+pub(crate) struct BandlimitedResampler {
     pending: Vec<f32>,
     first_sample: usize,
     received: usize,
@@ -370,7 +370,7 @@ struct BandlimitedResampler {
 }
 
 impl BandlimitedResampler {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             pending: Vec::new(),
             first_sample: 0,
@@ -379,14 +379,14 @@ impl BandlimitedResampler {
         }
     }
 
-    fn push(&mut self, pcm: &[i16]) -> Vec<f32> {
+    pub(crate) fn push(&mut self, pcm: &[i16]) -> Vec<f32> {
         self.pending
             .extend(pcm.iter().map(|&sample| sample as f32 / 32768.0));
         self.received += pcm.len();
         self.extract(false)
     }
 
-    fn finish(&mut self) -> Vec<f32> {
+    pub(crate) fn finish(&mut self) -> Vec<f32> {
         let output = self.extract(true);
         self.pending.clear();
         self.first_sample = self.received;

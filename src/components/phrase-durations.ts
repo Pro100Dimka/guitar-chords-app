@@ -79,7 +79,7 @@ function costs(g: Gesture) {
   const connected = gate >= (chord ? 0.55 : 0.68) && gate <= 1.18;
   const detached =
     !chord && isWrittenDuration(gap / 2) && Math.abs(gate - 0.5) <= 0.12;
-  // Require recurring three-way overlaps to enter Ring. Smoothly tolerate
+  // Require recurring overlapping plucks across three strings to enter Ring. Tolerate
   // a shortened tail at a reattack, but don't collapse two legato voices.
   const ring =
     picking && gate > 1.2
@@ -104,26 +104,79 @@ export function resolvePhraseDurations(
       stop++;
     gestures.push(gesture(notes, first, stop, clock, end));
   }
-  // Three successive plucks must coexist on three different strings.
+  // Successive plucks must overlap on three different strings.
   // A second independent line, or a long detector tail after a repeated
   // attack of one pitch, does not establish a let-ring texture.
   for (let i = 2; i < gestures.length; i++) {
     const a = gestures[i - 2],
       b = gestures[i - 1],
       c = gestures[i];
-    if (a.chord || b.chord || c.chord) continue;
-    const x = notes[a.first],
-      y = notes[b.first],
-      z = notes[c.first];
-    if (x.string === y.string || y.string === z.string || x.string === z.string)
-      continue;
     if (
-      x.tick + tabNoteDuration(x) <= z.tick ||
-      y.tick + tabNoteDuration(y) <= z.tick
+      [a, b, c].every((g) => g.chord) ||
+      [a, b, c].some((g) => g.stop - g.first > 2)
     )
       continue;
-    a.resonant = b.resonant = c.resonant = true;
+    const threeStrings = notes
+      .slice(a.first, a.stop)
+      .some((x) =>
+        notes
+          .slice(b.first, b.stop)
+          .some((y) =>
+            notes
+              .slice(c.first, c.stop)
+              .some(
+                (z) =>
+                  x.string !== y.string &&
+                  y.string !== z.string &&
+                  x.string !== z.string &&
+                  x.tick + tabNoteDuration(x) > y.tick &&
+                  y.tick + tabNoteDuration(y) > z.tick
+              )
+          )
+      );
+    if (!threeStrings) continue;
+    for (const g of [a, b, c]) {
+      g.resonant = g.picking = true;
+      if (g.gate > 1.2 && g.gap > 0 && g.gap <= 24 && isWrittenDuration(g.gap))
+        g.common = true;
+    }
   }
+  // Once three independently ringing strings establish a picked texture,
+  // a pinch must not break its duration model. Require the surrounding
+  // gestures to keep the same written spacing and at least three strings;
+  // two interleaved lines and an isolated sustained chord are insufficient.
+  const established = gestures.map((g) => g.resonant);
+  gestures.forEach((g, i) => {
+    if (!(g.gate > 1.2) || !isWrittenDuration(g.gap) || g.gap > 24) return;
+    const around = gestures.slice(Math.max(0, i - 4), i + 5);
+    if (g.stop - g.first > 2) return;
+    const regular = around.filter(
+      (other) => other.gap === g.gap && other.stop - other.first <= 2
+    );
+    if (
+      regular.length < 5 ||
+      !established.slice(Math.max(0, i - 4), i + 5).some(Boolean)
+    )
+      return;
+    const strings = new Set<number>();
+    let singles = 0;
+    for (const other of regular) {
+      if (!other.chord) singles++;
+      for (let j = other.first; j < other.stop; j++)
+        strings.add(notes[j].string);
+    }
+    if (strings.size < 3 || singles < 2) return;
+    // A pinch with a genuinely short component retains its individual
+    // articulation. Every changed note must still sound past the next pluck.
+    const nextTime = audioTime(clock, notes[g.first].tick + g.gap);
+    for (let j = g.first; j < g.stop; j++)
+      if (
+        notes[j].attackSeconds! + notes[j].soundingSeconds! <
+        nextTime + 0.035
+      )
+        return;
+    g.resonant = g.picking = g.common = true;
+  });
   // Viterbi with an entry/exit cost on either end of a phrase. Four bytes
   // per attack for traceback; no quadratic comparison of possible phrases.
   const back = new Uint8Array(modes * gestures.length);
@@ -163,9 +216,30 @@ export function resolvePhraseDurations(
       mode === Mode.Connected && gate >= (chord ? 0.48 : 0.61) && gate <= 1.18;
     if (!ring && !detached && !connected) continue;
     const duration = roundTabTick(detached ? gap / 2 : gap);
+    const surrounding = gestures.slice(Math.max(0, i - 4), i + 5);
+    const gates = surrounding
+      .flatMap((g) => {
+        const span =
+          audioTime(clock, notes[g.first].tick + g.gap) -
+          audioTime(clock, notes[g.first].tick);
+        return span > 0
+          ? notes
+              .slice(g.first, g.stop)
+              .map((n) => (n.soundingSeconds ?? 0) / span)
+          : [];
+      })
+      .filter((v) => Number.isFinite(v) && v > 0)
+      .sort((a, b) => a - b);
+    const typicalGate = gates[Math.floor(gates.length / 2)] ?? 0;
     for (let j = g.first; j < g.stop; j++) {
       const note = notes[j];
       if (ring) {
+        const span =
+          audioTime(clock, note.tick + gap) - audioTime(clock, note.tick);
+        // A pedal bass lasting far longer than the surrounding gestures is
+        // an independent voice, even while other strings form an arpeggio.
+        if ((note.soundingSeconds ?? 0) / span > Math.max(4, typicalGate * 2))
+          continue;
         const release = audioTick(
           clock,
           note.attackSeconds! + note.soundingSeconds!
@@ -173,9 +247,15 @@ export function resolvePhraseDurations(
         const sustain = roundTabTick(
           Math.min(tabNoteDuration(note), release - note.tick)
         );
-        if (sustain <= duration) continue;
-        note.ringTicks = sustain;
-        note.techniques = [...(note.techniques ?? []), "letRing"];
+        if (sustain > duration) {
+          note.ringTicks = sustain;
+          note.techniques = [...(note.techniques ?? []), "letRing"];
+        } else {
+          const heardGate = note.soundingSeconds! / span;
+          if (heardGate < 0.6 || heardGate > 1.18) continue;
+          if (heardGate < 1)
+            note.gateRatio = Math.round(heardGate * 1000) / 1000;
+        }
       }
       // Preserve the heard release even if a regular picked phrase is
       // written legato. A brush has one common stop across all strings.
