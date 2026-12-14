@@ -920,6 +920,37 @@ fn beat_agreement(path: &[f64], peaks: &[f64]) -> f64 {
     1.25 * hits as f64 / (path.len() as f64 + 0.25 * peaks.len() as f64).max(1.0)
 }
 
+/// A projected clock may cover recording noise before the music. Remove only
+/// unobserved leading measures that contain no detected notes. Real percussion
+/// beats preserve an instrumental introduction even before the guitar enters;
+/// a quiet acoustic pickup also prevents trimming its measure.
+pub(crate) fn trim_unobserved_prefix(
+    grid: &mut Grid,
+    logits: &[[f32; 2]],
+    first_note: Option<f64>,
+) {
+    let peaks = learned_peaks(logits);
+    let mut remove = 0;
+    while remove + 1 < grid.bars.len() {
+        let bar = &grid.bars[remove];
+        if first_note.is_some_and(|t| grid.bars[remove + 1].beats[0] > t + 0.035) {
+            break;
+        }
+        let observed = bar.beats[..bar.beats.len() - 1]
+            .iter()
+            .filter(|&&t| {
+                let i = peaks.partition_point(|&p| p < t - 0.07);
+                peaks.get(i).is_some_and(|&p| p <= t + 0.07)
+            })
+            .count();
+        if observed >= ((bar.beats.len() - 1).div_ceil(2)).max(1) {
+            break;
+        }
+        remove += 1;
+    }
+    grid.bars.drain(..remove);
+}
+
 /// Learned beat and downbeat heads have different jobs. Compare octave
 /// hypotheses by balanced peak agreement (a dense path must not win by count),
 /// then infer the primitive repeating downbeat-strength pattern. In particular,
@@ -1238,6 +1269,25 @@ mod learned_tests {
     #[test]
     fn a_learned_peak_cannot_confirm_two_proposed_beats() {
         assert!((beat_agreement(&[0.97, 1.01], &[1.0]) - 5.0 / 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn recording_noise_is_not_an_intro_but_drums_and_quiet_pickups_are() {
+        let original=Grid{tempo:120.,confidence:0.9,bars:(0..4).map(|b|Bar{
+            numerator:4,denominator:4,beats:(0..=4).map(|q|(b*4+q) as f64*0.5).collect()
+        }).collect()};
+        let mut heads=vec![[-8.;2];401];
+        for frame in (200..400).step_by(25) {heads[frame][0]=8.;}
+        let mut grid=original.clone();
+        trim_unobserved_prefix(&mut grid,&heads,Some(4.01));
+        assert_eq!(grid.bars[0].beats[0],4.);
+        let mut grid=original.clone();
+        trim_unobserved_prefix(&mut grid,&heads,Some(0.2));
+        assert_eq!(grid.bars[0].beats[0],0.);
+        for frame in (0..200).step_by(25) {heads[frame][0]=8.;}
+        let mut grid=original.clone();
+        trim_unobserved_prefix(&mut grid,&heads,Some(4.01));
+        assert_eq!(grid.bars[0].beats[0],0.);
     }
 }
 

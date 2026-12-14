@@ -97,12 +97,14 @@ impl Analyzer {
             match beats.finish() {
                 Ok(logits) => {
                     beat_status = "insufficient-evidence";
-                    if let Some(grid) = crate::rhythm::learned_clock(&logits, result.rhythm_grid.as_ref(), result.duration) {
+                    if let Some(mut grid) = crate::rhythm::learned_clock(&logits, result.rhythm_grid.as_ref(), result.duration) {
+                        crate::rhythm::trim_unobserved_prefix(&mut grid, &logits,
+                            result.note_events.events.iter().map(|n|n.start).reduce(f64::min));
                         let start = grid.bars[0].beats[0];
                         if result.note_events.events.iter().all(|n| n.start >= start - 0.035) {
                             result.tempo = Some(grid.tempo);
                             result.rhythm_grid = Some(grid);
-                            beat_status = "small0-hierarchy-v1";
+                            beat_status = "small0-hierarchy-v2";
                         } else {
                             beat_status = "small0-pickup-fallback";
                         }
