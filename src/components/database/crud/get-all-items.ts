@@ -38,17 +38,18 @@ const getAllItems = <T = Record<string, unknown>>({
       throw new Error("Invalid pagination");
     const offset = page && page > 0 && limit !== undefined ? page * limit : 0;
     if (!Number.isSafeInteger(offset)) throw new Error("Invalid pagination");
+    if (ids?.length === 0) return resolve([]);
     let sql = `SELECT ${fields} FROM ${tableName}`;
     if (joins.length > 0) sql += " " + joins.join(" "); //  join если есть
     if (filters) sql += ` WHERE ${filters}`; //  фильтры
     if (ids !== undefined)
-      sql += `${filters ? " AND" : " WHERE"} ${idColumn} IN (${ids.join(",") || "NULL"})`;
+      sql += `${filters ? " AND" : " WHERE"} ${idColumn} IN (${ids.join(",")})`;
     if (orderBy) sql += ` ORDER BY ${orderBy}`;
     if (limit !== undefined) {
       sql += ` LIMIT ${limit} OFFSET ${offset}`; // пагинация
     }
     const rows: T[] = [];
-    db.transaction(
+    db.readTransaction(
       (tx) => {
         tx.executeSql(sql, parameters, (_, result) => {
           for (let i = 0; i < result.rows.length; i++) {

@@ -101,7 +101,10 @@ async function main() {
   const selectedRows=await read({tableName:"bands b",fields:"b.id",ids:collectionIds,filters:"b.name LIKE ?",parameters:["%N' Roses%"]});
   assert.equal(selectedRows.length,1);
   assert.equal(selectedRows[0].id,insertId);
+  observedQueries=[];
   assert.equal((await read({tableName:"bands b",ids:[]})).length,0);
+  assert.equal(observedQueries.length,0,"An empty selection should not enter the SQLite queue");
+  observedQueries=undefined;
   await assert.rejects(read({tableName:"bands",ids:JSON.parse('["1) OR 1=1 --"]')}),/Invalid record identifiers/);
   console.log("Large numeric record selections, empty selections and bound text filters passed actual SQLite.");
 
@@ -145,6 +148,7 @@ async function main() {
   observedQueries=[];
   const next = await read({...recent.libraryQuery("wal",last), orderBy, limit:2});
   const pageRead = observedQueries.find(({sql})=>sql.startsWith("SELECT"));
+  assert.equal(observedQueries.length,1,"A library page should submit only its SELECT to SQLite");
   observedQueries=undefined;
   assert.deepEqual(Array.from(first,s=>s.id),ids.slice(0,2));
   assert.deepEqual(Array.from(next,s=>s.id),ids.slice(2));

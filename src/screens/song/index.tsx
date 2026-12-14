@@ -207,6 +207,11 @@ const SongDetail: React.FC = () => {
   const list = useRef<FlatList>(null);
   const scoreList = useRef<VirtualizedList<StaffRow>>(null);
   const followBlockedUntil = useRef(0);
+  const [followDeadline, setFollowDeadline] = useState(0);
+  const pauseFollowingUntil = useCallback((deadline: number) => {
+    followBlockedUntil.current = deadline;
+    setFollowDeadline(deadline);
+  }, []);
   const autoscrollInterruptedByDrag = useRef(false);
   const recordingOwnsScroll = useRef(false);
   const getReadingList = useCallback(
@@ -581,7 +586,7 @@ const SongDetail: React.FC = () => {
   };
   const startScrolling = () => {
     autoscrollInterruptedByDrag.current = false;
-    followBlockedUntil.current = 0;
+    pauseFollowingUntil(0);
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
     if (bounds.restored && end > 0 && bounds.position >= end - 1) {
@@ -596,12 +601,15 @@ const SongDetail: React.FC = () => {
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
     const lastTick = Math.max(0, scrollScoreEnd - 1 / 960);
+    const resumeTick = showScrollCursor
+      ? scrollCursor.tick
+      : (playbackStart.tick ?? 0);
     const tick =
       end > 0
         ? Math.min(lastTick, (bounds.position / end) * scrollScoreEnd)
-        : !showScrollCursor || scrollCursor.tick >= lastTick
+        : resumeTick >= lastTick
           ? 0
-          : scrollCursor.tick;
+          : resumeTick;
     if (tick !== scrollCursor.tick) {
       scrollCursor.tick = tick;
       scrollCursor.listeners.forEach((listener) => listener());
@@ -680,7 +688,7 @@ const SongDetail: React.FC = () => {
       }
       setPlaying(false);
       setShowScrollCursor(false);
-      followBlockedUntil.current = 0;
+      pauseFollowingUntil(0);
       playbackPosition(index);
       setPlaybackStart((previous) => ({
         index,
@@ -689,7 +697,15 @@ const SongDetail: React.FC = () => {
       }));
       setAccompaniment(true);
     },
-    [textScore, textScoreEnd, strum, rhythmSections, playbackPosition, t]
+    [
+      textScore,
+      textScoreEnd,
+      strum,
+      rhythmSections,
+      playbackPosition,
+      pauseFollowingUntil,
+      t
+    ]
   );
   useEffect(() => {
     if (accompaniment) return;
@@ -706,7 +722,7 @@ const SongDetail: React.FC = () => {
     (index: number, tick?: number) => {
       setPlaying(false);
       setShowScrollCursor(false);
-      followBlockedUntil.current = 0;
+      pauseFollowingUntil(0);
       if (preferences.playOnLineSelect !== false) {
         startAccompaniment(index, tick);
         return;
@@ -714,7 +730,7 @@ const SongDetail: React.FC = () => {
       setAccompaniment(false);
       setPlaybackStart((previous) => ({ ...previous, index, tick }));
     },
-    [preferences.playOnLineSelect, startAccompaniment]
+    [preferences.playOnLineSelect, startAccompaniment, pauseFollowingUntil]
   );
   const seekScore = useCallback(
     (tick: number) => {
@@ -856,10 +872,24 @@ const SongDetail: React.FC = () => {
     { tick: -1, positionSource: savedTabRows ? tabPlayback : undefined },
     (tick) => savedTabRows?.atTick(tick) ?? -1
   );
+  const waitingToFollow = accompaniment && followDeadline !== 0;
+  useEffect(() => {
+    if (!focused || !waitingToFollow || !Number.isFinite(followDeadline))
+      return;
+    const timeout = setTimeout(
+      () => {
+        if (followBlockedUntil.current === followDeadline)
+          pauseFollowingUntil(0);
+      },
+      Math.max(0, followDeadline - Date.now())
+    );
+    return () => clearTimeout(timeout);
+  }, [focused, waitingToFollow, followDeadline, pauseFollowingUntil]);
   useEffect(() => {
     if (
       !focused ||
       playingScoreRow < 0 ||
+      waitingToFollow ||
       Date.now() < followBlockedUntil.current
     )
       return;
@@ -869,9 +899,21 @@ const SongDetail: React.FC = () => {
       animated: true
     });
     return cancelRowJump;
-  }, [focused, playingScoreRow, savedTabRows, jumpToRow, cancelRowJump]);
+  }, [
+    focused,
+    playingScoreRow,
+    savedTabRows,
+    waitingToFollow,
+    jumpToRow,
+    cancelRowJump
+  ]);
   useEffect(() => {
-    if (!focused || savedTabRows || Date.now() < followBlockedUntil.current)
+    if (
+      !focused ||
+      savedTabRows ||
+      waitingToFollow ||
+      Date.now() < followBlockedUntil.current
+    )
       return;
     const index = activeBlock;
     if (index === undefined || index < 0) return;
@@ -891,6 +933,7 @@ const SongDetail: React.FC = () => {
     activeBlock,
     content.blocks,
     savedTabRows,
+    waitingToFollow,
     jumpToRow,
     cancelRowJump
   ]);
@@ -935,22 +978,22 @@ const SongDetail: React.FC = () => {
     onScroll: updateScrollPosition,
     onScrollBeginDrag: () => {
       autoscrollInterruptedByDrag.current = true;
-      followBlockedUntil.current = Infinity;
+      pauseFollowingUntil(Infinity);
       cancelRowJump();
       metrics.current.restored = true;
       setPlaying(false);
     },
     onScrollEndDrag: (event) => {
-      followBlockedUntil.current = Date.now() + 750;
+      pauseFollowingUntil(Date.now() + 750);
       updateScrollPosition(event);
       savePosition();
     },
     onMomentumScrollBegin: () => {
       if (Date.now() < followBlockedUntil.current)
-        followBlockedUntil.current = Infinity;
+        pauseFollowingUntil(Infinity);
     },
     onMomentumScrollEnd: (event) => {
-      followBlockedUntil.current = 0;
+      if (followBlockedUntil.current !== 0) pauseFollowingUntil(Date.now());
       updateScrollPosition(event);
       savePosition();
     }

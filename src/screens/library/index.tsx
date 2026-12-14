@@ -178,7 +178,13 @@ const Library: React.FC = () => {
         }
         pagination.current.after = data.at(-1);
         pagination.current.page = pageNumber + 1;
-        pagination.current.hasMore = data.length === limit;
+        pagination.current.hasMore =
+          collection === "RecentSongs"
+            ? recentCursor.current.buffered.length > 0 ||
+              recentCursor.current.offset < selectedIds.length
+            : data.length === limit &&
+              (collection === "AllSongs" ||
+                pagination.current.loadedCount < selectedIds.length);
       } catch (error) {
         if (requestId === pagination.current.requestId) {
           console.info("Error fetching songs:", error);

@@ -410,6 +410,44 @@ test("last page stays appended without reloading page zero", async () => {
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
 });
 
+test.each(["Favorites", "RecentSongs"])(
+  "%s does not request an empty page after loading exactly ten songs",
+  async (collection) => {
+    const previous = usePreferences.getState().songs;
+    usePreferences.setState({
+      songs: Object.fromEntries(
+        songs.map(({ id }) => [
+          id + 1,
+          { ...defaultSongPreferences, favorite: true, opened: id + 1 }
+        ])
+      )
+    });
+    const collectionSongs = songs.map((song) => ({ ...song, id: song.id + 1 }));
+    const fetch = jest.mocked(getAllItems).mockResolvedValue(collectionSongs);
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onFilter());
+      await act(async () =>
+        screen.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === collection)!
+          .props.onPress()
+      );
+      const list = () => screen.root.findByType(FlatList);
+      const results = list().props.data;
+      expect(results).toHaveLength(10);
+      const before = fetch.mock.calls.length;
+      await act(async () => list().props.onEndReached());
+      expect(fetch).toHaveBeenCalledTimes(before);
+      expect(list().props.data).toBe(results);
+    } finally {
+      await act(async () => usePreferences.setState({ songs: previous }));
+    }
+  }
+);
+
 test("a queued scroll cannot retry a failed page or change its cursor", async () => {
   const last = { id: 10, title: "Last" };
   const fetch = jest

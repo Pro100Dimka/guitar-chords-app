@@ -2004,12 +2004,36 @@ test("virtualized lyrics recover from an unmeasured playback row", async () => {
   await act(async () =>
     list.props.onScrollEndDrag({ nativeEvent: { contentOffset: { y: 0 } } })
   );
-  await act(async () => jest.advanceTimersByTimeAsync(800));
+  await act(async () => jest.advanceTimersByTimeAsync(749));
+  expect(scroll).not.toHaveBeenCalled();
+  await act(async () => jest.advanceTimersByTimeAsync(1));
+  expect(scroll).toHaveBeenLastCalledWith({
+    index: 201,
+    viewPosition: 0.3,
+    animated: true
+  });
   await act(async () =>
     screen!.root.findByType(SongPlayback).props.onPosition(202)
   );
   expect(scroll).toHaveBeenLastCalledWith({
     index: 202,
+    viewPosition: 0.3,
+    animated: true
+  });
+  scroll.mockClear();
+  const finalOffset = { nativeEvent: { contentOffset: { y: 960 } } };
+  await act(async () => {
+    list.props.onScrollBeginDrag();
+    list.props.onScrollEndDrag(finalOffset);
+    list.props.onMomentumScrollBegin();
+    screen!.root.findByType(SongPlayback).props.onPosition(203);
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(1000));
+  expect(scroll).not.toHaveBeenCalled();
+  await act(async () => list.props.onMomentumScrollEnd(finalOffset));
+  await act(async () => jest.advanceTimersByTimeAsync(1));
+  expect(scroll).toHaveBeenLastCalledWith({
+    index: 203,
     viewPosition: 0.3,
     animated: true
   });
@@ -2120,6 +2144,57 @@ test("silent autoscroll starts the tab cursor at the current reading offset", as
   expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
 });
 
+test("silent autoscroll starts from the selected note when the whole score fits", async () => {
+  jest.useFakeTimers();
+  const tab = emptyTablature();
+  const selectedTick = tabBarTicks(tab);
+  const tablature = {
+    ...tab,
+    barCount: 2,
+    notes: [
+      { string: 5, fret: 1, tick: 0, duration: 24 },
+      { string: 5, fret: 3, tick: selectedTick, duration: 24 }
+    ]
+  };
+  usePreferences
+    .getState()
+    .updateSong(1, { tablature, playOnLineSelect: false });
+  jest
+    .mocked(crud.getAllItems)
+    .mockResolvedValue([
+      { id: 1, title: "Short score", content: tablatureText(tablature) }
+    ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const list = screen!.root.findByType(VirtualizedList);
+  const staff = () => screen!.root.findAllByType(TablatureBar)[0].props;
+  const toggle = () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((action) => action.props.label === "ScrollLyrics")!
+      .props.onPress();
+  await act(async () => {
+    list.props.onLayout({ nativeEvent: { layout: { height: 400 } } });
+    list.props.onContentSizeChange(360, 300);
+    list.props.onViewableItemsChanged({
+      viewableItems: [{ index: 0, isViewable: true }]
+    });
+    staff().onSeek(selectedTick);
+  });
+  await act(async () => toggle());
+  expect(staff().positionSource.getSnapshot()).toBe(selectedTick);
+  await act(async () => jest.advanceTimersByTime(400));
+  const movedTick = staff().positionSource.getSnapshot();
+  expect(movedTick).toBeGreaterThan(selectedTick);
+  await act(async () => toggle());
+  await act(async () => jest.advanceTimersByTime(400));
+  expect(staff().positionSource.getSnapshot()).toBe(movedTick);
+  await act(async () => toggle());
+  expect(staff().positionSource.getSnapshot()).toBe(movedTick);
+  expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+});
+
 test.each([
   [400, "button"],
   [440, "navigation"],
@@ -2193,6 +2268,13 @@ test.each([
     }
     await act(async () => jest.advanceTimersByTime(500));
     expect(cursor()).toBe(position);
+    if (stop === "quick drag") {
+      await act(async () => autoScroll().props.onPress());
+      expect(cursor()).toBe(tabBarTicks(tab));
+      await act(async () => jest.advanceTimersByTime(500));
+      expect(cursor()).toBeGreaterThan(tabBarTicks(tab));
+      expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+    }
   }
 );
 

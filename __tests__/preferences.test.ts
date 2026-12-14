@@ -49,7 +49,7 @@ import { Tablature } from "../src/components/tablature";
 import { defaultTabPractice } from "../src/components/tablature-practice";
 
 jest.mock("../src/components/database", () => ({
-  db: { transaction: jest.fn() }
+  db: { transaction: jest.fn(), readTransaction: jest.fn() }
 }));
 jest.mock("../src/components/database/crud", () => ({
   getAllItems: jest.fn()
@@ -985,10 +985,12 @@ test("startup reads song preferences in bounded pages and joins split documents"
     }
   );
   const tx: SQLTransaction = { executeSql };
-  jest.mocked(db.transaction).mockImplementation((body, _, success) => {
+  const runFixture: typeof db.readTransaction = (body, _, success) => {
     body(tx);
     success?.();
-  });
+  };
+  jest.mocked(db.transaction).mockImplementation(runFixture);
+  jest.mocked(db.readTransaction).mockImplementation(runFixture);
   await loadPreferences();
   expect(
     jest.mocked(executeSql).mock.calls
