@@ -9,7 +9,7 @@
   "upstream": "https://github.com/CPJKU/beat_this",
   "onnx_source": "https://huggingface.co/poysama/tempo-beat-this-small/resolve/a2fb4cf6152112235e9af16717f1de92c9d48de1/beat_this_small0.onnx",
   "onnx_sha256": "4dc27440b2226f5dd0bee4838b5e2a591ccd1caa86b02cb952435a870b5d89db",
-  "nnef_sha256": "2183c29bcaf29500173ecbce7d4cbc9ea8ee2b5f095ee3462c896269e18da83c",
+  "nnef_sha256": "b654264f67be012e568cc232a6455c8f69b899c52322b91e888e9868b1b70cef",
   "converter": "scripts/beat-model-converter",
   "tract_version": "0.23.9",
   "preprocessing": {
@@ -30,5 +30,6 @@
     "discard_border_frames": 6,
     "overlap": "keep first"
   },
-  "training_overlap": "GuitarSet is in upstream training data; do not describe it as independent model validation."
+  "training_overlap": "GuitarSet is in upstream training data; do not describe it as independent model validation.",
+  "embedded_notice": "Complete MIT license in graph.nnef comments; present in both mobile binaries."
 }

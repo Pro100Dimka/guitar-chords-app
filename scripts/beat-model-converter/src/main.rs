@@ -1,10 +1,13 @@
 use tract_onnx::prelude::*;
 fn main() -> TractResult<()> {
     let args: Vec<_> = std::env::args().collect();
-    ensure!(
-        args.len() == 3,
-        "Usage: freetune-beat-model-converter input.onnx output.nnef.tar"
-    );
+    if args.len() != 4 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Usage: freetune-beat-model-converter input.onnx output.nnef.tar LICENSE",
+        )
+        .into());
+    }
     let mut model = tract_onnx::onnx()
         .model_for_path(&args[1])?
         .with_input_fact(0, f32::fact([1, 1500, 128]).into())?
@@ -42,6 +45,30 @@ fn main() -> TractResult<()> {
         patch.apply(&mut model)?;
     }
     model.compact()?;
-    tract_nnef::nnef().write_to_tar(&model, std::fs::File::create(&args[2])?)?;
+    // Carry the complete weights license inside the embedded archive, so
+    // both mobile binaries distribute the notice with their copy of the model.
+    let license = std::fs::read_to_string(&args[3])?;
+    let notice = license
+        .lines()
+        .map(|line| format!("# {line}\n"))
+        .collect::<String>();
+    let mut bytes = Vec::new();
+    tract_nnef::nnef().write_to_tar(&model, &mut bytes)?;
+    let mut source = tar::Archive::new(std::io::Cursor::new(bytes));
+    let mut output = tar::Builder::new(std::fs::File::create(&args[2])?);
+    for entry in source.entries()? {
+        let mut entry = entry?;
+        let mut header = entry.header().clone();
+        if entry.path()?.ends_with("graph.nnef") {
+            let mut graph = notice.as_bytes().to_vec();
+            std::io::Read::read_to_end(&mut entry, &mut graph)?;
+            header.set_size(graph.len() as u64);
+            header.set_cksum();
+            output.append(&header, std::io::Cursor::new(graph))?;
+        } else {
+            output.append(&header, &mut entry)?;
+        }
+    }
+    output.finish()?;
     Ok(())
 }
