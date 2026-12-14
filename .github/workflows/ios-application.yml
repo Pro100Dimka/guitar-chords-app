@@ -144,6 +144,16 @@ jobs:
           key: ios-build-${{ steps.native-context.outputs.key }}-${{ github.sha }}
           restore-keys: |
             ios-build-${{ steps.native-context.outputs.key }}-
+      - name: Configure native artifact download client
+        run: |
+          set -euo pipefail
+          # The public artifact proxy rejects the default curl client with 403.
+          # RN treats that as missing prebuilts and changes the locked pod graph.
+          # Identify this client while retaining the canonical URLs and versions.
+          config="$RUNNER_TEMP/freetune-curl"
+          mkdir -p "$config"
+          printf '%s\n' 'user-agent = "FreeTune-native-build/1.0 (+https://github.com/Pro100Dimka/guitar-chords-app)"' > "$config/.curlrc"
+          echo "CURL_HOME=$config" >> "$GITHUB_ENV"
       - name: Install native dependencies
         env:
           REFRESH_LOCK: ${{ inputs.refresh_lock }}
