@@ -984,6 +984,27 @@ test("inline tempo control updates the score without opening a settings sheet", 
   expect(updates.at(-1)?.tempo).toBe(80);
 });
 
+test("editing tempo keeps the live playhead position", async () => {
+  const transport = {
+    ...mockTransport(),
+    positionSource: { getSnapshot: () => 96, subscribe: () => () => {} }
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <TablaturePanel {...props(transport)} standalone />
+    );
+  });
+  await act(async () =>
+    button(screen!, "TabQuarterTempo").props.onAccessibilityAction({
+      nativeEvent: { actionName: "increment" }
+    })
+  );
+  expect(transport.setTab).toHaveBeenCalledWith(
+    expect.objectContaining({ tempo: 81, notes: example.notes })
+  );
+  expect(transport.seek).toHaveBeenCalledWith(96);
+});
+
 test("pausing after playback changes bar keeps insertion on the displayed bar", async () => {
   const transport = mockTransport({ ...example, barCount: 3 });
   await act(async () => {
@@ -2215,28 +2236,44 @@ test("an export failure is visible near the toolbar and clears on retry", async 
   }
 });
 
-test("closing the score cancels a pending export", async () => {
-  const save = jest.spyOn(scoreFiles, "saveTablatureScore").mockImplementation(
-    (_, _title, _format, signal) =>
-      new Promise<void>((resolve) =>
-        signal?.addEventListener("abort", () => resolve(), { once: true })
-      )
-  );
-  try {
-    await editable(example);
-    await press(screen!, "TabActionsMenu");
-    await act(async () => {
-      void button(screen!, "TabExportScore")!.props.onPress();
-    });
-    const signal = save.mock.lastCall?.[3];
-    expect(signal?.aborted).toBe(false);
-    await act(async () => screen?.unmount());
-    screen = undefined;
-    expect(signal?.aborted).toBe(true);
-  } finally {
-    save.mockRestore();
+test.each(["closing the score", "pressing Cancel"])(
+  "%s cancels a pending export",
+  async (action) => {
+    const save = jest
+      .spyOn(scoreFiles, "saveTablatureScore")
+      .mockImplementation(
+        (_, _title, _format, signal) =>
+          new Promise<void>((resolve) =>
+            signal?.addEventListener("abort", () => resolve(), { once: true })
+          )
+      );
+    try {
+      await editable(example);
+      await press(screen!, "TabActionsMenu");
+      await act(async () => {
+        void button(screen!, "TabExportScore")!.props.onPress();
+      });
+      const signal = save.mock.lastCall?.[3];
+      const status = () =>
+        screen!.root.findAllByProps({ testID: "tab-export-status" });
+      expect(signal?.aborted).toBe(false);
+      expect(status().length).toBeGreaterThan(0);
+      if (action === "closing the score") {
+        await act(async () => screen?.unmount());
+        screen = undefined;
+      } else {
+        await press(screen!, "Cancel");
+        expect(status()).toHaveLength(0);
+        expect(
+          screen!.root.findAllByProps({ testID: "tab-export-error" })
+        ).toHaveLength(0);
+      }
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      save.mockRestore();
+    }
   }
-});
+);
 
 test("musical elements open from the keypad and replace a rest at the current cell", async () => {
   const { updates } = await editable({
@@ -2546,6 +2583,47 @@ test("opening another row of a long score does not rescan all the previous notes
   expect(reads).toBeLessThan(180);
 });
 
+test("late staff previews only read nearby events in a sparse score", async () => {
+  let reads = 0;
+  const counted = <T,>(events: T[]) =>
+    new Proxy(events, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/.test(property)) reads++;
+        return Reflect.get(target, property, receiver);
+      }
+    });
+  const tab = {
+    ...emptyTablature(),
+    barCount: 256,
+    notes: counted(
+      Array.from({ length: 4096 }, (_, index) => ({
+        tick: index * 6,
+        string: 5,
+        fret: index % 20,
+        duration: 3
+      }))
+    ),
+    rests: counted(
+      Array.from({ length: 4096 }, (_, index) => ({
+        tick: index * 6 + 3,
+        duration: 3
+      }))
+    ),
+    chords: counted(
+      Array.from({ length: 256 }, (_, bar) => ({ tick: bar * 96, name: "Am" }))
+    )
+  };
+  const row = (bar: number) => (
+    <TablatureBar tab={tab} bar={bar} tick={-1} notation readOnly />
+  );
+  await act(async () => {
+    screen = Renderer.create(row(238));
+  });
+  reads = 0;
+  await act(async () => screen!.update(row(239)));
+  expect(reads).toBeLessThan(240);
+});
+
 test("editable coverage checks only the displayed bar and its carried notes", async () => {
   const notes = Array.from({ length: 4096 }, (_, index) => ({
     tick: index * 4,
@@ -2681,7 +2759,65 @@ test("switching score mode realigns the same staff after its height changes", as
   }
 });
 
+test.each(["a visible target", "a user drag"])(
+  "a distant jump stops realigning after %s",
+  async (completion) => {
+    await editable({ ...emptyTablature(), barCount: 240 });
+    const list = () => screen!.root.findByType(VirtualizedList);
+    const target = list().props.getItemCount(list().props.data) - 1;
+    const previous = list().instance;
+    await press(screen!, "TabLastPosition");
+    expect(list().instance).not.toBe(previous);
+    expect(list().props.initialScrollIndex).toBe(target);
+    expect(list().props.data.get(target).end).toBe(240 * 96);
+    const align = jest
+      .spyOn(list().instance, "scrollToIndex")
+      .mockImplementation(() => {});
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        list().props.onContentSizeChange(390, 50000);
+        expect(align).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(16);
+      });
+      expect(align).toHaveBeenCalledWith({
+        index: target,
+        animated: false,
+        viewPosition: 0.25
+      });
+      align.mockClear();
+      await act(async () => {
+        list().props.onContentSizeChange(390, 50100);
+        if (completion === "a user drag") {
+          list().props.onScrollBeginDrag();
+        } else {
+          list().props.onViewableItemsChanged?.({
+            viewableItems: [
+              {
+                index: target,
+                item: list().props.data.get(target),
+                key: "end",
+                isViewable: true
+              }
+            ],
+            changed: []
+          });
+        }
+        jest.advanceTimersByTime(16);
+        if (completion === "a user drag") list().props.onScrollEndDrag();
+      });
+      expect(align).not.toHaveBeenCalled();
+    } finally {
+      align.mockRestore();
+      jest.useRealTimers();
+    }
+    await press(screen!, "TabRewind");
+    expect(list().props.initialScrollIndex).toBe(0);
+  }
+);
+
 test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
+  jest.useFakeTimers();
   const scroll = jest
     .spyOn(VirtualizedList.prototype, "scrollToIndex")
     .mockImplementation(() => {});
@@ -2719,14 +2855,15 @@ test("playback autoscrolls when the staff changes, not on each cursor tick", asy
     await seek(288);
     expect(scroll).toHaveBeenCalledTimes(1);
     await act(async () => list.props.onScrollEndDrag());
-    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 1600);
-    try {
-      await seek(192);
-      await seek(288);
-    } finally {
-      now.mockRestore();
-    }
-    expect(scroll).toHaveBeenCalledTimes(3);
+    await act(async () => jest.advanceTimersByTime(1000));
+    await act(async () => list.props.onMomentumScrollBegin());
+    await act(async () => jest.advanceTimersByTime(1500));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await act(async () => list.props.onMomentumScrollEnd());
+    await act(async () => jest.advanceTimersByTime(1499));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(scroll).toHaveBeenCalledTimes(2);
     expect(scroll).toHaveBeenLastCalledWith(
       expect.objectContaining({ index: 1 })
     );
@@ -2736,6 +2873,15 @@ test("playback autoscrolls when the staff changes, not on each cursor tick", asy
     expect(
       screen!.root.findAllByProps({ testID: "tab-playhead-3" }).length
     ).toBeGreaterThan(0);
+    await act(async () => {
+      list.props.onScrollBeginDrag();
+      list.props.onScrollEndDrag();
+    });
+    await act(async () => jest.advanceTimersByTime(1500));
+    expect(scroll).toHaveBeenCalledTimes(3);
+    expect(scroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ index: 1 })
+    );
     await act(async () => list.props.onScrollBeginDrag());
     scroll.mockClear();
     await act(async () =>
@@ -2749,6 +2895,7 @@ test("playback autoscrolls when the staff changes, not on each cursor tick", asy
     expect(scroll).not.toHaveBeenCalled();
   } finally {
     scroll.mockRestore();
+    jest.useRealTimers();
   }
 });
 
@@ -2934,7 +3081,9 @@ test("the fretboard follows the played chord independently of the editor selecti
 });
 
 test("replaying a long score reuses the fretboard's shared string index", async () => {
-  const { TablatureFretboard } = require("../src/screens/play/tablature-fretboard");
+  const {
+    TablatureFretboard
+  } = require("../src/screens/play/tablature-fretboard");
   let reads = 0;
   const notes = new Proxy(
     Array.from({ length: 4096 }, (_, index) => ({
@@ -2967,8 +3116,9 @@ test("replaying a long score reuses the fretboard's shared string index", async 
   await act(async () => screen!.update(board(true)));
   expect(reads).toBe(0);
   expect(
-    screen!.root.findAllByProps({ accessibilityLabel: "TabString 3, TabFret 3" })
-      .length
+    screen!.root.findAllByProps({
+      accessibilityLabel: "TabString 3, TabFret 3"
+    }).length
   ).toBeGreaterThan(0);
 });
 
@@ -3501,7 +3651,10 @@ test("tempo and fret changes reuse staff rows while note timing rebuilds them", 
     };
     await act(async () =>
       screen!.update(
-        <TablaturePanel {...props({ ...transport, tab: refretted })} standalone />
+        <TablaturePanel
+          {...props({ ...transport, tab: refretted })}
+          standalone
+        />
       )
     );
     expect(data()).toBe(previous);

@@ -16,7 +16,12 @@ import Header from "../src/components/header";
 import Tabs from "../src/router/tabs";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 jest.mock("../src/screens", () => ({
-  library: { getComponent: () => () => null, icon: "music-clef-treble" }
+  library: { getComponent: () => () => null, icon: "music-clef-treble" },
+  guide: {
+    getComponent: () => () => null,
+    icon: "book-open-page-variant-outline",
+    title: "GuideTitle"
+  }
 }));
 jest.mock("@react-navigation/bottom-tabs", () => ({
   createBottomTabNavigator: () => ({
@@ -41,7 +46,10 @@ import {
 } from "../src/components/library-files";
 import { deleteItem } from "../src/components/database/crud";
 import { performanceAudio } from "../src/components/performance-audio";
-import { flushPreferences, usePreferences } from "../src/components/preferences";
+import {
+  flushPreferences,
+  usePreferences
+} from "../src/components/preferences";
 jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
@@ -159,11 +167,18 @@ test.each([
   }
 );
 
-test.each([1, 2])(
-  "tab labels retain room at font scale %s",
-  async (fontScale) => {
+test.each([
+  [390, 1, 1],
+  [390, 2, 2],
+  [320, 1, 1],
+  [320, 1.3, 2],
+  [320, 2, 2]
+])(
+  "tab labels retain room at width %s and font scale %s",
+  async (width, fontScale, lines) => {
+    mockGuideLocale = "en";
     jest.spyOn(require("react-native"), "useWindowDimensions").mockReturnValue({
-      width: 390,
+      width,
       height: 844,
       scale: 3,
       fontScale
@@ -177,18 +192,31 @@ test.each([1, 2])(
       .props.screenOptions({
         route: { name: "library" }
       });
-    const label = screen!.root
+    const labelSlot = screen!.root
       .findAllByType(createBottomTabNavigator().Screen)
-      .find(({ props }) => props.name === "library")!
+      .find(({ props }) => props.name === "guide")!
       .props.options.tabBarLabel({
         color: "white"
       });
+    const label = labelSlot.props.children;
+    expect(label.props.numberOfLines).toBe(lines);
     expect(label.props.adjustsFontSizeToFit).toBe(true);
     const labelScale = Math.min(fontScale, label.props.maxFontSizeMultiplier);
     expect(labelScale * label.props.minimumFontScale).toBeLessThanOrEqual(1);
     // Labels, icon and button spacing must fit without clipping at large text sizes.
+    expect(StyleSheet.flatten(labelSlot.props.style).height).toBe(
+      16 * labelScale * lines
+    );
+    const singleWordSlot = screen!.root
+      .findAllByType(createBottomTabNavigator().Screen)
+      .find(({ props }) => props.name === "library")!
+      .props.options.tabBarLabel({ color: "white" });
+    expect(singleWordSlot.props.children.props.numberOfLines).toBe(1);
+    expect(StyleSheet.flatten(singleWordSlot.props.style).height).toBe(
+      StyleSheet.flatten(labelSlot.props.style).height
+    );
     expect(options.tabBarStyle.height).toBeGreaterThanOrEqual(
-      48 + 16 * labelScale * label.props.numberOfLines
+      48 + 16 * labelScale * lines
     );
     await act(() => screen!.unmount());
   }
@@ -462,6 +490,25 @@ test("guide section links return to an existing root navigator", async () => {
     screen: "library"
   });
   await act(async () => screen.unmount());
+});
+
+test("the virtual guitar guide opens the Play tab under its own name", async () => {
+  mockGuideId = "virtualGuitar";
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<GuideArticle />);
+  });
+  try {
+    const play = screen.root
+      .findAllByType(Action)
+      .find((action) => action.props.label === "PlayGuitar")!;
+    await act(async () => play.props.onPress());
+    expect(mockNavigation.popTo).toHaveBeenCalledWith("Tabs", {
+      screen: "play"
+    });
+  } finally {
+    await act(async () => screen.unmount());
+  }
 });
 
 test("root return also works when opened without a Tabs route", () => {

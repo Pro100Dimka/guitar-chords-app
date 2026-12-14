@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   Pressable,
   AppState,
@@ -11,6 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
 import { Action } from "../song/tools";
+import MicrophoneStream from "../tuner/MicrophoneStream";
 import type { FormValues } from "../create-song-chords";
 import {
   cancelLocalSong,
@@ -91,6 +92,13 @@ export default function LocalSongChords({
   const [phase, setPhase] = useState<
     "selecting" | "analyzing" | "transcribing" | null
   >(null);
+  const awakeOwner = `local-song-chords:${useId()}`;
+  const keepScreenOn = phase !== null;
+  useEffect(() => {
+    if (!keepScreenOn) return;
+    MicrophoneStream.setKeepAwake(true, awakeOwner);
+    return () => MicrophoneStream.setKeepAwake(false, awakeOwner);
+  }, [awakeOwner, keepScreenOn]);
   const [awaitingChoice, setAwaitingChoice] = useState(
     cloudAvailable && cloudConsent !== LYRICS_CONSENT_VERSION
   );

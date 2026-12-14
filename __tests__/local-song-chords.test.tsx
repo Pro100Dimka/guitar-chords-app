@@ -11,10 +11,14 @@ import {
   recognizeLocalSong
 } from "../src/components/local-song-chords";
 import LocalSongChords from "../src/screens/library/local-song-chords";
+import MicrophoneStream from "../src/screens/tuner/MicrophoneStream";
 import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
 import { usePreferences } from "../src/components/preferences";
-import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
+import {
+  recordedGuitarScore,
+  recordedGuitarTablature
+} from "../src/components/recorded-guitar-tablature";
 import {
   chordSection,
   parseChordRange
@@ -23,6 +27,9 @@ import { localSongFragment } from "../src/components/local-song-fragment";
 import { TAB_TUNING } from "../src/components/tablature";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 })
@@ -221,6 +228,56 @@ test("writes a muted picking hit when a transient coincides with a joint release
     accompaniment
   );
   expect(unconfirmed?.notes.some(({ accent }) => accent === "dead")).toBe(false);
+});
+
+test("uses a guitar part's own release evidence without shifting the other part", () => {
+  const duration = 2;
+  const first = {
+    duration,
+    noteEventsVersion: 1,
+    transients: [0.1, 0.6],
+    noteEvents: [40, 56].map((midi) => ({
+      start: 0.1,
+      end: 0.6,
+      midi,
+      noteEvidence: 0.9,
+      onsetEvidence: 0.9
+    }))
+  };
+  const second = {
+    duration,
+    noteEventsVersion: 1,
+    noteEvents: [{ ...first.noteEvents[0], start: 1, end: 1.25, midi: 64 }]
+  };
+  const score = recordedGuitarScore(
+    {
+      tempo: 120,
+      guitarParts: [
+        { ...first, pannedChannelNoteEvidence: first, stereoNoteEvidence: first },
+        second
+      ]
+    },
+    duration,
+    [],
+    {
+      tempo: 120,
+      sections: [{
+        start: 0,
+        end: duration,
+        preset: "pick-four",
+        kind: "picking",
+        phase: 0.1,
+        fit: 0.8
+      }]
+    }
+  );
+  expect(score?.notes.filter(({ accent }) => accent === "dead")).toEqual([
+    { string: 0, fret: 0, tick: 28.8, duration: 12, accent: "dead" },
+    { string: 3, fret: 1, tick: 28.8, duration: 12, accent: "dead" }
+  ]);
+  expect(score?.tracks?.[0].notes).toEqual([
+    { string: 5, fret: 0, tick: 48, duration: 12 }
+  ]);
 });
 
 test("writes a regular muted picking bar with exact values and tied held strings", () => {
@@ -1766,6 +1823,33 @@ test("starts cloud transcription before local chord analysis finishes", async ()
     lyricWords: [{ word: "Hello", start: 1, end: 1.5 }]
   });
 });
+
+test.each(["finish", "error", "close"] as const)(
+  "keeps the screen awake during recognition and releases it on %s",
+  async (exit) => {
+    let complete!: () => void;
+    analyzer.analyzeFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          complete = () =>
+            exit === "error" ? reject(new Error("Failed")) : resolve(result);
+        })
+    );
+    await act(async () => {
+      screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+    });
+    const awake = jest.mocked(MicrophoneStream.setKeepAwake);
+    expect(awake).toHaveBeenCalledTimes(1);
+    const owner = awake.mock.calls[0][1];
+    expect(awake).toHaveBeenLastCalledWith(true, owner);
+    if (exit === "close") {
+      await act(async () => screen?.unmount());
+      screen = undefined;
+    }
+    await act(async () => complete());
+    expect(awake.mock.calls).toEqual([[true, owner], [false, owner]]);
+  }
+);
 
 test("allows import on device without giving audio-upload consent", async () => {
   jest

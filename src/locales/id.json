@@ -180,6 +180,11 @@
   "close": "Tutup",
   "SettingsSubtitle": "Buat FreeTune sendiri",
   "SettingsPersonal": "Aplikasimu",
+  "GuitarHaptics": "Umpan balik haptik",
+  "GuitarFeel": "Sensasi bermain",
+  "GuitarHapticStrength": "Kekuatan getaran",
+  "GuitarTension": "Tegangan senar",
+  "GuitarSensitivity": "Sensitivitas senar",
   "SettingsHelp": "Bantuan & informasi",
   "SettingsLanguageHint": "Pilih bahasa antarmuka Anda",
   "SettingsBackupHint": "Simpan atau kembalikan lagu-lagu Anda",
@@ -450,7 +455,7 @@
       "steps": [
         "Buka Play dan tekan sebuah akord. Tekan senar untuk satu nada atau gosok beberapa senar untuk strum. Kedua arah dan jari-jari berganda bekerja.",
         "Tekan + untuk menambahkan akord ke urutan. Pegang akord untuk menghilangkannya.",
-        "Buka Pattern, atur BPM dan tekan beat atau & sel untuk menetapkan perubahan akord. Titik melanjutkan akord sebelumnya. Tekan Play untuk mengulangi pola saat memainkan string sendiri.",
+        "Geser kontrol BPM untuk mengubah tempo, atau ketuk untuk memasukkan angka. Ketuk 4/4 untuk memilih tanda birama. Tombol putar mengulangi progresi akor, dan ikon metronom menyalakan atau mematikan bunyi ketukan.",
         "Tombol metronom bekerja sendiri. Ketika diaktifkan, Play memulainya dengan pola; Pause menghentikan keduanya dan mengingat pilihan Anda. Tombol fingering memilih bentuk akord. Menekan akord lain mengubahnya segera tanpa mereset pulse.",
         "Tekan Tab untuk membuka editor tablature. Pegang bar untuk menyalin, memotong atau menghapusnya. Tombol tiga titik di Play membuka pola; ikon metronom mengatur pulse."
       ],

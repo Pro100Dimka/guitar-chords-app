@@ -30,7 +30,7 @@ const SearchBar = ({
         <TextInput
           ref={input}
           accessibilityLabel={t("SearchSongs")}
-          placeholder={t("SearchSongs")}
+          placeholder={t("Search")}
           placeholderTextColor={palette.glass.muted}
           style={styles.input}
           value={query}

@@ -180,6 +180,11 @@
   "close": "Zamknij",
   "SettingsSubtitle": "Spraw, aby FreeTune był Twoim własnym",
   "SettingsPersonal": "Twoja aplikacja mobilna",
+  "GuitarHaptics": "Reakcja haptyczna",
+  "GuitarFeel": "Odczucie gry",
+  "GuitarHapticStrength": "Siła wibracji",
+  "GuitarTension": "Napięcie strun",
+  "GuitarSensitivity": "Czułość strun",
   "SettingsHelp": "Pomoc & informacje",
   "SettingsLanguageHint": "Wybierz język interfejsu",
   "SettingsBackupHint": "Zapisywanie lub przywracanie utworów",
@@ -450,7 +455,7 @@
       "steps": [
         "Otwórz aplikację Play i stuknij akord. Stuknij strunę, aby zagrać jedną nutę, lub przesuń palcem po kilku strunach, aby wykonać strum.",
         "Stuknij przycisk +, aby dodać akord do sekwencji. Przytrzymaj akord, aby go usunąć.",
-        "Otwórz Pattern, ustaw BPM i dotknij beat lub & komórki, aby przypisać zmianę akordu. Kropka kontynuuje poprzedni akord.Naciśnij Play, aby zapętlić wzorzec podczas gry na strunach sam.",
+        "Przesuń palcem po regulatorze BPM, aby zmienić tempo, lub dotknij go, aby wpisać wartość. Dotknij 4/4, aby wybrać metrum. Odtwarzanie zapętla sekwencję akordów, a ikona metronomu włącza lub wyłącza klik.",
         "Przycisk metronomu działa samodzielnie. Po włączeniu, Play rozpoczyna go z wzoru; Pause zatrzymuje oba i pamięta swój wybór. Przycisk palcowania wybiera kształt akordu. Dotknięcie innego akordu zmienia go natychmiast bez resetowania pulsu.",
         "Stuknij Tabulatory, aby otworzyć edytor tabulatury. Przytrzymaj takt, aby go skopiować, wyciąć lub usunąć.Trzykropkowany przycisk w oknie Odtwarzanie otwiera wzorzec; ikona metronomu przełącza puls."
       ],

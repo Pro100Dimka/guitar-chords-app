@@ -41,21 +41,27 @@ export function ValueWheel({
   onChange: (value: number) => void;
   onPress?: () => void;
 }) {
+  const [wheelWidth, setWheelWidth] = useState(0);
   const [preview, setPreview] = useState<number | null>(null);
-  const initial = useRef(committed);
+  const initial = useRef<number | null>(null);
   const swiped = useRef(false);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const committedGesture = useRef<object | null>(null);
   const current = useRef({ committed, disabled, min, max, step, onChange });
   useLayoutEffect(() => {
+    if (disabled || current.current.committed !== committed) {
+      initial.current = null;
+      setPreview(null);
+    }
     current.current = { committed, disabled, min, max, step, onChange };
-    if (disabled) setPreview(null);
   }, [committed, disabled, min, max, step, onChange]);
   const clamp = React.useCallback(
     (next: number) => Math.max(min, Math.min(max, next)),
     [min, max]
   );
   const value = preview === null || disabled ? committed : clamp(preview);
+  // Fit the lettering to the wheel instead of scaling past its fixed rim.
+  const textScale = wheelWidth > 0 ? Math.min(1, wheelWidth / 110) : 1;
   const markMoved = (pageX: number, pageY: number) => {
     const origin = pressOrigin.current;
     if (
@@ -67,11 +73,11 @@ export function ValueWheel({
   const { gesture, identity } = useMemo(() => {
     const identity = {};
     let displayed: number | null = null;
-    const valueAt = (translation: number) => {
+    const valueAt = (start: number, translation: number) => {
       const distance = Math.abs(translation);
       const steps = Math.floor(distance / 5 + Math.max(0, distance - 30) / 3);
       const { min, max, step } = current.current;
-      const next = initial.current - Math.sign(translation) * steps * step;
+      const next = start - Math.sign(translation) * steps * step;
       return Math.max(min, Math.min(max, next));
     };
     const pan = Gesture.Pan()
@@ -85,27 +91,39 @@ export function ValueWheel({
         displayed = initial.current;
         swiped.current = true;
       })
-      .onUpdate(({ translationX }) => {
-        if (committedGesture.current !== identity || current.current.disabled)
-          return;
-        const next = valueAt(translationX);
-        if (next === displayed) return;
-        displayed = next;
-        setPreview(next);
-      })
-      .onEnd(({ translationX }, success) => {
+      .onUpdate(({ translationX, translationY = 0 }) => {
+        const start = initial.current;
         if (
-          !success ||
+          start === null ||
           committedGesture.current !== identity ||
           current.current.disabled
         )
           return;
-        const next = valueAt(translationX);
-        if (next !== initial.current && next !== current.current.committed)
+        const next =
+          Math.abs(translationY) > Math.abs(translationX)
+            ? start
+            : valueAt(start, translationX);
+        if (next === displayed) return;
+        displayed = next;
+        setPreview(next);
+      })
+      .onEnd(({ translationX, translationY = 0 }, success) => {
+        const start = initial.current;
+        if (
+          !success ||
+          start === null ||
+          Math.abs(translationY) > Math.abs(translationX) ||
+          committedGesture.current !== identity ||
+          current.current.disabled
+        )
+          return;
+        const next = valueAt(start, translationX);
+        if (next !== start && next !== current.current.committed)
           current.current.onChange(next);
       })
       .onFinalize(() => {
         if (committedGesture.current !== identity) return;
+        initial.current = null;
         displayed = null;
         setPreview(null);
       });
@@ -123,6 +141,9 @@ export function ValueWheel({
       <GestureDetector gesture={gesture}>
         <Pressable
           testID={testID}
+          onLayout={({ nativeEvent }) =>
+            setWheelWidth(nativeEvent.layout.width)
+          }
           accessibilityRole="adjustable"
           accessibilityLabel={
             onPress ? `${format(value)} ${unit}, ${label}` : label
@@ -173,14 +194,54 @@ export function ValueWheel({
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <Text style={[styles.side, value <= min && styles.limit]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+              style={[
+                styles.side,
+                value <= min && styles.limit,
+                { fontSize: (value <= min ? 10 : 11) * textScale }
+              ]}
+            >
               {value > min ? format(clamp(value - step)) : "MIN"}
             </Text>
             <View style={styles.center}>
-              <Text style={styles.current}>{format(value)}</Text>
-              {!!unit && <Text style={styles.unit}>{unit}</Text>}
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                allowFontScaling={false}
+                style={[
+                  styles.current,
+                  { fontSize: 19 * textScale, lineHeight: 22 * textScale }
+                ]}
+              >
+                {format(value)}
+              </Text>
+              {!!unit && (
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling={false}
+                  style={[
+                    styles.unit,
+                    { fontSize: 8 * textScale, lineHeight: 9 * textScale }
+                  ]}
+                >
+                  {unit}
+                </Text>
+              )}
             </View>
-            <Text style={[styles.side, value >= max && styles.limit]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              allowFontScaling={false}
+              style={[
+                styles.side,
+                value >= max && styles.limit,
+                { fontSize: (value >= max ? 10 : 11) * textScale }
+              ]}
+            >
               {value < max ? format(clamp(value + step)) : "MAX"}
             </Text>
           </View>
@@ -197,19 +258,26 @@ const styles = StyleSheet.create({
   values: { flexDirection: "row", alignItems: "center", paddingHorizontal: 4 },
   side: {
     flex: 1,
+    minWidth: 0,
+    includeFontPadding: false,
     textAlign: "center",
-    fontSize: 11,
     color: wheelInk.adjacent,
     fontVariant: ["tabular-nums"]
   },
-  limit: { letterSpacing: 0.6, fontSize: 10 },
-  center: { flex: 1.3, alignItems: "center" },
+  limit: { letterSpacing: 0.6 },
+  center: { flex: 1.3, minWidth: 0, alignItems: "center" },
   current: {
-    fontSize: 19,
-    lineHeight: 22,
+    width: "100%",
+    includeFontPadding: false,
+    textAlign: "center",
     fontWeight: "700",
     color: wheelInk.current,
     fontVariant: ["tabular-nums"]
   },
-  unit: { fontSize: 8, lineHeight: 9, color: wheelInk.unit }
+  unit: {
+    width: "100%",
+    includeFontPadding: false,
+    textAlign: "center",
+    color: wheelInk.unit
+  }
 });

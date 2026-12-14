@@ -495,7 +495,7 @@
       "steps": [
         "Open Play and tap a chord. Tap a string for a single note or sweep across several strings for a strum. Both directions and multiple fingers work.",
         "Tap + to add a chord or choose a scale for the list. Hold and drag a chord to change its position. Tap × to remove it.",
-        "Set the tempo with − and + and choose a time signature with the 4/4 button. Play loops the progression. The metronome icon toggles the pulse.",
+        "Swipe the BPM control to change the tempo, or tap it to enter a value. Tap 4/4 to choose a time signature. Play loops the chord progression, and the metronome icon toggles the click.",
         "Use the arrows beside the diagram to browse fingerings for the selected chord.",
         "Open Tabs and tap a note position. The input panel contains frets, durations, arrows and notation symbols. Switch between tabs, notation and the combined view above the score."
       ],

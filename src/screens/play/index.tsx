@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -26,7 +27,10 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
+import {
+  BottomTabBarHeightContext,
+  type BottomTabNavigationProp
+} from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
@@ -65,6 +69,7 @@ import {
 } from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
 import {
+  prepareDrumLoop,
   startFreePlayMetronome,
   stopMetronomeSounds,
   type MetronomeVoice
@@ -134,7 +139,7 @@ const chordPickerPadding = 10;
 const chordPickerMargin = 8;
 const chordRailGap = 5;
 const addChordButtonWidth = 44;
-const chordPartMinWidth = 56;
+const chordPartMinWidth = 54;
 const transportPanelHeight = 116;
 const fingeringMaxHeight = 102;
 
@@ -150,6 +155,7 @@ export default function PlayGuitar() {
   const focused = useIsFocused();
   const screenSize = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
   const savedZoom = usePreferences((state) => state.playGuitarZoom);
   const clickSettings = usePreferences((state) => state.metronome);
   const guitarHaptics = usePreferences((state) => state.guitarHaptics);
@@ -179,7 +185,7 @@ export default function PlayGuitar() {
   const [layout, setLayout] = useState({ width: 0, height: 0 });
   const [dockHeight, setDockHeight] = useState(168);
   const controlsLayout = playControlsLayout(
-    layout.height - insets.top,
+    layout.height - insets.top - tabBarHeight,
     dockHeight
   );
   const dockTop = controlsLayout.dockTop + insets.top;
@@ -312,24 +318,40 @@ export default function PlayGuitar() {
   const [chordRailWidth, setChordRailWidth] = useState(0);
   const [chordWidths, setChordWidths] = useState<number[]>([]);
   const [chordsCollapsed, setChordsCollapsed] = useState(false);
+  const chordRowWidth =
+    chordRailWidth > 0
+      ? Math.max(1, chordRailWidth - addChordButtonWidth - chordRailGap)
+      : undefined;
   const chordContentWidth = progression.reduce(
-    (width, _, index) => width + (chordWidths[index] ?? 0) + chordRailGap,
+    (width, _, index) =>
+      width + (chordWidths[index] ?? 0) + (index > 0 ? chordRailGap : 0),
     0
   );
   const canCollapseChords =
-    chordRailWidth > 0 &&
-    progression.length > 0 &&
-    chordContentWidth + addChordButtonWidth > chordRailWidth;
+    chordRowWidth !== undefined && chordContentWidth > chordRowWidth;
   const scrollChords = canCollapseChords && chordsCollapsed;
   const chordStrip = useRef<ScrollView>(null);
   const stripViewport = useRef({ width: 0, contentWidth: 0, offset: 0 });
+  const initialStripSelection = useRef<{
+    frame?: { x: number; width: number };
+  } | null>(null);
+  const attachChordStrip = useCallback((strip: ScrollView | null) => {
+    chordStrip.current = strip;
+    stripViewport.current = { width: 0, contentWidth: 0, offset: 0 };
+    initialStripSelection.current = strip ? {} : null;
+  }, []);
   const dragStartOffset = useRef(0);
   const dragX = useSharedValue(0);
   const scrollDelta = useSharedValue(0);
-  const revealSelectedChord = (contentWidth: number) => {
-    stripViewport.current.contentWidth = contentWidth;
-    const frame = chordFrames.current[selected];
-    if (frame) chordStrip.current?.scrollTo({ x: frame.x, animated: false });
+  const revealInitialStripSelection = () => {
+    const frame = initialStripSelection.current?.frame;
+    const { width, contentWidth } = stripViewport.current;
+    if (!frame || !width || !contentWidth) return;
+    const right = frame.x + frame.width;
+    if (Math.ceil(contentWidth) < Math.floor(right)) return;
+    initialStripSelection.current = null;
+    const x = Math.min(frame.x, right - width, contentWidth - width);
+    if (x > 0) chordStrip.current?.scrollTo({ x, animated: false });
   };
   const chordDrag = useRef<number | null>(null);
   const [draggingChord, setDraggingChord] = useState(false);
@@ -789,6 +811,44 @@ export default function PlayGuitar() {
     meter: playMeter,
     sound: clickSettings.sound
   });
+  const drumGroove =
+    clickSettings.sound === "drums" &&
+    (clickSettings.volume > 0 || clickSettings.vibration)
+      ? clickSettings.groove
+      : null;
+  const legacyDrumAccent =
+    !performanceAudio.drumGrooveLoopSupported && clickSettings.accent;
+  useEffect(() => {
+    if (!active || runClick || tabOwnsAudio || tabWindowOpen || !drumGroove)
+      return;
+    const preparation = new AbortController();
+    const timer = setTimeout(() => {
+      if (!foregroundAudio.current || preparation.signal.aborted) return;
+      void prepareDrumLoop(
+        { groove: drumGroove, accent: legacyDrumAccent, meter: playMeter },
+        measureBeatMs,
+        beats,
+        preparation.signal
+      ).catch((error) => {
+        if (!preparation.signal.aborted)
+          console.warn("Could not warm guitar metronome drums", error);
+      });
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      preparation.abort();
+    };
+  }, [
+    active,
+    beats,
+    drumGroove,
+    legacyDrumAccent,
+    measureBeatMs,
+    playMeter,
+    runClick,
+    tabOwnsAudio,
+    tabWindowOpen
+  ]);
   useEffect(() => {
     const transport = clock.current;
     if (!runClick && !runChords) {
@@ -1910,6 +1970,14 @@ export default function PlayGuitar() {
       onLayout={({ nativeEvent }) => {
         const frame = nativeEvent.layout;
         chordFrames.current[index] = frame;
+        if (
+          scrollChords &&
+          index === selected &&
+          initialStripSelection.current
+        ) {
+          initialStripSelection.current.frame = frame;
+          revealInitialStripSelection();
+        }
         setChordWidths((widths) => {
           if (widths[index] === frame.width) return widths;
           const next = [...widths];
@@ -1917,7 +1985,11 @@ export default function PlayGuitar() {
           return next;
         });
       }}
-      style={[styles.chip, selected === index && styles.selected]}
+      style={[
+        styles.chip,
+        chordRowWidth !== undefined && { maxWidth: chordRowWidth },
+        selected === index && styles.selected
+      ]}
     >
       <View style={styles.measureParts}>
         {measure.map((name, part) => (
@@ -1925,6 +1997,12 @@ export default function PlayGuitar() {
             key={part}
             style={[
               styles.measurePart,
+              chordRowWidth !== undefined && {
+                minWidth: Math.min(
+                  chordPartMinWidth,
+                  chordRowWidth / measure.length
+                )
+              },
               part < measure.length - 1 && styles.measureDivider
             ]}
           >
@@ -1971,6 +2049,8 @@ export default function PlayGuitar() {
               style={styles.chipSelect}
             >
               <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
                 style={[
                   styles.chipText,
                   selected === index && styles.selectedInk,
@@ -2213,23 +2293,29 @@ export default function PlayGuitar() {
               size={24}
               color={palette.playPanel.highlight}
             />
-            <Text style={styles.topLabel}>{Math.round(frame.zoom * 100)}%</Text>
-          </Pressable>
-          {zoomOpen && (
-            <View
-              style={[
-                styles.zoomRail,
-                controlsLayout.compact && styles.zoomRailCompact,
-                {
-                  height: controlsLayout.height,
-                  top: controlsLayout.top
-                }
-              ]}
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={styles.topLabel}
             >
-              {zoomControl}
-            </View>
-          )}
+              {Math.round(frame.zoom * 100)}%
+            </Text>
+          </Pressable>
         </View>
+        {zoomOpen && (
+          <View
+            style={[
+              styles.zoomRail,
+              controlsLayout.compact && styles.zoomRailCompact,
+              {
+                height: controlsLayout.height,
+                top: controlsLayout.tabsTop + insets.top + controlsLayout.top
+              }
+            ]}
+          >
+            {zoomControl}
+          </View>
+        )}
         <View
           style={[styles.playDock, { top: dockTop }]}
           onLayout={({ nativeEvent }) =>
@@ -2247,14 +2333,18 @@ export default function PlayGuitar() {
               {scrollChords ? (
                 <ScrollView
                   testID="play-chord-strip"
-                  ref={chordStrip}
+                  ref={attachChordStrip}
                   horizontal
                   scrollEnabled={!draggingChord}
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.chordRow}
-                  onContentSizeChange={revealSelectedChord}
+                  onContentSizeChange={(width) => {
+                    stripViewport.current.contentWidth = width;
+                    revealInitialStripSelection();
+                  }}
                   onLayout={({ nativeEvent }) => {
                     stripViewport.current.width = nativeEvent.layout.width;
+                    revealInitialStripSelection();
                   }}
                   onScroll={({ nativeEvent }) => {
                     stripViewport.current.offset = nativeEvent.contentOffset.x;
@@ -2398,6 +2488,9 @@ export default function PlayGuitar() {
                   style={[styles.dockIcon, styles.transportMenuButton]}
                 >
                   <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    maxFontSizeMultiplier={1.25}
                     style={styles.meterButtonText}
                   >{`${beats}/${beatUnit}`}</Text>
                 </Pressable>
@@ -2768,7 +2861,7 @@ const styles = StyleSheet.create({
     gap: 8,
     zIndex: 2
   },
-  zoomRail: { position: "absolute", right: 3, width: 48 },
+  zoomRail: { position: "absolute", right: 3, width: 48, zIndex: 2 },
   zoomRailCompact: { width: 124 },
   zoomToggle: {
     width: 54,
@@ -2888,15 +2981,20 @@ const styles = StyleSheet.create({
   chip: {
     flexGrow: 0,
     flexShrink: 0,
-    minWidth: chordPartMinWidth,
     height: 44,
     borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: palette.colors.blackOpacity
   },
-  measureParts: { flexDirection: "row", alignItems: "center", height: "100%" },
+  measureParts: {
+    flexDirection: "row",
+    alignItems: "center",
+    maxWidth: "100%",
+    height: "100%"
+  },
   measurePart: {
+    flexShrink: 1,
     minWidth: chordPartMinWidth,
     height: "100%",
     justifyContent: "center"
@@ -2968,11 +3066,14 @@ const styles = StyleSheet.create({
     backgroundColor: dockPanelBackground
   },
   meterButtonText: {
+    width: "100%",
+    textAlign: "center",
     color: palette.playPanel.highlight,
     fontSize: 16,
     fontWeight: "600"
   },
   transportMenuButton: {
+    paddingHorizontal: 4,
     borderWidth: 1,
     borderColor: palette.playPanel.edge,
     backgroundColor: palette.playPanel.surface

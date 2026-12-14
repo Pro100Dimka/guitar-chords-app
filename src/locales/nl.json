@@ -180,6 +180,11 @@
   "close": "Sluiten",
   "SettingsSubtitle": "Maak FreeTune uw eigen",
   "SettingsPersonal": "Uw app downloaden",
+  "GuitarHaptics": "Haptische feedback",
+  "GuitarFeel": "Speelgevoel",
+  "GuitarHapticStrength": "Trilsterkte",
+  "GuitarTension": "Snaarspanning",
+  "GuitarSensitivity": "Snaargevoeligheid",
   "SettingsHelp": "Hulp & informatie",
   "SettingsLanguageHint": "Kies uw interfacetaal",
   "SettingsBackupHint": "Uw nummers opslaan of herstellen",
@@ -450,7 +455,7 @@
       "steps": [
         "Open Afspelen en tik op een akkoord. Tik op een snaar om één noot te spelen of veeg over meerdere snaren voor een strofe, in beide richtingen en met meerdere vingers.",
         "Tik op + om een akkoord aan de sequentie toe te voegen of houd het ingedrukt om het te verwijderen.",
-        "Open Pattern, stel BPM in en tik op een beat of &-cel om een akkoordwisseling toe te wijzen. Een punt zet het vorige akkoord voort Druk op Play om het patroon te herhalen terwijl je zelf de snaren speelt.",
+        "Veeg over de BPM-regelaar om het tempo te wijzigen of tik erop om een waarde in te voeren. Tik op 4/4 om de maatsoort te kiezen. Afspelen herhaalt de akkoordprogressie. Het metronoompictogram zet de klik aan of uit.",
         "De metronoomknop werkt op zichzelf. Als deze is ingeschakeld, begint Play met het patroon; Pause stopt beide en onthoudt uw keuze. De vingerzettingknop kiest een akkoordvorm. Door een ander akkoord aan te raken verandert dit onmiddellijk zonder de puls opnieuw in te stellen.",
         "Tik op Tabs om de tablatuureditor te openen. Houd een maat vast om deze te kopiëren, knippen of verwijderen.De knop met drie stippen in Afspelen opent het patroon; het metronoomsymbool schakelt de polsslag in en uit."
       ],

@@ -180,6 +180,11 @@
   "close": "Stäng",
   "SettingsSubtitle": "Gör din egen FreeTune",
   "SettingsPersonal": "Din app för Android",
+  "GuitarHaptics": "Haptisk återkoppling",
+  "GuitarFeel": "Spelkänsla",
+  "GuitarHapticStrength": "Vibrationsstyrka",
+  "GuitarTension": "Strängspänning",
+  "GuitarSensitivity": "Strängkänslighet",
   "SettingsHelp": "Hjälp & information",
   "SettingsLanguageHint": "Välj ditt gränssnittsspråk",
   "SettingsBackupHint": "Spara eller återställa låtar",
@@ -450,7 +455,7 @@
       "steps": [
         "Öppna Spela upp och tryck på ett ackord. Tryck på en sträng för att spela en enda ton eller svep över flera strängar för att spela en strof, både i båda riktningarna och med flera fingrar.",
         "Tryck på + för att lägga till ett ackord i sekvensen. Håll ned ett ackord om du vill ta bort det.",
-        "Öppna Pattern, ställ in BPM och tryck på en takt eller & cell för att tilldela ett ackordbyte. En punkt fortsätter föregående ackord. Tryck på Play för att loopa mönstret medan du spelar strängarna själv.",
+        "Svep över BPM-reglaget för att ändra tempot eller tryck på det för att ange ett värde. Tryck på 4/4 för att välja taktart. Uppspelningen upprepar ackordföljden, och metronomikonen slår klicket av eller på.",
         "Metronomknappen fungerar på egen hand. När den är aktiverad startar Play med mönstret; Pause stoppar båda och kommer ihåg ditt val. Fingersättningsknappen väljer en ackordform. Om du trycker på ett annat ackord ändras det omedelbart utan att puls återställs.",
         "Tryck på Tabs för att öppna tabulaturredigeraren. Håll ned en takt för att kopiera, klippa ut eller radera den.Knappen med tre punkter i Uppspelning öppnar mönstret; metronomsymbolen växlar puls."
       ],

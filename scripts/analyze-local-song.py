@@ -69,18 +69,36 @@ def analyze_pcm(decoded: bytes, library: Path, *, filtered=False, raw_output=Non
         core.freetune_chords_free(handle)
 
 
-def analyze_stereo_guitars(audio, library, ffmpeg):
+def analyze_stereo_guitars(audio, library, ffmpeg, *, native=False):
     import numpy as np
     from separate_stereo_guitars import RATE, separate_stereo_guitars
 
+    sample_format = "s16le" if native else "f32le"
     decoded = subprocess.run(
         [ffmpeg, "-nostdin", "-v", "error", "-i", str(audio.resolve()),
-         "-t", "901", "-vn", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "pipe:1"],
+         "-t", "901", "-vn", "-ac", "2", "-ar", str(RATE), "-f", sample_format, "pipe:1"],
         capture_output=True, check=True, timeout=60,
     ).stdout
-    stereo = np.frombuffer(decoded, dtype="<f4").reshape(-1, 2).T
+    stereo = np.frombuffer(decoded, dtype="<i2" if native else "<f4").reshape(-1, 2).T
     if not RATE <= stereo.shape[1] <= 900 * RATE:
         raise ValueError("Choose audio between 1 second and 15 minutes")
+    if native:
+        core = ctypes.CDLL(str(library.resolve()))
+        analyze_parts = core.freetune_chords_stereo_parts
+        analyze_parts.restype = ctypes.c_void_p
+        pcm = ctypes.POINTER(ctypes.c_int16)
+        analyze_parts.argtypes = [pcm, pcm, ctypes.c_size_t]
+        core.freetune_fingerprint_free.argtypes = [ctypes.c_void_p]
+        core.freetune_fingerprint_free.restype = None
+        left, right = (np.ascontiguousarray(channel) for channel in stereo)
+        result = analyze_parts(left.ctypes.data_as(pcm), right.ctypes.data_as(pcm), len(left))
+        if not result:
+            raise RuntimeError("Native guitar separation failed")
+        try:
+            return json.loads(ctypes.string_at(result))
+        finally:
+            core.freetune_fingerprint_free(result)
+
     parts = []
     for part in separate_stereo_guitars(stereo):
         candidate = analyze_pcm(np.clip(np.rint(part * 32768), -32768, 32767)
@@ -106,9 +124,15 @@ def main():
     guitar_input.add_argument("--guitar-model", type=Path, help="Automatically extract the guitar with a local six-source HT-Demucs ONNX model")
     guitar_input.add_argument("--stereo-guitars", action="store_true",
                               help="Experimentally separate guitar parts with distinct stereo positions")
+    guitar_input.add_argument("--native-stereo-guitars", action="store_true",
+                              help="Audit stereo guitar separation in the shared Rust core")
+    parser.add_argument("--vocal-model", type=Path,
+                        help="Subtract vocals with the local HT-Demucs ONNX model before analyzing all guitar parts")
     parser.add_argument("--defer-theory", action="store_true", help="Return raw guitar evidence for the app to interpret")
     parser.add_argument("--preview-audio", type=Path, help="Also create an MP3 audition with the shared theory and automatic accompaniment")
     args = parser.parse_args()
+    if args.vocal_model and (args.guitar_audio or args.guitar_model):
+        parser.error("Vocal removal requires analyzing all guitars from the same cleaned audio")
     if args.defer_theory and (args.theory or args.preview_audio):
         parser.error("Deferred theory cannot be combined with theory or audio preview")
     if args.output.exists() or args.output.resolve() == args.audio.resolve():
@@ -117,7 +141,22 @@ def main():
         parser.error("Raw output must be a new file")
     if args.preview_audio and (args.preview_audio.exists() or args.preview_audio.resolve() == args.output.resolve()):
         parser.error("Audio preview must be a separate new file")
-    result = analyze(args.audio, args.library, args.ffmpeg, args.raw_output)
+    stereo_guitars = args.stereo_guitars or args.native_stereo_guitars or args.vocal_model is not None
+    if args.vocal_model:
+        from separate_guitar import separate_guitar
+        with tempfile.TemporaryDirectory(prefix="freetune-instrumental-", dir=args.output.resolve().parent) as directory:
+            instrumental = Path(directory) / "instrumental.wav"
+            separate_guitar(args.audio, args.vocal_model, instrumental, args.ffmpeg, without_vocals=True)
+            result = analyze(instrumental, args.library, args.ffmpeg, args.raw_output)
+            result["guitarParts"] = analyze_stereo_guitars(
+                instrumental, args.library, args.ffmpeg, native=not args.stereo_guitars
+            )
+    else:
+        result = analyze(args.audio, args.library, args.ffmpeg, args.raw_output)
+        if stereo_guitars:
+            result["guitarParts"] = analyze_stereo_guitars(
+                args.audio, args.library, args.ffmpeg, native=args.native_stereo_guitars
+            )
     guitar = None
     if args.guitar_model:
         from separate_guitar import separate_guitar
@@ -137,11 +176,7 @@ def main():
             )
             if key in guitar
         }
-    if args.stereo_guitars:
-        result["guitarParts"] = analyze_stereo_guitars(
-            args.audio, args.library, args.ffmpeg
-        )
-    if not args.defer_theory and (args.theory or args.preview_audio or guitar is not None or args.stereo_guitars):
+    if not args.defer_theory and (args.theory or args.preview_audio or guitar is not None or stereo_guitars):
         process = subprocess.run(["node", "--experimental-strip-types", str(Path(__file__).with_name("apply-chord-theory.cjs"))], input=json.dumps(result), text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
         result = json.loads(process.stdout)
     with args.output.open("x", encoding="utf-8") as output:

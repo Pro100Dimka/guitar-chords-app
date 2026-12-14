@@ -49,10 +49,12 @@ export function useListJump(
         request.retries >= 3
       )
         return;
-      request.list.scrollToOffset({
-        offset: Math.max(0, index * averageItemLength),
-        animated: false
-      });
+      if (Number.isFinite(averageItemLength) && averageItemLength > 0) {
+        request.list.scrollToOffset({
+          offset: index * averageItemLength,
+          animated: false
+        });
+      }
       clearTimeout(timer.current);
       // Let the virtualized list lay out cells near the estimate before aligning the row.
       timer.current = setTimeout(

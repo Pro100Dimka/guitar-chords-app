@@ -180,6 +180,11 @@
   "close": "Fermer",
   "SettingsSubtitle": "Faites de FreeTune votre propre",
   "SettingsPersonal": "Votre application mobile",
+  "GuitarHaptics": "Retour haptique",
+  "GuitarFeel": "Sensation de jeu",
+  "GuitarHapticStrength": "Intensité des vibrations",
+  "GuitarTension": "Tension des cordes",
+  "GuitarSensitivity": "Sensibilité des cordes",
   "SettingsHelp": "Aide & informations",
   "SettingsLanguageHint": "Choisissez votre langue d'interface",
   "SettingsBackupHint": "Sauvegarder ou restaurer vos morceaux",
@@ -450,7 +455,7 @@
       "steps": [
         "Ouvrez Play et touchez un accord. Touchez une corde pour jouer une note unique ou balayez plusieurs cordes pour jouer un rythme.",
         "Touchez + pour ajouter un accord à la séquence. Maintenez enfoncé un accord pour le supprimer.",
-        "Ouvrez Pattern, définissez BPM et touchez un temps ou une cellule & pour attribuer un changement d'accord. Un point continue l'accord précédent. Appuyez sur Play pour boucle le motif tout en jouant les cordes vous-même.",
+        "Balayez le réglage BPM pour changer le tempo ou touchez-le pour saisir une valeur. Touchez 4/4 pour choisir la mesure. La lecture répète la suite d’accords. L’icône du métronome active ou désactive le clic.",
         "Le bouton métronome fonctionne de manière autonome. Lorsqu'il est activé, Play le lance avec le pattern ; Pause arrête les deux et se souvient de votre choix. Le bouton fingering choisit une forme d'accord. Toucher un autre accord le change immédiatement sans réinitialiser l'impulsion.",
         "Touchez Tabulations pour ouvrir l’éditeur de tablature. Maintenez une mesure enfoncé pour la copier, la couper ou la supprimer.Le bouton à trois points dans Play ouvre le motif; l’icône du métronome bascule l’impulsion."
       ],

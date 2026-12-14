@@ -694,6 +694,7 @@ test("late preparation of an earlier fingering cannot replace the latest tap", a
 
 test("saving an imported draft replaces the form route instead of retaining a reusable new-song draft", async () => {
   const writes = mockSongSave(73);
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const navigation = { navigate: jest.fn(), replace: jest.fn() };
   let form!: FormikProps<typeof initialSong>;
   await act(async () => {
@@ -717,6 +718,7 @@ test("saving an imported draft replaces the form route instead of retaining a re
     await form.submitForm();
   });
   expect(navigation.replace).toHaveBeenCalledWith("Song", { id: "73" });
+  expect(alert).not.toHaveBeenCalled();
   expect(navigation.navigate).not.toHaveBeenCalled();
   expect(
     writes.filter((sql) => sql.startsWith("INSERT INTO songs"))
@@ -842,6 +844,34 @@ test("starting a recording enables lyric scrolling and allows an independent pau
   expect(screen!.root.findByType(SongRecorder).props.active).toBe(true);
 });
 
+test.each(["recording", "manual", "resumed"] as const)(
+  "stopping the recording respects scrolling started by %s",
+  async (startedBy) => {
+    jest.useFakeTimers();
+    jest
+      .mocked(crud.getAllItems)
+      .mockResolvedValue([{ id: 1, title: "Song", content: "Am\nWords" }]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    const scrollButton = () =>
+      screen!.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "ScrollLyrics")!;
+    if (startedBy === "manual")
+      await act(async () => scrollButton().props.onPress());
+    const recorder = screen!.root.findByType(SongRecorder);
+    await act(async () => recorder.props.onStart());
+    if (startedBy === "resumed") {
+      await act(async () => scrollButton().props.onPress());
+      await act(async () => scrollButton().props.onPress());
+    }
+    expect(scrollButton().props.selected).toBe(true);
+    await act(async () => recorder.props.onRecordingChange?.(false));
+    expect(scrollButton().props.selected).toBe(startedBy !== "recording");
+  }
+);
+
 test.each([
   { position: 300, expected: 300 },
   { position: 1200, expected: 0 }
@@ -944,6 +974,60 @@ test("accompaniment offers published patterns without starting playback", async 
   );
   expect(performanceAudio.guitar).not.toHaveBeenCalled();
   expect(screen!.root.findAllByType(RhythmGrid)).toHaveLength(rhythms.length);
+});
+
+test("an empty tablature plays the saved strumming pattern", async () => {
+  const previous = AppState.currentState;
+  AppState.currentState = "active";
+  const onStopped = jest.fn();
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <SongPlayback
+          content="[Am]Words"
+          value={{
+            ...defaultSongPreferences,
+            tablature: emptyTablature(),
+            strum: "D-D-D-D-"
+          }}
+          onPosition={jest.fn()}
+          onStopped={onStopped}
+        />
+      );
+    });
+    expect(screen!.root.findAllByType(WebView)).toHaveLength(1);
+    expect(onStopped).not.toHaveBeenCalled();
+  } finally {
+    AppState.currentState = previous;
+  }
+});
+
+test("a song can start accompaniment from a second guitar part alone", async () => {
+  const previous = performanceAudio.multiTrackScoreSupported;
+  performanceAudio.multiTrackScoreSupported = true;
+  const first = emptyTablature();
+  const notes = [{ string: 3, fret: 5, tick: 0, duration: 24 }];
+  usePreferences.getState().updateSong(1, {
+    tablature: { ...first, tracks: [{ ...first, notes }] }
+  });
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    { id: 1, title: "Song", content: "[Am]Words" }
+  ]);
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    await act(async () =>
+      screen!.root
+        .findAllByType(Action)
+        .find((action) => action.props.accessibilityLabel === "SongAccompaniment")!
+        .props.onPress()
+    );
+    expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(1);
+    expect(screen!.root.findByType(TablatureBar).props.tab.notes).toEqual(notes);
+  } finally {
+    performanceAudio.multiTrackScoreSupported = previous;
+  }
 });
 
 test("changing tempo during song playback resumes from the live position", async () => {
@@ -1156,12 +1240,14 @@ test("each rhythm can be selected once through its full pattern and applied", as
   });
   const connect = () => ({ connect() {}, disconnect() {} });
   const decoded: object[] = [];
+  const suspend = jest.fn().mockResolvedValue(undefined);
   const AudioContext = jest.fn(() => ({
     get currentTime() {
       return clock;
     },
     destination: {},
     resume: () => Promise.resolve(),
+    suspend,
     createBuffer: (_channels: number, length: number) => ({
       getChannelData: () => new Float32Array(length)
     }),
@@ -1277,15 +1363,13 @@ test("each rhythm can be selected once through its full pattern and applied", as
   expect(decoded).toHaveLength(decodeCount);
   expect(previous.every((voice) => voice.stop.mock.calls.length)).toBe(true);
   expect(sources[previous.length].buffer).toBe(soft.at(-1));
-  window.configurePlayer({
-    stroke: null,
-    activeFingering: 0,
-    pattern: "U-D-",
-    meter: 4,
-    tempo: 80,
-    requested: false,
-    practice: false
-  });
+  const beforeStop = sources.slice();
+  window.stopPlayer();
+  expect(suspend).toHaveBeenCalledTimes(1);
+  expect(beforeStop.every((voice) => voice.stop.mock.calls.length)).toBe(true);
+  clock = 2;
+  schedule();
+  expect(sources).toHaveLength(beforeStop.length);
 });
 test.each(["saved", "interrupted"] as const)(
   "processing recordings unlock after %s and interrupted takes remain visible",

@@ -180,6 +180,11 @@
   "close": "Close",
   "SettingsSubtitle": "Udělejte si FreeTune svůj vlastní",
   "SettingsPersonal": "Vaše aplikace",
+  "GuitarHaptics": "Haptická odezva",
+  "GuitarFeel": "Pocit ze hry",
+  "GuitarHapticStrength": "Síla vibrací",
+  "GuitarTension": "Napnutí strun",
+  "GuitarSensitivity": "Citlivost strun",
   "SettingsHelp": "Nápověda & informace",
   "SettingsLanguageHint": "Vyberte jazyk rozhraní",
   "SettingsBackupHint": "Ukládání nebo obnovování skladeb",
@@ -450,7 +455,7 @@
       "steps": [
         "Otevřete Přehrát a klepněte na akord. Klepnutím na strunu zahrajete jednu notu, přejetím přes několik strun pak vytvoříte akord.",
         "Klepnutím na + přidáte do sekvence akord. Podržením akord odeberete.",
-        "Otevřete Pattern, nastavte BPM a klepněte na takt nebo & buňku pro přiřazení změny akordu. Tečka pokračuje v předchozím akordu. Stisknutím tlačítka Play můžete smyčku opakovat, zatímco sami hrajete struny.",
+        "Přejetím prstem přes ovladač BPM změníte tempo. Klepnutím můžete hodnotu zadat. Klepněte na 4/4 a vyberte takt. Přehrávání opakuje sled akordů a ikona metronomu zapíná nebo vypíná zvuk kliknutí.",
         "Tlačítko metronomu pracuje samo o sobě. Pokud je povoleno, Play spustí s vzorem; Pause zastaví oba a pamatuje si vaši volbu. Tlačítko prstokladu vybere tvar akordu. Klepnutím na další akord se okamžitě změní bez resetu pulsu.",
         "Klepnutím na Tabulator otevřete editor tabulatury a podržením taktu jej můžete kopírovat, vystřihnout nebo smazat. Tlačítko se třemi tečkami v přehrávání otevře vzorec; ikona metronomu přepíná puls."
       ],

@@ -180,6 +180,11 @@
   "close": "Đóng",
   "SettingsSubtitle": "Làm FreeTune của riêng mình",
   "SettingsPersonal": "Ứng dụng của anh",
+  "GuitarHaptics": "Phản hồi xúc giác",
+  "GuitarFeel": "Cảm giác chơi đàn",
+  "GuitarHapticStrength": "Cường độ rung",
+  "GuitarTension": "Độ căng dây",
+  "GuitarSensitivity": "Độ nhạy của dây",
   "SettingsHelp": "Thông tin & trợ giúp",
   "SettingsLanguageHint": "Chọn ngôn ngữ giao diện",
   "SettingsBackupHint": "Lưu hoặc khôi phục bài hát của bạn",
@@ -450,7 +455,7 @@
       "steps": [
         "Mở trình chơi nhạc và gõ một hợp âm. Nhấn vào một dây để nghe một nốt hoặc quét qua nhiều dây để nghe một đoạn. Cả hai hướng và nhiều ngón tay đều có thể dùng.",
         "Nhấn + để thêm một hợp âm vào chuỗi. Nhấn giữ một hợp âm để gỡ nó ra.",
-        "Mở mẫu, đặt BPM và nhấn một nhịp hay & cell để gán thay đổi hợp âm. Chấm tiếp tục hợp âm trước đó. Nhấn Play để quay lại mô hình khi bạn chơi dây.",
+        "Vuốt trên bộ điều khiển BPM để đổi tốc độ, hoặc chạm để nhập giá trị. Chạm 4/4 để chọn số chỉ nhịp. Nút phát lặp lại vòng hợp âm, còn biểu tượng máy đếm nhịp bật hoặc tắt tiếng gõ.",
         "Nút nhịp điệu tự động hoạt động. Khi bật, Đánh dấu sẽ bắt đầu với mẫu; Dừng lại sẽ ngưng cả hai và nhớ lựa chọn của bạn. Nút ngón tay chọn hình dạng hợp âm. Nhấn một hợp âm khác thay đổi nó ngay lập tức mà không phải khởi động lại xung.",
         "Nhấn Tab để mở trình biên tập tablature. Giữ một thanh nhạc để sao chép, cắt hoặc xóa nó. Nút ba chấm trong Play mở mô hình; biểu tượng metronome chuyển đổi nhịp điệu."
       ],

@@ -7,7 +7,9 @@ import {
   AppState,
   ImageBackground,
   NativeModules,
+  ScrollView,
   StyleSheet,
+  Text,
   TextInput,
   View
 } from "react-native";
@@ -59,6 +61,7 @@ import {
   guitarStringSpan
 } from "../src/screens/tuner/guitar-layout";
 import { performanceAudio } from "../src/components/performance-audio";
+import * as metronomeAudio from "../src/components/metronome-audio";
 import { warmGuitar } from "../src/components/guitar-audio";
 import { selectedChordShape } from "../src/components/acoustic-player";
 import { guitarMidi } from "../src/screens/song/chords";
@@ -237,6 +240,42 @@ const panel = async () => {
   return screen!.root.findByType(TablaturePanel);
 };
 const transport = () => mockTransport;
+test("Play quietly prepares the selected drums and cancels when the editor opens", async () => {
+  const settings = usePreferences.getState().metronome;
+  const prepare = jest
+    .spyOn(metronomeAudio, "prepareDrumLoop")
+    .mockImplementation(() => new Promise(() => {}));
+  const start = jest.spyOn(metronomeAudio, "startFreePlayMetronome");
+  try {
+    const drums = { ...settings, bpm: 97, sound: "drums", groove: "2" } as const;
+    usePreferences.setState({
+      metronome: { ...drums, volume: 0, vibration: false }
+    });
+    await render();
+    await act(async () => jest.advanceTimersByTimeAsync(120));
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () =>
+      usePreferences.setState({ metronome: { ...drums, volume: 0.5 } })
+    );
+    await act(async () => jest.advanceTimersByTimeAsync(120));
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ groove: "2", meter: "4/4" }),
+      60_000 / 97,
+      4,
+      expect.anything()
+    );
+    expect(start).not.toHaveBeenCalled();
+    const signal = prepare.mock.lastCall![3];
+    await panel();
+    expect(signal.aborted).toBe(true);
+  } finally {
+    await act(async () => usePreferences.setState({ metronome: settings }));
+    prepare.mockRestore();
+    start.mockRestore();
+  }
+});
+
 test("opening the tab editor unmounts the guitar canvas until the editor closes", async () => {
   await render();
   expect(screen!.root.findAllByType(Strings)).toHaveLength(1);
@@ -596,10 +635,16 @@ test("Play has a separate time signature button and tempo controls", async () =>
   });
   await act(async () =>
     meterDropdown
-      .findAllByProps({ testID: "meter-option-6/8" })[0]
+      .findAllByProps({ testID: "meter-option-12/8" })[0]
       .props.onPress()
   );
-  expect(meter.findByProps({ children: "6/8" })).toBeDefined();
+  const label = meter
+    .findAllByType(Text)
+    .find((node) => node.props.children === "12/8");
+  expect(label?.props).toMatchObject({
+    numberOfLines: 1,
+    adjustsFontSizeToFit: true
+  });
   expect(
     screen!.root.findAllByProps({ testID: "meter-dropdown-list" })
   ).toHaveLength(0);
@@ -880,9 +925,13 @@ test("a delayed recorded stroke cannot overtake the next audible stroke", async 
       mockMove(stringEvent(3.65), manager);
       mockUp(stringEvent(0.65), manager);
     });
-    expect(attacks.mock.calls.map(([key]) => key)).toEqual(["live-brush:Am:up"]);
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-brush:Am:up"
+    ]);
     await act(async () => finishDown(true));
-    expect(attacks.mock.calls.map(([key]) => key)).toEqual(["live-brush:Am:up"]);
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-brush:Am:up"
+    ]);
   } finally {
     prepare.mockReset();
     if (previous) prepare.mockImplementation(previous);
@@ -2234,10 +2283,12 @@ test.each(["blur", "background", "record", "editor", "unmount"] as const)(
   async (transition) => {
     const listeners: ((state: "background") => void)[] = [];
     if (transition === "background")
-      jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
-        listeners.push(listener);
-        return { remove: jest.fn() };
-      });
+      jest
+        .spyOn(AppState, "addEventListener")
+        .mockImplementation((_event, listener) => {
+          listeners.push(listener);
+          return { remove: jest.fn() };
+        });
     let finish!: () => void;
     jest.mocked(warmGuitar).mockImplementation(
       (_notes, _a, _signal, string) =>
@@ -2413,10 +2464,14 @@ test("overflowing chords keep the add button and account for edge scrolling on d
     first.props.onDrop(60);
     first.props.onFinish();
   });
-  const order = screen!.root.findAllByType(ReorderableChord).map((chip) =>
-    chip.findAll((node) => typeof node.props.accessibilityHint === "string")[0]
-      .props.accessibilityLabel
-  );
+  const order = screen!.root
+    .findAllByType(ReorderableChord)
+    .map(
+      (chip) =>
+        chip.findAll(
+          (node) => typeof node.props.accessibilityHint === "string"
+        )[0].props.accessibilityLabel
+    );
   expect(order).toEqual(["C", "G", "Am", "Em"]);
   await act(async () => jest.advanceTimersByTime(256));
   expect(first.props.scrollDelta.value).toBe(0);
@@ -2425,6 +2480,34 @@ test("overflowing chords keep the add button and account for edge scrolling on d
     screen!.root.findAllByProps({ testID: "play-chord-strip" })
   ).toHaveLength(0);
   expect(button("AddChord")).toBeDefined();
+
+  await act(async () => button("Em").props.onPress());
+  const last = () => screen!.root.findAllByType(ReorderableChord)[3];
+  const layoutLast = (x: number, y: number) =>
+    last().props.onLayout({
+      nativeEvent: { layout: { x, y, width: 56, height: 44 } }
+    });
+  await act(async () => layoutLast(0, 49));
+  await act(async () => button("PlayCollapseChords").props.onPress());
+  const collapsedStrip = screen!.root
+    .findAllByType(ScrollView)
+    .find((node) => node.props.testID === "play-chord-strip")!;
+  const scrollTo = jest.mocked(
+    collapsedStrip.instance.scrollTo as ScrollView["scrollTo"]
+  );
+  scrollTo.mockClear();
+  await act(async () => {
+    collapsedStrip.props.onContentSizeChange(300);
+    collapsedStrip.props.onLayout({ nativeEvent: { layout: { width: 100 } } });
+  });
+  expect(scrollTo).not.toHaveBeenCalled();
+  await act(async () => layoutLast(244, 0));
+  expect(scrollTo).toHaveBeenCalledWith({
+    x: 200,
+    animated: false
+  });
+  await act(async () => collapsedStrip.props.onContentSizeChange(310));
+  expect(scrollTo).toHaveBeenCalledTimes(1);
 });
 
 test("five measured chords fit when there is space and selection never adds width", async () => {
@@ -2587,9 +2670,45 @@ test("a value-wheel gesture uses the latest bounds and callback after a parent u
   expect(updated).toHaveBeenLastCalledWith(82);
 });
 
-test("a vertical swipe on the tempo wheel does not open the tempo picker", async () => {
+test("an external tempo change cancels an in-progress wheel preview", async () => {
+  const { ValueWheel } = require("../src/components/value-wheel");
+  const change = jest.fn();
+  const wheel = (value: number) => (
+    <ValueWheel
+      value={value}
+      label="Tempo"
+      min={40}
+      max={200}
+      onChange={change}
+    />
+  );
+  await act(async () => {
+    screen = Renderer.create(wheel(80));
+  });
+  const active = screen!.root.findByType(GestureDetector).props.gesture;
+  const value = () =>
+    screen!.root.findAllByProps({ accessibilityRole: "adjustable" })[0].props
+      .accessibilityValue.now;
+  await act(async () => {
+    active.handlers.onStart();
+    active.handlers.onUpdate({ translationX: -25 });
+  });
+  expect(value()).toBe(85);
+  await act(async () => screen!.update(wheel(110)));
+  expect(value()).toBe(110);
+  await act(async () => {
+    active.handlers.onUpdate({ translationX: -30 });
+    active.handlers.onEnd({ translationX: -30 }, true);
+    active.handlers.onFinalize();
+  });
+  expect(change).not.toHaveBeenCalled();
+  expect(value()).toBe(110);
+});
+
+test("a vertical swipe on the tempo wheel neither opens the picker nor changes tempo", async () => {
   const { ValueWheel } = require("../src/components/value-wheel");
   const open = jest.fn();
+  const change = jest.fn();
   await act(async () => {
     screen = Renderer.create(
       <ValueWheel
@@ -2598,7 +2717,7 @@ test("a vertical swipe on the tempo wheel does not open the tempo picker", async
         min={40}
         max={200}
         onPress={open}
-        onChange={jest.fn()}
+        onChange={change}
       />
     );
   });
@@ -2611,6 +2730,18 @@ test("a vertical swipe on the tempo wheel does not open the tempo picker", async
     wheel.props.onPress();
   });
   expect(open).not.toHaveBeenCalled();
+  const gesture = screen!.root.findByType(GestureDetector).props.gesture;
+  const diagonal = { translationX: -7, translationY: 10 };
+  await act(async () => {
+    gesture.handlers.onStart();
+    gesture.handlers.onUpdate(diagonal);
+  });
+  expect(wheel.props.accessibilityValue.now).toBe(80);
+  await act(async () => {
+    gesture.handlers.onEnd(diagonal, true);
+    gesture.handlers.onFinalize();
+  });
+  expect(change).not.toHaveBeenCalled();
   await act(async () => {
     wheel.props.onPressIn({ nativeEvent: { pageX: 50, pageY: 50 } });
     wheel.props.onPress();
@@ -2622,6 +2753,12 @@ test("value-wheel drags reuse the static artwork while the displayed value chang
   const { ValueWheel } = require("../src/components/value-wheel");
   const { SvgXml } = require("react-native-svg");
   const change = jest.fn();
+  jest.mocked(require("react-native").useWindowDimensions).mockReturnValue({
+    width: 320,
+    height: 650,
+    scale: 2.25,
+    fontScale: 2
+  });
   await act(async () => {
     screen = Renderer.create(
       <ValueWheel
@@ -2635,6 +2772,20 @@ test("value-wheel drags reuse the static artwork while the displayed value chang
   });
   const artwork = () => screen!.root.findByType(SvgXml).props;
   const previous = artwork();
+  const wheel = screen!.root.findAllByProps({ accessibilityRole: "adjustable" })[0];
+  const sizeLabels = () =>
+    screen!.root
+      .findAllByType(Text)
+      .map(({ props }) => StyleSheet.flatten(props.style).fontSize);
+  await act(async () =>
+    wheel.props.onLayout({ nativeEvent: { layout: { width: 135 } } })
+  );
+  const roomySizes = sizeLabels();
+  await act(async () =>
+    wheel.props.onLayout({ nativeEvent: { layout: { width: 79 } } })
+  );
+  expect(sizeLabels().every((size, index) => size < roomySizes[index])).toBe(true);
+  expect(artwork()).toBe(previous);
   const gesture = screen!.root.findByType(GestureDetector).props.gesture;
   await act(async () => {
     gesture.handlers.onStart();
@@ -2649,6 +2800,19 @@ test("value-wheel drags reuse the static artwork while the displayed value chang
     for (let offset = 300; offset <= 350; offset++)
       gesture.handlers.onUpdate({ translationX: -offset });
   });
+  const labels = screen!.root.findAllByType(Text);
+  expect(labels.map(({ props }) => props.children)).toEqual([
+    "199",
+    "200",
+    "MAX"
+  ]);
+  for (const { props } of labels) {
+    expect(props).toMatchObject({
+      numberOfLines: 1,
+      adjustsFontSizeToFit: true,
+      allowFontScaling: false
+    });
+  }
   expect(change).not.toHaveBeenCalled();
   await act(async () => {
     gesture.handlers.onEnd({ translationX: -350 }, true);

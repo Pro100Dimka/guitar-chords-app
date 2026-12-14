@@ -70,6 +70,10 @@ import {
   transposeSong
 } from "./chords";
 import { Action, ChordSheet, SongTools, SongPlayback } from "./tools";
+import {
+  tablatureNoteCount,
+  tablatureTrack
+} from "../../components/tablature-tracks";
 import { sourceSong } from "../../components/song-autofill/source-metadata";
 import {
   lookupChordPage,
@@ -156,13 +160,19 @@ const SongDetail: React.FC = () => {
     song: ISong;
     tab: NonNullable<typeof preferences.tablature>;
   }>();
+  const tab = preferences.tablature;
+  const hasTabNotes = tablatureNoteCount(tab) > 0;
   const scrollScoreEnd = useMemo(
-    () =>
-      preferences.tablature?.notes.length
-        ? tablatureLength(preferences.tablature)
-        : 0,
-    [preferences.tablature]
+    () => (tab && hasTabNotes ? tablatureLength(tab) : 0),
+    [tab, hasTabNotes]
   );
+  const stripTab = useMemo(() => {
+    if (!tab) return undefined;
+    if (tab.notes.length) return tab;
+    const part = tab.tracks?.findIndex((track) => track.notes.length > 0) ?? -1;
+    if (part >= 0)
+      return { ...tablatureTrack(tab, part + 1), chords: tab.chords };
+  }, [tab]);
   const savedTabPreview = useMemo(
     () =>
       preferences.tablature &&
@@ -198,6 +208,7 @@ const SongDetail: React.FC = () => {
   const scoreList = useRef<VirtualizedList<StaffRow>>(null);
   const followBlockedUntil = useRef(0);
   const autoscrollInterruptedByDrag = useRef(false);
+  const recordingOwnsScroll = useRef(false);
   const getReadingList = useCallback(
     () => scoreList.current ?? list.current,
     []
@@ -580,6 +591,7 @@ const SongDetail: React.FC = () => {
     setPlaying(true);
   };
   const startSilentScrolling = () => {
+    recordingOwnsScroll.current = false;
     startScrolling();
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
@@ -601,8 +613,13 @@ const SongDetail: React.FC = () => {
     setPlaying(false);
     setTools("reading");
   };
+  const recordingChanged = useCallback((recording: boolean) => {
+    if (recording || !recordingOwnsScroll.current) return;
+    recordingOwnsScroll.current = false;
+    setPlaying(false);
+  }, []);
   const textScore =
-    preferences.accompaniment === "pattern" ? undefined : preferences.tablature;
+    preferences.accompaniment === "pattern" || !hasTabNotes ? undefined : tab;
   const textScoreEnd = textScore ? scrollScoreEnd : 0;
   const { strum, rhythmSections } = preferences;
   const songText = song?.content ?? "";
@@ -643,7 +660,7 @@ const SongDetail: React.FC = () => {
   const startAccompaniment = useCallback(
     (index = 0, tick?: number) => {
       if (
-        !textScore?.notes.length &&
+        !textScore &&
         !strum &&
         !Object.values(rhythmSections).some((section) => section.strum)
       ) {
@@ -651,7 +668,7 @@ const SongDetail: React.FC = () => {
         return;
       }
       if (
-        textScore?.notes.length &&
+        textScore &&
         (tick !== undefined
           ? tick < 0 || tick >= textScoreEnd
           : textScore.chords?.length
@@ -979,6 +996,11 @@ const SongDetail: React.FC = () => {
           glass
           compact
           label={t("tuner")}
+          icon={
+            screenWidth - insets.left - insets.right < 360 || fontScale > 1.3
+              ? "waveform"
+              : undefined
+          }
           onPress={() => {
             setPlaying(false);
             savePosition();
@@ -1095,9 +1117,9 @@ const SongDetail: React.FC = () => {
               </View>
             </ScrollView>
           )}
-          {!savedTabPreview && !!preferences.tablature?.notes.length && (
+          {!savedTabPreview && stripTab && (
             <SongTabStrip
-              tab={preferences.tablature}
+              tab={stripTab}
               width={screenWidth - insets.left - insets.right - 24}
               paddingLeft={insets.left + 12}
               paddingRight={insets.right + 12}
@@ -1162,7 +1184,12 @@ const SongDetail: React.FC = () => {
               onOpened={() => navigation.setParams({ recordings: false })}
               active={focused && !tuner && !isEdit}
               controlsEnabled={focused && !tuner && !tools && !chord && !isEdit}
-              onStart={startScrolling}
+              onStart={() => {
+                if (playing) return;
+                recordingOwnsScroll.current = true;
+                startScrolling();
+              }}
+              onRecordingChange={recordingChanged}
             />
             <Action
               glass

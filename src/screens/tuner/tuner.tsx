@@ -792,29 +792,23 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     usePreferences.getState().update({ chromaticOctave: value });
     setChooseOctave(false);
   };
-  useEffect(() => {
-    if (!active || !isChromatic) setReferencePlaying(false);
-    if (!active) return;
-    return () => {
-      pendingPreview.current?.abort();
-      pendingPreview.current = null;
-      if (referenceTimer.current !== undefined)
-        clearTimeout(referenceTimer.current);
-      referenceTimer.current = undefined;
-      performanceAudio.stopPlayback();
-    };
-  }, [active, isChromatic]);
   const stopReference = useCallback(() => {
     const preview = pendingPreview.current;
+    const string = lastPreviewedString.current;
     pendingPreview.current = null;
+    lastPreviewedString.current = undefined;
     preview?.abort();
     previewUntil.current = Math.min(previewUntil.current, Date.now() + 180);
     if (referenceTimer.current !== undefined)
       clearTimeout(referenceTimer.current);
     referenceTimer.current = undefined;
-    if (preview) performanceAudio.stopPlayback();
+    if (string !== undefined) performanceAudio.stopGuitarString(string);
+    else if (preview) performanceAudio.stopPlayback();
     setReferencePlaying(false);
   }, []);
+  useLayoutEffect(() => {
+    if (active) return stopReference;
+  }, [active, isChromatic, stopReference]);
   const previewReference = isChromatic ? tunerReference : 440;
   useLayoutEffect(() => {
     stopReference();

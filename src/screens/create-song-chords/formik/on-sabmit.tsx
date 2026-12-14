@@ -151,7 +151,6 @@ const onSabmit = async (
   } finally {
     resume?.(persisted);
   }
-  Alert.alert(t(id ? "ElementChanged" : "ElementAdded"));
   if (id) setIsEdit?.(false);
   else navigation.replace("Song", { id: String(savedId) });
   return true;

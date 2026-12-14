@@ -451,7 +451,9 @@ test("spectrum follows microphone samples and visual mode does not restart captu
     });
     const starts = jest.mocked(MicrophoneStream.startRecording).mock.calls
       .length;
-    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const receive = jest
+      .mocked(MicrophoneStream.addListener)
+      .mock.calls.at(-1)![0];
     const sample = {
       note: "A",
       octave: 4,
@@ -491,7 +493,9 @@ test("spectrum follows microphone samples and visual mode does not restart captu
 });
 beforeEach(() => {
   AppState.currentState = "active";
-  jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
+  jest
+    .spyOn(AppState, "addEventListener")
+    .mockReturnValue({ remove: jest.fn() });
 });
 afterEach(async () => {
   if (screen) await act(async () => screen.unmount());
@@ -550,7 +554,9 @@ test("microphone recovery clears a stale pitch and announces the first fresh sam
   await act(async () => {
     screen = Renderer.create(<Tuner active />);
   });
-  const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+  const receive = jest
+    .mocked(MicrophoneStream.addListener)
+    .mock.calls.at(-1)![0];
   const reading = () =>
     screen.root
       .findAllByType(View)
@@ -751,6 +757,32 @@ test("initial capture receives the selected tuning without an empty intermediate
   }
 });
 
+test("the first active event requests access when launch state was unavailable", async () => {
+  Object.defineProperty(AppState, "currentState", {
+    configurable: true,
+    writable: true,
+    value: null
+  });
+  jest
+    .mocked(checkMicPermission)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValue(true);
+  const listener = jest.spyOn(AppState, "addEventListener");
+  await act(async () => {
+    screen = Renderer.create(<RequireMicAccess />);
+  });
+  expect(checkMicPermission).toHaveBeenLastCalledWith(false);
+  expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
+  const onChange = listener.mock.calls.find(
+    ([event]) => event === "change"
+  )?.[1];
+  await act(async () => onChange?.("active"));
+  expect(checkMicPermission).toHaveBeenLastCalledWith(true);
+  expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+  await act(async () => onChange?.("active"));
+  expect(checkMicPermission).toHaveBeenLastCalledWith(false);
+});
+
 test("returning from settings refreshes microphone access without requesting it again", async () => {
   jest
     .mocked(checkMicPermission)
@@ -852,7 +884,8 @@ test("an inactive tuner keeps its view without capturing or restarting the micro
   await act(async () => screen.update(<Tuner active={false} />));
   expect(screen.root.findByType(Buttons)).toBe(controls);
   expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
-  expect(performanceAudio.stopPlayback).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.stopPlayback).not.toHaveBeenCalled();
+  expect(performanceAudio.stopGuitarString).not.toHaveBeenCalled();
   await act(async () => jest.advanceTimersByTime(6000));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
   await act(async () => screen.update(<Tuner active />));
@@ -866,6 +899,10 @@ test("backgrounding stops capture and returning checks permission before restart
   await act(async () => {
     screen = Renderer.create(<RequireMicAccess />);
   });
+  const canvas = () =>
+    screen.root.findAll((node) => String(node.type) === "Canvas")[0];
+  const firstCanvas = canvas();
+  expect(firstCanvas).toBeDefined();
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
   const dispatch = (state: "background" | "active") =>
     listener.mock.calls
@@ -873,8 +910,10 @@ test("backgrounding stops capture and returning checks permission before restart
       .forEach(([, onChange]) => onChange(state));
   await act(async () => dispatch("background"));
   expect(screen.root.findByType(Tuner).props.active).toBe(false);
+  expect(canvas()).toBe(firstCanvas);
   expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
   await act(async () => dispatch("active"));
+  expect(canvas()).toBe(firstCanvas);
   expect(checkMicPermission).toHaveBeenLastCalledWith(false);
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(2);
 });
@@ -926,7 +965,9 @@ test("changing chromatic octave updates the filter without restarting the microp
     await act(async () => {
       screen = Renderer.create(<Tuner active />);
     });
-    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const receive = jest
+      .mocked(MicrophoneStream.addListener)
+      .mock.calls.at(-1)![0];
     const reading = () =>
       screen.root
         .findAllByType(View)
@@ -1119,12 +1160,15 @@ test("leaving the foreground immediately aborts the pending tuner preview", asyn
   const previous = usePreferences.getState();
   usePreferences.setState({ instrument: "chromatic" });
   let background!: () => void;
-  const subscription = jest.spyOn(AppState, "addEventListener")
+  const subscription = jest
+    .spyOn(AppState, "addEventListener")
     .mockImplementation((_event, listener) => {
       background = () => listener("background");
       return { remove: jest.fn() };
     });
-  const play = jest.spyOn(guitarAudio, "playGuitar").mockResolvedValue(undefined);
+  const play = jest
+    .spyOn(guitarAudio, "playGuitar")
+    .mockResolvedValue(undefined);
   try {
     await act(async () => {
       screen = Renderer.create(<Tuner active />);
@@ -1271,6 +1315,15 @@ test.each(["guitar", "chromatic"] as const)(
       const playsBeforeExit = play.mock.calls.length;
       await act(async () => screen.update(<Tuner active={false} />));
       expect(second.aborted).toBe(true);
+      if (instrument === "guitar") {
+        expect(performanceAudio.stopGuitarString).toHaveBeenCalledTimes(1);
+        expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(
+          play.mock.calls.at(-1)![3]!.string
+        );
+        expect(performanceAudio.stopPlayback).not.toHaveBeenCalled();
+      } else {
+        expect(performanceAudio.stopPlayback).toHaveBeenCalledTimes(2);
+      }
       await act(async () => queuedPress());
       await act(async () => screen.update(<Tuner active />));
       await act(async () => queuedPress());

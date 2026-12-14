@@ -180,6 +180,11 @@
   "close": "Cerrar",
   "SettingsSubtitle": "Haz de FreeTune tu propio",
   "SettingsPersonal": "Tu aplicación móvil",
+  "GuitarHaptics": "Respuesta háptica",
+  "GuitarFeel": "Sensación al tocar",
+  "GuitarHapticStrength": "Intensidad de vibración",
+  "GuitarTension": "Tensión de las cuerdas",
+  "GuitarSensitivity": "Sensibilidad de las cuerdas",
   "SettingsHelp": "Ayuda & información",
   "SettingsLanguageHint": "Elige tu idioma de interfaz",
   "SettingsBackupHint": "Guardar o restaurar canciones",
@@ -450,7 +455,7 @@
       "steps": [
         "Abre Reproducir y pulsa un acorde. Pulsa una cuerda para tocar una sola nota o desliza el dedo por varias cuerdas para hacer un trazo, funciona en ambas direcciones y con varios dedos.",
         "Pulsa + para añadir un acorde a la secuencia, o mantén pulsado un acorde para eliminarlo.",
-        "Abre Pattern, establece BPM y toca un ritmo o una celda & para asignar un cambio de acorde. Un punto continúa el acorde anterior. Pulsa Play para repetir el patrón mientras tocas las cuerdas tú mismo.",
+        "Desliza el control de BPM para cambiar el tempo o tócalo para introducir un valor. Toca 4/4 para elegir el compás. La reproducción repite la progresión de acordes y el icono del metrónomo activa o desactiva el clic.",
         "El botón del metrónomo funciona por sí solo. Cuando está habilitado, Play lo inicia con el patrón; Pause detiene ambos y recuerda su elección. El botón de digitación elige una forma de acorde. Tocar otro acorde cambia inmediatamente sin restablecer el pulso.",
         "Pulsa Tabs para abrir el editor de tablaturas y mantén pulsado un compás para copiarlo, cortarlo o eliminarlo. El botón de tres puntos en Reproducir abre el patrón; el icono del metrónomo cambia el pulso."
       ],

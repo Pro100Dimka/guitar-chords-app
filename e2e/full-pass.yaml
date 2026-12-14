@@ -48,8 +48,14 @@ name: FreeTune full application journey
 - tapOn: "Shape"
 - tapOn:
     id: sheet-close
-- tapOn: "Faster"
-- tapOn: "Slower"
+- tapOn:
+    id: play-tempo-wheel
+- tapOn: "Tempo, BPM"
+- eraseText: 3
+- inputText: "104"
+- tapOn:
+    id: sheet-close
+- assertVisible: "104 BPM.*"
 - tapOn: "Metronome"
 - tapOn: "Metronome"
 - tapOn: "Auto chords"
@@ -110,9 +116,8 @@ name: FreeTune full application journey
 - tapOn: "Collapse editor"
 - tapOn: "Save Song"
 - extendedWaitUntil:
-    visible: "Element saved"
+    visible: "Play accompaniment"
     timeout: 15000
-- tapOn: "OK"
 - assertVisible: "${AUDIT_TITLE}"
 - tapOn: "Add to favorites"
 - assertVisible: "Remove from favorites"
@@ -126,7 +131,7 @@ name: FreeTune full application journey
     visible: "Stop and save recording"
     timeout: 15000
 - extendedWaitUntil:
-    visible: "0:01"
+    visible: "0:(0[1-9]|[1-5][0-9])"
     timeout: 10000
 - tapOn: "Stop and save recording"
 - extendedWaitUntil:
@@ -149,9 +154,8 @@ name: FreeTune full application journey
 - hideKeyboard
 - tapOn: "Save Song"
 - extendedWaitUntil:
-    visible: "Element changed"
+    visible: "Play accompaniment"
     timeout: 15000
-- tapOn: "OK"
 - assertVisible: "${AUDIT_TITLE} Revised"
 - tapOn: "Back"
 - tapOn: "Library filters"

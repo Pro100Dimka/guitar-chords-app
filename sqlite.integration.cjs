@@ -611,9 +611,18 @@ async function main() {
   const draftChunks=sqlite.prepare("SELECT key,value FROM settings WHERE key GLOB 'tablature-draft:[0-9]*'").all();
   assert.ok(draftChunks.length>1,"A full composition is persisted across bounded chunks");
   assert.ok(draftChunks.every(row=>row.value.length<=65536&&!/[\uD800-\uDBFF]$/.test(row.value)));
-  failure="INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)";
-  await assert.rejects(drafts.writeTablatureDraft(draft),/Injected failure/);
-  failure=undefined;
+  sqlite.exec(`
+    CREATE TEMP TRIGGER fail_draft_chunk BEFORE INSERT ON settings
+    WHEN NEW.key = 'tablature-draft:0'
+    BEGIN
+      SELECT RAISE(ABORT, 'Injected failure: draft chunk');
+    END;
+  `);
+  try {
+    await assert.rejects(drafts.writeTablatureDraft(draft), /Injected failure/);
+  } finally {
+    sqlite.exec("DROP TRIGGER fail_draft_chunk");
+  }
   assert.equal(JSON.stringify(await drafts.readTablatureDraft()),JSON.stringify(largeDraft),"Failed autosave keeps the previous complete recoverable draft");
   failure="END;";
   await assert.rejects(drafts.writeTablatureDraft(null),/Injected failure/);

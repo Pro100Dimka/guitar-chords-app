@@ -180,6 +180,11 @@
   "close": "Chiudi",
   "SettingsSubtitle": "Fai il tuo FreeTune",
   "SettingsPersonal": "La tua app",
+  "GuitarHaptics": "Feedback aptico",
+  "GuitarFeel": "Sensazione al tocco",
+  "GuitarHapticStrength": "Intensità della vibrazione",
+  "GuitarTension": "Tensione delle corde",
+  "GuitarSensitivity": "Sensibilità delle corde",
   "SettingsHelp": "Aiuto & informazioni",
   "SettingsLanguageHint": "Scegli la lingua dell'interfaccia",
   "SettingsBackupHint": "Salvare o ripristinare i brani",
@@ -450,7 +455,7 @@
       "steps": [
         "Apri Riproduci e tocca un accordo. Tocca una corda per suonare una singola nota o scorri su più corde per suonare una strofa: funziona in entrambe le direzioni e con più dita.",
         "Tocca + per aggiungere un accordo alla sequenza. Tieni premuto un accordo per rimuoverlo.",
-        "Apri Pattern, imposta BPM e tocca una battuta o un & per assegnare un cambio di accordo. Un punto continua l'accordo precedente.Premi Play per ripetere il pattern mentre suoni le corde tu stesso.",
+        "Scorri sul controllo BPM per cambiare il tempo o toccalo per inserire un valore. Tocca 4/4 per scegliere la misura. La riproduzione ripete la progressione di accordi e l’icona del metronomo attiva o disattiva il clic.",
         "Il pulsante del metronomo funziona da solo. Quando è abilitato, Play lo avvia con il pattern; Pause ferma entrambi e ricorda la tua scelta. Il pulsante di diteggiatura sceglie una forma di accordo. Toccando un altro accordo cambia immediatamente senza reimpostare l'impulso.",
         "Tieni premuto un metro per copiarlo, tagliarlo o eliminarlo. Il pulsante a tre puntini in Riproduci apre il pattern; l'icona del metronomo cambia la frequenza cardiaca."
       ],

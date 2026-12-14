@@ -35,6 +35,9 @@ jest.mock("../src/components/database/crud", () => ({
 }));
 jest.mock("../src/locales", () => ({ t: String }));
 jest.mock("../src/screens/library/library-item", () => () => null);
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mockNavigate }),
@@ -52,6 +55,31 @@ const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
   title: `Song ${id}`
 }));
+
+test("library search uses a short hint and keeps its descriptive accessibility label", async () => {
+  const setFilters = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SearchBar
+        setFilters={setFilters}
+        onAdd={jest.fn()}
+        onFilter={jest.fn()}
+        filtered={false}
+      />
+    );
+  });
+  try {
+    const search = screen.root.findByType(TextInput);
+    expect(search.props.placeholder).toBe("Search");
+    expect(search.props.accessibilityLabel).toBe("SearchSongs");
+    await act(async () => {
+      search.props.onSubmitEditing({ nativeEvent: { text: "  Muse  " } });
+    });
+    expect(setFilters).toHaveBeenLastCalledWith("Muse");
+  } finally {
+    await act(async () => screen.unmount());
+  }
+});
 
 test("library rows request image decoding sized for the cover", async () => {
   const { default: LibraryItem } = jest.requireActual(

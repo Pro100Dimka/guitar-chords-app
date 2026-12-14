@@ -11,7 +11,7 @@ import {
   RoundedRect,
   Skia,
   Text,
-  useFont,
+  useTypeface,
   interpolateColors,
   usePathValue,
   vec
@@ -89,10 +89,17 @@ const CurrentNote: FC<{
     (availableHeight ?? Infinity) / 1000
   );
   const family = face ? fontFamilies.Manrope : fontFamilies.Roboto;
-  const noteFont = useFont(family[0], 234);
-  const octaveFont = useFont(family[0], 112);
+  const typeface = useTypeface(family[0]);
+  const [noteFont, octaveFont] = useMemo(
+    () =>
+      typeface ? [Skia.Font(typeface, 234), Skia.Font(typeface, 112)] : [],
+    [typeface]
+  );
   const frequencySize = contentScale > 0 ? Math.max(59, 11 / contentScale) : 59;
-  const frequencyFont = useFont(family[0], frequencySize);
+  const frequencyFont = useMemo(
+    () => (typeface ? Skia.Font(typeface, frequencySize) : null),
+    [typeface, frequencySize]
+  );
   useEffect(() => {
     if (noteFont && octaveFont && frequencyFont) onReady?.();
   }, [noteFont, octaveFont, frequencyFont, onReady]);

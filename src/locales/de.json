@@ -180,6 +180,11 @@
   "close": "Schließen",
   "SettingsSubtitle": "Machen Sie FreeTune zu Ihrem eigenen",
   "SettingsPersonal": "Ihre App finden",
+  "GuitarHaptics": "Haptisches Feedback",
+  "GuitarFeel": "Spielgefühl",
+  "GuitarHapticStrength": "Vibrationsstärke",
+  "GuitarTension": "Saitenspannung",
+  "GuitarSensitivity": "Saitenempfindlichkeit",
   "SettingsHelp": "Hilfe & Informationen",
   "SettingsLanguageHint": "Wählen Sie Ihre Oberflächensprache",
   "SettingsBackupHint": "Speichern oder Wiederherstellen Ihrer Songs",
@@ -450,7 +455,7 @@
       "steps": [
         "Öffne die Wiedergabe-App und tippe auf einen Akkord. Tippe für eine einzelne Note auf eine Saite oder wische über mehrere Saiten, um ein Streich zu spielen.",
         "Tippen Sie auf +, um einen Akkord zur Sequenz hinzuzufügen. Halten Sie einen Akkord gedrückt, um ihn zu entfernen.",
-        "Öffne Pattern, setze BPM und tippe auf einen Beat oder eine &-Zeile, um einen Akkordwechsel zuzuweisen. Ein Punkt setzt den vorherigen Akkord fort. Drücke Play, um das Pattern zu loopen, während du selbst die Saiten spielst.",
+        "Wische über den BPM-Regler, um das Tempo zu ändern, oder tippe darauf, um einen Wert einzugeben. Tippe auf 4/4, um die Taktart zu wählen. Die Wiedergabe wiederholt die Akkordfolge. Das Metronomsymbol schaltet den Klick ein oder aus.",
         "Die Metronom-Taste funktioniert selbstständig. Wenn sie aktiviert ist, startet Play mit dem Muster; Pause stoppt beide und merkt sich Ihre Wahl. Die Fingersatztaste wählt eine Akkordform aus. Durch Tippen auf einen anderen Akkord wird diese sofort geändert, ohne den Puls zurückzusetzen.",
         "Tippen Sie auf Tabs, um den Tabulatur-Editor zu öffnen. Halten Sie einen Takt gedrückt, um ihn zu kopieren, auszuschneiden oder zu löschen. Die Dreipunkttaste in Play öffnet das Muster; das Metronomsymbol schaltet den Puls ein und aus."
       ],

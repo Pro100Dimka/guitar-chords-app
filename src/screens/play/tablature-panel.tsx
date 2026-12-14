@@ -18,9 +18,11 @@ import React, {
   useState
 } from "react";
 import {
+  ActivityIndicator,
   Animated,
   VirtualizedList,
   type GestureResponderEvent,
+  type ViewToken,
   Modal,
   Pressable,
   StyleSheet,
@@ -129,6 +131,8 @@ const stringNames = ["E", "A", "D", "G", "B", "e"];
 const stringOrder = [5, 4, 3, 2, 1, 0];
 const meterChoices = TAB_METERS;
 const editorPaperInset = 8;
+const editorInitialRows = 4;
+const editorViewability = { viewAreaCoveragePercentThreshold: 25 };
 const scoreModes = [
   { key: "combined", label: "TabViewCombined", icon: "view-agenda-outline" },
   { key: "tabs", label: "TabViewTabs", icon: "format-list-numbered" },
@@ -1228,6 +1232,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const editable = !!onCell && !readOnly;
   const NoteTarget = readOnly && !onSeek ? View : Pressable;
   const selectedTick = selected?.tick ?? selectedRest;
+  const rowNotes = useMemo(
+    () => staffNotes(tab.notes, start, staffEnd),
+    [tab.notes, start, staffEnd]
+  );
   const { eventTimes, notes, rests } = useMemo(() => {
     const times = new Set<number>();
     const entries = new Map<
@@ -1235,17 +1243,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
       { note: TabNote; end: number; position: number }
     >();
     const nextByString = new Map<number, number>();
-    const visitedBeforeRow = new Set<number>();
-    for (
-      let index = tabEventOffset(tab.notes, staffEnd) - 1;
-      index >= 0;
-      index--
-    ) {
-      const note = tab.notes[index];
-      if (note.tick < start) {
-        if (visitedBeforeRow.has(note.string)) continue;
-        visitedBeforeRow.add(note.string);
-      }
+    for (let index = rowNotes.length - 1; index >= 0; index--) {
+      const note = rowNotes[index];
       const end = Math.min(
         note.tick + tabNoteDuration(note),
         nextByString.get(note.string) ?? Number.POSITIVE_INFINITY
@@ -1264,11 +1263,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
         });
         position = next;
       }
-      if (visitedBeforeRow.size === 6) break;
     }
     const pauses = new Map<number, TabRest>();
-    for (const rest of tab.rests ?? []) {
-      if (rest.tick >= staffEnd || rest.tick + rest.duration <= start) continue;
+    for (const rest of staffRests(tab.rests, start, staffEnd) ?? []) {
       const position = Math.max(start, rest.tick);
       times.add(position);
       pauses.set(position, rest);
@@ -1278,7 +1275,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       notes: entries,
       rests: pauses
     };
-  }, [tab, start, staffEnd]);
+  }, [rowNotes, tab, start, staffEnd]);
   const columns = useMemo(() => {
     const times = new Set([start]);
     for (let index = bar; barStart(tab, index) < staffEnd; index++) {
@@ -1297,7 +1294,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     }
     eventTimes.forEach((tick) => times.add(tick));
     if (editable) {
-      tab.notes.forEach((note) => {
+      rowNotes.forEach((note) => {
         const release = dottedNoteEnd(note);
         if (release !== undefined && release >= start && release < staffEnd)
           times.add(release);
@@ -1320,7 +1317,17 @@ const TablatureStaff = React.memo(function TablatureStaff({
     )
       times.add(selectedTick);
     return [...times].sort((a, b) => a - b);
-  }, [eventTimes, bar, start, tab, editable, grid, selectedTick, staffEnd]);
+  }, [
+    eventTimes,
+    bar,
+    start,
+    tab,
+    editable,
+    grid,
+    rowNotes,
+    selectedTick,
+    staffEnd
+  ]);
   const prefixWidth = bar === 0 && !compact && !reading ? 64 : 0;
   const fifths = tab.keySignature?.fifths ?? 0;
   const keySteps = (
@@ -1411,7 +1418,6 @@ const TablatureStaff = React.memo(function TablatureStaff({
     rowHeight
   ]);
   const effectRuns = useMemo(() => {
-    const rowNotes = staffNotes(tab.notes, start, staffEnd);
     return lineTechniques
       .map((technique) => {
         const spans: Array<{ start: number; end: number }> = [];
@@ -1434,7 +1440,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
         return { technique, spans };
       })
       .filter(({ spans }) => spans.length);
-  }, [tab.notes, start, staffEnd]);
+  }, [rowNotes, start, staffEnd]);
   const effectHeight = notesOnly || plainPreview ? 0 : effectRuns.length * 16;
   const systemLayout = useMemo(
     () => tablatureSystemLayout(tab, bar, barCount, readingScale),
@@ -1447,9 +1453,13 @@ const TablatureStaff = React.memo(function TablatureStaff({
       : 0;
   const chordNames = useMemo(() => {
     const names = new Map<number, string>();
-    for (const { tick, name } of tab.chords ?? []) {
-      if (tick >= staffEnd) break;
-      if (tick >= start) names.set(tick, name);
+    if (tab.chords) {
+      const first = tabEventOffset(tab.chords, start);
+      const end = tabEventOffset(tab.chords, staffEnd);
+      for (let i = first; i < end; i++) {
+        const { tick, name } = tab.chords[i];
+        names.set(tick, name);
+      }
     }
     return names;
   }, [tab.chords, start, staffEnd]);
@@ -2894,6 +2904,26 @@ export function TablaturePanel({
     left: 12
   });
   const editorList = useRef<VirtualizedList<StaffRow>>(null);
+  const [editorListStart, setEditorListStart] = useState(0);
+  const editorWindowStart = useRef(0);
+  const pendingWindowAlignment = useRef<number | null>(null);
+  const editorLayoutFrame = useRef<number | undefined>(undefined);
+  const cancelWindowAlignment = useCallback(() => {
+    pendingWindowAlignment.current = null;
+    if (editorLayoutFrame.current !== undefined)
+      cancelAnimationFrame(editorLayoutFrame.current);
+    editorLayoutFrame.current = undefined;
+  }, []);
+  useEffect(() => cancelWindowAlignment, [cancelWindowAlignment]);
+  const openEditorWindow = useCallback(
+    (index: number) => {
+      cancelWindowAlignment();
+      editorWindowStart.current = index;
+      pendingWindowAlignment.current = index > 0 ? index : null;
+      setEditorListStart(index);
+    },
+    [cancelWindowAlignment]
+  );
   const getEditorList = useCallback(() => editorList.current, []);
   const getEditorRowCount = useCallback(() => {
     const listProps = editorList.current?.props;
@@ -2904,7 +2934,65 @@ export function TablaturePanel({
     cancel: cancelRowJump,
     onScrollToIndexFailed
   } = useListJump(getEditorList, getEditorRowCount);
+  const stopAlignmentAtVisibleRow = useCallback(
+    ({ viewableItems }: { viewableItems: ViewToken[] }) => {
+      const target = pendingWindowAlignment.current;
+      if (
+        target === null ||
+        !viewableItems.some((item) => item.index === target && item.isViewable)
+      )
+        return;
+      cancelWindowAlignment();
+      cancelRowJump();
+    },
+    [cancelWindowAlignment, cancelRowJump]
+  );
+  const alignEditorWindow = () => {
+    const index = pendingWindowAlignment.current;
+    if (index === null || editorLayoutFrame.current !== undefined) return;
+    const list = editorList.current;
+    // A distant initial index can be laid out before its leading spacer.
+    // Retry against the mounted list after native content layout updates.
+    editorLayoutFrame.current = requestAnimationFrame(() => {
+      editorLayoutFrame.current = undefined;
+      if (
+        pendingWindowAlignment.current !== index ||
+        editorList.current !== list
+      )
+        return;
+      jumpToRow({ index, animated: false, viewPosition: 0.25 });
+    });
+  };
+  const handleEditorJumpFailure = (failure: {
+    index: number;
+    highestMeasuredFrameIndex: number;
+    averageItemLength: number;
+  }) => {
+    const { index, highestMeasuredFrameIndex } = failure;
+    // The native list clamps the tail spacer to measured rows. Render a new
+    // window at a distant target instead of scrolling to that spacer repeatedly.
+    if (
+      index - highestMeasuredFrameIndex > editorInitialRows &&
+      index !== editorListStart &&
+      index < getEditorRowCount()
+    ) {
+      cancelRowJump();
+      openEditorWindow(index);
+      return;
+    }
+    onScrollToIndexFailed(failure);
+  };
   const manualScrollUntil = useRef(0);
+  const [resumeScrollAt, setResumeScrollAt] = useState(0);
+  const beginManualScroll = () => {
+    manualScrollUntil.current = Infinity;
+    setResumeScrollAt(0);
+  };
+  const endManualScroll = () => {
+    const deadline = Date.now() + 1500;
+    manualScrollUntil.current = deadline;
+    setResumeScrollAt(deadline);
+  };
   const [recentFrets, setRecentFrets] = useState<number[]>([]);
   const [meterChoice, setMeterChoice] = useState<[number, 2 | 4 | 8]>([
     tab.beatsPerBar,
@@ -2913,10 +3001,11 @@ export function TablaturePanel({
   const [meterError, setMeterError] = useState<string | null>(null);
   const [keypadExpanded, setKeypadExpanded] = useState(false);
   const [keypadMode, setKeypadMode] = useState<TablatureKeypadMode>("frets");
-  const [keypadHeight, setKeypadHeight] = useState(0);
+  const [entryWorkspaceHeight, setEntryWorkspaceHeight] = useState(0);
+  const sideBySideKeypad = keypadExpanded && width > height && height < 480;
+  const editorWidth = sideBySideKeypad ? width * 0.56 - 16 : width;
   const [pitchOctave, setPitchOctave] = useState(4);
   const [pitchAlter, setPitchAlter] = useState<TabAccidental>("natural");
-  const keypadBottomInset = keypadExpanded ? keypadHeight + 8 : 12;
   const fretInput = useRef<{
     string: number;
     tick: number;
@@ -3097,6 +3186,7 @@ export function TablaturePanel({
     setEditError(null);
   };
   const closeEditor = () => {
+    openEditorWindow(0);
     setTrackMenuOpen(false);
     setBarRangeAnchor(null);
     setKeypadExpanded(false);
@@ -3681,16 +3771,34 @@ export function TablaturePanel({
         cached.part = part;
         return cached.rows;
       }
-      const rows = indexStaffRows(part, width, grid, length);
+      const rows = indexStaffRows(part, editorWidth, grid, length);
       rowsByTrack.set(index, { part, rows });
       return rows;
     };
-  }, [width, grid, length]);
+  }, [editorWidth, grid, length]);
   const editorRows = full ? rowsForTrack(trackIndex, tab) : null;
   const followRow = useTablaturePosition(transport, (tick) => {
     const at = moving ? tick : position;
     return editorRows?.atTick(at) ?? -1;
   });
+  const waitingToFollow = moving && resumeScrollAt !== 0;
+  useEffect(() => {
+    if (!full) {
+      manualScrollUntil.current = 0;
+      setResumeScrollAt(0);
+      return;
+    }
+    if (!waitingToFollow) return;
+    const timeout = setTimeout(
+      () => {
+        if (manualScrollUntil.current !== resumeScrollAt) return;
+        manualScrollUntil.current = 0;
+        setResumeScrollAt(0);
+      },
+      Math.max(0, resumeScrollAt - Date.now())
+    );
+    return () => clearTimeout(timeout);
+  }, [full, resumeScrollAt, waitingToFollow]);
   useEffect(() => {
     // Scrolling every playback frame keeps the virtualized list rescheduling
     // cell updates even while the playhead remains on the same staff.
@@ -3698,8 +3806,14 @@ export function TablaturePanel({
       full &&
       followRow >= 0 &&
       manualScrollUntil.current !== Infinity &&
-      (!moving || Date.now() >= manualScrollUntil.current)
+      !waitingToFollow
     ) {
+      if (pendingWindowAlignment.current !== followRow) cancelWindowAlignment();
+      if (editorWindowStart.current - followRow > editorInitialRows) {
+        cancelRowJump();
+        openEditorWindow(followRow);
+        return;
+      }
       jumpToRow({
         index: followRow,
         animated: false,
@@ -3711,13 +3825,16 @@ export function TablaturePanel({
     full,
     followRow,
     trackIndex,
-    width,
+    editorWidth,
     height,
     grid,
     scoreMode,
     moving,
+    waitingToFollow,
     jumpToRow,
-    cancelRowJump
+    cancelRowJump,
+    cancelWindowAlignment,
+    openEditorWindow
   ]);
   const playback = (
     <Action
@@ -4103,7 +4220,11 @@ export function TablaturePanel({
         max={200}
         unit="BPM"
         disabled={readOnly}
-        onChange={(tempo) => apply({ tab: { ...tab, tempo } })}
+        onChange={(tempo) => {
+          const tick =
+            transport.positionSource?.getSnapshot() ?? transport.tick;
+          if (apply({ tab: { ...tab, tempo } })) transport.seek(tick);
+        }}
       />
     </View>
   );
@@ -4557,6 +4678,24 @@ export function TablaturePanel({
                 />
               </View>
             </View>
+            {exporting && (
+              <View style={styles.exportStatus}>
+                <ActivityIndicator size="small" color={palette.glass.accent} />
+                <Text
+                  testID="tab-export-status"
+                  accessibilityLiveRegion="polite"
+                  style={styles.exportStatusText}
+                >
+                  {t("FileLoading")}
+                </Text>
+                <Action
+                  glass
+                  compact
+                  label={t("Cancel")}
+                  onPress={() => exportInFlight.current?.abort()}
+                />
+              </View>
+            )}
             {exportError && (
               <Text
                 testID="tab-export-error"
@@ -4850,52 +4989,66 @@ export function TablaturePanel({
                 </View>
               </>
             )}
-            <TablatureFretboard
-              notes={fingeringNotes}
-              selectedString={selection?.string}
-              tuning={tab.tuning}
-              playingTab={status === "playing" ? tab : undefined}
-              positionSource={
-                status === "playing" ? transport.positionSource : undefined
+            <View style={sideBySideKeypad && styles.hiddenFretboard}>
+              <TablatureFretboard
+                notes={fingeringNotes}
+                selectedString={selection?.string}
+                tuning={tab.tuning}
+                playingTab={status === "playing" ? tab : undefined}
+                positionSource={
+                  status === "playing" ? transport.positionSource : undefined
+                }
+                tick={
+                  status === "playing" && !transport.positionSource
+                    ? transport.tick
+                    : 0
+                }
+              />
+            </View>
+            <View
+              style={[
+                styles.entryWorkspace,
+                sideBySideKeypad && styles.sideBySideWorkspace
+              ]}
+              onLayout={({ nativeEvent }) =>
+                setEntryWorkspaceHeight(nativeEvent.layout.height)
               }
-              tick={
-                status === "playing" && !transport.positionSource
-                  ? transport.tick
-                  : 0
-              }
-            />
-            <View style={styles.entryWorkspace}>
+            >
               <VirtualizedList<StaffRow>
+                key={editorListStart}
                 ref={editorList}
+                initialScrollIndex={
+                  editorRows?.count
+                    ? Math.min(editorListStart, editorRows.count - 1)
+                    : undefined
+                }
                 style={styles.workspace}
-                contentContainerStyle={[
-                  styles.workspaceContent,
-                  { paddingBottom: keypadBottomInset }
-                ]}
+                contentContainerStyle={styles.workspaceContent}
                 keyboardShouldPersistTaps="handled"
                 data={editorRows}
                 getItemCount={(rows) => rows?.count ?? 0}
                 getItem={(rows, index) => rows.get(index)}
                 keyExtractor={(row) => `${row.bar}:${row.start}`}
-                initialNumToRender={4}
+                initialNumToRender={editorInitialRows}
                 windowSize={5}
                 maxToRenderPerBatch={4}
+                onContentSizeChange={alignEditorWindow}
+                viewabilityConfig={editorViewability}
+                onViewableItemsChanged={stopAlignmentAtVisibleRow}
                 onScrollBeginDrag={() => {
+                  cancelWindowAlignment();
                   cancelRowJump();
-                  manualScrollUntil.current = Infinity;
+                  beginManualScroll();
                 }}
-                onScrollEndDrag={() => {
-                  manualScrollUntil.current = Date.now() + 1500;
-                }}
+                onScrollEndDrag={endManualScroll}
                 onMomentumScrollBegin={() => {
                   if (Date.now() < manualScrollUntil.current)
-                    manualScrollUntil.current = Infinity;
+                    beginManualScroll();
                 }}
                 onMomentumScrollEnd={() => {
-                  if (manualScrollUntil.current === Infinity)
-                    manualScrollUntil.current = Date.now() + 1500;
+                  if (manualScrollUntil.current === Infinity) endManualScroll();
                 }}
-                onScrollToIndexFailed={onScrollToIndexFailed}
+                onScrollToIndexFailed={handleEditorJumpFailure}
                 ListHeaderComponent={
                   transport.error ? (
                     <Text style={styles.error}>{t(transport.error)}</Text>
@@ -4912,7 +5065,7 @@ export function TablaturePanel({
                   <TablatureBar
                     tab={tab}
                     scoreBars={bars}
-                    initialWidth={width - 2 * editorPaperInset}
+                    initialWidth={editorWidth - 2 * editorPaperInset}
                     bar={item.bar}
                     barCount={measureCount(tab, item.end) - item.bar}
                     fromTick={item.start}
@@ -5023,9 +5176,8 @@ export function TablaturePanel({
                   setEditError(null);
                   setKeypadMode(mode);
                 }}
-                onLayout={({ nativeEvent }) =>
-                  setKeypadHeight(nativeEvent.layout.height)
-                }
+                workspaceHeight={entryWorkspaceHeight}
+                sideBySide={sideBySideKeypad}
                 onToggle={() => {
                   fretInput.current = null;
                   setKeypadExpanded(false);
@@ -5074,7 +5226,11 @@ export function TablaturePanel({
                   onPress={() => {
                     cancelPreview();
                     transport.rewind();
-                    setPage(barAt(tab, range?.start ?? 0));
+                    const tick = range?.start ?? 0;
+                    fretInput.current = null;
+                    setSelection({ ...cursor, tick });
+                    setRestSelection(null);
+                    setPage(barAt(tab, tick));
                   }}
                 />
                 {playback}
@@ -5472,6 +5628,8 @@ const styles = StyleSheet.create({
   workspace: { flex: 1 },
   noteSymbol: { color: palette.glass.accent, fontSize: 9, lineHeight: 11 },
   entryWorkspace: { flex: 1 },
+  sideBySideWorkspace: { flexDirection: "row" },
+  hiddenFretboard: { display: "none" },
   floatingContext: {
     position: "absolute",
     zIndex: 30,
@@ -5650,6 +5808,13 @@ const styles = StyleSheet.create({
     gap: 4
   },
   caption: { color: palette.glass.muted, fontSize: 12 },
+  exportStatus: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 8
+  },
+  exportStatusText: { flex: 1, color: palette.glass.ink, fontSize: 13 },
   details: { paddingVertical: 5 },
   empty: { color: palette.glass.muted, fontSize: 13, paddingVertical: 12 },
   error: { color: palette.gold.rimLight, fontSize: 13, marginVertical: 6 }

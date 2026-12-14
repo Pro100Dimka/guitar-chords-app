@@ -42,13 +42,17 @@ const RequireMicAccess: FC = () => {
     let mounted = true;
     let pending = false;
     let queued = false;
+    let foreground = AppState.currentState === "active";
+    let requested = false;
     setCanRecord(false);
-    const refreshPermission = async (request: boolean) => {
+    const refreshPermission = async () => {
       if (pending) {
         queued = true;
         return;
       }
       pending = true;
+      const request = isFocused && foreground && !requested;
+      if (request) requested = true;
       try {
         const granted = await checkMicPermission(request);
         if (mounted && !queued) {
@@ -65,16 +69,17 @@ const RequireMicAccess: FC = () => {
         pending = false;
         if (mounted && queued) {
           queued = false;
-          void refreshPermission(false);
+          void refreshPermission();
         }
       }
     };
-    void refreshPermission(isFocused && AppState.currentState === "active");
+    void refreshPermission();
     const subscription = AppState.addEventListener("change", (state) => {
+      foreground = state === "active";
       setAppState(state);
       setCanRecord(false);
-      if (state === "active") {
-        void refreshPermission(false);
+      if (foreground) {
+        void refreshPermission();
       }
     });
     return () => {
@@ -101,7 +106,7 @@ const RequireMicAccess: FC = () => {
     </View>
   ) : (
     <Tuner
-      visible={isFocused && appState === "active"}
+      visible={isFocused}
       active={isFocused && appState === "active" && canRecord}
     />
   );

@@ -180,6 +180,11 @@
   "close": "Kapat",
   "SettingsSubtitle": "FreeTune'yi kendin yap",
   "SettingsPersonal": "Uygulaman",
+  "GuitarHaptics": "Dokunsal geri bildirim",
+  "GuitarFeel": "Çalma hissi",
+  "GuitarHapticStrength": "Titreşim şiddeti",
+  "GuitarTension": "Tel gerginliği",
+  "GuitarSensitivity": "Tel hassasiyeti",
   "SettingsHelp": "Yardım ve bilgi",
   "SettingsLanguageHint": "Arayüz dilinizi seçin",
   "SettingsBackupHint": "Şarkılarını kaydet veya geri getir",
@@ -450,7 +455,7 @@
       "steps": [
         "Çalma'yı aç ve bir akorda dokun. Tek bir nota için bir sicim üzerine dokun veya bir tırnak için birkaç sicim üzerinde kaydır. Her iki yönde ve çoklu parmaklar çalışmaktadır.",
         "Dizime bir akord eklemek için + tuşuna basın. Bir akordu kaldırmak için onu tut.",
-        "Aç Motif, BPM' yi seçin ve bir akord değişimi tanımlamak için bir ritme veya & hücreye dokunun. Bir nokta önceki akordu devam ettirir. Sinyaller kendin çaldığında örgü döndürmek için Çalış' a basın.",
+        "Tempoyu değiştirmek için BPM denetimini kaydırın veya bir değer girmek için dokunun. Ölçü işaretini seçmek için 4/4’e dokunun. Çalma düğmesi akor dizisini döngüye alır, metronom simgesi tıklama sesini açıp kapatır.",
         "Metronom düğmesi kendi başına çalışır. Etkinleştirildiğinde, Çalış onu motifle başlatır; Durdur her ikisini de durdurur ve seçiminizi hatırlar. Parmaklama düğmesi bir akord şekli seçer. Başka bir akorda dokunmak onu hemen değiştirir.",
         "Tablatür editörünü açmak için Tab'lara basın. Bir bar'ı kopyalamak, kesmek veya silmek için tutarak tutun. Play'deki üç noktalı düğme deseni açar; metronom simgesi pulsu değiştirir."
       ],

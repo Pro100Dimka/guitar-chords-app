@@ -843,7 +843,12 @@ export function SongTools({
             style={[styles.segment, tab === key && styles.segmentSelected]}
             onPress={() => setTab(key)}
           >
-            <Text style={[styles.segmentText, tab === key && styles.goldText]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={[styles.segmentText, tab === key && styles.goldText]}
+            >
               {t(
                 { reading: "Reading", rhythm: "SongAccompanimentSettings" }[key]
               )}
@@ -882,7 +887,12 @@ export function SongTools({
               onPress={() => onChange({ accompaniment: mode })}
               style={[styles.segment, selected && styles.segmentSelected]}
             >
-              <Text style={[styles.segmentText, selected && styles.goldText]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.segmentText, selected && styles.goldText]}
+              >
                 {t(label)}
               </Text>
             </Pressable>
@@ -1164,7 +1174,10 @@ export function SongPlayback({
   onStopped: () => void;
   onTabPlayback?: (source: PositionSource | undefined) => void;
 }) {
-  const score = value.accompaniment === "pattern" ? undefined : value.tablature;
+  const score =
+    value.accompaniment === "pattern" || !tablatureNoteCount(value.tablature)
+      ? undefined
+      : value.tablature;
   const cursor = useMemo(
     () =>
       score?.chords?.length
@@ -1802,7 +1815,11 @@ function RhythmPlayer({
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
     function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
-    window.stopPlayer=stop;
+    window.stopPlayer=()=>{
+      stop();
+      if(!${nativePreview}&&context&&context.state!=='closed')
+        context.suspend().catch(()=>{});
+    };
     const createAcousticPlayer=${acousticEngine};
     function tickTimed(now){
       const secondsPerBeat=60/tempo;
@@ -1930,7 +1947,7 @@ function RhythmPlayer({
       });
     };
     prepareAudio();window.ReactNativeWebView?.postMessage('ready');
-    document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();window.ReactNativeWebView?.postMessage('stopped');}});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden){window.stopPlayer();window.ReactNativeWebView?.postMessage('stopped');}});
     window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});});
   </script></body></html>`,
     [labels, compact, nativePreview, playOnce]

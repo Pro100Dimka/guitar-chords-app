@@ -1,7 +1,6 @@
 import React from "react";
 import {
   Pressable,
-  type LayoutChangeEvent,
   ScrollView,
   StyleSheet,
   useWindowDimensions,
@@ -38,7 +37,8 @@ interface Props {
   mode: TablatureKeypadMode;
   onMode: (mode: TablatureKeypadMode) => void;
   onToggle: () => void;
-  onLayout: (event: LayoutChangeEvent) => void;
+  workspaceHeight: number;
+  sideBySide: boolean;
   disabled: boolean;
   canDelete: boolean;
   onKey: (key: TablatureKeypadKey) => void;
@@ -92,7 +92,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
   mode,
   onMode,
   onToggle,
-  onLayout,
+  workspaceHeight,
+  sideBySide,
   disabled,
   canDelete,
   onKey,
@@ -176,11 +177,14 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
       </Text>
     </Pressable>
   );
-  const panelHeight =
+  const preferredHeight =
     mode !== "frets"
       ? Math.min(520, height * 0.68)
       : Math.min(372, height * 0.55);
-  const marksWidth = Math.max(0, width - 34);
+  const panelHeight = workspaceHeight
+    ? Math.min(preferredHeight, workspaceHeight * 0.65)
+    : preferredHeight;
+  const marksWidth = Math.max(0, (sideBySide ? width * 0.44 : width) - 34);
   const arrowWidth = Math.max(0, (marksWidth - 4 * MARK_KEY_GAP) / 5);
   const marksPerRow = Math.max(
     1,
@@ -287,7 +291,14 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
     </View>
   );
   return (
-    <View onLayout={onLayout} style={[styles.dock, { maxHeight: panelHeight }]}>
+    <View
+      style={[
+        styles.dock,
+        sideBySide
+          ? [styles.sideDock, { width: width * 0.44 }]
+          : { maxHeight: panelHeight }
+      ]}
+    >
       <ScrollView
         key={mode}
         contentContainerStyle={styles.content}
@@ -535,18 +546,16 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
 });
 const styles = StyleSheet.create({
   dock: {
-    position: "absolute",
-    bottom: 4,
-    left: 8,
-    right: 8,
-    zIndex: 10,
-    elevation: 16,
+    flexShrink: 1,
+    marginHorizontal: 8,
+    marginBottom: 4,
     borderRadius: 18,
     borderWidth: 1,
     borderColor: palette.glass.edge,
     backgroundColor: palette.playPanel.background,
     overflow: "hidden"
   },
+  sideDock: { flexShrink: 0 },
   caption: { fontSize: 11, color: palette.glass.muted, flexShrink: 1 },
   close: {
     width: 44,

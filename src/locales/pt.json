@@ -180,6 +180,11 @@
   "close": "Fechar",
   "SettingsSubtitle": "Faça o seu próprio FreeTune",
   "SettingsPersonal": "O seu app",
+  "GuitarHaptics": "Resposta tátil",
+  "GuitarFeel": "Sensação ao tocar",
+  "GuitarHapticStrength": "Intensidade da vibração",
+  "GuitarTension": "Tensão das cordas",
+  "GuitarSensitivity": "Sensibilidade das cordas",
   "SettingsHelp": "Ajuda & informação",
   "SettingsLanguageHint": "Escolha o seu idioma de interface",
   "SettingsBackupHint": "Salvar ou restaurar suas músicas",
@@ -450,7 +455,7 @@
       "steps": [
         "Abra o Play e toque em um acorde. Toque em uma corda para tocar uma única nota ou passe várias cordas para tocar um tremolo.",
         "Toque em + para adicionar um acorde à sequência. Mantenha pressionado um acorde para removê-lo.",
-        "Abra o Pattern, defina BPM e toque em uma batida ou & cell para atribuir uma mudança de acorde. Um ponto continua o acorde anterior. Pressione Play para repetir o padrão enquanto você toca as cordas.",
+        "Deslize o controle de BPM para mudar o andamento ou toque nele para digitar um valor. Toque em 4/4 para escolher o compasso. A reprodução repete a sequência de acordes e o ícone do metrônomo liga ou desliga o clique.",
         "O botão do metrônomo funciona sozinho. Quando ativado, Play inicia-o com o padrão; Pause pára ambos e lembra sua escolha. O botão de dedilhado escolhe uma forma de acorde. Tocar em outro acorde muda imediatamente sem redefinir o pulso.",
         "Toque em Tabs para abrir o editor de tablatura. Segure um compasso para copiá-lo, recortá-lo ou excluí-lo.O botão de três pontos no Play abre o padrão; o ícone do metrônomo alterna o pulso."
       ],

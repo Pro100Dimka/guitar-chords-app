@@ -338,8 +338,10 @@ export function prepareMetronomeSounds(voice?: MetronomeVoice) {
   }
 }
 
-export function prepareStandaloneDrumLoop(
-  settings: MetronomeSettings,
+export function prepareDrumLoop(
+  settings: Pick<MetronomeSettings, "groove" | "accent"> & {
+    meter: PlaybackMeter;
+  },
   beatMs: number,
   beats: number,
   signal: AbortSignal
@@ -500,8 +502,7 @@ export function startFreePlayMetronome(
     );
   };
   if (settings.vibration) performanceAudio.prepareGuitarHaptics();
-  const audible =
-    settings.volume > 0 || settings.vibration || settings.sound === "drums";
+  const audible = settings.volume > 0 || settings.vibration;
   if (downbeat && audible)
     playMetronomePulse(settings, 0, beats, voice, beatMs, 0, meter);
   if (

@@ -180,6 +180,11 @@
   "close": "Tutup",
   "SettingsSubtitle": "Buat FreeTune sendiri",
   "SettingsPersonal": "Aplikasi anda",
+  "GuitarHaptics": "Maklum balas haptik",
+  "GuitarFeel": "Rasa bermain",
+  "GuitarHapticStrength": "Kekuatan getaran",
+  "GuitarTension": "Ketegangan tali",
+  "GuitarSensitivity": "Kepekaan tali",
   "SettingsHelp": "Bantuan & Maklumat",
   "SettingsLanguageHint": "Pilih bahasa antaramuka anda",
   "SettingsBackupHint": "Simpan atau pulihkan lagu anda",
@@ -450,7 +455,7 @@
       "steps": [
         "Buka Main dan tekan korak. Tekan senar untuk nota tunggal atau sapu beberapa senar untuk strum. Kedua-dua arah dan jari berbilang berfungsi.",
         "Tekan + untuk menambah koir ke dalam rentetan. Tahan koir untuk buangnya.",
-        "Buka Corak, tetapkan BPM dan tekan denyut atau & sel untuk tentukan perubahan kodar. Titik meneruskan kodar sebelumnya. Tekan Main untuk mengulang corak semasa bermain rentetan sendiri.",
+        "Leret kawalan BPM untuk menukar tempo atau ketik untuk memasukkan nilai. Ketik 4/4 untuk memilih tanda masa. Butang main mengulang jujukan kord, manakala ikon metronom menghidupkan atau mematikan bunyi detik.",
         "Butang metronom berfungsi sendiri. Apabila diaktifkan, Main memulakannya dengan corak; Jeda berhenti kedua-duanya dan ingat pilihan anda. Butang jari memilih bentuk korak. Menekan korak lain mengubahnya segera tanpa menetap semula denyut.",
         "Tekan Tab untuk membuka editor tablatur. Pegang bar untuk salin, potong atau padamkannya. Butang tiga titik dalam Main buka corak; ikon metronom togol denyutannya."
       ],
