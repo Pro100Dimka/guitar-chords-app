@@ -48,7 +48,6 @@ import {
   tabEventOffset,
   sortedEmptyPositions,
   tabBeatTicks,
-  tabBarTicks,
   tabNoteDuration,
   tabNoteSymbols,
   roundTabTick,
@@ -4199,7 +4198,9 @@ export function TablaturePanel({
                     size={17}
                     color={palette.glass.accent}
                   />
-                  <Text style={[styles.actionsMenuLabel, styles.trackMenuLabel]}>
+                  <Text
+                    style={[styles.actionsMenuLabel, styles.trackMenuLabel]}
+                  >
                     {trackLabel(index)}
                   </Text>
                   {selected && (
@@ -4211,7 +4212,9 @@ export function TablaturePanel({
                   )}
                 </Pressable>
                 {(["muted", "solo"] as const).map((key) => {
-                  const active = !!(index === 0 ? score[key] : tracks[index - 1]?.[key]);
+                  const active = !!(index === 0
+                    ? score[key]
+                    : tracks[index - 1]?.[key]);
                   return (
                     <Pressable
                       key={key}
