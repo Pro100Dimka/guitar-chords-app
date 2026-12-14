@@ -86,6 +86,7 @@ export function recordedGuitarScore(
     );
   trace?.("sources", {
     packet: raw,
+    decayFragments: mixSources?.decayFragments,
     roles: mixSources
       ? Array.from(mixSources.roles, ([note, role]) => ({ ...note, role }))
       : undefined

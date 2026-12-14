@@ -116,10 +116,10 @@ function matching(
 // Sustained activity can corroborate a pitch, never supply its reattack.
 // The mix must provide that attack independently. Sweep by pitch so a long
 // side sustain does not trigger a quadratic search over the whole recording.
-function heldTones(mix: Note[], view: Note[]) {
+function heldTones(mix: Note[], view: Note[], minimumStrength = 0.65) {
   const pitches = new Map<number, Note[]>();
   for (const n of view) {
-    if (n.noteEvidence < 0.65) continue;
+    if (n.noteEvidence < minimumStrength) continue;
     const row = pitches.get(n.midi) ?? [];
     row.push(n);
     pitches.set(n.midi, row);
@@ -277,6 +277,7 @@ export interface GuitarSourceMap {
   stems: Map<Note, number[]>;
   masks: Map<Note, Evidence>;
   projectedByLateral?: Map<Note, Note>;
+  decayFragments?: { before: Note; fragment: Note; merged: Note }[];
   notes: Note[];
 }
 
@@ -840,6 +841,47 @@ function recoverLateral(
   if (!lateral.length) return;
   const verified = matching(lateral, check);
   const common = matching(lateral, projected);
+  // The two side views are correlated: both may split a decay at another
+  // string's attack. A declining head in both views is usable as a split
+  // only if the primary projection hears an unplucked, continuous tone.
+  const checkTails: Note[] = [];
+  const priorCheck = new Map<number, Note>();
+  for (const n of check) {
+    const before = priorCheck.get(n.midi);
+    if (
+      before &&
+      before.onsetEvidence - n.onsetEvidence >= 0.12 &&
+      Math.abs(before.end - n.start) <= 0.025
+    )
+      checkTails.push(n);
+    priorCheck.set(n.midi, n);
+  }
+  const fragmentedCheck = matching(lateral, checkTails);
+  const heldProjection = heldTones(
+    lateral,
+    map.notes.filter((n) => map.masks.get(n)![1] < 15),
+    0.5
+  );
+  const primaryAttacks = new Map<number, number[]>();
+  for (const n of map.notes) {
+    if (n.onsetEvidence < 0.65 || n.noteEvidence < 0.5) continue;
+    const row = primaryAttacks.get(n.midi) ?? [];
+    row.push(n.start);
+    primaryAttacks.set(n.midi, row);
+  }
+  // A primary reattack can be displaced beyond the side matching radius.
+  // Treat that independent head as a veto even without a coincident match.
+  const interveningAttack = (before: Note, after: Note) => {
+    const row = primaryAttacks.get(after.midi) ?? [];
+    let lo = 0,
+      hi = row.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (row[mid] <= before.start + 0.055) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < row.length && row[lo] <= after.start + 0.055;
+  };
   const activity = matching(lateral, check, false, 0.055);
   const supportedActivity = matching(lateral, check, true, 0.055);
   const heldSide = heldTones(projected, side);
@@ -903,6 +945,35 @@ function recoverLateral(
       active[bucket(n)] &&
       (!activity.has(n) || supportedActivity.has(n) || common.has(n))
   );
+  const previousSide = new Map<number, number>();
+  let kept = 0;
+  for (const n of selected) {
+    const index = previousSide.get(n.midi);
+    const before = index === undefined ? undefined : selected[index];
+    if (
+      index !== undefined &&
+      before &&
+      !common.has(n) &&
+      heldProjection.has(n) &&
+      fragmentedCheck.has(n) &&
+      !interveningAttack(before, n) &&
+      n.onsetEvidence < 0.8 &&
+      n.noteEvidence < 0.65 &&
+      before.onsetEvidence - n.onsetEvidence >= 0.12 &&
+      before.end - before.start >= 0.12 &&
+      Math.abs(before.end - n.start) <= 0.015
+    ) {
+      // Preserve the entire heard decay, without inventing another attack.
+      // Copy the event so the diagnostic native response stays immutable.
+      const merged = { ...before, end: Math.max(before.end, n.end) };
+      (map.decayFragments ??= []).push({ before, fragment: n, merged });
+      selected[index] = merged;
+      continue;
+    }
+    previousSide.set(n.midi, kept);
+    selected[kept++] = n;
+  }
+  selected.length = kept;
   const byPitch = new Map<number, Note[]>();
   for (const n of selected) {
     const row = byPitch.get(n.midi) ?? [];

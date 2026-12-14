@@ -238,6 +238,86 @@ test("sustained pan lobes without independent plucks do not establish two guitar
   expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
 });
 
+test("correlated side decay fragments do not create a new attack over a held primary tone", () => {
+  const background = Array.from({ length: 24 }, (_, i) =>
+    note(i * 0.25, 48 + (i % 5), 0.18)
+  );
+  const before = note(0.8, 65, 0.4);
+  const tail = {
+    ...note(1.2, 65, 0.4),
+    noteEvidence: 0.55,
+    onsetEvidence: 0.6
+  };
+  const held = { ...note(0.94, 65, 0.66), onsetEvidence: 0.55 };
+  const sorted = (row: Note[]) => [...row].sort((a, b) => a.start - b.start);
+  const input = (
+    kind: "split" | "primaryPluck" | "earlyPrimary" | "heldCheck" | "strongSide"
+  ) => {
+    const main = sorted([
+      ...background.filter((_, i) => i % 4 !== 1),
+      held,
+      ...(kind === "primaryPluck" ? [note(1.2, 65, 0.4)] : []),
+      ...(kind === "earlyPrimary" ? [note(1.11, 65, 0.49)] : [])
+    ]);
+    return {
+      ...packet(main),
+      tempo: 120,
+      rhythmGrid: {},
+      sourceEvidence: {
+        version: 1,
+        masks: main.map((n) => [80, n === held ? 0 : 50, 0, 0])
+      },
+      separation: {
+        version: 1,
+        route: 3,
+        events: main.map(() => [4, 2, 2, 85, 3, 4, 70])
+      },
+      stereoNoteEvidence: packet(
+        sorted([
+          ...background,
+          before,
+          kind === "strongSide" ? { ...tail, onsetEvidence: 0.9 } : tail
+        ])
+      ),
+      filteredStereoNoteEvidence: packet(
+        sorted([
+          ...background,
+          ...(kind === "heldCheck"
+            ? [{ ...before, end: tail.end }]
+            : [before, { ...tail, onsetEvidence: 0.55 }])
+        ])
+      )
+    };
+  };
+  const raw = input("split");
+  const snapshot = JSON.stringify(raw);
+  let observed: unknown;
+  const result = prepareGuitarSources(raw, 6, (map) => {
+    observed = map;
+  }).noteEvents as Note[];
+  expect(result).toContainEqual({ ...before, end: tail.end });
+  expect(observed).toMatchObject({
+    decayFragments: [
+      { before, fragment: tail, merged: { ...before, end: tail.end } }
+    ]
+  });
+  expect(
+    result.some((n) => n.midi === tail.midi && n.start === tail.start)
+  ).toBe(false);
+  expect(JSON.stringify(raw)).toBe(snapshot);
+  for (const kind of [
+    "primaryPluck",
+    "earlyPrimary",
+    "heldCheck",
+    "strongSide"
+  ] as const) {
+    const kept = prepareGuitarSources(input(kind), 6).noteEvents as Note[];
+    expect(
+      kept.some((n) => n.midi === tail.midi && n.start === tail.start)
+    ).toBe(true);
+  }
+});
+
 test("recovers missing lateral plucks once and keeps an independent centre attack", () => {
   const side = Array.from({ length: 24 }, (_, i) =>
     note(i * 0.25, 48 + (i % 5), 0.18)
