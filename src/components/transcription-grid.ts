@@ -130,13 +130,15 @@ export function transcriptionClock(
     rhythm && typeof rhythm === "object" && "bars" in rhythm
       ? readGrid(rhythm.bars, TAB_MAX_BARS)
       : undefined;
-  // The tracker may omit silent file padding. Reject an early cutoff
-  // only when the measured part actually continues beyond the grid.
+  // The tracker may omit silent padding, but not measured attacks. A pulse
+  // starting after a pickup would clamp its notes onto tick zero. Check both
+  // edges against acoustic events before allowing this clock to quantize them.
   const edge = bars?.at(-1)?.beats.at(-1);
   const pulse =
     bars &&
     bpm &&
     bars[0].beats[0] < duration &&
+    notes.every(({ start }) => start >= bars[0].beats[0] - 0.035) &&
     edge !== undefined &&
     (edge >= duration ||
       notes.every(({ start, end }) => start < edge && end <= edge + 0.15))

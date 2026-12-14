@@ -24,6 +24,16 @@ repeated stronger pulse evidence, and a strong initial pickup followed by
 3/4, 4/4 and 5/4 phrases. All 15 rhythm tests pass with the change. These are
 algorithm checks, not a mobile audio quality benchmark.
 
+The app also accepted a grid whose first beat was later than an observed
+pickup, then clamped that earlier attack to tick zero. `transcriptionClock`
+now checks leading acoustic coverage as well as trailing coverage, allowing
+only the existing short onset-jitter tolerance. An unsupported clock falls
+back to the existing note-based clock or unmetered representation, retaining
+the acoustic times. A high rhythm confidence cannot bypass this check.
+The new reproducer failed first; the clock and adjacent quantization tests
+pass (25 tests), as do TypeScript and the changed production file's linter.
+The test directory is outside the repository's ESLint configuration.
+
 ## Full-recording diagnostic and limits
 
 Inputs found locally: `E:/Музыка/Lumen - Гореть.mp3` and
