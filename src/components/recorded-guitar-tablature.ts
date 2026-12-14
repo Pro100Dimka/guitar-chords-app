@@ -6,6 +6,7 @@ import {
   stereoGuitarParts
 } from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
+import type { RecognitionTrace } from "./recognition-diagnostics";
 import {
   transcriptionClock,
   resolveStringVoices,
@@ -62,13 +63,24 @@ export function recordedGuitarScore(
   raw: unknown,
   duration: number,
   segments: readonly ChordSegment[],
-  accompaniment?: SongAccompaniment
+  accompaniment?: SongAccompaniment,
+  trace?: RecognitionTrace
 ) {
+  const finish = (score: ReturnType<typeof normalizeTablature>) => {
+    trace?.("final-tablature", score);
+    return score;
+  };
   let mixSources: GuitarSourceMap | undefined;
   if (record(raw))
     raw = prepareGuitarSources(raw, duration, (map) => {
       mixSources = map;
     });
+  trace?.("sources", {
+    packet: raw,
+    roles: mixSources
+      ? Array.from(mixSources.roles, ([note, role]) => ({ ...note, role }))
+      : undefined
+  });
   if (record(raw)) {
     const sources = Array.isArray(raw.guitarParts)
       ? raw.guitarParts
@@ -82,13 +94,14 @@ export function recordedGuitarScore(
           ({ kind }) => kind === "picking"
         )
       };
-      const parts = sources.flatMap((source) => {
+      const parts = sources.flatMap((source, index) => {
         if (
           !record(source) ||
           typeof source.duration !== "number" ||
           !(Math.abs(source.duration - duration) <= 0.08)
         )
           return [];
+        trace?.("part", { index });
         const part = recordedGuitarTablature(
           {
             ...source,
@@ -104,7 +117,8 @@ export function recordedGuitarScore(
           segments,
           picking,
           mixSources,
-          !mixSources && Array.isArray(raw.guitarParts)
+          !mixSources && Array.isArray(raw.guitarParts),
+          trace
         );
         return part ? [part] : [];
       });
@@ -116,7 +130,7 @@ export function recordedGuitarScore(
       ) {
         const [first, ...tracks] = parts;
         const score = normalizeTablature({ ...first, tracks });
-        if (score) return score;
+        if (score) return finish(score);
       }
     }
   }
@@ -141,16 +155,23 @@ export function recordedGuitarScore(
       },
       duration,
       segments,
-      accompaniment
+      accompaniment,
+      undefined,
+      false,
+      trace
     );
-    if (score) return score;
+    if (score) return finish(score);
   }
-  return recordedGuitarTablature(
-    raw,
-    duration,
-    segments,
-    accompaniment,
-    mixSources
+  return finish(
+    recordedGuitarTablature(
+      raw,
+      duration,
+      segments,
+      accompaniment,
+      mixSources,
+      false,
+      trace
+    )
   );
 }
 
@@ -160,7 +181,8 @@ export function recordedGuitarTablature(
   segments: readonly ChordSegment[] = [],
   accompaniment?: SongAccompaniment,
   source?: GuitarSourceMap,
-  isolatedPart = false
+  isolatedPart = false,
+  trace?: RecognitionTrace
 ) {
   if (!record(raw)) return;
   if (!Number.isFinite(duration) || duration <= 0 || duration > 900) return;
@@ -273,6 +295,7 @@ export function recordedGuitarTablature(
     duration
   );
   events.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  trace?.("accepted-events", { events, bass });
   // Pre-grid arrangements with a saved pattern carry their own attack phase.
   // Reinterpreting their first note as a downbeat would shift edited passages.
   const legacyPhase =
@@ -280,6 +303,12 @@ export function recordedGuitarTablature(
   const clock = legacyPhase
     ? undefined
     : transcriptionClock(raw, events, duration);
+  trace?.("rhythm", {
+    nativeTempo: raw.tempo,
+    nativeGrid: raw.rhythmGrid,
+    legacyPhase: Boolean(legacyPhase),
+    selectedClock: clock ?? null
+  });
   if (clock) {
     // Stereo views can join a dropout, but must not replace a phrase with
     // a known preset or a repeated chord shape from another passage.
@@ -322,8 +351,10 @@ export function recordedGuitarTablature(
     const notes: TabNote[] = [],
       active: (TabNote | undefined)[] = [];
     const playable = inferred ? events.filter(inferred.playable) : events;
+    trace?.("playable-events", { events: playable, tuning, capo });
     assignMelodyPositions(playable, tuning, 24 - capo);
     const groups = quantizeAttacks(playable, clock);
+    trace?.("groups", groups);
     // A collapsed pickup or tail is a joint assignment even when the
     // detector initially reported several isolated melody attacks.
     for (const { attack } of groups)
@@ -344,7 +375,9 @@ export function recordedGuitarTablature(
       }
     }
     if (notes.length) {
+      trace?.("articulation", notes);
       resolveStringVoices(notes, clock);
+      trace?.("durations-and-voices", notes);
       const score = writeMeasures(
         notes.filter((n) => tabNoteDuration(n) > 0),
         clock,
@@ -411,6 +444,9 @@ export function recordedGuitarTablature(
 
   const notes: TabNote[] = [];
   const active: (TabNote | undefined)[] = [];
+  const legacyGroups = trace
+    ? ([] as { tick: number; attack: unknown[] }[])
+    : undefined;
   let first = 0;
   while (first < events.length) {
     const tick = roundTabTick(events[first].start * ticksPerSecond);
@@ -434,6 +470,7 @@ export function recordedGuitarTablature(
       24,
       isolatedPart
     );
+    legacyGroups?.push({ tick, attack: attack.map((n) => ({ ...n })) });
     if (raw.tempo == null) releaseForPosition(choices, active, tick);
     for (const choice of choices) {
       const previous = active[choice.string];
@@ -447,6 +484,8 @@ export function recordedGuitarTablature(
   }
 
   if (!notes.length) return;
+  trace?.("groups", legacyGroups);
+  trace?.("legacy-durations", notes);
   if (raw.tempo == null) {
     // The tab editor needs page boundaries even without a measured pulse.
     // Preserve the unquantized times and do not expose these as detected beats.

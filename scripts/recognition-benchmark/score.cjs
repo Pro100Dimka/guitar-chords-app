@@ -3,6 +3,10 @@
 const { DatabaseSync } = require("node:sqlite");
 const path = require("node:path");
 const root = path.resolve(process.argv[2]);
+const fs = require("node:fs");
+const traceDirectory = process.env.FREETUNE_TRACE_DIRECTORY
+  ? path.resolve(process.env.FREETUNE_TRACE_DIRECTORY)
+  : undefined;
 require(root + "/scripts/load-app-typescript.cjs");
 require.extensions[".tsx"] = require.extensions[".ts"];
 globalThis.fetch = async () => {
@@ -81,11 +85,24 @@ loader._load = function (id, parent, ...args) {
       Platform: { OS: "ios" },
       NativeModules: native
     };
-  if (
-    id === "react-native-file-access" ||
-    id === "@react-native-documents/picker"
-  )
-    return {};
+  if (id === "react-native-file-access")
+    return traceDirectory
+      ? {
+          Dirs: { DocumentDir: traceDirectory },
+          FileSystem: {
+            /** @param {string} file */
+            exists: async (file) => fs.existsSync(file),
+            /** @param {string} file */
+            mkdir: async (file) => fs.promises.mkdir(file, { recursive: true }),
+            /** @param {string} file */
+            unlink: (file) => fs.promises.unlink(file),
+            /** @param {string} file @param {string} text @param {BufferEncoding} encoding */
+            writeFile: (file, text, encoding) =>
+              fs.promises.writeFile(file, text, encoding)
+          }
+        }
+      : {};
+  if (id === "@react-native-documents/picker") return {};
   if (
     id === "./song-autofill/lyrics" &&
     parent.filename.endsWith("local-song-chords.ts")
@@ -131,6 +148,13 @@ async function run() {
   });
   for await (const line of lines) {
     evidence = JSON.parse(line);
+    if (traceDirectory) {
+      await fs.promises.mkdir(traceDirectory, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(traceDirectory, "recognition-diagnostics-next.json"),
+        "{}"
+      );
+    }
     const result = await recognizeLocalSong(() => {}, false);
     const saved = await reopen(result).catch((error) => ({
       reopened: null,

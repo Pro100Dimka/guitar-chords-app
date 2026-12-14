@@ -17,6 +17,10 @@ import {
   theoryChordDraft
 } from "./chord-theory";
 import { recordedGuitarScore } from "./recorded-guitar-tablature";
+import {
+  beginRecognitionDiagnostics,
+  type RecognitionTrace
+} from "./recognition-diagnostics";
 import { normalizedTablatureText } from "./tablature";
 import {
   inferSongAccompanimentAsync,
@@ -257,7 +261,8 @@ async function performanceFromAudio(
   raw: unknown,
   result: ReturnType<typeof decodeLocalChords>,
   segments: ChordSegment[],
-  cancelled: () => boolean
+  cancelled: () => boolean,
+  trace?: RecognitionTrace
 ) {
   // Gridded attacks carry their own timing. Match presets only for
   // legacy evidence or if the new score could not be constructed.
@@ -269,7 +274,8 @@ async function performanceFromAudio(
     raw,
     result.duration,
     segments,
-    accompaniment
+    accompaniment,
+    trace
   );
   if (!tablature && record(raw) && raw.rhythmGrid)
     accompaniment = await recognizeAccompaniment(
@@ -319,6 +325,8 @@ export async function recognizeLocalSong(
   const engine = analyzer()!;
   active = job;
   let selected: SelectedSong | undefined;
+  let diagnostic: Awaited<ReturnType<typeof beginRecognitionDiagnostics>>;
+  let completed = false;
   const temporaryClips: string[] = [];
   try {
     onPhase("selecting");
@@ -340,15 +348,19 @@ export async function recognizeLocalSong(
     )
       throw new Error("MusicSongUnavailable");
     onPhase("analyzing");
+    diagnostic = await beginRecognitionDiagnostics();
     const analysisUri =
       source && selected.analysisUri?.startsWith("file://")
         ? selected.analysisUri
         : selected.uri;
     const analysis = engine.analyzeFile(analysisUri).then((nativeResult) => {
+      if (typeof nativeResult === "string")
+        diagnostic?.trace("native-wire", nativeResult);
       const raw: unknown =
         typeof nativeResult === "string"
           ? JSON.parse(nativeResult)
           : nativeResult;
+      diagnostic?.trace("native", raw);
       return { raw, result: decodeLocalChords(raw) };
     });
     const duration = uploadAudio
@@ -549,8 +561,10 @@ export async function recognizeLocalSong(
       raw,
       result,
       segments,
-      () => job.cancelled
+      () => job.cancelled,
+      diagnostic?.trace
     );
+    completed = true;
     return {
       ...result,
       tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
@@ -566,6 +580,9 @@ export async function recognizeLocalSong(
       artist: selected.artist.slice(0, songFieldLimits.band_name)
     };
   } finally {
+    await diagnostic?.finish(
+      completed ? "complete" : job.cancelled ? "cancelled" : "failed"
+    );
     job.controller.abort();
     try {
       await Promise.all(

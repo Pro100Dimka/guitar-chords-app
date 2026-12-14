@@ -44,6 +44,7 @@ def require_compatible_source(commit):
         "scripts/preview-song-lyrics.cjs",
         "scripts/render-song-preview.py",
         "scripts/test-local-rhythm.py",
+        "scripts/recognition-benchmark/score.cjs",
         "scripts/verify-accompaniment-audio.py",
     }
     changed = changed_paths(commit)
