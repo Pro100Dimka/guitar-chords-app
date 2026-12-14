@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import { tablatureNoteCount } from "../../components/tablature-tracks";
 import React, {
   useCallback,
@@ -63,7 +68,7 @@ import {
 } from "../play/use-tablature";
 import {
   sameTablature,
-  tabBarTicks,
+  songPlaybackTab,
   tablatureLength
 } from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
@@ -953,7 +958,7 @@ function SongTablature({
       loaded.current = undefined;
       return;
     }
-    const next = { ...score, tempo: value.tempo };
+    const next = songPlaybackTab(score, value.tempo);
     const sameMusic =
       previous && sameTablature(previous, { ...next, tempo: previous.tempo });
     if (sameMusic) {
@@ -967,16 +972,13 @@ function SongTablature({
     loaded.current = next;
   }, [score, value.tempo, replaceTab, setPlaybackTempo, play]);
   const tab = useMemo(
-    () => ({ ...transport.tab, tempo: value.tempo }),
+    () => songPlaybackTab(transport.tab, value.tempo),
     [transport.tab, value.tempo]
   );
-  const barTicks = tabBarTicks(tab);
-  const bars = useMemo(
-    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
-    [tab, barTicks]
-  );
+
+  const bars = useMemo(() => measureCount(tab, tablatureLength(tab)), [tab]);
   const bar = useTablaturePosition(transport, (tick) =>
-    Math.min(bars - 1, Math.floor(tick / barTicks))
+    Math.min(bars - 1, barAt(tab, tick))
   );
   const availableWidth = Math.max(1, Math.min(width - 56, 720));
   const pairStart = bar - (bar % 2);
@@ -1054,7 +1056,7 @@ function SongTablature({
             icon="chevron-left"
             label={t("TabPreviousBar")}
             disabled={bar === 0}
-            onPress={() => seek((bar - 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar - 1))}
           />
           <Text style={styles.segmentText}>
             {t("TabBarOf", { current: bar + 1, total: bars })}
@@ -1065,7 +1067,7 @@ function SongTablature({
             icon="chevron-right"
             label={t("TabNextBar")}
             disabled={bar >= bars - 1}
-            onPress={() => seek((bar + 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar + 1))}
           />
         </View>
         {previewWidth > availableWidth ? (
@@ -1197,14 +1199,20 @@ export function SongPlayback({
   }, [hasScore, status, positionSource, onTabPlayback]);
   useEffect(() => {
     if (!score || status !== "playing" || !positionSource) return;
-    const barTicks = tabBarTicks(score);
     let previous: number | undefined;
     const publishPosition = () => {
       const tick = positionSource.getSnapshot();
       if (tick === previous) return;
       previous = tick;
       if (cursor) onPosition(...cursor(tick));
-      else onPosition(tick / barTicks);
+      else {
+        const bar = barAt(score, tick);
+        onPosition(
+          bar +
+            (tick - barStart(score, bar)) /
+              (barStart(score, bar + 1) - barStart(score, bar))
+        );
+      }
     };
     const unsubscribe = positionSource.subscribe(publishPosition);
     publishPosition();
@@ -1215,8 +1223,8 @@ export function SongPlayback({
       const start =
         startTick ??
         score.chords?.[startIndex]?.tick ??
-        startIndex * tabBarTicks(score);
-      const next = { ...score, tempo: value.tempo };
+        barStart(score, startIndex);
+      const next = songPlaybackTab(score, value.tempo);
       const previous = loaded.current;
       const sameMusic =
         previous &&

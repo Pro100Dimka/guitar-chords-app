@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import React, {
   useCallback,
   useEffect,
@@ -21,7 +26,6 @@ import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { usePreferences } from "../../components/preferences";
 import {
-  tabBarTicks,
   tablatureLength,
   tabNoteDuration,
   type Tablature
@@ -41,25 +45,24 @@ export function splitPracticeScore(
   bars: number,
   columns: number
 ) {
-  const rowTicks = tabBarTicks(tab) * columns;
   const systems = Array.from({ length: Math.ceil(bars / columns) }, () => ({
     ...tab,
     notes: [] as Tablature["notes"],
     rests: [] as NonNullable<Tablature["rests"]>
   }));
   for (const note of tab.notes) {
-    const first = Math.floor(note.tick / rowTicks);
+    const first = Math.floor(barAt(tab, note.tick) / columns);
     const end = Math.min(
       systems.length,
-      Math.ceil((note.tick + tabNoteDuration(note)) / rowTicks)
+      Math.ceil(measureCount(tab, note.tick + tabNoteDuration(note)) / columns)
     );
     for (let i = first; i < end; i++) systems[i].notes.push(note);
   }
   for (const rest of tab.rests ?? []) {
-    const first = Math.floor(rest.tick / rowTicks);
+    const first = Math.floor(barAt(tab, rest.tick) / columns);
     const end = Math.min(
       systems.length,
-      Math.ceil((rest.tick + rest.duration) / rowTicks)
+      Math.ceil(measureCount(tab, rest.tick + rest.duration) / columns)
     );
     for (let i = first; i < end; i++) systems[i].rests.push(rest);
   }
@@ -95,12 +98,12 @@ export function TablaturePractice({
     [active, releasePlayPress]
   );
   const scale = sizes[size] * (landscape ? 0.8 : 1) * fontScale;
-  const barTicks = tabBarTicks(tab);
+
   const playbackBar = useTablaturePosition(transport, (tick) =>
-    Math.floor(tick / barTicks)
+    barAt(tab, tick)
   );
   const length = useMemo(() => tablatureLength(tab), [tab]);
-  const bars = Math.max(1, Math.ceil(length / barTicks));
+  const bars = measureCount(tab, length);
   const measures = useMemo(() => splitPracticeScore(tab, bars, 1), [tab, bars]);
   const barWidth = useMemo(
     () =>
@@ -151,10 +154,8 @@ export function TablaturePractice({
   const locked = disabled || !active || recording;
   const settingsLocked = locked || preparing || counting;
   const hasEvents = tab.notes.length > 0 || !!tab.rests?.length;
-  const firstBar = range ? Math.floor(range.start / barTicks) + 1 : 1;
-  const lastBar = range
-    ? Math.min(bars, Math.ceil(range.end / barTicks))
-    : bars;
+  const firstBar = range ? barAt(tab, range.start) + 1 : 1;
+  const lastBar = range ? Math.min(bars, measureCount(tab, range.end)) : bars;
   const playLabel = t(
     counting
       ? "TabCancelCountIn"
@@ -181,7 +182,10 @@ export function TablaturePractice({
     updatePractice({ trainer: { ...practice.trainer, ...patch } });
   const changeRange = (first: number, last: number) => {
     if (settingsLocked) return;
-    transport.setRange({ start: (first - 1) * barTicks, end: last * barTicks });
+    transport.setRange({
+      start: barStart(tab, first - 1),
+      end: barStart(tab, last)
+    });
     transport.setLoop(true);
   };
   const stopFollowing = useCallback(() => setFollowing(false), []);
@@ -247,10 +251,10 @@ export function TablaturePractice({
                 <Text
                   style={styles.tempo}
                   accessibilityLabel={t("TabPracticeTempo", {
-                    bpm: Math.round(transport.practiceBpm)
+                    bpm: Number(transport.practiceBpm.toFixed(2))
                   })}
                 >
-                  ♩ {Math.round(transport.practiceBpm)} BPM
+                  ♩ {Number(transport.practiceBpm.toFixed(2))} BPM
                 </Text>
                 <Text style={styles.caption}>
                   {tab.beatsPerBar}/{tab.beatUnit ?? 4}

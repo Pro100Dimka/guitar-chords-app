@@ -1,8 +1,9 @@
+import { writtenTuplet } from "./note-values";
+import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
-  tabBarTicks,
   tabEventOffset,
   tabNoteDuration,
   tabTickEnd,
@@ -137,6 +138,11 @@ function noteType(ticks: number, tuplet?: TabNote["tuplet"]) {
   return "";
 }
 
+const timeModification = (tuplet?: TabNote["tuplet"]) =>
+  tuplet
+    ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
+    : "";
+
 function writtenDurations(ticks: number): number[] {
   let remaining = xmlDuration(ticks);
   if (noteType(ticks) || remaining % xmlDuration(ordinaryLengths.at(-1)!) !== 0)
@@ -152,10 +158,28 @@ function writtenDurations(ticks: number): number[] {
   return durations;
 }
 
-/** A pitched score, with no TAB staff or string/fret instructions. */
-function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
-  const barTicks = tabBarTicks(tab);
+// Keep the traditional transposed guitar score as the default. TAB uses
+// sounding pitch and numbers strings from high E (1) to low E (6).
+function tablatureMusicXmlMeasures(
+  tab: Tablature,
+  barCount: number,
+  asTab: boolean
+): string {
   const tuning = tab.tuning ?? TAB_TUNING;
+  // MusicXML staff-tuning describes the strings before fitting the capo.
+  // The sounding pitches below already include it.
+  const capo = tab.capo ?? 0;
+  const clef = asTab
+    ? `<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines>${tuning
+        .map((midi, i) => {
+          const { letter, alter, octave } = scorePitch(
+            midi - capo,
+            tab.keySignature
+          );
+          return `<staff-tuning line="${i + 1}"><tuning-step>${pitchLetters[letter]}</tuning-step>${alter ? `<tuning-alter>${alter}</tuning-alter>` : ""}<tuning-octave>${octave}</tuning-octave></staff-tuning>`;
+        })
+        .join("")}${capo ? `<capo>${capo}</capo>` : ""}</staff-details>`
+    : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
   const notesAt = new Map(
     tab.notes.map((note) => [`${note.string}:${note.tick}`, note])
   );
@@ -178,7 +202,7 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
       note,
       tiedPitch ??
         scorePitch(
-          tuning[note.string] + note.fret + 12,
+          tuning[note.string] + note.fret + (asTab ? 0 : 12),
           tab.keySignature,
           note.accidental
         )
@@ -227,8 +251,12 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
   const rests = tab.rests ?? [];
   let restOffset = 0;
   const bars = Array.from({ length: barCount }, (_, bar) => {
-    const start = bar * barTicks;
-    const end = start + barTicks;
+    const start = barStart(tab, bar),
+      end = barStart(tab, bar + 1),
+      barTicks = end - start;
+    const measure = tab.grid?.[bar],
+      previous = tab.grid?.[bar - 1];
+    const meter = `<time><beats>${measure?.numerator ?? tab.beatsPerBar}</beats><beat-type>${measure?.denominator ?? tab.beatUnit ?? 4}</beat-type></time>`;
     const data = voices
       .map((voice, index) => {
         const groups = voice.groups;
@@ -270,7 +298,13 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
           if (xmlDuration(ticks) === xmlDuration(barTicks))
             return rest(ticks, "", true);
           return writtenDurations(ticks)
-            .map((length) => rest(length, noteType(length)))
+            .map((length) => {
+              const tuplet = writtenTuplet(length);
+              return rest(
+                length,
+                noteType(length, tuplet) + timeModification(tuplet)
+              );
+            })
             .join("");
         };
         const gap = (until: number) => {
@@ -319,11 +353,23 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
                   const tuplet =
                     group.start === note.tick && group.end === noteEnd
                       ? note.tuplet
-                      : undefined;
-                  const timeModification = tuplet
-                    ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
+                      : note.tuplet && writtenTuplet(ticks, note.tuplet.actual);
+                  const ring =
+                    !tiedFrom && note.techniques?.includes("letRing")
+                      ? '<tied type="let-ring"/>'
+                      : "";
+                  const mute =
+                    !tiedFrom && note.techniques?.includes("palmMute")
+                      ? "<other-technical>P.M.</other-technical>"
+                      : "";
+                  const position = asTab
+                    ? `<string>${6 - note.string}</string><fret>${note.fret}</fret>`
                     : "";
-                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification}${ties.length ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}</notations>` : ""}</note>`;
+                  const fingering =
+                    position || mute
+                      ? `<technical>${position}${mute}</technical>`
+                      : "";
+                  return `<note>${chordIndex ? "<chord/>" : ""}<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch><duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${ties.length || ring || fingering ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${ring}${fingering}</notations>` : ""}</note>`;
                 })
                 .join("")
             );
@@ -340,8 +386,11 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
       .join("");
     const attributes =
       bar === 0
-        ? `<attributes><divisions>${xmlDuration(TAB_TICKS_PER_BEAT)}</divisions>${tab.keySignature ? `<key><fifths>${tab.keySignature.fifths}</fifths><mode>${tab.keySignature.mode}</mode></key>` : ""}<time><beats>${tab.beatsPerBar}</beats><beat-type>${tab.beatUnit ?? 4}</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose></attributes>`
-        : "";
+        ? `<attributes><divisions>${xmlDuration(TAB_TICKS_PER_BEAT)}</divisions>${tab.keySignature ? `<key><fifths>${tab.keySignature.fifths}</fifths><mode>${tab.keySignature.mode}</mode></key>` : ""}${meter}${clef}</attributes>`
+        : measure?.numerator !== previous?.numerator ||
+            measure?.denominator !== previous?.denominator
+          ? `<attributes>${meter}</attributes>`
+          : "";
     const startRepeat = tab.repeats?.some((repeat) => repeat.startBar === bar);
     const endRepeat = tab.repeats?.some((repeat) => repeat.endBar === bar);
     const symbols =
@@ -355,21 +404,28 @@ function tablatureMusicXmlMeasures(tab: Tablature, barCount: number): string {
             `<direction placement="above"><direction-type><words>${escapeXml(name)}</words></direction-type><offset>${xmlDuration(tick - start)}</offset></direction>`
         )
         .join("") ?? "";
-    return `<measure number="${bar + 1}">${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
+    return `<measure number="${bar + 1}"${measure?.pickup || measure?.incomplete ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="2"/></barline>' : ""}</measure>`;
   });
   return bars.join("\n");
 }
 
-export function tablatureMusicXml(tab: Tablature, title: string): string {
+export function tablatureMusicXml(
+  tab: Tablature,
+  title: string,
+  asTab = false
+): string {
   const count = (tab.tracks?.length ?? 0) + 1;
-  const barCount = tablatureLength(tab) / tabBarTicks(tab);
+  const barCount = scoreBars(tab, tablatureLength(tab));
   const parts = Array.from({ length: count }, (_, index) => ({
     id: `P${index + 1}`,
-    name: count === 1 ? "Guitar" : `Guitar ${index + 1}`,
+    name:
+      tablatureTrack(tab, index).trackName ||
+      (count === 1 ? "Guitar" : `Guitar ${index + 1}`),
     measures: tablatureMusicXmlMeasures(
       count === 1 ? tab : tablatureTrack(tab, index),
-      barCount
+      barCount,
+      asTab
     )
   }));
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name }) => `<score-part id="${id}"><part-name>${name}</part-name></score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name }) => `<score-part id="${id}"><part-name>${escapeXml(name)}</part-name></score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
 }

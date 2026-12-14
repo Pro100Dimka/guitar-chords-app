@@ -2171,6 +2171,49 @@ test("the fragment path validates the range and opens only its chords without an
   expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
 });
 
+test("a note-only fragment opens for a ringing second guitar but not an empty gap", async () => {
+  const part = (start: number, midi: number) => ({
+    duration: result.duration,
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start, end: start + 0.25, midi, noteEvidence: 0.85, onsetEvidence: 0.9 }
+    ]
+  });
+  analyzer.analyzeFile.mockResolvedValueOnce({
+    ...result,
+    ...part(1, 48),
+    segments: [{ start: 0, end: 4, chord: "N", confidence: 0 }],
+    guitarParts: [part(1, 40), part(3, 64)]
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} selectFragment />);
+  });
+  const inputs = screen!.root.findAllByType(TextInput);
+  const open = () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "LocalChordsFragmentOpen")!;
+  await act(async () => {
+    inputs[0].props.onChangeText("1.25");
+    inputs[1].props.onChangeText("3");
+  });
+  expect(open().props.disabled).toBe(true);
+  await act(async () => open().props.onPress());
+  expect(edit).not.toHaveBeenCalled();
+  await act(async () => {
+    inputs[0].props.onChangeText("3.125");
+    inputs[1].props.onChangeText("4");
+  });
+  expect(open().props.disabled).toBe(false);
+  await act(async () => open().props.onPress());
+  expect(edit.mock.calls[0][0].tablature).toMatchObject({
+    notes: [],
+    tracks: [{ notes: [{ tick: 0, duration: 6, string: 5, fret: 0 }] }]
+  });
+  expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
+});
+
 test("fragment boundaries preserve source timestamps for preview and trim aligned editor data", () => {
   const data = {
     title: "Song",
@@ -2244,4 +2287,13 @@ test("fragment boundaries preserve source timestamps for preview and trim aligne
     chords: [{ tick: 36, name: "C" }]
   });
   expect(data.tablature.notes[0].tick).toBe(24);
+});
+
+test("accepts native extensions and slash bass without rounding a fractional source tempo",()=>{
+  const chords=["Am9/E","Bm7b5","D7sus4/A","Gmaj9/B","F7#9","GmMaj7","Cdim7","A7b5"];
+  const raw={...result, duration:chords.length,tempo:119.625,segments:chords.map((chord,i)=>({start:i,end:i+1,chord,confidence:.7}))};
+  const chart=decodeLocalChords(raw);
+  expect(chart.segments.map(s=>s.chord)).toEqual(chords);
+  expect(()=>decodeLocalChords({...raw,segments:[{...raw.segments[0],chord:"A9/invalid"}]})).toThrow();
+  expect(localChordDraft({...chart,tempo:raw.tempo,title:"",artist:""},"Test").tempo).toBe(raw.tempo);
 });

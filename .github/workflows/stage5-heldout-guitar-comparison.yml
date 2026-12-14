@@ -1,0 +1,147 @@
+name: stage5-heldout-guitar-comparison
+
+# Locked evaluation, NOT development/tuning: all 120 held-out GuitarSet
+# microphone takes. No labels, chord files or tablature enter inference.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - .github/workflows/stage5-heldout-guitar-comparison.yml
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-heldout-guitar-comparison
+  cancel-in-progress: false
+
+jobs:
+  frozen-independent-guitar-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29884a6acd71b43b1910a0c977a9da9ee6772a4e
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          ref: 97daa8c97f55264d2d46719d8cafd7bf8ff84a19
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: candidate/android/song-fingerprint
+          cache-bin: false
+      - name: Pin and verify test tooling
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          command -v ffmpeg
+          python -m pip install -r candidate/scripts/recognition-benchmark/requirements.txt
+          npm ci --prefix baseline --no-audit --no-fund
+          npm ci --prefix candidate --no-audit --no-fund
+          git -C baseline rev-parse HEAD
+          git -C candidate rev-parse HEAD
+      - name: Download verified public test audio/annotations without leaking references to inference
+        run: |
+          mkdir work
+          cd work
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1' -o mono.zip
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/annotation.zip?download=1' -o annotation.zip
+          echo '275966d6610ac34999b58426beb119c3  mono.zip' | md5sum --check
+          echo 'b39b78e63d3446f2e54ddb7a54df9b10  annotation.zip' | md5sum --check
+          printf 'id\tsplit\ttitle\n' > gaps.tsv
+      - name: Compile three frozen native engines
+        run: |
+          cargo build --release --locked --manifest-path baseline/android/song-fingerprint/Cargo.toml --features offline-chords --lib
+          cp baseline/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/baseline.so
+          cargo build --release --locked --manifest-path candidate/android/song-fingerprint/Cargo.toml --features offline-chords --lib
+          cp candidate/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/production.so
+          cargo build --release --locked --manifest-path candidate/android/song-fingerprint/Cargo.toml --features offline-chords,experimental-note-hmm --lib
+          cp candidate/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/viterbi.so
+          sha256sum work/{baseline,production,viterbi}.so > work/library-sha256.txt
+          cat work/library-sha256.txt
+      - name: Evaluate all 120 untouched GuitarSet TEST takes, with the original scorer
+        working-directory: work
+        run: |
+          python ../candidate/scripts/recognition-benchmark/test_metrics.py
+          python ../candidate/scripts/recognition-benchmark/test_selection.py
+          python ../candidate/scripts/recognition-benchmark/run_audio.py ../baseline baseline --library "$(pwd)/baseline.so" --dataset GuitarSet --split test -j 3
+          python ../candidate/scripts/recognition-benchmark/run_audio.py ../candidate production --library "$(pwd)/production.so" --dataset GuitarSet --split test -j 3
+          python ../candidate/scripts/recognition-benchmark/run_audio.py ../candidate viterbi --library "$(pwd)/viterbi.so" --dataset GuitarSet --split test -j 3
+          for variant in baseline production viterbi; do
+            python ../candidate/scripts/recognition-benchmark/evaluate.py "$variant" --dataset GuitarSet --split test
+          done
+          python - <<'PY'
+          import csv
+          import subprocess
+          from pathlib import Path
+          def read(p):
+              with p.open(encoding='utf-8-sig', newline='') as stream:
+                  return list(csv.DictReader(stream))
+          names=('baseline','production','viterbi')
+          rows={name:read(Path(name)/'test.csv') for name in names}
+          summary={name:read(Path(name)/'test-summary.csv')[0] for name in names}
+          ids={name:set(row['id'] for row in rows[name]) for name in names}
+          assert len(ids['baseline'])==120
+          assert ids['baseline']==ids['production']==ids['viterbi']
+          assert all(int(summary[n]['count'])==120 for n in names)
+          assert len({key.split('_')[0] for key in ids['baseline']})==6
+          assert {key.split('_')[1].split('-')[0] for key in ids['baseline']}=={'BN3','Funk3','Jazz3','Rock3','SS3'}
+          # Never silently exclude a difficult file, failed track, rest or note.
+          assert all(int(row['reference_notes'])>=0 for r in rows.values() for row in r)
+          assert sum(int(x['reference_notes']) for x in rows['baseline'])==sum(int(x['reference_notes']) for x in rows['viterbi'])
+          metrics=['native_precision','native_recall','native_f1','native_release_recall',
+                   'tab_precision','tab_recall','tab_f1','tab_duration_recall',
+                   'tab_tempo_ok','bar_f1']
+          frozen={
+              'original':'29884a6acd71b43b1910a0c977a9da9ee6772a4e',
+              'candidate':'97daa8c97f55264d2d46719d8cafd7bf8ff84a19'}
+          for path,sha in [('../baseline',frozen['original']),('../candidate',frozen['candidate'])]:
+              assert subprocess.check_output(['git','-C',path,'rev-parse','HEAD'],text=True).strip()==sha
+          report=['# FreeTune Stage 5 — frozen held-out GuitarSet TEST comparison','',
+                  '120 complete held-out *microphone takes* (six performers, five previously unseen backing families; accompaniment and solo). No song identity, JAMS reference, preset chords or score enters native inference. All three engines were frozen before inspection. This is not an independent studio-mix or mobile-device test.','',
+                  'Original '+frozen['original']+', later candidate '+frozen['candidate']+'.',
+                  '| Metric | 29884a6 | Production candidate | Research Viterbi |',
+                  '|---|---:|---:|---:|']
+          for key in metrics:
+              values=[float(summary[n].get(key) or 0)*100 for n in names]
+              report.append('| '+key+' | '+' | '.join(f'{x:.2f}%' for x in values)+' |')
+          report += ['','## Exact event counts (not macro averages)','',
+                     '| Engine | Reference | Matched native attacks | Native missed | Native extras | Matched tab attacks | Tab missed | Tab extras |',
+                     '|---|---:|---:|---:|---:|---:|---:|---:|']
+          for name in names:
+              totals={key:sum(int(row[key]) for row in rows[name]) for key in
+                  ('reference_notes','native_matches','native_missed','native_extra','tab_matches','tab_missed','tab_extra')}
+              report.append('| '+name+' | '+' | '.join(str(totals[x]) for x in
+                 ('reference_notes','native_matches','native_missed','native_extra','tab_matches','tab_missed','tab_extra'))+' |')
+          report += ['','Any regression in the independent locked sample must be reported. The experimental Viterbi decoder remains disabled on mobile regardless of results. A reported GuitarSet score is NOT sufficient to claim 95% accuracy on studio mixes, multi-guitar attribution or tablature fingerings.']
+          Path('heldout-comparison.md').write_text('\n'.join(report)+'\n',encoding='utf-8')
+          print('\n'.join(report))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage5-locked-120-guitarset-comparison
+          path: |
+            work/heldout-comparison.md
+            work/library-sha256.txt
+            work/baseline/test.csv
+            work/baseline/test-summary.csv
+            work/production/test.csv
+            work/production/test-summary.csv
+            work/viterbi/test.csv
+            work/viterbi/test-summary.csv
+          retention-days: 14

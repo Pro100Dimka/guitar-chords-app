@@ -47,10 +47,13 @@ const onSabmit = async (
     ).validate({ ...values, fk_band }, { strict: true });
     const imported = sourceSong(values.content, tempo);
     values.content = imported.content;
+    const savedTempo = tablature?.unmetered
+      ? tablature.tempo
+      : (tempo ?? imported.tempo);
     const metadata = {
       cover,
       contentSource,
-      ...((tempo ?? imported.tempo) ? { tempo: tempo ?? imported.tempo } : {}),
+      ...(savedTempo !== undefined ? { tempo: savedTempo } : {}),
       ...imported.rhythm,
       ...rhythm,
       ...(chordTiming ? { chordTiming } : {}),

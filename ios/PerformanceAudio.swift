@@ -806,7 +806,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         let positionMs = anchor.elapsedMs + Double(received.uptimeNanoseconds - anchor.time.uptimeNanoseconds) / 1_000_000
         for note in notes {
             guard scoreEvents.count <= 510, let key = note["key"] as? String, key.utf8.count <= 256,
-                  let index = note["string"] as? Int, (0..<25).contains(index), index != 6,
+                  let index = note["string"] as? Int, index >= 0, index != 6,
                   let at = note["atMs"] as? Double, let end = note["endMs"] as? Double,
                   at.isFinite, at >= 0, end.isFinite, end > at, end - at <= 250,
                   at - positionMs <= 250, end > positionMs,
@@ -871,7 +871,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private func attackGuitarString(_ key: String, index: Int, volume: Float, intensity: Float,
                                    scheduled: ScoreAttack? = nil, token: UInt64? = nil, pinned: AVAudioPlayer? = nil) {
         let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
-        guard canPlayInstrument, recorder == nil, (0..<25).contains(index), index != 6 || metronomeVoice,
+        guard canPlayInstrument, recorder == nil, index >= 0, index != 6 || metronomeVoice,
               let primary = preparedStrings[key] ?? scheduled?.primary ?? pinned else { return }
         func available(_ candidate: AVAudioPlayer) -> Bool {
             if cue === candidate {
