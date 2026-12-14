@@ -341,3 +341,61 @@ test("a restored fundamental rechecks weak harmonic heads without deleting an in
     }
   }
 });
+
+test("a lateral phrase preserves a corroborated quiet centre repluck, not an onset-free tail or dominant voice", () => {
+  for (const [pluck, onset, voice, heldInCheck, retained] of [
+    [12, 0.85, 40, true, true],
+    [0, 0.85, 40, true, false],
+    [12, 0.6, 40, true, false],
+    [12, 0.85, 80, true, false],
+    [12, 0.85, 40, false, false]
+  ] as const) {
+    const side = Array.from({ length: 24 }, (_, i) =>
+      note(i * 0.25, 48 + (i % 5), 0.18)
+    );
+    const held = {
+      ...note(2.5, 63, 1.5),
+      noteEvidence: 0.75,
+      onsetEvidence: 0.75
+    };
+    const centre = {
+      ...note(3.12, 63, 0.38),
+      noteEvidence: 0.85,
+      onsetEvidence: onset
+    };
+    const main = [...side.filter((_, i) => i % 4 !== 1), centre].sort(
+      (a, b) => a.start - b.start
+    );
+    const raw = {
+      ...packet(main),
+      tempo: 120,
+      rhythmGrid: {},
+      sourceEvidence: {
+        version: 1,
+        masks: main.map((n) =>
+          n === centre ? [95, pluck, 20, 0] : [80, 50, 0, 0]
+        )
+      },
+      separation: {
+        version: 1,
+        route: 3,
+        events: main.map((n) =>
+          n === centre ? [voice, 0, 0, 30, 5, 5, 0] : [4, 2, 2, 85, 3, 4, 70]
+        )
+      },
+      stereoNoteEvidence: packet(
+        [...side, held].sort((a, b) => a.start - b.start)
+      ),
+      filteredStereoNoteEvidence: packet(
+        [...side, ...(heldInCheck ? [held] : [])].sort(
+          (a, b) => a.start - b.start
+        )
+      )
+    };
+    expect(
+      (prepareGuitarSources(raw, 6).noteEvents as Note[]).some(
+        (n) => n.start === centre.start && n.midi === centre.midi
+      )
+    ).toBe(retained);
+  }
+});

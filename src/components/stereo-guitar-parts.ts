@@ -113,6 +113,34 @@ function matching(
   return found;
 }
 
+// Sustained activity can corroborate a pitch, never supply its reattack.
+// The mix must provide that attack independently. Sweep by pitch so a long
+// side sustain does not trigger a quadratic search over the whole recording.
+function heldTones(mix: Note[], view: Note[]) {
+  const pitches = new Map<number, Note[]>();
+  for (const n of view) {
+    if (n.noteEvidence < 0.65) continue;
+    const row = pitches.get(n.midi) ?? [];
+    row.push(n);
+    pitches.set(n.midi, row);
+  }
+  const cursors = new Map<number, number>();
+  const ends = new Map<number, number>();
+  const found = new Set<Note>();
+  for (const n of mix) {
+    const row = pitches.get(n.midi) ?? [];
+    let i = cursors.get(n.midi) ?? 0;
+    let end = ends.get(n.midi) ?? -Infinity;
+    while (i < row.length && row[i].start <= n.start - 0.06) {
+      end = Math.max(end, row[i++].end);
+    }
+    cursors.set(n.midi, i);
+    ends.set(n.midi, end);
+    if (end >= n.start + 0.06) found.add(n);
+  }
+  return found;
+}
+
 type Stroke = { start: number; end: number };
 function chordAttacks(notes: Note[]): Stroke[] {
   const strokes: Stroke[] = [];
@@ -799,6 +827,8 @@ function recoverLateral(
   const common = matching(lateral, projected);
   const activity = matching(lateral, check, false, 0.055);
   const supportedActivity = matching(lateral, check, true, 0.055);
+  const heldSide = heldTones(projected, side);
+  const heldCheck = heldTones(projected, check);
   const anchors = chordAttacks(lateral);
   const window = Math.max(
     2,
@@ -882,12 +912,28 @@ function recoverLateral(
     if (!active[bucket(n)]) return true;
 
     const [v, d, b, g, k, o, pan] = map.stems.get(n)!;
-    const [, pluck] = map.masks.get(n)!;
+    const [tone, pluck, drift] = map.masks.get(n)!;
+    // A held side pitch can conceal a quieter centre re-pluck. Keep the
+    // mix attack only with two strong model heads, its own physical pluck,
+    // persistent tonal support in both views and no dominant vocal/other
+    // source. A side sustain alone cannot create a new note.
+    const quietRepluck =
+      n.noteEvidence >= 0.7 &&
+      n.onsetEvidence >= 0.8 &&
+      tone >= 90 &&
+      pluck >= 10 &&
+      drift < 30 &&
+      g > Math.max(d, b, k, o) &&
+      v < 2 * g &&
+      Math.abs(pan) < 28 &&
+      heldSide.has(n) &&
+      heldCheck.has(n);
     return (
-      g > Math.max(v, d, b, k, o) &&
-      pluck >= 25 &&
-      (Math.abs(pan) < 28 ||
-        (n.noteEvidence >= 0.68 && n.onsetEvidence >= 0.75))
+      quietRepluck ||
+      (g > Math.max(v, d, b, k, o) &&
+        pluck >= 25 &&
+        (Math.abs(pan) < 28 ||
+          (n.noteEvidence >= 0.68 && n.onsetEvidence >= 0.75)))
     );
   });
   if (!selected.length || selected.length + retained.length > 24000) return;

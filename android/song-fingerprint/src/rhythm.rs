@@ -1073,10 +1073,25 @@ fn repeating_figure(pulses: &[Pulse], body: &[f32], treble: &[f32], rate: f64) -
         for div in 1..=4 {
             let span = n * div;
             let tempo = 60.0 / (step * div as f64);
-            if count < 4 * span || count % span != 0 || !(40.0..=240.0).contains(&tempo) {
+            // A recording can end inside an otherwise well-supported figure.
+            // Its sample count supplies no evidence for a different meter or
+            // tempo octave. Score the observed repetitions, including a tail.
+            if count < 4 * span || !(40.0..=240.0).contains(&tempo) {
                 continue;
             }
-            let bass = colour.iter().step_by(span).sum::<f64>() * span as f64 / count as f64;
+            // Test bar phase independently of pulse regularity. An initial
+            // treble pickup is not evidence against a later recurring bass
+            // accent. Each candidate phase needs four observed returns.
+            let (phase, bass) = (0..span)
+                .step_by(div)
+                .map(|phase| {
+                    let returns = (count - phase).div_ceil(span);
+                    (
+                        phase,
+                        colour[phase..].iter().step_by(span).sum::<f64>() / returns as f64,
+                    )
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
             if bass >= mean * 0.90 {
                 continue;
             }
@@ -1095,19 +1110,35 @@ fn repeating_figure(pulses: &[Pulse], body: &[f32], treble: &[f32], rate: f64) -
                 - if n == 4 { 0. } else { 0.04 };
             if value > score {
                 score = value;
-                best = Some((n, div, tempo));
+                best = Some((n, div, tempo, phase));
             }
         }
     }
-    let (n, div, tempo) = best?;
-    let bars = (0..count)
-        .step_by(n * div)
-        .map(|i| Bar {
+    let (n, div, tempo, phase) = best?;
+    let mut bars = Vec::new();
+    if phase > 0 {
+        bars.push(Bar {
             numerator: n,
             denominator: 4,
-            beats: (0..=n).map(|j| pulses[i + j * div].at).collect(),
-        })
-        .collect();
+            beats: (0..=phase / div).map(|j| pulses[j * div].at).collect(),
+        });
+    }
+    bars.extend((phase..count).step_by(n * div).map(|i| Bar {
+        numerator: n,
+        denominator: 4,
+        // Only the final clock boundary may lie beyond observed attacks.
+        // Continue the established period there; never stretch the last
+        // beat to the file edge or manufacture a note/rest to fill it.
+        beats: (0..=n)
+            .map(|j| {
+                let at = i + j * div;
+                pulses.get(at).map_or_else(
+                    || pulses[count].at + (at - count) as f64 * step,
+                    |p| p.at,
+                )
+            })
+            .collect(),
+    }));
     Some(Grid {
         tempo,
         confidence: score * 0.8,
@@ -1857,6 +1888,70 @@ mod tests {
             assert_eq!(grid.bars.len(), 10);
             assert!(grid.bars.iter().all(|b| b.numerator == n));
             assert!((grid.tempo - 30. / (gap as f64 * STEP)).abs() < 0.2);
+        }
+    }
+
+    #[test]
+    fn cutting_a_repeating_figure_between_barlines_keeps_its_pulse_and_meter() {
+        let gap = 20;
+        for n in [3, 4, 5] {
+            let span = n * 2;
+            for extra in 0..span {
+                let count = 6 * span + extra;
+                let size = count * gap;
+                let mut body = vec![0.; size];
+                let mut treble = vec![0.; size];
+                let mut pulses = Vec::new();
+                for j in 0..count {
+                    let phase = j % span;
+                    body[j * gap] = 0.5;
+                    treble[j * gap] = if phase == 0 { 0.04 } else if phase == n { 0.1 } else { 0.07 };
+                    pulses.push(Pulse { at: (j * gap) as f64 * STEP, level: 0. });
+                }
+                pulses.push(Pulse { at: size as f64 * STEP, level: 0. });
+                let grid = repeating_figure(&pulses, &body, &treble, STEP.recip())
+                    .expect("a partial last measure must not veto the observed figure");
+                assert!((grid.tempo - 30. / (gap as f64 * STEP)).abs() < 0.2);
+                assert_eq!(grid.bars.len(), count.div_ceil(span));
+                for (i, bar) in grid.bars.iter().enumerate() {
+                    assert_eq!((bar.numerator, bar.denominator), (n, 4));
+                    for (j, &beat) in bar.beats.iter().enumerate() {
+                        assert!((beat - (i * span + j * 2) as f64 * gap as f64 * STEP).abs() < 1e-8);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeating_colour_locates_downbeats_after_a_pickup() {
+        let gap = 20;
+        for n in [3, 4, 5] {
+            let span = n * 2;
+            for pickup in 1..n {
+                let lead = pickup * 2;
+                let count = 8 * span + lead;
+                let size = count * gap;
+                let mut body = vec![0.; size];
+                let mut treble = vec![0.; size];
+                let mut pulses = Vec::new();
+                for j in 0..count {
+                    let phase = (j + span - lead) % span;
+                    body[j * gap] = 0.5;
+                    treble[j * gap] = if phase == 0 { 0.04 } else if phase == n { 0.1 } else { 0.07 };
+                    pulses.push(Pulse { at: (j * gap) as f64 * STEP, level: 0. });
+                }
+                pulses.push(Pulse { at: size as f64 * STEP, level: 0. });
+                let grid = repeating_figure(&pulses, &body, &treble, STEP.recip())
+                    .expect("repeated register accents support a phase independent of the first attack");
+                assert!((grid.tempo - 30. / (gap as f64 * STEP)).abs() < 0.2);
+                assert_eq!(grid.bars[0].beats.len(), pickup + 1);
+                assert_eq!(grid.bars[0].numerator, n);
+                for (i, bar) in grid.bars[1..].iter().enumerate() {
+                    assert_eq!((bar.numerator, bar.denominator), (n, 4));
+                    assert!((bar.beats[0] - ((lead + i * span) * gap) as f64 * STEP).abs() < 1e-8);
+                }
+            }
         }
     }
 
