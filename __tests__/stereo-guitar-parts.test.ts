@@ -202,6 +202,9 @@ function ensemble(channels: number[], echo = false, sequential = false) {
 
 test.each(
   [
+    [0, 78],
+    [-88, 0],
+    [-88, 78],
     [-88, 0, 78],
     [-90, -34, 25, 84],
     [-90, -45, 0, 45, 90]
@@ -219,12 +222,20 @@ test.each(
 });
 test("delays and sequential pan automation do not make an ensemble", () => {
   for (const { raw } of [
+    ensemble([0, 78], true),
+    ensemble([0, 78], false, true),
     ensemble([-90, 0, 90], true),
     ensemble([-90, 0, 90], false, true),
     ensemble([-90, -45, 0, 45, 90], true),
     ensemble([-90, -45, 0, 45, 90], false, true)
   ])
     expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
+});
+
+test("sustained pan lobes without independent plucks do not establish two guitars", () => {
+  const { raw } = ensemble([0, 78]);
+  raw.sourceEvidence.masks = raw.sourceEvidence.masks.map(() => [80, 3, 0, 0]);
+  expect(prepareGuitarSources(raw, 60).guitarParts).toBeUndefined();
 });
 
 test("recovers missing lateral plucks once and keeps an independent centre attack", () => {

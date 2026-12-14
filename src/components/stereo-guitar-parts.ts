@@ -704,7 +704,7 @@ function spatialEnsemble(
     peaks.push(top - 100);
     counts.fill(0, Math.max(0, top - 37), Math.min(201, top + 38));
   }
-  if (peaks.length < 3) return;
+  if (peaks.length < 2) return;
   const candidates = peaks
     .map((x) => {
       const row = reliable.filter((n) => Math.abs(pan(n) - x) <= 18);
@@ -723,7 +723,7 @@ function spatialEnsemble(
         c.events.length >= 8 &&
         new Set(c.events.map((n) => n.midi % 12)).size >= 3
     );
-  if (candidates.length < 3) return;
+  if (candidates.length < 2) return;
   const distinct = (a: Note[], b: Note[]) => {
     const different = (src: Note[], other: Note[]) => {
       let j = 0,
@@ -775,7 +775,22 @@ function spatialEnsemble(
   const accepted: typeof candidates = [];
   for (const c of candidates)
     if (accepted.every((o) => distinct(c.events, o.events))) accepted.push(c);
-  if (accepted.length < 3) return;
+  // Independence, rather than a minimum ensemble size of three, decides
+  // whether attacks belong in separate parts. A centre and a lateral guitar
+  // need the same protection from shared strum and duration inference.
+  if (accepted.length < 2) return;
+  if (accepted.length === 2) {
+    // Sustained model heads can wander across the stereo image of one
+    // instrument. Verify independence again on articulated guitar attacks;
+    // otherwise two pan lobes alone would invent a second guitar.
+    const plucks = accepted.map(({ x }) =>
+      reliable.filter(
+        (n) => Math.abs(pan(n) - x) <= 18 && map.masks.get(n)![1] >= 15
+      )
+    );
+    if (plucks.some((row) => row.length < 8) || !distinct(plucks[0], plucks[1]))
+      return;
+  }
   const groups = accepted.map(() => [] as Note[]);
   for (const n of notes) {
     const costs = accepted.map(({ x, color }, i) => {
