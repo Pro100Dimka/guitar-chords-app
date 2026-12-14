@@ -43,6 +43,36 @@ def build(reference, before, after, duration, count, validated):
     for side in ['before', 'after']:
         ids = [id(row[side]) for row in rows if row[side] is not None]
         assert len(ids) == len(set(ids)), 'A displayed event was reused'
+    def presented(n, tab):
+        if n is None:
+            return None
+        # Canonical scorer rows: time/end/pitch/value/sounding/kind/track/
+        # acoustic-onset/string. Fingering is not stored at indices 5 and 6.
+        track = [tab, *tab.get('tracks', [])][n[6]]
+        tuning = track.get('tuning', [40, 45, 50, 55, 59, 64])
+        fret = n[2] - tuning[n[8]]
+        bar_index = beat = None
+        grid = track.get('grid', [])
+        if not track.get('unmetered', tab.get('unmetered')):
+            if grid:
+                origin = grid[0]['beats'][0]
+                scale = track.get('sourceTempo', track['tempo']) / tab['tempo']
+                time = origin + (n[0] - origin) / scale
+                index = max(0, bisect.bisect_right([b['beats'][0] for b in grid], time + 1e-8) - 1)
+                times = grid[index]['beats']
+                j = min(len(times) - 2, max(0, bisect.bisect_right(times, time + 1e-8) - 1))
+                bar_index = index + 1
+                beat = 1 + j + (time - times[j]) / (times[j + 1] - times[j])
+            else:
+                unit = 96 / track.get('beatUnit', 4)
+                width = track['beatsPerBar'] * unit
+                tick = (n[0] - track.get('audioOffset', 0)) * tab['tempo'] * 24 / 60
+                bar_index = int(tick // width) + 1
+                beat = 1 + (tick % width) / unit
+        return [*n, fret, bar_index, beat]
+    for row in rows:
+        row['before'] = presented(row['before'], before)
+        row['after'] = presented(row['after'], after)
     comparison = evaluate(reference, before, after, duration, validated)
     return {'rows': sorted(rows, key=lambda r: (r['bar'], r['time'])),
             'bars': bars[:count], 'metrics': [dict((k, v) for k, v in r.items() if k != 'notes')
@@ -81,9 +111,9 @@ const names=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
 function pitch(m){return names[m%12]+(Math.floor(m/12)-1)}
 function value(q){for(const [factor,suffix] of [[1,''],[1.5,' с точкой'],[2/3,' триоль'],[4/5,' квинтоль']]){
 for(let den=1;den<=128;den*=2)if(Math.abs(q-4/den*factor)<1e-6)return '1/'+den+suffix;}return q.toFixed(3)+' четверти';}
-function cell(n,ref){if(!n)return '—';const t=ref?n[0]:n[7];
-return pitch(n[2])+' · '+value(n[3])+'<div class="small">струна '+(6-n[5])+', лад '+n[6]+
-(t==null?'':'; атака '+t.toFixed(3)+' с')+'</div>';}
+function cell(n,ref){if(!n)return '—';const t=ref?n[0]:n[7],string=ref?n[5]:n[8],fret=ref?n[6]:n[9];
+return pitch(n[2])+' · '+value(n[3])+'<div class="small">струна '+(6-string)+', лад '+fret+
+(t==null?'':'; атака '+t.toFixed(3)+' с')+'</div>'+(!ref?'<div class="small">'+(n[10]==null?'Без измеренной сетки':'В сетке: такт '+n[10]+', доля '+n[11].toFixed(2))+'</div>':'');}
 const barSelect=document.querySelector('#bar');
 for(let i=0;i<=data.bars.length;i++){const o=document.createElement('option');o.value=i;o.textContent=i||'Все';barSelect.append(o)}barSelect.value='1';
 function render(){const selected=+barSelect.value,only=document.querySelector('#changes').checked;
@@ -99,8 +129,9 @@ const r=row.reference,a=row.before,b=row.after;let label='',style='';
 if(r){if(!a&&b){label='Восстановлена';style='good'}else if(a&&!b){label='Потеряна';style='bad'}
 else if(!b){label='Нет совпадения';style='bad'}else if(Math.abs(b[3]-r[3])>1/48+1e-9){label='Другая музыкальная длительность';style='warn'}else{label='Высота, атака и длительность совпали';style='good'}}
 else if(a&&!b){label='Убрана нота вне GP5';style='good'}else{label='Нет в GP5';style='warn'}
-const tr=document.createElement('tr');const position=r?(1+(r[0]-data.bars[row.bar-1])*4/(data.bars[row.bar]?data.bars[row.bar]-data.bars[row.bar-1]:data.lastBarWidth)).toFixed(2):'—';
-const contents=['такт '+row.bar+', доля '+position+'<div class="small">'+row.time.toFixed(3)+' с</div>',cell(r,true),cell(a,false),cell(b,false),label];
+const tr=document.createElement('tr');const fraction=r?(r[0]-data.bars[row.bar-1])/(data.bars[row.bar]?data.bars[row.bar]-data.bars[row.bar-1]:data.lastBarWidth):null;
+const position=fraction==null?'—':data.referenceMeter?'доля '+(1+fraction*data.referenceMeter[0]).toFixed(2):(fraction*100).toFixed(1)+'% времени такта';
+const contents=['такт '+row.bar+', '+position+'<div class="small">'+row.time.toFixed(3)+' с</div>',cell(r,true),cell(a,false),cell(b,false),label];
 contents.forEach((html,i)=>{const td=document.createElement('td');td.innerHTML=html;if(i===4)td.className=style;tr.append(td)});body.append(tr);}}
 barSelect.addEventListener('change',render);document.querySelector('#changes').addEventListener('change',render);
 document.querySelector('#method').textContent=JSON.stringify(data.method,null,2);render();
@@ -113,8 +144,9 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--duration', type=float, required=True)
     parser.add_argument('--bars', type=int, default=8)
+    parser.add_argument('--reference-meter', help='Optional uniform GP meter for this evaluated range, e.g. 4/4; otherwise display elapsed bar fraction')
     args = parser.parse_args()
-    alignment = json.loads(args.alignment.read_text())
+    alignment = json.loads(args.alignment.read_text(encoding='utf-8'))
     raw = args.reference.read_bytes()
     if hashlib.sha256(raw).hexdigest() != alignment['aligned_reference_sha256']:
         parser.error('Frozen reference checksum changed')
@@ -125,9 +157,19 @@ def main():
         parser.error('Requested reference alignment is not validated')
     data = build(reference, score(args.before), score(args.after), args.duration,
                  args.bars, set(alignment['validated_bar_indices']))
+    meter = None
+    if args.reference_meter:
+        try:
+            meter = [int(v) for v in args.reference_meter.split('/')]
+            if len(meter) != 2 or not all(1 <= v <= 32 for v in meter):
+                raise ValueError()
+        except ValueError:
+            parser.error('Invalid reference meter')
+    data['referenceMeter'] = meter
     end = reference['bars'][args.bars] if args.bars < len(reference['bars']) else args.duration
     data['lastBarWidth'] = end - data['bars'][-1]
     data['method'] = {'alignment': alignment, 'duration_seconds': args.duration,
+                      'reference_meter_for_display_only': meter,
                       'sha256': {name: hashlib.sha256(getattr(args, name).read_bytes()).hexdigest()
                                  for name in ['reference', 'before', 'after']}}
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -144,10 +144,15 @@ and prediction is displayed at most once. The command refuses to render a range
 whose alignment is not validated and verifies the frozen reference checksum:
 
 ```text
-python scripts/recognition-benchmark/render_score_diff.py --reference <aligned-reference.json> --alignment <frozen-alignment.json> --before <baseline-score.json> --after <candidate-score.json> --duration 319.242437 --output <comparison.html>
+python scripts/recognition-benchmark/render_score_diff.py --reference <aligned-reference.json> --alignment <frozen-alignment.json> --before <baseline-score.json> --after <candidate-score.json> --duration 319.242437 --reference-meter 4/4 --output <comparison.html>
 ```
 
 An independent read with PyGuitarPro 0.11 agrees with AlphaTab on every note in
 all three GP5 tracks (403 / 1643 / 67), including starts, durations, pitches,
 strings, frets and ties. This rules out a parser discrepancy in those events,
 but does not establish that the tab's arrangement exactly matches the recording.
+The meter argument annotates only the finished report's GP positions for this
+uniform reference range; it never enters recognition or scoring. Without it,
+the report displays elapsed fractions of the reference measure. App positions
+come from the score's own saved clock; unmetered layout pages are not shown as
+detected measures.
