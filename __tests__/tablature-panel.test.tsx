@@ -1149,15 +1149,29 @@ test("playing locks note editing but preserves pause, rewind and the loop switch
   expect(transport.setTab).not.toHaveBeenCalled();
 });
 
-test("compact playback metadata shows the effective practice tempo", async () => {
-  const transport = { ...mockTransport(), practiceBpm: 40, speed: 0.5 };
+test.each([
+  [40, 40],
+  [133.345, 133],
+  [133.64, 134]
+])("compact playback metadata rounds %f BPM to %i", async (bpm, displayed) => {
+  const transport = {
+    ...mockTransport({ ...example, tempo: bpm }),
+    practiceBpm: bpm,
+    speed: 0.5
+  };
   await act(async () => {
     screen = Renderer.create(<TablaturePanel {...props(transport)} />);
   });
   expect(
-    screen!.root.findAll((node) => node.props.children === "40 ♩ BPM · 4/4")
-      .length
+    screen!.root.findAll(
+      (node) => node.props.children === `${displayed} ♩ BPM · 4/4`
+    ).length
   ).toBeGreaterThan(0);
+  await press(screen!, "TabFullView");
+  const { ValueWheel } = require("../src/components/value-wheel");
+  expect(screen!.root.findByType(ValueWheel).props.value).toBe(displayed);
+  expect(transport.tab.tempo).toBe(bpm);
+  expect(transport.setTab).not.toHaveBeenCalled();
 });
 
 test("loop toggle keeps practice trainer settings and tempo unchanged", async () => {

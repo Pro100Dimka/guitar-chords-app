@@ -251,10 +251,10 @@ export function TablaturePractice({
                 <Text
                   style={styles.tempo}
                   accessibilityLabel={t("TabPracticeTempo", {
-                    bpm: Number(transport.practiceBpm.toFixed(2))
+                    bpm: Math.round(transport.practiceBpm)
                   })}
                 >
-                  ♩ {Number(transport.practiceBpm.toFixed(2))} BPM
+                  ♩ {Math.round(transport.practiceBpm)} BPM
                 </Text>
                 <Text style={styles.caption}>
                   {tab.beatsPerBar}/{tab.beatUnit ?? 4}

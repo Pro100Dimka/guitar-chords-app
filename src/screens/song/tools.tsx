@@ -244,7 +244,7 @@ export function TempoControl({
       </Text>
       <View style={styles.stepper}>
         <ValueWheel
-          value={value}
+          value={Math.round(value)}
           label={accessibilityLabel}
           min={40}
           max={200}
@@ -1129,7 +1129,7 @@ function SongTablature({
           <View style={styles.tabTempoWheel}>
             <ValueWheel
               label={t("Tempo")}
-              value={value.tempo}
+              value={Math.round(value.tempo)}
               min={40}
               max={200}
               step={5}

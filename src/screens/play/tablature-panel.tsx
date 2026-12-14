@@ -4215,7 +4215,7 @@ export function TablaturePanel({
     <View style={styles.tempoControls}>
       <ValueWheel
         label={t("TabQuarterTempo")}
-        value={tab.tempo}
+        value={Math.round(tab.tempo)}
         min={40}
         max={200}
         unit="BPM"
@@ -4567,7 +4567,7 @@ export function TablaturePanel({
                     ? t("TabRecording")
                     : status === "preparing"
                       ? t("TabPreparing")
-                      : `${Number(transport.practiceBpm.toFixed(2))} ♩ BPM · ${tab.grid?.[bar]?.numerator ?? tab.beatsPerBar}/${tab.grid?.[bar]?.denominator ?? tab.beatUnit ?? 4}`}
+                      : `${Math.round(transport.practiceBpm)} ♩ BPM · ${tab.grid?.[bar]?.numerator ?? tab.beatsPerBar}/${tab.grid?.[bar]?.denominator ?? tab.beatUnit ?? 4}`}
               </Text>
               <Pressable
                 accessibilityRole="button"
