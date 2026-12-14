@@ -133,3 +133,21 @@ writing the leading skip ([FFmpeg source](https://www.ffmpeg.org/doxygen/trunk/m
 No song-specific time shift is added to recognition to conceal this difference.
 Only replay **after captured device native JSON** has established exact device
 score parity so far.
+
+## Inspecting individual notes
+
+`render_score_diff.py` produces a standalone offline HTML table with a measure
+selector and before/after changes filter. It shows reference positions, exact
+pitches, acoustic attack seconds, written musical values and separate string/fret
+choices. Strings use conventional thin-to-thick numbering, 1–6. Every reference
+and prediction is displayed at most once. The command refuses to render a range
+whose alignment is not validated and verifies the frozen reference checksum:
+
+```text
+python scripts/recognition-benchmark/render_score_diff.py --reference <aligned-reference.json> --alignment <frozen-alignment.json> --before <baseline-score.json> --after <candidate-score.json> --duration 319.242437 --output <comparison.html>
+```
+
+An independent read with PyGuitarPro 0.11 agrees with AlphaTab on every note in
+all three GP5 tracks (403 / 1643 / 67), including starts, durations, pitches,
+strings, frets and ties. This rules out a parser discrepancy in those events,
+but does not establish that the tab's arrangement exactly matches the recording.
