@@ -143,7 +143,9 @@ export function transcriptionClock(
     (edge >= duration ||
       notes.every(({ start, end }) => start < edge && end <= edge + 0.15))
       ? { grid: bars, tempo: bpm }
-      : regularPulse(notes, duration, bpm);
+      : rhythm != null
+        ? undefined
+        : regularPulse(notes, duration, bpm);
   if (!pulse) return;
   const { grid, tempo } = pulse;
   const first = grid[0];

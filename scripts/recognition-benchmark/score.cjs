@@ -8,6 +8,37 @@ const traceDirectory = process.env.FREETUNE_TRACE_DIRECTORY
   ? path.resolve(process.env.FREETUNE_TRACE_DIRECTORY)
   : undefined;
 require(root + "/scripts/load-app-typescript.cjs");
+// Read historical application modules from Git objects, without switching the
+// working branch or changing installed packages. Reference data is never loaded.
+const baselineRevision = process.env.FREETUNE_BASELINE_REVISION;
+if (baselineRevision) {
+  if (!/^[0-9a-f]{40}$/.test(baselineRevision))
+    throw Error("FREETUNE_BASELINE_REVISION must be a full commit SHA");
+  const ts = require("typescript");
+  require.extensions[".ts"] = (module, filename) => {
+    if (!filename.startsWith(path.join(root, "src") + path.sep))
+      throw Error("Only local app TypeScript is allowed");
+    const relative = path.relative(root, filename).split(path.sep).join("/");
+    const source = require("node:child_process").execFileSync(
+      "git",
+      ["show", `${baselineRevision}:${relative}`],
+      { cwd: root, encoding: "utf8" }
+    );
+    const compilable =
+      /** @type {typeof module & {_compile: (source: string, filename: string) => void}} */ (
+        module
+      );
+    compilable._compile(
+      ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022
+        }
+      }).outputText,
+      filename
+    );
+  };
+}
 require.extensions[".tsx"] = require.extensions[".ts"];
 globalThis.fetch = async () => {
   throw Error("Network disabled in recognition benchmark");

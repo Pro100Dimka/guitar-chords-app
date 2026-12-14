@@ -3,6 +3,7 @@ import {
   guitarSourceMap,
   type GuitarSourceMap,
   prepareGuitarSources,
+  sourceAttackMask,
   stereoGuitarParts
 } from "./stereo-guitar-parts";
 import { markAttack } from "./guitar-articulation";
@@ -56,6 +57,7 @@ type DetectedPitch = {
   strength?: number;
   guitarLevel?: number;
   offsetEvidence?: number;
+  pluck?: number;
   string?: number;
 };
 
@@ -72,9 +74,16 @@ export function recordedGuitarScore(
   };
   let mixSources: GuitarSourceMap | undefined;
   if (record(raw))
-    raw = prepareGuitarSources(raw, duration, (map) => {
-      mixSources = map;
-    });
+    raw = prepareGuitarSources(
+      raw,
+      duration,
+      (map) => {
+        mixSources = map;
+      },
+      trace
+        ? (before, after) => trace("harmonic-attacks", { before, after })
+        : undefined
+    );
   trace?.("sources", {
     packet: raw,
     roles: mixSources
@@ -255,6 +264,7 @@ export function recordedGuitarTablature(
       end: event.end,
       midi: event.midi,
       onset: Math.max(event.onsetEvidence, rise),
+      pluck: sourceAttackMask(source, event)?.[1],
       guitarLevel:
         typeof event.guitarLevel === "number" &&
         Number.isFinite(event.guitarLevel)
@@ -394,6 +404,11 @@ export function recordedGuitarTablature(
     }
     return;
   }
+  // A rejected measured grid must not fall through to the legacy 4/4
+  // notation path. Its BPM can remain a layout clock, but supplies neither
+  // a reliable meter nor a downbeat. Keep acoustic evidence on these notes.
+  const rejectedGrid = raw.rhythmGrid != null && !legacyPhase;
+  const unmetered = raw.tempo == null || rejectedGrid;
   if (barCount < 1 || barCount > TAB_MAX_BARS) return;
   if (evidence === raw && accompaniment)
     recoverPickingFundamentals(
@@ -459,19 +474,30 @@ export function recordedGuitarTablature(
     const attack = events.slice(first, next).flatMap((note) => {
       const end = roundTabTick(Math.min(note.end, duration) * ticksPerSecond);
       return end > tick
-        ? [{ ...note, duration: roundTabTick(end - tick) }]
+        ? [
+            {
+              ...note,
+              duration: roundTabTick(end - tick),
+              ...(rejectedGrid
+                ? {
+                    attackSeconds: note.start,
+                    soundingSeconds: note.end - note.start
+                  }
+                : {})
+            }
+          ]
         : [];
     });
     const choices = placeTabAttack(
       attack,
       tick,
       active,
-      raw.tempo == null ? TAB_TUNING : undefined,
+      unmetered ? TAB_TUNING : undefined,
       24,
       isolatedPart
     );
     legacyGroups?.push({ tick, attack: attack.map((n) => ({ ...n })) });
-    if (raw.tempo == null) releaseForPosition(choices, active, tick);
+    if (unmetered) releaseForPosition(choices, active, tick);
     for (const choice of choices) {
       const previous = active[choice.string];
       if (previous?.duration && previous.tick + previous.duration > tick)
@@ -486,7 +512,7 @@ export function recordedGuitarTablature(
   if (!notes.length) return;
   trace?.("groups", legacyGroups);
   trace?.("legacy-durations", notes);
-  if (raw.tempo == null) {
+  if (unmetered) {
     // The tab editor needs page boundaries even without a measured pulse.
     // Preserve the unquantized times and do not expose these as detected beats.
     const layout = { tempo, beatsPerBar: 4, barCount };
@@ -1403,6 +1429,63 @@ function joinSustainedNoteFragments(
             Math.abs(held.start - previous.start) <= 0.02
           );
         })) ||
+        // A source-masked upper string can split too. Require physical
+        // evidence against a new pluck, agreement in both views and a later
+        // independently strong same-pitch attack. An ordinary weak repluck
+        // with its own physical excitation must remain a separate event.
+        (note.pluck !== undefined &&
+          note.pluck < 25 &&
+          previous.pluck !== undefined &&
+          note.pluck < previous.pluck &&
+          next &&
+          (next.onset ?? 0) >= 0.7 &&
+          Math.abs(note.end - next.start) <= 0.016 &&
+          weakSplit(previous, note, 0.06, note.end - note.start + context) &&
+          attacks
+            .slice(
+              firstAtOrAfter(attackTimes, note.start - context),
+              firstAtOrAfter(attackTimes, note.start + context)
+            )
+            .some(
+              (other) =>
+                other.midi !== note.midi &&
+                (other.onset ?? 0) >= 0.8 &&
+                (other.pluck ?? 0) >= 25
+            ) &&
+          indexed.some((channel) => {
+            const track = channel.get(note.midi);
+            if (!track) return false;
+            const index = firstAtOrAfter(track.times, note.start - context);
+            const held = track.notes[index - 1];
+            return (
+              held &&
+              Math.abs(held.start - previous.start) <= context &&
+              held.end >= note.end - context &&
+              (!track.notes[index] ||
+                track.notes[index].start > note.start + context)
+            );
+          }) &&
+          indexed.every((channel) => {
+            const track = channel.get(note.midi);
+            if (!track) return false;
+            const index = firstAtOrAfter(track.times, note.start - context);
+            const before = track.notes[index - 1],
+              after = track.notes[index];
+            return (
+              before &&
+              Math.abs(before.start - previous.start) <= context &&
+              ((before.end >= note.end - context &&
+                (!after || after.start > note.start + context)) ||
+                (after &&
+                  Math.abs(after.start - note.start) <= context &&
+                  weakSplit(
+                    before,
+                    after,
+                    0.06,
+                    note.end - note.start + context
+                  )))
+            );
+          })) ||
         // When a higher string is plucked over a sustained bass, the pitch
         // tracker can split the bass at the shared transient in every view.
         (note.midi <= 47 &&

@@ -52,7 +52,8 @@ def require_compatible_source(commit):
         path
         for path in changed
         if path not in unrelated
-        and not path.startswith(("docs/", "__tests__/", "server/"))
+        # Desktop scoring/diagnostic tools are not embedded in the app.
+        and not path.startswith(("docs/", "__tests__/", "server/", "scripts/recognition-benchmark/"))
         and not is_preview_input(path)
     )
     if blocked:

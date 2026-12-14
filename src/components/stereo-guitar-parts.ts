@@ -73,7 +73,12 @@ function hasSupportedAttack(note: Note): boolean {
 
 /** Match attacks of the same pitch in chronological order. A single side
  * onset may support only one mix onset, including during rapid tremolo. */
-function matching(mix: Note[], view: Note[]) {
+function matching(
+  mix: Note[],
+  view: Note[],
+  requireAttack = true,
+  radius = 0.04
+) {
   const pitches = new Map<number, Note[]>();
   for (const n of mix) {
     const row = pitches.get(n.midi) ?? [];
@@ -83,7 +88,8 @@ function matching(mix: Note[], view: Note[]) {
   const cursors = new Map<number, number>();
   const found = new Set<Note>();
   for (const n of view) {
-    if (n.noteEvidence < 0.4 || !hasSupportedAttack(n)) continue;
+    if (n.noteEvidence < 0.4 || (requireAttack && !hasSupportedAttack(n)))
+      continue;
     const row = pitches.get(n.midi);
     if (!row) continue;
     let i = cursors.get(n.midi) ?? 0;
@@ -95,7 +101,7 @@ function matching(mix: Note[], view: Note[]) {
     const candidate = row[i];
     if (
       candidate &&
-      Math.abs(candidate.start - n.start) <= 0.04 &&
+      Math.abs(candidate.start - n.start) <= radius &&
       Math.min(candidate.end, n.end) - Math.max(candidate.start, n.start) >=
         0.5 * Math.min(candidate.end - candidate.start, n.end - n.start)
     ) {
@@ -424,6 +430,14 @@ export function guitarSourceMap(
     roles.set(n, role);
   }
   return { roles, masks, notes, stems };
+}
+
+export function sourceAttackMask(
+  map: GuitarSourceMap | undefined,
+  value: unknown
+) {
+  const note = value as Note;
+  return map?.masks.get(map.projectedByLateral?.get(note) ?? note);
 }
 
 type Cluster = {
@@ -783,6 +797,8 @@ function recoverLateral(
   if (!lateral.length) return;
   const verified = matching(lateral, check);
   const common = matching(lateral, projected);
+  const activity = matching(lateral, check, false, 0.055);
+  const supportedActivity = matching(lateral, check, true, 0.055);
   const anchors = chordAttacks(lateral);
   const window = Math.max(
     2,
@@ -833,7 +849,15 @@ function recoverLateral(
   // In a lateral phrase the unmasked attack times and releases stay together.
   // A reliable centre pluck can coexist with that phrase. Keep it unless the
   // same string motion is already present in the selected view.
-  const selected = lateral.filter((n) => active[bucket(n)]);
+  // A trusted phrase is not evidence for every attack inside it. When the
+  // auxiliary view reports this tone but no supported attack, don't promote
+  // that activity into a new pluck absent from the primary projection. A
+  // missing auxiliary pitch is inconclusive: filtering can hide a quiet note.
+  const selected = lateral.filter(
+    (n) =>
+      active[bucket(n)] &&
+      (!activity.has(n) || supportedActivity.has(n) || common.has(n))
+  );
   const byPitch = new Map<number, Note[]>();
   for (const n of selected) {
     const row = byPitch.get(n.midi) ?? [];
@@ -876,7 +900,8 @@ function recoverLateral(
 export function prepareGuitarSources(
   raw: Packet,
   duration: number,
-  observeSources?: (source: GuitarSourceMap) => void
+  observeSources?: (source: GuitarSourceMap) => void,
+  observeHarmonics?: (before: Note[], after: Note[]) => void
 ): Packet {
   const projection = raw.separation as Packet | undefined;
   const levels = projection?.levels;
@@ -918,8 +943,61 @@ export function prepareGuitarSources(
       : undefined;
   if (parts) return { ...raw, noteEvents: notes, guitarParts: parts };
   const fused = recoverLateral(raw, map, notes, duration);
-  if (fused) return { ...raw, noteEvents: fused };
-  return notes.length === map.notes.length
+  const recovered = fused ?? notes;
+  const selected = suppressProjectedHarmonics(recovered, map);
+  observeHarmonics?.(recovered, selected);
+  return !fused && selected === notes && notes.length === map.notes.length
     ? raw
-    : { ...raw, noteEvents: notes };
+    : { ...raw, noteEvents: selected };
+}
+
+/** Revisit harmonic heads after projection has restored a fundamental.
+ * Scores are relative model evidence, never calibrated probabilities. */
+export function suppressProjectedHarmonics(
+  notes: Note[],
+  map: GuitarSourceMap
+) {
+  if (!map.stems.size) return notes;
+  const byPitch = new Map<number, { notes: Note[]; ends: number[] }>();
+  for (const n of notes) {
+    const row = byPitch.get(n.midi) ?? { notes: [], ends: [] };
+    row.notes.push(n);
+    row.ends.push(Math.max(n.end, row.ends.at(-1) ?? 0));
+    byPitch.set(n.midi, row);
+  }
+  const selected = notes.filter((upper, index) => {
+    if (upper.noteEvidence >= 0.65) return true;
+    const original = map.projectedByLateral?.get(upper) ?? upper;
+    const mask = map.masks.get(original);
+    for (const octave of [12, 24]) {
+      const row = byPitch.get(upper.midi - octave);
+      if (!row) continue;
+      let lo = 0,
+        hi = row.notes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (row.notes[mid].start <= upper.start + 0.025) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo - 1; i >= 0 && row.ends[i] + 0.025 >= upper.end; i--) {
+        const lower = row.notes[i];
+        if (lower.end + 0.025 < upper.end || lower.onsetEvidence < 0.7)
+          continue;
+        const coincident = Math.abs(lower.start - upper.start) <= 0.025;
+        // Existing weak-octave criterion, now including the fourth harmonic.
+        // A new attack inside a held fundamental additionally needs physical
+        // evidence of a stationary, unplucked partial before it is rejected.
+        if (!coincident && !(mask && mask[1] < 10 && mask[2] < 12)) continue;
+        const chord =
+          notes
+            .slice(Math.max(0, index - 5), index + 6)
+            .filter((n) => Math.abs(n.start - upper.start) <= 0.025).length >=
+          4;
+        const margin = chord ? 0.35 : 0.2;
+        if (lower.noteEvidence >= upper.noteEvidence + margin) return false;
+      }
+    }
+    return true;
+  });
+  return selected.length === notes.length ? notes : selected;
 }

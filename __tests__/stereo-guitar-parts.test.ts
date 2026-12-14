@@ -265,3 +265,79 @@ test("recovers missing lateral plucks once and keeps an independent centre attac
     ).noteEvents
   ).toEqual(plucks);
 });
+
+test("a trusted lateral phrase does not admit an uncorroborated extra onset", () => {
+  const side = Array.from({ length: 24 }, (_, i) =>
+    note(i * 0.25, 48 + (i % 5), 0.18)
+  );
+  const main = side.filter((_, i) => i % 4 !== 1);
+  const extra = note(1.06, 73, 0.18);
+  const raw = {
+    ...packet(main),
+    tempo: 120,
+    rhythmGrid: {},
+    sourceEvidence: { version: 1, masks: main.map(() => [80, 50, 0, 0]) },
+    separation: {
+      version: 1,
+      route: 3,
+      events: main.map(() => [4, 2, 2, 85, 3, 4, 70])
+    },
+    stereoNoteEvidence: packet(
+      [...side, extra].sort((a, b) => a.start - b.start)
+    ),
+    filteredStereoNoteEvidence: packet(
+      [...side, { ...extra, onsetEvidence: 0 }].sort(
+        (a, b) => a.start - b.start
+      )
+    )
+  };
+  const result = prepareGuitarSources(raw, 6);
+  expect(result.noteEvents).not.toContainEqual(extra);
+  expect(result.noteEvents).toEqual(side);
+  // Missing the pitch altogether is not negative onset evidence: preserve
+  // a quiet guitar pluck that only the unmasked side analyzer can hear.
+  expect(
+    prepareGuitarSources(
+      {
+        ...raw,
+        filteredStereoNoteEvidence: packet(side)
+      },
+      6
+    ).noteEvents
+  ).toContainEqual(extra);
+});
+
+test("a restored fundamental rechecks weak harmonic heads without deleting an independent upper voice", () => {
+  for (const octave of [12, 24]) {
+    for (const [delay, length, strength, expected] of [
+      [0.01, 0.3, 0.45, 1],
+      [0.06, 0.3, 0.45, 2],
+      [0.01, 1.2, 0.45, 2],
+      [0.01, 0.3, 0.76, 2]
+    ]) {
+      const low = {
+        ...note(1, 45, 0.8),
+        noteEvidence: 0.85,
+        onsetEvidence: 0.86
+      };
+      const high = {
+        ...note(1 + delay, 45 + octave, length),
+        noteEvidence: strength,
+        onsetEvidence: 0.8
+      };
+      const events = [low, high];
+      const raw = {
+        ...packet(events),
+        sourceEvidence: { version: 1, masks: events.map(() => [85, 65, 0, 0]) },
+        separation: {
+          version: 1,
+          route: 3,
+          events: events.map(() => [0, 0, 0, 95, 0, 5, 0])
+        }
+      };
+      expect((prepareGuitarSources(raw, 4).noteEvents as Note[]).length).toBe(
+        expected
+      );
+    }
+  }
+});
