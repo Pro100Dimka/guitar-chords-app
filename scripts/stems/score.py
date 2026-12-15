@@ -8,14 +8,14 @@ import wave
 
 import numpy as np
 
-from observations import feature_binary, observe, pcm
 from fretboard import candidates, choose_positions, distinct_attacks, hand, RATE
 from phrases import review_phrases
 from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
 
-def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
+def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None,
+                 select_secondary=None):
     duration = len(mix)/RATE
     features = evidence(beats, mix, drums, bass, guitars)
     active = np.flatnonzero(abs(mix) > .01*abs(mix).max())
@@ -28,6 +28,8 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
         events = candidates(x, frames, channels)
         setup, alternatives, notes = choose_positions(events, frames)
         notes = distinct_attacks(notes, x, frames)
+        if tracks and select_secondary:
+            notes = select_secondary(tracks[0]["notes"], notes)
         attacks.extend(notes)
         tracks.append(dict(setup=setup, alternatives=alternatives,
                            candidates=len(events), notes=notes))
@@ -49,6 +51,8 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
     grid = final or initial
     for x, frames, track in zip(guitars, heads, tracks):
         notes = review_phrases(x, frames, track["notes"], grid)
+        if track is not tracks[0] and select_secondary:
+            notes = select_secondary(tracks[0]["notes"], notes)
         track["notes"] = notes
         articulation(x, notes)
         if grid:
@@ -210,6 +214,7 @@ def save(score, target):
 
 
 def transcribe(song, folder, target):
+    from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
     if not paths:
         raise ValueError("В папке нет гитарных дорожек")

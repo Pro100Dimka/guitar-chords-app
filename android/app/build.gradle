@@ -1,6 +1,21 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply plugin: "com.chaquo.python"
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        pip { install("numpy==1.26.2") }
+        pyc { src = false; pip = false; stdlib = false }
+    }
+    sourceSets {
+        main {
+            srcDir("../../scripts/stems")
+            include("score.py", "pulse.py", "fretboard.py", "notation.py", "phrases.py", "mobile_score.py")
+        }
+    }
+}
 
 
 react {
@@ -44,6 +59,7 @@ android {
     sourceSets.main.jniLibs.setSrcDirs([fingerprintOutput])
     defaultConfig {
         applicationId "com.freetune"
+        ndk { abiFilters.addAll(providers.gradleProperty("reactNativeArchitectures").get().split(",").toList()) }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 32

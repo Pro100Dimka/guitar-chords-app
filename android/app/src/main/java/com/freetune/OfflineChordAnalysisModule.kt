@@ -11,6 +11,8 @@ import android.system.Os
 import android.system.OsConstants
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.Closeable
@@ -98,6 +100,8 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     else -> "AudioDecodeFailed"
                 }
                 if (code != null) {
+                    if (BuildConfig.DEBUG && failure != null && !job.cancelled.get())
+                        android.util.Log.e("FreeTuneScore", code, failure)
                     job.clip.getAndSet(null)?.delete()
                     promise.reject(code, code, failure)
                 } else {
@@ -167,6 +171,8 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         var asset: android.content.res.AssetFileDescriptor? = null
         var staged: File? = null
         var analyzer = 0L
+        var capture: File? = null
+        var sideCapture: File? = null
         var stereo: ChordStereoEvidence? = null
         try {
             job.check()
@@ -225,6 +231,9 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             if (clipPcm == null) {
                 analyzer = OfflineChordAnalyzer.createSources()
                 if (analyzer == 0L) throw IllegalStateException("AudioAnalysisFailed")
+                capture = File.createTempFile("score-", ".pcm", context.cacheDir)
+                sideCapture = File.createTempFile("side-", ".pcm", context.cacheDir)
+                check(OfflineChordAnalyzer.capture(analyzer, capture.path) == 0)
             }
             // An unfiltered side channel, resampled with the identical kernel.
             // Flushing the final resampler delay may emit a full and a partial buffer.
@@ -300,7 +309,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                             if (!hasDecodedFrames && frames > 0) {
                                 hasDecodedFrames = true
                                 if (clipPcm == null && channels == 2) {
-                                    stereo = ChordStereoEvidence(rate, job::check)
+                                    stereo = ChordStereoEvidence(rate, sideCapture!!, job::check)
                                     spatialStream = ChordPcmStream(rate) { samples, count ->
                                         job.check()
                                         spatial.addLast(samples.copyOf(count))
@@ -345,10 +354,30 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             if (resampler.outputFrames < 16000L) throw IllegalStateException("AudioTooShort")
             val json = OfflineChordAnalyzer.finish(analyzer) ?: throw IllegalStateException("AudioAnalysisFailed")
             job.check()
-            return stereo?.mergeInto(json) ?: json
+            val merged = stereo?.mergeInto(json) ?: json
+            stereo?.close()
+            stereo = null
+            job.check()
+            OfflineChordAnalyzer.destroy(analyzer)
+            analyzer = 0L
+            if (!json.contains("\"rhythmEngine\":\"small0-") &&
+                !json.contains("\"rhythmEngine\":\"insufficient-evidence\"")) return merged
+            synchronized(Python::class.java) {
+                if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+            }
+            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneScore", "Decoding model frames")
+            val score = Python.getInstance().getModule("mobile_score").callAttr(
+                "recognize", capture!!.path, sideCapture?.takeIf { it.length() > 8 }?.path
+            ).toString()
+            job.check()
+            if (score == "null") return merged
+            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneScore", "Decoded score bytes=${score.length}")
+            return merged.dropLast(1) + ",\"stemScore\":" + score + "}"
         } finally {
             stereo?.close()
             if (analyzer != 0L) OfflineChordAnalyzer.destroy(analyzer)
+            capture?.delete()
+            sideCapture?.delete()
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { extractor.release() }
@@ -425,6 +454,7 @@ internal object OfflineChordAnalyzer {
     init { System.loadLibrary("freetune_song_fingerprint") }
     external fun create(): Long
     external fun createSources(): Long
+    external fun capture(handle: Long, path: String): Int
     external fun pushStereo(handle: Long, mid: ShortArray, side: ShortArray, count: Int): Int
     external fun createFilteredSide(): Long
     external fun push(handle: Long, samples: ShortArray, count: Int): Int
@@ -433,7 +463,7 @@ internal object OfflineChordAnalyzer {
 }
 
 /** Optional side views use the same clock and low-frequency rejection as the iOS importer. */
-private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Closeable {
+private class ChordStereoEvidence(rate: Int, private val capture: File, private val check: () -> Unit) : Closeable {
     private var side: StereoAnalyzerWorker? = null
     private var filtered: StereoAnalyzerWorker? = null
     private var quietFrames = 0L
@@ -451,7 +481,11 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
                 return
             }
             side = StereoAnalyzerWorker(OfflineChordAnalyzer::create)
-            filtered = StereoAnalyzerWorker(OfflineChordAnalyzer::createFilteredSide)
+            filtered = StereoAnalyzerWorker {
+                OfflineChordAnalyzer.createFilteredSide().also {
+                    if (it != 0L) OfflineChordAnalyzer.capture(it, capture.path)
+                }
+            }
             // Keep the source timeline if the first audible side signal starts later.
             if (quietFrames > 0) {
                 val zeros = ShortArray(samples.size)
@@ -484,10 +518,15 @@ private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Cl
         if (peak < minimumPeak) return mix
         stream.finish()
         check()
-        val sideEvidence = side?.finish() ?: return mix
+        val sideEvidence = side?.finish() ?: run {
+            capture.delete()
+            return mix
+        }
         val result = JSONObject(mix).put("stereoNoteEvidence", sideEvidence)
         check()
-        filtered?.finish()?.let { result.put("filteredStereoNoteEvidence", it) }
+        val filteredEvidence = filtered?.finish()
+        if (filteredEvidence == null) capture.delete()
+        else result.put("filteredStereoNoteEvidence", filteredEvidence)
         check()
         return result.toString()
     }

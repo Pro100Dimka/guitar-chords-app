@@ -21,7 +21,7 @@ import {
   beginRecognitionDiagnostics,
   type RecognitionTrace
 } from "./recognition-diagnostics";
-import { normalizedTablatureText } from "./tablature";
+import { normalizedTablatureText, normalizeTablature } from "./tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
@@ -264,6 +264,25 @@ async function performanceFromAudio(
   cancelled: () => boolean,
   trace?: RecognitionTrace
 ) {
+  if (record(raw) && raw.stemScore) {
+    const tablature = normalizeTablature(raw.stemScore);
+    if (!tablature) throw new Error("AudioAnalysisFailed");
+    if (__DEV__)
+      console.info(
+        "FreeTuneScore",
+        tablature.tempo,
+        tablature.notes.length,
+        tablature.tracks?.map((track) => track.notes.length)
+      );
+    return {
+      tablature,
+      accompaniment: measuredAccompaniment(
+        tablature,
+        undefined,
+        result.duration
+      )
+    };
+  }
   // Gridded attacks carry their own timing. Match presets only for
   // legacy evidence or if the new score could not be constructed.
   let accompaniment =
@@ -567,7 +586,12 @@ export async function recognizeLocalSong(
     completed = true;
     return {
       ...result,
-      tempo: record(raw) && finite(raw.tempo) ? raw.tempo : undefined,
+      tempo:
+        record(raw) && raw.stemScore && tablature
+          ? tablature.tempo
+          : record(raw) && finite(raw.tempo)
+            ? raw.tempo
+            : undefined,
       lyricWords,
       lyricsError,
       tablature,

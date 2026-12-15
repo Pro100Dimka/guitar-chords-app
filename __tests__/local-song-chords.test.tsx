@@ -56,6 +56,43 @@ const picker = {
   cancelSelection: jest.fn()
 };
 const analyzer = { analyzeFile: jest.fn(), cancel: jest.fn() };
+test("keeps the on-device stem score, pickup and second guitar through the draft", async () => {
+  const note = {
+    tick: 24,
+    string: 0,
+    fret: 3,
+    duration: 12,
+    attackSeconds: 0.62,
+    soundingSeconds: 0.81
+  };
+  const part = {
+    version: 3,
+    tempo: 100,
+    beatsPerBar: 3,
+    beatUnit: 4,
+    grid: [
+      { tick: 0, numerator: 3, denominator: 4, beats: [0, 0.6], pickup: true },
+      { tick: 24, numerator: 3, denominator: 4, beats: [0.6, 1.2, 1.8, 2.4] }
+    ],
+    notes: [note]
+  };
+  analyzer.analyzeFile.mockResolvedValue(
+    JSON.stringify({
+      ...result,
+      stemScore: {
+        ...part,
+        tracks: [{ ...part, notes: [{ ...note, string: 4 }] }]
+      }
+    })
+  );
+  const imported = await recognizeLocalSong(jest.fn());
+  expect(imported.tempo).toBe(100);
+  const draft = localChordDraft(imported, "Untitled");
+  expect(JSON.parse(JSON.stringify(draft)).tablature).toMatchObject({
+    ...part,
+    tracks: [{ notes: [{ ...note, string: 4 }] }]
+  });
+});
 test("imports an isolated rhythm while keeping the original chart and tempo", async () => {
   const duration = 24;
   const segments = [{ start: 0, end: duration, chord: "Am", confidence: 0.8 }];
@@ -1812,7 +1849,8 @@ test("starts cloud transcription before local chord analysis finishes", async ()
     .spyOn(lyricsService, "transcribeSelectedSong")
     .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
   const importSong = recognizeLocalSong(jest.fn(), true);
-  await Promise.resolve();
+  // Let the picker and diagnostic setup settle while analysis stays pending.
+  await new Promise<void>((resolve) => setImmediate(resolve));
   try {
     expect(upload).toHaveBeenCalledTimes(1);
   } finally {
