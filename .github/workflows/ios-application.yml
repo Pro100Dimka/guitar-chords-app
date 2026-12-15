@@ -123,7 +123,7 @@ jobs:
           DEVICE_IPA: ${{ inputs.device_ipa }}
           DEVICE_DEBUG: ${{ inputs.device_debug }}
           POD_INPUTS: ${{ hashFiles('package-lock.json', 'patches/**') }}
-          NATIVE_INPUT_HASH: ${{ hashFiles('package.json', 'package-lock.json', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock', '.github/workflows/ios-application.yml') }}
+          NATIVE_CONFIG_HASH: ${{ hashFiles('package.json', 'package-lock.json', '.npmrc', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock') }}
         run: |
           set -euo pipefail
           if [ "$DEVICE_IPA" = 'true' ]; then
@@ -155,7 +155,10 @@ jobs:
           identity=$(shasum -a 256 "$RUNNER_TEMP/ios-cache-context.txt" | awk '{print $1}')
           echo "toolchain=$RUNNER_ARCH-$mode-$identity" >> "$GITHUB_OUTPUT"
           echo "archive-inputs=$(git rev-parse HEAD:ios)-$POD_INPUTS" >> "$GITHUB_OUTPUT"
-          echo "key=v1-$RUNNER_ARCH-$mode-$identity-$NATIVE_INPUT_HASH" >> "$GITHUB_OUTPUT"
+          # Git tree entries include the content and file modes below each directory.
+          native_sources=$(git ls-tree HEAD -- ios android/song-fingerprint scripts/stems assets | shasum -a 256 | awk '{print $1}')
+          echo "build-cache-prefix=ios-build-v2-$RUNNER_ARCH-$mode-$identity-$NATIVE_CONFIG_HASH" >> "$GITHUB_OUTPUT"
+          echo "native-sources=$native_sources" >> "$GITHUB_OUTPUT"
       - name: Cache locked Cargo downloads
         if: ${{ !inputs.source_ref }}
         uses: actions/cache@v4
@@ -199,9 +202,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.IOS_DERIVED_DATA }}
-          key: ios-build-${{ steps.native-context.outputs.key }}-${{ github.sha }}
+          key: ${{ steps.native-context.outputs.build-cache-prefix }}-${{ steps.native-context.outputs.native-sources }}
           restore-keys: |
-            ios-build-${{ steps.native-context.outputs.key }}-
+            ${{ steps.native-context.outputs.build-cache-prefix }}-
       - name: Configure native artifact download client
         run: |
           set -euo pipefail
