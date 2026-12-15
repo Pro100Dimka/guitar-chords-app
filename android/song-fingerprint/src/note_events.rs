@@ -7,6 +7,10 @@ use crate::chord_notes::{NoteFrame, FIRST_MIDI_NOTE, NOTE_COUNT};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+#[cfg(not(feature = "experimental-note-hmm"))]
+#[path = "note_reattacks.rs"]
+mod note_reattacks;
+
 pub const NOTE_EVENTS_VERSION: usize = 1;
 pub const MAX_NOTE_EVENTS: usize = 24_000;
 const ACTIVITY_START: f32 = 0.35;
@@ -474,6 +478,27 @@ pub(crate) fn decode(source: &impl NoteFrames, duration: f64) -> NoteEvents {
     notes
 }
 
+/// Production-only continuation and harmonic refinement. The existing decoder
+/// remains available as the research baseline. Never infer a complete local
+/// attack group from a truncated event list; retain the original cap metadata.
+#[cfg(not(feature = "experimental-note-hmm"))]
+pub(crate) fn decode_production(source: &impl NoteFrames, duration: f64) -> NoteEvents {
+    let mut notes = decode(source, duration);
+    refine_production(source, &mut notes);
+    notes
+}
+
+#[cfg(not(feature = "experimental-note-hmm"))]
+fn refine_production(source: &impl NoteFrames, notes: &mut NoteEvents) {
+    if notes.truncated {
+        return;
+    }
+    // Evaluate the dense-group guard before continuation merging so that
+    // removing a reattack cannot make a dense chord appear to be a triad.
+    suppress_higher_harmonic_shadows(&mut notes.events);
+    note_reattacks::merge_correlated_decays(source, &mut notes.events);
+}
+
 // A weak second harmonic sometimes triggers both model heads in the
 // same frames as a much stronger fundamental. Leave voiced octaves alone
 // when they have independent attacks, comparable strength or a longer tail.
@@ -499,6 +524,82 @@ pub(crate) fn suppress_octave_shadows(events: &mut Vec<NoteEvent>) {
                 && lower.note_evidence >= upper.note_evidence + margin
                 && lower.end + 0.025 >= upper.end
         });
+    }
+    let mut flags = keep.into_iter();
+    events.retain(|_| flags.next().unwrap_or(true));
+}
+
+// Higher harmonic rejection must not infer a chord from a single loud
+// string's overtone series. The two model heads alone are not sufficient to
+// distinguish an isolated weak octave or twelfth from a genuinely played
+// upper string. Restrict this additional gate to a *corroborated* fourth and
+// eighth harmonic (24 and 36 semitones), with a strong common fundamental.
+// Other simultaneous structures and larger groups are left untouched. This
+// is a heuristic on the pinned model's outputs, not a calibrated probability;
+// a real weak three-octave chord can still be acoustically ambiguous.
+fn local_attack_range(events: &[NoteEvent], at: f64) -> std::ops::Range<usize> {
+    let first = events.partition_point(|event| event.start < at - 0.025);
+    let last = events.partition_point(|event| event.start <= at + 0.025);
+    first..last
+}
+
+fn weak_higher_harmonic(lower: &NoteEvent, upper: &NoteEvent) -> bool {
+    let overlap = lower.end.min(upper.end) - lower.start.max(upper.start);
+    matches!(upper.midi.checked_sub(lower.midi), Some(24) | Some(36))
+        && (lower.start - upper.start).abs() <= 0.025
+        && lower.note_evidence >= 0.80
+        && lower.onset_evidence >= 0.93
+        && upper.note_evidence < 0.67
+        && upper.onset_evidence > 0.0
+        && upper.onset_rise_evidence == 0.0
+        && lower.note_evidence >= upper.note_evidence + 0.15
+        && lower.onset_evidence >= upper.onset_evidence + 0.08
+        && overlap >= 0.055_f64.min(0.60 * (upper.end - upper.start))
+        && upper.end <= lower.end + 0.09
+}
+
+/// Input must be the chronological, previously accepted event list.
+/// No PCM is modified, no notes are synthesized, and attacks/durations of
+/// retained events are unchanged. A removed weak event cannot become an
+/// anchor: the anchor threshold (>= .80) and shadow threshold (< .67)
+/// are disjoint, and removed events never serve as evidence in this pass.
+pub(crate) fn suppress_higher_harmonic_shadows(events: &mut Vec<NoteEvent>) {
+    let mut keep = vec![true; events.len()];
+    for (i, lower) in events.iter().enumerate() {
+        if !keep[i] || lower.note_evidence < 0.80 || lower.onset_evidence < 0.93 {
+            continue;
+        }
+        let near = local_attack_range(events, lower.start);
+        if near.len() != 3 {
+            continue;
+        }
+        let mut fourth = None;
+        let mut eighth = None;
+        for k in near {
+            let upper = &events[k];
+            if !keep[k] || !weak_higher_harmonic(lower, upper) {
+                continue;
+            }
+            match upper.midi.checked_sub(lower.midi) {
+                Some(24) => fourth = Some(k),
+                Some(36) => eighth = Some(k),
+                _ => {}
+            }
+        }
+        if let (Some(fourth), Some(eighth)) = (fourth, eighth) {
+            let fourth_start = events[fourth].start;
+            let eighth_start = events[eighth].start;
+            // A slow strum or larger group is ambiguous. Both shadows must
+            // belong to the same tightly coincident three-event group.
+            if (fourth_start - eighth_start).abs() > 0.025
+                || local_attack_range(events, fourth_start).len() != 3
+                || local_attack_range(events, eighth_start).len() != 3
+            {
+                continue;
+            }
+            keep[fourth] = false;
+            keep[eighth] = false;
+        }
     }
     let mut flags = keep.into_iter();
     events.retain(|_| flags.next().unwrap_or(true));
@@ -654,6 +755,116 @@ mod tests {
             let result = decode(&input, 1.0);
             assert_eq!(result.events.len(), expected);
         }
+    }
+
+    fn harmonic_fixture_event(midi: usize, start: f64, end: f64, note: f32, onset: f32) -> NoteEvent {
+        NoteEvent {
+            start,
+            end,
+            midi,
+            note_evidence: note,
+            onset_evidence: onset,
+            onset_rise_evidence: 0.0,
+            offset_fall_evidence: 0.5,
+        }
+    }
+
+    fn harmonic_fixture() -> Vec<NoteEvent> {
+        vec![
+            harmonic_fixture_event(45, 0.10, 0.50, 0.90, 0.98),
+            harmonic_fixture_event(69, 0.11, 0.45, 0.55, 0.76),
+            harmonic_fixture_event(81, 0.12, 0.43, 0.48, 0.72),
+        ]
+    }
+
+    #[test]
+    fn corroborated_higher_harmonics_are_filtered_without_editing_fundamental() {
+        let mut events = harmonic_fixture();
+        suppress_higher_harmonic_shadows(&mut events);
+        assert_eq!(events.len(), 1);
+        let lower = &events[0];
+        assert_eq!((lower.midi, lower.start, lower.end), (45, 0.10, 0.50));
+        assert_eq!(lower.note_evidence, 0.90);
+        assert_eq!(lower.onset_evidence, 0.98);
+        assert_eq!(lower.offset_fall_evidence, 0.5);
+    }
+
+    #[test]
+    fn isolated_weak_upper_and_true_octave_twelfth_are_not_removed() {
+        // Weak upper voices may really be played, even exactly together
+        // with a strong bass. A single harmonic relationship is insufficient.
+        for interval in [12, 19, 24, 28, 31, 34, 36] {
+            let mut events = vec![
+                harmonic_fixture_event(45, 0.10, 0.50, 0.90, 0.98),
+                harmonic_fixture_event(45 + interval, 0.11, 0.43, 0.48, 0.72),
+            ];
+            suppress_higher_harmonic_shadows(&mut events);
+            assert_eq!(events.len(), 2, "interval {interval}");
+        }
+    }
+
+    #[test]
+    fn true_upper_with_independent_evidence_or_length_preserves_ambiguous_group() {
+        let cases = [
+            // Strong upper note.
+            (0.11, 0.45, 0.74, 0.76, 0.0),
+            // Strong independent upper onset.
+            (0.11, 0.45, 0.55, 0.95, 0.0),
+            // A recovered independent pluck.
+            (0.11, 0.45, 0.55, 0.76, 0.40),
+            // Later attack should never be treated as a harmonic of an older attack.
+            (0.15, 0.45, 0.55, 0.76, 0.0),
+            // Upper continues after the bass dies.
+            (0.11, 0.64, 0.55, 0.76, 0.0),
+        ];
+        for (start, end, note, onset, rise) in cases {
+            let mut events = harmonic_fixture();
+            events[1] = harmonic_fixture_event(69, start, end, note, onset);
+            events[1].onset_rise_evidence = rise;
+            events.sort_by(event_order);
+            suppress_higher_harmonic_shadows(&mut events);
+            assert_eq!(events.len(), 3, "{start}, {end}, {note}, {onset}, {rise}");
+        }
+    }
+
+    #[test]
+    fn dense_or_staggered_harmonic_group_remains_unchanged() {
+        let mut dense = harmonic_fixture();
+        dense.push(harmonic_fixture_event(52, 0.11, 0.43, 0.72, 0.86));
+        dense.sort_by(event_order);
+        suppress_higher_harmonic_shadows(&mut dense);
+        assert_eq!(dense.len(), 4);
+
+        let mut staggered = harmonic_fixture();
+        // Both are near the bass, but their mutual attacks are not coincident.
+        staggered[1].start = 0.08;
+        staggered[2].start = 0.12;
+        staggered.sort_by(event_order);
+        suppress_higher_harmonic_shadows(&mut staggered);
+        assert_eq!(staggered.len(), 3);
+    }
+
+    #[test]
+    fn higher_harmonic_shadow_cannot_chain_into_other_later_notes() {
+        let mut events = harmonic_fixture();
+        // A weak removed pitch is not allowed to serve as a strong anchor
+        // in another group, regardless of ordering or harmonic interval.
+        events.push(harmonic_fixture_event(93, 0.15, 0.39, 0.51, 0.67));
+        events.push(harmonic_fixture_event(105, 0.15, 0.39, 0.46, 0.65));
+        suppress_higher_harmonic_shadows(&mut events);
+        assert_eq!(events.iter().map(|event| event.midi).collect::<Vec<_>>(), vec![45, 93, 105]);
+    }
+
+    #[test]
+    fn uncertain_fundamental_is_not_used_as_harmonic_anchor() {
+        let mut events = harmonic_fixture();
+        events[0].onset_evidence = 0.92;
+        suppress_higher_harmonic_shadows(&mut events);
+        assert_eq!(events.len(), 3);
+        events[0].onset_evidence = 0.98;
+        events[0].note_evidence = 0.79;
+        suppress_higher_harmonic_shadows(&mut events);
+        assert_eq!(events.len(), 3);
     }
 
     #[test]
@@ -971,6 +1182,45 @@ mod tests {
         assert_eq!((repeated.events[0].start, repeated.events[0].end), (1.57, 1.639084));
         assert_eq!((repeated.events[1].start, repeated.events[1].end), (1.639084, 1.76));
         assert!(repeated.events.iter().all(|event| event.onset_evidence > 0.0));
+    }
+
+    #[cfg(not(feature = "experimental-note-hmm"))]
+    #[test]
+    fn production_decoder_merges_correlated_decay_without_quantizing_attacks() {
+        let mut input = frames(120);
+        activate(&mut input, 45, 20, 45, 0.80);
+        for (i, frame) in input.iter_mut().enumerate().take(73).skip(45) {
+            frame.notes[45 - FIRST_MIDI_NOTE] = (0.80 - (i - 45) as f32 * 0.026).max(0.30);
+        }
+        activate(&mut input, 50, 50, 80, 0.85);
+        input[20].onsets[45 - FIRST_MIDI_NOTE] = 0.88;
+        input[50].onsets[45 - FIRST_MIDI_NOTE] = 0.55;
+        input[50].onsets[50 - FIRST_MIDI_NOTE] = 0.91;
+        let before = decode(&input, 1.2);
+        assert_eq!(before.events.len(), 3);
+        let after = decode_production(&input, 1.2);
+        assert_eq!(after.events.len(), 2);
+        assert_eq!(after.events[0].start, before.events[0].start);
+        assert_eq!(after.events[0].end, before.events[1].end);
+        assert_eq!(after.events[0].midi, 45);
+        assert_eq!(after.events[1].start, before.events[2].start);
+        assert_eq!(after.events[1].end, before.events[2].end);
+        assert_eq!(after.coverage_end, before.coverage_end);
+        assert!(!after.truncated);
+    }
+
+    #[cfg(not(feature = "experimental-note-hmm"))]
+    #[test]
+    fn incomplete_attack_list_is_never_refined_as_a_complete_chord() {
+        let mut result = NoteEvents {
+            events: harmonic_fixture(),
+            truncated: true,
+            coverage_end: 0.12,
+        };
+        refine_production(&frames(100), &mut result);
+        assert_eq!(result.events.len(), 3);
+        assert!(result.truncated);
+        assert_eq!(result.coverage_end, 0.12);
     }
 
     #[test]
