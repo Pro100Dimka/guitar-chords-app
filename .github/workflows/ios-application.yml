@@ -14,6 +14,7 @@ on:
       - Gemfile*
       - react-native.config.*
       - patches/**
+      - scripts/stems/**
       - scripts/ios-build-cache.py
       - .github/workflows/ios-application.yml
   workflow_dispatch:
@@ -93,6 +94,7 @@ jobs:
         env:
           DEVICE_IPA: ${{ inputs.device_ipa }}
           DEVICE_DEBUG: ${{ inputs.device_debug }}
+          POD_INPUTS: ${{ hashFiles('package-lock.json', 'patches/**') }}
           NATIVE_INPUT_HASH: ${{ hashFiles('package.json', 'package-lock.json', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock', '.github/workflows/ios-application.yml') }}
         run: |
           set -euo pipefail
@@ -106,6 +108,7 @@ jobs:
           fi
           derived="$RUNNER_TEMP/freetune-ios-$mode"
           echo "IOS_DERIVED_DATA=$derived" >> "$GITHUB_ENV"
+          echo "IOS_COMPILATION_CACHE=$RUNNER_TEMP/freetune-ios-compiler-$mode" >> "$GITHUB_ENV"
           {
             sw_vers -productVersion
             sw_vers -buildVersion
@@ -116,11 +119,14 @@ jobs:
             rustc -vV
             node --version
             ruby --version
+            python3 --version
             printf '%s\n' "$GITHUB_WORKSPACE" "$derived" "$mode"
             printf '%s\n' 'ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO'
           } > "$RUNNER_TEMP/ios-cache-context.txt"
           cat "$RUNNER_TEMP/ios-cache-context.txt"
           identity=$(shasum -a 256 "$RUNNER_TEMP/ios-cache-context.txt" | awk '{print $1}')
+          echo "toolchain=$RUNNER_ARCH-$mode-$identity" >> "$GITHUB_OUTPUT"
+          echo "archive-inputs=$(git rev-parse HEAD:ios)-$POD_INPUTS" >> "$GITHUB_OUTPUT"
           echo "key=v1-$RUNNER_ARCH-$mode-$identity-$NATIVE_INPUT_HASH" >> "$GITHUB_OUTPUT"
       - name: Cache locked Cargo downloads
         if: ${{ !inputs.source_ref }}
@@ -199,6 +205,26 @@ jobs:
           fi
       - name: Verify incremental cache safety rules
         run: python3 scripts/test-ios-build-cache.py
+      # Archive can regenerate its intermediates even when DerivedData was restored.
+      # Keep content-addressed compiler results outside that directory.
+      - name: Restore Xcode archive compilation cache
+        if: ${{ inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref }}
+        id: archive-compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.IOS_COMPILATION_CACHE }}
+          key: ios-archive-compiler-v1-${{ steps.native-context.outputs.toolchain }}-${{ steps.native-context.outputs.archive-inputs }}
+          restore-keys: ios-archive-compiler-v1-${{ steps.native-context.outputs.toolchain }}-
+      - name: Cache pinned iOS audio runtimes and generated model
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/freetune-stems/apple/python.tar.gz
+            ~/.cache/freetune-stems/apple/ort.zip
+            ~/.cache/freetune-stems/apple/*.whl
+            ~/.cache/freetune-stems/apple/*.onnx
+          key: ios-stem-assets-v1-${{ steps.native-context.outputs.toolchain }}-${{ hashFiles('ios/build-stems.py', 'scripts/stems/android_graph.py', 'scripts/stems/fast_graph.py', 'scripts/stems/separate.py') }}
       - name: Restore timestamps only for identical native inputs
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         run: |
@@ -225,8 +251,6 @@ jobs:
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
-        env:
-          METRO_HOST: ${{ inputs.metro_host }}
         run: |
           set -euo pipefail
           configuration=Release
@@ -242,12 +266,22 @@ jobs:
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$IOS_COMPILATION_CACHE" \
+            CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
             }
+          tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
+      - name: Validate and package unsigned iPhone archive and IPA
+        if: ${{ inputs.device_ipa }}
+        env:
+          METRO_HOST: ${{ inputs.metro_host }}
+        run: |
+          set -euo pipefail
           app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           test -d "$app"
           if [ '${{ inputs.device_debug }}' != 'true' ]; then test -s "$app/main.jsbundle"; fi
@@ -295,7 +329,6 @@ jobs:
           ditto -c -k --keepParent Payload "$RUNNER_TEMP/FreeTune-unsigned-device.ipa"
           unzip -t "$RUNNER_TEMP/FreeTune-unsigned-device.ipa" | tail -n 1
           shasum -a 256 "$RUNNER_TEMP/FreeTune-unsigned-device.ipa"
-          tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Verify in-app song recognition is packaged
         run: |
           set -euo pipefail
@@ -338,6 +371,12 @@ jobs:
         with:
           path: ${{ env.IOS_DERIVED_DATA }}
           key: ${{ steps.native-build-cache.outputs.cache-primary-key }}
+      - name: Save Xcode archive compilation cache
+        if: ${{ success() && inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && steps.archive-compiler-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.IOS_COMPILATION_CACHE }}
+          key: ${{ steps.archive-compiler-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: ${{ success() && inputs.device_ipa }}
         with:

@@ -18,7 +18,7 @@ import tempfile
 import time
 
 
-ROOTS = ("ios", "node_modules", "android/song-fingerprint")
+ROOTS = ("ios", "node_modules", "android/song-fingerprint", "scripts/stems")
 SKIP_DIRS = {".git", "__pycache__", "target"}
 VERSION = 1
 

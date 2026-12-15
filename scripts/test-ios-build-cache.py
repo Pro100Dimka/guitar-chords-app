@@ -92,6 +92,7 @@ class BuildInputCacheTests(unittest.TestCase):
             self.write("ios/build/generated/NativeSpec.h", b"generated", mtime=0),
             self.write("node_modules/example/index.js", b"module"),
             self.write("android/song-fingerprint/src/lib.rs", b"rust"),
+            self.write("scripts/stems/core.rs", b"shared rust"),
         ]
         original_times = {path: path.stat().st_mtime_ns for path in paths}
         data = self.save()
