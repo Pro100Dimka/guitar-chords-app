@@ -1209,6 +1209,83 @@ mod tests {
         assert!(!after.truncated);
     }
 
+    // Exercise the pinned model on audio, not only constructed model heads.
+    // Scheduled notes are independent of inference; no score enters the decoder.
+    #[cfg(not(feature = "experimental-note-hmm"))]
+    #[test]
+    fn audio_harmonic_shadows_are_reduced_without_erasing_true_upper_voices() {
+        use crate::chord_notes::NoteAnalyzer;
+        const SR: usize = 16_000;
+        const LEN: usize = 3_200;
+        for true_upper_voices in [false, true] {
+            let mut audio = vec![0.0_f64; 6 * SR];
+            let mut expected = Vec::new();
+            for index in 0..16 {
+                let midi = [45usize, 50, 55, 50][index % 4];
+                let start = 11_200 + 3_600 * index;
+                let voices: &[(usize, f64, usize)] = if true_upper_voices {
+                    &[(0, 0.28, 0), (24, 0.16, 160), (36, 0.12, 288)]
+                } else {
+                    &[(0, 0.28, 0)]
+                };
+                let partials: &[f64] = if true_upper_voices {
+                    &[1.0, 0.32, 0.18, 0.09]
+                } else {
+                    &[1.0, 0.9, 0.8, 0.65, 0.5, 0.4, 0.35, 0.3]
+                };
+                for &(interval, amplitude, delay) in voices {
+                    let pitch = midi + interval;
+                    let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0) / 12.0);
+                    let mut wave = Vec::with_capacity(LEN);
+                    for n in 0..LEN {
+                        let time = n as f64 / SR as f64;
+                        let envelope = (1.0 - (-time / 0.002).exp()) * (-time / 0.095).exp();
+                        let fade = if n >= LEN - 192 { (LEN - 1 - n) as f64 / 191.0 } else { 1.0 };
+                        let tone = partials.iter().enumerate().map(|(h, &weight)| {
+                            let harmonic = (h + 1) as f64;
+                            weight * (std::f64::consts::TAU * freq * harmonic * time
+                                + 0.27 * interval as f64 * harmonic).sin()
+                        }).sum::<f64>();
+                        wave.push(tone * envelope * fade);
+                    }
+                    let peak = wave.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+                    for (i, value) in wave.into_iter().enumerate() {
+                        audio[start + delay + i] += value * amplitude / peak;
+                    }
+                    expected.push(((start + delay) as f64 / SR as f64, pitch));
+                }
+            }
+            let pcm: Vec<i16> = audio.into_iter().map(|v| {
+                (v.clamp(-0.999, 0.999) * 32768.0).round() as i16
+            }).collect();
+            let mut analyzer = NoteAnalyzer::new();
+            let mut observations = Vec::new();
+            for block in pcm.chunks(4093) {
+                observations.extend(analyzer.push16k(block).unwrap());
+            }
+            observations.extend(analyzer.finish().unwrap());
+            let before = decode(&observations, 6.0);
+            let after = decode_production(&observations, 6.0);
+            let matches = |events: &[NoteEvent]| {
+                // Each scheduled pitch's adjacent attacks are > 150 ms apart;
+                // the +/-75 ms windows cannot match one event to two truths.
+                expected.iter().filter(|&&(time, pitch)| events.iter().any(|e| {
+                    e.midi == pitch && (e.start - time).abs() <= 0.075
+                })).count()
+            };
+            let baseline_matches = matches(&before.events);
+            assert!(baseline_matches >= expected.len() * 9 / 10,
+                "insufficient baseline evidence: {baseline_matches}/{}", expected.len());
+            assert_eq!(matches(&after.events), baseline_matches,
+                "real scheduled note lost, true_upper_voices={true_upper_voices}");
+            if !true_upper_voices {
+                assert!(after.events.len() < before.events.len(),
+                    "rich single-note signal must lose at least one false harmonic");
+            }
+            assert_eq!(after.coverage_end, before.coverage_end);
+        }
+    }
+
     #[cfg(not(feature = "experimental-note-hmm"))]
     #[test]
     fn incomplete_attack_list_is_never_refined_as_a_complete_chord() {
