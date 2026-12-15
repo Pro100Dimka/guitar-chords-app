@@ -123,12 +123,21 @@ def notate(notes, grid):
         def cost(step):
             positions = [round(v/step)*step for v, _ in batch]
             loss = sum(min(80, abs(p-v)) for p,(v,_) in zip(positions,batch))
-            return loss/len(batch)+6*math.log2(240/step)+100*(len(batch)-len(set(positions)))
+            # A single rolled chord must not switch the entire bar to
+            # triplets. Charge collisions on the same scale as timing error.
+            collisions = len(batch)-len(set(positions))
+            return (loss+80*collisions)/len(batch)+6*math.log2(240/step)
         step = min((240,160,120,80,60), key=cost)
         for raw, attack in batch:
             pos = max(0, min(ticks[-1]-60, round(raw/step)*step))
             if attacks and pos <= attacks[-1][0]:
-                pos = attacks[-1][0]+20
+                last, previous = attacks[-1]
+                if (pos == last and attack[-1]["start"]-previous[0]["start"] <= .085
+                        and {n["string"] for n in previous}.isdisjoint(
+                            n["string"] for n in attack)):
+                    previous.extend(attack)
+                    continue
+                pos = last+20
             if pos >= ticks[-1]:
                 raise ValueError("Attacks exceed the estimated clock")
             attacks.append((pos, attack))

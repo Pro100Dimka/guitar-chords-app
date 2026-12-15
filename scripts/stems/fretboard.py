@@ -14,11 +14,14 @@ def candidates(audio, frames):
     # A pitch-specific onset must also develop a sustained pitch ridge.
     peaks = ((attacks[1:-1] >= .32) & (attacks[1:-1] > attacks[:-2]) &
              (attacks[1:-1] >= attacks[2:]))
-    rows, pitches = np.nonzero(peaks[:, 13:68])
+    if len(times) < 3:
+        return []
+    initial = (attacks[0] >= .65) & (attacks[0] > attacks[1])
+    rows, pitches = np.nonzero(np.vstack((initial, peaks))[:, 13:68])
     events = []
     recent = {}
     for index, pitch in zip(rows.tolist(), pitches.tolist()):
-        i, k = index+1, pitch+13
+        i, k = index, pitch+13
         # Keep the crest of an onset, before testing pitch support. A
         # shallow precursor can otherwise lock out the real pick.
         if attacks[i, k] < attacks[i:i+6, k].max():
@@ -51,8 +54,10 @@ def candidates(audio, frames):
             continue
         uncertain = ((midi in recent and rise < .17 and gain < 1.35)
                      or (gain < 1.1 and (rise < .18 or onset < .55)))
-        if uncertain and not (dt >= .15 and onset >= .7 and level >= .65 and
-                              rearticulated(audio, midi, start)):
+        reset = (uncertain and dt >= .12 and onset >= .67 and level >= .6
+                 and phase_reset(audio, midi, start))
+        if uncertain and not reset and not (dt >= .15 and onset >= .7 and level >= .65 and
+                                            rearticulated(audio, midi, start)):
             continue
         strength = .53*level+.34*onset+.13*min(1., gain/2)
         if strength < .455 or (level < .45 and onset < .48):
@@ -60,7 +65,10 @@ def candidates(audio, frames):
         recent[midi] = start
         events.append(dict(start=start, midi=midi, strength=strength, frame=i,
                            onset=onset, level=level, rise=rise, gain=gain))
-    return verify_attacks(audio, recurring_picks(audio, frames, events))
+        if reset:
+            events[-1]["phaseReset"] = True
+    picks = verify_attacks(audio, recurring_picks(audio, frames, events))
+    return chord_repeats(audio, frames, coupled_octaves(audio, picks))
 
 
 def group(events, width=.039):
@@ -156,6 +164,25 @@ def recurring_picks(audio, frames, events):
     return result
 
 
+def phase_reset(audio, midi, start):
+    """A new pick can reset phase even when its energy stays constant."""
+    pos = round(start*RATE)
+    size = 640
+    if pos < 2*size or pos+2*size > len(audio):
+        return False
+    freq = 440*2**((midi-69)/12)
+    wave = audio[pos-2*size:pos+2*size].reshape(4, size)*np.hanning(size)
+    basis = np.exp(-2j*np.pi*freq*np.arange(4*size)/RATE).reshape(4, size)
+    z = (wave*basis).sum(axis=1)
+    peaks = abs(np.fft.rfft(wave[1:3])).max(axis=1)
+    if np.any(abs(z[1:3]) <= .3*peaks):
+        return False
+    # Compare with phase drift on both sides to reject ordinary detuning.
+    steps = z[1:]*z[:-1].conj()
+    jump = abs(np.angle(steps[1]*steps[::2].conj()))
+    return bool(jump.min() > .85 and jump.mean() > 1.15)
+
+
 def rearticulated(audio, midi, start):
     pos = round(start*RATE)
     segment = audio[pos:pos+1600]
@@ -165,6 +192,91 @@ def rearticulated(audio, midi, start):
     return peak > 0 and np.count_nonzero(partials(audio, midi, start) > .14*peak) >= 2
 
 
+def chord_repeats(audio, frames, events):
+    """Recheck quieter strings of recurring grips in polyphonic passages."""
+    groups = group(events, .075)
+    extra = []
+    last = {}
+    for i, batch in enumerate(groups):
+        if len(batch) < 2:
+            continue
+        t = batch[0]["start"]
+        nearby = [g for g in groups[max(0,i-8):i+9] if abs(g[0]["start"]-t) < 2.]
+        if sum(len(g) >= 2 for g in nearby) < len(nearby)*.55:
+            continue
+        active = {e["midi"] for e in batch}
+        support = defaultdict(int)
+        for g in nearby:
+            pitches = {e["midi"] for e in g}
+            if pitches & active:
+                for pitch in pitches-active:
+                    support[pitch] += 1
+        for pitch, count in support.items():
+            if count < 2 or t-last.get(pitch, -1.) < .15:
+                continue
+            if any(e["midi"] == pitch and abs(e["start"]-t) < .13
+                   for g in nearby for e in g):
+                continue
+            k = batch[0]["frame"]
+            left = max(1, k-3)
+            onset = frames[left:k+5, pitch+68]
+            if not len(onset) or onset.max() < .60:
+                continue
+            j = left+int(onset.argmax())
+            if j+7 >= len(frames) or frames[j-1:j+2, pitch+68].max() > onset.max():
+                continue
+            level = float(frames[j:j+7, pitch-20].max())
+            if level < .34:
+                continue
+            start = float(frames[j, 0])
+            growth = partials(audio, pitch, start)
+            pos = round(start*RATE)
+            if pos+1600 > len(audio):
+                continue
+            peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
+            # A harmonic shared with the current chord is insufficient.
+            hz = 440*2**((pitch-69)/12)*np.arange(1, 6)
+            unique = growth.copy()
+            for other in active:
+                freq = 440*2**((other-69)/12)
+                unique[abs(hz-freq*np.maximum(1, np.rint(hz/freq))) < 16] = 0
+            if unique.max() < .12*peak:
+                continue
+            if peak <= 0 or growth.max() < .21*peak or growth.sum() < .4*peak:
+                continue
+            last[pitch] = start
+            extra.append(dict(start=start, midi=pitch, frame=j, level=level,
+                              onset=float(onset.max()), strength=.5*level+.4*float(onset.max())+.08,
+                              gain=1., rise=level-float(frames[max(0,j-6):j,pitch-20].min()),
+                              recovered=True))
+    return sorted(events+extra, key=lambda e: e["start"])
+
+
+def coupled_octaves(audio, events):
+    """Find upper ridges locked to a bass attack throughout the recording."""
+    batches = group(events, .06)
+    counts = defaultdict(int)
+    pairs = defaultdict(list)
+    for batch in batches:
+        pitches = {e["midi"]: e for e in batch}
+        for pitch, e in pitches.items():
+            counts[pitch] += 1
+            if pitch-12 in pitches and len(batch) <= 3:
+                pairs[pitch].append((pitches[pitch-12], e))
+    reject = set()
+    for pitch, hits in pairs.items():
+        if len(hits) < 4 or len(hits) < .8*counts[pitch]:
+            continue
+        for low, high in hits:
+            if low["strength"] < high["strength"]-.1:
+                continue
+            p = partials(audio, low["midi"], low["start"])
+            q = partials(audio, pitch, high["start"])
+            if p[::2].sum() > .25*q[0] and q[1:].max() < .24*q[0]:
+                reject.add((high["frame"], pitch))
+    return [e for e in events if (e["frame"], e["midi"]) not in reject]
+
+
 def verify_attacks(audio, events):
     """Check competing strings and re-plucks against growing partials."""
     batches = group(events)
@@ -172,6 +284,12 @@ def verify_attacks(audio, events):
     for i, batch in enumerate(batches):
         near = batches[max(0, i-6):i+7]
         sparse = len(near) >= 5 and sum(len(g) == 1 for g in near) >= len(near)/2
+        regular = False
+        if sparse and len(batch) > 1:
+            gaps = np.diff([g[0]["start"] for g in near])
+            step = np.median(gaps)
+            regular = .105 < step < .46 and np.mean(abs(gaps-step) < .22*step) >= .6
+        strongest = max(batch, key=lambda e: e["strength"])
         lead = max(batch, key=lambda e: e["rise"] + .5*e["onset"])
         for e in batch:
             if e.get("recovered"):
@@ -179,7 +297,7 @@ def verify_attacks(audio, events):
                 continue
             competing = len(batch) > 1 and lead is not e
             weak = e["gain"] < 1.1 and e["rise"] < .28
-            if weak or competing:
+            if weak or competing or (regular and e is not strongest):
                 growth = partials(audio, e["midi"], e["start"])
                 # A low note's even partials can all come from its octave.
                 # Discount bins within one analysis lobe of a stronger pick.
@@ -193,7 +311,18 @@ def verify_attacks(audio, events):
                         primary = partials(audio, lead["midi"], lead["start"]).sum()
                         if growth.sum() < .35*primary:
                             continue
+                if (regular and e is not strongest and e["rise"] < .30 and
+                        e["strength"]+.1 < strongest["strength"]):
+                    power = partials(audio, strongest["midi"], strongest["start"]).sum()
+                    if (growth.sum() < .55*power or growth[0] < .06*power) and (
+                            np.count_nonzero(growth > .12*power) < 2):
+                        continue
                 if weak and e["onset"] >= .62:
+                    if (competing and lead["midi"] == e["midi"]+12 and
+                            e["level"] > lead["level"]+.12 and
+                            growth[2] > .4*partials(audio, lead["midi"], lead["start"])[0]
+                            and growth[2] > 0):
+                        e["partialAttack"] = True
                     # Resolve disagreement with the short fundamental window
                     # only with independent acoustic support.
                     pos = round(e["start"]*RATE)
@@ -294,7 +423,8 @@ def solve(events, frames, setup):
                            and other["level"] > event["level"]+.18 for other in batch)
             confidence = event["strength"]-(.36 if harmonic else 0)
             if (event["gain"] < 1.1 and event["rise"] < .28 and
-                    not event.get("recovered") and not event.get("partialAttack")):
+                    not event.get("recovered") and not event.get("partialAttack") and
+                    not event.get("phaseReset")):
                 confidence -= .30
             for score, held, anchor, last, history, assigned, mask in beam:
                 for string, fret in [(-1, -1)]+event["positions"]:

@@ -90,13 +90,69 @@ class TestScore(unittest.TestCase):
         from fretboard import verify_attacks
 
         t = np.arange(32000)/16000
-        events = [dict(start=i*.25, midi=69, onset=.9, rise=.6, gain=4.)
+        events = [dict(start=i*.25, midi=69, onset=.9, rise=.6, gain=4., strength=.85)
                   for i in range(1, 6)]
-        events.insert(3, dict(start=.75, midi=57, onset=.78, rise=.2, gain=2.))
+        events.insert(3, dict(start=.75, midi=57, onset=.78, rise=.2, gain=2., strength=.7))
         x = np.sin(2*np.pi*440*t)*(t >= .75)
         self.assertEqual(len(verify_attacks(x, events)), 5)
         x += .65*np.sin(2*np.pi*220*t)*(t >= .75)
         self.assertEqual(len(verify_attacks(x, events)), 6)
+
+    def test_initial_attack_and_phase_reset(self):
+        t = np.arange(16000)/16000
+        frames = np.zeros((100, 177))
+        frames[:, 0] = np.arange(100)*.01
+        frames[:, 57-20] = .8
+        frames[[0, 30, 60], 57+68] = .91
+        # A detuned string rings through the middle model peak.
+        x = np.sin(2*np.pi*221*t+2*(t >= .6))
+        self.assertEqual([e["frame"] for e in candidates(x, frames)], [0, 60])
+
+    def test_coupled_octaves(self):
+        from fretboard import coupled_octaves
+
+        t = np.arange(32000)/16000
+        x = np.zeros_like(t)
+        events = []
+        for i in range(1, 6):
+            start = i*.3
+            segment = (t >= start) & (t < start+.15)
+            x[segment] = np.sin(220*2*np.pi*t[segment])+np.sin(440*2*np.pi*t[segment])
+            for midi in (57, 69):
+                events.append(dict(start=start, frame=i*30, midi=midi, strength=.8))
+        # The last octave also has a strong upper partial.
+        x[segment] += np.sin(1320*2*np.pi*t[segment])
+        kept = coupled_octaves(x, events)
+        self.assertEqual([e["midi"] for e in kept], [57]*5+[69])
+
+    def test_chord_recovery_needs_independent_audio(self):
+        from fretboard import chord_repeats
+
+        t = np.arange(32000)/16000
+        frames = np.zeros((200, 177))
+        frames[:, 0] = np.arange(200)*.01
+        frames[80, 57+68] = .8
+        frames[80:90, 57-20] = .5
+        events = [dict(start=i/100, frame=i, midi=m)
+                  for i in (40, 80, 120) for m in (50, 55, 57)
+                  if (i, m) != (80, 57)]
+        x = (t >= .8)*np.sin(2*np.pi*196*t)
+        self.assertEqual(chord_repeats(x, frames, events), events)
+        x += (t >= .8)*np.sin(2*np.pi*220*t)
+        self.assertEqual(len(chord_repeats(x, frames, events)), len(events)+1)
+
+    def test_rolled_chord_preserves_binary_run(self):
+        notes = [note(.2+i*.125, .3+i*.125, 64, 1) for i in range(16)]
+        notes.insert(3, note(.491, .59, 59, 2))
+        notate(notes, pulse(4))
+        self.assertEqual([e["tick"] for e in notes], [0, 120, 240, *range(240, 1920, 120)])
+        self.assertEqual(notes[3]["start"], .491)
+
+    def test_distinct_offbeat_survives_in_short_phrase(self):
+        notes = [note(.2+i*.125, .3+i*.125, 64, 1) for i in range(8)]
+        notes.insert(3, note(.505, .59, 59, 2))
+        notate(notes, pulse(4))
+        self.assertEqual([e["tick"] for e in notes], [0, 120, 240, 300, *range(360, 960, 120)])
 
     def test_polyphony(self):
         frames = np.zeros((100,177))
