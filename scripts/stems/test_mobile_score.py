@@ -66,6 +66,74 @@ class IOSAdapterTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_decode_prefix_publishes_only_complete_stereo_windows(self):
+        from mobile_score import _decode_prefix
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp, patch("mobile_score.N", 8):
+            folder = Path(tmp)
+            audio = np.arange(90, dtype='f').reshape(-1, 2)
+            source = np.memmap(folder/'input', 'f', 'w+', shape=(2, 8))
+            wave = np.empty_like(source)
+            model = Mock()
+            model.predict.side_effect = lambda: np.copyto(wave, source)
+            model.decoding.return_value = True
+            with patch("mobile_score._outputs", return_value=(wave, None)), patch(
+                    "mobile_score.add_spectrum") as synth:
+                for length, expected in [(7, 0), (8, 1), (13, 1), (14, 2), (45, 4)]:
+                    audio[:length].tofile(folder/'mix.f32')
+                    result = _decode_prefix(folder, 6, model, None)
+                    self.assertEqual(len(result), expected)
+                    for j, block in enumerate(result):
+                        np.testing.assert_array_equal(block, audio[6*j:6*j+8].T)
+                self.assertEqual(synth.call_count, 8)
+                self.assertEqual(model.awaitDecoded.call_count, 5)
+                model.decoding.return_value = False
+                self.assertEqual(_decode_prefix(folder, 6, model, None), [])
+            del source
+
+    def test_prefix_and_tail_visit_each_start_once(self):
+        from mobile_score import recognize
+        from unittest.mock import Mock
+
+        class Rendered(Exception):
+            pass
+
+        for length in (8, 9, 14, 15, 26, 27, 51):
+            with self.subTest(length=length), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                audio = np.arange(length*2, dtype="f").reshape(-1, 2)
+                audio.tofile(folder/"mix.f32")
+                source = np.memmap(folder/"input", "f", "w+", shape=(2, 8))
+                wave = np.empty_like(source)
+                model = Mock()
+                model.predict.side_effect = lambda: np.copyto(wave, source)
+                model.decoding.return_value = True
+                lib = Mock()
+                lib.stems_stride.return_value = 6
+                starts = []
+
+                def render(x, target, blocks, **kwargs):
+                    for start, block in blocks(x, 6):
+                        starts.append(start)
+                        expected = np.zeros_like(source)
+                        chunk = audio[start:start+8]
+                        expected[:, :len(chunk)] = chunk.T
+                        np.testing.assert_array_equal(block, expected)
+                    raise Rendered
+
+                with patch("mobile_score.N", 8), patch("mobile_score.library", return_value=lib), patch(
+                        "mobile_score._outputs", return_value=(wave, None)), patch(
+                        "mobile_score.add_spectrum"), patch("mobile_score.export", render), patch(
+                        "mobile_score.observe") as observe:
+                    with self.assertRaises(Rendered):
+                        recognize(folder, 44100, model, True)
+                observe.assert_called_once()
+                self.assertEqual(starts, list(range(0, length-8+6, 6)))
+                self.assertEqual(model.predict.call_count, len(starts))
+                model.start.assert_called_once()
+                model.close.assert_called_once()
+                del source
+
     def test_pipeline_preserves_overlap_and_padding(self):
         from mobile_score import _predictions
         for count in (1, 2):

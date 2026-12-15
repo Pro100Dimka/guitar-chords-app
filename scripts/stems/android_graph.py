@@ -13,6 +13,41 @@ sys.path.append(str(TOOLS))
 from fast_graph import build
 
 
+def fuse_spectrum_padding(model):
+    """Write the zero-padded spectrum straight into the mapped Android output."""
+    import numpy as np
+    from onnx import helper, numpy_helper
+    from fast_graph import prune
+
+    graph = model.graph
+    producers = {y: node for node in graph.node for y in node.output}
+    output = graph.output[1].name
+    reshape = producers[output]
+    time_pad = producers[reshape.input[0]]
+    freq_pad = producers[time_pad.input[0]]
+    if (reshape.name != "/real_istft/Reshape" or
+            [n.name for n in (freq_pad, time_pad)] != ["/Pad_1", "/Pad_2"] or
+            any(n.op_type != "Pad" or any(n.input[2:]) or
+                any(a.name == "mode" and a.s != b"constant" for a in n.attribute)
+                for n in (freq_pad, time_pad))):
+        raise ValueError("Unexpected HTDemucs spectrum padding")
+
+    # The pinned decoder emits [1,6,2,2,2048,336]. Only the two trailing
+    # axes are padded. Fold the source/channel dimensions before padding so
+    # neither the intermediate Nyquist pad nor a final reshape needs a copy.
+    graph.initializer.extend([
+        numpy_helper.from_array(np.int64([12, 2, 2048, 336]), "raw_spectrum_shape"),
+        numpy_helper.from_array(np.int64([0, 0, 0, 2, 0, 0, 1, 2]), "spectrum_pads"),
+    ])
+    graph.node.remove(reshape)
+    graph.node.extend([
+        helper.make_node("Reshape", [freq_pad.input[0], "raw_spectrum_shape"], ["raw_spectrum"]),
+        helper.make_node("Pad", ["raw_spectrum", "spectrum_pads"], [output]),
+    ])
+    prune(graph)
+    return model
+
+
 def beat_attention(model):
     """Pack [batch, heads, time, width] into the ORT CPU attention kernel."""
     import numpy as np
@@ -75,6 +110,10 @@ def prepare(target, *, parity=False):
         portable = Path(tmp)/"portable.onnx"
         # ORT's CPU MultiHeadAttention handles all heads in a single kernel.
         build(source, portable, external_fft=True, parity=parity)
+        import onnx
+        model = fuse_spectrum_padding(onnx.load(portable))
+        onnx.checker.check_model(model)
+        onnx.save(model, portable)
         os.replace(portable, target)
 
 

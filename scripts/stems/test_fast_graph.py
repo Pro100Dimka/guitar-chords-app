@@ -23,3 +23,32 @@ class FourierParityTest(unittest.TestCase):
             weights[0, 1] += 1
             with self.assertRaises(ValueError):
                 parity_basis(weights, odd)
+
+    def test_android_spectrum_padding_matches_two_stage_layout(self):
+        from android_graph import fuse_spectrum_padding
+        try:
+            from onnx import TensorProto, helper, numpy_helper
+        except ImportError:
+            self.skipTest("requires Android graph build dependencies")
+
+        def value(name, shape):
+            return helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+
+        raw = [1, 6, 2, 2, 2048, 336]
+        shape = [12, 2, 2049, 340]
+        graph = helper.make_graph([
+            helper.make_node('Pad', ['data', 'freq'], ['one'], name='/Pad_1'),
+            helper.make_node('Pad', ['one', 'time'], ['two'], name='/Pad_2'),
+            helper.make_node('Reshape', ['two', 'out_shape'], ['out'], name='/real_istft/Reshape'),
+        ], 'spectrum', [value('data', raw)], [value('data', raw), value('out', shape)], [
+            numpy_helper.from_array(np.int64([0]*10+[1, 0]), 'freq'),
+            numpy_helper.from_array(np.int64([0]*5+[2]+[0]*5+[2]), 'time'),
+            numpy_helper.from_array(np.int64(shape), 'out_shape'),
+        ])
+        optimized = fuse_spectrum_padding(helper.make_model(graph)).graph
+        self.assertEqual([n.op_type for n in optimized.node], ['Reshape', 'Pad'])
+        params = {v.name: numpy_helper.to_array(v) for v in optimized.initializer}
+        output_shape = params[optimized.node[0].input[1]]
+        pads = params[optimized.node[1].input[1]].reshape(2, -1).T
+        np.testing.assert_array_equal(output_shape, [12, 2, 2048, 336])
+        np.testing.assert_array_equal(pads, [[0, 0], [0, 0], [0, 1], [2, 2]])

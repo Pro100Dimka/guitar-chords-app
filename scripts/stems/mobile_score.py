@@ -160,12 +160,43 @@ def _predictions(x, stride, model, source, buffers):
                 break
 
 
-def recognize(folder, rate, model):
+def _outputs(folder, suffix=''):
+    wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
+    spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
+    return wave, spectrum
+
+
+def _decode_prefix(folder, stride, model, lib):
+    """Overlap full native-rate windows with Android MediaCodec. No EOF padding here."""
+    model.progress("HTDemucs during decode")
+    model.start()
+    pcm = folder/'mix.f32'
+    source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
+    wave, spectrum = _outputs(folder)
+    ready = []
+    # At most four synthesized blocks (~63 MiB), never a second ORT session.
+    with ThreadPoolExecutor(2) as pool:
+        for i in range(0, 4*stride, stride):
+            if not model.decoding() or pcm.stat().st_size < (i+N)*8:
+                break
+            source[:] = np.memmap(pcm, 'f', 'r', offset=i*8, shape=(N, 2)).T
+            model.predict()
+            add_spectrum(wave, spectrum, pool, lib)
+            ready.append(wave.copy())
+            model.progress(f"Decoded prefix: {i+N}")
+    model.awaitDecoded()
+    return ready
+
+
+def recognize(folder, rate, model, streaming=False):
     folder = Path(folder)
-    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
-    mix = resample(original, rate, RATE)
     lib = library()
     stride = lib.stems_stride()
+    if streaming and rate != RATE:
+        raise ValueError("Streaming requires native sample rate")
+    ready = _decode_prefix(folder, stride, model, lib) if streaming else []
+    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
+    mix = resample(original, rate, RATE)
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
     # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.
@@ -176,21 +207,24 @@ def recognize(folder, rate, model):
         nonlocal beat_job
         model.progress("HTDemucs")
         try:
-            model.start()
+            if not streaming:
+                model.start()
             model.completed(1., total)
+            offset = len(ready) * stride
+            for j in range(len(ready)):
+                yield j*stride, ready.pop(0)
+                model.completed(2.+j, total)
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
-            def outputs(suffix):
-                wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
-                spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
-                return wave, spectrum
-
-            buffers = [outputs('')]
-            if windows > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
-                buffers.append(outputs('1'))
+            remaining = windows - offset//stride
+            buffers = [_outputs(folder)]
+            if remaining > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
+                buffers.append(_outputs(folder, '1'))
             from contextlib import closing
             with ThreadPoolExecutor(2) as pool:
-                with closing(_predictions(x, stride, model, source, buffers)) as predictions:
+                tail = x[offset:] if remaining else x[:0]
+                with closing(_predictions(tail, stride, model, source, buffers)) as predictions:
                     for i, (wave, spectrum) in predictions:
+                        i += offset
                         add_spectrum(wave, spectrum, pool, lib)
                         yield i, wave
                         model.completed(2.+i//stride, total)
@@ -226,7 +260,15 @@ def recognize(folder, rate, model):
 
     beat_job = None
     with ThreadPoolExecutor(1) as worker:
-        export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        from cleanup import mobile_workers
+        # Only parallelize independent FFT blocks once the separator is closed.
+        # Keep room for the concurrent beat detector and apply results in order.
+        width = model.cleanupWorkers() if hasattr(sys, "getandroidapilevel") else 1
+        token = mobile_workers.set(width)
+        try:
+            export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        finally:
+            mobile_workers.reset(token)
         model.completed(windows+3., total)
         paths = sorted(folder.glob("Гитар*.wav"))
         model.progress(f"Guitar parts: {len(paths)}")

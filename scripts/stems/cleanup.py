@@ -1,5 +1,6 @@
 """Preconditioning for 44.1 kHz stereo guitar estimates."""
 from collections import deque
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
@@ -7,9 +8,14 @@ import sys
 import numpy as np
 
 
+# Per import, scoped to the calling thread. Other mobile callers stay serial.
+mobile_workers = ContextVar("mobile_workers", default=1)
+
+
 def ordered_blocks(func, starts, workers=6):
     """Bound memory and apply overlapping corrections in their original order."""
-    width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(workers, os.cpu_count() or 1)
+    mobile = sys.platform == "ios" or hasattr(sys, "getandroidapilevel")
+    width = min(workers, mobile_workers.get() if mobile else (os.cpu_count() or 1))
     pending = deque()
     with ThreadPoolExecutor(width) as pool:
         for start in starts:

@@ -11,6 +11,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.CountDownLatch
 
 /** One session per import. NumPy and ORT share the same mapped tensors. */
 @Keep
@@ -21,6 +22,42 @@ class AndroidStems(context: Context, private val folder: File, private val check
     private var network: OrtSession? = null
     private val assets = context.assets
     private val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    private val decoded = CountDownLatch(1)
+    @Volatile private var failed = false
+
+    fun finishDecode(success: Boolean) {
+        failed = !success
+        decoded.countDown()
+    }
+
+    fun decoding(): Boolean {
+        checkJob()
+        return decoded.count != 0L
+    }
+
+    fun awaitDecoded() {
+        decoded.await()
+        checkJob()
+        check(!failed)
+    }
+
+    fun canOverlapDecode(): Boolean {
+        if (Runtime.getRuntime().availableProcessors() < 4 || memory.isLowRamDevice) return false
+        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+        return !info.lowMemory && info.availMem > info.threshold + 2304L * 1024 * 1024
+    }
+
+    fun cleanupWorkers(): Int {
+        val cores = Runtime.getRuntime().availableProcessors()
+        if (cores < 4 || memory.isLowRamDevice) return 1
+        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+        val spare = info.availMem - info.threshold
+        return when {
+            info.lowMemory || spare < 1024L * 1024 * 1024 -> 1
+            cores >= 6 && spare >= 1536L * 1024 * 1024 -> 3
+            else -> 2
+        }
+    }
 
     init { System.loadLibrary("freetune_song_fingerprint") }
 

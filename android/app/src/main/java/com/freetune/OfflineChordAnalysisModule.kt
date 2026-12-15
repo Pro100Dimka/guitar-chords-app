@@ -211,6 +211,18 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         var staged: File? = null
         var work: File? = null
         var output: java.io.BufferedOutputStream? = null
+        var stems: AndroidStems? = null
+        var early: FutureTask<String>? = null
+        fun recognize(model: AndroidStems, folder: File, hz: Int, streaming: Boolean): String {
+            job.check()
+            synchronized(Python::class.java) {
+                if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+            }
+            return model.use {
+                Python.getInstance().getModule("mobile_score")
+                    .callAttr("recognize", folder.path, hz, model, streaming).toString()
+            }
+        }
         try {
             job.check()
             asset = context.contentResolver.openAssetFileDescriptor(uri, "r", job.signal)
@@ -284,7 +296,9 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             if (clipPcm == null) {
                 work = File(context.cacheDir, "stems-" + java.util.UUID.randomUUID()).also { check(it.mkdir()) }
                 output = File(work, "mix.f32").outputStream().buffered()
+                stems = AndroidStems(context, work, job::check, ::report)
             }
+            var overlap = stems?.canOverlapDecode() == true
             val resampler = ChordPcmStream(rate) { samples, count ->
                 job.check()
                 if (clipPcm != null) {
@@ -384,6 +398,18 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     } finally {
                         decoder.releaseOutputBuffer(index, false)
                     }
+                    // After the first output frame the sample rate is fixed.
+                    // Publish complete stereo frames only. The decoder owns the file
+                    // until finishDecode; Python reads just the immutable prefix.
+                    if (overlap && rate == 44100 && framesWritten > 0 && !outputDone) {
+                        overlap = false
+                        val model = checkNotNull(stems)
+                        val folder = checkNotNull(work)
+                        val hz = rate
+                        val task = FutureTask { recognize(model, folder, hz, true) }
+                        Thread(task, "FreeTune-separate").start()
+                        early = task
+                    }
                 }
             }
             job.check()
@@ -398,17 +424,28 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder.stop()
             decoder.release()
             decoder = null
-            synchronized(Python::class.java) {
-                if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-            }
-            val result = AndroidStems(context, work!!, job::check, ::report).use { model ->
-                Python.getInstance().getModule("mobile_score")
-                    .callAttr("recognize", work.path, rate, model).toString()
-            }
+            val model = checkNotNull(stems)
+            model.finishDecode(true)
+            val result = try {
+                early?.get() ?: recognize(model, checkNotNull(work), rate, false)
+            } catch (error: ExecutionException) { throw error.cause ?: error }
             job.check()
             if (cache != null) runCatching { remember(cache, result) }
             return result
         } finally {
+            // Never remove mapped tensors under a running inference, including
+            // cancellation while the decoder is blocked on a document provider.
+            val task = early
+            if (task != null && !task.isDone) {
+                stems?.finishDecode(false)
+                var interrupted = false
+                while (!task.isDone) {
+                    try { task.get() }
+                    catch (_: InterruptedException) { interrupted = true }
+                    catch (_: ExecutionException) { break }
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+            }
             runCatching { output?.close() }
             work?.deleteRecursively()
             runCatching { decoder?.stop() }
