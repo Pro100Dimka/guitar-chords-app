@@ -117,6 +117,7 @@ type StrokeSound = {
   direction: StrokeMotion["direction"];
   recording?: PreparedStroke;
   recordedReady?: Promise<boolean>;
+  mixedReady?: Promise<boolean>;
 };
 const strokeOverlapMs = 48;
 
@@ -559,7 +560,7 @@ export default function PlayGuitar() {
     activeRecording.current = { chord: recordedStrokeChord, voicing: pitchKey };
   }, [pitchKey, recordedStrokeChord]);
   const nextStroke = useMemo(() => {
-    if (!playing || !progression.length) return;
+    if (!progression.length) return;
     const next =
       progression[selected]?.[selectedPart + 1] ??
       progression[(selected + 1) % progression.length]?.[0];
@@ -570,7 +571,7 @@ export default function PlayGuitar() {
       chord: liveStrokeChord(next, shape),
       pitches: guitarVoicing(shape)
     };
-  }, [playing, progression, selected, selectedPart, shapeForChord]);
+  }, [progression, selected, selectedPart, shapeForChord]);
   const recordedStrokes = useRef(new Map<string, PreparedStroke>());
   const strokePlayback = useRef<AbortController | null>(null);
   const soundingStroke = useRef<{ anchor: number; voicing: string } | null>(
@@ -1018,16 +1019,15 @@ export default function PlayGuitar() {
       return;
     const controller = new AbortController();
     const prepare = setTimeout(() => {
-      const pending: { key: string; wave: string }[] = [];
       const voicings = [
         { chord: recordedStrokeChord, pitches },
         ...(nextStroke && nextStroke.pitches.join(",") !== pitchKey
           ? [nextStroke]
           : [])
       ];
-      const mixed = voicings.filter(({ chord }) => !chord);
-      for (const { chord, pitches } of voicings) {
-        if (!chord) continue;
+      const sources = voicings.map(({ chord, pitches }) => {
+        const pending: PreparedStroke[] = [];
+        if (!chord) return { pending, pitches };
         const voicing = pitches.join(",");
         for (const direction of ["down", "up"] as const) {
           const cacheKey = `${voicing}:${direction}`;
@@ -1046,22 +1046,24 @@ export default function PlayGuitar() {
           if (cache.size > 6 && oldest !== undefined) cache.delete(oldest);
           pending.push(stroke);
         }
-      }
-      // Register both directions immediately. Decode one recording at a time
-      // so current and upcoming chords do not consume four input slices per turn.
+        return { pending };
+      });
+      // Prepare the current chord before the next one, even when the current
+      // chord needs a synthetic brush and the next chord has a recording.
       void (async () => {
-        for (const stroke of pending) {
-          if (controller.signal.aborted) break;
-          const ready = await performanceAudio
-            .prepareFingering(stroke.key, "")
-            .catch(() => false);
-          if (!ready && !controller.signal.aborted)
-            await performanceAudio
-              .prepareFingering(stroke.key, stroke.wave, controller.signal)
+        for (const { pending, pitches } of sources) {
+          for (const stroke of pending) {
+            if (controller.signal.aborted) return;
+            const ready = await performanceAudio
+              .prepareFingering(stroke.key, "")
               .catch(() => false);
-        }
-        for (const { pitches } of mixed) {
-          if (pitches.filter((midi) => midi !== null).length < 3) continue;
+            if (!ready && !controller.signal.aborted)
+              await performanceAudio
+                .prepareFingering(stroke.key, stroke.wave, controller.signal)
+                .catch(() => false);
+          }
+          if (!pitches || pitches.filter((midi) => midi !== null).length < 3)
+            continue;
           for (const direction of ["down", "up"] as const) {
             if (controller.signal.aborted) return;
             const key = liveBrushKey(pitches, direction);
@@ -1249,7 +1251,8 @@ export default function PlayGuitar() {
             attacks.some((hit) => hit.index === index) ? midi : null
           );
           const key = liveBrushKey(voicing, stroke.direction);
-          const resident = await performanceAudio.prepareFingering(key, "");
+          const resident = await (stroke.mixedReady ??
+            performanceAudio.prepareFingering(key, ""));
           if (signal?.aborted) return;
           const wave =
             guitarTake.current || !resident
@@ -1486,7 +1489,7 @@ export default function PlayGuitar() {
               expected: remaining,
               attacks: hits,
               timer,
-              // Check residency during the sweep, while the gesture is still silent.
+              // Start the native lookup before the last string in either kind of sweep.
               sound: sound.recording
                 ? {
                     ...sound,
@@ -1494,7 +1497,20 @@ export default function PlayGuitar() {
                       .prepareFingering(sound.recording.key, "")
                       .catch(() => false)
                   }
-                : sound
+                : {
+                    ...sound,
+                    mixedReady: performanceAudio
+                      .prepareFingering(
+                        liveBrushKey(
+                          guitarVoicing(struckFrets).map((midi, index) =>
+                            remaining.includes(index) ? midi : null
+                          ),
+                          motion.direction
+                        ),
+                        ""
+                      )
+                      .catch(() => false)
+                  }
             };
             return;
           }

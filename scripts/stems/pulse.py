@@ -55,11 +55,17 @@ def path(signal, base, reference):
     cost = 10*np.log(intervals[None, :]/target[:, None])**2
     values = np.zeros(n+intervals[-1])
     prev = np.zeros(n, dtype=int)
-    for i in range(n):
-        scores = values[i-intervals]-cost[i]
-        j = np.argmax(scores)
-        prev[i] = i-intervals[j]
-        values[i] = signal[i]+max(0., scores[j])+.02
+    # No state can depend on a predecessor nearer than the shortest lag.
+    # Evaluate those independent rows together, preserving argmax tie order.
+    width = int(intervals[0])
+    rows = np.arange(width)
+    offsets = rows[:, None] - intervals
+    for i in range(0, n, width):
+        size = min(width, n-i)
+        scores = values[i+offsets[:size]] - cost[i:i+size]
+        best = scores.argmax(axis=1)
+        prev[i:i+size] = i+rows[:size]-intervals[best]
+        values[i:i+size] = signal[i:i+size]+np.maximum(0., scores[rows[:size], best])+.02
     end = max(0, n-round(base))
     i = end+np.argmax(values[end:n])
     indices = []

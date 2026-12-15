@@ -1149,8 +1149,9 @@ test("returning to Play checks native stroke residency and restores an evicted d
   });
   await render();
   await act(async () => jest.advanceTimersByTime(2));
+  // A manual chord change can use the next chord in either direction immediately.
   expect(nativeKeys).toEqual(
-    new Set(["live-brush:Am:down", "live-brush:Am:up"])
+    new Set(["live-brush:Am:down", "live-brush:Am:up", "live-brush:C:down", "live-brush:C:up"])
   );
   mockFocused = false;
   await act(async () => screen!.update(<PlayGuitar />));
@@ -1162,7 +1163,9 @@ test("returning to Play checks native stroke residency and restores an evicted d
   expect(prepare.mock.calls.map(([key, wave]) => [key, wave])).toEqual([
     ["live-brush:Am:down", ""],
     ["live-brush:Am:down", "recorded-down"],
-    ["live-brush:Am:up", ""]
+    ["live-brush:Am:up", ""],
+    ["live-brush:C:down", ""],
+    ["live-brush:C:up", ""]
   ]);
 });
 

@@ -1,4 +1,5 @@
 """Stage pinned device/simulator runtimes and the shared model for Xcode."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -55,17 +57,23 @@ def framework(app, path, base):
     return folder
 
 
-def stage(app, link, arch, platform):
+def runtime_assets(arch, platform):
     key = arch + "_" + platform
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        py = pool.submit(fetch, "python.tar.gz", "https://github.com/beeware/Python-Apple-support/releases/"
+                         "download/3.13-b7/Python-3.13-iOS-support.b7.tar.gz",
+                         "74968871eef4b9ccdc5ca8b3772921afe55166f63293a4ba3d9a7ac5254da972")
+        ort = pool.submit(fetch, "ort.zip", "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/"
+                          "1.24.3/microsoft.ml.onnxruntime.1.24.3.nupkg",
+                          "e4ab3b236c1b803e1e7167fe9a75caa1b82a2fd4ae82abbd130937c07517bcdb")
+        wheel = pool.submit(fetch, key + ".whl", "https://pypi.anaconda.org/beeware/simple/numpy/2.5.2.post1/"
+                            f"numpy-2.5.2.post1-cp313-cp313-ios_13_0_{key}.whl", WHEELS[key])
+        return py.result(), ort.result(), wheel.result()
+
+
+def stage(app, link, arch, platform):
     variant = "ios-arm64" if platform == "iphoneos" else "ios-arm64_x86_64-simulator"
-    py = fetch("python.tar.gz", "https://github.com/beeware/Python-Apple-support/releases/"
-               "download/3.13-b7/Python-3.13-iOS-support.b7.tar.gz",
-               "74968871eef4b9ccdc5ca8b3772921afe55166f63293a4ba3d9a7ac5254da972")
-    ort = fetch("ort.zip", "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/"
-                "1.24.3/microsoft.ml.onnxruntime.1.24.3.nupkg",
-                "e4ab3b236c1b803e1e7167fe9a75caa1b82a2fd4ae82abbd130937c07517bcdb")
-    wheel = fetch(key + ".whl", "https://pypi.anaconda.org/beeware/simple/numpy/2.5.2.post1/"
-                  f"numpy-2.5.2.post1-cp313-cp313-ios_13_0_{key}.whl", WHEELS[key])
+    py, ort, wheel = runtime_assets(arch, platform)
     link.mkdir(exist_ok=True, parents=True)
     with zipfile.ZipFile(ort) as outer, zipfile.ZipFile(io.BytesIO(
             outer.read("runtimes/ios/native/onnxruntime.xcframework.zip"))) as z:
@@ -109,7 +117,7 @@ def stage(app, link, arch, platform):
     return frameworks
 
 
-def model(app):
+def model_asset():
     version = hashlib.sha256()
     for name in ("android_graph.py", "fast_graph.py", "separate.py"):
         version.update((SRC / name).read_bytes())
@@ -126,6 +134,11 @@ def model(app):
             packages = ("numpy==2.5.3", "onnx==1.23.2")
         subprocess.run([python, "-m", "pip", "install", *packages], check=True)
         subprocess.run([python, SRC / "android_graph.py", asset], check=True)
+    return asset, version
+
+
+def model(app):
+    asset, version = model_asset()
     shutil.copyfile(asset, app / "htdemucs.onnx")
     for file in [Path(__file__), ROOT / "OfflineChordAnalysis.swift", ROOT / "StemEngine.mm",
                  *(SRC / (name + ".py") for name in MODULES),
@@ -135,8 +148,26 @@ def model(app):
     (app / "stem-version.txt").write_text(version.hexdigest())
 
 
-if __name__ == "__main__":
+def wait_for_prefetch():
+    result = os.environ.get("FREETUNE_STEM_PREFETCH_RESULT")
+    pid = os.environ.get("FREETUNE_STEM_PREFETCH_PID")
+    if not result or not pid:
+        return
+    while not Path(result).is_file():
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.2)
+
+
+def main():
     CACHE.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:] == ["--prepare-iphone-assets"]:
+        runtime_assets("arm64", "iphoneos")
+        model_asset()
+        return
+    wait_for_prefetch()
     target = Path(os.environ["TARGET_BUILD_DIR"]) / os.environ["WRAPPER_NAME"]
     link = Path(os.environ["BUILT_PRODUCTS_DIR"]) / "stem-runtime"
     platform = os.environ["PLATFORM_NAME"]
@@ -148,3 +179,7 @@ if __name__ == "__main__":
             subprocess.run(["codesign", "--force", "--sign",
                             os.environ.get("EXPANDED_CODE_SIGN_IDENTITY") or "-",
                             "--timestamp=none", fw], check=True)
+
+
+if __name__ == "__main__":
+    main()

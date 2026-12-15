@@ -178,7 +178,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ios-cargo-downloads-${{ runner.arch }}-${{ hashFiles('android/song-fingerprint/Cargo.lock') }}
-      - run: npm ci
+      - run: npm ci --prefer-offline
       - name: Identify CocoaPods cache inputs
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         id: pods-context
@@ -277,6 +277,7 @@ jobs:
           restore-keys: ios-archive-compiler-v2-${{ steps.native-context.outputs.xcode-toolchain }}-
       - name: Cache pinned iOS audio runtimes and generated model
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        id: ios-stem-cache
         uses: actions/cache@v4
         with:
           path: |
@@ -334,6 +335,8 @@ jobs:
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
+        env:
+          PREFETCH_STEM_ASSETS: ${{ steps.ios-stem-cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           configuration=Release
@@ -341,6 +344,21 @@ jobs:
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
             extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
+          fi
+          stem_prefetch_result=''
+          stem_prefetch_pid=''
+          if [ "$configuration" = Release ] && [ "$PREFETCH_STEM_ASSETS" = 'true' ]; then
+            stem_prefetch_result="$RUNNER_TEMP/ios-stems-prefetch.result"
+            (
+              echo "iPhone audio preparation started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              if nice -n 10 python3 ios/build-stems.py --prepare-iphone-assets; then
+                printf 'ready\n' > "$stem_prefetch_result"
+              else
+                printf 'failed\n' > "$stem_prefetch_result"
+              fi
+              echo "iPhone audio preparation finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            ) > "$RUNNER_TEMP/ios-stems-prefetch.log" 2>&1 &
+            stem_prefetch_pid=$!
           fi
           rust_prebuild_dir=''
           rust_prebuild_pid=''
@@ -387,6 +405,8 @@ jobs:
             FREETUNE_RUST_PREBUILD_DIR="$rust_prebuild_dir" \
             FREETUNE_RUST_PREBUILD_PID="$rust_prebuild_pid" \
             FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
+            FREETUNE_STEM_PREFETCH_RESULT="$stem_prefetch_result" \
+            FREETUNE_STEM_PREFETCH_PID="$stem_prefetch_pid" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
@@ -396,6 +416,13 @@ jobs:
           if [ -n "$rust_prebuild_pid" ]; then
             wait "$rust_prebuild_pid" || true
             tail -n 24 "$RUNNER_TEMP/ios-rust-prebuild.log"
+            rm -f "$rust_prebuild_dir/result" "$rust_prebuild_dir/libfreetune_song_fingerprint.a"
+            rmdir "$rust_prebuild_dir" || true
+          fi
+          if [ -n "$stem_prefetch_pid" ]; then
+            wait "$stem_prefetch_pid" || true
+            tail -n 16 "$RUNNER_TEMP/ios-stems-prefetch.log"
+            rm -f "$stem_prefetch_result"
           fi
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Validate and package unsigned iPhone archive and IPA
@@ -504,6 +531,7 @@ jobs:
         if: ${{ success() && inputs.device_ipa }}
         with:
           name: freetune-unsigned-iphone
+          compression-level: 0
           path: |
             ${{ runner.temp }}/FreeTune-unsigned-device.ipa
             ${{ runner.temp }}/FreeTune-unsigned-archive.zip
@@ -521,5 +549,6 @@ jobs:
             ${{ runner.temp }}/ios-cache-context.txt
             ${{ runner.temp }}/ios-cache-sizes.txt
             ${{ runner.temp }}/ios-rust-prebuild.log
+            ${{ runner.temp }}/ios-stems-prefetch.log
             ${{ runner.temp }}/ios-cargo-timings/*.html
           retention-days: 7

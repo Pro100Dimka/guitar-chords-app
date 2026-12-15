@@ -82,15 +82,22 @@ def group(events, width=.039):
     return groups
 
 
+@lru_cache(maxsize=32)
+def _partial_basis(midi):
+    f = 440*2**((midi-69)/12)
+    phase = -2j*np.pi*f*np.arange(1600)/RATE
+    basis = np.exp(np.arange(1,6)[:, None]*phase)*np.hanning(1600)
+    basis.flags.writeable = False
+    return basis
+
+
 def partials(audio, midi, t):
     # Compare partial growth over 100 ms, including odd harmonics that
     # distinguish the lower pitch from a sounding octave above it.
     i = round(t*RATE)
     if i < 1600 or i+1600 > len(audio):
         return np.zeros(5)
-    f = 440*2**((midi-69)/12)
-    phase = -2j*np.pi*f*np.arange(1600)/RATE
-    basis = np.exp(np.arange(1,6)[:, None]*phase)*np.hanning(1600)
+    basis = _partial_basis(midi)
     before, after = abs(audio[i-1600:i+1600].reshape(2,-1)@basis.T)
     return np.maximum(0, after-before)
 

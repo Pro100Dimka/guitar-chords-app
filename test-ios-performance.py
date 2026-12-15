@@ -31,7 +31,8 @@ def main():
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
-    production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
+    production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "startDrumGroove", "updateDrumGroove", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
+    production += "\n" + method(source, "playDrumGroove", "private")
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "guitarImpact", "private")
     production += "\n" + method(source, "resetGuitarClick", "private")
@@ -75,6 +76,8 @@ final class DispatchQueue {
     static var clock = 0.0
     var time = 0.0
     private var pendingItems: [DispatchWorkItem] = []
+    private var deferredWork: [() -> Void] = []
+    var deferAsync = false
     private var work: [(Double, Int, () -> Void)] = []
     private var serial = 0
     func asyncAfter(deadline: DispatchTime, execute: @escaping () -> Void) {
@@ -95,13 +98,20 @@ final class DispatchQueue {
         Self.clock = time
     }
     func stall(_ seconds: Double) { time += seconds; Self.clock = time }
-    func async(execute: () -> Void) {
+    func async(execute: @escaping () -> Void) {
+        if deferAsync { deferredWork.append(execute); return }
         let previous = Self.current
         Self.current = self
         defer { Self.current = previous }
         execute()
     }
     func async(execute item: DispatchWorkItem) { pendingItems.append(item) }
+    func deliverAsync() {
+        deferAsync = false
+        let work = deferredWork
+        deferredWork.removeAll()
+        for item in work { async(execute: item) }
+    }
     func deliverItems() {
         let items = pendingItems
         pendingItems.removeAll()
@@ -149,6 +159,8 @@ final class AVAudioPlayer {
     var pauses = 0
     func prepareToPlay() -> Bool { prepared = true; return true }
     var currentTime = 0.0
+    var duration = 2.0
+    var numberOfLoops = 0
     var volume: Float = 1
     var isPlaying = false
     var plays = 0
@@ -217,7 +229,9 @@ final class StringPlayer {
     var preparedAlternates: [String: AVAudioPlayer] = [:]
     var preparedSizes: [String: Int] = [:]
     var preparedStringOrder: [String] = []
+    var pendingFingerings: [String: [RCTPromiseResolveBlock]] = [:]
     let worker = DispatchQueue()
+    let drumWorker = DispatchQueue()
     let control = DispatchQueue()
     var applicationActive: Bool { UIApplication.shared.applicationState == .active }
     var guitarStrings: [Int: AVAudioPlayer] = [:]
@@ -228,6 +242,8 @@ final class StringPlayer {
     var events: [String] = []
     var captureStops = 0
     var drumGroove: AVAudioPlayer?
+    var drumGrooveGeneration: UInt64 = 0
+    var drumGrooveGain: Float = 0
     var metronomeNode: AVAudioPlayer?
     var metronomeEngine: AudioEngine?
     var beatNodes: [AVAudioPlayer] = []
@@ -306,6 +322,49 @@ do {
     player.control.advance(1)
     DispatchQueue.main.deliverItems()
     precondition(player.impacts.count == 1)
+}
+
+// Drum loop decoding may finish late; a guitar stroke keeps its own attack.
+do {
+    let (player, down, _) = fresh()
+    player.drumWorker.deferAsync = true
+    player.startDrumGroove("AAAA", volume: 0.8)
+    precondition(player.drumGroove == nil)
+    player.playDynamicGuitarString("first", index: 0, volume: 0.7, haptics: 0)
+    precondition(down.plays == 1 && down.attackTimes == [0])
+    player.updateDrumGroove(0.4, haptics: 0)
+    player.control.stall(0.12)
+    player.drumWorker.deliverAsync()
+    precondition(player.drumGroove?.isPlaying == true)
+    precondition(player.drumGroove?.volume == Float(0.4))
+    precondition(abs((player.drumGroove?.currentTime ?? 0) - 0.12) < 0.001)
+    precondition(down.isPlaying && down.plays == 1)
+
+    player.drumWorker.deferAsync = true
+    player.startDrumGroove("AAAA", volume: 0.9)
+    player.stopDrumGroove()
+    player.drumWorker.deliverAsync()
+    precondition(player.drumGroove == nil)
+}
+
+// Concurrent warm-up and touch requests share the same native voice pair.
+do {
+    let (player, _, _) = fresh()
+    player.worker.deferAsync = true
+    var results: [Bool] = []
+    var first: AVAudioPlayer?
+    let reject: RCTPromiseRejectBlock = { _, _, _ in fatalError("Preparation failed") }
+    player.prepareFingering("mixed", wave: "AAAA", resolver: {
+        results.append($0 as? Bool == true)
+        first = player.preparedStrings["mixed"]
+    }, rejecter: reject)
+    player.prepareFingering("mixed", wave: "AAAA", resolver: {
+        results.append($0 as? Bool == true)
+        precondition(first === player.preparedStrings["mixed"])
+    }, rejecter: reject)
+    precondition(results.isEmpty)
+    player.worker.deliverAsync()
+    precondition(results == [true, true])
 }
 
 // A picked string immediately before each beat cannot swallow the beat. The

@@ -13,6 +13,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var preparedStringOrder: [String] = []
     private var preparedAlternates: [String: AVAudioPlayer] = [:]
     private var preparedSizes: [String: Int] = [:]
+    private var pendingFingerings: [String: [RCTPromiseResolveBlock]] = [:]
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
     private var guitarFadeGeneration: UInt64 = 0
     private var guitarFades: [ObjectIdentifier: UInt64] = [:]
@@ -44,6 +45,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var pendingBeatImpact: (work: DispatchWorkItem, fromClock: Bool)?
     private var pendingStringImpact: DispatchWorkItem?
     private var drumGroove: AVAudioPlayer?
+    private var drumGrooveGeneration: UInt64 = 0
+    private var drumGrooveGain: Float = 0
     private var stringSessionActive = false
     private var bassImpact: UIImpactFeedbackGenerator?
     private var trebleImpact: UIImpactFeedbackGenerator?
@@ -153,6 +156,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var processing = Set<String>()
     private let control = DispatchQueue(label: "audio.control", qos: .userInteractive)
     private let worker = DispatchQueue(label: "guitar.prepare", qos: .userInitiated)
+    private let drumWorker = DispatchQueue(label: "drums.prepare", qos: .userInitiated)
     private let filesWorker = DispatchQueue(label: "recording.files", qos: .utility)
     private let recordingFilesLock = NSLock()
     private var activeRecordingFiles = Set<String>()
@@ -545,10 +549,21 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     @objc func startDrumGroove(_ wave: String, volume: Double) {
         stopDrumGroove()
-        guard canPlayInstrument, recorder == nil,
-              volume.isFinite, wave.utf8.count <= 8000000,
-              let data = Data(base64Encoded: wave),
-              let audio = try? AVAudioPlayer(data: data) else { return }
+        guard canPlayInstrument, recorder == nil, volume.isFinite else { return }
+        let generation = drumGrooveGeneration
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        drumGrooveGain = Float(min(1, max(0, volume)))
+        drumWorker.async { [weak self] in
+            guard wave.utf8.count <= 8000000, let data = Data(base64Encoded: wave),
+                  let audio = try? AVAudioPlayer(data: data) else { return }
+            self?.control.async { [weak self] in
+                guard let self, self.drumGrooveGeneration == generation,
+                      self.canPlayInstrument, self.recorder == nil else { return }
+                self.playDrumGroove(audio, startedAt: startedAt)
+            }
+        }
+    }
+    private func playDrumGroove(_ audio: AVAudioPlayer, startedAt: TimeInterval) {
         let session = AVAudioSession.sharedInstance()
         do {
             if !stringSessionActive {
@@ -559,17 +574,25 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 stringSessionActive = true
             }
             audio.numberOfLoops = -1
-            audio.volume = Float(min(1, max(0, volume)))
-            guard audio.prepareToPlay(), audio.play() else { return }
+            audio.volume = drumGrooveGain
+            guard audio.prepareToPlay() else { return }
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+            // Preserve the clock phase if preparing the loop missed its downbeat.
+            if elapsed > 0.025, audio.duration > 0 {
+                audio.currentTime = elapsed.truncatingRemainder(dividingBy: audio.duration)
+            }
+            guard audio.play() else { return }
             drumGroove = audio
         } catch { return }
     }
     @objc func updateDrumGroove(_ volume: Double, haptics: Double) {
-        guard volume.isFinite, haptics.isFinite, let drumGroove else { return }
-        drumGroove.volume = Float(min(1, max(0, volume)))
-        if haptics > 0 { guitarImpact(6, intensity: Float(min(1, haptics))) }
+        guard volume.isFinite, haptics.isFinite else { return }
+        drumGrooveGain = Float(min(1, max(0, volume)))
+        drumGroove?.volume = drumGrooveGain
+        if drumGroove != nil, haptics > 0 { guitarImpact(6, intensity: Float(min(1, haptics))) }
     }
     @objc func stopDrumGroove() {
+        drumGrooveGeneration &+= 1
         drumGroove?.stop()
         drumGroove = nil
     }
@@ -704,16 +727,26 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             resolve(true); return
         }
         guard !wave.isEmpty else { resolve(false); return }
+        if pendingFingerings[key] != nil {
+            pendingFingerings[key]?.append(resolve)
+            return
+        }
+        pendingFingerings[key] = [resolve]
         worker.async { [weak self] in
-            guard let data = Data(base64Encoded: wave),
-                  let first = try? AVAudioPlayer(data: data), let second = try? AVAudioPlayer(data: data),
-                  first.prepareToPlay(), second.prepareToPlay() else {
-                resolve(false); return
-            }
-            guard let self = self else { resolve(false); return }
+            let prepared: (AVAudioPlayer, AVAudioPlayer, Int)? = {
+                guard let data = Data(base64Encoded: wave),
+                      let first = try? AVAudioPlayer(data: data), let second = try? AVAudioPlayer(data: data),
+                      first.prepareToPlay(), second.prepareToPlay() else { return nil }
+                return (first, second, data.count * 2)
+            }()
+            guard let self else { resolve(false); return }
             self.control.async {
-                self.cacheGuitar(key, player: first, alternate: second, bytes: data.count * 2)
-                resolve(self.preparedStrings[key] != nil)
+                let waiters = self.pendingFingerings.removeValue(forKey: key) ?? []
+                if let (first, second, bytes) = prepared {
+                    self.cacheGuitar(key, player: first, alternate: second, bytes: bytes)
+                }
+                let ready = self.preparedAlternates[key] != nil
+                waiters.forEach { $0(ready) }
             }
         }
     }
