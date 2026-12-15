@@ -19,7 +19,9 @@ pub extern "C" fn stems_capacity(mode: i32, cores: i32, spare_mib: i32, pressure
         2 if parallel && cores >= 6 && spare_mib >= 1536 => 3,
         2 if parallel && spare_mib >= 1024 => 2,
         2 => 1, // serial cleanup
-        3 => (spare_mib >= 3072) as i32, // retain decoder arena only with headroom
+        // The bounded graph retains ~840 MiB. Leave room for mapped
+        // outputs, the original mix and the rest of the import pipeline.
+        3 => (spare_mib >= 1792) as i32,
         4 => (parallel && pressure == 0) as i32, // spin only during inference
         5 => (parallel && spare_mib >= 1024) as i32, // file-backed prefetch
         _ => 0,

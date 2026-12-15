@@ -52,11 +52,10 @@ int openModel(Host *host) {
         int threads = capacity(0);
         options.SetIntraOpNumThreads(threads).SetInterOpNumThreads(1);
         if (capacity(3)) {
-            options.EnableCpuMemArena();
+            options.EnableCpuMemArena().DisableMemPattern();
         } else {
-            options.DisableCpuMemArena();
+            options.DisableCpuMemArena().EnableMemPattern();
         }
-        options.DisableMemPattern();
         bool spin = threads >= 4 && capacity(4);
         options.AddConfigEntry("session.intra_op.allow_spinning", spin ? "1" : "0");
         if (spin) options.AddConfigEntry("session.force_spinning_stop", "1");

@@ -57,7 +57,7 @@ class FourierParityTest(unittest.TestCase):
         import hashlib
         import tempfile
         from pathlib import Path
-        from android_graph import fold_decoder_crops, fuse_spectrum_padding, tile_frequency_layers
+        from android_graph import bound_workspace, fold_decoder_crops, fuse_spectrum_padding, tile_frequency_layers
         from fast_graph import build
         from separate import CACHE, N, SHA
 
@@ -74,16 +74,22 @@ class FourierParityTest(unittest.TestCase):
         audio[:, :, -1024:] = 0
         audio[0, 1, -1025] = 1
 
-        def fingerprints(model):
+        def fingerprints(model, arena=False, pattern=False):
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = 4
-            opts.enable_cpu_mem_arena = False
-            opts.enable_mem_pattern = False
+            opts.enable_cpu_mem_arena = arena
+            opts.enable_mem_pattern = pattern
             session = ort.InferenceSession(model.SerializeToString(), opts,
                                            providers=["CPUExecutionProvider"])
-            outputs = session.run(None, {"mix": audio})
-            self.assertEqual(len(outputs), 2)
-            return [(y.shape, hashlib.sha256(y).digest()) for y in outputs]
+            # ORT records the allocation pattern on the first window and
+            # reuses it on the second. Change the input to expose stale buffers.
+            digests = []
+            for block in (audio, -audio):
+                outputs = session.run(None, {"mix": block})
+                self.assertEqual(len(outputs), 2)
+                digests.extend((y.shape, hashlib.sha256(y).digest()) for y in outputs)
+                del outputs
+            return digests
 
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "separator.onnx"
@@ -92,5 +98,8 @@ class FourierParityTest(unittest.TestCase):
             expected = fingerprints(model)
             tile_frequency_layers(model.graph)
             fold_decoder_crops(model.graph)
+            bound_workspace(model.graph)
             onnx.checker.check_model(model)
-            self.assertEqual(fingerprints(model), expected)
+            for arena in (False, True):
+                with self.subTest(arena=arena):
+                    self.assertEqual(fingerprints(model, arena, not arena), expected)

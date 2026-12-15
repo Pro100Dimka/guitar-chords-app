@@ -92,8 +92,9 @@ class AndroidStems(context: Context, private val folder: File, private val check
             it.setInterOpNumThreads(1)
             val reuse = android.os.Process.is64Bit() && budget(3) != 0
             it.setCPUArenaAllocator(reuse)
-            // A second, contiguous memory pattern nearly doubles the peak.
-            it.setMemoryPatternOptimization(false)
+            // Without a retained arena, use the fixed window's allocation
+            // pattern to avoid allocating every intermediate independently.
+            it.setMemoryPatternOptimization(!reuse)
             // Keep workers ready between short kernels only during inference.
             val spin = threads >= 4 && budget(4) != 0
             if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse spin=$spin")

@@ -14,7 +14,7 @@ def check_capacity():
     budget.argtypes = [ct.c_int32] * 4
     budget.restype = ct.c_int32
     for cores in (0, 1, 2, 3, 4, 5, 6, 8, 16):
-        for spare in (0, 1023, 1024, 1535, 1536, 2303, 2304, 3071, 3072, 8192):
+        for spare in (0, 1023, 1024, 1535, 1536, 1791, 1792, 2303, 2304, 3071, 3072, 8192):
             for pressure in (0, 1, 2):
                 threads, overlap, workers, arena, spin, mapped = [
                     budget(mode, cores, spare, pressure) for mode in range(6)]
@@ -23,7 +23,7 @@ def check_capacity():
                 assert overlap == (parallel and spare >= 2304)
                 assert mapped == (parallel and spare >= 1024)
                 assert workers == (3 if mapped and cores >= 6 and spare >= 1536 else 2 if mapped else 1)
-                assert arena == (spare >= 3072)
+                assert arena == (spare >= 1792)
                 assert spin == (parallel and pressure == 0)
 
 

@@ -1,4 +1,4 @@
-"""Build the offline Android asset from the same portable HTDemucs graph."""
+"""Build the shared offline Android and iOS HTDemucs asset."""
 import hashlib
 import json
 from pathlib import Path
@@ -113,6 +113,38 @@ def fold_decoder_crops(graph):
     prune(graph)
 
 
+def bound_workspace(graph):
+    """Shorten CPU buffer lifetimes without changing the fixed host window."""
+    from onnx import helper, TensorProto
+    from fast_graph import prune
+
+    # With all extents static ORT reserves matching encoder tensors for reuse
+    # far into the decoder. Defer their sizing until Run so local scratch can
+    # be recycled immediately. Both hosts still supply [1, 2, 343980].
+    mix, = graph.input
+    dims = mix.type.tensor_type.shape.dim
+    if mix.name != "mix" or [d.dim_value for d in dims] != [1, 2, 343980]:
+        raise ValueError("Unexpected HTDemucs input")
+    producers = {y: node for node in graph.node for y in node.output}
+    raw = producers["raw_spectrum"]
+    split = producers[raw.input[0]]
+    if raw.op_type != "Reshape" or split.name != "/Reshape_4" or split.input[0] != "/Add_3_output_0":
+        raise ValueError("Unexpected spectrum layout")
+    # ORT 1.24 cannot fuse these consecutive reshapes with a dynamic shape
+    # input. Both reshape contiguous samples without reordering them.
+    raw.input[0] = split.input[0]
+    prune(graph)
+    dims[1].dim_param = "dim1"
+    dims[2].dim_param = "dim2"
+    # Keep the transformer boundaries static. Otherwise ORT changes its
+    # MatMul/Add fusion, introducing rounding differences in both outputs.
+    for layer, shape in (("encoder", [1, 384, 8, 336]), ("tencoder", [1, 384, 1344])):
+        name = f"/{layer}.3/Mul_2_output_0"
+        if name not in producers:
+            raise ValueError("Missing HTDemucs transformer input")
+        graph.value_info.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, shape))
+
+
 def beat_attention(model):
     """Pack [batch, heads, time, width] into the ORT CPU attention kernel."""
     import numpy as np
@@ -179,6 +211,7 @@ def prepare(target, *, parity=False):
         model = fuse_spectrum_padding(onnx.load(portable))
         tile_frequency_layers(model.graph)
         fold_decoder_crops(model.graph)
+        bound_workspace(model.graph)
         onnx.checker.check_model(model)
         onnx.save(model, portable)
         os.replace(portable, target)
