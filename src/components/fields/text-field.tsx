@@ -1,6 +1,7 @@
 import { getIn } from "formik";
 import React from "react";
-import { StyleSheet, TextInput, TextInputProps, View } from "react-native";
+import { StyleSheet, TextInputProps, View } from "react-native";
+import { TextInput } from "./themed-text-input";
 import Text from "../styled-text";
 import palette from "../../theme/palette";
 

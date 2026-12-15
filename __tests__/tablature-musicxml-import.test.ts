@@ -1,0 +1,97 @@
+import { importMusicXml } from "../src/components/tablature-musicxml-import";
+import { tablatureMusicXml } from "../src/components/tablature-score";
+import { TAB_TUNING, type Tablature } from "../src/components/tablature";
+
+const guitar: Tablature = {
+  version: 3,
+  tempo: 112,
+  beatsPerBar: 4,
+  beatUnit: 4,
+  barCount: 2,
+  trackName: "First guitar",
+  tuning: [42, 47, 52, 57, 61, 66],
+  capo: 2,
+  notes: [
+    { string: 1, fret: 3, tick: 0, duration: 24 },
+    { string: 4, fret: 2, tick: 0, duration: 24 },
+    { string: 5, fret: 7, tick: 96, duration: 18 }
+  ],
+  repeats: [{ startBar: 0, endBar: 1, passes: 3 }]
+};
+
+test("opens exported TAB XML with its exact strings, frets, duration, capo, repeats and drum track", () => {
+  const drums: Omit<Tablature, "tracks"> = {
+    ...guitar,
+    tuning: undefined,
+    capo: undefined,
+    repeats: undefined,
+    instrument: "drums",
+    trackName: "Rhythm",
+    notes: [{ tick: 0, duration: 24, string: 2, fret: 0 }]
+  };
+  const { title, tab } = importMusicXml(
+    tablatureMusicXml({ ...guitar, tracks: [drums] }, "Рифф & бас", true),
+    "original.xml"
+  );
+  expect(title).toBe("Рифф & бас");
+  expect(tab).toMatchObject({
+    tempo: 112,
+    capo: 2,
+    tuning: guitar.tuning,
+    repeats: guitar.repeats,
+    barCount: 2
+  });
+  expect(tab.notes).toMatchObject(guitar.notes);
+  expect(tab.tracks).toMatchObject([
+    { instrument: "drums", trackName: "Rhythm", notes: drums.notes }
+  ]);
+});
+
+test("assigns distinct strings to simultaneous pitches in standard MusicXML and respects guitar transposition", () => {
+  const { tab } = importMusicXml(
+    tablatureMusicXml(guitar, "Riff"),
+    "riff.musicxml"
+  );
+  expect(
+    tab.notes
+      .filter(({ tick }) => tick === 0)
+      .map(({ string, fret }) => TAB_TUNING[string] + fret)
+      .sort((a, b) => a - b)
+  ).toEqual([50, 63]);
+  expect(tab.notes.at(-1)).toMatchObject({ tick: 96, duration: 18 });
+  expect(
+    tab.rests?.some(({ tick, duration }) => tick === 24 && duration === 72)
+  ).toBe(true);
+});
+
+test.each([12, 24])(
+  "prefers the TAB staff and preserves a pickup of %s ticks",
+  (pickup) => {
+    const { title, tab } = importMusicXml(
+      `<score-partwise><part id="P1">
+    <measure number="0" implicit="yes"><attributes><divisions>24</divisions>
+      <time><beats>4</beats><beat-type>4</beat-type></time>
+      <clef number="1"><sign>G</sign></clef><clef number="2"><sign>TAB</sign></clef>
+    </attributes>
+    <note><pitch><step>A</step><octave>2</octave></pitch><duration>${pickup}</duration><staff>1</staff></note>
+    <backup><duration>${pickup}</duration></backup>
+    <note><pitch><step>A</step><octave>2</octave></pitch><duration>${pickup}</duration><staff>2</staff>
+      <notations><technical><string>6</string><fret>5</fret></technical></notations></note>
+    </measure><measure number="1"><note><rest measure="yes"/><duration>96</duration><staff>2</staff></note></measure>
+    </part></score-partwise>`,
+      "pickup.xml"
+    );
+    expect(title).toBe("pickup");
+    expect(tab.grid?.[0]).toMatchObject({ pickup: true, tick: 0 });
+    expect(tab.notes).toEqual([
+      { string: 0, fret: 5, tick: 24 - pickup, duration: pickup }
+    ]);
+    expect(tab.rests).toEqual([{ tick: 24, duration: 96 }]);
+  }
+);
+
+test("rejects XML that is not a score", () => {
+  expect(() => importMusicXml("<settings/>", "settings.xml")).toThrow(
+    "TabXmlInvalid"
+  );
+});

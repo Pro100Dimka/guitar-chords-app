@@ -11,7 +11,7 @@ import {
 import {
   playMetronomePulse,
   prepareMetronomeSounds,
-  prepareStandaloneDrumLoop,
+  prepareDrumLoop,
   stopMetronomeSounds,
   type MetronomeVoice
 } from "../../components/metronome-audio";
@@ -19,11 +19,23 @@ import { clearDrumKitLights, lightDrumHit, useDrumKitLights } from "./drum-kit";
 
 const clock = globalThis as unknown as { performance: { now: () => number } };
 export const metronomeNow = () => clock.performance.now();
+const appInBackground = () =>
+  AppState.currentState === "background" ||
+  AppState.currentState === "inactive";
+
+type DrumPreload = {
+  controller: AbortController;
+  settings: MetronomeSettings;
+  beatMs: number;
+  wave?: Promise<string>;
+};
 
 export function useMetronome(settings: MetronomeSettings) {
   const focused = useIsFocused();
   const [running, setRunning] = useState(false);
+  const [foreground, setForeground] = useState(() => !appInBackground());
   const activeRun = useRef<AbortController | null>(null);
+  const drumPreload = useRef<DrumPreload | null>(null);
   const swing = useRef(new Animated.Value(0)).current;
   const beatLight = useRef(new Animated.Value(0)).current;
   const [beatCountLights] = useState(() =>
@@ -62,28 +74,40 @@ export function useMetronome(settings: MetronomeSettings) {
   }, [focused, voice]);
 
   useEffect(() => {
-    if (!focused || running || !selectedGroove) return;
+    if (!foreground || !focused || running || !selectedGroove) return;
     const preparation = new AbortController();
+    const preload: DrumPreload = {
+      controller: preparation,
+      settings: current.current,
+      beatMs
+    };
+    drumPreload.current = preload;
     // Let rapid tempo or preset changes settle before building the next loop.
     const timer = setTimeout(() => {
-      void prepareStandaloneDrumLoop(
-        current.current,
+      if (preparation.signal.aborted || appInBackground()) return;
+      preload.wave = prepareDrumLoop(
+        preload.settings,
         beatMs,
         beats,
         preparation.signal
-      ).catch((error) => {
-        if (!preparation.signal.aborted)
+      );
+      void preload.wave.catch((error) => {
+        if (drumPreload.current === preload) drumPreload.current = null;
+        if (!preparation.signal.aborted && activeRun.current !== preparation)
           console.warn("Could not warm metronome drums", error);
       });
     }, 120);
     return () => {
       clearTimeout(timer);
-      preparation.abort();
+      // The layout effect can take ownership of this render when Play is tapped.
+      if (activeRun.current !== preparation) preparation.abort();
+      if (drumPreload.current === preload) drumPreload.current = null;
     };
   }, [
     beatMs,
     beats,
     focused,
+    foreground,
     legacyDrumAccent,
     meter,
     running,
@@ -92,10 +116,15 @@ export function useMetronome(settings: MetronomeSettings) {
 
   useEffect(() => {
     const stop = () => {
-      activeRun.current?.abort();
+      drumPreload.current?.controller.abort();
+      if (activeRun.current) {
+        activeRun.current.abort();
+        stopMetronomeSounds(voice);
+      }
       setRunning(false);
     };
     const subscription = AppState.addEventListener("change", (state) => {
+      setForeground(state === "active");
       if (state !== "active") stop();
     });
     const audio = performanceAudio.listen((event) => {
@@ -105,11 +134,29 @@ export function useMetronome(settings: MetronomeSettings) {
       subscription.remove();
       audio.remove();
     };
-  }, []);
+  }, [voice]);
 
   useLayoutEffect(() => {
     if (!running || !focused) return;
-    const preparation = new AbortController();
+    const canStart = () => {
+      if (!appInBackground()) return true;
+      setRunning(false);
+      return false;
+    };
+    if (!canStart()) return;
+    const preload = drumPreload.current;
+    const matchingPreload =
+      drumsSelected &&
+      preload?.wave &&
+      !preload.controller.signal.aborted &&
+      preload.beatMs === beatMs &&
+      preload.settings.meter === meter &&
+      preload.settings.groove === selectedGroove &&
+      (performanceAudio.drumGrooveLoopSupported ||
+        preload.settings.accent === current.current.accent)
+        ? preload
+        : null;
+    const preparation = matchingPreload?.controller ?? new AbortController();
     activeRun.current = preparation;
     let origin = 0;
     const pulseMs = beatMs / division;
@@ -170,20 +217,18 @@ export function useMetronome(settings: MetronomeSettings) {
       );
     };
     const start = () => {
-      if (preparation.signal.aborted) return;
+      if (preparation.signal.aborted || !canStart()) return;
       origin = metronomeNow();
       tick();
     };
     if (drumsSelected) {
       const prepareCurrentLoop = async () => {
+        let pending = matchingPreload?.wave;
         while (!preparation.signal.aborted) {
           const snapshot = current.current;
-          await prepareStandaloneDrumLoop(
-            snapshot,
-            beatMs,
-            beats,
-            preparation.signal
-          );
+          await (pending ??
+            prepareDrumLoop(snapshot, beatMs, beats, preparation.signal));
+          pending = undefined;
           // Older bridges bake the accent into the prepared audio.
           if (
             performanceAudio.drumGrooveLoopSupported ||

@@ -179,6 +179,30 @@ test("bar insert and paste truncate an earlier empty position at the edit bounda
   expect(pasteTabBar(tab, 1, clipboard).tab?.emptyPositions).toEqual(expected);
 });
 
+test("repeated copies reuse the ordering of legacy empty positions", () => {
+  const entries = Array.from({ length: 4096 }, (_, index) => ({
+    string: 1,
+    tick: (4095 - index) * 2,
+    duration: 2
+  }));
+  let reads = 0;
+  const tab = {
+    ...emptyTablature(),
+    emptyPositions: new Proxy(entries, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      }
+    })
+  };
+  const expected = copyTabBars(tab, 85, 85);
+  expect(expected.emptyPositions).toHaveLength(16);
+  expect(expected.emptyPositions?.[0]?.tick).toBe(0);
+  reads = 0;
+  expect(copyTabBars(tab, 85, 85)).toEqual(expected);
+  expect(reads).toBe(0);
+});
+
 test("pasting several bars retains chord labels and empty positions on the copied timeline", () => {
   const tab = score({
     barCount: 5,

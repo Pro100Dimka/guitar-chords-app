@@ -1,0 +1,165 @@
+name: stage5-isolated-guitar-benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - .github/workflows/stage5-isolated-guitar-benchmark.yml
+
+# Real annotated GuitarSet microphone takes; no labels enter inference.
+# Lightweight paired development check, NOT a substitute for a held-out test.
+permissions:
+  contents: read
+concurrency:
+  group: stage5-guitar-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-isolated-guitar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/checkout@v4
+        with:
+          ref: 29884a6acd71b43b1910a0c977a9da9ee6772a4e
+          path: baseline
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: current/android/song-fingerprint
+          cache-bin: false
+      - name: Install the audio decoder required by the real-audio runner
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          command -v ffmpeg
+          ffmpeg -version | head -n 1
+      - name: Verify tools and install benchmark dependencies
+        run: |
+          command -v ffmpeg
+          python -m pip install -r current/scripts/recognition-benchmark/requirements.txt
+          npm ci --prefix baseline --no-audit --no-fund
+          npm ci --prefix current --no-audit --no-fund
+      - name: Fetch fixed public microphone audio and independent annotations
+        run: |
+          mkdir -p work
+          cd work
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1' -o mono.zip
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/annotation.zip?download=1' -o annotation.zip
+          echo '275966d6610ac34999b58426beb119c3  mono.zip' | md5sum --check
+          echo 'b39b78e63d3446f2e54ddb7a54df9b10  annotation.zip' | md5sum --check
+          printf 'id\tsplit\ttitle\n' > gaps.tsv
+      - name: Compile exact baseline and candidate native analyzers
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+        run: |
+          cargo build --manifest-path baseline/android/song-fingerprint/Cargo.toml --release --features offline-chords --locked --lib
+          cargo build --manifest-path current/android/song-fingerprint/Cargo.toml --release --features offline-chords --locked --lib
+      - name: Compare 24 complete, preselected development GuitarSet takes
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/test_metrics.py
+          python ../current/scripts/recognition-benchmark/test_selection.py
+          python ../current/scripts/recognition-benchmark/test_event_diagnostics.py
+          python ../current/scripts/recognition-benchmark/run_audio.py ../baseline before --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/run_audio.py ../current after --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/evaluate.py before --dataset GuitarSet --split train --partial
+          python ../current/scripts/recognition-benchmark/evaluate.py after --dataset GuitarSet --split train --partial
+          python ../current/scripts/recognition-benchmark/bar_phase_diagnostics.py \
+            after/train.csv after/train-barlines.csv --output phase-audit.csv
+          python - <<'PY'
+          import csv
+          import subprocess
+          from collections import Counter
+          from pathlib import Path
+          from statistics import mean
+          def summary(version):
+              path=Path(version)/'train-summary.csv'
+              with path.open(encoding='utf-8-sig') as stream:
+                  row=next(csv.DictReader(stream))
+              assert int(row['count']) == 24, (version, row['count'])
+              return row
+          before,after = summary('before'), summary('after')
+          def details(version):
+              with (Path(version)/'train.csv').open(encoding='utf-8-sig') as stream:
+                  return {row['id']:row for row in csv.DictReader(stream)}
+          before_rows,after_rows = details('before'),details('after')
+          assert before_rows.keys() == after_rows.keys() and len(after_rows) == 24
+          counts = Counter(key.split('_',1)[0] for key in after_rows)
+          assert set(counts) == {f'{n:02d}' for n in range(6)}
+          assert set(counts.values()) == {4}, counts
+          assert sum(k.endswith('_comp') for k in after_rows) == 12
+          assert sum(k.endswith('_solo') for k in after_rows) == 12
+          families = {key.split('_')[1].split('-')[0] for key in after_rows}
+          assert len(families) == 10, families
+          speeds = {key.split('_')[1].split('-')[1] for key in after_rows}
+          assert len(speeds) >= 8, speeds
+          def commit(path):
+              return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+          assert commit('../baseline').startswith('29884a6')
+          keys=['native_precision','native_recall','native_f1','native_release_recall','tab_precision','tab_recall','tab_f1','tab_duration_recall','tab_tempo_ok','bar_f1']
+          lines=['# Stage 5: isolated GuitarSet development comparison','',
+                 'Baseline: '+commit('../baseline')+'; candidate: '+commit('../current'), '',
+                 '24 complete GuitarSet TRAIN microphone takes: four from each of six performers, 12 accompaniment + 12 solo takes, 10 training backing families and at least eight nominal tempi. Fixed selection before measurement. No reference labels entered inference.','',
+                 '| Metric | Baseline | Candidate | Change (percentage points) |','|---|---:|---:|---:|']
+          for k in keys:
+              old=float(before.get(k) or 0)*100; new=float(after.get(k) or 0)*100
+              lines.append(f'| {k} | {old:.2f}% | {new:.2f}% | {new-old:+.2f} |')
+          lines += ['', '### Acoustic context breakdown', '',
+                    '| Input | Number of takes | Reference notes | Native F1 before | Native F1 after | Correct onset change | Miss change | Extra change |',
+                    '|---|---:|---:|---:|---:|---:|---:|---:|']
+          for suffix,label in [('_comp','Accompaniment'),('_solo','Solo')]:
+              ids=[k for k in sorted(after_rows) if k.endswith(suffix)]
+              old=[before_rows[k] for k in ids]
+              new=[after_rows[k] for k in ids]
+              total=lambda rows,key: sum(int(row[key]) for row in rows)
+              average=lambda rows,key: mean(float(row[key]) for row in rows)*100
+              lines.append(
+                  f'| {label} | {len(ids)} | {total(new,"reference_notes")} | '
+                  f'{average(old,"native_f1"):.2f}% | {average(new,"native_f1"):.2f}% | '
+                  f'{total(new,"native_matches")-total(old,"native_matches"):+d} | '
+                  f'{total(new,"native_missed")-total(old,"native_missed"):+d} | '
+                  f'{total(new,"native_extra")-total(old,"native_extra"):+d} |'
+              )
+          lines += ['', '### Every development take', '',
+                    '| Take | Note F1 before | Note F1 after | Note F1 change (pp) | Tab duration recall after |',
+                    '|---|---:|---:|---:|---:|']
+          for key in sorted(after_rows):
+              prior,now=before_rows[key],after_rows[key]
+              old_f1=float(prior['native_f1'])*100
+              new_f1=float(now['native_f1'])*100
+              dur=float(now['tab_duration_recall'])*100
+              lines.append(f'| {key} | {old_f1:.2f}% | {new_f1:.2f}% | {new_f1-old_f1:+.2f} | {dur:.2f}% |')
+          lines += ['', 'Development subset only. The 120 withheld GuitarSet microphone takes, Slakh multi-guitar mixes, and mobile device performance are NOT covered.']
+          Path('paired-results.md').write_text('\n'.join(lines)+'\n')
+          print('\n'.join(lines))
+          PY
+          python ../current/scripts/recognition-benchmark/diagnose_events.py before after
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage5-guitarset-24-development
+          path: |
+            work/paired-results.md
+            work/before/train.csv
+            work/before/train-summary.csv
+            work/after/train.csv
+            work/after/train-summary.csv
+            work/paired-event-diagnostics.md
+            work/paired-event-diagnostics.csv
+            work/phase-audit.csv
+            work/after/train-barlines.csv
+            work/before/train-barlines.csv
+          retention-days: 14

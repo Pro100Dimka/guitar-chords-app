@@ -11,6 +11,10 @@ import { db } from "../src/components/database";
 import checkMicPermission from "../src/components/permissions";
 import { usePreferences } from "../src/components/preferences";
 import {
+  analyzeDevOnlineSong,
+  devOnlineSongEndpoint
+} from "../src/components/song-autofill/dev-online-song";
+import {
   lookupSongContent,
   lookupSongTempo
 } from "../src/components/song-autofill/lyrics";
@@ -31,6 +35,10 @@ jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
 jest.mock("../src/components/permissions", () => jest.fn());
+jest.mock("../src/components/song-autofill/dev-online-song", () => ({
+  analyzeDevOnlineSong: jest.fn(),
+  devOnlineSongEndpoint: jest.fn()
+}));
 jest.mock("../src/components/song-autofill/lyrics", () => ({
   ...jest.requireActual("../src/components/song-autofill/lyrics"),
   lookupSongContent: jest.fn(),
@@ -273,6 +281,7 @@ beforeEach(() => {
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);
   jest.mocked(checkMicPermission).mockResolvedValue(true);
+  jest.mocked(devOnlineSongEndpoint).mockResolvedValue(undefined);
   jest.mocked(lookupSongTempo).mockResolvedValue(undefined);
   jest.mocked(lookupSongContent).mockResolvedValue([pickedChart]);
   NativeModules.SongRecognition = {
@@ -297,6 +306,50 @@ beforeEach(() => {
     body(tx);
     success?.();
   });
+});
+
+test("a recognized recording opens the generated chord and tab draft without a chart lookup", async () => {
+  mockParams = { mode: "mic", autoStart: true, requestId: "online-audio" };
+  const endpoint = "http://localhost:8081/__freetune_chords/online-audio";
+  const tablature = {
+    ...emptyTablature(92),
+    notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
+  };
+  jest.mocked(devOnlineSongEndpoint).mockResolvedValue(endpoint);
+  jest.mocked(analyzeDevOnlineSong).mockResolvedValueOnce({
+    title: "Track",
+    artist: "Artist",
+    duration: 4,
+    tempo: 92,
+    segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
+    tablature
+  });
+  await act(async () => {
+    screen = Renderer.create(<RecognizeSong />);
+  });
+  expect(analyzeDevOnlineSong).toHaveBeenCalledWith(
+    endpoint,
+    expect.objectContaining({ title: "Track", artist: "Artist" }),
+    expect.any(Function),
+    expect.any(AbortSignal)
+  );
+  expect(lookupSongContent).not.toHaveBeenCalled();
+  const edit = screen!.root.find(
+    (node) =>
+      node.props.accessibilityLabel === "AddSongEditResult" &&
+      typeof node.props.onPress === "function"
+  );
+  await act(async () => edit.props.onPress());
+  expect(mockNavigation.navigate).toHaveBeenCalledWith(
+    "createSong",
+    expect.objectContaining({
+      draft: expect.objectContaining({
+        content: expect.stringContaining("Am"),
+        tablature,
+        tempo: 92
+      })
+    })
+  );
 });
 
 afterEach(async () => {

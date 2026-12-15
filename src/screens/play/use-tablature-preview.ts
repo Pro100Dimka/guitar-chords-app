@@ -16,6 +16,15 @@ type Preparation = {
   result: Promise<boolean>;
 };
 
+const matchesVoices = (
+  work: Preparation | null,
+  voices: readonly Voice[]
+): boolean =>
+  !!work &&
+  !work.controller.signal.aborted &&
+  work.voices.length === voices.length &&
+  voices.every(({ key }, index) => work.voices[index].key === key);
+
 /** Audition successful note edits without changing the score or transport. */
 export function useTablaturePreview(
   enabled: boolean,
@@ -144,6 +153,7 @@ export function useTablaturePreview(
     (notes: TabNote[]) => {
       const voices = voicesFor(notes);
       if (!voices.length) return;
+      if (matchesVoices(pending.current, voices)) return;
       primed.current?.controller.abort();
       const work = prepare(voices);
       primed.current = work;
@@ -164,15 +174,16 @@ export function useTablaturePreview(
     (notes: TabNote | TabNote[]) => {
       const voices = voicesFor(notes);
       if (!voices.length) return;
+      if (matchesVoices(pending.current, voices)) {
+        primed.current?.controller.abort();
+        primed.current = null;
+        return;
+      }
       pending.current?.controller.abort();
       const previous = primed.current;
       primed.current = null;
       let work: Preparation;
-      if (
-        previous &&
-        previous.voices.length === voices.length &&
-        voices.every(({ key }, index) => previous.voices[index].key === key)
-      ) {
+      if (previous && matchesVoices(previous, voices)) {
         work = previous;
       } else {
         previous?.controller.abort();

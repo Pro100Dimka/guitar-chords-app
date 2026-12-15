@@ -39,6 +39,7 @@ const LibraryItem: React.FC<{
                 require("../../../assets/images/screen-background/background.webp")
               ][song.id % 3]
         }
+        resizeMethod="resize"
         style={styles.cover}
       />
       <View style={styles.words}>

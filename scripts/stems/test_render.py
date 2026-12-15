@@ -1,0 +1,104 @@
+"""Verify overlap, stereo, order, tail and rejection of silence at the C boundary."""
+from unittest.mock import Mock, patch
+import tempfile
+import wave
+import numpy as np
+from separate import cache_key, digest, export, LABELS, N, Path, previous, library, read_stem
+import json
+import separate
+
+
+# Compare all overlaps, both cropped edges, DC and Nyquist against a
+# separate inverse real FFT. Preserve the existing waveform branch.
+def check_inverse():
+    rng = np.random.default_rng(5)
+    spectrum = rng.standard_normal((2, 2049, 340), dtype="f")
+    signal = rng.standard_normal(N, dtype="f")
+    actual = signal.copy()
+    library().stems_add_spectrum(spectrum.ctypes.data, actual.ctypes.data)
+    frames = np.fft.irfft((spectrum[0]+1j*spectrum[1]).T, norm="ortho")
+    window = np.hanning(4097)[:-1]
+    expected = np.zeros(343*1024)
+    norm = np.zeros_like(expected)
+    for i, frame in enumerate(frames):
+        region = slice(i*1024, i*1024+4096)
+        expected[region] += frame*window
+        norm[region] += window**2
+    crop = slice(3584, 3584+N)
+    np.testing.assert_allclose(actual, signal+expected[crop]/norm[crop], atol=3e-6)
+
+
+check_inverse()
+
+
+def check_fallback(fast_cpu=False):
+    # A failed accelerator call must retry the same window, including the final
+    # padded block. Prefetch must not reorder or duplicate results.
+    gpu, cpu = Mock(spec=separate.CpuNetwork) if fast_cpu else Mock(), Mock()
+    gpu.get_providers.return_value = ["OpenVINO CPU FP32" if fast_cpu else "CUDAExecutionProvider"]
+    gpu.run.return_value = [np.zeros(1, "f")]
+    stride = library().stems_stride()
+    x = np.zeros((N+1, 2), "f")
+    x[0, 0], x[stride, 0] = .25, .5
+
+    def predict(_, inputs):
+        block = inputs["mix"]
+        return [np.broadcast_to(block[:, None], (1, 6, 2, N))]
+
+    cpu.run.side_effect = predict
+    with patch.object(separate, "session", side_effect=[gpu, cpu]):
+        blocks = list(separate.windows(x, stride))
+    assert gpu.run.call_count == 1 and cpu.run.call_count == 2
+    assert [(start, y[0, 0, 0, 0]) for start, y in blocks] == [(0, .25), (stride, .5)]
+    assert not blocks[-1][1][..., N+1-stride:].any()
+
+
+check_fallback()
+check_fallback(fast_cpu=True)
+
+
+def identity(x, stride):
+    for start in range(0, len(x), stride):
+        chunk = x[start:start+N]
+        y = np.zeros((1, 6, 2, N), np.float32)
+        y[0, 4, :, :len(chunk)] = chunk.T
+        yield start, y
+        if start + N >= len(x):
+            break
+
+
+for size in (17, N, N+1, 2*N+123):
+    audio = np.random.default_rng(3).uniform(-.75, .75, (size, 2)).astype("f")
+    with tempfile.TemporaryDirectory() as tmp:
+        export(audio, Path(tmp), identity)
+        path, = Path(tmp).glob("*.wav")
+        assert path.stem == LABELS[4]
+        with wave.open(str(path)) as w:
+            assert w.getnframes() == size and w.getnchannels() == 2
+            data = np.frombuffer(w.readframes(size), "u1").reshape(-1, 3).astype("i4")
+            decoded = ((data[:, 0] << 8) | (data[:, 1] << 16) | (data[:, 2] << 24)) / 2**31
+            assert np.max(abs(decoded - audio.ravel())) <= 2**-23
+        np.testing.assert_array_equal(read_stem(path).ravel(), decoded)
+        with tempfile.TemporaryDirectory() as mobile:
+            export(audio, Path(mobile), identity, diagnostics=False)
+            assert not (Path(mobile) / "Анализ").exists()
+            assert digest(Path(mobile) / path.name) == digest(path)
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    source = folder / 'input.wav'
+    source.write_bytes(b'original')
+    out = folder / 'output.wav'
+    out.write_bytes(b'stem')
+    key = cache_key(source, False)
+    manifest = folder / 'Анализ' / 'Результат.json'
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps(dict(key=key, files={out.name: digest(out)})), encoding='utf8')
+    assert previous(folder, key)
+    assert not previous(folder, cache_key(source, True))
+    source.write_bytes(b'changed')
+    assert not previous(folder, cache_key(source, False))
+    out.write_bytes(b'edit')
+    assert not previous(folder, key)
+    out.unlink()
+    assert not previous(folder, key)
+print("OK")

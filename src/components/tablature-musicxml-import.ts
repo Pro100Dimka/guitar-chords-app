@@ -1,0 +1,680 @@
+import { DomUtils, parseDocument } from "htmlparser2";
+import type { Element } from "domhandler";
+import { songFieldLimits } from "../@interfaces";
+import { TAB_DRUMS } from "./tablature-drums";
+import {
+  normalizeTablature,
+  roundTabTick,
+  TAB_DEFAULT_TEMPO,
+  TAB_MAX_BARS,
+  TAB_MAX_NOTES,
+  TAB_TICKS_PER_BEAT,
+  TAB_TUNING,
+  type Tablature,
+  type TabNote,
+  type TabRest
+} from "./tablature";
+import { readGrid } from "./score-grid";
+
+type Xml = Pick<Element, "children" | "attribs">;
+type Meter = { numerator: number; denominator: 2 | 4 | 8 };
+type Measure = Meter & { tick: number; length: number };
+type Event = TabRest & { element: Element; transpose: number };
+type Position = Pick<TabNote, "string" | "fret">;
+type VoiceNote = {
+  note: Omit<TabNote, keyof Position> & TabRest;
+  midi: number;
+  position?: Position;
+  tiedFrom: boolean;
+};
+const invalid = (): never => {
+  throw new Error("TabXmlInvalid");
+};
+const name = (node: Element) => node.name.split(":").at(-1);
+const children = (node: Xml | undefined, tag?: string) =>
+  node?.children
+    .filter(DomUtils.isTag)
+    .filter((el) => !tag || name(el) === tag) ?? [];
+const child = (node: Xml | undefined, tag: string) => children(node, tag)[0];
+const text = (node: Element | undefined) =>
+  node ? DomUtils.textContent(node).trim() : "";
+const number = (node: Element | undefined) =>
+  node ? Number(text(node) || NaN) : NaN;
+const inRange = (value: number, min: number, max: number) =>
+  Number.isInteger(value) && value >= min && value <= max;
+const steps: Record<string, number> = {
+  C: 0,
+  D: 2,
+  E: 4,
+  F: 5,
+  G: 7,
+  A: 9,
+  B: 11
+};
+const pitch = (node: Element | undefined, prefix = "") =>
+  (number(child(node, `${prefix}octave`)) + 1) * 12 +
+  steps[text(child(node, `${prefix}step`))] +
+  (child(node, `${prefix}alter`) ? number(child(node, `${prefix}alter`)) : 0);
+const staffNumber = (node: Element) => node.attribs.number || "1";
+const technical = (note: Element) =>
+  child(child(note, "notations"), "technical");
+const noteStaff = (note: Element) => text(child(note, "staff")) || "1";
+const harmonyKinds: Record<string, string> = {
+  major: "",
+  minor: "m",
+  dominant: "7",
+  "major-seventh": "maj7",
+  "minor-seventh": "m7",
+  diminished: "dim",
+  augmented: "aug",
+  "half-diminished": "m7b5",
+  "diminished-seventh": "dim7",
+  "suspended-second": "sus2",
+  "suspended-fourth": "sus4",
+  power: "5"
+};
+
+function harmonyName(node: Element) {
+  const pitchName = (tag: "root" | "bass") => {
+    const entry = child(node, tag);
+    const step = text(child(entry, `${tag}-step`));
+    const alter = number(child(entry, `${tag}-alter`)) || 0;
+    return /^[A-G]$/.test(step) && inRange(alter, -2, 2)
+      ? step + (alter < 0 ? "b".repeat(-alter) : "#".repeat(alter))
+      : "";
+  };
+  const root = pitchName("root");
+  const bass = pitchName("bass");
+  const kind = child(node, "kind");
+  const suffix = harmonyKinds[text(kind)] ?? kind?.attribs.text;
+  return root && suffix !== undefined
+    ? root + suffix + (bass ? `/${bass}` : "")
+    : "";
+}
+
+function partMeasures(root: Element) {
+  if (name(root) === "score-partwise")
+    return children(root, "part").map((part) => ({
+      id: part.attribs.id,
+      bars: children(part, "measure") as Xml[]
+    }));
+  if (name(root) !== "score-timewise") return invalid();
+  const bars = children(root, "measure");
+  const content = bars.map(
+    (bar) =>
+      new Map(
+        children(bar, "part").map((part) => [part.attribs.id, part.children])
+      )
+  );
+  return [...new Set(content.flatMap((parts) => [...parts.keys()]))].map(
+    (id) => ({
+      id,
+      bars: bars.map((bar, index) => ({
+        attribs: bar.attribs,
+        children: content[index].get(id) ?? []
+      }))
+    })
+  );
+}
+
+function readPart(
+  bars: Xml[],
+  info: Element | undefined,
+  reference?: Measure[]
+) {
+  if (!bars.length || bars.length > TAB_MAX_BARS) return invalid();
+  const attributes = bars.flatMap((bar) => children(bar, "attributes"));
+  const clefs = attributes.flatMap((row) => children(row, "clef"));
+  const tabStaff = clefs.find(
+    (clef) => text(child(clef, "sign")).toUpperCase() === "TAB"
+  );
+  const preferredStaff = bars
+    .flatMap((bar) => children(bar, "note"))
+    .find((note) => child(technical(note), "string"));
+  const staff = tabStaff
+    ? staffNumber(tabStaff)
+    : preferredStaff
+      ? noteStaff(preferredStaff)
+      : "1";
+  const tuning = [...TAB_TUNING] as number[];
+  let capo = 0;
+  for (const row of attributes.flatMap((item) =>
+    children(item, "staff-details")
+  )) {
+    if (staffNumber(row) !== staff) continue;
+    const lines = child(row, "staff-lines");
+    if (lines && tabStaff && number(lines) !== 6) return invalid();
+    for (const entry of children(row, "staff-tuning")) {
+      const line = Number(entry.attribs.line);
+      const midi = pitch(entry, "tuning-");
+      if (!inRange(line, 1, 6) || !inRange(midi, 24, 88)) return invalid();
+      tuning[line - 1] = midi;
+    }
+    if (child(row, "capo")) capo = number(child(row, "capo"));
+    break;
+  }
+  if (!inRange(capo, 0, 12)) return invalid();
+  const soundingTuning = tuning.map((midi) => midi + capo);
+  const instrumentNames = new Map(
+    children(info, "score-instrument").map((entry) => [
+      entry.attribs.id,
+      text(child(entry, "instrument-name"))
+    ])
+  );
+  const midiDrums = new Map(
+    children(info, "midi-instrument").map((entry) => [
+      entry.attribs.id,
+      number(child(entry, "midi-unpitched")) - 1
+    ])
+  );
+  const measures: Measure[] = [];
+  const events: Event[] = [];
+  const tempos = new Map<number, number>();
+  const chords = new Map<number, string>();
+  const repeats: NonNullable<Tablature["repeats"]> = [];
+  let repeatStart: number | undefined;
+  let tick = 0,
+    divisions = 1,
+    transpose = 0;
+  let meter: Meter = { numerator: 4, denominator: 4 };
+  let keySignature: Tablature["keySignature"];
+  bars.forEach((bar, index) => {
+    let cursor = 0,
+      attack = 0,
+      end = 0;
+    if (reference?.[index]) {
+      const { numerator, denominator } = reference[index];
+      meter = { numerator, denominator };
+    }
+    for (const node of children(bar)) {
+      switch (name(node)) {
+        case "attributes": {
+          if (child(node, "divisions"))
+            divisions = number(child(node, "divisions"));
+          if (!inRange(divisions, 1, 1_000_000_000)) return invalid();
+          const time = child(node, "time");
+          if (time) {
+            const denominator = number(child(time, "beat-type"));
+            const numerator = number(child(time, "beats"));
+            if (
+              !inRange(numerator, 1, 32) ||
+              (denominator !== 2 && denominator !== 4 && denominator !== 8)
+            )
+              return invalid();
+            meter = { numerator, denominator };
+          }
+          const transposition = children(node, "transpose").find(
+            (entry) => !entry.attribs.number || staffNumber(entry) === staff
+          );
+          if (transposition) {
+            transpose =
+              (number(child(transposition, "chromatic")) || 0) +
+              12 * (number(child(transposition, "octave-change")) || 0);
+          } else {
+            const clef = children(node, "clef").find(
+              (entry) => staffNumber(entry) === staff
+            );
+            if (clef)
+              transpose = 12 * (number(child(clef, "clef-octave-change")) || 0);
+          }
+          const key = child(node, "key");
+          const fifths = number(child(key, "fifths"));
+          if (!index && inRange(fifths, -7, 7))
+            keySignature = {
+              fifths,
+              mode: text(child(key, "mode")) === "minor" ? "minor" : "major"
+            };
+          break;
+        }
+        case "direction":
+        case "harmony": {
+          const direction = child(node, "direction-type");
+          const marking = child(direction, "metronome");
+          const unit: Record<string, number> = {
+            whole: 4,
+            half: 2,
+            quarter: 1,
+            eighth: 0.5,
+            "16th": 0.25
+          };
+          const tempo =
+            Number(child(node, "sound")?.attribs.tempo) ||
+            number(child(marking, "per-minute")) *
+              (unit[text(child(marking, "beat-unit"))] ?? 1) *
+              (child(marking, "beat-unit-dot") ? 1.5 : 1);
+          const at = roundTabTick(
+            tick +
+              cursor +
+              ((number(child(node, "offset")) || 0) * TAB_TICKS_PER_BEAT) /
+                divisions
+          );
+          if (tempo >= 30 && tempo <= 300) tempos.set(Math.max(0, at), tempo);
+          const symbol =
+            name(node) === "harmony"
+              ? harmonyName(node)
+              : text(child(direction, "words"));
+          if (
+            /^[A-G][#♯b♭]?(?:m|maj|min|dim|aug|sus|add|\d|[+#♯b♭()])*(?:\/[A-G][#♯b♭]?)?$/i.test(
+              symbol
+            ) &&
+            symbol.length <= 40 &&
+            at >= 0
+          )
+            chords.set(at, symbol);
+          break;
+        }
+        case "barline": {
+          const repeat = child(node, "repeat");
+          if (repeat?.attribs.direction === "forward") repeatStart = index;
+          if (repeat?.attribs.direction === "backward") {
+            const passes = Number(repeat.attribs.times ?? 2);
+            repeats.push({
+              startBar: repeatStart ?? (repeats.at(-1)?.endBar ?? -1) + 1,
+              endBar: index,
+              ...(inRange(passes, 3, 8) ? { passes } : {})
+            });
+            repeatStart = undefined;
+          }
+          break;
+        }
+        case "forward":
+        case "backup":
+        case "note": {
+          if (child(node, "grace")) break;
+          const kind = name(node);
+          const duration =
+            (number(child(node, "duration")) * TAB_TICKS_PER_BEAT) / divisions;
+          if (!(duration > 0 && duration <= 3072)) return invalid();
+          if (kind !== "note") {
+            cursor += duration * (kind === "backup" ? -1 : 1);
+            if (cursor < -1 / 1920) return invalid();
+            if (Math.abs(cursor) < 1 / 1920) cursor = 0;
+            end = Math.max(end, cursor);
+            break;
+          }
+          if (!child(node, "chord")) {
+            attack = cursor;
+            cursor += duration;
+          }
+          const release = roundTabTick(attack + duration);
+          end = Math.max(end, release);
+          if (noteStaff(node) === staff)
+            events.push({
+              tick: roundTabTick(tick + attack),
+              duration: roundTabTick(release - roundTabTick(attack)),
+              element: node,
+              transpose
+            });
+          if (events.length > TAB_MAX_NOTES) return invalid();
+          break;
+        }
+      }
+    }
+    const full = (meter.numerator * 96) / meter.denominator;
+    const implicit =
+      bar.attribs.implicit === "yes" ||
+      (index === 0 && bar.attribs.number === "0");
+    const length = implicit && end > 0 && end < full ? end : full;
+    const common = reference?.[index];
+    if (
+      end > full + 1 / 960 ||
+      (common &&
+        (common.numerator !== meter.numerator ||
+          common.denominator !== meter.denominator ||
+          end > common.length + 1 / 960))
+    )
+      return invalid();
+    const sharedLength = common?.length ?? length;
+    measures.push({ ...meter, tick, length: sharedLength });
+    tick = roundTabTick(tick + sharedLength);
+  });
+
+  const percussion = events.some(
+    ({ element }) => !!child(element, "unpitched")
+  );
+  const notes: VoiceNote[] = [];
+  const rests: TabRest[] = [];
+  for (const { tick, duration, element, transpose } of events) {
+    if (child(element, "rest")) {
+      rests.push({ tick, duration });
+      continue;
+    }
+    const tech = technical(element);
+    let midi = pitch(child(element, "pitch")) + transpose;
+    const string = number(child(tech, "string"));
+    const fret = number(child(tech, "fret"));
+    let position: Position | undefined;
+    if (percussion) {
+      const id = child(element, "instrument")?.attribs.id;
+      const named = TAB_DRUMS.findIndex(
+        (drum) => drum.sample === instrumentNames.get(id ?? "")
+      );
+      midi = midiDrums.get(id ?? "") ?? NaN;
+      const lane =
+        named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === midi) : named;
+      if (lane < 0) return invalid();
+      position = { string: lane, fret: 0 };
+    } else if (child(tech, "string") || child(tech, "fret")) {
+      if (!inRange(string, 1, 6) || !inRange(fret, 0, 24)) return invalid();
+      position = { string: 6 - string, fret };
+      midi = soundingTuning[position.string] + fret;
+    } else if (!inRange(midi, 0, 127)) return invalid();
+    const notations = child(element, "notations");
+    const ties = [
+      ...children(element, "tie"),
+      ...children(notations, "tied")
+    ].map((tie) => tie.attribs.type);
+    const voice = number(child(element, "voice"));
+    const finger = number(child(tech, "fingering"));
+    const accidental = text(
+      child(element, "accidental")
+    ) as TabNote["accidental"];
+    const modification = child(element, "time-modification");
+    const actual = number(child(modification, "actual-notes"));
+    const normal = number(child(modification, "normal-notes"));
+    const unit: Record<string, number> = {
+      whole: 1,
+      half: 2,
+      quarter: 4,
+      eighth: 8,
+      "16th": 16,
+      "32nd": 32,
+      "64th": 64
+    };
+    const denominator =
+      unit[
+        text(child(modification, "normal-type")) || text(child(element, "type"))
+      ];
+    notes.push({
+      midi,
+      position,
+      tiedFrom: ties.includes("stop"),
+      note: {
+        tick,
+        duration,
+        ...(ties.includes("start") ? { tie: true } : {}),
+        ...(inRange(voice, 1, 4) ? { voice } : {}),
+        ...(inRange(finger, 1, 4) ? { leftFinger: finger } : {}),
+        ...(child(notations, "fermata") ? { fermata: true } : {}),
+        ...(ties.includes("let-ring") ? { techniques: ["letRing"] } : {}),
+        ...(["sharp", "flat", "natural", "double-sharp", "flat-flat"].includes(
+          accidental ?? ""
+        )
+          ? { accidental }
+          : {}),
+        ...(denominator && inRange(actual, 2, 16) && inRange(normal, 1, 16)
+          ? { tuplet: { actual, normal, denominator } }
+          : {})
+      }
+    });
+  }
+  return {
+    measures,
+    notes,
+    rests,
+    tuning: soundingTuning,
+    capo,
+    tempos,
+    chords,
+    repeats,
+    keySignature,
+    percussion,
+    trackName: text(child(info, "part-name")).slice(0, 80)
+  };
+}
+
+function assignPositions(
+  notes: VoiceNote[],
+  tuning: number[]
+): (TabNote & TabRest)[] {
+  notes.sort(
+    (a, b) =>
+      a.note.tick - b.note.tick || Number(!!b.position) - Number(!!a.position)
+  );
+  const result: (TabNote & TabRest)[] = [];
+  const last: ((TabNote & TabRest) | undefined)[] = Array(6);
+  for (let first = 0; first < notes.length; ) {
+    let end = first + 1;
+    while (
+      end < notes.length &&
+      notes[end].note.tick === notes[first].note.tick
+    )
+      end++;
+    if (end - first > 6) return invalid();
+    const group = notes.slice(first, end);
+    const choices = group.map(({ position, note: { tick }, midi, tiedFrom }) =>
+      position
+        ? [position]
+        : tuning
+            .flatMap((open, string) => {
+              const fret = midi - open;
+              const previous = last[string];
+              return inRange(fret, 0, 24) &&
+                (!previous ||
+                  roundTabTick(previous.tick + previous.duration) <= tick)
+                ? [
+                    {
+                      string,
+                      fret,
+                      preferred: !!(
+                        tiedFrom &&
+                        previous?.tie &&
+                        previous.fret === fret
+                      )
+                    }
+                  ]
+                : [];
+            })
+            .sort(
+              (a, b) =>
+                Number(b.preferred) - Number(a.preferred) ||
+                a.fret - b.fret ||
+                b.string - a.string
+            )
+    );
+    const slots: Position[] = [];
+    const find = (index: number, used: number): boolean => {
+      if (index === choices.length) return true;
+      for (const position of choices[index]) {
+        const bit = 1 << position.string;
+        if (used & bit) continue;
+        slots[index] = position;
+        if (find(index + 1, used | bit)) return true;
+      }
+      return false;
+    };
+    if (!find(0, 0)) return invalid();
+    group.forEach(({ note: event }, index) => {
+      const { string, fret } = slots[index];
+      const note = { ...event, string, fret };
+      last[string] = note;
+      result.push(note);
+    });
+    first = end;
+  }
+  return result;
+}
+
+function mergeSpans(events: TabRest[]) {
+  const result: { start: number; end: number }[] = [];
+  for (const { tick, duration } of [...events].sort(
+    (a, b) => a.tick - b.tick
+  )) {
+    const end = roundTabTick(tick + duration);
+    const last = result.at(-1);
+    if (last && tick <= last.end) last.end = Math.max(last.end, end);
+    else result.push({ start: tick, end });
+  }
+  return result;
+}
+
+function silentRests(rests: TabRest[], notes: TabRest[]): TabRest[] {
+  const sounding = mergeSpans(notes);
+  const result: TabRest[] = [];
+  let next = 0;
+  for (const { start, end } of mergeSpans(rests)) {
+    let cursor = start;
+    while (next < sounding.length && sounding[next].end <= cursor) next++;
+    for (
+      let index = next;
+      index < sounding.length && sounding[index].start < end;
+      index++
+    ) {
+      const note = sounding[index];
+      if (note.start > cursor)
+        result.push({
+          tick: cursor,
+          duration: roundTabTick(note.start - cursor)
+        });
+      cursor = Math.max(cursor, note.end);
+    }
+    if (cursor < end)
+      result.push({ tick: cursor, duration: roundTabTick(end - cursor) });
+  }
+  return result;
+}
+
+export function importMusicXml(xml: string, fileName: string) {
+  const document = parseDocument(xml, { xmlMode: true });
+  const roots = document.children.filter(DomUtils.isTag);
+  if (roots.length !== 1) return invalid();
+  const root = roots[0];
+  const metadata = new Map(
+    children(child(root, "part-list"), "score-part").map((part) => [
+      part.attribs.id,
+      part
+    ])
+  );
+  const sources = partMeasures(root);
+  if (!sources.length) return invalid();
+  const timeline = sources.reduce((longest, part) =>
+    part.bars.length > longest.bars.length ? part : longest
+  );
+  const first = readPart(timeline.bars, metadata.get(timeline.id));
+  const parts = sources.map((part) =>
+    part === timeline
+      ? first
+      : readPart(part.bars, metadata.get(part.id), first.measures)
+  );
+  const originalMeasures = first.measures;
+  const { numerator: beatsPerBar, denominator: beatUnit } = originalMeasures[0];
+  // The editor stores partial measures in whole beats. Right-align a shorter
+  // pickup and pad the end of a short final bar without rounding its notes.
+  const paddedLength = ({ length, numerator, denominator }: Measure) => {
+    const unit = 96 / denominator;
+    return denominator === 2
+      ? numerator * unit
+      : Math.ceil(length / unit) * unit;
+  };
+  const lead = paddedLength(originalMeasures[0]) - originalMeasures[0].length;
+  const measures = originalMeasures.map((measure, index) => ({
+    ...measure,
+    tick: index ? roundTabTick(measure.tick + lead) : 0,
+    length:
+      index === 0 || index === originalMeasures.length - 1
+        ? paddedLength(measure)
+        : measure.length
+  }));
+  const markings = [
+    ...new Map(parts.flatMap((part) => [...part.tempos])).entries()
+  ]
+    .map(
+      ([tick, tempo]) =>
+        [tick === 0 ? 0 : roundTabTick(tick + lead), tempo] as const
+    )
+    .sort((a, b) => a[0] - b[0]);
+  const tempo = markings[0]?.[1] ?? TAB_DEFAULT_TEMPO;
+  const timed =
+    measures.some(
+      ({ numerator, denominator, length }) =>
+        numerator !== beatsPerBar ||
+        denominator !== beatUnit ||
+        length !== (numerator * 96) / denominator
+    ) ||
+    markings.length > 1 ||
+    tempo < 40 ||
+    tempo > 200;
+  let seconds = 0,
+    previousTick = 0,
+    currentTempo = tempo,
+    marking = 0;
+  const grid = timed
+    ? readGrid(
+        measures.map(({ tick, numerator, denominator, length }, index) => {
+          const unit = 96 / denominator;
+          const count = length / unit;
+          if (!Number.isInteger(count) || count < 1) return invalid();
+          const beats = Array.from({ length: count + 1 }, (_, beat) => {
+            const at = tick + beat * unit;
+            while (marking < markings.length && markings[marking][0] <= at) {
+              const [change, bpm] = markings[marking++];
+              seconds +=
+                ((change - previousTick) * 60) /
+                (currentTempo * TAB_TICKS_PER_BEAT);
+              previousTick = change;
+              currentTempo = bpm;
+            }
+            seconds +=
+              ((at - previousTick) * 60) / (currentTempo * TAB_TICKS_PER_BEAT);
+            previousTick = at;
+            return seconds;
+          });
+          return {
+            tick,
+            numerator,
+            denominator,
+            beats,
+            ...(count < numerator
+              ? index === 0
+                ? { pickup: true }
+                : { incomplete: true }
+              : {})
+          };
+        }),
+        TAB_MAX_BARS
+      )
+    : undefined;
+  if (timed && !grid) return invalid();
+  const tracks = parts.map((part) => {
+    const notes = assignPositions(part.notes, part.tuning);
+    const rests = silentRests(part.rests, notes);
+    if (lead)
+      for (const event of [...notes, ...rests])
+        event.tick = roundTabTick(event.tick + lead);
+    return {
+      version: 3 as const,
+      tempo,
+      beatUnit,
+      beatsPerBar,
+      barCount: measures.length,
+      grid,
+      notes,
+      rests,
+      keySignature: part.keySignature,
+      trackName: part.trackName,
+      ...(part.percussion
+        ? { instrument: "drums" as const }
+        : { tuning: part.tuning, capo: part.capo }),
+      chords: [...part.chords]
+        .sort(([a], [b]) => a - b)
+        .map(([tick, name]) => ({ tick: roundTabTick(tick + lead), name }))
+    };
+  });
+  if (!tracks.some((track) => track.notes.length || track.rests.length))
+    return invalid();
+  const tab = normalizeTablature({
+    ...tracks[0],
+    tracks: tracks.slice(1),
+    repeats: parts.find((part) => part.repeats.length)?.repeats
+  });
+  if (!tab) return invalid();
+  const title = (
+    text(child(child(root, "work"), "work-title")) ||
+    text(child(root, "movement-title")) ||
+    fileName.replace(/\.[^.]+$/, "") ||
+    "MusicXML"
+  )
+    .trim()
+    .slice(0, songFieldLimits.title);
+  return { title: title || "MusicXML", tab };
+}

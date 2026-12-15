@@ -1,0 +1,40 @@
+name: stage5-neural-heads-smoke
+
+# Offline, opt-in three-head acoustic postprocessor research.
+# This test uses generated fixtures ONLY and does not claim real guitar F1.
+# The production Android/iOS code never imports torch or this Python model.
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - scripts/recognition-benchmark/train_note_heads.py
+      - scripts/recognition-benchmark/test_train_note_heads.py
+      - .github/workflows/stage5-neural-heads-smoke.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-neural-heads-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  independent-supervision-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned CPU-only training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy==2.3.5
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+      - name: Run independent three-head training and split-isolation checks
+        env:
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        run: |
+          python scripts/recognition-benchmark/test_train_note_heads.py

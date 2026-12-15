@@ -1,0 +1,5 @@
+{
+  "allowList": {
+    "ios": ["react-native-svg", "react-native-reanimated", "react-native-worklets"]
+  }
+}

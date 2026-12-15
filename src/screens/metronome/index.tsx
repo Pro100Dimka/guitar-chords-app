@@ -131,6 +131,12 @@ export default function Metronome() {
 
   function change(patch: Partial<MetronomeSettings>) {
     const store = usePreferences.getState();
+    if (
+      Object.entries(patch).every(([key, value]) =>
+        Object.is(store.metronome[key as keyof MetronomeSettings], value)
+      )
+    )
+      return;
     store.update({ metronome: { ...store.metronome, ...patch } });
   }
 

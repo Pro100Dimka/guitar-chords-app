@@ -263,7 +263,7 @@ test("starting drums at a score position preserves the phase of audio and drum l
       standard.subarray(44, split)
     ]);
     expect(Buffer.from(restarted.subarray(44)).equals(expected)).toBe(true);
-    expect(voice.onDrumHit).toHaveBeenCalledWith(3, "beat", 2);
+    expect(voice.onDrumHit.mock.calls).toEqual([[3, "beat", 2 | 4]]);
   } finally {
     stopMetronomeSounds(voice);
     performanceAudio.drumGrooveLoopSupported = false;
@@ -822,16 +822,37 @@ describe("free-play guitar metronome", () => {
     expect(delay).toBe(beatMs);
   });
 
-  test.each([true, false])(
-    "muting sound and vibration leaves both clocks idle (native available: %s)",
-    (native) => {
+  test.each([
+    ["click", true],
+    ["click", false],
+    ["drums", true],
+    ["drums", false]
+  ] as const)(
+    "muted %s leaves both clocks idle (native available: %s)",
+    (sound, native) => {
+      const previousVoice = performanceAudio.hasMetronomeVoice;
+      const previousDrums = performanceAudio.drumGrooveLoopSupported;
       performanceAudio.guitarClickSupported = native;
-      const settings = { ...defaultMetronome, volume: 0, vibration: false };
-      startFreePlayMetronome(settings, 4, 500, 0, true, voice, Date.now);
-      expect(jest.getTimerCount()).toBe(0);
-      expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
-      expect(performanceAudio.startGuitarClick).not.toHaveBeenCalled();
-      expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
+      performanceAudio.drumGrooveLoopSupported = native;
+      performanceAudio.hasMetronomeVoice = true;
+      try {
+        const settings = {
+          ...defaultMetronome,
+          sound,
+          volume: 0,
+          vibration: false
+        };
+        startFreePlayMetronome(settings, 4, 500, 0, true, voice, Date.now);
+        expect(jest.getTimerCount()).toBe(0);
+        expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+        expect(performanceAudio.startGuitarClick).not.toHaveBeenCalled();
+        expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
+        expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      } finally {
+        stopMetronomeSounds(voice);
+        performanceAudio.hasMetronomeVoice = previousVoice;
+        performanceAudio.drumGrooveLoopSupported = previousDrums;
+      }
     }
   );
 

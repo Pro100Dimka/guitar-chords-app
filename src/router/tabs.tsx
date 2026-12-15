@@ -1,7 +1,7 @@
 // src/router/tabs.tsx
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React from "react";
-import { StyleSheet, useWindowDimensions } from "react-native";
+import { StyleSheet, useWindowDimensions, View } from "react-native";
 import {
   SafeAreaView,
   useSafeAreaInsets
@@ -25,8 +25,10 @@ const metronomeRoute = "Metronome";
 const TabLayout = () => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
-  const labelLines = fontScale > 1.3 ? 2 : 1;
+  const { fontScale, width } = useWindowDimensions();
+  const compact = width - insets.left - insets.right < 360;
+  const labelLines = fontScale > (compact ? 1.15 : 1.3) ? 2 : 1;
+  const labelHeight = 16 * labelLines * Math.min(fontScale, 1.3);
   const activeTab = usePreferences((state) => state.tab);
   const usesGuitarSurface = (route: string) =>
     route === "play" || route === "tuner";
@@ -107,7 +109,7 @@ const TabLayout = () => {
               />
             ),
             tabBarItemStyle: {
-              marginHorizontal: 3,
+              marginHorizontal: compact ? 1 : 3,
               marginTop: 5,
               marginBottom: 5,
               paddingVertical: 0,
@@ -126,48 +128,54 @@ const TabLayout = () => {
                     backgroundColor: palette.playPanel.navigation
                   }
                 : {}),
-              height:
-                64 +
-                16 * (labelLines * Math.min(fontScale, 1.3) - 1) +
-                insets.bottom
+              height: 48 + labelHeight + insets.bottom
             }
           };
         }}
       >
-        {Object.entries(screens).map(([name]) => (
-          <Tab.Screen
-            key={name}
-            name={name}
-            getComponent={screens[name].getComponent}
-            listeners={({ navigation }) => ({
-              tabPress: () => {
-                const state = navigation.getState();
-                if (
-                  name === "play" &&
-                  state.routes[state.index]?.name === metronomeRoute
-                ) {
-                  navigation.navigate("play");
+        {Object.entries(screens).map(([name, screen]) => {
+          const title = t(screen.title ?? name);
+          return (
+            <Tab.Screen
+              key={name}
+              name={name}
+              getComponent={screen.getComponent}
+              listeners={({ navigation }) => ({
+                tabPress: () => {
+                  const state = navigation.getState();
+                  if (
+                    name === "play" &&
+                    state.routes[state.index]?.name === metronomeRoute
+                  ) {
+                    navigation.navigate("play");
+                  }
                 }
-              }
-            })}
-            options={{
-              title: t(screens[name].title ?? name),
-              tabBarButtonTestID: `tab-${name}`,
-              tabBarLabel: ({ color }) => (
-                <Text
-                  numberOfLines={labelLines}
-                  maxFontSizeMultiplier={1.3}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                  style={[layout.tabLabel, { color }]}
-                >
-                  {t(screens[name].title ?? name)}
-                </Text>
-              ),
-              lazy: true
-            }}
-          />
-        ))}
+              })}
+              options={{
+                title,
+                tabBarButtonTestID: `tab-${name}`,
+                tabBarLabel: ({ color }) => (
+                  <View style={[layout.tabLabelSlot, { height: labelHeight }]}>
+                    <Text
+                      numberOfLines={/\s/.test(title) ? labelLines : 1}
+                      maxFontSizeMultiplier={1.3}
+                      adjustsFontSizeToFit
+                      minimumFontScale={compact ? 0.65 : 0.75}
+                      style={[
+                        layout.tabLabel,
+                        compact && layout.compactTabLabel,
+                        { color }
+                      ]}
+                    >
+                      {title}
+                    </Text>
+                  </View>
+                ),
+                lazy: true
+              }}
+            />
+          );
+        })}
         <Tab.Screen
           name={metronomeRoute}
           getComponent={getMetronome}
@@ -197,6 +205,7 @@ const layout = StyleSheet.create({
     justifyContent: "center",
     gap: 2
   },
+  tabLabelSlot: { width: "100%", justifyContent: "center" },
   tabLabel: {
     width: "100%",
     paddingHorizontal: 2,
@@ -204,7 +213,8 @@ const layout = StyleSheet.create({
     lineHeight: 16,
     fontWeight: "600",
     textAlign: "center"
-  }
+  },
+  compactTabLabel: { paddingHorizontal: 0 }
 });
 
 export default TabLayout;

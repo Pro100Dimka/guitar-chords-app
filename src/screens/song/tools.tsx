@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import { tablatureNoteCount } from "../../components/tablature-tracks";
 import React, {
   useCallback,
@@ -63,7 +68,7 @@ import {
 } from "../play/use-tablature";
 import {
   sameTablature,
-  tabBarTicks,
+  songPlaybackTab,
   tablatureLength
 } from "../../components/tablature";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
@@ -239,7 +244,7 @@ export function TempoControl({
       </Text>
       <View style={styles.stepper}>
         <ValueWheel
-          value={value}
+          value={Math.round(value)}
           label={accessibilityLabel}
           min={40}
           max={200}
@@ -838,7 +843,12 @@ export function SongTools({
             style={[styles.segment, tab === key && styles.segmentSelected]}
             onPress={() => setTab(key)}
           >
-            <Text style={[styles.segmentText, tab === key && styles.goldText]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={[styles.segmentText, tab === key && styles.goldText]}
+            >
               {t(
                 { reading: "Reading", rhythm: "SongAccompanimentSettings" }[key]
               )}
@@ -877,7 +887,12 @@ export function SongTools({
               onPress={() => onChange({ accompaniment: mode })}
               style={[styles.segment, selected && styles.segmentSelected]}
             >
-              <Text style={[styles.segmentText, selected && styles.goldText]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+                style={[styles.segmentText, selected && styles.goldText]}
+              >
                 {t(label)}
               </Text>
             </Pressable>
@@ -953,7 +968,7 @@ function SongTablature({
       loaded.current = undefined;
       return;
     }
-    const next = { ...score, tempo: value.tempo };
+    const next = songPlaybackTab(score, value.tempo);
     const sameMusic =
       previous && sameTablature(previous, { ...next, tempo: previous.tempo });
     if (sameMusic) {
@@ -967,16 +982,13 @@ function SongTablature({
     loaded.current = next;
   }, [score, value.tempo, replaceTab, setPlaybackTempo, play]);
   const tab = useMemo(
-    () => ({ ...transport.tab, tempo: value.tempo }),
+    () => songPlaybackTab(transport.tab, value.tempo),
     [transport.tab, value.tempo]
   );
-  const barTicks = tabBarTicks(tab);
-  const bars = useMemo(
-    () => Math.max(1, Math.ceil(tablatureLength(tab) / barTicks)),
-    [tab, barTicks]
-  );
+
+  const bars = useMemo(() => measureCount(tab, tablatureLength(tab)), [tab]);
   const bar = useTablaturePosition(transport, (tick) =>
-    Math.min(bars - 1, Math.floor(tick / barTicks))
+    Math.min(bars - 1, barAt(tab, tick))
   );
   const availableWidth = Math.max(1, Math.min(width - 56, 720));
   const pairStart = bar - (bar % 2);
@@ -1054,7 +1066,7 @@ function SongTablature({
             icon="chevron-left"
             label={t("TabPreviousBar")}
             disabled={bar === 0}
-            onPress={() => seek((bar - 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar - 1))}
           />
           <Text style={styles.segmentText}>
             {t("TabBarOf", { current: bar + 1, total: bars })}
@@ -1065,7 +1077,7 @@ function SongTablature({
             icon="chevron-right"
             label={t("TabNextBar")}
             disabled={bar >= bars - 1}
-            onPress={() => seek((bar + 1) * barTicks)}
+            onPress={() => seek(barStart(tab, bar + 1))}
           />
         </View>
         {previewWidth > availableWidth ? (
@@ -1117,7 +1129,7 @@ function SongTablature({
           <View style={styles.tabTempoWheel}>
             <ValueWheel
               label={t("Tempo")}
-              value={value.tempo}
+              value={Math.round(value.tempo)}
               min={40}
               max={200}
               step={5}
@@ -1162,7 +1174,10 @@ export function SongPlayback({
   onStopped: () => void;
   onTabPlayback?: (source: PositionSource | undefined) => void;
 }) {
-  const score = value.accompaniment === "pattern" ? undefined : value.tablature;
+  const score =
+    value.accompaniment === "pattern" || !tablatureNoteCount(value.tablature)
+      ? undefined
+      : value.tablature;
   const cursor = useMemo(
     () =>
       score?.chords?.length
@@ -1180,7 +1195,6 @@ export function SongPlayback({
     start: number;
   } | null>(null);
   const transport = useTablature(!!score, () => {}, false);
-  const tick = useTablaturePosition(transport);
   const {
     replaceTab,
     setPlaybackTempo,
@@ -1197,18 +1211,33 @@ export function SongPlayback({
     return () => onTabPlayback(undefined);
   }, [hasScore, status, positionSource, onTabPlayback]);
   useEffect(() => {
-    if (score && status === "playing") {
+    if (!score || status !== "playing" || !positionSource) return;
+    let previous: number | undefined;
+    const publishPosition = () => {
+      const tick = positionSource.getSnapshot();
+      if (tick === previous) return;
+      previous = tick;
       if (cursor) onPosition(...cursor(tick));
-      else onPosition(tick / tabBarTicks(score));
-    }
-  }, [tick, score, cursor, status, onPosition]);
+      else {
+        const bar = barAt(score, tick);
+        onPosition(
+          bar +
+            (tick - barStart(score, bar)) /
+              (barStart(score, bar + 1) - barStart(score, bar))
+        );
+      }
+    };
+    const unsubscribe = positionSource.subscribe(publishPosition);
+    publishPosition();
+    return unsubscribe;
+  }, [score, cursor, status, positionSource, onPosition]);
   useEffect(() => {
     if (score) {
       const start =
         startTick ??
         score.chords?.[startIndex]?.tick ??
-        startIndex * tabBarTicks(score);
-      const next = { ...score, tempo: value.tempo };
+        barStart(score, startIndex);
+      const next = songPlaybackTab(score, value.tempo);
       const previous = loaded.current;
       const sameMusic =
         previous &&
@@ -1594,6 +1623,9 @@ function RhythmPlayer({
   const { t } = useTranslation();
   const [active, setActive] = useState(AppState.currentState === "active");
   const web = useRef<WebView>(null);
+  const foreground = useRef(active);
+  const stopPlayback = useRef(onStopped);
+  stopPlayback.current = onStopped;
   const [ready, setReady] = useState(false);
   const [preparationError, setPreparationError] = useState(false);
   const [instrument, setInstrument] = useState<{
@@ -1602,11 +1634,18 @@ function RhythmPlayer({
   } | null>(null);
   const transferToken = useRef(0);
   useEffect(() => {
-    const listener = AppState.addEventListener("change", (state) =>
-      setActive(state === "active")
-    );
+    const listener = AppState.addEventListener("change", (state) => {
+      const next = state === "active";
+      const leaving = foreground.current && !next;
+      foreground.current = next;
+      if (leaving) {
+        web.current?.injectJavaScript("window.stopPlayer?.();true;");
+        if (autoplay) stopPlayback.current?.();
+      }
+      setActive(next);
+    });
     return () => listener.remove();
-  }, []);
+  }, [autoplay]);
   const slots =
     Math.ceil(pattern.length / (meter * division)) * meter * division;
   const padded = pattern.padEnd(slots, "-");
@@ -1776,6 +1815,11 @@ function RhythmPlayer({
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
     function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
+    window.stopPlayer=()=>{
+      stop();
+      if(!${nativePreview}&&context&&context.state!=='closed')
+        context.suspend().catch(()=>{});
+    };
     const createAcousticPlayer=${acousticEngine};
     function tickTimed(now){
       const secondsPerBeat=60/tempo;
@@ -1903,7 +1947,7 @@ function RhythmPlayer({
       });
     };
     prepareAudio();window.ReactNativeWebView?.postMessage('ready');
-    document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();window.ReactNativeWebView?.postMessage('stopped');}});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden){window.stopPlayer();window.ReactNativeWebView?.postMessage('stopped');}});
     window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});});
   </script></body></html>`,
     [labels, compact, nativePreview, playOnce]
@@ -1972,6 +2016,7 @@ function RhythmPlayer({
           allowsInlineMediaPlayback
           ignoreSilentHardwareSwitch={!nativePreview}
           onMessage={({ nativeEvent }) => {
+            if (!foreground.current) return;
             if (nativeEvent.data.startsWith("{")) {
               try {
                 const message = JSON.parse(nativeEvent.data);

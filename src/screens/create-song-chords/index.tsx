@@ -36,10 +36,10 @@ import {
   ScrollView,
   StyleSheet,
   Text as NativeText,
-  TextInput,
   View,
   useWindowDimensions
 } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import {
   SafeAreaProvider,
   SafeAreaView,
@@ -168,6 +168,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
 }) {
   const { t } = useTranslation();
   const { height } = useWindowDimensions();
+  const android = Platform.OS === "android";
   const styled =
     value.length <= 50000 && value.split("\n", 2501).length <= 2500;
   const highlighted = useMemo(
@@ -207,7 +208,6 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
       testID={expanded ? "lyrics-input" : "lyrics-inline-input"}
       multiline
       scrollEnabled={!styled}
-      disableFullscreenUI
       accessibilityLabel={t("ChordsLyrics")}
       value={value}
       editable={editable}
@@ -215,7 +215,8 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
       onBlur={onBlur}
       placeholder={t("PasteSongHint")}
       placeholderTextColor={palette.glass.muted}
-      selectionColor={palette.glass.accent}
+      selectionColor={android ? palette.glass.edge : palette.glass.accent}
+      selectionHandleColor={palette.glass.accent}
       cursorColor={palette.glass.accent}
       underlineColorAndroid="transparent"
       autoCorrect={false}
@@ -244,6 +245,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
     >
       <View style={styles.lyricsSurface}>
         <View
+          style={android ? styles.lyricsHighlight : undefined}
           pointerEvents="none"
           accessible={false}
           accessibilityElementsHidden
@@ -750,6 +752,8 @@ const styles = StyleSheet.create({
     backgroundColor: palette.glass.surface
   },
   lyricsSurface: { minHeight: 100, padding: 16 },
+  // Android can draw glyphs for the editable layer even with transparent ink.
+  lyricsHighlight: { zIndex: 1 },
   lyricsInputOverlay: {
     ...StyleSheet.absoluteFillObject,
     padding: 16,

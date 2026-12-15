@@ -1,0 +1,165 @@
+name: stage5-three-head-research
+
+# Learn a research-only acoustic event model from opt-in Basic Pitch heads.
+# This pipeline has no training labels or Python in the Android/iOS builds.
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - scripts/recognition-benchmark/train_three_head_decoder.py
+      - scripts/recognition-benchmark/test_three_head_decoder.py
+      - scripts/recognition-benchmark/prepare_note_head_corpus.py
+      - scripts/recognition-benchmark/join_note_heads.py
+      - .github/workflows/stage5-three-head-research.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-three-head-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-training:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Use pinned, free numerical dependencies
+        run: python -m pip install -r scripts/recognition-benchmark/requirements.txt
+      - name: Verify three-head learning, event metrics and player-level isolation
+        run: |
+          python scripts/recognition-benchmark/test_three_head_decoder.py
+          python scripts/recognition-benchmark/test_join_note_heads.py
+          python scripts/recognition-benchmark/test_guitar_event_targets.py
+
+  train-real-guitar:
+    needs: validate-training
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: current/android/song-fingerprint
+          cache-bin: false
+      - name: Pin free dependencies and local decoder
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          command -v ffmpeg
+          python -m pip install -r current/scripts/recognition-benchmark/requirements.txt
+          cargo build --release --locked --lib --features offline-chords,offline-note-features \
+            --manifest-path current/android/song-fingerprint/Cargo.toml
+          test -s current/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so
+      - name: Get fixed GuitarSet v1.1 microphone dataset and annotations
+        run: |
+          mkdir work
+          cd work
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1' -o mono.zip
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/annotation.zip?download=1' -o annotation.zip
+          echo '275966d6610ac34999b58426beb119c3  mono.zip' | md5sum --check
+          echo 'b39b78e63d3446f2e54ddb7a54df9b10  annotation.zip' | md5sum --check
+          printf 'id\tsplit\ttitle\n' > gaps.tsv
+      - name: Export native model heads from 24 train-only mic takes without score references
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/run_audio.py \
+            ../current native --stage raw --dataset GuitarSet --split train \
+            --balanced-guitarset --limit 24 -j 3
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          files=sorted(Path('native/raw').glob('*.json'))
+          assert len(files)==24, len(files)
+          for file in files:
+              raw=json.loads(file.read_bytes())
+              assert raw['rawFrameHeadsVersion']==1, file
+              assert raw['rawFrameHeadsTruncated'] is False, file
+              assert len(raw['rawFrameHeads'])>100, file
+          print('Verified all 24 native raw-frame exports (no labels passed to Rust).')
+          PY
+      - name: Join trusted audio frame heads to labelled train/validation observations
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/prepare_note_head_corpus.py \
+            --manifest ../current/scripts/recognition-benchmark/inputs.csv \
+            --pcm-dir gset --annotations annotation.zip --native-dir native/raw \
+            --output corpus --validation-player 05
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+          with Path('corpus/corpus-manifest.csv').open(newline='') as stream:
+              rows=list(csv.DictReader(stream))
+          assert len(rows)==24
+          assert sum(x['split']=='train' for x in rows)==20
+          assert sum(x['split']=='validation' for x in rows)==4
+          assert {x['id'].split('_')[0] for x in rows if x['split']=='validation'}=={'05'}
+          print('Training frames ready, with performer 05 excluded from training.')
+          PY
+      - name: Train three independent acoustic heads, validate only on player 05
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/train_three_head_decoder.py \
+            --corpus corpus --output model --epochs 12
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          metrics=json.loads(Path('model/validation-metrics.json').read_text())
+          assert metrics['training']['train_takes']==20
+          assert metrics['training']['validation_takes']==4
+          assert all(0<=v['f1']<=1 for v in metrics['frames'].values())
+          assert all(0<=v['f1']<=1 for v in metrics['onsets'].values())
+          report=[
+            '# Stage 5: research-only trained three-head guitar event model','',
+            'Train: 20 GuitarSet development microphone excerpts from players 00–04. '
+            'Validation: 4 previously excluded excerpts from player 05. '
+            'No test-family annotations entered feature extraction, training or threshold setting. '
+            'The validation performer may have been inspected in other Stage-5 experiments, '
+            'so this is development validation, NOT an independent release score.','',
+            '| Fixed metric | Basic Pitch raw-head proxy | Trained temporal correction |',
+            '|---|---:|---:|'
+          ]
+          for name in ('sustain','onset'):
+              before=metrics['native_head_proxy_frames'][name]['f1']*100
+              after=metrics['frames'][name]['f1']*100
+              report.append(f'| {name} frame F1 | {before:.2f}% | {after:.2f}% |')
+          report.append(f"| offset frame F1 | No independent native offset head | {metrics['frames']['offset']['f1']*100:.2f}% |")
+          for name in ('native_head_proxy','model'):
+              row=metrics['onsets'][name]
+              report += ['', name+': matched '+str(row['matched'])+
+                         ', missed '+str(row['missed'])+
+                         ', extra '+str(row['extra'])+
+                         ', event-onset F1 '+f"{row['f1']*100:.2f}%"]
+          report += ['', 'FRAME-F1 and MODEL-ONSET proxy are not full native/tab F1. '
+                    'No mobile release code was changed. An independent trained offset head '
+                    'is a predictor of score-annotated endings, not a verified acoustic mute.',
+                    'No 95% claim. No generated model is installed in Android/iOS.']
+          Path('model/research-readout.md').write_text('\n'.join(report)+'\n')
+          print('\n'.join(report))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage5-trained-three-head-research
+          path: |
+            work/model/research-readout.md
+            work/model/validation-metrics.json
+            work/model/experimental-three-head-model.json
+            work/corpus/corpus-manifest.csv
+          retention-days: 14

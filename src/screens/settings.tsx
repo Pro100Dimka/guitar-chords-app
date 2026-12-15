@@ -5,11 +5,11 @@ import {
   Linking,
   ScrollView,
   StyleSheet,
-  TextInput,
   Keyboard,
   View,
   useWindowDimensions
 } from "react-native";
+import { TextInput } from "../components/fields/themed-text-input";
 import { ValueWheel } from "../components/value-wheel";
 import Text from "../components/styled-text";
 import LinearGradient from "react-native-linear-gradient";
@@ -33,7 +33,8 @@ const normalizeSearch = (value: string) =>
 
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { height } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
+  const stackValues = width / fontScale < 250;
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
   const guitarHaptics = usePreferences((state) => state.guitarHaptics);
   const guitarHapticStrength = usePreferences(
@@ -178,7 +179,10 @@ const Settings: React.FC = () => {
     );
   };
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text accessibilityRole="header" style={styles.heading}>
         {t("settings")}
       </Text>
@@ -223,8 +227,17 @@ const Settings: React.FC = () => {
               ["GuitarSensitivity", "guitarSensitivity", guitarSensitivity]
             ] as const
           ).map(([label, key, value]) => (
-            <View key={key} style={[styles.settingRow, styles.rowDivider]}>
-              <Text style={[styles.rowWords, styles.rowLabel]}>{t(label)}</Text>
+            <View
+              key={key}
+              style={[
+                styles.settingRow,
+                styles.rowDivider,
+                stackValues && styles.stackedAdjustment
+              ]}
+            >
+              <Text style={[!stackValues && styles.rowWords, styles.rowLabel]}>
+                {t(label)}
+              </Text>
               <View style={styles.guitarAdjustment}>
                 <ValueWheel
                   label={t(label)}
@@ -324,11 +337,18 @@ const Settings: React.FC = () => {
                 </View>
                 <View style={styles.rowWords}>
                   <Text style={styles.rowLabel}>{item.title}</Text>
+                  {!!item.value && stackValues && (
+                    <Text style={[styles.value, styles.stackedValue]}>
+                      {item.value}
+                    </Text>
+                  )}
                   {!!item.hint && (
                     <Text style={styles.rowHint}>{item.hint}</Text>
                   )}
                 </View>
-                {!!item.value && <Text style={styles.value}>{item.value}</Text>}
+                {!!item.value && !stackValues && (
+                  <Text style={styles.value}>{item.value}</Text>
+                )}
                 <MaterialCommunityIcons
                   name="chevron-right"
                   size={20}
@@ -446,7 +466,7 @@ const Settings: React.FC = () => {
       </Text>
       {backup && (
         <Sheet
-          musical
+          compact
           title={t("LibraryBackup")}
           onClose={() => {
             if (busy && !operation.current?.controller) return;
@@ -455,15 +475,6 @@ const Settings: React.FC = () => {
             setPending(null);
           }}
         >
-          <Image
-            source={
-              pending
-                ? require("../../assets/images/gold-restore.webp")
-                : require("../../assets/images/gold-cloud.webp")
-            }
-            style={[styles.hero, height < 500 && styles.compactHero]}
-          />
-          <Text style={styles.heroBody}>{t("BackupHint")}</Text>
           {pending ? (
             <>
               <Text style={styles.title}>
@@ -492,6 +503,7 @@ const Settings: React.FC = () => {
             </>
           ) : (
             <>
+              <Text style={styles.body}>{t("BackupHint")}</Text>
               <Action
                 glass
                 primary
@@ -646,6 +658,12 @@ const styles = StyleSheet.create({
   rowHint: { color: palette.glass.muted, fontSize: 12, lineHeight: 18 },
   rowDivider: { borderTopWidth: 1, borderTopColor: palette.glass.surfaceEdge },
   guitarAdjustment: { width: 128, flexDirection: "row" },
+  stackedAdjustment: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingVertical: 12
+  },
   supportCard: {
     padding: 18,
     borderRadius: 22,
@@ -662,21 +680,6 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   supportHint: { color: palette.glass.muted, fontSize: 13, lineHeight: 21 },
-  heroBody: {
-    color: palette.glass.ink,
-    fontSize: 17,
-    lineHeight: 26,
-    textAlign: "center",
-    marginBottom: 8
-  },
-  compactHero: { width: 90, height: 90, marginTop: 0, marginBottom: 0 },
-  hero: {
-    alignSelf: "center",
-    width: 164,
-    height: 164,
-    marginTop: 16,
-    marginBottom: 10
-  },
   settingRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -693,6 +696,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     textAlign: "right"
   },
+  stackedValue: { maxWidth: "100%", textAlign: "left" },
   container: {
     padding: 20,
     paddingBottom: 40,

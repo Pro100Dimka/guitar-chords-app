@@ -1,7 +1,6 @@
 import React from "react";
 import {
   Pressable,
-  type LayoutChangeEvent,
   ScrollView,
   StyleSheet,
   useWindowDimensions,
@@ -22,6 +21,10 @@ export type TablatureDirection = "left" | "right" | "up" | "down";
 type ReleasePreparation = (() => void) | undefined;
 interface Props {
   onPrepareFret: (digit: number, recent?: boolean) => ReleasePreparation;
+  drumInput?: {
+    pads: { label: string; active: boolean }[];
+    onHit: (lane: number) => void;
+  };
   pitchInput?: {
     octave: number;
     accidental: "flat" | "natural" | "sharp";
@@ -38,7 +41,8 @@ interface Props {
   mode: TablatureKeypadMode;
   onMode: (mode: TablatureKeypadMode) => void;
   onToggle: () => void;
-  onLayout: (event: LayoutChangeEvent) => void;
+  workspaceHeight: number;
+  sideBySide: boolean;
   disabled: boolean;
   canDelete: boolean;
   onKey: (key: TablatureKeypadKey) => void;
@@ -88,11 +92,13 @@ const directionControls = {
 export const TablatureKeypad = React.memo(function TablatureKeypad({
   expanded,
   pitchInput,
+  drumInput,
   onPrepareFret,
   mode,
   onMode,
   onToggle,
-  onLayout,
+  workspaceHeight,
+  sideBySide,
   disabled,
   canDelete,
   onKey,
@@ -176,11 +182,14 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
       </Text>
     </Pressable>
   );
-  const panelHeight =
+  const preferredHeight =
     mode !== "frets"
       ? Math.min(520, height * 0.68)
       : Math.min(372, height * 0.55);
-  const marksWidth = Math.max(0, width - 34);
+  const panelHeight = workspaceHeight
+    ? Math.min(preferredHeight, workspaceHeight * 0.65)
+    : preferredHeight;
+  const marksWidth = Math.max(0, (sideBySide ? width * 0.44 : width) - 34);
   const arrowWidth = Math.max(0, (marksWidth - 4 * MARK_KEY_GAP) / 5);
   const marksPerRow = Math.max(
     1,
@@ -194,7 +203,6 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
     );
   };
   const packedMarks = packMarks([
-    rhythm,
     ...markRows.slice(0, 2),
     ...markRows.slice(5)
   ]);
@@ -211,9 +219,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
   );
   const [upRow, acrossRow, downRow] = markRows.slice(2, 5);
   const looseMarks = [...markRows.slice(0, 2), ...markRows.slice(5)].flat();
-  const outerMarks = [...rhythm, ...looseMarks.slice(7)];
+  const outerMarks = looseMarks.slice(7);
   const denseRows = [
-    outerMarks.slice(0, 8),
     [looseMarks[0], ...upRow, looseMarks[1]],
     [
       acrossRow[0],
@@ -226,8 +233,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
       looseMarks[4]
     ],
     [looseMarks[5], ...downRow, looseMarks[6]],
-    outerMarks.slice(8, 16),
-    ...packMarks([outerMarks.slice(16)])
+    outerMarks.slice(0, 8),
+    ...packMarks([outerMarks.slice(8)])
   ];
   const renderMarkRows = (rows: Props["markRows"], dense = false) => (
     <View style={styles.markGrid}>
@@ -287,7 +294,14 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
     </View>
   );
   return (
-    <View onLayout={onLayout} style={[styles.dock, { maxHeight: panelHeight }]}>
+    <View
+      style={[
+        styles.dock,
+        sideBySide
+          ? [styles.sideDock, { width: width * 0.44 }]
+          : { maxHeight: panelHeight }
+      ]}
+    >
       <ScrollView
         key={mode}
         contentContainerStyle={styles.content}
@@ -312,7 +326,10 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                 />
               </Pressable>
             )}
-            {modes.map(({ key, label, icon }) => {
+            {drumInput && (
+              <Text style={styles.drumHeading}>{t("MetronomeDrums")}</Text>
+            )}
+            {(drumInput ? [] : modes).map(({ key, label, icon }) => {
               const active = mode === key;
               return (
                 <Pressable
@@ -345,32 +362,86 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
               />
             </Pressable>
           </View>
-          {mode === "frets" &&
-            (denseMarkWidth >= 40
+          {mode !== "library" &&
+            (denseMarkWidth >= 32
               ? renderMarkRows([rhythm], true)
               : renderMarkRows(packMarks([rhythm])))}
         </View>
-        {mode === "frets" && !pitchInput && !!recentFrets.length && (
-          <View style={styles.recent}>
-            <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
-            {recentFrets.map((fret) => (
+        {mode === "frets" &&
+          !pitchInput &&
+          !drumInput &&
+          !!recentFrets.length && (
+            <View style={styles.recent}>
+              <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
+              {recentFrets.map((fret) => (
+                <Pressable
+                  key={fret}
+                  disabled={disabled}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
+                  {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
+                  onPress={() => onRecent?.(fret)}
+                  style={styles.recentKey}
+                >
+                  <Text style={styles.digit}>
+                    {recentFretLabel?.(fret) ?? fret}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        {mode === "frets" && drumInput ? (
+          <View style={styles.grid}>
+            {drumInput.pads.map(({ label, active }, lane) => (
               <Pressable
-                key={fret}
-                disabled={disabled}
+                key={lane}
                 accessibilityRole="button"
-                accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
-                {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
-                onPress={() => onRecent?.(fret)}
-                style={styles.recentKey}
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active, disabled }}
+                disabled={disabled}
+                onPress={() => drumInput.onHit(lane)}
+                style={[styles.key, active && styles.pitchSelected]}
               >
-                <Text style={styles.digit}>
-                  {recentFretLabel?.(fret) ?? fret}
+                <Text
+                  style={[styles.drumLabel, active && styles.pitchSelectedText]}
+                >
+                  {label}
                 </Text>
               </Pressable>
             ))}
+            {(["left", "delete", "right"] as const).map((key) => {
+              const unavailable =
+                disabled ||
+                (key === "delete" ? !canDelete : navigationDisabled[key]);
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="button"
+                  accessibilityLabel={t(
+                    key === "delete"
+                      ? "TabDeleteNote"
+                      : directionControls[key].label
+                  )}
+                  disabled={unavailable}
+                  onPress={() =>
+                    key === "delete" ? onKey("delete") : onNavigate(key)
+                  }
+                  style={[styles.key, unavailable && styles.disabled]}
+                >
+                  <MaterialCommunityIcons
+                    name={
+                      key === "delete"
+                        ? "backspace-outline"
+                        : directionControls[key].icon
+                    }
+                    size={22}
+                    color={palette.glass.accent}
+                  />
+                </Pressable>
+              );
+            })}
           </View>
-        )}
-        {mode === "frets" && pitchInput ? (
+        ) : mode === "frets" && pitchInput ? (
           <View style={styles.pitchPad}>
             <View style={styles.pitchRow}>
               {pitches.map(([letter, pitch]) =>
@@ -535,19 +606,23 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
 });
 const styles = StyleSheet.create({
   dock: {
-    position: "absolute",
-    bottom: 4,
-    left: 8,
-    right: 8,
-    zIndex: 10,
-    elevation: 16,
+    flexShrink: 1,
+    marginHorizontal: 8,
+    marginBottom: 4,
     borderRadius: 18,
     borderWidth: 1,
     borderColor: palette.glass.edge,
     backgroundColor: palette.playPanel.background,
     overflow: "hidden"
   },
+  sideDock: { flexShrink: 0 },
   caption: { fontSize: 11, color: palette.glass.muted, flexShrink: 1 },
+  drumHeading: {
+    marginRight: "auto",
+    alignSelf: "center",
+    color: palette.glass.ink,
+    fontSize: 13
+  },
   close: {
     width: 44,
     height: 44,
@@ -633,6 +708,12 @@ const styles = StyleSheet.create({
   },
   disabled: { opacity: 0.4 },
   digitArrow: { position: "absolute", right: 8 },
+  drumLabel: {
+    color: palette.glass.ink,
+    fontSize: 12,
+    textAlign: "center",
+    paddingHorizontal: 3
+  },
   digit: {
     fontSize: 20,
     color: palette.glass.ink,

@@ -1,14 +1,22 @@
 name: ios-application
-run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || 'ios-application' }}
+run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || inputs.prepare_native_base && 'Prepare iPhone native base' || inputs.native_base_run && 'Fast iPhone Release' || 'ios-application' }}
 concurrency:
-  group: ios-application-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.device_debug && inputs.dev_intel && '-intel' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && format('-cold-{0}', github.sha) || '' }}${{ inputs.prepare_native_base && format('-base-{0}', github.sha) || '' }}${{ inputs.native_base_run && format('-fast-{0}', github.sha) || '' }}
+  cancel-in-progress: false
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    branches: [main]
+    paths:
+      - ios/**
+      - android/song-fingerprint/**
+      - package.json
+      - package-lock.json
+      - Gemfile*
+      - react-native.config.*
+      - patches/**
+      - scripts/stems/**
+      - scripts/ios-build-cache.py
+      - .github/workflows/ios-application.yml
   workflow_dispatch:
     inputs:
       device_ipa:
@@ -24,7 +32,7 @@ on:
         type: string
         default: ''
       dev_intel:
-        description: Use an Intel macOS runner for a Dev device build
+        description: Use an Intel macOS runner for an unsigned device build
         type: boolean
         default: false
       source_ref:
@@ -35,20 +43,70 @@ on:
         description: Resolve native dependencies and upload updated lockfiles
         type: boolean
         default: false
+      cold_archive:
+        description: Time an iPhone archive with empty Xcode and Rust build caches
+        type: boolean
+        default: false
+      prepare_native_base:
+        description: Prepare an unsigned Apple Silicon iPhone Release base for subsequent fast builds
+        type: boolean
+        default: false
+      native_base_run:
+        description: Successful native base run ID for a fast iPhone Release on Apple Silicon
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
   ios-application:
     if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
-          (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) ||
-          (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+      ${{ !inputs.native_base_run &&
+          ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+           (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/'))) }}
     # Intel can cross-compile the device target during Apple Silicon capacity shortages.
-    runs-on: ${{ inputs.device_ipa && inputs.device_debug && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ inputs.device_ipa && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      FREETUNE_IOS_PREBUILTS: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref && '1' || '0' }}
     steps:
+      - name: Validate native base mode
+        if: ${{ inputs.prepare_native_base }}
+        env:
+          VALID_BASE_MODE: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.dev_intel && !inputs.refresh_lock && !inputs.source_ref }}
+        run: |
+          if [ "$VALID_BASE_MODE" != 'true' ] || [ "$(uname -m)" != 'arm64' ]; then
+            echo '::error::Native bases require an Apple Silicon iPhone Release archive.'
+            exit 1
+          fi
+      - name: Validate Metro address for Dev
+        if: ${{ inputs.device_debug }}
+        env:
+          DEVICE_IPA: ${{ inputs.device_ipa }}
+          METRO_HOST: ${{ inputs.metro_host }}
+        run: |
+          set -euo pipefail
+          if [ "$DEVICE_IPA" != 'true' ]; then
+            echo '::error::device_debug requires device_ipa.'
+            exit 1
+          fi
+          python3 - <<'PY'
+          import ipaddress, os, re, sys
+
+          host, _, port = os.environ['METRO_HOST'].rpartition(':')
+          hostname = host.removesuffix('.')
+          label = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+          if not (0 < len(hostname) <= 253
+                  and all(re.fullmatch(label, part) for part in hostname.split('.'))
+                  and re.fullmatch(r'[0-9]{1,5}', port)
+                  and 1 <= int(port) <= 65535):
+              sys.exit('::error::Supply a Metro address such as 192.168.1.20:8081 or mac.local:8081.')
+          if '.' in hostname and re.fullmatch(r'[0-9.]+', hostname):
+              try:
+                  ipaddress.IPv4Address(hostname)
+              except ValueError:
+                  sys.exit('::error::The Metro IPv4 address is invalid.')
+          PY
       - name: Validate isolated Dev source
         env:
           DEV_SOURCE_REF: ${{ inputs.source_ref }}
@@ -87,7 +145,8 @@ jobs:
         env:
           DEVICE_IPA: ${{ inputs.device_ipa }}
           DEVICE_DEBUG: ${{ inputs.device_debug }}
-          NATIVE_INPUT_HASH: ${{ hashFiles('package.json', 'package-lock.json', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock', '.github/workflows/ios-application.yml') }}
+          POD_INPUTS: ${{ hashFiles('package-lock.json', 'patches/**') }}
+          NATIVE_CONFIG_HASH: ${{ hashFiles('package.json', 'package-lock.json', '.npmrc', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'rnrepo.config.json', 'ios/prepare-prebuilt-pods.py', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock') }}
         run: |
           set -euo pipefail
           if [ "$DEVICE_IPA" = 'true' ]; then
@@ -100,22 +159,36 @@ jobs:
           fi
           derived="$RUNNER_TEMP/freetune-ios-$mode"
           echo "IOS_DERIVED_DATA=$derived" >> "$GITHUB_ENV"
-          {
+          echo "IOS_COMPILATION_CACHE=$RUNNER_TEMP/freetune-ios-compiler-$mode" >> "$GITHUB_ENV"
+          apple_environment=$(
+            set -e
             sw_vers -productVersion
             sw_vers -buildVersion
             uname -m
             xcodebuild -version
             xcrun --sdk "$sdk" --show-sdk-version
             xcrun --sdk "$sdk" --show-sdk-build-version
+          )
+          build_settings=$(printf '%s\n' "$GITHUB_WORKSPACE" "$derived" "$mode" \
+            'ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO')
+          xcode_identity=$(printf '%s\n' "$apple_environment" "$build_settings" | shasum -a 256 | awk '{print $1}')
+          {
+            printf '%s\n' "$apple_environment"
             rustc -vV
             node --version
             ruby --version
-            printf '%s\n' "$GITHUB_WORKSPACE" "$derived" "$mode"
-            printf '%s\n' 'ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO'
+            python3 --version
+            printf '%s\n' "$build_settings"
           } > "$RUNNER_TEMP/ios-cache-context.txt"
           cat "$RUNNER_TEMP/ios-cache-context.txt"
           identity=$(shasum -a 256 "$RUNNER_TEMP/ios-cache-context.txt" | awk '{print $1}')
-          echo "key=v1-$RUNNER_ARCH-$mode-$identity-$NATIVE_INPUT_HASH" >> "$GITHUB_OUTPUT"
+          echo "xcode-toolchain=$RUNNER_ARCH-$mode-$xcode_identity" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$RUNNER_ARCH-$mode-$identity" >> "$GITHUB_OUTPUT"
+          echo "archive-inputs=$(git rev-parse HEAD:ios)-$POD_INPUTS" >> "$GITHUB_OUTPUT"
+          # Git tree entries include the content and file modes below each directory.
+          native_sources=$(git ls-tree HEAD -- ios android/song-fingerprint scripts/stems assets | shasum -a 256 | awk '{print $1}')
+          echo "build-cache-prefix=ios-build-v2-$RUNNER_ARCH-$mode-$identity-$NATIVE_CONFIG_HASH" >> "$GITHUB_OUTPUT"
+          echo "native-sources=$native_sources" >> "$GITHUB_OUTPUT"
       - name: Cache locked Cargo downloads
         if: ${{ !inputs.source_ref }}
         uses: actions/cache@v4
@@ -124,7 +197,128 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ios-cargo-downloads-${{ runner.arch }}-${{ hashFiles('android/song-fingerprint/Cargo.lock') }}
-      - run: npm ci
+      - name: Cache pinned iOS audio runtimes and generated model
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        id: ios-stem-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/freetune-stems/apple/python.tar.gz
+            ~/.cache/freetune-stems/apple/ort.zip
+            ~/.cache/freetune-stems/apple/*.whl
+            ~/.cache/freetune-stems/apple/*.onnx
+          key: ios-stem-assets-v1-${{ steps.native-context.outputs.toolchain }}-${{ hashFiles('ios/build-stems.py', 'scripts/stems/android_graph.py', 'scripts/stems/fast_graph.py', 'scripts/stems/separate.py') }}
+      - name: Identify reusable iPhone Release Rust library
+        if: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref }}
+        id: iphone-rust-context
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/freetune-iphone-release-rust"
+          echo "FREETUNE_RUST_ARCHIVE_DIR=$directory" >> "$GITHUB_ENV"
+          fingerprint=$({
+            # The host compiler target differs on Intel and Apple Silicon.
+            # Its version and the iPhone target's SDK must still agree.
+            rustc -vV | sed '/^host: /d'
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            git ls-tree -r HEAD -- android/song-fingerprint scripts/stems/core.rs scripts/stems/guitars.rs \
+              ios/build-fingerprint.sh ios/freetune.xcodeproj/project.pbxproj .cargo rust-toolchain rust-toolchain.toml
+          } | shasum -a 256 | awk '{print $1}')
+          echo "key=ios-rust-static-v1-aarch64-apple-ios-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Cache iPhone Release Rust static library
+        if: ${{ steps.iphone-rust-context.outputs.key != '' && !inputs.cold_archive }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FREETUNE_RUST_ARCHIVE_DIR }}/libfreetune_song_fingerprint.a
+          key: ${{ steps.iphone-rust-context.outputs.key }}
+      - name: Restore compatible Xcode and Rust build products
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
+        id: native-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.IOS_DERIVED_DATA }}
+          key: ${{ steps.native-context.outputs.build-cache-prefix }}-${{ steps.native-context.outputs.native-sources }}
+          restore-keys: |
+            ${{ steps.native-context.outputs.build-cache-prefix }}-
+      - name: Start preparing iPhone Release Rust and audio assets
+        if: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref }}
+        env:
+          PREFETCH_STEM_ASSETS: ${{ steps.ios-stem-cache.outputs.cache-hit != 'true' }}
+          HAS_NATIVE_BUILD_CACHE: ${{ steps.native-build-cache.outputs.cache-matched-key != '' }}
+        run: |
+          set -euo pipefail
+          stem_prefetch_result=''
+          stem_prefetch_pid=''
+          if [ "$PREFETCH_STEM_ASSETS" = 'true' ]; then
+            stem_prefetch_result="$RUNNER_TEMP/ios-stems-prefetch.result"
+            (
+              echo "iPhone audio preparation started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              result=failed
+              if nice -n 10 python3 ios/build-stems.py --prepare-iphone-assets; then
+                result=ready
+              fi
+              echo "iPhone audio preparation finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              printf '%s\n' "$result" > "$stem_prefetch_result"
+            ) < /dev/null > "$RUNNER_TEMP/ios-stems-prefetch.log" 2>&1 &
+            stem_prefetch_pid=$!
+          fi
+          rust_prebuild_dir=''
+          rust_prebuild_pid=''
+          deployment_target=''
+          if [ -n "${FREETUNE_RUST_ARCHIVE_DIR:-}" ]; then
+            deployment_target=$(bundle exec ruby -rxcodeproj -e '
+              target = Xcodeproj::Project.open("ios/freetune.xcodeproj").targets.find { |entry| entry.name == "freetune" }
+              puts target.build_configurations.find { |entry| entry.name == "Release" }.build_settings["IPHONEOS_DEPLOYMENT_TARGET"]
+            ') || deployment_target=''
+            if [ "$HAS_NATIVE_BUILD_CACHE" != 'true' ] &&
+               [[ "$deployment_target" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] &&
+               [ ! -s "$FREETUNE_RUST_ARCHIVE_DIR/libfreetune_song_fingerprint.a" ]; then
+              sdk_root=$(xcrun --sdk iphoneos --show-sdk-path)
+              rust_prebuild_dir=$(mktemp -d "$RUNNER_TEMP/ios-rust-prebuild.XXXXXX")
+              (
+                export CONFIGURATION=Release PLATFORM_NAME=iphoneos ARCHS=arm64
+                export SDKROOT="$sdk_root"
+                export IPHONEOS_DEPLOYMENT_TARGET="$deployment_target" FREETUNE_RUST_MIN_IOS="$deployment_target"
+                export PROJECT_DIR="$GITHUB_WORKSPACE/ios" FREETUNE_RUST_PREBUILD_ONLY=1
+                export CARGO_TARGET_DIR="$rust_prebuild_dir/cargo"
+                export FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings"
+                echo "Rust background build started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                result=failed
+                if CARGO_BUILD_JOBS=2 nice -n 5 /bin/bash "$PROJECT_DIR/build-fingerprint.sh"; then
+                  result=ready
+                fi
+                echo "Rust background build finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                printf '%s\n' "$result" > "$rust_prebuild_dir/result"
+              ) < /dev/null > "$RUNNER_TEMP/ios-rust-prebuild.log" 2>&1 &
+              rust_prebuild_pid=$!
+            fi
+          fi
+          {
+            echo "FREETUNE_STEM_PREFETCH_RESULT=$stem_prefetch_result"
+            echo "FREETUNE_STEM_PREFETCH_PID=$stem_prefetch_pid"
+            echo "FREETUNE_RUST_PREBUILD_DIR=$rust_prebuild_dir"
+            echo "FREETUNE_RUST_PREBUILD_PID=$rust_prebuild_pid"
+            echo "FREETUNE_RUST_MIN_IOS=$deployment_target"
+          } >> "$GITHUB_ENV"
+      - run: npm ci --prefer-offline
+      - name: Identify CocoaPods cache inputs
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        id: pods-context
+        env:
+          PODS_INPUTS: ${{ hashFiles('Gemfile', 'Gemfile.lock', 'package.json', 'package-lock.json', '.npmrc', 'ios/Podfile', 'ios/Podfile.lock', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'rnrepo.config.json', 'ios/prepare-prebuilt-pods.py', 'patches/**') }}
+        run: |
+          set -euo pipefail
+          tools=$({
+            sw_vers -productVersion
+            sw_vers -buildVersion
+            xcodebuild -version
+            node --version
+            npm --version
+            ruby --version
+            bundle --version
+            printf '%s\n' "$GITHUB_WORKSPACE" "${USE_FRAMEWORKS:-}" "$FREETUNE_IOS_PREBUILTS"
+          } | shasum -a 256 | awk '{print $1}')
+          echo "key=ios-pods-v2-$RUNNER_ARCH-$tools-$PODS_INPUTS" >> "$GITHUB_OUTPUT"
       # Skia's pod prepare copies 64 framework files outside Pods. A cached
       # installation skips that preparation, so restore both after npm ci.
       - name: Cache exact native dependencies
@@ -134,16 +328,20 @@ jobs:
           path: |
             ios/Pods
             node_modules/@shopify/react-native-skia/libs
-          key: ios-pods-${{ steps.native-context.outputs.key }}
-      - name: Restore compatible Xcode and Rust build products
-        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
-        id: native-build-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.IOS_DERIVED_DATA }}
-          key: ios-build-${{ steps.native-context.outputs.key }}-${{ github.sha }}
-          restore-keys: |
-            ios-build-${{ steps.native-context.outputs.key }}-
+          key: ${{ steps.pods-context.outputs.key }}
+      - name: Configure native artifact download client
+        run: |
+          set -euo pipefail
+          # The public artifact proxy rejects the default curl client with 403.
+          # RN treats that as missing prebuilts and changes the locked pod graph.
+          # Identify this client while retaining the canonical URLs and versions.
+          config="$RUNNER_TEMP/freetune-curl"
+          mkdir -p "$config"
+          printf '%s\n' 'user-agent = "FreeTune-native-build/1.0 (+https://github.com/Pro100Dimka/guitar-chords-app)"' > "$config/.curlrc"
+          echo "CURL_HOME=$config" >> "$GITHUB_ENV"
+      - name: Prepare pinned iOS XCFrameworks
+        if: ${{ env.FREETUNE_IOS_PREBUILTS == '1' }}
+        run: python3 ios/prepare-prebuilt-pods.py
       - name: Install native dependencies
         env:
           REFRESH_LOCK: ${{ inputs.refresh_lock }}
@@ -183,8 +381,18 @@ jobs:
           fi
       - name: Verify incremental cache safety rules
         run: python3 scripts/test-ios-build-cache.py
+      # Archive can regenerate its intermediates even when DerivedData was restored.
+      # Keep content-addressed compiler results outside that directory.
+      - name: Restore Xcode archive compilation cache
+        if: ${{ inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
+        id: archive-compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.IOS_COMPILATION_CACHE }}
+          key: ios-archive-compiler-v2-${{ steps.native-context.outputs.xcode-toolchain }}-${{ steps.native-context.outputs.archive-inputs }}
+          restore-keys: ios-archive-compiler-v2-${{ steps.native-context.outputs.xcode-toolchain }}-
       - name: Restore timestamps only for identical native inputs
-        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
         run: |
           if ! python3 scripts/ios-build-cache.py restore \
             --workspace "$GITHUB_WORKSPACE" \
@@ -210,14 +418,39 @@ jobs:
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
         env:
-          METRO_HOST: ${{ inputs.metro_host }}
+          FREETUNE_REQUIRE_PARALLEL_METRO: ${{ inputs.cold_archive && !inputs.device_debug && !inputs.prepare_native_base && '1' || '0' }}
+          PREPARE_NATIVE_BASE: ${{ inputs.prepare_native_base && 'true' || 'false' }}
         run: |
           set -euo pipefail
           configuration=Release
           extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune)
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
-            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
+            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
+          fi
+          if [ "$PREPARE_NATIVE_BASE" = 'true' ]; then
+            extra_settings+=(SKIP_BUNDLING=1)
+          fi
+          stem_prefetch_result="${FREETUNE_STEM_PREFETCH_RESULT:-}"
+          stem_prefetch_pid="${FREETUNE_STEM_PREFETCH_PID:-}"
+          rust_prebuild_dir="${FREETUNE_RUST_PREBUILD_DIR:-}"
+          rust_prebuild_pid="${FREETUNE_RUST_PREBUILD_PID:-}"
+          deployment_target="${FREETUNE_RUST_MIN_IOS:-}"
+          metro_bundle_dir=''
+          metro_bundle_pid=''
+          if [ "$configuration" = Release ] && [ "$PREPARE_NATIVE_BASE" != 'true' ]; then
+            metro_bundle_dir=$(mktemp -d "$RUNNER_TEMP/freetune-metro.XXXXXX")
+            (
+              echo "Release Metro/Hermes preparation started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              if REACT_NATIVE_PATH="$GITHUB_WORKSPACE/node_modules/react-native" \
+                 FREETUNE_METRO_BUNDLE_DIR="$metro_bundle_dir" \
+                 nice -n 5 /bin/bash ios/bundle-react-native.sh --prepare; then
+                echo "Release Metro/Hermes preparation finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              else
+                touch "$metro_bundle_dir/failed"
+              fi
+            ) < /dev/null > "$RUNNER_TEMP/ios-metro-bundle.log" 2>&1 &
+            metro_bundle_pid=$!
           fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
@@ -226,85 +459,67 @@ jobs:
             -archivePath "$RUNNER_TEMP/FreeTune.xcarchive" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+            COMPILATION_CACHE_CAS_PATH="$IOS_COMPILATION_CACHE" \
+            CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint" \
+            FREETUNE_RUST_ARCHIVE_DIR="${FREETUNE_RUST_ARCHIVE_DIR:-}" \
+            FREETUNE_RUST_MIN_IOS="$deployment_target" \
+            FREETUNE_RUST_PREBUILD_DIR="$rust_prebuild_dir" \
+            FREETUNE_RUST_PREBUILD_PID="$rust_prebuild_pid" \
+            FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
+            FREETUNE_STEM_PREFETCH_RESULT="$stem_prefetch_result" \
+            FREETUNE_STEM_PREFETCH_PID="$stem_prefetch_pid" \
+            FREETUNE_METRO_BUNDLE_DIR="$metro_bundle_dir" \
+            FREETUNE_METRO_BUNDLE_PID="$metro_bundle_pid" \
+            FREETUNE_REQUIRE_PARALLEL_METRO="$FREETUNE_REQUIRE_PARALLEL_METRO" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
+              if [ -n "$metro_bundle_pid" ]; then tail -n 30 "$RUNNER_TEMP/ios-metro-bundle.log"; fi
               exit 1
             }
-          app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
-          test -d "$app"
-          if [ '${{ inputs.device_debug }}' != 'true' ]; then test -s "$app/main.jsbundle"; fi
-          test -s "$app/PrivacyInfo.xcprivacy"
-          test -s "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM/Contents/Resources/DWARF/freetune"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
-          expected_bundle=com.freetune
-          if [ '${{ inputs.device_debug }}' = 'true' ]; then expected_bundle=com.freetune.dev; fi
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "$expected_bundle"
-          if [ '${{ inputs.device_debug }}' = 'true' ]; then
-            python3 - "$app/Info.plist" <<'PY'
-          import os, plistlib, re, sys
-          from pathlib import Path
-          path = Path(sys.argv[1])
-          host = os.environ['METRO_HOST']
-          assert re.fullmatch(r'[A-Za-z0-9.-]+:[0-9]{1,5}', host), 'Supply Metro host:port'
-          assert 1 <= int(host.rsplit(':', 1)[1]) <= 65535
-          info = plistlib.loads(path.read_bytes())
-          info['CFBundleDisplayName'] = 'FreeTune Dev'
-          info['FreeTuneMetroHost'] = host
-          info['NSLocalNetworkUsageDescription'] = 'Connect to your computer to preview FreeTune changes during development.'
-          info['NSAppTransportSecurity']['NSAllowsArbitraryLoads'] = True
-          path.write_bytes(plistlib.dumps(info))
-          PY
+          if [ -n "$metro_bundle_pid" ]; then
+            wait "$metro_bundle_pid"
+            tail -n 12 "$RUNNER_TEMP/ios-metro-bundle.log"
+            case "$metro_bundle_dir" in
+              "$RUNNER_TEMP"/freetune-metro.*) rm -rf "$metro_bundle_dir" ;;
+            esac
           fi
-          xcrun lipo "$app/freetune" -verify_arch arm64
-          xcrun vtool -show-build "$app/freetune" | tee "$RUNNER_TEMP/ios-device-platform.txt"
-          grep -Eq 'platform IOS$' "$RUNNER_TEMP/ios-device-platform.txt"
-          {
-            echo "source=$(git rev-parse HEAD)"
-            echo 'signing=unsigned; distribution export and validation required'
-            xcodebuild -version
-            xcrun --sdk iphoneos --show-sdk-version
-            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
-            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist"
-            xcrun dwarfdump --uuid "$app/freetune"
-            xcrun dwarfdump --uuid "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM"
-          } > "$RUNNER_TEMP/ios-release-manifest.txt"
-          ditto -c -k --keepParent "$RUNNER_TEMP/FreeTune.xcarchive" "$RUNNER_TEMP/FreeTune-unsigned-archive.zip"
-          unzip -t "$RUNNER_TEMP/FreeTune-unsigned-archive.zip" | tail -n 1
-          shasum -a 256 "$RUNNER_TEMP/FreeTune-unsigned-archive.zip"
-          mkdir -p "$RUNNER_TEMP/iphone-package/Payload"
-          ditto "$app" "$RUNNER_TEMP/iphone-package/Payload/freetune.app"
-          cd "$RUNNER_TEMP/iphone-package"
-          ditto -c -k --keepParent Payload "$RUNNER_TEMP/FreeTune-unsigned-device.ipa"
-          unzip -t "$RUNNER_TEMP/FreeTune-unsigned-device.ipa" | tail -n 1
-          shasum -a 256 "$RUNNER_TEMP/FreeTune-unsigned-device.ipa"
+          if [ "$FREETUNE_REQUIRE_PARALLEL_METRO" = 1 ]; then
+            grep -Fq 'Using the Release Metro/Hermes bundle prepared in parallel.' "$RUNNER_TEMP/ios-application-build.log"
+          fi
+          if [ -n "$rust_prebuild_pid" ]; then
+            while [ ! -s "$rust_prebuild_dir/result" ] && kill -0 "$rust_prebuild_pid" 2>/dev/null; do sleep 1; done
+            tail -n 24 "$RUNNER_TEMP/ios-rust-prebuild.log"
+            case "$rust_prebuild_dir" in
+              "$RUNNER_TEMP"/ios-rust-prebuild.*) rm -rf "$rust_prebuild_dir" ;;
+            esac
+          fi
+          if [ -n "$stem_prefetch_pid" ]; then
+            while [ ! -s "$stem_prefetch_result" ] && kill -0 "$stem_prefetch_pid" 2>/dev/null; do sleep 1; done
+            tail -n 16 "$RUNNER_TEMP/ios-stems-prefetch.log"
+            rm -f "$stem_prefetch_result"
+          fi
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
-      - name: Verify release excludes song recognition
+      - name: Validate and package unsigned iPhone archive and IPA
+        if: ${{ inputs.device_ipa }}
+        env:
+          DEVICE_DEBUG: ${{ inputs.device_debug }}
+          METRO_HOST: ${{ inputs.metro_host }}
+          FREETUNE_PREPARE_NATIVE_BASE: ${{ inputs.prepare_native_base }}
+        run: bash ios/package-iphone.sh
+      - name: Verify in-app song recognition is packaged
         run: |
-          set -euo pipefail
+          set -eu
           if [ '${{ inputs.device_ipa }}' = 'true' ]; then
             app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           else
             app="$IOS_DERIVED_DATA/Build/Products/Debug-iphonesimulator/freetune.app"
           fi
-          test -s "$app/notation-symbols.LICENSE.txt"
-          test ! -e "$app/PlugIns/PlaybackBroadcast.appex"
-          test ! -e "$app/PlugIns/RecognitionControl.appex"
-          python3 - "$app" <<'PY'
-          import plistlib, sys
-          from pathlib import Path
-          app = Path(sys.argv[1])
-          info = plistlib.loads((app / 'Info.plist').read_bytes())
-          assert not info.get('CFBundleURLTypes')
-          assert not info.get('NSSupportsLiveActivities')
-          assert not info.get('UIBackgroundModes')
-          binary = (app / info['CFBundleExecutable']).read_bytes()
-          assert b'amp.shazam.com' not in binary
-          assert b'SongRecognition' not in binary
-          PY
+          python3 scripts/verify-ios-app.py "$app"
       - name: Record native input identity and cache footprint
-        if: ${{ success() && !inputs.refresh_lock }}
+        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive && steps.native-build-cache.outputs.cache-hit != 'true' }}
         id: input-snapshot
         run: |
           if python3 scripts/ios-build-cache.py save \
@@ -317,15 +532,32 @@ jobs:
           fi
           du -sh "$IOS_DERIVED_DATA" ios/Pods "$HOME/.cargo/registry" | tee "$RUNNER_TEMP/ios-cache-sizes.txt"
       - name: Save verified Xcode and Rust build products
-        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.IOS_DERIVED_DATA }}
           key: ${{ steps.native-build-cache.outputs.cache-primary-key }}
+      - name: Save Xcode archive compilation cache
+        if: ${{ success() && inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive && steps.archive-compiler-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.IOS_COMPILATION_CACHE }}
+          key: ${{ steps.archive-compiler-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
-        if: ${{ success() && inputs.device_ipa }}
+        if: ${{ success() && inputs.prepare_native_base }}
+        with:
+          name: freetune-ios-native-base
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/FreeTune-native-base.zip
+            ${{ runner.temp }}/ios-native-base.json
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && inputs.device_ipa && !inputs.prepare_native_base }}
         with:
           name: freetune-unsigned-iphone
+          compression-level: 0
           path: |
             ${{ runner.temp }}/FreeTune-unsigned-device.ipa
             ${{ runner.temp }}/FreeTune-unsigned-archive.zip
@@ -342,4 +574,109 @@ jobs:
             ${{ runner.temp }}/ios-application-build.log
             ${{ runner.temp }}/ios-cache-context.txt
             ${{ runner.temp }}/ios-cache-sizes.txt
+            ${{ runner.temp }}/ios-rust-prebuild.log
+            ${{ runner.temp }}/ios-stems-prefetch.log
+            ${{ runner.temp }}/ios-metro-bundle.log
+            ${{ runner.temp }}/ios-cargo-timings/*.html
+          retention-days: 7
+  ios-fast-release:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.native_base_run != '' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')) }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - name: Verify native base run
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_BASE_RUN: ${{ inputs.native_base_run }}
+          VALID_FAST_MODE: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.dev_intel && !inputs.refresh_lock && !inputs.source_ref && !inputs.prepare_native_base && !inputs.cold_archive }}
+        run: |
+          set -euo pipefail
+          if [ "$VALID_FAST_MODE" != 'true' ] || [ "$(uname -m)" != arm64 ] ||
+             ! [[ "$NATIVE_BASE_RUN" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Fast Release requires Apple Silicon, device_ipa and a valid native base run ID.'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_BASE_RUN" | python3 -c '
+          import json, os, re, sys
+          run = json.load(sys.stdin)
+          valid = (
+              run["event"] == "workflow_dispatch" and run["conclusion"] == "success"
+              and run["path"] == ".github/workflows/ios-application.yml"
+              and run["display_title"] == "Prepare iPhone native base"
+              and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+              and run["head_branch"] == os.environ["GITHUB_REF_NAME"]
+              and re.fullmatch("[0-9a-f]{40}", run["head_sha"])
+          )
+          if not valid:
+              sys.exit("Use a successful native base from the same branch and workflow.")
+          print("commit=" + run["head_sha"])
+          ' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Restore native archive and build current Metro bundle
+        env:
+          ARCHIVE_READ_TOKEN: ${{ github.token }}
+          NATIVE_BASE_RUN: ${{ inputs.native_base_run }}
+          NATIVE_BASE_COMMIT: ${{ steps.base.outputs.commit }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/freetune-native-base"
+          bundle="$RUNNER_TEMP/freetune-metro"
+          GH_TOKEN="$ARCHIVE_READ_TOKEN" gh run download "$NATIVE_BASE_RUN" \
+            --repo "$GITHUB_REPOSITORY" --name freetune-ios-native-base --dir "$base" &
+          download_pid=$!
+          unset ARCHIVE_READ_TOKEN
+          npm ci --prefer-offline
+          wait "$download_pid"
+          python3 scripts/ios-native-base.py verify "$base/FreeTune-native-base.zip" \
+            "$base/ios-native-base.json" --source "$NATIVE_BASE_COMMIT"
+          mkdir -p ios/Pods
+          export REACT_NATIVE_PATH="$GITHUB_WORKSPACE/node_modules/react-native"
+          export HERMES_CLI_PATH="$(dirname "$(node -p 'require.resolve("hermes-compiler")')")/hermesc/osx-bin/hermesc"
+          export FREETUNE_METRO_BUNDLE_DIR="$bundle"
+          bash ios/bundle-react-native.sh --prepare > "$RUNNER_TEMP/ios-metro-bundle.log" 2>&1 &
+          metro_pid=$!
+          ditto -x -k "$base/FreeTune-native-base.zip" "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
+          test -d "$app"
+          test ! -e "$app/_CodeSignature"
+          test ! -e "$app/main.jsbundle"
+          if ! wait "$metro_pid"; then
+            tail -n 40 "$RUNNER_TEMP/ios-metro-bundle.log"
+            exit 1
+          fi
+          test -s "$bundle/resources/main.jsbundle"
+          ditto "$bundle/resources" "$app"
+          python3 scripts/verify-ios-app.py "$app"
+      - name: Validate and package unsigned iPhone archive and IPA
+        run: bash ios/package-iphone.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freetune-unsigned-iphone
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/FreeTune-unsigned-device.ipa
+            ${{ runner.temp }}/FreeTune-unsigned-archive.zip
+            ${{ runner.temp }}/ios-release-manifest.txt
+            ${{ runner.temp }}/ios-device-platform.txt
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-application-proof
+          path: ${{ runner.temp }}/ios-metro-bundle.log
           retention-days: 7

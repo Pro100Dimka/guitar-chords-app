@@ -1,9 +1,11 @@
+import { barAt, barStart, scoreBars } from "../../components/score-grid";
 import { dottedNoteEnd } from "./tablature-editor";
 import {
   tabBarTicks,
   tabBeatTicks,
   tabEventOffset,
   tabNoteDuration,
+  tabNotesByString,
   tabTickEnd,
   tablatureLength,
   type TabNote,
@@ -13,19 +15,31 @@ import {
 
 export type StaffRow = { bar: number; start: number; end: number };
 
-const staffNotesByString = new WeakMap<Tablature["notes"], TabNote[][]>();
-type EmptyPositions = NonNullable<Tablature["emptyPositions"]>;
-const orderedEmptyPositions = new WeakMap<EmptyPositions, EmptyPositions>();
+function sameEventPositions<T extends { tick: number }>(
+  left: readonly T[] | undefined,
+  right: readonly T[] | undefined,
+  release?: (event: T) => number | undefined
+) {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((event, index) => {
+    const next = right[index];
+    return (
+      event === next ||
+      (event.tick === next.tick && release?.(event) === release?.(next))
+    );
+  });
+}
 
-export function sortedEmptyPositions(entries?: EmptyPositions): EmptyPositions {
-  if (!entries?.length) return [];
-  let ordered = orderedEmptyPositions.get(entries);
-  if (!ordered) {
-    ordered = [...entries].sort((a, b) => a.tick - b.tick);
-    orderedEmptyPositions.set(entries, ordered);
-    orderedEmptyPositions.set(ordered, ordered);
-  }
-  return ordered;
+export function sameStaffRowInputs(left: Tablature, right: Tablature) {
+  return (
+    tabBarTicks(left) === tabBarTicks(right) &&
+    left.grid === right.grid &&
+    left.keySignature?.fifths === right.keySignature?.fifths &&
+    sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
+    sameEventPositions(left.rests, right.rests) &&
+    sameEventPositions(left.emptyPositions, right.emptyPositions)
+  );
 }
 
 export function staffNotes(
@@ -36,14 +50,8 @@ export function staffNotes(
   const first = tabEventOffset(notes, start);
   const visible = notes.slice(first, tabEventOffset(notes, end));
   if (first === 0) return visible;
-  let strings = staffNotesByString.get(notes);
-  if (!strings) {
-    strings = Array.from({ length: 6 }, () => []);
-    for (const note of notes) strings[note.string].push(note);
-    staffNotesByString.set(notes, strings);
-  }
   const carried: TabNote[] = [];
-  for (const string of strings) {
+  for (const string of tabNotesByString(notes)) {
     const note = string[tabEventOffset(string, start) - 1];
     if (note && tabTickEnd(note.tick, tabNoteDuration(note)) > start)
       carried.push(note);
@@ -66,23 +74,6 @@ export function staffRests(
   return rests.slice(first, tabEventOffset(rests, end));
 }
 
-function upperBound(
-  count: number,
-  valueAt: (index: number) => number,
-  target: number
-) {
-  let low = 0;
-  let high = count;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (valueAt(middle) <= target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-/** Regular grid positions are implicit. Only off-grid event ticks and the bars
- * that start new rows need storage, even at the score's 1/960-tick resolution. */
 export function indexStaffRows(
   tab: Tablature,
   width: number,
@@ -90,15 +81,15 @@ export function indexStaffRows(
   length = tablatureLength(tab)
 ) {
   const step = Math.max(1, Math.round(grid * 960));
-  const barSize = tabBarTicks(tab) * 960;
-  const bars = (length * 960) / barSize;
-  const capacity = Math.max(6, Math.floor((width - 64) / 22));
+  const bars = scoreBars(tab, length);
+  const gutter = 64 + 7 * Math.abs(tab.keySignature?.fifths ?? 0);
+  const capacity = Math.max(1, Math.floor((width - gutter) / 22));
   const extraByBar = new Map<number, Set<number>>();
   const add = ({ tick }: { tick: number }) => {
     const units = Math.round(tick * 960);
-    const offset = units % barSize;
+    const bar = barAt(tab, units / 960);
+    const offset = units - barStart(tab, bar) * 960;
     if (offset % step === 0) return;
-    const bar = Math.floor(units / barSize);
     let ticks = extraByBar.get(bar);
     if (!ticks) {
       ticks = new Set();
@@ -113,77 +104,42 @@ export function indexStaffRows(
   });
   tab.rests?.forEach(add);
   tab.emptyPositions?.forEach(add);
-  const groups: { bar: number; first: number; extra: number[] }[] = [];
-  let count = 0;
+  const rows: StaffRow[] = [];
+  const rowForBar: number[] = [];
   let remaining = 0;
   for (let bar = 0; bar < bars; bar++) {
-    const extra = extraByBar.get(bar);
-    const columns = Math.ceil(barSize / step) + (extra?.size ?? 0);
-    if (columns <= remaining) {
+    const start = barStart(tab, bar);
+    const end = barStart(tab, bar + 1);
+    const columns =
+      Math.ceil(((end - start) * 960) / step) +
+      (extraByBar.get(bar)?.size ?? 0);
+    if (
+      tab.grid &&
+      bar &&
+      (tab.grid[bar]?.denominator !== tab.grid[bar - 1]?.denominator ||
+        tab.grid[bar]?.numerator !== tab.grid[bar - 1]?.numerator)
+    )
+      remaining = 0;
+    if (rows.length && columns <= remaining) {
+      rows[rows.length - 1].end = end;
       remaining -= columns;
-      continue;
+    } else {
+      // A dense measure gets a full row. The staff fits its columns to the paper.
+      rows.push({ bar, start, end });
+      remaining = Math.max(0, capacity - columns);
     }
-    groups.push({
-      bar,
-      first: count,
-      extra: extra ? [...extra].sort((a, b) => a - b) : []
-    });
-    const added = Math.ceil(columns / capacity);
-    remaining = added * capacity - columns;
-    count += added;
+    rowForBar[bar] = rows.length - 1;
   }
-  // VirtualizedList reads the same visible row for measurement, keys and render.
-  const recent = new Map<number, StaffRow>();
-  const get = (index: number): StaffRow => {
-    const cached = recent.get(index);
-    if (cached) return cached;
-    const groupIndex =
-      upperBound(groups.length, (i) => groups[i].first, index) - 1;
-    const { bar, first, extra } = groups[groupIndex];
-    const next = groups[groupIndex + 1];
-    const tickAtColumn = (column: number) => {
-      // Each extra follows all preceding regular columns and earlier extras.
-      const rank = (i: number) => Math.ceil(extra[i] / step) + i;
-      const after = upperBound(extra.length, rank, column);
-      const offset =
-        after && rank(after - 1) === column
-          ? extra[after - 1]
-          : (column - after) * step;
-      return (bar * barSize + offset) / 960;
-    };
-    const column = (index - first) * capacity;
-    const row = {
-      bar,
-      start: tickAtColumn(column),
-      end:
-        index + 1 === (next?.first ?? count)
-          ? ((next?.bar ?? bars) * barSize) / 960
-          : tickAtColumn(column + capacity)
-    };
-    if (recent.size >= 64) recent.delete(recent.keys().next().value!);
-    recent.set(index, row);
-    return row;
+  return {
+    count: rows.length,
+    get: (index: number) => rows[index],
+    atTick: (tick: number) => {
+      if (!Number.isFinite(tick) || tick < 0 || tick >= length) return -1;
+      const units = tick * 960;
+      const nearest = Math.round(units);
+      const position =
+        Math.abs(units - nearest) < 0.000001 ? nearest / 960 : tick;
+      return rowForBar[barAt(tab, position)] ?? -1;
+    }
   };
-  const atTick = (tick: number) => {
-    if (tick < 0 || tick >= length || !Number.isFinite(tick)) return -1;
-    // A stored musical tick can land a few ulps below its integral subdivision.
-    const raw = tick * 960;
-    const nearest = Math.round(raw);
-    const units = Math.abs(raw - nearest) < 0.000001 ? nearest : raw;
-    const bar = Math.floor(units / barSize);
-    const groupIndex = upperBound(groups.length, (i) => groups[i].bar, bar) - 1;
-    const group = groups[groupIndex];
-    if (bar !== group.bar) return (groups[groupIndex + 1]?.first ?? count) - 1;
-    const offset = units - bar * barSize;
-    const priorExtras = upperBound(
-      group.extra.length,
-      (i) => group.extra[i],
-      offset
-    );
-    return (
-      group.first +
-      Math.floor((Math.floor(offset / step) + priorExtras) / capacity)
-    );
-  };
-  return { count, get, atTick };
 }

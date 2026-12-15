@@ -1,0 +1,315 @@
+"""Preconditioning for 44.1 kHz stereo guitar estimates."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import os
+import sys
+
+import numpy as np
+
+
+def ordered_blocks(func, starts, workers=6):
+    """Bound memory and apply overlapping corrections in their original order."""
+    width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(workers, os.cpu_count() or 1)
+    pending = deque()
+    with ThreadPoolExecutor(width) as pool:
+        for start in starts:
+            pending.append(pool.submit(func, start))
+            if len(pending) >= width+1:
+                yield pending.popleft().result()
+        for job in pending:
+            yield job.result()
+
+
+def echo(x, fixed=None):
+    # Require a recurring sharp cepstral peak, not just repeating notes.
+    n = 131072 if fixed is not None and fixed >= 22050 else 65536
+    peaks = []
+    # The second peak must be measured even on the shortest recordings
+    # that have four complete first-lag observations.
+    hop = min(n//2, max(n//4, (len(x)-n)//3)) if n > 65536 else n
+    for i in range(0, len(x)-n+1, hop):
+        a = x[i:i+n]
+        if abs(a).max() < .001:
+            continue
+        mag = abs(np.fft.rfft(a.T))
+        cep = np.fft.irfft(np.log(np.maximum(mag, mag.max()*1e-6)))
+        if fixed is not None:
+            peaks.append(cep[:, fixed].mean())
+        else:
+            peaks.append(cep[:, 1764:22051].mean(0))
+    if len(peaks) < 4:
+        return 0, 0.
+    peaks = np.asarray(peaks)
+    if fixed is not None:
+        return fixed, 2*float(np.median(peaks))/(1-fixed/n)
+    median = np.median(peaks, axis=0)
+    k = int(np.argmax(abs(median)))
+    lag = k + 1764
+    gain = 2 * float(median[k]) / (1 - lag/n)
+    if np.mean(peaks[:, k]*np.sign(gain) > .025) < .75:
+        return 0, 0.
+    return lag, gain
+
+
+def leakage(x, ref, local=None):
+    # A direct copy has a stable signed gain in reference-dominated bins.
+    estimates = []
+    window = np.hanning(4096).astype("f")
+    for i in range(0, len(x)-4095, 22050):
+        r = np.fft.rfft(ref[i:i+4096].T * window)[:, 8:650]
+        if abs(r).max() < .3:
+            continue
+        g = np.fft.rfft(x[i:i+4096].T * window)[:, 8:650]
+        mask = abs(r) > .1*abs(r).max()
+        if mask.sum() >= 8:
+            ratio = g[mask]/r[mask]
+            value = float(np.median(ratio.real))
+            estimates.append(value)
+            if local is not None and .025 <= value <= .35:
+                if np.median(abs(ratio-value)) < .32*value:
+                    local.append((i, value))
+    if len(estimates) < 8:
+        return 0., 0.
+    v = np.asarray(estimates)
+    gain = float(np.median(v))
+    return gain, float(np.mean(abs(v-gain) < abs(gain)*.4))
+
+
+def flux(x, stereo=False):
+    if x.ndim != 2 or x.shape[1] not in (1, 2):
+        raise ValueError("Expected mono or stereo frames")
+    window = np.hanning(1024).astype("f")
+    chunks = []
+    for i in range(0, len(x)-1023, 131072):
+        a = x[i:i+131072]
+        a = a[:len(a)//1024*1024].reshape(-1, 1024, x.shape[1])
+        mag = abs(np.fft.rfft(a*window[None, :, None], axis=1))[:, 4:240]
+        chunks.append(mag if stereo else mag.mean(2))
+    return np.maximum(np.diff(np.concatenate(chunks), axis=0), 0).sum(1)
+
+
+def safe(x, y, interference):
+    a, b = flux(x), flux(y)
+    hot = a > max(np.quantile(a, .97), .01)
+    # Exclude peaks explained by the predicted interference itself.
+    hot &= flux(interference) < .3*a
+    near = np.maximum.reduce([b, np.r_[0, b[:-1]], np.r_[b[1:], 0]])
+    return (abs(y).max() < 1 and hot.any() and np.all(near[hot] >= .8*a[hot])
+            and np.mean(y*y) > .2*np.mean(x*x))
+
+
+def local_copy(x, ref, local):
+    """Require four consecutive half-second observations of the same copy."""
+    if len(local) < 4:
+        return x
+    envelope = np.zeros(len(x), 'f')
+    for k in range(len(local)-3):
+        group = local[k:k+4]
+        start, end = group[0][0], group[-1][0]+4096
+        if end-start != 3*22050+4096:
+            continue
+        values = [v for _, v in group]
+        if max(values) > 1.25*min(values):
+            continue
+        ramp = np.minimum(1, np.minimum(np.arange(end-start), np.arange(end-start)[::-1])/4096)
+        envelope[start:end] = np.maximum(envelope[start:end], min(values)*ramp)
+    if not envelope.any():
+        return x
+    component = envelope[:, None]*ref
+    candidate = x-component
+    if abs(np.sum(candidate*component)) < .35*abs(np.sum(x*component)) and safe(x, candidate, component):
+        return candidate
+    return x
+
+
+def spectral_copy(x, ref, row, bass=False):
+    """Suppress short, frequency-dependent copies confirmed in both channels."""
+    # Resolve neighboring low partials without subtracting the entire
+    # guitar low end. Keep shorter windows for percussion and vocals.
+    size = 8192 if bass else 2048
+    hop = size//2
+    band = slice(5, 210) if bass else slice(2, 420)
+    window = np.sqrt(np.hanning(size+1)[:-1]).astype('f')
+    result = x
+    affected = 0
+
+    def process(start):
+        count = min(96, (len(x)-start+hop-1)//hop)
+        left, right = start-2*hop, start+(count+3)*hop
+
+        def fft(y):
+            block = y[max(0, left):right]
+            if left < 0 or right > len(x):
+                block = np.pad(block, ((max(0, -left), max(0, right-len(x))), (0, 0)))
+            frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
+            return np.fft.rfft(frames*window, axis=-1)
+
+        def smooth(a):
+            # Five frames, three neighboring frequency bins.
+            s = a[:-4]+a[1:-3]+a[2:-2]+a[3:-1]+a[4:]
+            s[:, 1:-1] += .5*(s[:, :-2]+s[:, 2:])
+            return s
+
+        r = fft(ref)[:, :, band]
+        rp = smooth((r.real**2+r.imag**2).sum(1))
+        if rp.max() < .001:
+            return 0, ()
+        g = fft(x)[:, :, band]
+        gp = smooth((g.real**2+g.imag**2).sum(1))
+        dot = smooth((r.real*g.real+r.imag*g.imag).sum(1))
+        gain = dot/(rp+1e-12)
+        coherence = dot/np.sqrt(gp*rp+1e-12)
+        supported = ((gain > .012) & (gain < .38) & (coherence > .86)
+                     & (rp > .0005*rp.max(1, keepdims=True)))
+        # One shared sustained frequency is insufficient evidence.
+        # Require simultaneous support across multiple bands.
+        peaks = supported[:, 1:-1] & (rp[:, 1:-1] > rp[:, :-2]) & (rp[:, 1:-1] >= rp[:, 2:])
+        # Insist on distinct spectral peaks, not two sides of one Hann lobe
+        # straddling a fixed band boundary.
+        span = peaks.shape[1]-1-peaks.argmax(1)-peaks[:, ::-1].argmax(1)
+        rich = peaks.any(1) & (span >= (4 if bass else 6))
+        supported &= rich[:, None]
+        if not supported.any():
+            return 0, ()
+        # Recheck each frame against the prediction. This prevents a
+        # quiet uncorrelated attack being erased by a nearby louder copy.
+        predicted = r[2:-2]*gain[:, None]
+        residual = g[2:-2]-predicted
+        energy = (abs(predicted)**2).sum(1)
+        mismatch = (abs(residual)**2).sum(1)
+        quality = np.clip((coherence-.86)/.13, 0, 1)
+        weight = supported * quality * np.clip(1-mismatch/(energy+1e-12), 0, 1)
+        matches = int(np.count_nonzero(weight > .1))
+        if not weight.any():
+            return 0, ()
+        active = np.flatnonzero(weight.any(1))
+        removed = np.zeros((len(active), 2, size//2+1), 'complex64')
+        removed[:, :, band] = predicted[active]*(.8*weight[active, None])
+        frames = np.fft.irfft(removed, axis=-1)*window
+        return matches, zip((start+active*hop).tolist(), frames)
+
+    starts = range(-hop, len(x), 96*hop)
+    for matches, frames in ordered_blocks(process, starts):
+        affected += matches
+        if not frames:
+            continue
+        if result is x:
+            result = x.copy()
+        for offset, frame in frames:
+            lo, hi = max(0, offset), min(len(x), offset+size)
+            result[lo:hi] -= frame[:, lo-offset:hi-offset].T
+    row["matched_bins"] = affected
+    if result is x or not affected:
+        return x
+    # Leave a local dry margin around overloaded peaks. An existing
+    # clipped sample must not disable subtraction in all other passages.
+    overload = np.flatnonzero((result < -1) | (result > 1-2**-23))
+    if len(overload):
+        for j in np.unique(overload//(2*hop)):
+            lo, hi = max(0, (j-1)*hop), min(len(x), (j+2)*hop)
+            position = np.arange(lo, hi)
+            wet = np.clip(np.maximum(j*hop-position, position-(j+1)*hop)/hop, 0, 1)
+            result[lo:hi] = x[lo:hi]+wet[:, None]*(result[lo:hi]-x[lo:hi])
+    if not np.isfinite(result).all():
+        return x
+    row["spectral_removed"] = True
+    return result
+
+
+def recover(x, ref, mix, expected):
+    """Return only locally corroborated, in-phase energy from the other bus."""
+    size, hop = 4096, 2048
+    window = np.sqrt(np.hanning(size+1)[:-1]).astype("f")
+    correction = np.zeros_like(x)
+    for start in range(-hop, len(x), 32*hop):
+        starts = range(start, min(start+32*hop, len(x)), hop)
+        stop = starts[-1]+size
+
+        def fft(y):
+            block = np.pad(y[max(start, 0):stop], ((max(-start, 0), max(stop-len(x), 0)), (0, 0)))
+            frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
+            return np.fft.rfft(frames*window, axis=-1)
+
+        g, r = fft(x), fft(ref)
+        residual = fft(mix)-g
+        power = np.sum(abs(g)**2, axis=1)
+        gain = np.sum((r*g.conj()).real, axis=1)/(power+1e-12)
+        error = np.sum(abs(r-g*gain[:, None])**2+abs(residual-r)**2, axis=1)
+        confidence = np.clip(1-error/(power*gain**2+1e-12), 0, 1)
+        confidence *= np.clip(2-abs(gain-expected)/(.5*expected), 0, 1)
+        confidence[:, :7] = confidence[:, 650:] = 0
+        frames = np.fft.irfft(r*confidence[:, None], axis=-1)*window
+        for i, frame in zip(starts, frames):
+            lo, hi = max(0, i), min(i+size, len(x))
+            correction[lo:hi] += frame[:, lo-i:hi-i].T
+    return correction
+
+
+def clean(x, references, mix=None, report=None):
+    if report is None:
+        report = {}
+    for label, ref in references:
+        if len(ref) != len(x) or len(x) < 176400:
+            continue
+        local = []
+        gain, stability = leakage(x, ref, local)
+        row = report[label] = dict(gain=gain, stability=stability, removed=False)
+        # A guitar component routed to "other" can be recovered only if
+        # both it and the original confirm the same missing coherent gain.
+        # Do not add the entire other stem (it can contain keys or vocals).
+        if mix is not None and label == "Прочие звуки":
+            lost, confidence = leakage(ref, x)
+            observed, consistency = leakage(mix-x, x)
+            row.update(guitar_copy=lost, original_excess=observed, restored=False)
+            if (.04 <= lost <= .35 and min(confidence, consistency) >= .75
+                    and abs(observed-lost) < .2*lost):
+                correction = recover(x, ref, mix, lost)
+                candidate = x+correction
+                if (abs(leakage(mix-candidate, x)[0]) < .25*lost
+                        and safe(x, candidate, correction)):
+                    x = candidate
+                    row["restored"] = True
+                continue
+        if not (.025 <= gain <= .35 and stability >= .7):
+            if label != "Прочие звуки":
+                candidate = local_copy(x, ref, local)
+                row["local_removed"] = candidate is not x
+                x = candidate if candidate is not x else spectral_copy(x, ref, row, bass=label == "Бас")
+            continue
+        y = x - np.float32(gain)*ref
+        if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
+            print("Leakage", label, round(gain, 3))
+            row["removed"] = True
+            x = y
+    if len(x) < 176400:
+        return x
+    lag, gain = echo(x)
+    report["delay"] = dict(samples=lag, gain=gain, removed=False)
+    if .10 <= abs(gain) <= .65:
+        # The second cepstral coefficient has opposite signs for a single
+        # copy and a feedback train. The wrong inverse creates a new echo
+        # at twice the lag even when the first peak has disappeared.
+        second = echo(x, 2*lag)[1]
+        feedback = second > .15*gain**2
+        # Finite cepstral windows bias the amplitude of long delays. Refine
+        # the inverse filter against the residual at the same physical lag.
+        for step in range(3):
+            y = x.copy()
+            if feedback:
+                y[lag:] -= gain*x[:-lag]
+            else:
+                for i in range(lag, len(x), lag):
+                    block = y[i:i+lag]
+                    block -= gain*y[i-lag:i-lag+len(block)]
+            residual = echo(y, lag)[1]
+            if abs(residual) < .005 or step == 2 or not .10 <= abs(gain+residual) <= .65:
+                break
+            gain += residual
+        residual2 = echo(y, 2*lag)[1]
+        report["delay"].update(feedback=feedback, gain=gain, residual=residual, residual2=residual2)
+        if (abs(residual) < abs(gain)*.15 and abs(residual2) < max(.015, abs(second))
+                and safe(x, y, x-y)):
+            print("Echo", lag, round(gain, 3))
+            report["delay"]["removed"] = True
+            x = y
+    return x

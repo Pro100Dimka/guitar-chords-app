@@ -18,6 +18,9 @@ jest.mock("../src/components/database", () => ({
 let rows: Map<string, string>;
 let autoCommit: boolean;
 let insertStatements: number;
+let insertedKeys: string[];
+let deletedKeys: string[];
+let readPageSizes: number[];
 let commits: Array<{ commit: () => void; fail: () => void }>;
 const draft = (fret = 3): TablatureDraft => ({
   version: 1,
@@ -40,10 +43,13 @@ const tick = async () => {
   for (let index = 0; index < 6; index++) await Promise.resolve();
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   rows = new Map();
   autoCommit = true;
   insertStatements = 0;
+  insertedKeys = [];
+  deletedKeys = [];
+  readPageSizes = [];
   commits = [];
   jest.mocked(db.transaction).mockReset();
   jest.mocked(db.transaction).mockImplementation((body, error, success) => {
@@ -53,21 +59,35 @@ beforeEach(() => {
         let result: Array<{ key: string; value: string; size: number }> = [];
         if (sql.startsWith("SELECT")) {
           result = [...transactionRows.entries()]
-            .filter(([key]) => key.startsWith("tablature-draft:"))
-            .sort(([left], [right]) => left.localeCompare(right))
-            .slice(0, Number(args[2]))
+            .filter(
+              ([key]) =>
+                key.startsWith("tablature-draft:") &&
+                (!sql.includes("key > ?") || key > String(args[2]))
+            )
+            .sort(([left], [right]) => (left < right ? -1 : 1))
+            .slice(0, Number(args.at(-1)))
             .map(([key, value]) => ({
               key,
               value: value.slice(0, Number(args[0])),
               size: value.length
             }));
+          readPageSizes.push(result.length);
         } else if (sql.startsWith("DELETE")) {
-          for (const key of transactionRows.keys())
-            if (key.startsWith("tablature-draft:")) transactionRows.delete(key);
+          const keys = sql.includes("key IN")
+            ? args.map(String)
+            : [...transactionRows.keys()].filter((key) =>
+                key.startsWith("tablature-draft:")
+              );
+          for (const key of keys) {
+            if (transactionRows.delete(key)) deletedKeys.push(key);
+          }
         } else if (sql.startsWith("INSERT")) {
           insertStatements++;
-          for (let index = 0; index < args.length; index += 2)
-            transactionRows.set(String(args[index]), String(args[index + 1]));
+          for (let index = 0; index < args.length; index += 2) {
+            const key = String(args[index]);
+            insertedKeys.push(key);
+            transactionRows.set(key, String(args[index + 1]));
+          }
         }
         callback?.(tx, {
           insertId: 0,
@@ -94,6 +114,8 @@ beforeEach(() => {
       error?.(Object.assign(reason as Error, { code: 1 }));
     }
   });
+  await readTablatureDraft();
+  readPageSizes = [];
 });
 
 test("restores a canonical document and its saved baseline without changing song settings", async () => {
@@ -138,7 +160,7 @@ test("existing legacy song titles do not prevent autosaving musical edits", asyn
   await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
 });
 
-test("a long four-track draft preserves both the edited and saved score", async () => {
+test("a long four-track draft preserves both scores and writes only edited fragments", async () => {
   const part = {
     ...draft().tab,
     notes: Array.from({ length: 4096 }, (_, tick) => ({
@@ -155,8 +177,38 @@ test("a long four-track draft preserves both the edited and saved score", async 
   await writeTablatureDraft(value);
   const chunks = rows.size - 1;
   expect(chunks).toBeGreaterThan(16);
-  expect(insertStatements).toBe(1 + Math.ceil(chunks / 4));
+  expect(insertStatements).toBe(Math.ceil((chunks + 1) / 4));
   await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
+  expect(readPageSizes.length).toBeGreaterThan(1);
+  expect(Math.max(...readPageSizes)).toBeLessThanOrEqual(8);
+  expect(readPageSizes.reduce((count, size) => count + size, 0)).toBe(
+    chunks + 1
+  );
+  const edit = { ...value, tab: { ...tab, tempo: 96 } };
+  insertedKeys = [];
+  deletedKeys = [];
+  await writeTablatureDraft(edit);
+  expect(insertedKeys).toHaveLength(4);
+  expect(deletedKeys).toEqual([]);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(edit));
+
+  autoCommit = false;
+  const undo = writeTablatureDraft(value);
+  const failed = expect(undo).rejects.toThrow("disk full");
+  await tick();
+  commits.shift()!.fail();
+  await failed;
+  autoCommit = true;
+  insertedKeys = [];
+  await writeTablatureDraft(value);
+  expect(insertedKeys).toHaveLength(4);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
+
+  deletedKeys = [];
+  await writeTablatureDraft(draft());
+  expect(deletedKeys).toHaveLength(chunks - 1);
+  expect(rows.size).toBe(2);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(draft()));
 });
 
 test("takes an immutable snapshot before a pending database write", async () => {
@@ -211,17 +263,18 @@ test("a restore waits for an already requested write to commit", async () => {
   await expect(reading).resolves.toEqual(canonical(draft()));
 });
 
-test("a complete large riff and Unicode title survive bounded chunk storage", async () => {
+test("a score at the bar and note limits survives bounded chunk storage", async () => {
   const tab = {
     ...emptyTablature(),
-    barCount: 128,
-    notes: Array.from({ length: 2048 }, (_, index) => ({
+    barCount: 256,
+    notes: Array.from({ length: 8192 }, (_, index) => ({
       string: index % 6,
       fret: index % 25,
-      tick: index * 6,
-      duration: 6
+      tick: index * 3,
+      duration: 3
     }))
   };
+  expect(normalizeTablature(tab)?.notes).toHaveLength(8192);
   const value: TablatureDraft = {
     version: 1,
     tab,

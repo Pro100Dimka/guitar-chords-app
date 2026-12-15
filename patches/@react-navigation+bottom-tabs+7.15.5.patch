@@ -1,0 +1,26 @@
+diff --git a/node_modules/@react-navigation/bottom-tabs/lib/module/views/BottomTabBar.js b/node_modules/@react-navigation/bottom-tabs/lib/module/views/BottomTabBar.js
+index bb2d9c7..bc7b5bb 100644
+--- a/node_modules/@react-navigation/bottom-tabs/lib/module/views/BottomTabBar.js
++++ b/node_modules/@react-navigation/bottom-tabs/lib/module/views/BottomTabBar.js
+@@ -274,7 +274,7 @@ export function BottomTabBar({
+           });
+           if (!focused && !event.defaultPrevented) {
+             navigation.dispatch({
+-              ...CommonActions.navigate(route),
++              ...CommonActions.navigate(route.name, route.params, { path: route.path }),
+               target: state.key
+             });
+           }
+diff --git a/node_modules/@react-navigation/bottom-tabs/src/views/BottomTabBar.tsx b/node_modules/@react-navigation/bottom-tabs/src/views/BottomTabBar.tsx
+index 00b843d..8c34626 100644
+--- a/node_modules/@react-navigation/bottom-tabs/src/views/BottomTabBar.tsx
++++ b/node_modules/@react-navigation/bottom-tabs/src/views/BottomTabBar.tsx
+@@ -404,7 +404,7 @@ export function BottomTabBar({
+ 
+             if (!focused && !event.defaultPrevented) {
+               navigation.dispatch({
+-                ...CommonActions.navigate(route),
++                ...CommonActions.navigate(route.name, route.params, { path: route.path }),
+                 target: state.key,
+               });
+             }

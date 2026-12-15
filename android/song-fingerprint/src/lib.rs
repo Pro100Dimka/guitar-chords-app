@@ -4,13 +4,23 @@ mod signature_format;
 #[cfg(feature = "offline-chords")]
 mod chords;
 #[cfg(feature = "offline-chords")]
+mod rhythm;
+#[cfg(feature = "offline-chords")]
+mod beat_model;
+#[cfg(feature = "offline-chords")]
 mod chord_notes;
 #[cfg(feature = "offline-chords")]
 mod note_events;
+#[cfg(feature = "experimental-note-hmm")]
+mod experimental_event_hmm;
+#[cfg(feature = "experimental-hybrid")]
+mod experimental_hybrid;
 #[cfg(feature = "offline-chords")]
 mod chord_bridge;
 #[cfg(feature = "offline-chords")]
 mod side_filter;
+#[cfg(feature = "offline-chords")]
+mod instrument_filter;
 #[cfg(all(test, feature = "offline-chords"))]
 mod chord_quality_tests;
 
@@ -82,3 +92,10 @@ mod bridge_tests {
         }
     }
 }
+
+#[cfg(all(any(target_os = "android", target_os = "ios"), feature = "offline-chords"))]
+#[path = "../../../scripts/stems/core.rs"]
+mod stem_renderer;
+
+#[cfg(all(any(target_os = "android", target_os = "ios"), feature = "offline-chords"))]
+mod mobile_features;

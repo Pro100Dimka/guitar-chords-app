@@ -1,3 +1,4 @@
+import { chordPattern } from "./chord-theory";
 import { cooperativeWork } from "./cooperative-work";
 import {
   defaultMetronome,
@@ -147,6 +148,19 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   updateSong: (id, patch) => {
     if (!Number.isSafeInteger(id) || id <= 0) return;
     const previous = get().songs[id];
+    if (
+      previous?.tablature?.unmetered &&
+      patch.tempo !== undefined &&
+      !("tablature" in patch) &&
+      patch.tempo !== previous.tempo &&
+      Number.isFinite(patch.tempo) &&
+      patch.tempo >= 40 &&
+      patch.tempo <= 200
+    )
+      patch = {
+        ...patch,
+        tablature: { ...previous.tablature, tempo: patch.tempo }
+      };
     if (
       previous &&
       Object.entries(patch).every(([key, value]) =>
@@ -312,15 +326,16 @@ function normalizeChordTiming(value: unknown): SongPreferences["chordTiming"] {
     !record(value) ||
     typeof value.tempo !== "number" ||
     !Number.isFinite(value.tempo) ||
-    value.tempo < 40 ||
-    value.tempo > 200 ||
+    value.tempo < 30 ||
+    value.tempo > 300 ||
     !Array.isArray(value.cues) ||
     value.cues.length > 15000 ||
     !value.cues.every(
       (cue: unknown) =>
         record(cue) &&
         typeof cue.chord === "string" &&
-        /^[A-G][#b]?[a-z0-9]{0,8}$/.test(cue.chord) &&
+        (/^[A-G][#b]?[a-z0-9]{0,8}$/.test(cue.chord) ||
+          (cue.chord !== "N" && chordPattern.test(cue.chord))) &&
         typeof cue.beats === "number" &&
         Number.isFinite(cue.beats) &&
         cue.beats > 0 &&
@@ -345,8 +360,9 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
       )
         shapes[chord] = index;
     });
+  const tablature = normalizeTablature(song.tablature);
   return {
-    tablature: normalizeTablature(song.tablature),
+    tablature,
     chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
     accompaniment: (["tabs", "pattern"] as const).find(
@@ -419,7 +435,9 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         .slice(0, 128)
         .map(([key, rhythm]) => [key, normalizeRhythm(rhythm)])
     ),
-    tempo: Math.round(number(song.tempo, 80, 40, 200))
+    tempo: tablature?.unmetered
+      ? tablature.tempo
+      : number(song.tempo, 80, 30, 300)
   };
 }
 export function preserveSongPreferenceChanges(
@@ -529,48 +547,58 @@ export async function loadPreferences() {
       const pause = checkpoint();
       if (pause) await pause;
     }
-  const rows = await getAllItems<{ key: string; value: string }>({
-    tableName: "settings",
-    filters: "key LIKE ?",
-    parameters: ["song:%"]
-  });
-  // The usual settings document fits in its first row. Keep later chunks
-  // indexed by number so rows can arrive in any order.
-  const pieces = new Map<string, string | Map<number, string>>();
-  for (const row of rows) {
-    const pause = checkpoint();
-    if (pause) await pause;
-    const match = /^song:(\d+):(\d+)$/.exec(row.key);
-    if (!match) continue;
-    const [, id, part] = match;
-    const index = Number(part);
-    const existing = pieces.get(id);
-    if (existing instanceof Map) existing.set(index, row.value);
-    else if (index === 0) pieces.set(id, row.value);
-    else {
-      const parts = new Map([[index, row.value]]);
-      if (existing !== undefined) parts.set(0, existing);
-      pieces.set(id, parts);
-    }
-  }
-  for (const [id, parts] of pieces) {
+  let songId: string | undefined;
+  const parts = new Map<number, string>();
+  const finishSong = () => {
+    if (songId === undefined) return;
     try {
-      const document =
-        typeof parts === "string"
-          ? parts
-          : Array.from({ length: parts.size }, (_, index) => {
-              const part = parts.get(index);
-              if (part === undefined) throw new Error("PreferenceReadFailed");
-              return part;
-            }).join("");
-      songs[id] = readSavedSong(JSON.parse(document));
+      const document = Array.from({ length: parts.size }, (_, index) => {
+        const part = parts.get(index);
+        if (part === undefined) throw new Error("PreferenceReadFailed");
+        return part;
+      }).join("");
+      songs[songId] = readSavedSong(JSON.parse(document));
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
     }
-    const pause = checkpoint();
-    if (pause) await pause;
-  }
+    parts.clear();
+  };
+  // A long library can contain thousands of score chunks. Bound each native
+  // query result and resume from its last key using the settings index.
+  const pageSize = 32;
+  const songKeys = "key LIKE ? AND key >= ? AND key < ?";
+  const songRange = ["song:%", "song:", "song;"];
+  let after: string | undefined;
+  do {
+    const rows = await getAllItems<{ key: string; value: string }>({
+      tableName: "settings",
+      filters: after ? `${songKeys} AND key > ?` : songKeys,
+      parameters: after ? [...songRange, after] : songRange,
+      orderBy: "key",
+      limit: pageSize
+    });
+    for (const row of rows) {
+      const pause = checkpoint();
+      if (pause) await pause;
+      const match = /^song:(\d+):(\d+)$/.exec(row.key);
+      if (!match) continue;
+      const [, id, part] = match;
+      // Ordered keys keep each song together, even across query boundaries.
+      // Numeric chunk order can differ from key order (for example 10 and 2).
+      if (songId !== undefined && id !== songId) {
+        finishSong();
+        const pause = checkpoint();
+        if (pause) await pause;
+      }
+      songId = id;
+      parts.set(Number(part), row.value);
+    }
+    after = rows.length === pageSize ? rows.at(-1)?.key : undefined;
+  } while (after);
+  finishSong();
+  const pauseAfterSongs = checkpoint();
+  if (pauseAfterSongs) await pauseAfterSongs;
   const state: Preferences = {
     songs,
     instrument: data.instrument === "chromatic" ? "chromatic" : "guitar",

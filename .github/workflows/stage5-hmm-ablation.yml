@@ -1,0 +1,114 @@
+name: stage5-hmm-ablation
+
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths: [.github/workflows/stage5-hmm-ablation.yml]
+  workflow_dispatch:
+
+# Real-audio DEVELOPMENT-only comparison: production decoder vs research
+# Viterbi decoder. The experiment does not switch the Android/iOS app engine.
+permissions:
+  contents: read
+concurrency:
+  group: stage5-hmm-ablation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-hmm-ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: current/android/song-fingerprint
+          cache-bin: false
+      - name: Install free development dependencies
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          python -m pip install -r current/scripts/recognition-benchmark/requirements.txt
+          npm ci --prefix current --no-audit --no-fund
+      - name: Load unchanged pinned real GuitarSet microphone inputs
+        run: |
+          mkdir -p work
+          cd work
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/audio_mono-mic.zip?download=1' -o mono.zip
+          curl -fsSL --retry 3 'https://zenodo.org/records/3371780/files/annotation.zip?download=1' -o annotation.zip
+          echo '275966d6610ac34999b58426beb119c3  mono.zip' | md5sum --check
+          echo 'b39b78e63d3446f2e54ddb7a54df9b10  annotation.zip' | md5sum --check
+          printf 'id\tsplit\ttitle\n' > gaps.tsv
+      - name: Build default and experimental native engines from SAME Git SHA
+        run: |
+          cargo build --release --locked --manifest-path current/android/song-fingerprint/Cargo.toml --features offline-chords --lib
+          cp current/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/standard.so
+          cargo build --release --locked --manifest-path current/android/song-fingerprint/Cargo.toml --features offline-chords,experimental-note-hmm --lib
+          cp current/android/song-fingerprint/target/release/libfreetune_song_fingerprint.so work/viterbi.so
+          sha256sum work/{standard,viterbi}.so
+      - name: Score 24 diverse full guitar takes without annotations in inference
+        working-directory: work
+        run: |
+          python ../current/scripts/recognition-benchmark/test_metrics.py
+          python ../current/scripts/recognition-benchmark/test_selection.py
+          python ../current/scripts/recognition-benchmark/test_event_diagnostics.py
+          python ../current/scripts/recognition-benchmark/run_audio.py ../current standard --library "$(pwd)/standard.so" --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/run_audio.py ../current viterbi --library "$(pwd)/viterbi.so" --dataset GuitarSet --split train --balanced-guitarset --limit 24 -j 3
+          python ../current/scripts/recognition-benchmark/evaluate.py standard --dataset GuitarSet --split train --partial
+          python ../current/scripts/recognition-benchmark/evaluate.py viterbi --dataset GuitarSet --split train --partial
+          python ../current/scripts/recognition-benchmark/diagnose_events.py standard viterbi --output hmm-event-diagnostics
+          python - <<'PY'
+          import csv
+          import subprocess
+          from pathlib import Path
+          def table(path):
+              with path.open(encoding='utf-8-sig') as f:
+                  return list(csv.DictReader(f))
+          old=table(Path('standard/train-summary.csv'))[0]
+          new=table(Path('viterbi/train-summary.csv'))[0]
+          assert int(old['count'])==int(new['count'])==24
+          ids=[r['id'] for r in table(Path('viterbi/train.csv'))]
+          assert len(set(x.split('_')[0] for x in ids))==6
+          assert len(set(x.split('_')[1].split('-')[0] for x in ids))==10
+          metrics=['native_precision','native_recall','native_f1',
+                   'native_release_recall','tab_precision','tab_recall',
+                   'tab_f1','tab_duration_recall','tab_tempo_ok','bar_f1']
+          commit=subprocess.check_output(['git','-C','../current','rev-parse','HEAD'],text=True).strip()
+          lines=['# Stage 5: Viterbi versus production decoder','',
+                 'Both engines compiled from '+commit+'. Same annotation-free audio inference. Full GuitarSet TRAIN takes, six players, ten backing families. Experimental feature is NOT enabled on Android/iOS.','',
+                 '| Metric | Production decoder | Experimental Viterbi | Difference (percentage points) |',
+                 '|---|---:|---:|---:|']
+          for key in metrics:
+              a=float(old.get(key) or 0)*100
+              b=float(new.get(key) or 0)*100
+              lines.append(f'| {key} | {a:.2f}% | {b:.2f}% | {b-a:+.2f} |')
+          lines+=['', 'Diagnostic only: a synthetic test pass, or one development-set F1 increase, does NOT justify shipping a new engine. Confirm on locked unseen audio and measure mobile RAM and power.']
+          Path('hmm-ablation.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+          print('\n'.join(lines))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage5-hmm-24-diverse-guitarset
+          path: |
+            work/hmm-ablation.md
+            work/hmm-event-diagnostics.csv
+            work/hmm-event-diagnostics.md
+            work/standard/train.csv
+            work/standard/train-summary.csv
+            work/viterbi/train.csv
+            work/viterbi/train-summary.csv
+          retention-days: 14

@@ -225,7 +225,7 @@ async function validateFileEncoding(
 }
 
 export async function readLibraryFile(
-  kind: "song" | "backup",
+  kind: "song" | "backup" | "score",
   signal?: AbortSignal
 ) {
   const read = fileRead(signal);
@@ -236,7 +236,11 @@ export async function readLibraryFile(
     const extension = file.name?.split(".").pop()?.toLowerCase() ?? "";
     if (
       !(
-        kind === "backup" ? ["json"] : ["txt", "pro", "cho", "chordpro"]
+        kind === "backup"
+          ? ["json"]
+          : kind === "score"
+            ? ["xml", "musicxml"]
+            : ["txt", "pro", "cho", "chordpro"]
       ).includes(extension)
     )
       throw new Error("FileFormatError");

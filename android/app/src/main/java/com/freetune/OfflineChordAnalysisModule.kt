@@ -11,19 +11,21 @@ import android.system.Os
 import android.system.OsConstants
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.Closeable
 import java.io.File
+import java.io.FileDescriptor
+import java.security.MessageDigest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.ArrayDeque
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -31,10 +33,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import org.json.JSONObject
-import kotlin.math.abs
-import kotlin.math.expm1
-import kotlin.math.roundToInt
 
 /** File decoding and analysis stay on the worker; only the chord timeline crosses the bridge. */
 class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
@@ -98,6 +96,8 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     else -> "AudioDecodeFailed"
                 }
                 if (code != null) {
+                    if (BuildConfig.DEBUG && failure != null && !job.cancelled.get())
+                        android.util.Log.e("FreeTuneScore", code, failure)
                     job.clip.getAndSet(null)?.delete()
                     promise.reject(code, code, failure)
                 } else {
@@ -155,19 +155,62 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             throw IllegalStateException("Busy")
         }
         job.check()
-        return try { task.get(180, TimeUnit.SECONDS) }
+        return try { task.get(if (clipStart == null) 1800L else 180L, TimeUnit.SECONDS) }
         catch (error: TimeoutException) { stop(job, expired = true); throw IllegalStateException("FileReadTimeout", error) }
         catch (error: CancellationException) { job.check(); throw IllegalStateException("Cancelled", error) }
         catch (error: ExecutionException) { throw error.cause ?: error }
     }
 
+    // Hash only the selected asset range. pread leaves the decoder's offset alone.
+    private fun scoreFile(fd: FileDescriptor, offset: Long, length: Long, job: ChordAnalysisJob): File? {
+        if (length !in 1L..256L * 1024 * 1024) return null
+        val hash = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(128 * 1024)
+        var pos = 0L
+        while (pos < length) {
+            job.check()
+            val size = try {
+                Os.pread(fd, block, 0, minOf(length - pos, block.size.toLong()).toInt(), offset + pos)
+            } catch (_: ErrnoException) { return null }
+            if (size <= 0) return null
+            hash.update(block, 0, size)
+            pos += size
+        }
+        val key = android.util.Base64.encodeToString(hash.digest(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        @Suppress("DEPRECATION")
+        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        return File(context.cacheDir, "stem-scores/$build-$key.json")
+    }
+
+    private fun remember(file: File, result: String) {
+        // App-private, bounded, best effort. Never cache source audio.
+        val dir = file.parentFile ?: return
+        dir.mkdirs()
+        val tmp = File.createTempFile("score", ".tmp", dir)
+        try {
+            tmp.writeText(result)
+            if (tmp.length() > 8_388_608 || !tmp.renameTo(file)) return
+            dir.listFiles()?.filter { it != file && it.extension == "json" }
+                ?.sortedByDescending { it.lastModified() }?.drop(7)?.forEach { it.delete() }
+        } finally { tmp.delete() }
+    }
+
     private fun decodeFile(uri: Uri, job: ChordAnalysisJob, clipStart: Double?): String {
+        var lastPercent = -1
+        fun report(fraction: Double) {
+            val percent = (fraction * 100).toInt().coerceIn(0, 100)
+            if (percent <= lastPercent || clipStart != null || !context.hasActiveReactInstance()) return
+            job.check()
+            lastPercent = percent
+            context.emitDeviceEvent("FreeTuneAnalysisProgress", percent)
+        }
+        report(0.0)
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var asset: android.content.res.AssetFileDescriptor? = null
         var staged: File? = null
-        var analyzer = 0L
-        var stereo: ChordStereoEvidence? = null
+        var work: File? = null
+        var output: java.io.BufferedOutputStream? = null
         try {
             job.check()
             asset = context.contentResolver.openAssetFileDescriptor(uri, "r", job.signal)
@@ -202,6 +245,19 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                 extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
             } else extractor.setDataSource(asset.fileDescriptor)
             job.check()
+            val cache = when {
+                clipStart != null -> null
+                staged != null -> staged.inputStream().use { scoreFile(it.fd, 0, staged.length(), job) }
+                else -> scoreFile(asset.fileDescriptor, asset.startOffset, asset.length, job)
+            }
+            if (cache != null && cache.length() in 1L..8_388_608L) {
+                val result = runCatching { cache.readText() }.getOrNull()
+                if (result != null && result.endsWith("}")) {
+                    if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "Score cache hit")
+                    report(1.0)
+                    return result
+                }
+            }
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: throw IllegalStateException("NoAudioTrack")
@@ -222,25 +278,23 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder.configure(format, null, null, 0)
             decoder.start()
             val clipPcm = clipStart?.let { ByteBuffer.allocate(15 * 16000 * 2).order(ByteOrder.LITTLE_ENDIAN) }
+            val stereo16 = ShortArray(16384)
+            val block = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN)
+            var framesWritten = 0L
             if (clipPcm == null) {
-                analyzer = OfflineChordAnalyzer.create()
-                if (analyzer == 0L) throw IllegalStateException("AudioAnalysisFailed")
+                work = File(context.cacheDir, "stems-" + java.util.UUID.randomUUID()).also { check(it.mkdir()) }
+                output = File(work, "mix.f32").outputStream().buffered()
             }
             val resampler = ChordPcmStream(rate) { samples, count ->
                 job.check()
                 if (clipPcm != null) {
                     repeat(minOf(count, clipPcm.remaining() / 2)) { clipPcm.putShort(samples[it]) }
-                } else when (OfflineChordAnalyzer.push(analyzer, samples, count)) {
-                    0 -> Unit
-                    1 -> throw IllegalStateException("AudioTooLong")
-                    else -> throw IllegalStateException("AudioAnalysisFailed")
                 }
             }
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
             var clipDone = false
-            var hasDecodedFrames = false
             while (!outputDone && !clipDone) {
                 job.check()
                 if (!inputDone) {
@@ -264,11 +318,8 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     val actualRate = actual.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     channels = actual.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     checkFormat(actualRate, channels)
-                    if (channels != 2) {
-                        stereo?.close()
-                        stereo = null
-                    }
                     if (actualRate != rate) {
+                        if (framesWritten > 0) throw IllegalStateException("UnsupportedPcmFormat")
                         resampler.setRate(actualRate)
                         rate = actualRate
                     }
@@ -286,13 +337,20 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                             val frameBytes = channels * if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
                             if (bytes.remaining() % frameBytes != 0) throw IllegalStateException("UnsupportedPcmFormat")
                             val frames = bytes.remaining() / frameBytes
-                            if (!hasDecodedFrames && frames > 0) {
-                                hasDecodedFrames = true
-                                if (clipPcm == null && channels == 2) {
-                                    stereo = ChordStereoEvidence(rate, job::check)
+                            if (output != null && channels == 2 && encoding == AudioFormat.ENCODING_PCM_16BIT) {
+                                framesWritten += frames
+                                if (framesWritten > 900L * rate) throw IllegalStateException("AudioTooLong")
+                                val samples = bytes.asShortBuffer()
+                                while (samples.hasRemaining()) {
+                                    val count = minOf(stereo16.size, samples.remaining(), block.remaining() / 4)
+                                    samples.get(stereo16, 0, count)
+                                    for (i in 0 until count) block.putFloat(stereo16[i] * (1f / 32768))
+                                    if (!block.hasRemaining()) {
+                                        output.write(block.array())
+                                        block.clear()
+                                    }
                                 }
-                            }
-                            for (frame in 0 until frames) {
+                            } else for (frame in 0 until frames) {
                                 if ((frame and 2047) == 0) job.check()
                                 var mono = 0.0
                                 var left = 0.0
@@ -303,7 +361,17 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                                     mono += sample
                                     if (channel == 0) left = sample
                                 }
-                                if (channels == 2) stereo?.append(left - mono * 0.5)
+                                if (output != null) {
+                                    if (++framesWritten > 900L * rate) throw IllegalStateException("AudioTooLong")
+                                    if (block.remaining() < 8) {
+                                        output.write(block.array(), 0, block.position())
+                                        block.clear()
+                                    }
+                                    val right = if (channels == 1) left else (mono - left) / (channels - 1)
+                                    block.putFloat((left / 32768).toFloat())
+                                    block.putFloat((right / 32768).toFloat())
+                                    continue
+                                }
                                 if (clipStartUs != null && clipEndUs != null) {
                                     val timeUs = info.presentationTimeUs + frame * 1_000_000L / rate
                                     if (timeUs >= clipEndUs) { clipDone = true; break }
@@ -318,16 +386,31 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     }
                 }
             }
-            resampler.finish()
             job.check()
-            if (clipPcm != null) return writeClip(clipPcm, job)
-            if (resampler.outputFrames < 16000L) throw IllegalStateException("AudioTooShort")
-            val json = OfflineChordAnalyzer.finish(analyzer) ?: throw IllegalStateException("AudioAnalysisFailed")
+            if (clipPcm != null) {
+                resampler.finish()
+                return writeClip(clipPcm, job)
+            }
+            if (framesWritten < rate) throw IllegalStateException("AudioTooShort")
+            output!!.write(block.array(), 0, block.position())
+            output.close()
+            output = null
+            decoder.stop()
+            decoder.release()
+            decoder = null
+            synchronized(Python::class.java) {
+                if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+            }
+            val result = AndroidStems(context, work!!, job::check, ::report).use { model ->
+                Python.getInstance().getModule("mobile_score")
+                    .callAttr("recognize", work.path, rate, model).toString()
+            }
             job.check()
-            return stereo?.mergeInto(json) ?: json
+            if (cache != null) runCatching { remember(cache, result) }
+            return result
         } finally {
-            stereo?.close()
-            if (analyzer != 0L) OfflineChordAnalyzer.destroy(analyzer)
+            runCatching { output?.close() }
+            work?.deleteRecursively()
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { extractor.release() }
@@ -397,148 +480,5 @@ private class ChordAnalysisJob {
         if (cancelled.get() || Thread.currentThread().isInterrupted || task?.isCancelled == true)
             throw IllegalStateException("Cancelled")
         if (expired.get()) throw IllegalStateException("FileReadTimeout")
-    }
-}
-
-internal object OfflineChordAnalyzer {
-    init { System.loadLibrary("freetune_song_fingerprint") }
-    external fun create(): Long
-    external fun createFilteredSide(): Long
-    external fun push(handle: Long, samples: ShortArray, count: Int): Int
-    external fun finish(handle: Long): String?
-    external fun destroy(handle: Long)
-}
-
-/** Optional side views use the same clock and low-frequency rejection as the iOS importer. */
-private class ChordStereoEvidence(rate: Int, private val check: () -> Unit) : Closeable {
-    private var side: StereoAnalyzerWorker? = null
-    private var filtered: StereoAnalyzerWorker? = null
-    private var quietFrames = 0L
-    private val highPass = -expm1(-2 * Math.PI * 140 / rate)
-    private var lowSide = 0.0
-    private var peak = 0.0
-    private val minimumPeak = 0.005 * 32768
-    private val stream = ChordPcmStream(rate, ::push)
-
-    private fun push(samples: ShortArray, count: Int) {
-        check()
-        if (side == null) {
-            if (peak < minimumPeak) {
-                quietFrames += count
-                return
-            }
-            side = StereoAnalyzerWorker(OfflineChordAnalyzer::create)
-            filtered = StereoAnalyzerWorker(OfflineChordAnalyzer::createFilteredSide)
-            // Keep the source timeline if the first audible side signal starts later.
-            if (quietFrames > 0) {
-                val zeros = ShortArray(samples.size)
-                while (quietFrames > 0) {
-                    check()
-                    val padding = minOf(quietFrames, zeros.size.toLong()).toInt()
-                    pushToAnalyzers(zeros, padding)
-                    quietFrames -= padding
-                }
-            }
-        }
-        pushToAnalyzers(samples, count)
-    }
-
-    private fun pushToAnalyzers(samples: ShortArray, count: Int) {
-        // The resampler reuses its buffer, so both workers read the same copy.
-        val chunk = samples.copyOf(count)
-        side?.push(chunk)
-        filtered?.push(chunk)
-    }
-
-    fun append(sample: Double) {
-        lowSide += highPass * (sample - lowSide)
-        val highSide = sample - lowSide
-        peak = maxOf(peak, abs(highSide))
-        stream.append(highSide)
-    }
-
-    fun mergeInto(mix: String): String {
-        if (peak < minimumPeak) return mix
-        stream.finish()
-        check()
-        val sideEvidence = side?.finish() ?: return mix
-        val result = JSONObject(mix).put("stereoNoteEvidence", sideEvidence)
-        check()
-        filtered?.finish()?.let { result.put("filteredStereoNoteEvidence", it) }
-        check()
-        return result.toString()
-    }
-
-    override fun close() {
-        side?.close()
-        filtered?.close()
-    }
-}
-
-/** Each native handle stays on one worker and processes queued PCM in order. */
-private class StereoAnalyzerWorker(create: () -> Long) : Closeable {
-    private val executor = Executors.newSingleThreadExecutor()
-    private val handle = executor.submit<Long> { create() }
-    private val pending = ArrayDeque<Future<*>>()
-    private var valid = true
-
-    fun push(samples: ShortArray) {
-        // A native inference window spans several PCM blocks. Allow other
-        // analyzers to continue decoding while this worker processes a window.
-        if (pending.size >= 32) drainNextBlock()
-        pending.addLast(executor.submit {
-            if (valid) {
-                val native = handle.get()
-                valid = native != 0L && OfflineChordAnalyzer.push(native, samples, samples.size) == 0
-            }
-        })
-    }
-
-    fun finish(): JSONObject? {
-        while (pending.isNotEmpty()) drainNextBlock()
-        return executor.submit<JSONObject?> {
-            if (valid) noteEvidence(handle.get()) else null
-        }.get()
-    }
-
-    private fun drainNextBlock() {
-        pending.getFirst().get()
-        pending.removeFirst()
-    }
-
-    private fun noteEvidence(handle: Long): JSONObject? {
-        if (handle == 0L) return null
-        val json = OfflineChordAnalyzer.finish(handle) ?: return null
-        val raw = JSONObject(json)
-        val notes = raw.optJSONArray("noteEvents") ?: return null
-        return JSONObject()
-            .put("noteEvents", notes)
-            .put("noteEventsVersion", raw.getInt("noteEventsVersion"))
-            .put("noteEventsTruncated", raw.getBoolean("noteEventsTruncated"))
-            .put("transients", raw.optJSONArray("transients"))
-            .put("lowOctaveSupport", raw.optJSONArray("lowOctaveSupport"))
-    }
-
-    override fun close() {
-        pending.forEach { it.cancel(false) }
-        pending.clear()
-        executor.execute {
-            val native = handle.get()
-            if (native != 0L) OfflineChordAnalyzer.destroy(native)
-        }
-        executor.shutdown()
-        // Cancellation can interrupt the caller while a native push is still running.
-        var interrupted = false
-        try {
-            while (!executor.isTerminated) {
-                try {
-                    executor.awaitTermination(1, TimeUnit.SECONDS)
-                } catch (_: InterruptedException) {
-                    interrupted = true
-                }
-            }
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt()
-        }
     }
 }

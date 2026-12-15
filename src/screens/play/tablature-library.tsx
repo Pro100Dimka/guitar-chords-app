@@ -5,9 +5,9 @@ import {
   Keyboard,
   Pressable,
   StyleSheet,
-  TextInput,
   View
 } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import { useTranslation } from "react-i18next";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { songFieldLimits } from "../../@interfaces";
@@ -65,6 +65,7 @@ export function TablatureLibrary({
   const [refreshError, setRefreshError] = useState("");
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [error, setError] = useState("");
+  const [importError, setImportError] = useState("");
   const inFlight = useRef(false);
   const mounted = useRef(true);
   const editedTitle = useRef(false);
@@ -145,6 +146,44 @@ export function TablatureLibrary({
       clearTimeout(timer);
     };
   }, [choosing, mode, page, reload, search]);
+
+  const importScore = async () => {
+    if (inFlight.current) return;
+    const { fileCanceled, readLibraryFile } =
+      require("../../components/library-files") as typeof import("../../components/library-files");
+    inFlight.current = true;
+    Keyboard.dismiss();
+    setBusy(true);
+    setImportError("");
+    try {
+      const file = await readLibraryFile("score");
+      if (!mounted.current) return;
+      const { importMusicXml } =
+        require("../../components/tablature-musicxml-import") as typeof import("../../components/tablature-musicxml-import");
+      const { title, tab } = importMusicXml(file.text, file.name);
+      const id = await saveTablature({ title, tablature: tab });
+      if (!mounted.current) return;
+      setSearch("");
+      setPage(0);
+      setReload((value) => value + 1);
+      onLoad({ id, title }, tab);
+    } catch (failure) {
+      if (!mounted.current || fileCanceled(failure)) return;
+      const code = failure instanceof Error ? failure.message : "";
+      setImportError(
+        code === "FileFormatError"
+          ? "TabXmlFormat"
+          : code === "FileTooLarge"
+            ? "TabXmlTooLarge"
+            : code === "TabXmlInvalid"
+              ? code
+              : "TabXmlReadFailed"
+      );
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
 
   const select = async (id: number) => {
     if (inFlight.current || refreshing) return;
@@ -230,13 +269,23 @@ export function TablatureLibrary({
       {choosing ? (
         <>
           {mode === "open" ? (
-            <Action
-              glass
-              primary
-              label={t("TabNew")}
-              onPress={onNew}
-              disabled={busy}
-            />
+            <View style={styles.actions}>
+              <Action
+                glass
+                primary
+                label={t("TabNew")}
+                onPress={onNew}
+                disabled={busy}
+                style={styles.openAction}
+              />
+              <Action
+                glass
+                label={t("TabImportXml")}
+                onPress={() => void importScore()}
+                disabled={busy}
+                style={styles.openAction}
+              />
+            </View>
           ) : (
             <Action
               glass
@@ -247,6 +296,11 @@ export function TablatureLibrary({
               }}
               disabled={busy}
             />
+          )}
+          {!!importError && (
+            <Text accessibilityRole="alert" style={styles.hint}>
+              {t(importError)}
+            </Text>
           )}
           <TextInput
             style={styles.input}
@@ -497,6 +551,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8
   },
+  openAction: { flexGrow: 1 },
   item: {
     minHeight: 68,
     flexDirection: "row",

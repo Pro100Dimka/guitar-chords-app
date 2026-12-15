@@ -1,0 +1,266 @@
+"""Mobile adapter. PCM and model frames never cross the React Native bridge."""
+import json
+import math
+import sys
+import ctypes as ct
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+from score import decode_score, PPQ
+from separate import export, library, add_spectrum, read_stem, N, RATE
+
+
+def tablature(score):
+    clock = score['clock']
+    if not clock:
+        return None
+    num, den = clock['meter']
+    scale = 24 / PPQ
+    grid = []
+    # The shared clock can extrapolate one beat before the file starts.
+    # FreeTune requires nonnegative source times and contiguous bars.
+    if clock['bars'][0]['beats'][1] <= 0:
+        return None
+    for bar in clock['bars']:
+        beats = [max(0., t) for t in bar['beats']]
+        if den == 8:
+            beats = [a+(b-a)*j/3 for a,b in zip(beats, beats[1:]) for j in range(3)] + [beats[-1]]
+        row = dict(tick=bar['tick']*scale, numerator=num, denominator=den, beats=beats)
+        if bar['pickup']:
+            row['pickup'] = True
+        grid.append(row)
+    parts = []
+    for track in score['tracks']:
+        setup = track['setup']
+        notes = []
+        for n in track['notes']:
+            note = dict(string=6-n['string'], fret=n['fret'], tick=n['tick']*scale,
+                        duration=n['ticks']*scale, attackSeconds=n['start'],
+                        soundingSeconds=n['end']-n['start'],
+                        attackKind='picking' if n['kind']=='simultaneous' else n['kind'])
+            if 'letRing' in n['techniques']:
+                note['techniques'] = ['letRing']
+            notes.append(note)
+        if not notes:
+            continue
+        chords = [dict(tick=(bar['tick']+at)*scale, name=name)
+                  for bar, row in zip(clock['bars'], track['bars']) for at,name in row['chords']]
+        parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],
+                          beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
+                          audioOffset=grid[0]['beats'][0], notes=notes, chords=chords,
+                          tuning=[v+setup['capo'] for v in setup['tuning']], capo=setup['capo']))
+    if not parts:
+        return None
+    if len(parts)>1:
+        parts[0]['tracks'] = parts[1:]
+    return parts[0]
+
+
+def resample(x, source, target):
+    """Windowed sinc, stereo and absolute sample zero preserved."""
+    if source == target:
+        return x
+    cutoff = .97*min(1., target/source)
+    radius = int(np.ceil(16/cutoff))
+    taps = np.arange(1-radius, radius+1)
+    distance = taps[None, :]-np.arange(1025)[:, None]/1024
+    window = np.i0(9*np.sqrt(np.maximum(0., 1-(distance/radius)**2)))
+    bank = np.sinc(cutoff*distance)*window
+    bank = (bank / bank.sum(axis=1, keepdims=True)).astype('f')
+    out = np.empty(((len(x)*target+source-1)//source, 2), 'f')
+    common = math.gcd(source, target)
+    step, period = source//common, target//common
+    # A rational resampling phase repeats every period output samples.
+    # Filter strided views directly instead of copying a window and a
+    # coefficient vector for each sample. Bound work for uncommon rates.
+    for i in range(0, len(out), 8192):
+        block = out[i:i+8192]
+        count = min(period, len(block)) if period <= 256 else len(block)
+        base, rem = np.divmod(np.arange(i, i+count, dtype='i8')*source, target)
+        phase = (rem*1024 + target//2)//target
+        start = int(base[0])+1-radius
+        end = (i+len(block)-1)*source//target+radius+1
+        region = x[max(0,start):min(len(x),end)]
+        if start < 0 or end > len(x):
+            region = np.pad(region, ((max(0,-start), max(0,end-len(x))), (0,0)), 'reflect')
+        windows = np.lib.stride_tricks.sliding_window_view(region, len(taps), axis=0)
+        if count == len(block):
+            np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
+        else:
+            for j, (pos, k) in enumerate(zip(base-base[0], phase)):
+                dest = block[j::period]
+                np.einsum('ijk,k->ij', windows[pos::step][:len(dest)], bank[k], out=dest)
+    return out
+
+
+def observe(lib, audio, pitch):
+    x = np.clip(np.rint(audio*32768), -32768, 32767).astype('<i2')
+    width = (2, 177, 128)[int(pitch)]
+    data = np.empty((len(x)//150+256)*width, 'f')
+    fn = lib.stem_features
+    fn.argtypes = [ct.c_int, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
+    fn.restype = ct.c_size_t
+    size = fn(pitch, x.ctypes.data, len(x), data.ctypes.data, data.size)
+    if not size or size % width:
+        raise ValueError('Invalid native feature output')
+    return data[:size].reshape(-1, width)
+
+
+def beat_windows(features, block, predict, beat, downbeat):
+    # Identical padding and overlap priority to beat_model.rs.
+    count = len(features)
+    starts = list(range(-6, count-6, 1488))
+    if count > 1488:
+        starts[-1] = count-1494
+    logits = np.full((count, 2), -np.inf, 'f')
+    for start in reversed(starts):
+        a, b = max(start, 0), min(count, start+1500)
+        block.fill(0)
+        block[a-start:b-start] = features[a:b]
+        predict()
+        a, b = max(start+6, 0), min(count, start+1494)
+        logits[a:b, 0] = beat[a-start:b-start]
+        logits[a:b, 1] = downbeat[a-start:b-start]
+    if not np.isfinite(logits).all():
+        raise ValueError("Incomplete beat predictions")
+    return logits
+
+
+def _predictions(x, stride, model, source, buffers):
+    """One input writer and one inference at a time. Yield outputs in order."""
+    def predict(i, slot):
+        block = x[i:i+N]
+        source[:, :len(block)] = block.T
+        source[:, len(block):] = 0
+        if len(buffers) == 1:
+            model.predict()
+        else:
+            model.predictSlot(slot)
+
+    if len(buffers) == 1:
+        for i in range(0, len(x), stride):
+            predict(i, 0)
+            yield i, buffers[0]
+            if i+N >= len(x):
+                break
+        return
+
+    # The consumer finishes synthesis and writing before the generator
+    # resumes. Only then can that slot be reused two windows later.
+    with ThreadPoolExecutor(1) as worker:
+        pending = worker.submit(predict, 0, 0)
+        for j, i in enumerate(range(0, len(x), stride)):
+            pending.result()
+            last = i+N >= len(x)
+            if not last:
+                pending = worker.submit(predict, i+stride, (j+1) % 2)
+            yield i, buffers[j % 2]
+            if last:
+                break
+
+
+def recognize(folder, rate, model):
+    folder = Path(folder)
+    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
+    mix = resample(original, rate, RATE)
+    lib = library()
+    stride = lib.stems_stride()
+    windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
+    # Work units, not an elapsed-time estimate. The host counts decode separately.
+    # Session setup, inference windows, cleanup, split, beats, pitches, notation.
+    total = windows + 6
+    model.completed(0., total)
+
+    def blocks(x, stride):
+        nonlocal beat_job
+        model.progress("HTDemucs")
+        try:
+            model.start()
+            model.completed(1., total)
+            source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
+            def outputs(suffix):
+                wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
+                spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
+                return wave, spectrum
+
+            buffers = [outputs('')]
+            if windows > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
+                buffers.append(outputs('1'))
+            from contextlib import closing
+            with ThreadPoolExecutor(2) as pool:
+                with closing(_predictions(x, stride, model, source, buffers)) as predictions:
+                    for i, (wave, spectrum) in predictions:
+                        add_spectrum(wave, spectrum, pool, lib)
+                        yield i, wave
+                        model.completed(2.+i//stride, total)
+                        model.progress(f"Separated {min(len(x), i+N)}/{len(x)}")
+        finally:
+            model.close()
+        # Release the separator before starting the rhythm model. Its input
+        # is the original mix, independent of cleanup, parts and note frames.
+        beat_job = worker.submit(detect_beats)
+        model.progress("Cleaning and splitting guitars")
+
+    def mono(x):
+        avg = x.mean(axis=1)
+        power = np.mean(x**2, axis=0)
+        return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
+
+    def optional(name):
+        path = folder/name
+        return mono(resample(read_stem(path), RATE, 16000)) if path.exists() else None
+
+    def detect_beats():
+        rhythm = mono(resample(original, rate, 16000))
+        if hasattr(sys, "getandroidapilevel"):
+            features = observe(lib, rhythm, 2)
+            try:
+                model.startBeats()
+                block = np.memmap(folder/'mel', 'f', 'r+').reshape(1500, 128)
+                outputs = [np.memmap(folder/p, 'f', 'r') for p in ('beats', 'downbeats')]
+                return rhythm, beat_windows(features, block, model.predictBeats, *outputs)
+            finally:
+                model.close()
+        return rhythm, observe(lib, rhythm, False)
+
+    beat_job = None
+    with ThreadPoolExecutor(1) as worker:
+        export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        model.completed(windows+3., total)
+        paths = sorted(folder.glob("Гитар*.wav"))
+        model.progress(f"Guitar parts: {len(paths)}")
+        if not paths:
+            raise ValueError("No guitar detected")
+        model.progress("Basic Pitch")
+        stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
+        guitars = [mono(x) for x in stereo]
+        frames = []
+        for x in guitars:
+            frames.append(observe(lib, x, True))
+            model.completed(windows+3+len(frames)/len(guitars), total)
+        model.progress("Waiting for Beat This")
+        rhythm, beats = beat_job.result()
+        model.completed(windows+5., total)
+    model.progress("Decoding score")
+    score = decode_score(rhythm, optional("Ударные.wav"), optional("Бас.wav"),
+                         guitars, beats, frames, stereo_parts=stereo)
+    tab = tablature(score)
+    if not tab:
+        raise ValueError("No score")
+    grid = tab['grid']
+    times = [b for row in grid for b in row['beats'][:-1]]+[grid[-1]['beats'][-1]]
+    unit = 96/tab['beatUnit']
+    labels = tab['chords']
+    segments = []
+    for i, label in enumerate(labels):
+        start = times[round(label['tick']/unit)]
+        end = min(score['duration'], times[round(labels[i+1]['tick']/unit)]
+                  if i+1 < len(labels) else times[-1])
+        if start < end:
+            segments.append(dict(start=start, end=end, chord=label['name'], confidence=0.))
+    model.progress("Score ready")
+    model.completed(float(total), total)
+    return json.dumps(dict(engine="chroma-v2", duration=score['duration'],
+                           segments=segments, tempo=tab['tempo'], stemScore=tab),
+                      allow_nan=False, separators=(',', ':'), default=lambda v: v.item())

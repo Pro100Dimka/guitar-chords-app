@@ -213,7 +213,11 @@ export function GuitarZoom({
           size={20}
           color={palette.glass.accent}
         />
-        <Text style={vertical ? styles.value : styles.resetText}>
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          style={vertical ? styles.value : styles.resetText}
+        >
           {vertical ? `${percent}%` : "100%"}
         </Text>
       </Pressable>
@@ -263,7 +267,7 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: palette.playPanel.accent
   },
-  verticalReset: { position: "absolute", top: 6, minWidth: 44, minHeight: 48 },
+  verticalReset: { position: "absolute", top: 6, width: 44, minHeight: 48 },
   verticalCompact: { flex: 0, paddingBottom: 6 },
   zoomWheel: { width: 116, flexDirection: "row" },
 

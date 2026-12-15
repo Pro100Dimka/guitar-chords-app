@@ -1,4 +1,5 @@
 const { getDefaultConfig } = require("@react-native/metro-config");
+const { onlineSongMiddleware } = require("./scripts/metro-online-song.cjs");
 
 const defaultConfig = getDefaultConfig(__dirname);
 
@@ -6,12 +7,15 @@ module.exports = {
   ...defaultConfig,
   server: {
     ...defaultConfig.server,
-    enhanceMiddleware: (middleware, server) =>
-      require("./scripts/metro-chords-bridge.cjs")(
+    enhanceMiddleware: (middleware, server) => {
+      const chords = require("./scripts/metro-chords-bridge.cjs")(
         defaultConfig.server.enhanceMiddleware
           ? defaultConfig.server.enhanceMiddleware(middleware, server)
           : middleware
-      )
+      );
+      return (req, res, next) =>
+        onlineSongMiddleware(req, res, () => chords(req, res, next));
+    }
   },
   resolver: {
     ...defaultConfig.resolver,

@@ -4,6 +4,7 @@ import Renderer, { act } from "react-test-renderer";
 import {
   AppState,
   FlatList,
+  Image,
   NativeModules,
   Platform,
   StyleSheet,
@@ -34,6 +35,9 @@ jest.mock("../src/components/database/crud", () => ({
 }));
 jest.mock("../src/locales", () => ({ t: String }));
 jest.mock("../src/screens/library/library-item", () => () => null);
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mockNavigate }),
@@ -51,6 +55,47 @@ const songs = Array.from({ length: 10 }, (_, id) => ({
   id,
   title: `Song ${id}`
 }));
+
+test("library search uses a short hint and keeps its descriptive accessibility label", async () => {
+  const setFilters = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SearchBar
+        setFilters={setFilters}
+        onAdd={jest.fn()}
+        onFilter={jest.fn()}
+        filtered={false}
+      />
+    );
+  });
+  try {
+    const search = screen.root.findByType(TextInput);
+    expect(search.props.placeholder).toBe("Search");
+    expect(search.props.accessibilityLabel).toBe("SearchSongs");
+    expect(search.props.disableFullscreenUI).toBe(true);
+    await act(async () => {
+      search.props.onSubmitEditing({ nativeEvent: { text: "  Muse  " } });
+    });
+    expect(setFilters).toHaveBeenLastCalledWith("Muse");
+  } finally {
+    await act(async () => screen.unmount());
+  }
+});
+
+test("library rows request image decoding sized for the cover", async () => {
+  const { default: LibraryItem } = jest.requireActual(
+    "../src/screens/library/library-item"
+  );
+  await act(async () => {
+    screen = Renderer.create(<LibraryItem song={{ id: 1, title: "Song" }} />);
+  });
+  const cover = screen.root.findByType(Image);
+  expect(cover.props.resizeMethod).toBe("resize");
+  expect(StyleSheet.flatten(cover.props.style)).toMatchObject({
+    width: 56,
+    height: 56
+  });
+});
 
 test("a compact library sheet keeps its frame above the home indicator", async () => {
   const safeArea = jest
@@ -127,35 +172,67 @@ test.each(["Favorites", "RecentSongs"])(
   }
 );
 
-test.each(["ios", "android"] as const)(
-  "%s offers only supported song entry methods",
-  async (platform) => {
+test.each([
+  ["ios", false, false],
+  ["ios", true, true],
+  ["android", false, true]
+] as const)(
+  "%s with native iOS recognition %s offers only supported song entry methods",
+  async (platform, hasIOSRecognizer, canRecognize) => {
     jest.replaceProperty(Platform, "OS", platform);
-    jest.mocked(getAllItems).mockResolvedValue(songs);
-    await act(async () => {
-      screen = Renderer.create(<Library />);
-    });
-    await act(async () => screen.root.findByType(SearchBar).props.onAdd());
-    const options = screen.root.findAll(
-      (node) =>
-        ["AddSongManual", "AutofillRecognize"].includes(
-          node.props.accessibilityLabel
-        ) && typeof node.props.onPress === "function"
+    const previousRecognition = Object.getOwnPropertyDescriptor(
+      NativeModules,
+      "SongRecognition"
     );
-    expect(options.map((node) => node.props.accessibilityLabel)).toEqual(
-      platform === "android"
-        ? ["AddSongManual", "AutofillRecognize"]
-        : ["AddSongManual"]
-    );
-    for (const label of [
-      "AutofillRecognizeMic",
-      "AutofillRecognizePlayback",
-      "AutofillRecognizeFile",
-      "ImportSong"
-    ])
-      expect(
-        screen.root.findAll((node) => node.props.accessibilityLabel === label)
-      ).toHaveLength(0);
+    if (hasIOSRecognizer) {
+      Object.defineProperty(NativeModules, "SongRecognition", {
+        configurable: true,
+        value: { recognizeMicrophone: jest.fn() }
+      });
+    }
+    try {
+      jest.mocked(getAllItems).mockResolvedValue(songs);
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onAdd());
+      const options = screen.root.findAll(
+        (node) =>
+          ["AddSongManual", "AutofillRecognize"].includes(
+            node.props.accessibilityLabel
+          ) && typeof node.props.onPress === "function"
+      );
+      expect(options.map((node) => node.props.accessibilityLabel)).toEqual(
+        canRecognize
+          ? ["AddSongManual", "AutofillRecognize"]
+          : ["AddSongManual"]
+      );
+      for (const label of [
+        "AutofillRecognizeMic",
+        "AutofillRecognizePlayback",
+        "AutofillRecognizeFile",
+        "ImportSong"
+      ])
+        expect(
+          screen.root.findAll((node) => node.props.accessibilityLabel === label)
+        ).toHaveLength(0);
+      if (canRecognize) {
+        await act(async () => options[1].props.onPress());
+        expect(mockNavigate).toHaveBeenLastCalledWith("recognizeSong", {
+          mode: "auto",
+          autoStart: true,
+          requestId: expect.any(String)
+        });
+      }
+    } finally {
+      if (previousRecognition)
+        Object.defineProperty(
+          NativeModules,
+          "SongRecognition",
+          previousRecognition
+        );
+      else delete NativeModules.SongRecognition;
+    }
   }
 );
 
@@ -365,6 +442,44 @@ test("last page stays appended without reloading page zero", async () => {
   );
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
 });
+
+test.each(["Favorites", "RecentSongs"])(
+  "%s does not request an empty page after loading exactly ten songs",
+  async (collection) => {
+    const previous = usePreferences.getState().songs;
+    usePreferences.setState({
+      songs: Object.fromEntries(
+        songs.map(({ id }) => [
+          id + 1,
+          { ...defaultSongPreferences, favorite: true, opened: id + 1 }
+        ])
+      )
+    });
+    const collectionSongs = songs.map((song) => ({ ...song, id: song.id + 1 }));
+    const fetch = jest.mocked(getAllItems).mockResolvedValue(collectionSongs);
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onFilter());
+      await act(async () =>
+        screen.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === collection)!
+          .props.onPress()
+      );
+      const list = () => screen.root.findByType(FlatList);
+      const results = list().props.data;
+      expect(results).toHaveLength(10);
+      const before = fetch.mock.calls.length;
+      await act(async () => list().props.onEndReached());
+      expect(fetch).toHaveBeenCalledTimes(before);
+      expect(list().props.data).toBe(results);
+    } finally {
+      await act(async () => usePreferences.setState({ songs: previous }));
+    }
+  }
+);
 
 test("a queued scroll cannot retry a failed page or change its cursor", async () => {
   const last = { id: 10, title: "Last" };
@@ -615,6 +730,33 @@ test("old search results cannot replace a newer search", async () => {
   );
   await act(async () => finishOld(songs));
   expect(screen.root.findByType(FlatList).props.data).toEqual(newest);
+});
+
+test("a superseded page failure leaves the replacement search usable", async () => {
+  let failOldPage!: (error: Error) => void;
+  const newest = [{ id: 20, title: "Newest" }];
+  jest
+    .mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failOldPage = reject;
+      })
+    )
+    .mockResolvedValueOnce(newest);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  await act(async () => {
+    void screen.root.findByType(FlatList).props.onEndReached();
+  });
+  await act(async () =>
+    screen.root.findByType(SearchBar).props.setFilters("new")
+  );
+  await act(async () => failOldPage(new Error("stale")));
+  const list = screen.root.findByType(FlatList);
+  expect(list.props.data).toEqual(newest);
+  expect(list.props.ListFooterComponent).toBeNull();
 });
 
 test.each(["%", "_", "A_B", "100%", "a!b", "a\\b"])(

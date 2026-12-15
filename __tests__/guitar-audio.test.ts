@@ -1,5 +1,5 @@
 import { toByteArray } from "base64-js";
-import { prepareGuitar, preparedGuitarWave, warmGuitar } from "../src/components/guitar-audio";
+import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar } from "../src/components/guitar-audio";
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
 
@@ -13,6 +13,25 @@ const energy = (pcm: number[], from = 0.05, to = 0.5) => {
   const segment = pcm.slice(Math.round(from * 22050), Math.round(to * 22050));
   return Math.sqrt(segment.reduce((sum, value) => sum + value * value, 0) / segment.length);
 };
+
+test("a mixed stroke has a strong front, a ringing tail and separate up/down attacks", async () => {
+  const pitches = [42, 49, 52, 58, 61, 66];
+  const pcm = async (direction: "down" | "up") => {
+    const bytes = toByteArray(await prepareLiveBrush(pitches, direction));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return Array.from({ length: (bytes.length - 44) / 2 }, (_, i) =>
+      view.getInt16(44 + i * 2, true) / 32768
+    );
+  };
+  const [down, up] = await Promise.all([pcm("down"), pcm("up")]);
+  for (const stroke of [down, up]) {
+    expect(energy(stroke, 0, 0.075)).toBeGreaterThan(0.04);
+    expect(energy(stroke, 0.35, 0.6)).toBeGreaterThan(0.015);
+    expect(stroke.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0))
+      .toBeLessThanOrEqual(0.88);
+  }
+  expect(down.slice(0, 2200)).not.toEqual(up.slice(0, 2200));
+});
 
 test.each([40, 45, 50, 55, 59, 64])(
   "tuner reference %i matches the audible level of the same played string",

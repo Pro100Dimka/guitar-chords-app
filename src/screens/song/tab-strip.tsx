@@ -1,3 +1,8 @@
+import {
+  barAt,
+  barStart,
+  scoreBars as measureCount
+} from "../../components/score-grid";
 import React, {
   useCallback,
   useLayoutEffect,
@@ -8,11 +13,7 @@ import React, {
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { useTranslation } from "react-i18next";
-import {
-  tabBarTicks,
-  tablatureLength,
-  type Tablature
-} from "../../components/tablature";
+import { tablatureLength, type Tablature } from "../../components/tablature";
 import palette from "../../theme/palette";
 import { TablatureBar, tablatureSystemLayout } from "../play/tablature-panel";
 import {
@@ -39,18 +40,19 @@ export default React.memo(function SongTabStrip({
   const [expanded, setExpanded] = useState(true);
   const scroll = useRef<ScrollView>(null);
   const offset = useRef(0);
+  const attachScroll = useCallback((view: ScrollView | null) => {
+    scroll.current = view;
+    offset.current = 0;
+  }, []);
   const manuallyScrolling = useRef(false);
-  const beatTicks = tabBarTicks(tab);
-  const total = useMemo(
-    () => Math.max(1, Math.ceil(tablatureLength(tab) / beatTicks)),
-    [tab, beatTicks]
-  );
+
+  const total = useMemo(() => measureCount(tab, tablatureLength(tab)), [tab]);
   const selectedTick =
-    tab.chords?.[selectedIndex]?.tick ?? selectedIndex * beatTicks;
+    tab.chords?.[selectedIndex]?.tick ?? barStart(tab, selectedIndex);
   const source = expanded ? positionSource : undefined;
   const bar = useTablaturePosition(
     { tick: selectedTick, positionSource: source },
-    (tick) => Math.max(0, Math.min(total - 1, Math.floor(tick / beatTicks)))
+    (tick) => Math.max(0, Math.min(total - 1, barAt(tab, tick)))
   );
   useLayoutEffect(() => {
     manuallyScrolling.current = false;
@@ -61,14 +63,15 @@ export default React.memo(function SongTabStrip({
     : viewport;
   const follow = useCallback(
     (x: number) => {
-      if (manuallyScrolling.current) return;
+      const view = scroll.current;
+      if (!view || manuallyScrolling.current) return;
       const next = Math.max(
         0,
         Math.min(previewWidth - viewport, x - viewport * 0.55)
       );
       if (Math.abs(next - offset.current) < 1) return;
       offset.current = next;
-      scroll.current?.scrollTo({ x: next, animated: false });
+      view.scrollTo({ x: next, animated: false });
     },
     [previewWidth, viewport]
   );
@@ -78,7 +81,7 @@ export default React.memo(function SongTabStrip({
       scoreBars={total}
       bar={bar}
       initialWidth={previewWidth}
-      tick={source ? bar * beatTicks : -1}
+      tick={source ? barStart(tab, bar) : -1}
       positionSource={source}
       smoothPlayback={!!source}
       onPlayheadPosition={source ? follow : undefined}
@@ -114,12 +117,9 @@ export default React.memo(function SongTabStrip({
         (previewWidth > viewport ? (
           <ScrollView
             key={bar}
-            ref={scroll}
+            ref={attachScroll}
             horizontal
             showsHorizontalScrollIndicator={false}
-            onLayout={() => {
-              offset.current = 0;
-            }}
             onScroll={({ nativeEvent }) => {
               offset.current = nativeEvent.contentOffset.x;
             }}

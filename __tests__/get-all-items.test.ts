@@ -11,9 +11,9 @@ test.each([
   { tableName: "songs", limit: -1 },
   { tableName: "songs", fields: "unknown_column" }
 ])("rejects unsafe read fragments before opening SQLite: %o", async (query) => {
-  jest.mocked(db.transaction).mockClear();
+  jest.mocked(db.readTransaction).mockClear();
   await expect(getAllItems(query)).rejects.toThrow();
-  expect(db.transaction).not.toHaveBeenCalled();
+  expect(db.readTransaction).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -26,11 +26,11 @@ test.each([
 ])(
   "read selection rejects invalid record id %s before opening SQLite",
   async (id) => {
-    jest.mocked(db.transaction).mockClear();
+    jest.mocked(db.readTransaction).mockClear();
     await expect(
       getAllItems({ tableName: "songs", ids: [id] })
     ).rejects.toThrow("Invalid record identifiers");
-    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.readTransaction).not.toHaveBeenCalled();
   }
 );
 
@@ -40,18 +40,18 @@ test.each([
 ])(
   "rejects overflowing SQLite page offsets before starting a transaction: %o",
   async (pagination) => {
-    jest.mocked(db.transaction).mockClear();
+    jest.mocked(db.readTransaction).mockClear();
     await expect(
       getAllItems({ tableName: "songs", ...pagination })
     ).rejects.toThrow("Invalid pagination");
-    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.readTransaction).not.toHaveBeenCalled();
   }
 );
 
 test.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
   "rejects non-finite SQLite query parameter %s before opening SQLite",
   async (value) => {
-    jest.mocked(db.transaction).mockClear();
+    jest.mocked(db.readTransaction).mockClear();
     await expect(
       getAllItems({
         tableName: "songs",
@@ -59,19 +59,19 @@ test.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
         parameters: [value]
       })
     ).rejects.toThrow("Invalid database query");
-    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.readTransaction).not.toHaveBeenCalled();
   }
 );
 
 test("record selection cannot inject SQL or target a table without an id column", async () => {
-  jest.mocked(db.transaction).mockClear();
+  jest.mocked(db.readTransaction).mockClear();
   await expect(
     getAllItems(JSON.parse('{"tableName":"songs","ids":["1) OR 1=1 --"]}'))
   ).rejects.toThrow("Invalid record identifiers");
   await expect(
     getAllItems({ tableName: "settings", ids: [1] })
   ).rejects.toThrow("Invalid database query");
-  expect(db.transaction).not.toHaveBeenCalled();
+  expect(db.readTransaction).not.toHaveBeenCalled();
 });
 
 test("mutations reject injected identifiers and unbound predicates", async () => {
@@ -90,12 +90,12 @@ test("mutations reject injected identifiers and unbound predicates", async () =>
 });
 
 jest.mock("../src/components/database", () => ({
-  db: { transaction: jest.fn() }
+  db: { transaction: jest.fn(), readTransaction: jest.fn() }
 }));
 
 test("zero-based pages use distinct offsets and search values stay bound", async () => {
   const executeSql = jest.fn();
-  jest.mocked(db.transaction).mockImplementation((callback, error, success) => {
+  jest.mocked(db.readTransaction).mockImplementation((callback, error, success) => {
     callback({
       executeSql: (sql, values, success) => {
         executeSql(sql, values);
@@ -124,5 +124,5 @@ test("zero-based pages use distinct offsets and search values stay bound", async
     "SELECT * FROM bands WHERE name LIKE ?",
     ["%N' Roses%"]
   );
-  jest.mocked(db.transaction).mockReset();
+  jest.mocked(db.readTransaction).mockReset();
 });

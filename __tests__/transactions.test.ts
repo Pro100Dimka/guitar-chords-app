@@ -27,8 +27,11 @@ const operations = {
 afterEach(() => jest.resetAllMocks());
 
 test.each(Object.entries(operations))(
-  "%s waits for transaction completion and rejects commit failure",
-  async (_, operation) => {
+  "%s waits for transaction completion and rejects a late failure",
+  async (kind, operation) => {
+    const transaction = jest.mocked(
+      kind === "read" ? db.readTransaction : db.transaction
+    );
     const executeSql: SQLTransaction["executeSql"] = jest.fn(
       (sql, values, success) =>
         success?.(
@@ -40,9 +43,7 @@ test.each(Object.entries(operations))(
           }
         )
     );
-    jest
-      .mocked(db.transaction)
-      .mockImplementation((callback) => callback({ executeSql }));
+    transaction.mockImplementation((callback) => callback({ executeSql }));
     let settled = false;
     const pending = operation();
     void pending.then(
@@ -55,18 +56,21 @@ test.each(Object.entries(operations))(
     );
     await Promise.resolve();
     expect(settled).toBe(false);
-    const error = Object.assign(new Error("commit failed"), { code: 1 });
-    jest.mocked(db.transaction).mock.calls[0][1]?.(error);
+    const error = Object.assign(new Error("transaction failed"), { code: 1 });
+    transaction.mock.calls[0][1]?.(error);
     await expect(pending).rejects.toBe(error);
   }
 );
 
 test.each(Object.entries(operations))(
   "%s rejects a transaction failure before SQL execution",
-  async (_, operation) => {
+  async (kind, operation) => {
+    const transaction = jest.mocked(
+      kind === "read" ? db.readTransaction : db.transaction
+    );
     const pending = operation();
     const error = Object.assign(new Error("begin failed"), { code: 1 });
-    jest.mocked(db.transaction).mock.calls[0][1]?.(error);
+    transaction.mock.calls[0][1]?.(error);
     await expect(pending).rejects.toBe(error);
   }
 );
@@ -84,7 +88,7 @@ test("read returns actual nonempty rows after transaction success", async () => 
         }
       )
   );
-  jest.mocked(db.transaction).mockImplementation((callback, error, success) => {
+  jest.mocked(db.readTransaction).mockImplementation((callback, error, success) => {
     callback({ executeSql });
     success?.();
   });

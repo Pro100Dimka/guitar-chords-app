@@ -1,8 +1,9 @@
 import type { ResourceLanguage } from "i18next";
+import en from "./en.json";
 
 // Load the selected dictionary on demand so Metro does not initialize every
 // language when FreeTune starts.
-export const extraLocales: Record<string, () => ResourceLanguage> = {
+const loaders: Record<string, () => ResourceLanguage> = {
   af: () => require("./af.json"),
   am: () => require("./am.json"),
   an: () => require("./an.json"),
@@ -81,3 +82,33 @@ export const extraLocales: Record<string, () => ResourceLanguage> = {
   zh: () => require("./zh.json"),
   "zh-Hant": () => require("./zh-Hant.json")
 };
+
+// Only supply new score and import labels until a dictionary translates them.
+const scoreDefaults = {
+  TabDrumKick: en.TabDrumKick,
+  TabDrumSnare: en.TabDrumSnare,
+  TabDrumSoftSnare: en.TabDrumSoftSnare,
+  TabDrumHat: en.TabDrumHat,
+  TabDrumOpenHat: en.TabDrumOpenHat,
+  TabDrumCymbal: en.TabDrumCymbal,
+  TabDrumPosition: en.TabDrumPosition,
+  TabMuteTrack: en.TabMuteTrack,
+  TabSoloTrack: en.TabSoloTrack,
+  TabRepeatPasses: en.TabRepeatPasses,
+  TabRepeatPassValue: en.TabRepeatPassValue,
+  "TabAccidental_double-sharp": en["TabAccidental_double-sharp"],
+  "TabAccidental_flat-flat": en["TabAccidental_flat-flat"],
+  LocalChordsOnlineUnavailable: en.LocalChordsOnlineUnavailable,
+  TabImportXml: en.TabImportXml,
+  TabXmlFormat: en.TabXmlFormat,
+  TabXmlInvalid: en.TabXmlInvalid,
+  TabXmlTooLarge: en.TabXmlTooLarge,
+  TabXmlReadFailed: en.TabXmlReadFailed
+};
+
+export const extraLocales: typeof loaders = Object.fromEntries(
+  Object.entries(loaders).map(([code, load]) => [
+    code,
+    () => ({ ...scoreDefaults, ...load() })
+  ])
+);

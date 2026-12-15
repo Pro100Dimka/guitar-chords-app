@@ -275,6 +275,24 @@ test("superseded native probes cannot queue a late cold preparation or attack", 
   );
 });
 
+test("repeating a note that still loads shares its pending preparation", async () => {
+  const cold = deferred<void>();
+  jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(false);
+  jest.mocked(warmGuitar).mockReturnValueOnce(cold.promise);
+  await render();
+  await act(async () => preview.preview(note(3, 2)));
+  const signal = jest.mocked(warmGuitar).mock.calls[0][2];
+  await act(async () => {
+    preview.primePreview([note(3, 2)]);
+    preview.preview(note(3, 2));
+  });
+  expect(signal.aborted).toBe(false);
+  expect(warmGuitar).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  await act(async () => cold.resolve());
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+});
+
 test("repeating a prepared note retriggers immediately and changing strings releases only the previous preview", async () => {
   await render();
   await act(async () => preview.preview(note(3, 2)));

@@ -1,4 +1,6 @@
 import React from "react";
+import { DeviceEventEmitter } from "react-native";
+import { pick } from "@react-native-documents/picker";
 import Renderer, { act } from "react-test-renderer";
 import { NativeModules, Platform, TextInput } from "react-native";
 import {
@@ -11,10 +13,14 @@ import {
   recognizeLocalSong
 } from "../src/components/local-song-chords";
 import LocalSongChords from "../src/screens/library/local-song-chords";
+import MicrophoneStream from "../src/screens/tuner/MicrophoneStream";
 import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
 import { usePreferences } from "../src/components/preferences";
-import { recordedGuitarTablature } from "../src/components/recorded-guitar-tablature";
+import {
+  recordedGuitarScore,
+  recordedGuitarTablature
+} from "../src/components/recorded-guitar-tablature";
 import {
   chordSection,
   parseChordRange
@@ -23,6 +29,9 @@ import { localSongFragment } from "../src/components/local-song-fragment";
 import { TAB_TUNING } from "../src/components/tablature";
 
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 })
@@ -49,6 +58,43 @@ const picker = {
   cancelSelection: jest.fn()
 };
 const analyzer = { analyzeFile: jest.fn(), cancel: jest.fn() };
+test("keeps the on-device stem score, pickup and second guitar through the draft", async () => {
+  const note = {
+    tick: 24,
+    string: 0,
+    fret: 3,
+    duration: 12,
+    attackSeconds: 0.62,
+    soundingSeconds: 0.81
+  };
+  const part = {
+    version: 3,
+    tempo: 100,
+    beatsPerBar: 3,
+    beatUnit: 4,
+    grid: [
+      { tick: 0, numerator: 3, denominator: 4, beats: [0, 0.6], pickup: true },
+      { tick: 24, numerator: 3, denominator: 4, beats: [0.6, 1.2, 1.8, 2.4] }
+    ],
+    notes: [note]
+  };
+  analyzer.analyzeFile.mockResolvedValue(
+    JSON.stringify({
+      ...result,
+      stemScore: {
+        ...part,
+        tracks: [{ ...part, notes: [{ ...note, string: 4 }] }]
+      }
+    })
+  );
+  const imported = await recognizeLocalSong(jest.fn());
+  expect(imported.tempo).toBe(100);
+  const draft = localChordDraft(imported, "Untitled");
+  expect(JSON.parse(JSON.stringify(draft)).tablature).toMatchObject({
+    ...part,
+    tracks: [{ notes: [{ ...note, string: 4 }] }]
+  });
+});
 test("imports an isolated rhythm while keeping the original chart and tempo", async () => {
   const duration = 24;
   const segments = [{ start: 0, end: duration, chord: "Am", confidence: 0.8 }];
@@ -221,6 +267,56 @@ test("writes a muted picking hit when a transient coincides with a joint release
     accompaniment
   );
   expect(unconfirmed?.notes.some(({ accent }) => accent === "dead")).toBe(false);
+});
+
+test("uses a guitar part's own release evidence without shifting the other part", () => {
+  const duration = 2;
+  const first = {
+    duration,
+    noteEventsVersion: 1,
+    transients: [0.1, 0.6],
+    noteEvents: [40, 56].map((midi) => ({
+      start: 0.1,
+      end: 0.6,
+      midi,
+      noteEvidence: 0.9,
+      onsetEvidence: 0.9
+    }))
+  };
+  const second = {
+    duration,
+    noteEventsVersion: 1,
+    noteEvents: [{ ...first.noteEvents[0], start: 1, end: 1.25, midi: 64 }]
+  };
+  const score = recordedGuitarScore(
+    {
+      tempo: 120,
+      guitarParts: [
+        { ...first, pannedChannelNoteEvidence: first, stereoNoteEvidence: first },
+        second
+      ]
+    },
+    duration,
+    [],
+    {
+      tempo: 120,
+      sections: [{
+        start: 0,
+        end: duration,
+        preset: "pick-four",
+        kind: "picking",
+        phase: 0.1,
+        fit: 0.8
+      }]
+    }
+  );
+  expect(score?.notes.filter(({ accent }) => accent === "dead")).toEqual([
+    { string: 0, fret: 0, tick: 28.8, duration: 12, accent: "dead" },
+    { string: 3, fret: 1, tick: 28.8, duration: 12, accent: "dead" }
+  ]);
+  expect(score?.tracks?.[0].notes).toEqual([
+    { string: 5, fret: 0, tick: 48, duration: 12 }
+  ]);
 });
 
 test("writes a regular muted picking bar with exact values and tied held strings", () => {
@@ -1755,7 +1851,8 @@ test("starts cloud transcription before local chord analysis finishes", async ()
     .spyOn(lyricsService, "transcribeSelectedSong")
     .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
   const importSong = recognizeLocalSong(jest.fn(), true);
-  await Promise.resolve();
+  // Let the picker and diagnostic setup settle while analysis stays pending.
+  await new Promise<void>((resolve) => setImmediate(resolve));
   try {
     expect(upload).toHaveBeenCalledTimes(1);
   } finally {
@@ -1766,6 +1863,33 @@ test("starts cloud transcription before local chord analysis finishes", async ()
     lyricWords: [{ word: "Hello", start: 1, end: 1.5 }]
   });
 });
+
+test.each(["finish", "error", "close"] as const)(
+  "keeps the screen awake during recognition and releases it on %s",
+  async (exit) => {
+    let complete!: () => void;
+    analyzer.analyzeFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          complete = () =>
+            exit === "error" ? reject(new Error("Failed")) : resolve(result);
+        })
+    );
+    await act(async () => {
+      screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+    });
+    const awake = jest.mocked(MicrophoneStream.setKeepAwake);
+    expect(awake).toHaveBeenCalledTimes(1);
+    const owner = awake.mock.calls[0][1];
+    expect(awake).toHaveBeenLastCalledWith(true, owner);
+    if (exit === "close") {
+      await act(async () => screen?.unmount());
+      screen = undefined;
+    }
+    await act(async () => complete());
+    expect(awake.mock.calls).toEqual([[true, owner], [false, owner]]);
+  }
+);
 
 test("allows import on device without giving audio-upload consent", async () => {
   jest
@@ -1822,6 +1946,25 @@ test("opens the editor for a note-only multipart import without a chord chart", 
   ]);
 });
 
+test.each(["android", "ios"] as const)("%s fills the track only as native analysis reports work", async (os) => {
+  jest.replaceProperty(Platform, "OS", os);
+  if (os === "android")
+    (pick as jest.Mock).mockResolvedValueOnce([{ uri: selected.uri, name: "audio.mp3" }]);
+  let finish!: (value: typeof result) => void;
+  analyzer.analyzeFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  for (const [value, expected] of [[0, 0], [36, 36], [12, 36], [101, 36], [100, 100]]) {
+    await act(async () => { DeviceEventEmitter.emit("FreeTuneAnalysisProgress", value); });
+    const bar = screen!.root.findAllByProps({ accessibilityRole: "progressbar" })[0];
+    expect(bar.props.accessibilityValue).toEqual({ min: 0, max: 100, now: expected });
+    expect(bar.findAll((element) => element.props.style?.[1]?.width === expected + "%").length)
+      .toBeGreaterThan(0);
+  }
+  await act(async () => finish(result));
+});
+
 test("recognition shows its current stage without the upload explanation", async () => {
   let finish!: (value: typeof result) => void;
   analyzer.analyzeFile.mockReturnValueOnce(
@@ -1837,7 +1980,7 @@ test("recognition shows its current stage without the upload explanation", async
     accessibilityRole: "progressbar"
   })[0];
   expect(progress.props.accessibilityLabel).toBe("LocalChordsFindingChords");
-  expect(progress.props.accessibilityValue.text).toBe("2 / 2");
+  expect(progress.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 0 });
   expect(
     screen!.root.findAll(
       (node) => node.props.children === "LocalChordsCloudHint"
@@ -1980,6 +2123,23 @@ test("local recognition requires the platform native analyzer and the iOS Music 
   delete NativeModules.OfflineChordAnalysis;
   expect(localSongChordsSupported()).toBe(false);
 });
+test.each([
+  ["Lumen - Гореть", "", "Lumen", "Гореть"],
+  ["А-Студио — Джулия", "", "А-Студио", "Джулия"],
+  ["Рассвет - Закат", "Группа", "Группа", "Рассвет - Закат"],
+  ["Нервы – Моя Леди", "Нервы", "Нервы", "Моя Леди"]
+])("recognition fills artist and title for %s", async (title, artist, band, song) => {
+  picker.pickSong.mockResolvedValueOnce({ ...selected, title, artist });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  expect(edit.mock.calls[0][0]).toMatchObject({
+    title: song,
+    fk_band: { name: band, search_text_lower: band.toLowerCase() }
+  });
+});
+
 test("recognition opens the normal editor with the filled draft", async () => {
   const edit = jest.fn();
   await act(async () => {
@@ -2171,6 +2331,49 @@ test("the fragment path validates the range and opens only its chords without an
   expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
 });
 
+test("a note-only fragment opens for a ringing second guitar but not an empty gap", async () => {
+  const part = (start: number, midi: number) => ({
+    duration: result.duration,
+    noteEventsVersion: 1,
+    noteEvents: [
+      { start, end: start + 0.25, midi, noteEvidence: 0.85, onsetEvidence: 0.9 }
+    ]
+  });
+  analyzer.analyzeFile.mockResolvedValueOnce({
+    ...result,
+    ...part(1, 48),
+    segments: [{ start: 0, end: 4, chord: "N", confidence: 0 }],
+    guitarParts: [part(1, 40), part(3, 64)]
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} selectFragment />);
+  });
+  const inputs = screen!.root.findAllByType(TextInput);
+  const open = () =>
+    screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "LocalChordsFragmentOpen")!;
+  await act(async () => {
+    inputs[0].props.onChangeText("1.25");
+    inputs[1].props.onChangeText("3");
+  });
+  expect(open().props.disabled).toBe(true);
+  await act(async () => open().props.onPress());
+  expect(edit).not.toHaveBeenCalled();
+  await act(async () => {
+    inputs[0].props.onChangeText("3.125");
+    inputs[1].props.onChangeText("4");
+  });
+  expect(open().props.disabled).toBe(false);
+  await act(async () => open().props.onPress());
+  expect(edit.mock.calls[0][0].tablature).toMatchObject({
+    notes: [],
+    tracks: [{ notes: [{ tick: 0, duration: 6, string: 5, fret: 0 }] }]
+  });
+  expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
+});
+
 test("fragment boundaries preserve source timestamps for preview and trim aligned editor data", () => {
   const data = {
     title: "Song",
@@ -2244,4 +2447,13 @@ test("fragment boundaries preserve source timestamps for preview and trim aligne
     chords: [{ tick: 36, name: "C" }]
   });
   expect(data.tablature.notes[0].tick).toBe(24);
+});
+
+test("accepts native extensions and slash bass without rounding a fractional source tempo",()=>{
+  const chords=["Am9/E","Bm7b5","D7sus4/A","Gmaj9/B","F7#9","GmMaj7","Cdim7","A7b5"];
+  const raw={...result, duration:chords.length,tempo:119.625,segments:chords.map((chord,i)=>({start:i,end:i+1,chord,confidence:.7}))};
+  const chart=decodeLocalChords(raw);
+  expect(chart.segments.map(s=>s.chord)).toEqual(chords);
+  expect(()=>decodeLocalChords({...raw,segments:[{...raw.segments[0],chord:"A9/invalid"}]})).toThrow();
+  expect(localChordDraft({...chart,tempo:raw.tempo,title:"",artist:""},"Test").tempo).toBe(raw.tempo);
 });

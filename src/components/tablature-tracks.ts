@@ -7,6 +7,8 @@ export function tablatureTrack(tab: Tablature, index: number): Tablature {
   }
   return {
     ...tab.tracks[index - 1],
+    grid: tab.grid,
+    sourceTempo: tab.sourceTempo,
     tempo: tab.tempo,
     beatsPerBar: tab.beatsPerBar,
     beatUnit: tab.beatUnit,
@@ -27,6 +29,8 @@ export function replaceTablatureTrack(
   tracks[index - 1] = part;
   return {
     ...score,
+    grid: part.grid,
+    sourceTempo: part.sourceTempo,
     tempo: part.tempo,
     beatsPerBar: part.beatsPerBar,
     beatUnit: part.beatUnit,
@@ -43,18 +47,26 @@ export const scoreStringSlot = (part: number, string: number) =>
 export const physicalScoreString = (slot: number) =>
   slot < 6 ? slot : (slot - 1) % 6;
 
+export function isDrumScoreSlot(score: Tablature, slot: number) {
+  const part =
+    slot < 6 ? score : score.tracks?.[Math.floor((slot - 1) / 6) - 1];
+  return part?.instrument === "drums";
+}
+
 export function scorePlaybackTab(tab: Tablature): Tablature {
   if (!tab.tracks?.length) return tab;
   const tuning = [...(tab.tuning ?? TAB_TUNING), 0];
-  const notes: TabNote[] = [...tab.notes];
+  const parts = [tab, ...tab.tracks];
+  const hasSolo = parts.some((part) => part.solo);
+  const audible = (part: Tablature) =>
+    hasSolo ? part.solo === true : part.muted !== true;
+  const notes: TabNote[] = audible(tab) ? [...tab.notes] : [];
   tab.tracks.forEach((track, index) => {
+    // Preserve physical string slot numbers even when a part is muted.
     tuning.push(...(track.tuning ?? TAB_TUNING));
-    notes.push(
-      ...track.notes.map((note) => ({
-        ...note,
-        string: scoreStringSlot(index + 1, note.string)
-      }))
-    );
+    if (!audible(track)) return;
+    for (const note of track.notes)
+      notes.push({ ...note, string: scoreStringSlot(index + 1, note.string) });
   });
   return {
     ...tab,

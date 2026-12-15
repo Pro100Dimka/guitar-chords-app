@@ -1,0 +1,37 @@
+name: stage5-hybrid-probe
+
+on:
+  push:
+    branches: [feature/universal-audio-recognition]
+    paths:
+      - android/song-fingerprint/src/experimental_hybrid.rs
+      - .github/workflows/stage5-hybrid-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: stage5-hybrid-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-recall-repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/song-fingerprint
+          cache-bin: false
+      - name: Compile experimental high-confidence recall repair and run tests
+        run: |
+          cargo test --release --locked --features offline-chords,experimental-hybrid \
+            --manifest-path android/song-fingerprint/Cargo.toml experimental_hybrid::tests -- --nocapture
+      - name: Original production note decoder remains valid without hybrid
+        run: |
+          cargo test --release --locked --features offline-chords \
+            --manifest-path android/song-fingerprint/Cargo.toml note_events::tests

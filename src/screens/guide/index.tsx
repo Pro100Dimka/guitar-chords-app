@@ -6,10 +6,10 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   useWindowDimensions,
   View
 } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import { RouteProp, useNavigation, useRoute } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -211,7 +211,7 @@ export default function Guide() {
       <Text accessibilityRole="header" style={styles.title}>
         {t("GuideWelcome")}
       </Text>
-      <Text style={styles.intro}>{t("GuideIntro")}</Text>
+      {browsing && <Text style={styles.intro}>{t("GuideIntro")}</Text>}
       <View style={styles.search}>
         <MaterialCommunityIcons
           name="magnify"
@@ -410,6 +410,7 @@ export function GuideArticle() {
   const imageHeight = imageSize
     ? (imageWidth * imageSize.height) / imageSize.width
     : 440;
+  const opensPlay = article.id === "virtualGuitar";
   const openSection = () => {
     const target = {
       tuner: "tuner",
@@ -420,7 +421,7 @@ export function GuideArticle() {
       help: "settings"
     }[article.section];
     navigation.popTo("Tabs", {
-      screen: article.id === "virtualGuitar" ? "play" : target
+      screen: opensPlay ? "play" : target
     });
   };
   return (
@@ -485,7 +486,7 @@ export function GuideArticle() {
       )}
       <Action
         primary
-        label={t(`GuideOpen.${article.section}`)}
+        label={t(opensPlay ? "PlayGuitar" : `GuideOpen.${article.section}`)}
         onPress={openSection}
       />
       <Action

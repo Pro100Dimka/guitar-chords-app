@@ -180,6 +180,26 @@ afterEach(async () => {
   followScroll.mockRestore();
 });
 
+test.each([
+  [133.345, 133],
+  [133.64, 134]
+])(
+  "practice rounds %f BPM to %i without changing playback",
+  async (bpm, displayed) => {
+    const transport = mockTransport({ practiceBpm: bpm });
+    await mount(transport);
+    expect(
+      screen!.root.findAll(
+        (node) =>
+          node.props.accessibilityLabel ===
+          label("TabPracticeTempo", { bpm: displayed })
+      ).length
+    ).toBeGreaterThan(0);
+    expect(transport.practiceBpm).toBe(bpm);
+    expect(transport.setTab).not.toHaveBeenCalled();
+  }
+);
+
 test("fullscreen practice renders several readonly bars and tapping a bar only seeks", async () => {
   const transport = mockTransport();
   await mount(transport, { title: "My exercise" });

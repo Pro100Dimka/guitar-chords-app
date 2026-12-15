@@ -66,10 +66,13 @@ class ReactNativeDelegate: RCTDefaultReactNativeFactoryDelegate {
 
   override func bundleURL() -> URL? {
 #if DEBUG
+    let metroHost = Bundle.main.object(forInfoDictionaryKey: "FreeTuneMetroHost") as? String
+    if metroHost == nil, let embeddedBundle = Bundle.main.url(forResource: "main", withExtension: "jsbundle") {
+      return embeddedBundle
+    }
     let settings = RCTBundleURLProvider.sharedSettings()
-    if settings.jsLocation == nil,
-       let host = Bundle.main.object(forInfoDictionaryKey: "FreeTuneMetroHost") as? String {
-      settings.jsLocation = host
+    if settings.jsLocation == nil, let metroHost {
+      settings.jsLocation = metroHost
     }
     return settings.jsBundleURL(forBundleRoot: "index")
 #else

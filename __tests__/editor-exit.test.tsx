@@ -4,6 +4,7 @@ import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
   Alert,
+  Platform,
   TextInput,
   ScrollView,
   FlatList,
@@ -216,41 +217,56 @@ test.each(["GO_BACK", "POP", "POP_TO_TOP"])(
     expect(mockNavigation.dispatch).toHaveBeenCalledWith(action);
   }
 );
-test("inline lyrics are editable and hide raw section markers without losing them on save", async () => {
-  await change();
-  const source = "{start_of_verse:Вступление}\nAm G\nWords\n{end_of_verse}";
-  await act(async () => {
-    await values.setFieldValue("content", source);
-  });
-  const input = () =>
-    screen.root
-      .findAllByType(TextInput)
-      .find((node) => node.props.testID === "lyrics-inline-input")!;
-  expect(input().props.value).toBe("[Вступление]\nAm G\nWords\n");
-  expect(
-    screen.root.findAllByProps({ testID: "lyrics-inline-scroll" }).length
-  ).toBeGreaterThan(0);
-  expect(
-    screen.root
-      .findAllByType(Text)
-      .some(
-        (node) =>
-          node.props.children === "Am" &&
-          StyleSheet.flatten(node.props.style)?.color === palette.glass.play
+test.each(["ios", "android"] as const)(
+  "%s inline lyrics stay editable and hide raw section markers without losing them on save",
+  async (os) => {
+    jest.replaceProperty(Platform, "OS", os);
+    await change();
+    const source = "{start_of_verse:Вступление}\nAm G\nWords\n{end_of_verse}";
+    await act(async () => {
+      await values.setFieldValue("content", source);
+    });
+    const input = () =>
+      screen.root
+        .findAllByType(TextInput)
+        .find((node) => node.props.testID === "lyrics-inline-input")!;
+    expect(input().props.value).toBe("[Вступление]\nAm G\nWords\n");
+    if (os === "android") {
+      const highlight = screen.root
+        .findAllByType(View)
+        .find(
+          (node) =>
+            node.props.pointerEvents === "none" &&
+            StyleSheet.flatten(node.props.style)?.zIndex === 1
+        );
+      expect(highlight?.props.accessible).toBe(false);
+      expect(input().props.selectionColor).toBe(palette.glass.edge);
+    }
+    expect(
+      screen.root.findAllByProps({ testID: "lyrics-inline-scroll" }).length
+    ).toBeGreaterThan(0);
+    expect(
+      screen.root
+        .findAllByType(Text)
+        .some(
+          (node) =>
+            node.props.children === "Am" &&
+            StyleSheet.flatten(node.props.style)?.color === palette.glass.play
+        )
+    ).toBe(true);
+    await act(async () =>
+      input().props.onChangeText(
+        input().props.value.replace("Words", "New words")
       )
-  ).toBe(true);
-  await act(async () =>
-    input().props.onChangeText(
-      input().props.value.replace("Words", "New words")
-    )
-  );
-  const saved = screen.root.findAll(
-    (node) => node.props.formik && node.props.name === "title"
-  )[0].props.formik.values.content;
-  expect(saved).toContain("{start_of_verse:Вступление}");
-  expect(saved).toContain("{end_of_verse}");
-  expect(saved).toContain("New words");
-});
+    );
+    const saved = screen.root.findAll(
+      (node) => node.props.formik && node.props.name === "title"
+    )[0].props.formik.values.content;
+    expect(saved).toContain("{start_of_verse:Вступление}");
+    expect(saved).toContain("{end_of_verse}");
+    expect(saved).toContain("New words");
+  }
+);
 
 test("save-and-leave waits for successful persistence; failure preserves the edited text", async () => {
   await change();

@@ -196,6 +196,43 @@ test("a slow save coalesces intermediate snapshots and flushes the final edit af
   expect(writeTablatureDraft).toHaveBeenLastCalledWith(latest);
 });
 
+test("background queues the latest edit even if a previous write later fails", async () => {
+  await render();
+  let failPrevious!: (reason: Error) => void;
+  let finishLatest!: () => void;
+  jest
+    .mocked(writeTablatureDraft)
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          failPrevious = reject;
+        })
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishLatest = resolve;
+        })
+    );
+  await act(async () => edit(riff()));
+  await advance(500);
+  await act(async () =>
+    edit((draft) => ({ ...draft, tab: { ...draft.tab, tempo: 120 } }))
+  );
+  await act(async () => {
+    onAppState("inactive");
+    onAppState("background");
+  });
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(document);
+  await act(async () => failPrevious(new Error("busy")));
+  expect(state.status).toBe("saving");
+  await act(async () => finishLatest());
+  expect(state.status).toBe("saved");
+  await advance(2000);
+  expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
+});
+
 test("failed writes keep edits and offer retry without reloading old data", async () => {
   await render();
   jest.mocked(writeTablatureDraft).mockRejectedValueOnce(new Error("full"));

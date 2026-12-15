@@ -112,9 +112,11 @@ test("waits for database and language before mounting navigation and hiding spla
     });
     expect(screen!.root.findAllByType(Router)).toHaveLength(0);
     expect(initLanguage).not.toHaveBeenCalled();
+    expect(loadPreferences).not.toHaveBeenCalled();
     expect(SplashScreen.hide).not.toHaveBeenCalled();
     await ReactTestRenderer.act(async () => finishDatabase());
     expect(initLanguage).toHaveBeenCalledTimes(1);
+    expect(loadPreferences).toHaveBeenCalledTimes(1);
     expect(screen!.root.findAllByType(Router)).toHaveLength(0);
     await ReactTestRenderer.act(async () => finishLanguage());
     expect(screen!.root.findAllByType(Router)).toHaveLength(1);

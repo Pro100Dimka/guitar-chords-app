@@ -5,9 +5,15 @@
 //! enters this module. Confidence describes evidence strength, not probability.
 use crate::chord_notes::{NoteAnalyzer, NoteFrame, FIRST_MIDI_NOTE, NOTE_COUNT};
 use crate::note_events::{self, NoteEvents, MAX_NOTE_EVENTS, NOTE_EVENTS_VERSION};
+use crate::rhythm;
 use chfft::RFft1D;
 use std::f32::consts::PI;
 use std::fmt::Write;
+
+#[path = "chord_voicing.rs"]
+mod voicing;
+#[path = "source_masks.rs"]
+mod sources;
 
 pub const SAMPLE_RATE: usize = 16_000;
 pub const MAX_SAMPLES: usize = SAMPLE_RATE * 900;
@@ -46,6 +52,7 @@ const STATES: usize = UNKNOWN + 1;
 
 #[derive(Clone)]
 struct Feature {
+    spectrum: sources::Spectrum,
     chroma: [f32; 12],
     bass: [f32; 12],
     rms: f32,
@@ -63,10 +70,12 @@ pub struct Segment {
 
 #[derive(Debug, Clone)]
 pub struct Analysis {
+    masks: sources::Masks,
     pub duration: f64,
     pub segments: Vec<Segment>,
     pub key: Option<String>,
     pub tempo: Option<f64>,
+    pub(crate) rhythm_grid: Option<rhythm::Grid>,
     pub note_events: NoteEvents,
     pub transients: Vec<f64>,
     low_octave_support: Vec<(f64, usize)>,
@@ -88,9 +97,13 @@ impl Analysis {
         out.push_str(",\"tempo\":");
         match self.tempo {
             Some(tempo) => {
-                let _ = write!(out, "{tempo:.2}");
+                let _ = write!(out, "{tempo:.6}");
             }
             None => out.push_str("null"),
+        }
+        self.masks.append(&mut out);
+        if let Some(grid) = &self.rhythm_grid {
+            grid.append_json(&mut out);
         }
         out.push_str(",\"segments\":[");
         for (i, segment) in self.segments.iter().enumerate() {
@@ -117,13 +130,20 @@ impl Analysis {
             }
             let _ = write!(
                 out,
-                "{{\"start\":{:.6},\"end\":{:.6},\"midi\":{},\"noteEvidence\":{:.4},\"onsetEvidence\":{:.4}}}",
+                "{{\"start\":{:.6},\"end\":{:.6},\"midi\":{},\"noteEvidence\":{:.4},\"onsetEvidence\":{:.4}",
                 event.start,
                 event.end,
                 event.midi,
                 event.note_evidence,
                 event.onset_evidence
             );
+            if event.onset_rise_evidence > 0.0 {
+                let _ = write!(out, ",\"onsetRiseEvidence\":{:.4}", event.onset_rise_evidence);
+            }
+            if event.offset_fall_evidence > 0.0 {
+                let _ = write!(out, ",\"offsetFallEvidence\":{:.4}", event.offset_fall_evidence);
+            }
+            out.push('}');
         }
         out.push_str("],\"transients\":[");
         for (index, time) in self.transients.iter().enumerate() {
@@ -243,6 +263,35 @@ pub struct ChordAnalyzer {
     finished: bool,
     note_analyzer: NoteAnalyzer,
     notes: NoteStorage,
+    pub(crate) source_accents: Option<Vec<(f64, f64)>>,
+}
+
+// A bass attack and its upper partials are correlated evidence. The
+// metrical tracker spreads each vote across six envelope samples. Let the
+// strongest cue in that interval support the mix once, without compounding.
+fn pool_accent_evidence(mut cues: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    cues.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let width = 6.0 * ENVELOPE_HOP as f64 / SAMPLE_RATE as f64;
+    let mut pooled: Vec<(f64, f64)> = Vec::new();
+    for (time, strength) in cues {
+        let vote = strength * 0.3;
+        if let Some(last) = pooled.last_mut() {
+            if time - last.0 < width {
+                if vote > last.1 {
+                    *last = (time, vote);
+                }
+                continue;
+            }
+        }
+        pooled.push((time, vote));
+    }
+    pooled
+}
+
+#[test]
+fn overlapping_source_cues_count_once() {
+    let pooled = pool_accent_evidence(vec![(0.6, 0.6), (0.12, 1.0), (0.1, 0.6), (0.1, 0.6)]);
+    assert_eq!(pooled, vec![(0.12, 0.3), (0.6, 0.18)]);
 }
 
 impl Default for ChordAnalyzer {
@@ -275,6 +324,53 @@ impl ChordAnalyzer {
         self.notes.get(index)
     }
 
+    #[cfg(feature = "offline-note-features")]
+    pub(crate) fn append_training_frame_heads_json(&self, out: &mut String) {
+        // Bound diagnostic JSON memory. The training data are short recorded
+        // GuitarSet takes; a 15-minute user song must never be serialized
+        // into millions of raw model activations by this optional feature.
+        const MAX_EXPORTED_FRAMES: usize = 8_000;
+        if !out.ends_with('}') {
+            return;
+        }
+        out.pop();
+        if self.retained_note_frame_count() > MAX_EXPORTED_FRAMES {
+            out.push_str(",\"rawFrameHeadsVersion\":1,\"rawFrameHeadsTruncated\":true}");
+            return;
+        }
+        out.push_str(",\"rawFrameHeadsVersion\":1,\"rawFrameHeadsTruncated\":false,\"rawFrameHeads\":[");
+        let mut first = true;
+        let _: Result<(), std::fmt::Error> = self.visit_note_frames(|frame| {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let _ = write!(
+                out,
+                "[{:.9},{:.9},{:.9},[",
+                frame.time, frame.start, frame.end
+            );
+            for (i, strength) in frame.notes.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let value = if strength.is_finite() { *strength } else { 0.0 };
+                let _ = write!(out, "{value:.5}");
+            }
+            out.push_str("],[");
+            for (i, strength) in frame.onsets.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let value = if strength.is_finite() { *strength } else { 0.0 };
+                let _ = write!(out, "{value:.5}");
+            }
+            out.push_str("]]");
+            Ok(true)
+        });
+        out.push_str("]}");
+    }
+
     pub fn new() -> Self {
         Self {
             fft: RFft1D::new(WINDOW),
@@ -293,18 +389,28 @@ impl ChordAnalyzer {
             finished: false,
             note_analyzer: NoteAnalyzer::new(),
             notes: NoteStorage::default(),
+            source_accents: None,
         }
     }
 
     pub fn push(&mut self, pcm: &[i16]) -> Result<(), &'static str> {
+        self.push_sources(pcm, pcm)
+    }
+
+    // Original samples drive the common metrical clock. A source projection
+    // drives pitch detection, delayed by exactly the same number of samples.
+    pub(crate) fn push_sources(&mut self, pcm: &[i16], notes: &[i16]) -> Result<(), &'static str> {
+        if pcm.len() != notes.len() {
+            return Err("StereoLength");
+        }
         if self.finished {
             return Err("AnalysisFinished");
         }
         if pcm.len() > MAX_SAMPLES.saturating_sub(self.samples) {
             return Err("AudioTooLong");
         }
-        for chunk in pcm.chunks(16_384) {
-            match self.note_analyzer.push16k(chunk) {
+        for (chunk, source) in pcm.chunks(16_384).zip(notes.chunks(16_384)) {
+            match self.note_analyzer.push16k(source) {
                 Ok(frames) => self.notes.extend(frames),
                 Err(error) => {
                     self.finished = true;
@@ -368,6 +474,7 @@ impl ChordAnalyzer {
                 )
             });
             self.frames.push(Feature {
+                spectrum: sources::measure(&spectrum),
                 chroma: [0.0; 12],
                 bass: [0.0; 12],
                 rms,
@@ -444,10 +551,16 @@ impl ChordAnalyzer {
         let spans = root_spans(&path, &scores, duration);
         // Scores/backtracking are no longer needed while pooling native notes.
         drop(scores);
-        let segments = infer_quality(&self.notes, &spans);
+        let mut segments = infer_quality(&self.notes, &spans);
+        voicing::refine(&self.notes, &mut segments);
         // This independent decoder reads the same immutable model observations.
         // Neither its events nor any inferred playing style affect chord labels.
+        #[cfg(not(feature = "experimental-note-hmm"))]
         let mut note_events = note_events::decode(&self.notes, duration);
+        #[cfg(all(feature = "experimental-note-hmm", not(feature = "experimental-hybrid")))]
+        let mut note_events = crate::experimental_event_hmm::decode(&self.notes, duration);
+        #[cfg(feature = "experimental-hybrid")]
+        let mut note_events = crate::experimental_hybrid::decode(&self.notes, duration);
         trim_notes_at_silence(&mut note_events, &self.envelope);
         let low_octave_support = low_octave_support(&self.frames, &note_events.events);
         let recognized: f64 = segments
@@ -456,26 +569,34 @@ impl ChordAnalyzer {
             .map(|s| s.end - s.start)
             .sum();
         let musical = musical_frames >= 20 && recognized >= duration / 3.0;
+        // Rhythmic evidence is independent of whether notes resolve into
+        // chords. Silent and aperiodic inputs can still return no pulse.
+        let mut cues = sources::rhythm_cues(&self.frames);
+        if let Some(mut accents) = self.source_accents.take() {
+            cues.append(&mut accents);
+            cues = pool_accent_evidence(cues);
+        }
+        let rhythm_grid = rhythm::track_with_cues(
+            &self.envelope,
+            &self.transient_envelope,
+            ENVELOPE_HOP as f64 / SAMPLE_RATE as f64,
+            duration,
+            &cues,
+        );
         Ok(Analysis {
+            masks: sources::Masks::new(&self.frames, &note_events.events),
             duration,
             segments,
             note_events,
             low_octave_support,
-            transients: if musical {
-                strum_transients(&self.transient_envelope, &self.envelope)
-            } else {
-                Vec::new()
-            },
+            transients: strum_transients(&self.transient_envelope, &self.envelope),
             key: if musical {
                 estimate_key(&histogram)
             } else {
                 None
             },
-            tempo: if musical {
-                estimate_tempo(&self.envelope)
-            } else {
-                None
-            },
+            tempo: rhythm_grid.as_ref().map(|grid| grid.tempo),
+            rhythm_grid,
         })
     }
 }
@@ -1468,12 +1589,31 @@ fn trim_notes_at_silence(notes: &mut NoteEvents, envelope: &[f32]) {
         let mut index = silence.partition_point(|&(_, end)| end <= note.start);
         if let Some(&(start, end)) = silence.get(index) {
             if start <= note.start {
-                note.start = end;
+                // An attack whose timestamp falls in digitized silence is not
+                // a confirmed new pluck at the first audible sample AFTER the
+                // gap. Keep residual activity for diagnostics, not a fake onset.
+                if note.start < end {
+                    // Model-onset timestamps can lead the real waveform by a
+                    // frame. Keep independently detected attacks in the final
+                    // 30ms before audio resumes; do not claim earlier attacks
+                    // anywhere in a demonstrably silent block.
+                    let too_early = end - note.start > 0.030;
+                    note.start = end;
+                    if too_early {
+                        note.onset_evidence = 0.0;
+                        note.onset_rise_evidence = 0.0;
+                    }
+                }
                 index += 1;
             }
         }
         if let Some(&(start, _)) = silence.get(index) {
-            note.end = note.end.min(start);
+            if start < note.end {
+                note.end = start;
+                // This end was imposed by PCM silence, not an observed
+                // release transition of this specific pitch model head.
+                note.offset_fall_evidence = 0.0;
+            }
         }
         note.end > note.start
     });
@@ -1496,6 +1636,8 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
         midi,
         note_evidence: 0.8,
         onset_evidence: 0.8,
+        onset_rise_evidence: 0.0,
+        offset_fall_evidence: 0.0,
     };
     let mut notes = NoteEvents {
         events: vec![
@@ -1507,6 +1649,8 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
         truncated: false,
         coverage_end: 0.512,
     };
+    notes.events[0].offset_fall_evidence = 0.8;
+    notes.events[2].onset_rise_evidence = 0.45;
     let mut envelope = [0.0002; 32];
     envelope[10..18].fill(1.0 / 32768.0);
     envelope[22..24].fill(0.0);
@@ -1514,92 +1658,60 @@ fn note_events_stop_at_silence_without_cutting_quiet_audio() {
 
     assert_eq!(notes.events.len(), 3);
     assert!((notes.events[0].end - 0.16).abs() < 1e-9);
+    assert_eq!(notes.events[0].offset_fall_evidence, 0.0);
     assert_eq!(notes.events[1].midi, 59);
     assert!((notes.events[1].start - 0.288).abs() < 1e-9);
+    assert_eq!(notes.events[1].onset_evidence, 0.0);
+    assert_eq!(notes.events[1].onset_rise_evidence, 0.0);
     assert_eq!(notes.events[2].end, 0.51);
     assert_eq!(notes.coverage_end, 0.512);
 }
 
-fn estimate_tempo(envelope: &[f32]) -> Option<f64> {
-    let rate = SAMPLE_RATE as f64 / ENVELOPE_HOP as f64;
-    if envelope.len() < (rate * 8.0) as usize {
-        return None;
-    }
-    let mut onset = vec![0.0; envelope.len()];
-    for i in 2..envelope.len() {
-        onset[i] =
-            ((1.0 + envelope[i] * 100.0).ln() - (1.0 + envelope[i - 2] * 100.0).ln()).max(0.0);
-    }
-    let mean = onset.iter().sum::<f32>() / onset.len() as f32;
-    if mean < 0.001 {
-        return None;
-    }
-    for value in &mut onset {
-        *value = (*value - mean).max(0.0);
-    }
-    let min_lag = (rate * 60.0 / 200.0).floor() as usize;
-    let max_lag = (rate * 60.0 / 60.0).ceil() as usize;
-    let mut autocorrelation = vec![0.0f64; max_lag + 2];
-    for lag in min_lag - 1..=max_lag + 1 {
-        let mut numerator = 0.0f64;
-        let mut energy_a = 0.0f64;
-        let mut energy_b = 0.0f64;
-        for i in lag..onset.len() {
-            let a = onset[i] as f64;
-            let b = onset[i - lag] as f64;
-            numerator += a * b;
-            energy_a += a * a;
-            energy_b += b * b;
-        }
-        autocorrelation[lag] = numerator / (energy_a * energy_b).sqrt().max(1e-10);
-    }
-    let peaks: Vec<usize> = (min_lag..=max_lag)
-        .filter(|&lag| {
-            autocorrelation[lag] > autocorrelation[lag - 1]
-                && autocorrelation[lag] >= autocorrelation[lag + 1]
-        })
-        .collect();
-    let strongest = peaks
-        .iter()
-        .map(|&lag| autocorrelation[lag])
-        .fold(0.0, f64::max);
-    // A clear pulse train repeats at every multiple of its period. Prefer its
-    // first strong peak, otherwise half-time can win solely through bin rounding.
-    let clear_pulse = if strongest > 0.6 {
-        peaks
-            .iter()
-            .copied()
-            .find(|&lag| autocorrelation[lag] > strongest * 0.6 && autocorrelation[lag] > 0.5)
-    } else {
-        None
+#[cfg(test)]
+#[test]
+fn model_onset_just_before_audio_resumes_keeps_its_independent_attack() {
+    let mut notes = NoteEvents {
+        events: vec![note_events::NoteEvent {
+            start: 0.273,
+            end: 0.48,
+            midi: 52,
+            note_evidence: 0.8,
+            onset_evidence: 0.86,
+            onset_rise_evidence: 0.0,
+            offset_fall_evidence: 0.0,
+        }],
+        truncated: false,
+        coverage_end: 0.512,
     };
-    let best = clear_pulse.or_else(|| {
-        peaks.into_iter().max_by(|&a, &b| {
-            // A broad log-tempo prior favors the musical pulse over half-time
-            // and triplet groupings; this is an estimate, never a beat annotation.
-            let prior =
-                |lag: usize| (-0.8 * ((rate * 60.0 / lag as f64) / 110.0).log2().powi(2)).exp();
-            (autocorrelation[a] * prior(a)).total_cmp(&(autocorrelation[b] * prior(b)))
-        })
-    })?;
-    if autocorrelation[best] < 0.16 {
-        return None;
-    }
-    let left = autocorrelation[best - 1];
-    let center = autocorrelation[best];
-    let right = autocorrelation[best + 1];
-    let denominator = left - 2.0 * center + right;
-    let shift = if denominator.abs() > 1e-8 {
-        (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
-    } else {
-        0.0
+    let mut envelope = [0.0_f32; 32];
+    envelope[18..].fill(0.02);
+    trim_notes_at_silence(&mut notes, &envelope);
+    assert_eq!(notes.events.len(), 1);
+    assert!((notes.events[0].start - 0.288).abs() < 1e-9);
+    assert_eq!(notes.events[0].onset_evidence, 0.86);
+}
+
+#[cfg(all(test, feature = "offline-note-features"))]
+#[test]
+fn offline_training_export_exposes_three_exact_source_time_fields_and_both_model_heads() {
+    let mut detector = ChordAnalyzer::new();
+    let mut head = NoteFrame {
+        time: 0.0,
+        start: 0.0,
+        end: 0.005,
+        notes: [0.0; NOTE_COUNT],
+        onsets: [0.0; NOTE_COUNT],
     };
-    let tempo = rate * 60.0 / (best as f64 + shift);
-    if (60.0..=200.0).contains(&tempo) {
-        Some(tempo)
-    } else {
-        None
-    }
+    head.notes[64 - FIRST_MIDI_NOTE] = 0.4321;
+    head.onsets[64 - FIRST_MIDI_NOTE] = 0.8765;
+    detector.notes.extend(vec![head]);
+    let mut out = String::from("{\"engine\":\"test\"}");
+    detector.append_training_frame_heads_json(&mut out);
+    assert!(out.starts_with("{\"engine\":\"test\",\"rawFrameHeadsVersion\":1"));
+    assert!(out.contains("\"rawFrameHeadsTruncated\":false,\"rawFrameHeads\":[[0.000000000,0.000000000,0.005000000,["));
+    assert!(out.contains("0.43210"));
+    assert!(out.contains("0.87650"));
+    assert!(out.ends_with("]]]}"));
 }
 
 #[cfg(test)]
@@ -1609,6 +1721,7 @@ mod tests {
     #[test]
     fn analysis_json_preserves_chord_fields_and_exposes_note_event_coverage() {
         let result = Analysis {
+            masks: sources::Masks::default(),
             transients: vec![0.25],
             low_octave_support: Vec::new(),
             duration: 1.0,
@@ -1620,6 +1733,7 @@ mod tests {
             }],
             key: None,
             tempo: None,
+            rhythm_grid: None,
             note_events: NoteEvents {
                 events: vec![note_events::NoteEvent {
                     start: 0.125,
@@ -1627,6 +1741,8 @@ mod tests {
                     midi: 64,
                     note_evidence: 0.8,
                     onset_evidence: 0.9,
+                    onset_rise_evidence: 0.0,
+                    offset_fall_evidence: 0.0,
                 }],
                 truncated: false,
                 coverage_end: 1.0,
@@ -2021,7 +2137,11 @@ mod tests {
                                         .sum::<f64>()
                             })
                             .collect();
-                        let expected = chord_name(root + if minor { 12 } else { 0 });
+                        let mut expected = chord_name(root + if minor { 12 } else { 0 });
+                        if notes[0] != 0 {
+                            expected.push('/');
+                            expected.push_str(NAMES[(root + notes[0]) % 12]);
+                        }
                         let (correct, segments) =
                             correct_duration(&normalized_pcm(&samples), &expected);
                         if correct <= 2.7 {
@@ -2147,7 +2267,32 @@ mod tests {
     }
 
     #[test]
+    fn percussive_mix_without_chords_still_exposes_pulse_grid_over_bridge() {
+        let mut analyzer = ChordAnalyzer::new();
+        let mut pcm = vec![0; SAMPLE_RATE * 12];
+        for i in 0..24 {
+            let start = i * SAMPLE_RATE / 2;
+            pcm[start..start + 100].fill(if i % 3 == 0 { 24_000 } else { 10_000 });
+        }
+        for part in pcm.chunks(8173) {
+            analyzer.push(part).unwrap();
+        }
+        let result = analyzer.finish().unwrap();
+        assert!(result.segments.iter().all(|s| s.chord == "N"));
+        assert!((result.tempo.unwrap() - 120.0).abs() < 0.5);
+        assert!(result.json().contains("\"rhythmGrid\":{"));
+        let grid = result.rhythm_grid.unwrap();
+        assert_eq!(grid.bars.len(), 8);
+        assert!(grid.bars.iter().all(|b| b.numerator == 3 && b.denominator == 4));
+    }
+
+    #[test]
     fn periodic_strums_have_their_pulse_tempo() {
+        let estimate_tempo = |envelope: &[f32]| {
+            let step = ENVELOPE_HOP as f64 / SAMPLE_RATE as f64;
+            rhythm::track(envelope, &vec![0.0; envelope.len()], step, envelope.len() as f64 * step)
+                .map(|grid| grid.tempo)
+        };
         for bpm in [75.0, 98.0, 120.0, 160.0, 195.0] {
             let envelope: Vec<f32> = (0..1500)
                 .map(|i| {

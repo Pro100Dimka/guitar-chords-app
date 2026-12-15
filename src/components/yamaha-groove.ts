@@ -1,6 +1,8 @@
 import { fromByteArray } from "base64-js";
 import { decodeAudioAsset } from "./audio-asset-codec";
 import { finishParser, finishParserAsync } from "./cooperative-work";
+import { performanceAudio } from "./performance-audio";
+import { drumScoreKey, TAB_DRUMS } from "./tablature-drums";
 import hits from "../../assets/metronome/yamaha-kit-hits.json";
 import patterns from "../../assets/metronome/yamaha-groove-events.json";
 import type { MetronomeSettings, PlaybackMeter } from "./metronome-settings";
@@ -162,6 +164,53 @@ function stereoHit(instrument: Instrument) {
   }
   decoded.set(instrument, result);
   return result;
+}
+
+const hitWaves = new Map<Instrument, string>();
+
+export function yamahaHitWave(instrument: Instrument) {
+  const cached = hitWaves.get(instrument);
+  if (cached) return cached;
+  const pcm = decodeAudioAsset(hits[instrument]);
+  const bytes = new Uint8Array(44 + pcm.length);
+  const wav = new DataView(bytes.buffer);
+  bytes.set([82, 73, 70, 70], 0); // RIFF
+  bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
+  bytes.set([100, 97, 116, 97], 36); // data
+  wav.setUint32(4, bytes.length - 8, true);
+  wav.setUint32(16, 16, true);
+  wav.setUint16(20, 1, true);
+  wav.setUint16(22, 2, true);
+  wav.setUint32(24, rate, true);
+  wav.setUint32(28, rate * 4, true);
+  wav.setUint16(32, 4, true);
+  wav.setUint16(34, 16, true);
+  wav.setUint32(40, pcm.length, true);
+  bytes.set(pcm, 44);
+  const wave = fromByteArray(bytes);
+  hitWaves.set(instrument, wave);
+  return wave;
+}
+
+export async function prepareScoreDrum(lane: number, signal?: AbortSignal) {
+  if (signal?.aborted) return;
+  const key = drumScoreKey(lane);
+  if (
+    performanceAudio.preparedFingeringSupported &&
+    (await performanceAudio.prepareFingering(key, "", signal))
+  )
+    return;
+  if (signal?.aborted) return;
+  const wave = yamahaHitWave(TAB_DRUMS[lane].sample);
+  if (!performanceAudio.preparedFingeringSupported) {
+    performanceAudio.prepareGuitar(key, wave);
+    return;
+  }
+  if (
+    !(await performanceAudio.prepareFingering(key, wave, signal)) &&
+    !signal?.aborted
+  )
+    throw new Error("Drum preparation failed");
 }
 
 function* renderYamahaGroove(

@@ -12,12 +12,13 @@ export interface LyricReference {
 }
 
 export function lyricSearchIdentity(title: string, artist: string) {
-  const combined = title.match(
-    /^(.+?)(?:\s+[-–—]\s*|\s*[-–—]\s+|-(?=\p{Lu}))(.+)$/u
-  );
+  const combined =
+    title.match(/^(.+?)(?:\s+[-–—]\s*|\s*[-–—]\s+)(.+)$/u) ??
+    title.match(/^(.+?)-(?=\p{Lu})(.+)$/u);
   if (!combined) return { title, artist };
   const [, prefix, track] = combined;
   const performer = prefix.trim();
+  if (!performer || !track.trim()) return { title, artist };
   const tag = artist.trim().toLowerCase();
   if (
     tag &&

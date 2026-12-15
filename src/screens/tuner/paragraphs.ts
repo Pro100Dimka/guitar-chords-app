@@ -2,8 +2,10 @@ import { Skia, TextAlign, useFonts } from "@shopify/react-native-skia";
 import { useCallback } from "react";
 import fontFamilies from "../../../assets/fonts/index";
 
+const stringLabelFonts = { Roboto: fontFamilies.Roboto };
+
 export const useParagraphBuilder = () => {
-  const fonts = useFonts(fontFamilies);
+  const fonts = useFonts(stringLabelFonts);
   const centered = useCallback(
     (text: string, fontSize: number, weight: number, color: string) =>
       fonts &&

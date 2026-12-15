@@ -1,4 +1,7 @@
 import AVFoundation
+import AudioToolbox
+import CryptoKit
+import Darwin
 import Foundation
 import React
 
@@ -6,6 +9,8 @@ import React
 final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
   static func moduleName() -> String! { "OfflineChordAnalysis" }
   @objc static func requiresMainQueueSetup() -> Bool { false }
+  @objc weak var bridge: RCTBridge?
+  @objc weak var callableJSModules: RCTCallableJSModules?
   private let control = DispatchQueue(label: "chord.analysis.control")
   private let worker = DispatchQueue(label: "chord.analysis.worker", qos: .userInitiated)
   @objc var methodQueue: DispatchQueue! { control }
@@ -26,10 +31,18 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       reject("FileUnavailable", "Choose a local audio file", nil); return
     }
     let started = ProcessInfo.processInfo.systemUptime
-    let session = ChordAnalysisSession()
+    let session = ChordAnalysisSession { [weak self] value in
+      let args: [Any] = ["FreeTuneAnalysisProgress", value]
+      if let modules = self?.callableJSModules {
+        modules.invokeModule("RCTDeviceEventEmitter", method: "emit", withArgs: args)
+      } else {
+        self?.bridge?.enqueueJSCall("RCTDeviceEventEmitter.emit", args: args)
+      }
+    }
     active = session
     let operation = BlockOperation {
       session.didStart()
+      session.trace("Preparing audio")
       let scoped = url.startAccessingSecurityScopedResource()
       var result: [String: Any]?
       var failure: Error?
@@ -46,7 +59,11 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         if let failure = failure { throw failure }
         guard coordinationError == nil, result != nil else { throw Self.error("FileUnavailable") }
         result?["elapsedMs"] = (ProcessInfo.processInfo.systemUptime - started) * 1000
-      } catch { failure = error }
+      } catch {
+        failure = error
+        let cause = error as NSError
+        session.trace("Failed: \(cause.domain) \(cause.code)")
+      }
       session.detach()
       if scoped { url.stopAccessingSecurityScopedResource() }
       session.complete(result, error: failure)
@@ -91,205 +108,164 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
 
   private static func decodeFile(_ url: URL, session: ChordAnalysisSession) throws -> [String: Any] {
     try session.check()
-    let audio = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-    let format = audio.processingFormat
-    guard format.sampleRate.isFinite, (8000...384000).contains(format.sampleRate),
-          (1...32).contains(format.channelCount), audio.length > 0,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appendingPathComponent("stems-" + UUID().uuidString)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: folder) }
+    session.trace("Checking cache")
+    session.report(0)
+    let cache = try scoreCache(url, session: session)
+    if let cache, let data = try? Data(contentsOf: cache),
+       let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       saved["stemScore"] != nil {
+      session.report(100)
+      return saved
+    }
+
+    let file = folder.appendingPathComponent("mix.f32")
+    session.trace("Opening PCM decoder")
+    let rate = try prepareStereo(url, file, session: session)
+    session.trace("PCM ready, starting engine")
+    let json = FTAnalyzeStems(folder.path, rate) { value in
+      do { try session.check() } catch { return false }
+      if value >= 0 { session.report(5 + Int(value) * 94 / 100) }
+      return true
+    }
+    try session.check()
+    guard let json, let data = json.data(using: .utf8),
+          let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          result["stemScore"] != nil else { throw error("AudioAnalysisFailed") }
+    session.report(100)
+    session.trace("Score decoded")
+    if let cache, data.count <= 8_388_608 {
+      let dir = cache.deletingLastPathComponent()
+      try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      try? data.write(to: cache, options: .atomic)
+      if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+        func date(_ path: URL) -> Date {
+          (try? path.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        for old in entries.filter({ $0.pathExtension == "json" && $0 != cache })
+          .sorted(by: { date($0) > date($1) }).dropFirst(7) { try? fm.removeItem(at: old) }
+      }
+    }
+    return result
+  }
+
+  // Use AudioToolbox's explicit status and frame count for both CAF and
+  // compressed imports. A short final read still contains valid samples.
+  private static func prepareStereo(_ url: URL, _ destination: URL, session: ChordAnalysisSession) throws -> Int32 {
+    func checkStatus(_ status: OSStatus, _ stage: String) throws {
+      if status != noErr {
+        session.trace("\(stage): OSStatus \(status)")
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+      }
+    }
+    func ioFailure(_ stage: String) -> NSError {
+      let code = Int(errno)
+      session.trace("\(stage): errno \(code)")
+      return NSError(domain: NSPOSIXErrorDomain, code: code)
+    }
+    var opened: ExtAudioFileRef?
+    try checkStatus(ExtAudioFileOpenURL(url as CFURL, &opened), "Open audio")
+    guard let input = opened else { throw error("UnsupportedAudio") }
+    defer { ExtAudioFileDispose(input) }
+    var format = AudioStreamBasicDescription()
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    try checkStatus(ExtAudioFileGetProperty(input, kExtAudioFileProperty_FileDataFormat, &size, &format), "Read format")
+    let rate = format.mSampleRate
+    let channels = Int(format.mChannelsPerFrame)
+    guard rate.isFinite, (8000...384000).contains(rate), (1...32).contains(channels),
+          let client = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                     channels: format.mChannelsPerFrame, interleaved: true) else {
       throw error("UnsupportedAudio")
     }
-    let duration = Double(audio.length) / format.sampleRate
-    guard duration <= 900 else { throw error("AudioTooLong") }
-    guard duration >= 1 else { throw error("AudioTooShort") }
-    let pannedChannel: Int? = format.channelCount == 2
-      ? (try? preferredRhythmChannel(audio, buffer: buffer, session: session))
-      : nil
-    try session.check()
-    guard let analyzer = freetune_chords_new() else { throw error("AudioAnalysisFailed") }
-    let sideAnalyzer = format.channelCount == 2 ? freetune_chords_new() : nil
-    let filteredAnalyzer = sideAnalyzer == nil ? nil
-      : pannedChannel == nil ? freetune_chords_new_filtered_side() : freetune_chords_new()
-    defer {
-      freetune_chords_free(analyzer)
-      if let sideAnalyzer = sideAnalyzer { freetune_chords_free(sideAnalyzer) }
-      if let filteredAnalyzer = filteredAnalyzer { freetune_chords_free(filteredAnalyzer) }
-    }
-    let stream = ChordPCMStream(rate: format.sampleRate) { samples, count in
+    var length: Int64 = 0
+    size = UInt32(MemoryLayout<Int64>.size)
+    try checkStatus(ExtAudioFileGetProperty(input, kExtAudioFileProperty_FileLengthFrames, &size, &length), "Read length")
+    guard length > 0 else { throw error("UnsupportedAudio") }
+    guard Double(length) <= rate * 900 else { throw error("AudioTooLong") }
+    let linear = format.mFormatID == kAudioFormatLinearPCM
+    var stream = client.streamDescription.pointee
+    try checkStatus(ExtAudioFileSetProperty(input, kExtAudioFileProperty_ClientDataFormat,
+        UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &stream), "Configure float PCM")
+    let fd = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { throw ioFailure("Create mix") }
+    var closed = false
+    defer { if !closed { _ = Darwin.close(fd) } }
+    session.trace("Decoding \(length) frames, \(channels) channels, \(rate) Hz")
+    let capacity = 4096
+    var pcm = [Float](repeating: 0, count: capacity * channels)
+    var stereo = [Float](repeating: 0, count: capacity * 2)
+    var frames: Int64 = 0
+    // PCM length is exact. AAC/MP3 length can be an estimate, so use the
+    // decoder's EOF for compressed files instead of trimming their tails.
+    while !linear || frames < length {
       try session.check()
-      let status = samples.withUnsafeBufferPointer { freetune_chords_push(analyzer, $0.baseAddress, UInt(count)) }
-      if status == 1 { throw error("AudioTooLong") }
-      guard status == 0 else { throw error("AudioAnalysisFailed") }
-    }
-    var filteredFailed = false
-    let sideStream = sideAnalyzer.map { side in
-      ChordPCMStream(rate: format.sampleRate) { samples, count in
-        try session.check()
-        let status = samples.withUnsafeBufferPointer {
-          freetune_chords_push(side, $0.baseAddress, UInt(count))
+      var count = linear ? UInt32(min(Int64(capacity), length - frames)) : UInt32(capacity)
+      let requested = count
+      let status = pcm.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> OSStatus in
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+          mNumberChannels: format.mChannelsPerFrame, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+        return ExtAudioFileRead(input, &count, &list)
+      }
+      if status != noErr { try checkStatus(status, "Decode at frame \(frames)") }
+      guard count <= requested else { throw error("UnsupportedPcmFormat") }
+      if count == 0 { break }
+      guard Double(frames + Int64(count)) <= rate * 900 else { throw error("AudioTooLong") }
+      for i in 0..<Int(count) {
+        let offset = i * channels
+        let left = pcm[offset]
+        var right = channels == 1 ? left : pcm[offset + 1]
+        if channels > 2 {
+          for c in 2..<channels { right += pcm[offset + c] }
+          right /= Float(channels - 1)
         }
-        guard status == 0 else { throw error("AudioAnalysisFailed") }
-        if pannedChannel == nil, let filteredAnalyzer = filteredAnalyzer, !filteredFailed {
-          filteredFailed = samples.withUnsafeBufferPointer {
-            freetune_chords_push(filteredAnalyzer, $0.baseAddress, UInt(count))
-          } != 0
+        guard left.isFinite, right.isFinite else { throw error("UnsupportedPcmFormat") }
+        stereo[2*i] = left
+        stereo[2*i+1] = right
+      }
+      try stereo.withUnsafeBytes { bytes in
+        let length = Int(count) * 2 * MemoryLayout<Float>.size
+        var offset = 0
+        while offset < length {
+          let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), length - offset)
+          if n < 0 && errno == EINTR { continue }
+          guard n > 0 else { throw ioFailure("Write mix") }
+          offset += n
         }
       }
+      frames += Int64(count)
+      session.report(Int(min(5, frames * 5 / length)))
     }
-    let pannedStream = pannedChannel.flatMap { _ in
-      filteredAnalyzer.map { filtered in
-        ChordPCMStream(rate: format.sampleRate) { samples, count in
-          try session.check()
-          let status = samples.withUnsafeBufferPointer {
-            freetune_chords_push(filtered, $0.baseAddress, UInt(count))
-          }
-          guard status == 0 else { throw error("AudioAnalysisFailed") }
-        }
-      }
+    closed = true
+    guard Darwin.close(fd) == 0 else { throw ioFailure("Close mix") }
+    if linear && frames != length {
+      session.trace("Incomplete PCM: \(frames) of \(length)")
+      throw error("AudioDecodeFailed")
     }
-    var pannedLow = 0.0
-    var pannedBand = 0.0
-    let pannedHighPass = 1 - exp(-2 * Double.pi * 125 / format.sampleRate)
-    let pannedLowPass = 1 - exp(-2 * Double.pi * 4300 / format.sampleRate)
-    var sideFailed = false
-    var sidePeak = 0.0
-    var lowSide = 0.0
-    let sideFilter = 1 - exp(-2 * Double.pi * 140 / format.sampleRate)
-    while audio.framePosition < audio.length {
-      try session.check()
-      try audio.read(into: buffer, frameCount: 4096)
-      guard buffer.frameLength > 0 else { throw error("AudioDecodeFailed") }
-      guard let samples = buffer.floatChannelData else { throw error("UnsupportedPcmFormat") }
-      for frame in 0..<Int(buffer.frameLength) {
-        if (frame & 2047) == 0 { try session.check() }
-        var mono = 0.0
-        for channel in 0..<Int(format.channelCount) {
-          let value = Double(samples[channel][frame])
-          guard value.isFinite else { throw error("UnsupportedPcmFormat") }
-          mono += value
-        }
-        try stream.append(mono / Double(format.channelCount) * 32768)
-        if let sideStream = sideStream, !sideFailed {
-          let side = (Double(samples[0][frame]) - Double(samples[1][frame])) * 0.5
-          lowSide += sideFilter * (side - lowSide)
-          let highSide = side - lowSide
-          sidePeak = max(sidePeak, abs(highSide))
-          do { try sideStream.append(highSide * 32768) }
-          catch { sideFailed = true }
-        }
-        if let pannedChannel = pannedChannel, let pannedStream = pannedStream, !filteredFailed {
-          let sample = Double(samples[pannedChannel][frame])
-          pannedLow += pannedHighPass * (sample - pannedLow)
-          pannedBand += pannedLowPass * (sample - pannedLow - pannedBand)
-          do { try pannedStream.append(pannedBand * 32768) }
-          catch { filteredFailed = true }
-        }
-      }
-    }
-    try stream.finish()
-    if let pannedStream = pannedStream, !filteredFailed {
-      do { try pannedStream.finish() }
-      catch { filteredFailed = true }
-    }
-    try session.check()
-    guard stream.outputFrames >= 16000 else { throw error("AudioTooShort") }
-    var result = try analysisJSON(analyzer)
-    if let sideAnalyzer = sideAnalyzer, let sideStream = sideStream,
-       !sideFailed, sidePeak >= 0.005 {
-      if let evidence = try? finishSide(sideStream, analyzer: sideAnalyzer, session: session),
-         let noteEvents = evidence["noteEvents"], let version = evidence["noteEventsVersion"],
-         let truncated = evidence["noteEventsTruncated"] {
-        var sideMetrics: [String: Any] = [
-          "noteEvents": noteEvents, "noteEventsVersion": version, "noteEventsTruncated": truncated
-        ]
-        sideMetrics["transients"] = evidence["transients"]
-        sideMetrics["lowOctaveSupport"] = evidence["lowOctaveSupport"]
-        result["stereoNoteEvidence"] = sideMetrics
-        if let filteredAnalyzer = filteredAnalyzer, !filteredFailed,
-           let filtered = try? analysisJSON(filteredAnalyzer),
-           let filteredEvents = filtered["noteEvents"],
-           let filteredVersion = filtered["noteEventsVersion"],
-           let filteredTruncated = filtered["noteEventsTruncated"] {
-          let key = pannedChannel == nil ? "filteredStereoNoteEvidence" : "pannedChannelNoteEvidence"
-          var metrics: [String: Any] = [
-            "noteEvents": filteredEvents, "noteEventsVersion": filteredVersion,
-            "noteEventsTruncated": filteredTruncated
-          ]
-          metrics["transients"] = filtered["transients"]
-          metrics["lowOctaveSupport"] = filtered["lowOctaveSupport"]
-          result[key] = metrics
-        }
-      }
-    }
-    try session.check()
-    return result
+    guard Double(frames) >= rate else { throw error("AudioTooShort") }
+    return Int32(rate.rounded())
   }
 
-  private static func preferredRhythmChannel(
-    _ audio: AVAudioFile, buffer: AVAudioPCMBuffer, session: ChordAnalysisSession
-  ) throws -> Int? {
-    let rate = audio.processingFormat.sampleRate
-    guard audio.length >= AVAudioFramePosition(rate * 25) else { return nil }
-    defer { audio.framePosition = 0 }
-    let high = 1 - exp(-2 * Double.pi * 125 / rate)
-    let low = 1 - exp(-2 * Double.pi * 500 / rate)
-    var selected: Int?
-    var agreements = 0
-    for probe in 0..<5 {
+  private static func scoreCache(_ url: URL, session: ChordAnalysisSession) throws -> URL? {
+    guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+          let version = Bundle.main.url(forResource: "stem-version", withExtension: "txt"),
+          let stamp = try? Data(contentsOf: version),
+          let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          size <= 256 * 1024 * 1024, let file = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? file.close() }
+    var hash = SHA256()
+    hash.update(data: stamp)
+    var remaining = size
+    while remaining > 0 {
       try session.check()
-      audio.framePosition = audio.length * AVAudioFramePosition(probe) / 5
-      var left = 0.0
-      var right = 0.0
-      var lowLeft = 0.0
-      var lowRight = 0.0
-      var bandLeft = 0.0
-      var bandRight = 0.0
-      var remaining = Int(rate * 4)
-      while remaining > 0 {
-        try session.check()
-        try audio.read(into: buffer, frameCount: AVAudioFrameCount(min(remaining, 4096)))
-        let frames = Int(buffer.frameLength)
-        guard frames > 0, let samples = buffer.floatChannelData else { break }
-        for frame in 0..<frames {
-          let l = Double(samples[0][frame])
-          let r = Double(samples[1][frame])
-          lowLeft += high * (l - lowLeft)
-          lowRight += high * (r - lowRight)
-          bandLeft += low * (l - lowLeft - bandLeft)
-          bandRight += low * (r - lowRight - bandRight)
-          left += bandLeft * bandLeft
-          right += bandRight * bandRight
-        }
-        remaining -= frames
-      }
-      let ratio = (right + 1e-6) / (left + 1e-6)
-      if probe == 0 {
-        if ratio >= 1.7 { selected = 1 }
-        else if ratio <= 1 / 1.7 { selected = 0 }
-        else { return nil }
-      }
-      if (selected == 1 && ratio >= 1.32) || (selected == 0 && ratio <= 1 / 1.32) {
-        agreements += 1
-      }
+      guard let bytes = try? file.read(upToCount: min(remaining, 131072)), !bytes.isEmpty else { return nil }
+      remaining -= bytes.count
+      hash.update(data: bytes)
     }
-    return agreements >= 3 ? selected : nil
-  }
-
-  private static func finishSide(
-    _ stream: ChordPCMStream, analyzer: UnsafeMutableRawPointer, session: ChordAnalysisSession
-  ) throws -> [String: Any] {
-    try stream.finish()
-    try session.check()
-    return try analysisJSON(analyzer)
-  }
-
-  private static func analysisJSON(_ analyzer: UnsafeMutableRawPointer) throws -> [String: Any] {
-    guard let pointer = freetune_chords_finish(analyzer) else { throw error("AudioAnalysisFailed") }
-    defer { freetune_fingerprint_free(pointer) }
-    guard let json = String(validatingUTF8: pointer), let data = json.data(using: .utf8),
-          let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      throw error("AudioAnalysisFailed")
-    }
-    return result
+    let name = hash.finalize().map { String(format: "%02x", $0) }.joined()
+    return dir.appendingPathComponent("stem-scores").appendingPathComponent(name + ".json")
   }
 }
 
@@ -303,6 +279,22 @@ private final class ChordAnalysisSession {
   private weak var operation: BlockOperation?
   private var result: [String: Any]?
   private var failure: Error?
+
+  private let progress: (Int) -> Void
+  private var percent = -1
+  private var stage = ""
+  func trace(_ message: String) {
+    guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    stage += message + "\n"
+    try? stage.write(to: docs.appendingPathComponent("FreeTune-import.txt"), atomically: true, encoding: .utf8)
+  }
+  init(progress: @escaping (Int) -> Void) { self.progress = progress }
+  func report(_ value: Int) {
+    if value > percent {
+      percent = value
+      progress(value)
+    }
+  }
 
   func check() throws {
     lock.lock()
@@ -353,7 +345,7 @@ private final class ChordAnalysisSession {
   func awaitResult() throws -> [String: Any] {
     if started.wait(timeout: .now() + 1) != .success { stop(code: "Busy") }
     try check()
-    if completed.wait(timeout: .now() + 180) != .success { stop(code: "FileReadTimeout") }
+    if completed.wait(timeout: .now() + 1800) != .success { stop(code: "FileReadTimeout") }
     try check()
     lock.lock()
     let value = result
@@ -362,129 +354,5 @@ private final class ChordAnalysisSession {
     if let error = error { throw error }
     guard let value = value else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
     return value
-  }
-}
-
-/** Bandlimited 16 kHz conversion with one sample clock across decoded chunks. */
-private final class ChordPCMStream {
-  private let rate: Double
-  private let push: ([Int16], Int) throws -> Void
-  private let radius: Int
-  private let taps: Int
-  private let kernels: [[Double]]
-  private var ring: [Double]
-  private var nonzeroSamples = 0
-  private var buffer = [Int16](repeating: 0, count: 4096)
-  private var count = 0
-  private var sourceFrames: Int64 = 0
-  private var finished = false
-  private(set) var outputFrames: Int64 = 0
-
-  init(rate: Double, push: @escaping ([Int16], Int) throws -> Void) {
-    let radius = rate == 16000 ? 0 : Int(ceil(48 * max(1, rate / 16000)))
-    self.rate = rate
-    self.push = push
-    self.radius = radius
-    self.taps = 2 * radius
-    self.ring = [Double](repeating: 0, count: radius == 0 ? 0 : 2 * radius + 4)
-    self.kernels = radius == 0 ? [] : Self.makeKernels(rate: rate, radius: radius)
-  }
-
-  private static func makeKernels(rate: Double, radius: Int) -> [[Double]] {
-    let taps = 2 * radius
-    let cutoff = 0.94 * min(1, 16000 / rate)
-    var phases = [[Double]]()
-    phases.reserveCapacity(257)
-    for phase in 0...256 {
-      let fraction = Double(phase) / 256
-      var weights = [Double](repeating: 0, count: taps)
-      var total = 0.0
-      for tap in 0..<taps {
-        let distance = Double(tap - radius + 1) - fraction
-        var weight = 0.0
-        if abs(distance) < Double(radius) {
-          let angle = Double.pi * distance / Double(radius)
-          let window = 0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle)
-          let sinc = distance == 0 ? cutoff : sin(Double.pi * cutoff * distance) / (Double.pi * distance)
-          weight = sinc * window
-        }
-        weights[tap] = weight
-        total += weight
-      }
-      for tap in 0..<taps { weights[tap] /= total }
-      phases.append(weights)
-    }
-    return phases
-  }
-
-  func append(_ sample: Double) throws {
-    guard Double(sourceFrames + 1) <= rate * 900 else { throw NSError(domain: "AudioTooLong", code: 1) }
-    guard !finished else { throw NSError(domain: "AudioAnalysisFailed", code: 1) }
-    sourceFrames += 1
-    if radius == 0 {
-      try emit(sample)
-      return
-    }
-    let slot = Int((sourceFrames - 1) % Int64(ring.count))
-    if ring[slot] != 0 { nonzeroSamples -= 1 }
-    ring[slot] = sample
-    if sample != 0 { nonzeroSamples += 1 }
-    try drain(ending: false)
-  }
-
-  private func drain(ending: Bool) throws {
-    let target = Int64(Double(sourceFrames) * 16000 / rate)
-    while outputFrames < target {
-      // Recompute from the output index; retain noninteger AVAudioFile rates.
-      let position = Double(outputFrames) * rate / 16000
-      let center = Int64(position)
-      if !ending && center + Int64(radius) >= sourceFrames { return }
-      // Exact zeros only: every retained sample and every padded edge is zero.
-      if nonzeroSamples == 0 {
-        try emit(0)
-        continue
-      }
-      let phase = (position - Double(center)) * 256
-      let lower = Int(phase)
-      let blend = phase - Double(lower)
-      let weights = kernels[lower]
-      let firstSource = center - Int64(radius) + 1
-      // Keep full-kernel normalization; unavailable edge samples are zero.
-      let firstTap = Int(min(Int64(taps), max(0, -firstSource)))
-      let endTap = Int(max(0, min(Int64(taps), sourceFrames - firstSource)))
-      var value = 0.0
-      if firstTap < endTap {
-        var index = Int((firstSource + Int64(firstTap)) % Int64(ring.count))
-        if blend == 0 {
-          for tap in firstTap..<endTap {
-            value += ring[index] * weights[tap]
-            index += 1
-            if index == ring.count { index = 0 }
-          }
-        } else {
-          let next = kernels[lower + 1]
-          for tap in firstTap..<endTap {
-            value += ring[index] * (weights[tap] + (next[tap] - weights[tap]) * blend)
-            index += 1
-            if index == ring.count { index = 0 }
-          }
-        }
-      }
-      try emit(value)
-    }
-  }
-
-  private func emit(_ sample: Double) throws {
-    buffer[count] = Int16(max(-32768, min(32767, sample.rounded())))
-    count += 1
-    outputFrames += 1
-    if count == buffer.count { try push(buffer, count); count = 0 }
-  }
-
-  func finish() throws {
-    if finished { return }
-    finished = true
-    if radius != 0 { try drain(ending: true) }
-    if count > 0 { try push(buffer, count); count = 0 }
   }
 }

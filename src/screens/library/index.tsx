@@ -19,10 +19,8 @@ import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
-import {
-  devChordPreviewURL,
-  localSongChordsSupported
-} from "../../components/local-song-chords";
+import { localSongChordsSupported } from "../../components/local-song-chords";
+import { songRecognitionAvailable } from "../../components/song-autofill/recognition";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -47,8 +45,6 @@ const Library: React.FC = () => {
   const [recognizingChords, setRecognizingChords] = useState(false);
   const [importedDraft, setImportedDraft] =
     useState<RootStackParamList["createSong"]>();
-  const [previewOnPC, setPreviewOnPC] = useState(false);
-  const [selectFragment, setSelectFragment] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -119,6 +115,7 @@ const Library: React.FC = () => {
           limit = Math.max(limit, pagination.current.loadedCount);
         }
         loadedQuery.current = query;
+        setLoadingMore(false);
         setLoading(true);
       } else setLoadingMore(true);
       try {
@@ -182,10 +179,16 @@ const Library: React.FC = () => {
         }
         pagination.current.after = data.at(-1);
         pagination.current.page = pageNumber + 1;
-        pagination.current.hasMore = data.length === limit;
+        pagination.current.hasMore =
+          collection === "RecentSongs"
+            ? recentCursor.current.buffered.length > 0 ||
+              recentCursor.current.offset < selectedIds.length
+            : data.length === limit &&
+              (collection === "AllSongs" ||
+                pagination.current.loadedCount < selectedIds.length);
       } catch (error) {
-        console.info("Error fetching songs:", error);
         if (requestId === pagination.current.requestId) {
+          console.info("Error fetching songs:", error);
           pagination.current.failed = true;
           setLoadError(true);
         }
@@ -286,16 +289,8 @@ const Library: React.FC = () => {
       {(adding || importedDraft) && (
         <Sheet
           visible={adding}
-          compact={!previewOnPC}
-          title={t(
-            recognizingChords
-              ? previewOnPC
-                ? "LocalChordsDevTitle"
-                : selectFragment
-                  ? "LocalChordsFragmentTitle"
-                  : "LocalChordsTitle"
-              : "AddSongTitle"
-          )}
+          compact
+          title={t(recognizingChords ? "LocalChordsTitle" : "AddSongTitle")}
           onClose={() => {
             setAdding(false);
             setRecognizingChords(false);
@@ -309,8 +304,6 @@ const Library: React.FC = () => {
         >
           {recognizingChords ? (
             <LocalSongChords
-              previewOnPC={previewOnPC}
-              selectFragment={selectFragment}
               onEdit={(draft, notice) => {
                 setAdding(false);
                 if (Platform.OS === "ios") {
@@ -330,21 +323,6 @@ const Library: React.FC = () => {
                 keepOpen: false,
                 onPress: () => navigation.navigate("createSong")
               },
-              ...(devChordPreviewURL()
-                ? [
-                    {
-                      label: "LocalChordsDevTitle",
-                      hint: "LocalChordsDevHint",
-                      icon: "flask-outline",
-                      keepOpen: true,
-                      onPress: () => {
-                        setPreviewOnPC(true);
-                        setSelectFragment(false);
-                        setRecognizingChords(true);
-                      }
-                    }
-                  ]
-                : []),
               ...(localSongChordsSupported()
                 ? [
                     {
@@ -355,26 +333,11 @@ const Library: React.FC = () => {
                           : "LocalChordsAddHint",
                       icon: "music-note-search",
                       keepOpen: true,
-                      onPress: () => {
-                        setPreviewOnPC(false);
-                        setSelectFragment(false);
-                        setRecognizingChords(true);
-                      }
-                    },
-                    {
-                      label: "LocalChordsFragmentTitle",
-                      hint: "LocalChordsFragmentHint",
-                      icon: "content-cut",
-                      keepOpen: true,
-                      onPress: () => {
-                        setPreviewOnPC(false);
-                        setSelectFragment(true);
-                        setRecognizingChords(true);
-                      }
+                      onPress: () => setRecognizingChords(true)
                     }
                   ]
                 : []),
-              ...(Platform.OS === "android"
+              ...(songRecognitionAvailable()
                 ? [
                     {
                       label: "AutofillRecognize",

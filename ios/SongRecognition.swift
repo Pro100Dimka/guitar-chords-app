@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import React
 import UIKit
-import UserNotifications
 import ShazamKit
 
 @objc(SongRecognition)
@@ -185,24 +184,6 @@ final class SongRecognition: NSObject, RCTBridgeModule {
       }
     }
   }
-
-  #if os(iOS)
-  @objc func getRecognitionSource(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-    resolve("mic")
-  }
-
-  @objc func consumeLaunchURL(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    DispatchQueue.main.async { resolve(RecognitionLaunch.consume()) }
-  }
-
-  @objc func consumeResult(_ requestId: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-    resolve(RecognitionLaunch.consumeSong(requestId))
-  }
-
-  @objc func recognizePlayback(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    startMicrophone(resolve, rejecter: reject, allowsBackground: false)
-  }
-  #endif
 
   @objc func recognizeFile(_ uri: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
     guard active == nil else { reject("Busy", "RecognitionBusy", nil); return }
