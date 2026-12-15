@@ -10,6 +10,21 @@ from mobile_score import beat_windows, resample, tablature
 
 
 class IOSAdapterTest(unittest.TestCase):
+    def test_ios_startup_failure_survives_work_folder_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            docs = Path(root) / "Documents"
+            docs.mkdir()
+            folder = Path(root) / "tmp" / "stems-test"
+            folder.mkdir(parents=True)
+            with patch.object(ios_score.sys, "platform", "ios"), patch.object(
+                    ios_score, "_analyze", side_effect=ImportError(f"missing module in {root}")):
+                with self.assertRaises(ImportError):
+                    ios_score.analyze(folder, 44100, 1, {})
+            folder.rmdir()
+            log = (docs / "FreeTune-analysis.txt").read_text(encoding="utf8")
+            self.assertIn("ImportError: missing module in <container>", log)
+            self.assertNotIn(root, log)
+
     def test_callback_buffers_progress_and_cleanup(self):
         calls = []
         ptr = ct.c_void_p

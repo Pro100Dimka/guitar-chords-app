@@ -12,7 +12,6 @@ if sys.platform != "ios":
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import time
-import urllib.request
 import wave
 
 import numpy as np
@@ -78,6 +77,7 @@ class CpuNetwork:
 
 
 def session(cpu=False, ort_only=False):
+    import urllib.request
     import onnxruntime as ort
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / "six.onnx"

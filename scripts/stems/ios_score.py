@@ -1,11 +1,6 @@
 """iOS host for the same stereo windows and score decoder as Android."""
-import ctypes as ct
-from pathlib import Path
-from types import SimpleNamespace
-
-import numpy as np
-from mobile_score import recognize
-from separate import N
+import os
+import sys
 
 _renderer = None
 
@@ -16,6 +11,8 @@ def renderer():
 
 class Model:
     def __init__(self, folder, host, functions):
+        import ctypes as ct
+        from pathlib import Path
         self.host = host
         self.folder = Path(folder)
         ptr = ct.c_void_p
@@ -26,6 +23,8 @@ class Model:
         self.buffers = []
 
     def start(self):
+        import numpy as np
+        from separate import N
         if not self.open(self.host):
             raise RuntimeError("HTDemucs initialization failed")
         for name, count in [('input', 2*N), ('wave', 12*N), ('spectrum', 24*2049*340)]:
@@ -48,7 +47,53 @@ class Model:
             raise InterruptedError()
 
 
+def recognize(folder, rate, model):
+    from mobile_score import recognize as run
+    return run(folder, rate, model)
+
+
 def analyze(folder, rate, host, functions):
+    # Swift removes the working directory on return. Keep only the last
+    # failure, outside tmp, without recording PCM, titles or local variables.
+    if sys.platform != "ios":
+        return _analyze(folder, rate, host, functions)
+    root = os.path.dirname(os.path.dirname(os.fspath(folder)))
+    log = os.path.join(root, "Documents", "FreeTune-analysis.txt")
+
+    def record(message):
+        try:
+            with open(log, "w", encoding="utf8") as out:
+                out.write(message.replace(root, "<container>")[:8192])
+        except OSError:
+            pass
+
+    record("Starting Python adapter")
+    try:
+        result = _analyze(folder, rate, host, functions)
+    except InterruptedError:
+        record("Cancelled")
+        raise
+    except Exception as error:
+        lines = []
+        while error is not None:
+            lines.append(f"{type(error).__name__}: {error}")
+            tb = error.__traceback__
+            while tb:
+                code = tb.tb_frame.f_code
+                lines.append(f"{os.path.basename(code.co_filename)}:{tb.tb_lineno} {code.co_name}")
+                tb = tb.tb_next
+            error = error.__cause__ or error.__context__
+            if len(lines) > 100:
+                break
+        record("\n".join(lines))
+        raise
+    record("Score generated")
+    return result
+
+
+def _analyze(folder, rate, host, functions):
+    import ctypes as ct
+    from types import SimpleNamespace
     global _renderer
     # Explicit pointers keep the static Rust library private to the app.
     # The shared adapters set argtypes before the first call. Keep the actual
