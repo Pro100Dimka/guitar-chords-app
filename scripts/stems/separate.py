@@ -129,8 +129,15 @@ def export(x, folder, blocks=windows, keep_all=False):
         raise ValueError("Не обнаружено активных дорожек")
     guitar = folder / "Гитары.wav"
     if guitar.exists():
+        from cleanup import clean
         from guitar_parts import split
-        if split(lib, decode(guitar), folder) > 1:
+        # Only compare against sibling stems from this inference, never
+        # arbitrary files in the input directory. Keep the original bus.
+        refs = ((name, decode(folder / (name + ".wav")))
+                for i, name in enumerate(LABELS) if i != 4 and active & (1 << i))
+        original = decode(guitar)
+        prepared = clean(original, refs)
+        if split(lib, prepared, folder) > 1:
             backup = folder / "Общая дорожка"
             backup.mkdir()
             guitar.rename(backup / guitar.name)
