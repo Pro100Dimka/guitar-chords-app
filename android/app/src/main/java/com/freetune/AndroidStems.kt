@@ -38,7 +38,9 @@ class AndroidStems(context: Context, private val folder: File, private val check
             path.outputStream().use { input.copyTo(it) }
         }
         network = OrtSession.SessionOptions().use {
-            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+            // Parallelize the large separator kernels within one session.
+            // The smaller rhythm network shares CPU time with guitar cleanup.
+            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 6))
             it.setInterOpNumThreads(1)
             // Retaining decoder workspaces between windows exhausts 4 GB devices.
             it.setCPUArenaAllocator(false)
