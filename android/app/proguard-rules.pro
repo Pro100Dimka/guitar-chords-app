@@ -11,3 +11,7 @@
 
 # The restoration factory recognizes screen fragments by their package name.
 -keepnames class com.swmansion.rnscreens.** extends androidx.fragment.app.Fragment
+
+# JNI uses direct tensor memory after createTensor returns. R8 otherwise
+# strips OnnxTensor.buffer, allowing GC to unmap it during session.run.
+-keep class ai.onnxruntime.** { *; }
