@@ -49,14 +49,14 @@ def leakage(x, ref, local=None):
     return gain, float(np.mean(abs(v-gain) < abs(gain)*.4))
 
 
-def flux(x):
+def flux(x, stereo=False):
     window = np.hanning(1024).astype("f")
     chunks = []
     for i in range(0, len(x)-1023, 131072):
         a = x[i:i+131072]
         a = a[:len(a)//1024*1024].reshape(-1, 1024, 2)
         mag = abs(np.fft.rfft(a*window[None, :, None], axis=1))[:, 4:240]
-        chunks.append(mag.mean(2))
+        chunks.append(mag if stereo else mag.mean(2))
     return np.maximum(np.diff(np.concatenate(chunks), axis=0), 0).sum(1)
 
 
@@ -92,6 +92,87 @@ def local_copy(x, ref, local):
     if abs(np.sum(candidate*component)) < .35*abs(np.sum(x*component)) and safe(x, candidate, component):
         return candidate
     return x
+
+
+def spectral_copy(x, ref, row):
+    """Suppress short, frequency-dependent copies confirmed in both channels."""
+    size, hop = 2048, 1024
+    window = np.sqrt(np.hanning(size+1)[:-1]).astype('f')
+    result = x
+    affected = 0
+    for start in range(-hop, len(x), 96*hop):
+        count = min(96, (len(x)-start+hop-1)//hop)
+        left, right = start-2*hop, start+(count+3)*hop
+
+        def fft(y):
+            block = np.pad(y[max(0, left):right],
+                           ((max(0, -left), max(0, right-len(x))), (0, 0)))
+            frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
+            return np.fft.rfft(frames*window, axis=-1)
+
+        def smooth(a):
+            # Five frames, three neighboring frequency bins.
+            s = a[:-4]+a[1:-3]+a[2:-2]+a[3:-1]+a[4:]
+            s[:, 1:-1] += .5*(s[:, :-2]+s[:, 2:])
+            return s
+
+        r = fft(ref)[:, :, 2:420]
+        rp = smooth((r.real**2+r.imag**2).sum(1))
+        if rp.max() < .001:
+            continue
+        g = fft(x)[:, :, 2:420]
+        gp = smooth((g.real**2+g.imag**2).sum(1))
+        dot = smooth((r.real*g.real+r.imag*g.imag).sum(1))
+        gain = dot/(rp+1e-12)
+        coherence = dot/np.sqrt(gp*rp+1e-12)
+        supported = ((gain > .012) & (gain < .38) & (coherence > .86)
+                     & (rp > .0005*rp.max(1, keepdims=True)))
+        # One shared sustained frequency is insufficient evidence.
+        # Require simultaneous support across multiple bands.
+        peaks = supported[:, 1:-1] & (rp[:, 1:-1] > rp[:, :-2]) & (rp[:, 1:-1] >= rp[:, 2:])
+        # Insist on distinct spectral peaks, not two sides of one Hann lobe
+        # straddling a fixed band boundary.
+        span = peaks.shape[1]-1-peaks.argmax(1)-peaks[:, ::-1].argmax(1)
+        rich = peaks.any(1) & (span >= 6)
+        supported &= rich[:, None]
+        if not supported.any():
+            continue
+        # Recheck each frame against the prediction. This prevents a
+        # quiet uncorrelated attack being erased by a nearby louder copy.
+        predicted = r[2:-2]*gain[:, None]
+        residual = g[2:-2]-predicted
+        energy = (abs(predicted)**2).sum(1)
+        mismatch = (abs(residual)**2).sum(1)
+        quality = np.clip((coherence-.86)/.13, 0, 1)
+        weight = supported * quality * np.clip(1-mismatch/(energy+1e-12), 0, 1)
+        affected += int(np.count_nonzero(weight > .1))
+        if not weight.any():
+            continue
+        removed = np.zeros((count, 2, size//2+1), 'complex64')
+        removed[:, :, 2:420] = predicted*(.8*weight[:, None])
+        frames = np.fft.irfft(removed, axis=-1)*window
+        if result is x:
+            result = x.copy()
+        for j, frame in enumerate(frames):
+            offset = start+j*hop
+            lo, hi = max(0, offset), min(len(x), offset+size)
+            result[lo:hi] -= frame[:, lo-offset:hi-offset].T
+    row["matched_bins"] = affected
+    if result is x or not affected:
+        return x
+    # Leave a local dry margin around overloaded peaks. An existing
+    # clipped sample must not disable subtraction in all other passages.
+    overload = np.flatnonzero(((result < -1) | (result > 1-2**-23)).any(1))
+    if len(overload):
+        for j in np.unique(overload//hop):
+            lo, hi = max(0, (j-1)*hop), min(len(x), (j+2)*hop)
+            position = np.arange(lo, hi)
+            wet = np.clip(np.maximum(j*hop-position, position-(j+1)*hop)/hop, 0, 1)
+            result[lo:hi] = x[lo:hi]+wet[:, None]*(result[lo:hi]-x[lo:hi])
+    if not np.isfinite(result).all():
+        return x
+    row["spectral_removed"] = True
+    return result
 
 
 def recover(x, ref, mix, expected):
@@ -152,7 +233,7 @@ def clean(x, references, mix=None, report=None):
             if label != "Прочие звуки":
                 candidate = local_copy(x, ref, local)
                 row["local_removed"] = candidate is not x
-                x = candidate
+                x = candidate if candidate is not x else spectral_copy(x, ref, row)
             continue
         y = x - np.float32(gain)*ref
         if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):

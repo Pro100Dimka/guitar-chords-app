@@ -299,7 +299,7 @@ def digest(path):
 
 def cache_key(source, keep_all):
     code = ("separate.py", "core.rs", "guitars.rs", "fast_graph.py",
-            "cleanup.py", "polish.py", "guitar_parts.py", "profiles.py")
+            "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "profiles.py")
     key = [digest(source), SHA, keep_all, ACCELERATE, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()

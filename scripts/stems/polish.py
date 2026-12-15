@@ -1,6 +1,7 @@
 """Stereo-linked transient and late-field suppression before guitar separation."""
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
+from reflections import suppress
 
 SIZE, HOP = 2048, 512
 WINDOW = np.hanning(SIZE+1)[:-1].astype('f')
@@ -105,14 +106,15 @@ def polish(x, report):
     power = abs(np.fft.rfft(probe*WINDOW[None, :, None], axis=1))**2
     if not clicks and np.all(power.max(1) < .02*power.sum(1)):
         return x
-    result = source.copy()
+    direct = suppress(source, report)
+    result = direct.copy()
     # Synthesize only the rejected energy. The unmodified signal, including
     # both boundaries, then passes through bit-for-bit where the mask is zero.
     def filter_block(first):
         count = min(96, (len(x)-first+HOP-1)//HOP)
         lo = first-6*HOP
         hi = first+(count+2)*HOP+SIZE
-        block = np.pad(source[max(0, lo):hi], ((max(0,-lo), max(0,hi-len(x))), (0,0)))
+        block = np.pad(direct[max(0, lo):hi], ((max(0,-lo), max(0,hi-len(x))), (0,0)))
         frames = np.lib.stride_tricks.sliding_window_view(block, SIZE, axis=0)[::HOP]
         z = np.fft.rfft(frames*WINDOW, axis=-1)
         loss = mask(z)
@@ -150,6 +152,19 @@ def polish(x, report):
             w = edges[i]+fade*(edges[i+1]-edges[i])
             result[s] = source[s]+w[:len(result[s]), None]*(result[s]-source[s])
     report["mechanical"] = dict(clicks=clicks, protected_frames=protected)
+    if direct is not source:
+        # Attack protection relative to the *local* dry input of the room
+        # filter. No absolute threshold: a soft pluck may follow a loud chord.
+        from cleanup import flux
+        before, after = flux(source, stereo=True), flux(result, stereo=True)
+        peaks = ((before > np.roll(before, 1, axis=0)) & (before >= np.roll(before, -1, axis=0)))
+        restore = np.flatnonzero((peaks & (after < .88*before)).any(1))
+        report["reflections"]["restored_attacks"] = len(restore)
+        for k in restore:
+            lo, hi = max(0, k-1)*1024, min(len(x), (k+4)*1024)
+            i = np.arange(lo, hi)
+            gain = np.clip(np.minimum(i-lo, hi-i)/1024, 0, 1).astype('f')
+            result[lo:hi] += gain[:, None]*(source[lo:hi]-result[lo:hi])
     if not np.isfinite(result).all() or result.min() < -1 or result.max() > 1-2**-23:
         return x
     return result if clicks or change.sum() > EPS else x

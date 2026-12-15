@@ -48,7 +48,27 @@ def measure(lib, audio, targets, attacks):
     return n, round(float(np.mean(sdr)), 2), hits, parts
 
 
-def run(rows, voice, keys):
+def varying(dry, folders):
+    # All comparisons use the same independent guitar sum, including
+    # a negative control with each reference present only as side input.
+    for label in ["Вокал", "Фортепиано", "Ударные", "Бас"]:
+        path = next(folder/(label+".wav") for folder in folders
+                    if (folder/(label+".wav")).exists())
+        ref = decode(path)
+        start = max(range(0, len(ref)-len(dry), len(dry)),
+                    key=lambda i: np.sum(ref[i:i+len(dry)]**2))
+        ref = ref[start:start+len(dry)]
+        ref = ref*(.6/np.max(abs(ref)))
+        t = np.arange(len(ref))/RATE
+        bleed = (.13+.08*np.sin(t*5))[:, None].astype('f')*(ref+.4*np.roll(ref, 1, axis=0))
+        y = clean(dry+bleed, [(label, ref)])
+        error = np.linalg.norm(y-dry)/np.linalg.norm(bleed)
+        control = clean(dry, [(label, ref)])
+        print(label, "error change dB", round(float(20*np.log10(error)), 2),
+              "control change", round(float(np.linalg.norm(control-dry)/np.linalg.norm(dry)), 6))
+
+
+def run(rows, voice, keys, folders=None):
     targets, attacks = [], []
     for row in rows:
         a = decode(Path(row["audio"]))[:RATE*12].mean(1)
@@ -57,6 +77,8 @@ def run(rows, voice, keys):
         attacks.append(sorted(set(r[0] for r in notes if r[0] < len(a)/RATE)))
     a, b = targets
     dry = np.stack([a+.2*b, b+.2*a], 1)
+    if folders:
+        varying(dry, folders)
     lag = int(.14*RATE)
     echo = dry + .4*np.pad(dry[:-lag], ((lag, 0), (0, 0)))
     rng = np.random.default_rng(19)
@@ -97,4 +119,5 @@ if __name__ == "__main__":
     folder = Path(sys.argv[2])
     voice = decode(folder/"Вокал.wav")[45*RATE:57*RATE]
     keys = decode(folder/"Фортепиано.wav")[170*RATE:182*RATE]
-    run([rows[int(i)] for i in sys.argv[3:5]], voice, keys)
+    run([rows[int(i)] for i in sys.argv[3:5]], voice, keys,
+        [folder, Path(sys.argv[5])] if len(sys.argv) > 5 else None)

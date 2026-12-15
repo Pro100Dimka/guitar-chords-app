@@ -1,7 +1,7 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
 from polish import polish
-from cleanup import clean
+from cleanup import clean, spectral_copy
 
 rate = 44100
 rng = np.random.default_rng(34)
@@ -45,4 +45,22 @@ for label in ["Вокал", "Бас", "Ударные", "Фортепиано"]:
     assert report[label]["local_removed"]
     assert np.linalg.norm(fixed-dry) < .6*np.linalg.norm(dirty-dry)
     assert np.array_equal(fixed[3*rate:], dry[3*rate:])
+
+# A spectrally colored, time-varying copy will not have a single
+# subtraction coefficient. Check both the positive and negative control.
+bands = np.fft.rfft(ref, axis=0)
+bands[np.fft.rfftfreq(len(ref), 1/rate) > 8000] = 0
+ref = np.fft.irfft(bands, axis=0)
+modulated = (.13+.08*np.sin(t*5))[:, None].astype("f")*(ref+.4*np.roll(ref, 1, axis=0))
+report = {}
+fixed = clean(dry+modulated, [("Ударные", ref)], report=report)
+assert report["Ударные"]["spectral_removed"]
+assert np.linalg.norm(fixed-dry) < .65*np.linalg.norm(modulated)
+assert np.array_equal(clean(dry, [("Ударные", ref)]), dry)
+
+# A single sustained tone appearing in both channels must not trigger
+# the multi-band reference suppressor on its own.
+tone = np.repeat(np.sin(2*np.pi*440*t)[:, None], 2, axis=1).astype("f")
+shared = .2*tone
+assert spectral_copy(shared, tone, {}) is shared
 print("OK")

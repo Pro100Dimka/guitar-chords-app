@@ -1,0 +1,90 @@
+"""Cross-validated weighted prediction of late stereo reflections."""
+import numpy as np
+
+N = 2048
+HOP = 512
+BINS = 360
+WINDOW = np.hanning(N+1)[:-1].astype('f')
+EPS = 1e-12
+
+
+def fit(v, power, test=False):
+    # Complex two-channel predictor. Skip the direct sound and early
+    # reflections, then use six frames spanning 35 to 93 ms in the past.
+    past = np.concatenate([np.roll(v, lag, axis=1) for lag in range(3, 9)], axis=2)
+    past[:, :8] = 0
+    stop = v.shape[1]//2 if test else v.shape[1]
+    estimate = v
+    for _ in range(1 if test else 2):
+        residual = (abs(estimate)**2).sum(2)
+        inv = 1/(residual+.002*power.mean(1, keepdims=True)+EPS)
+        adj = past[:, :stop].conj().transpose(0, 2, 1)*inv[:, None, :stop]
+        cov = adj@past[:, :stop]
+        strength = np.trace(cov, axis1=1, axis2=2).real*.02+1e-5
+        cov += np.eye(cov.shape[-1], dtype='f')*strength[:, None, None]
+        try:
+            coeff = np.linalg.solve(cov, adj@v[:, :stop])
+        except np.linalg.LinAlgError:
+            return None
+        prediction = past@coeff
+        estimate = v-prediction
+    if test:
+        # No shared frames at the train/test boundary. A ringing note
+        # alone should not qualify an entire passage as reverberant.
+        held = slice(stop+12, None)
+        improvement = (power[:, held]-(abs(estimate[:, held])**2).sum(2))*inv[:, held]
+        return float(np.mean(improvement.mean(1) > .03))
+    return prediction
+
+
+def suppress(x, report):
+    frames = np.lib.stride_tricks.sliding_window_view(x, N, axis=0)[::HOP]
+    result = x
+    used = 0
+    scores = []
+    # Each segment includes context. Crossfade predictions, never the
+    # underlying recording. No recursive filtering at a segment boundary.
+    step, overlap = 960, 64
+    for start in range(0, len(frames), step):
+        block = frames[start:start+step+overlap]
+        if len(block) < 256:
+            break
+        z = np.fft.rfft(block*WINDOW, axis=-1)
+        v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
+        power = (abs(v)**2).sum(2)
+        score = fit(v[4::4], power[4::4], test=True)
+        scores.append(score)
+        if score is None or score < .25:
+            continue
+        pred = fit(v, power)
+        if pred is None:
+            continue
+        # Bound both channels together. Complex prediction allows reflection
+        # removal even where the reflection partially cancels direct sound.
+        strength = min(.8, 1.6*(score-.2))
+        limit = np.minimum(1, np.sqrt((power+EPS)/((abs(pred)**2).sum(2)+EPS)))
+        loss = limit*strength
+        # Local protection even for quiet attacks below another ringing string.
+        prior = np.roll(power, 2, axis=1)
+        onset = power > 1.7*prior
+        loss[onset | np.roll(onset, 1, axis=1) | np.roll(onset, 2, axis=1)] = 0
+        loss[:, :8] = 0
+        loss[1:-1] = .25*loss[:-2]+.5*loss[1:-1]+.25*loss[2:]
+        loss[onset] = 0
+        if start:
+            loss[:, :overlap] *= np.linspace(0, 1, overlap, dtype='f')
+        if start+len(block) < len(frames):
+            loss[:, -overlap:] *= np.linspace(1, 0, overlap, dtype='f')
+        if not np.isfinite(loss).all():
+            continue
+        z[:, :, :BINS] = pred.transpose(1, 2, 0)*np.minimum(loss, limit).T[:, None, :]
+        z[:, :, BINS:] = 0
+        removed = np.fft.irfft(z, axis=-1)*WINDOW/1.5
+        if result is x:
+            result = x.copy()
+        for i, frame in enumerate(removed):
+            offset = (start+i)*HOP
+            result[offset:offset+N] -= frame.T
+        used += 1
+    report['reflections'] = dict(scores=scores, filtered=used)
+    return result
