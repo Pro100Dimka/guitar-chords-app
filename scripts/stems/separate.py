@@ -33,17 +33,18 @@ if ACCELERATE:
     os.environ["PATH"] = str(GPU / "runtime") + os.pathsep + os.environ["PATH"]
 
 
-def optimized(path):
+def optimized(path, external_fft=False):
     if not (TOOLS / "onnx").exists():
         return path
     version = hashlib.sha256((ROOT / "fast_graph.py").read_bytes()).hexdigest()[:16]
-    target = CACHE / f"{SHA[:16]}-{version}.onnx"
+    mode = "fft" if external_fft else "dense"
+    target = CACHE / f"{SHA[:16]}-{version}-{mode}.onnx"
     if not target.exists():
         sys.path.append(str(TOOLS))
         from fast_graph import build
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             candidate = Path(tmp) / "model.onnx"
-            build(path, candidate)
+            build(path, candidate, external_fft)
             candidate.replace(target)
     return target
 
@@ -62,12 +63,14 @@ def session(cpu=False):
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA:
         raise ValueError(f"Invalid model: {path}")
     options = ort.SessionOptions()
+    options.enable_mem_pattern = False
     options.intra_op_num_threads = min(os.cpu_count() or 4, 10)
     try:
-        fast = optimized(path)
+        gpu = ACCELERATE and not cpu and "CUDAExecutionProvider" in ort.get_available_providers()
+        fast = optimized(path, external_fft=not gpu)
         if fast != path:
             providers = ["CPUExecutionProvider"]
-            if ACCELERATE and not cpu and "CUDAExecutionProvider" in ort.get_available_providers():
+            if gpu:
                 options.intra_op_num_threads = 4
                 providers.insert(0, ("CUDAExecutionProvider", {
                     "arena_extend_strategy": "kSameAsRequested", "use_tf32": "0",
@@ -87,8 +90,30 @@ def decode(source):
     return np.frombuffer(data, "<f4").reshape(-1, 2)
 
 
+def infer(net, chunk, workers, lib):
+    outputs = net.run(None, {"mix": chunk})
+    if len(outputs) == 1:
+        y = outputs[0]
+    else:
+        y, spectrum = outputs
+        if (y.shape != (1, 6, 2, N) or spectrum.shape != (12, 2, 2049, 340)
+                or any(a.dtype != np.float32 or not a.flags.c_contiguous for a in outputs)
+                or not y.flags.writeable):
+            raise ValueError("Invalid synthesis buffers")
+        channels = y.reshape(12, N)
+
+        def add(i):
+            lib.stems_add_spectrum(spectrum[i].ctypes.data, channels[i].ctypes.data)
+
+        list(workers.map(add, range(12)))
+    if not np.isfinite(y).all():
+        raise ValueError("Non-finite prediction")
+    return y
+
+
 def windows(x, stride):
     net = session()
+    lib = library()
     print(net.get_providers()[0], flush=True)
 
     def predict(start):
@@ -97,23 +122,19 @@ def windows(x, stride):
         chunk = np.zeros((1, 2, N), np.float32)
         chunk[0, :, :stop-start] = x[start:stop].T
         try:
-            y = net.run(["stems"], {"mix": chunk})[0]
-            if not np.isfinite(y).all():
-                raise ValueError("Non-finite prediction")
+            y = infer(net, chunk, workers, lib)
         except Exception:
             if "CUDAExecutionProvider" not in net.get_providers():
                 raise
             print("Переход на CPU", flush=True)
             net = session(cpu=True)
-            y = net.run(["stems"], {"mix": chunk})[0]
-            if not np.isfinite(y).all():
-                raise ValueError("Non-finite prediction")
+            y = infer(net, chunk, workers, lib)
         if y.shape != (1, 6, 2, N):
             raise ValueError("Invalid model output")
         return y
 
     # One prediction ahead, bounded even on hour-long recordings.
-    with ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(4) as workers, ThreadPoolExecutor(1) as pool:
         pending = pool.submit(predict, 0)
         for start in range(0, len(x), stride):
             y = pending.result()
@@ -147,6 +168,8 @@ def library():
     lib.stems_active.argtypes = [ptr]
     lib.stems_active.restype = ct.c_uint32
     lib.stems_free.argtypes = [ptr]
+    lib.stems_add_spectrum.argtypes = [ptr, ptr]
+    lib.stems_add_spectrum.restype = None
     return lib
 
 

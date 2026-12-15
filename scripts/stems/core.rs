@@ -6,6 +6,63 @@ const OVERLAP: usize = N / 4;
 const STEP: usize = N - OVERLAP;
 const RATE: usize = 44100;
 
+/// Synthesize one 44.1 kHz channel of the frequency branch. The exported
+/// model uses an orthonormal DFT and a periodic Hann with 75% overlap.
+/// # Safety
+/// Input is [2,2049,340] real/imaginary. Output is one disjoint writable
+/// time-domain channel of N samples, initialized with the waveform branch.
+#[no_mangle]
+pub unsafe extern "C" fn stems_add_spectrum(input: *const f32, output: *mut f32) {
+    const SIZE: usize = 4096;
+    const FRAMES: usize = 340;
+    const HALF: usize = SIZE / 2;
+    const HOP: usize = SIZE / 4;
+    const CROP: usize = HALF + 1536;
+    let z = std::slice::from_raw_parts(input, 2 * (HALF + 1) * FRAMES);
+    let out = std::slice::from_raw_parts_mut(output, N);
+    let angle = std::f64::consts::TAU / SIZE as f64;
+    let mut roots = Vec::with_capacity(SIZE);
+    for stage in 0..12 {
+        let step = HALF >> stage;
+        for j in 0..(1 << stage) {
+            let (s, c) = (angle * (j * step) as f64).sin_cos();
+            roots.push([c as f32, s as f32]);
+        }
+    }
+    let window: Vec<f32> = (0..SIZE)
+        .map(|i| ((1. - (angle * i as f64).cos()) / (2. * 64. * 1.5)) as f32)
+        .collect();
+    let mut x = vec![[0f32; 2]; SIZE];
+    for frame in 0..FRAMES {
+        for (i, sample) in x.iter_mut().enumerate() {
+            let k = i.reverse_bits() >> (usize::BITS - 12);
+            let bin = k.min(SIZE - k);
+            let re = z[bin * FRAMES + frame];
+            let im = z[(HALF + 1 + bin) * FRAMES + frame];
+            *sample = [re, if k > HALF { -im } else { im }];
+        }
+        for stage in 0..12 {
+            let half = 1 << stage;
+            let factors = &roots[half - 1..2 * half - 1];
+            for group in x.chunks_exact_mut(2 * half) {
+                let (a, b) = group.split_at_mut(half);
+                for ((u, v), &[c, s]) in a.iter_mut().zip(b).zip(factors) {
+                    let [r, i] = *v;
+                    let (re, im) = (r * c - i * s, r * s + i * c);
+                    *v = [u[0] - re, u[1] - im];
+                    *u = [u[0] + re, u[1] + im];
+                }
+            }
+        }
+        let start = frame * HOP;
+        let lo = start.max(CROP);
+        let hi = (start + SIZE).min(CROP + N);
+        for i in lo..hi {
+            out[i - CROP] += x[i - start][0] * window[i - start];
+        }
+    }
+}
+
 #[derive(Default)]
 struct Activity {
     energy: f64,

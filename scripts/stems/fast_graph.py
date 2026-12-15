@@ -2,7 +2,53 @@
 import numpy as np
 
 
-def build(source, target):
+def fuse_attention(graph, helper, numpy_helper):
+    """Collapse the ten unmasked attention blocks of the pinned model."""
+    nodes = list(graph.node)
+    src = {y: n for n in nodes for y in n.output}
+    out = []
+    skip_until = 0
+    for i, node in enumerate(nodes):
+        if i < skip_until:
+            continue
+        if node.op_type != "Softmax":
+            out.append(node)
+            continue
+        scores, context, transpose = nodes[i-1], nodes[i+1], nodes[i+2]
+        if (scores.op_type, context.op_type, transpose.op_type) != ("MatMul", "MatMul", "Transpose"):
+            raise ValueError("Unexpected attention block")
+        # Q scaling by 1/sqrt(48) and the three head transposes are
+        # internal to MultiHeadAttention. Batch is always one.
+        q, k = scores.input
+        v = context.input[1]
+        raw = [src[src[q].input[0]].input[0], src[k].input[0], src[v].input[0]]
+        inputs = []
+        for j, inp in enumerate(raw):
+            key = f"mha{i}_{j}"
+            graph.initializer.append(numpy_helper.from_array(np.int64([1, -1, 384]), key+"_shape"))
+            out.append(helper.make_node("Reshape", [inp, key+"_shape"], [key]))
+            inputs.append(key)
+        out.append(helper.make_node("MultiHeadAttention", inputs, [f"context{i}"],
+                                    num_heads=8, domain="com.microsoft"))
+        shape = f"contextshape{i}"
+        graph.initializer.append(numpy_helper.from_array(np.int64([-1, 8, 48]), shape))
+        out.append(helper.make_node("Reshape", [f"context{i}", shape], list(transpose.output)))
+        # Skip the replaced product and transpose on the next iterations.
+        skip_until = i+3
+    needed = {v.name for v in graph.output}
+    result = []
+    for node in reversed(out):
+        if needed.intersection(node.output):
+            result.append(node)
+            needed.update(node.input)
+    del graph.node[:]
+    graph.node.extend(reversed(result))
+    keep = [tensor for tensor in graph.initializer if tensor.name in needed]
+    del graph.initializer[:]
+    graph.initializer.extend(keep)
+
+
+def build(source, target, external_fft=False):
     import onnx
     from onnx import helper, numpy_helper
     model = onnx.load(source)
@@ -63,5 +109,12 @@ def build(source, target):
             result.append(node)
     del graph.node[:]
     graph.node.extend(result)
+    if external_fft:
+        del graph.output[:]
+        for name, shape in [("/Add_4_output_0", [1, 6, 2, 343980]),
+                            ("/real_istft/Reshape_output_0", [12, 2, 2049, 340])]:
+            graph.output.append(helper.make_tensor_value_info(name, 1, shape))
+    fuse_attention(graph, helper, numpy_helper)
+    model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
     onnx.checker.check_model(model)
     onnx.save(model, target)

@@ -15,6 +15,8 @@ size_t stems_render(Renderer *state, const float *mix, const float *prediction,
                     size_t valid, uint8_t last, float *output);
 uint32_t stems_active(const Renderer *state);
 void stems_free(Renderer *state);
+// Add [2,2049,340] complex planes to a 343980-sample waveform channel.
+void stems_add_spectrum(const float *input, float *output);
 // Periodic step 1024, symmetric Hann 4096, unscaled forward FFT.
 // Input [frames,2049,2,2] complex stereo packed as real/imaginary.
 void *guitars_new(void);

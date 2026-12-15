@@ -2,8 +2,31 @@
 import tempfile
 import wave
 import numpy as np
-from separate import cache_key, digest, export, LABELS, N, Path, previous
+from separate import cache_key, digest, export, LABELS, N, Path, previous, library
 import json
+
+
+# Compare all overlaps, both cropped edges, DC and Nyquist against a
+# separate inverse real FFT. Preserve the existing waveform branch.
+def check_inverse():
+    rng = np.random.default_rng(5)
+    spectrum = rng.standard_normal((2, 2049, 340), dtype="f")
+    signal = rng.standard_normal(N, dtype="f")
+    actual = signal.copy()
+    library().stems_add_spectrum(spectrum.ctypes.data, actual.ctypes.data)
+    frames = np.fft.irfft((spectrum[0]+1j*spectrum[1]).T, norm="ortho")
+    window = np.hanning(4097)[:-1]
+    expected = np.zeros(343*1024)
+    norm = np.zeros_like(expected)
+    for i, frame in enumerate(frames):
+        region = slice(i*1024, i*1024+4096)
+        expected[region] += frame*window
+        norm[region] += window**2
+    crop = slice(3584, 3584+N)
+    np.testing.assert_allclose(actual, signal+expected[crop]/norm[crop], atol=3e-6)
+
+
+check_inverse()
 
 
 def identity(x, stride):
