@@ -137,22 +137,29 @@ jobs:
           derived="$RUNNER_TEMP/freetune-ios-$mode"
           echo "IOS_DERIVED_DATA=$derived" >> "$GITHUB_ENV"
           echo "IOS_COMPILATION_CACHE=$RUNNER_TEMP/freetune-ios-compiler-$mode" >> "$GITHUB_ENV"
-          {
+          apple_environment=$(
+            set -e
             sw_vers -productVersion
             sw_vers -buildVersion
             uname -m
             xcodebuild -version
             xcrun --sdk "$sdk" --show-sdk-version
             xcrun --sdk "$sdk" --show-sdk-build-version
+          )
+          build_settings=$(printf '%s\n' "$GITHUB_WORKSPACE" "$derived" "$mode" \
+            'ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO')
+          xcode_identity=$(printf '%s\n' "$apple_environment" "$build_settings" | shasum -a 256 | awk '{print $1}')
+          {
+            printf '%s\n' "$apple_environment"
             rustc -vV
             node --version
             ruby --version
             python3 --version
-            printf '%s\n' "$GITHUB_WORKSPACE" "$derived" "$mode"
-            printf '%s\n' 'ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO'
+            printf '%s\n' "$build_settings"
           } > "$RUNNER_TEMP/ios-cache-context.txt"
           cat "$RUNNER_TEMP/ios-cache-context.txt"
           identity=$(shasum -a 256 "$RUNNER_TEMP/ios-cache-context.txt" | awk '{print $1}')
+          echo "xcode-toolchain=$RUNNER_ARCH-$mode-$xcode_identity" >> "$GITHUB_OUTPUT"
           echo "toolchain=$RUNNER_ARCH-$mode-$identity" >> "$GITHUB_OUTPUT"
           echo "archive-inputs=$(git rev-parse HEAD:ios)-$POD_INPUTS" >> "$GITHUB_OUTPUT"
           # Git tree entries include the content and file modes below each directory.
@@ -262,8 +269,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.IOS_COMPILATION_CACHE }}
-          key: ios-archive-compiler-v1-${{ steps.native-context.outputs.toolchain }}-${{ steps.native-context.outputs.archive-inputs }}
-          restore-keys: ios-archive-compiler-v1-${{ steps.native-context.outputs.toolchain }}-
+          key: ios-archive-compiler-v2-${{ steps.native-context.outputs.xcode-toolchain }}-${{ steps.native-context.outputs.archive-inputs }}
+          restore-keys: ios-archive-compiler-v2-${{ steps.native-context.outputs.xcode-toolchain }}-
       - name: Cache pinned iOS audio runtimes and generated model
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         uses: actions/cache@v4
