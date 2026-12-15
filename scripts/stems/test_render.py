@@ -1,9 +1,11 @@
 """Verify overlap, stereo, order, tail and rejection of silence at the C boundary."""
+from unittest.mock import Mock, patch
 import tempfile
 import wave
 import numpy as np
 from separate import cache_key, digest, export, LABELS, N, Path, previous, library, read_stem
 import json
+import separate
 
 
 # Compare all overlaps, both cropped edges, DC and Nyquist against a
@@ -27,6 +29,31 @@ def check_inverse():
 
 
 check_inverse()
+
+
+def check_fallback():
+    # A failed GPU call must retry the same window, including the final
+    # padded block. Prefetch must not reorder or duplicate results.
+    gpu, cpu = Mock(), Mock()
+    gpu.get_providers.return_value = ["CUDAExecutionProvider"]
+    gpu.run.return_value = [np.zeros(1, "f")]
+    stride = library().stems_stride()
+    x = np.zeros((N+1, 2), "f")
+    x[0, 0], x[stride, 0] = .25, .5
+
+    def predict(_, inputs):
+        block = inputs["mix"]
+        return [np.broadcast_to(block[:, None], (1, 6, 2, N))]
+
+    cpu.run.side_effect = predict
+    with patch.object(separate, "session", side_effect=[gpu, cpu]):
+        blocks = list(separate.windows(x, stride))
+    assert gpu.run.call_count == 1 and cpu.run.call_count == 2
+    assert [(start, y[0, 0, 0, 0]) for start, y in blocks] == [(0, .25), (stride, .5)]
+    assert not blocks[-1][1][..., N+1-stride:].any()
+
+
+check_fallback()
 
 
 def identity(x, stride):

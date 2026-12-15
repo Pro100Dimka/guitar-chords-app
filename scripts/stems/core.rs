@@ -32,14 +32,24 @@ pub unsafe extern "C" fn stems_add_spectrum(input: *const f32, output: *mut f32)
     let window: Vec<f32> = (0..SIZE)
         .map(|i| ((1. - (angle * i as f64).cos()) / (2. * 64. * 1.5)) as f32)
         .collect();
-    let mut x = vec![[0f32; 2]; SIZE];
-    for frame in 0..FRAMES {
+    // Process four adjacent frames together. Each lane follows the same
+    // butterfly order, allowing SIMD on both ARM64 and x86 without changing
+    // floating point precision or reassociating overlapping frame sums.
+    const LANES: usize = 4;
+    let mut x = vec![[[0f32; LANES]; 2]; SIZE];
+    for frame in (0..FRAMES).step_by(LANES) {
         for (i, sample) in x.iter_mut().enumerate() {
             let k = i.reverse_bits() >> (usize::BITS - 12);
             let bin = k.min(SIZE - k);
-            let re = z[bin * FRAMES + frame];
-            let im = z[(HALF + 1 + bin) * FRAMES + frame];
-            *sample = [re, if k > HALF { -im } else { im }];
+            let re = bin * FRAMES + frame;
+            let im = re + (HALF + 1) * FRAMES;
+            sample[0].copy_from_slice(&z[re..re + LANES]);
+            sample[1].copy_from_slice(&z[im..im + LANES]);
+            if k > HALF {
+                for value in &mut sample[1] {
+                    *value = -*value;
+                }
+            }
         }
         for stage in 0..12 {
             let half = 1 << stage;
@@ -47,18 +57,24 @@ pub unsafe extern "C" fn stems_add_spectrum(input: *const f32, output: *mut f32)
             for group in x.chunks_exact_mut(2 * half) {
                 let (a, b) = group.split_at_mut(half);
                 for ((u, v), &[c, s]) in a.iter_mut().zip(b).zip(factors) {
-                    let [r, i] = *v;
-                    let (re, im) = (r * c - i * s, r * s + i * c);
-                    *v = [u[0] - re, u[1] - im];
-                    *u = [u[0] + re, u[1] + im];
+                    for lane in 0..LANES {
+                        let (r, i) = (v[0][lane], v[1][lane]);
+                        let (re, im) = (r * c - i * s, r * s + i * c);
+                        v[0][lane] = u[0][lane] - re;
+                        v[1][lane] = u[1][lane] - im;
+                        u[0][lane] += re;
+                        u[1][lane] += im;
+                    }
                 }
             }
         }
-        let start = frame * HOP;
-        let lo = start.max(CROP);
-        let hi = (start + SIZE).min(CROP + N);
-        for i in lo..hi {
-            out[i - CROP] += x[i - start][0] * window[i - start];
+        for lane in 0..LANES {
+            let start = (frame + lane) * HOP;
+            let lo = start.max(CROP);
+            let hi = (start + SIZE).min(CROP + N);
+            for i in lo..hi {
+                out[i - CROP] += x[i - start][0][lane] * window[i - start];
+            }
         }
     }
 }

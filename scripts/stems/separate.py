@@ -64,7 +64,9 @@ def session(cpu=False):
         raise ValueError(f"Invalid model: {path}")
     options = ort.SessionOptions()
     options.enable_mem_pattern = False
-    options.intra_op_num_threads = min(os.cpu_count() or 4, 10)
+    # Leave CPU capacity for inverse FFT, overlap-add and PCM packing.
+    cores = os.cpu_count() or 4
+    options.intra_op_num_threads = min(cores, max(10, cores-4), 16)
     try:
         gpu = ACCELERATE and not cpu and "CUDAExecutionProvider" in ort.get_available_providers()
         fast = optimized(path, external_fft=not gpu)
@@ -90,25 +92,25 @@ def decode(source):
     return np.frombuffer(data, "<f4").reshape(-1, 2)
 
 
-def infer(net, chunk, workers, lib):
-    outputs = net.run(None, {"mix": chunk})
-    if len(outputs) == 1:
-        y = outputs[0]
-    else:
-        y, spectrum = outputs
-        if (y.shape != (1, 6, 2, N) or spectrum.shape != (12, 2, 2049, 340)
-                or any(a.dtype != np.float32 or not a.flags.c_contiguous for a in outputs)
-                or not y.flags.writeable):
-            raise ValueError("Invalid synthesis buffers")
-        channels = y.reshape(12, N)
-
-        def add(i):
-            lib.stems_add_spectrum(spectrum[i].ctypes.data, channels[i].ctypes.data)
-
-        list(workers.map(add, range(12)))
+def validate_prediction(y):
+    if y.shape != (1, 6, 2, N):
+        raise ValueError("Invalid model output")
     if not np.isfinite(y).all():
         raise ValueError("Non-finite prediction")
-    return y
+
+
+def add_spectrum(y, spectrum, workers, lib):
+    if (y.shape != (1, 6, 2, N) or spectrum.shape != (12, 2, 2049, 340)
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous for a in (y, spectrum))
+            or not y.flags.writeable):
+        raise ValueError("Invalid synthesis buffers")
+    channels = y.reshape(12, N)
+
+    def add(i):
+        lib.stems_add_spectrum(spectrum[i].ctypes.data, channels[i].ctypes.data)
+
+    list(workers.map(add, range(12)))
+    validate_prediction(y)
 
 
 def windows(x, stride):
@@ -121,26 +123,38 @@ def windows(x, stride):
         stop = min(len(x), start + N)
         chunk = np.zeros((1, 2, N), np.float32)
         chunk[0, :, :stop-start] = x[start:stop].T
+
+        def run():
+            outputs = net.run(None, {"mix": chunk})
+            if len(outputs) == 1:
+                # Validate before submitting another GPU call, so a failed
+                # prediction can still rerun this very window on the CPU.
+                validate_prediction(outputs[0])
+            return outputs
+
         try:
-            y = infer(net, chunk, workers, lib)
+            return run()
         except Exception:
             if "CUDAExecutionProvider" not in net.get_providers():
                 raise
             print("Переход на CPU", flush=True)
             net = session(cpu=True)
-            y = infer(net, chunk, workers, lib)
-        if y.shape != (1, 6, 2, N):
-            raise ValueError("Invalid model output")
-        return y
+            return run()
 
     # One prediction ahead, bounded even on hour-long recordings.
     with ThreadPoolExecutor(4) as workers, ThreadPoolExecutor(1) as pool:
         pending = pool.submit(predict, 0)
         for start in range(0, len(x), stride):
-            y = pending.result()
+            outputs = pending.result()
             last = start+N >= len(x)
             if not last:
                 pending = pool.submit(predict, start+stride)
+            # The waveform and spectrum are owned by this prediction.
+            # Overlap inverse FFT and PCM writing with the next forward pass.
+            y = outputs[0]
+            if len(outputs) != 1:
+                add_spectrum(*outputs, workers, lib)
+            del outputs
             yield start, y
             print(f"{min(start+N, len(x)) / len(x):.0%}", flush=True)
             if last:
