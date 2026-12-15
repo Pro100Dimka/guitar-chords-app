@@ -1,7 +1,7 @@
 name: ios-application
 run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || inputs.prepare_native_base && 'Prepare iPhone native base' || inputs.native_base_run && 'Fast iPhone Release' || 'ios-application' }}
 concurrency:
-  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && format('-cold-{0}', github.sha) || '' }}${{ inputs.prepare_native_base && format('-base-{0}', github.sha) || '' }}${{ inputs.native_base_run && format('-fast-{0}', github.sha) || '' }}
+  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.device_debug && '-dev' || '' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && format('-cold-{0}', github.sha) || '' }}${{ inputs.prepare_native_base && format('-base-{0}', github.sha) || '' }}${{ inputs.native_base_run && format('-fast-{0}', github.sha) || '' }}
   cancel-in-progress: false
 on:
   push:
