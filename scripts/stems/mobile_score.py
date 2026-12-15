@@ -127,6 +127,39 @@ def beat_windows(features, block, predict, beat, downbeat):
     return logits
 
 
+def _predictions(x, stride, model, source, buffers):
+    """One input writer and one inference at a time. Yield outputs in order."""
+    def predict(i, slot):
+        block = x[i:i+N]
+        source[:, :len(block)] = block.T
+        source[:, len(block):] = 0
+        if len(buffers) == 1:
+            model.predict()
+        else:
+            model.predictSlot(slot)
+
+    if len(buffers) == 1:
+        for i in range(0, len(x), stride):
+            predict(i, 0)
+            yield i, buffers[0]
+            if i+N >= len(x):
+                break
+        return
+
+    # The consumer finishes synthesis and writing before the generator
+    # resumes. Only then can that slot be reused two windows later.
+    with ThreadPoolExecutor(1) as worker:
+        pending = worker.submit(predict, 0, 0)
+        for j, i in enumerate(range(0, len(x), stride)):
+            pending.result()
+            last = i+N >= len(x)
+            if not last:
+                pending = worker.submit(predict, i+stride, (j+1) % 2)
+            yield i, buffers[j % 2]
+            if last:
+                break
+
+
 def recognize(folder, rate, model):
     folder = Path(folder)
     original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
@@ -146,20 +179,22 @@ def recognize(folder, rate, model):
             model.start()
             model.completed(1., total)
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
-            wave = np.memmap(folder/'wave', 'f', 'r+').reshape(1, 6, 2, N)
-            spectrum = np.memmap(folder/'spectrum', 'f', 'r+').reshape(12, 2, 2049, 340)
+            def outputs(suffix):
+                wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
+                spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
+                return wave, spectrum
+
+            buffers = [outputs('')]
+            if windows > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
+                buffers.append(outputs('1'))
+            from contextlib import closing
             with ThreadPoolExecutor(2) as pool:
-                for i in range(0, len(x), stride):
-                    block = x[i:i+N]
-                    source[:, :len(block)] = block.T
-                    source[:, len(block):] = 0
-                    model.predict()
-                    add_spectrum(wave, spectrum, pool, lib)
-                    yield i, wave
-                    model.completed(2.+i//stride, total)
-                    model.progress(f"Separated {min(len(x), i+N)}/{len(x)}")
-                    if i+N >= len(x):
-                        break
+                with closing(_predictions(x, stride, model, source, buffers)) as predictions:
+                    for i, (wave, spectrum) in predictions:
+                        add_spectrum(wave, spectrum, pool, lib)
+                        yield i, wave
+                        model.completed(2.+i//stride, total)
+                        model.progress(f"Separated {min(len(x), i+N)}/{len(x)}")
         finally:
             model.close()
         # Release the separator before starting the rhythm model. Its input

@@ -66,6 +66,31 @@ class IOSAdapterTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_pipeline_preserves_overlap_and_padding(self):
+        from mobile_score import _predictions
+        for count in (1, 2):
+            buffers = [np.empty((2, 8), dtype='f') for _ in range(count)]
+            source = np.empty_like(buffers[0])
+
+            class Model:
+                def predictSlot(self, slot):
+                    buffers[slot][:] = source
+
+                def predict(self):
+                    self.predictSlot(0)
+
+            for length in (3, 8, 9, 14, 27):
+                x = np.arange(length*2, dtype='f').reshape(-1, 2)
+                with patch("mobile_score.N", 8):
+                    actual = [(i, y.copy()) for i, y in _predictions(x, 6, Model(), source, buffers)]
+                self.assertEqual(len(actual), 1+(max(0, length-8)+5)//6)
+                for j, (i, y) in enumerate(actual):
+                    self.assertEqual(i, 6*j)
+                    expected = np.zeros_like(source)
+                    chunk = x[i:i+8]
+                    expected[:, :len(chunk)] = chunk.T
+                    np.testing.assert_array_equal(y, expected)
+
     def test_resample_repeated_phases_and_short_final_block(self):
         rng = np.random.default_rng(31)
         for source, target in [(22050, 44100), (44100, 16000), (48000, 44100)]:

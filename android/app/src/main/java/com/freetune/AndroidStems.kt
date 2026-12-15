@@ -3,6 +3,7 @@ package com.freetune
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import android.app.ActivityManager
 import android.content.Context
 import androidx.annotation.Keep
 import java.io.Closeable
@@ -19,6 +20,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
     private val tensors = mutableListOf<OnnxTensor>()
     private var network: OrtSession? = null
     private val assets = context.assets
+    private val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
 
     init { System.loadLibrary("freetune_song_fingerprint") }
 
@@ -65,11 +67,35 @@ class AndroidStems(context: Context, private val folder: File, private val check
     }
 
     fun predict() {
+        predictSlot(0)
+    }
+
+    fun enablePipeline(): Boolean {
+        // A second mapped output pair is ~80 MiB. Never start a second
+        // inference session, or reserve this space on constrained devices.
+        if (Runtime.getRuntime().availableProcessors() < 4 || memory.isLowRamDevice ||
+            folder.usableSpace < 512L * 1024 * 1024) return false
+        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+        if (info.lowMemory || info.availMem < info.threshold + 1024L * 1024 * 1024) return false
+        val count = tensors.size
+        return try {
+            tensor("wave1", 1, 6, 2, 343980)
+            tensor("spectrum1", 12, 2, 2049, 340)
+            true
+        } catch (e: java.io.IOException) {
+            while (tensors.size > count) tensors.removeAt(tensors.lastIndex).close()
+            false
+        }
+    }
+
+    fun predictSlot(slot: Int) {
         checkJob()
+        require(slot in 0..1)
         val session = checkNotNull(network)
         val outputs = session.outputNames.toList()
+        val first = 1 + slot * 2
         session.run(mapOf("mix" to tensors[0]),
-            mapOf(outputs[0] to tensors[1], outputs[1] to tensors[2])).close()
+            mapOf(outputs[0] to tensors[first], outputs[1] to tensors[first + 1])).close()
         checkJob()
     }
 
