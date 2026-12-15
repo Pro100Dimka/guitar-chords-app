@@ -365,10 +365,15 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def cache_key(source, keep_all):
+def cache_key(source, keep_all, score=True):
     code = ("separate.py", "core.rs", "guitars.rs", "fast_graph.py",
             "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "profiles.py")
-    key = [digest(source), SHA, keep_all, ACCELERATE, FAST_CPU, (TOOLS / "onnx").exists(),
+    if score:
+        native = "../../android/song-fingerprint/"
+        code += ("score.py", "score_midi.py", "features.rs", "observations.py", "pulse.py", "notation.py",
+                 "fretboard.py", native+"src/chord_notes.rs", native+"src/beat_model.rs",
+                 native+"models/beat-this/small0.nnef.tar", native+"models/basic-pitch/nmp.nnef.tar")
+    key = [digest(source), SHA, keep_all, score, ACCELERATE, FAST_CPU, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
@@ -393,6 +398,8 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--all", action="store_true", help="Сохранить и тихие каналы")
     parser.add_argument("--fresh", action="store_true", help="Повторить вычисления")
+    parser.add_argument("--stems-only", action="store_true", help="Только разделить аудио")
+    parser.add_argument("--from-stems", type=Path, help="Построить табы по готовым дорожкам")
     args = parser.parse_args()
     if not args.song:
         from tkinter.filedialog import askopenfilename
@@ -402,7 +409,18 @@ def main():
         args.song = Path(path)
     source = args.song.resolve(strict=True)
     t = time.monotonic()
-    key = cache_key(source, args.all)
+    from score import transcribe
+    if args.from_stems:
+        if args.stems_only or not args.from_stems.is_dir():
+            parser.error("Для --from-stems укажите папку с партиями гитар")
+        target = args.output or args.from_stems / "Партитура"
+        if target.exists():
+            parser.error("Укажите новую папку партитуры через --output")
+        target.parent.mkdir(exist_ok=True, parents=True)
+        transcribe(source, args.from_stems, target)
+        print(target, round(time.monotonic()-t, 1), "с")
+        return
+    key = cache_key(source, args.all, not args.stems_only)
     dest = args.output or source.with_name(source.stem + " — дорожки")
     if dest.exists() and args.output:
         parser.error("Папка уже существует, выбери новую")
@@ -420,6 +438,15 @@ def main():
         ready = Path(tmp) / "tracks"
         ready.mkdir()
         export(decode(source), ready, keep_all=args.all)
+        if not args.stems_only and any(ready.glob("Гитар*.wav")):
+            print("Ритм и гитарные партии…", flush=True)
+            try:
+                transcribe(source, ready, ready / "Партитура")
+            except Exception as error:
+                # Keep the completed separation on a missing toolchain or
+                # failed model, but never cache an incomplete score as valid.
+                ready.rename(dest)
+                raise RuntimeError(f"Дорожки сохранены в {dest}. Ошибка партитуры: {error}") from error
         files = {str(p.relative_to(ready)): digest(p) for p in ready.rglob("*") if p.is_file()}
         (ready / "Анализ" / "Результат.json").write_text(
             json.dumps(dict(key=key, files=files), ensure_ascii=False), encoding="utf8")

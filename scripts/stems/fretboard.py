@@ -1,0 +1,326 @@
+"""Acoustic hypotheses and bounded search over six-string playing positions."""
+from collections import defaultdict
+from functools import lru_cache
+
+import numpy as np
+
+STANDARD = (40, 45, 50, 55, 59, 64)
+RATE = 16000
+
+
+def candidates(audio, frames):
+    times = frames[:, 0]
+    notes, attacks = frames[:, 1:89], frames[:, 89:]
+    # A pitch-specific onset must also develop a sustained pitch ridge.
+    peaks = ((attacks[1:-1] >= .32) & (attacks[1:-1] > attacks[:-2]) &
+             (attacks[1:-1] >= attacks[2:]))
+    rows, pitches = np.nonzero(peaks[:, 13:68])
+    events = []
+    recent = {}
+    for index, pitch in zip(rows.tolist(), pitches.tolist()):
+        i, k = index+1, pitch+13
+        ridge = notes[i:i+7, k]
+        if len(ridge) < 3 or ridge.max() < .37 or np.count_nonzero(ridge > .29) < 3:
+            continue
+        start, midi = float(times[i]), k+21
+        onset = float(attacks[i, k])
+        level = float(ridge.max())
+        before = float(notes[max(0, i-6):i, k].min()) if i else 0
+        rise = level-before
+        if rise < .13 and onset < .62:
+            continue
+        # Check growth at the fundamental, not broadband flux from the
+        # neighboring string. This also works at very low absolute levels.
+        pos = round(start*RATE)
+        size = 1024
+        if pos < size or pos+size > len(audio):
+            block = np.pad(audio[max(0,pos-size):pos+size],
+                           (max(0,size-pos), max(0,pos+size-len(audio))))
+        else:
+            block = audio[pos-size:pos+size]
+        freq = 440*2**((midi-69)/12)
+        basis = np.hanning(size)*np.exp(-2j*np.pi*freq*np.arange(size)/RATE)
+        old, new = abs(block.reshape(2, size) @ basis)
+        gain = float(new/(old+1e-7))
+        if midi in recent:
+            dt = start-recent[midi]
+            if dt < .068 or (rise < .17 and gain < 1.35) or (dt < .15 and onset < .52):
+                continue
+        if gain < 1.1 and (rise < .18 or onset < .55):
+            continue
+        strength = .53*level+.34*onset+.13*min(1., gain/2)
+        if strength < .455 or (level < .45 and onset < .48):
+            continue
+        recent[midi] = start
+        events.append(dict(start=start, midi=midi, strength=strength, frame=i,
+                           onset=onset, level=level, rise=rise, gain=gain))
+    return recurring_picks(audio, frames, events)
+
+
+def group(events, width=.039):
+    groups = []
+    for e in events:
+        if (not groups or e["start"]-groups[-1][0]["start"] > width or
+                ("string" in e and any(e["string"] == n["string"] for n in groups[-1]))):
+            groups.append([])
+        groups[-1].append(e)
+    return groups
+
+
+def partials(audio, midi, t):
+    # Compare partial growth over 100 ms, including odd harmonics that
+    # distinguish the lower pitch from a sounding octave above it.
+    i = round(t*RATE)
+    if i < 1600 or i+1600 > len(audio):
+        return np.zeros(5)
+    f = 440*2**((midi-69)/12)
+    phase = -2j*np.pi*f*np.arange(1600)/RATE
+    basis = np.exp(np.arange(1,6)[:, None]*phase)*np.hanning(1600)
+    before, after = abs(audio[i-1600:i+1600].reshape(2,-1)@basis.T)
+    return np.maximum(0, after-before)
+
+
+def recurring_picks(audio, frames, events):
+    """Check locally repeated picking cycles, without projecting a score."""
+    groups = group(events)
+    times = [g[0]["start"] for g in groups]
+    result = []
+    for i, batch in enumerate(groups):
+        t = times[i]
+        nearby = groups[max(0,i-6):i+7]
+        # Avoid simplifying strummed or densely polyphonic passages.
+        if len(nearby) < 5 or sum(len(g)>2 for g in nearby) > len(nearby)//3:
+            result.extend(batch)
+            continue
+        candidates = list(batch)
+        if i+1 < len(groups) and times[i+1]-t < .3 and len(batch)>1:
+            for e in batch:
+                if e["onset"] > .56:
+                    continue
+                if any(v["midi"] == e["midi"] and v["strength"] > e["strength"]+.2
+                       for v in groups[i+1]):
+                    p = partials(audio, e["midi"], t)
+                    if p[0] and p[1:].max() < .2*p[0]:
+                        candidates.remove(e)
+        if len(candidates) > 1:
+            best = max(candidates, key=lambda e:e["strength"])
+            for e in candidates.copy():
+                if best["strength"] > e["strength"]+.15 and e["level"] < .6:
+                    # Reject an isolated resonance without independent
+                    # upper partials when the other pick explains them.
+                    p = partials(audio, e["midi"], t)
+                    ratio = 2**((best["midi"]-e["midi"])/12)
+                    indices = np.arange(2,6)/ratio
+                    independent = abs(indices-np.rint(indices)) > .08*indices
+                    # Partials coinciding with an already ringing note
+                    # cannot confirm a new attack on another string.
+                    for earlier in groups[max(0,i-3):i]:
+                        for other in earlier:
+                            if other["level"] > .7 and t-other["start"] < .75:
+                                ratio = 2**((other["midi"]-e["midi"])/12)
+                                independent &= abs(np.arange(2,6)-ratio) > .06
+                    if p[0] and not np.any(p[1:][independent] > .25*p[0]):
+                        candidates.remove(e)
+        # A missing weak bass attack can have little neural support. Require
+        # three matching neighbors in a regular cycle AND new partials here.
+        if len(candidates) == 1 and candidates[0]["level"] < .49:
+            for stride in (2,3,4):
+                neighbors = [i+k*stride for k in (-1,1,2)]
+                if min(neighbors)<0 or max(neighbors)>=len(groups):
+                    continue
+                a,b,c = neighbors
+                gaps = [t-times[a],times[b]-t,times[c]-times[b]]
+                if max(gaps)>1.14*min(gaps) or max(gaps)>1.5:
+                    continue
+                low = [min(n["midi"] for n in groups[j]) for j in neighbors]
+                e = candidates[0]
+                if len(set(low)) != 1 or low[0] >= e["midi"]:
+                    continue
+                p = partials(audio, low[0],t)
+                q = partials(audio, e["midi"],t)
+                k = e["frame"]
+                onset = float(frames[max(0,k-3):k+4,68+low[0]].max())
+                if (onset >= .28 and p[0] > 0 and min(p[1],p[3]) > .15*q[0]
+                        and p[1]+p[3] > .5*q[0] and q[2] < .12*q[0]):
+                    candidates = [dict(e, midi=low[0], onset=onset, recovered=True,
+                                       level=float(frames[k:k+7,low[0]-20].max()),
+                                       gain=1., rise=0., strength=.54)]
+                    break
+        result.extend(candidates)
+    return result
+
+
+def tuning_options(events):
+    # Capo and a raised tuning can be acoustically equivalent. Keep runners-up.
+    if not events:
+        return [dict(tuning=list(STANDARD), capo=0, cost=0.)]
+    counts = defaultdict(float)
+    for e in events:
+        counts[e["midi"]] += e["strength"]**2
+    tunings = [tuple(n+d for n in STANDARD) for d in range(-5, 1)]
+    tunings += [tuple([38+d]+[n+d for n in STANDARD[1:]]) for d in range(-3, 1)]
+    tunings += [(38,45,50,55,57,62), (38,43,50,55,59,62), (38,45,50,54,57,62)]
+    options = []
+    for base in tunings:
+        for capo in range(0, 13):
+            opened = tuple(t+capo for t in base)
+            cost = 0.
+            for midi, mass in counts.items():
+                frets = [midi-p for p in opened if 0 <= midi-p <= 24-capo]
+                cost += mass*(min((f*.14 if f else -.65) for f in frets) if frets else 14.)
+            cost /= sum(counts.values())
+            cost += .022*capo+.035*abs(base[1]-45)+.065*(base not in tunings[:6])
+            options.append(dict(tuning=list(base), capo=capo, cost=round(cost, 5)))
+    options.sort(key=lambda o: o["cost"])
+    # An isolated high melody rarely determines a capo. Fall back to
+    # standard if its cost is close and it can reach the observed bass.
+    standard = next(o for o in options if o["tuning"] == list(STANDARD) and not o["capo"])
+    if standard["cost"] <= options[0]["cost"]+.10 and min(counts) >= STANDARD[0]:
+        options.remove(standard)
+        options.insert(0, standard)
+    return options[:4]
+
+
+@lru_cache(maxsize=32768)
+def hand(shape):
+    """Return required fingers and barre spans, or None for an impossible grip."""
+    fretted = [v for v in shape if v > 0]
+    if not fretted:
+        return 0, ()
+    low, high = min(fretted), max(fretted)
+    if high-low > (4 if low < 7 else 5):
+        return None
+    fingers, barres = 0, []
+    for fret in sorted(set(fretted)):
+        last = None
+        for i, f in enumerate(shape):
+            if 0 <= f < fret:
+                last = None  # an open or lower string blocks the barre
+            if f == fret:
+                if last is None:
+                    fingers += 1
+                else:
+                    barres.append((fret, last, i))
+                last = i
+    return (fingers, tuple(barres)) if fingers <= 4 else None
+
+
+def release(frames, e):
+    i, k = e["frame"], e["midi"]-21
+    tail = frames[i:, 1+k]
+    # Hysteresis relative to this attack. Ignore short dips in vibrato.
+    threshold = max(.16, e["level"]*.38)
+    j = 3
+    while j+2 < len(tail) and max(tail[j:j+3]) >= threshold:
+        j += 1
+    return float(frames[min(len(frames)-1, i+j), 0])
+
+
+def solve(events, frames, setup):
+    # State = score, sounding (fret, estimated release) on each string,
+    # hand anchor, last attack, linked history. Keep alternate placements.
+    opened = [v+setup["capo"] for v in setup["tuning"]]
+    states = [(0., ((-1, 0.),)*6, 0, -1., None)]
+    for batch in group(events):
+        start = batch[0]["start"]
+        for e in batch:
+            e["ridgeEnd"] = release(frames, e)
+            e["positions"] = [(s, e["midi"]-p) for s, p in enumerate(opened)
+                              if 0 <= e["midi"]-p <= 24-setup["capo"]]
+        # Keep simultaneous attacks locked. A newer group can release an
+        # older finger at a cost, but cannot play two pitches on one string.
+        beam = [(score, held, anchor, last, history, (), 0)
+                for score, held, anchor, last, history in states]
+        for event in sorted(batch, key=lambda e: -e["strength"]):
+            options = {}
+            harmonic = any(abs(event["midi"]-other["midi"]) in (12, 19, 24, 28, 31)
+                           and other["level"] > event["level"]+.18 for other in batch)
+            confidence = event["strength"]-(.36 if harmonic else 0)
+            if event["gain"] < 1.1 and event["rise"] < .28 and not event.get("recovered"):
+                confidence -= .30
+            for score, held, anchor, last, history, assigned, mask in beam:
+                for string, fret in [(-1, -1)]+event["positions"]:
+                    if string < 0:
+                        choice = (score, held, anchor, last, history, assigned, mask)
+                    else:
+                        if mask & (1 << string):
+                            continue
+                        penalty = .023*fret + .25*(held[string][1] > start+.06)
+                        sounding = [(f, end) if end > start else (-1, 0.) for f, end in held]
+                        sounding[string] = (fret, event["ridgeEnd"])
+                        locked = mask | (1 << string)
+                        shape = tuple(f for f, _ in sounding)
+                        fingers = hand(shape)
+                        tap = False
+                        if not fingers:
+                            for index in sorted(range(6), key=lambda j: sounding[j][1]):
+                                if locked & (1 << index) or sounding[index][0] <= 0:
+                                    continue
+                                sounding[index] = (-1, 0.)
+                                penalty += .27
+                                fingers = hand(tuple(f for f, _ in sounding))
+                                if fingers:
+                                    break
+                        if not fingers:
+                            # A single high, independently attacked pitch may
+                            # use the other hand while a lower grip is held.
+                            if fret < 12 or event["onset"] < .8 or not mask:
+                                continue
+                            if not hand(tuple(-1 if j == string else f
+                                              for j, (f, _) in enumerate(sounding))):
+                                continue
+                            tap = True
+                            penalty += .48
+                        move = abs(fret-anchor) if anchor and fret else 0
+                        available = 3+min(.6, max(0, start-last))*24
+                        if move > available+3 and not tap:
+                            continue
+                        penalty += .019*move+.17*max(0, move-available)
+                        if fingers:
+                            penalty += .015*fingers[0]+.025*len(fingers[1])
+                        gain = 2.6*(confidence-.33)-penalty
+                        choice = (score+gain, tuple(sounding), anchor if tap else fret or anchor,
+                                  start, history, assigned+((event,string,fret,tap),), locked)
+                    key = (choice[1], choice[2], choice[6])
+                    if key not in options or options[key][0] < choice[0]:
+                        options[key] = choice
+            beam = sorted(options.values(), key=lambda v: -v[0])[:18]
+        states = [(v, held, anchor, last, (history, assigned, held))
+                  for v, held, anchor, last, history, assigned, mask in beam]
+    history = states[0][-1]
+    chunks = []
+    while history:
+        history, assigned, held = history
+        chunks.append((assigned, held))
+    kept, active = [], {}
+    for assigned, held in reversed(chunks):
+        if not assigned:
+            continue
+        start = min(e["start"] for e, *_ in assigned)
+        for s, old in active.items():
+            if held[s][0] < 0 or any(j == s for _, j, *_ in assigned):
+                old["end"] = min(old["end"], start)
+        for e, s, fret, tap in assigned:
+            note = dict(e, string=6-s, fret=fret, end=e["ridgeEnd"],
+                        techniques=["tapping?"] if tap else [])
+            active[s] = note
+            kept.append(note)
+    return sorted(kept, key=lambda e: e["start"])
+
+
+def choose_positions(events, frames):
+    """Check the strongest tuning alternatives against complete playing paths."""
+    options = tuning_options(events)
+    results = []
+    for setup in options[:2]:
+        notes = solve(events, frames, setup)
+        # Penalize loss of reliable attacks and shortened rings. Do not
+        # infer a capo solely because a part stays in the upper register.
+        mass = sum(e["strength"] for e in events) or 1.
+        retained = sum(n["strength"] for n in notes)/mass
+        releases = sum(min(.4, n["ridgeEnd"]-n["end"]) for n in notes)
+        fit = setup["cost"]+.015*setup["capo"]+1.4*(1-retained)+releases/mass
+        setup["pathCost"] = round(fit, 5)
+        results.append((fit, setup, notes))
+    _, setup, notes = min(results, key=lambda row: row[0])
+    return setup, [o for o in options if o is not setup], notes

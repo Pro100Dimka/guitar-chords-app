@@ -29,3 +29,8 @@ tract-nnef = { version = "=0.23.9", default-features = false, optional = true }
 [profile.release]
 strip = "symbols"
 lto = true
+
+[[example]]
+name = "stem_features"
+path = "../../scripts/stems/features.rs"
+required-features = ["offline-chords"]

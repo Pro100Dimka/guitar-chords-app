@@ -1,0 +1,103 @@
+"""Run with the stems venv. Synthetic evidence, no network or training labels."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from fretboard import hand, solve, STANDARD, candidates, choose_positions
+from notation import articulation, notate
+from pulse import clock, PPQ
+from score import save, validate
+
+
+def pulse(meter, pickup=0):
+    beat = np.zeros(1200)
+    down = np.zeros_like(beat)
+    beat[10::25] = 1
+    down[10+25*pickup::25*meter] = 1
+    return clock((beat, down, beat, down), 24., .2)
+
+
+def note(t, end, midi, string):
+    return dict(midi=midi, strength=.8, onset=.9, gain=4., start=t, end=end,
+                string=string, fret=midi-STANDARD[6-string], techniques=[], kind="single")
+
+
+class TestScore(unittest.TestCase):
+    def test_pulse(self):
+        for meter in (3, 4, 5):
+            grid = pulse(meter,1)
+            self.assertEqual(grid["bpm"],120)
+            self.assertEqual(grid["meter"],[meter,4])
+            self.assertTrue(grid["bars"][0]["pickup"])
+            self.assertEqual(grid["bars"][0]["ticks"],PPQ)
+            self.assertEqual(grid["bars"][1]["beats"][0],.7)
+            self.assertEqual(len(grid["alternatives"]),3)
+        self.assertIsNone(clock([np.zeros(180)]*4,3.6,0))
+
+    def test_quiet_lead_and_tempo_change(self):
+        beat = np.zeros(1800)
+        down = np.zeros_like(beat)
+        indices = list(range(10,810,25))+list(range(810,1800,30))
+        beat[indices] = 1
+        down[indices[::4]] = 1
+        grid = clock((beat,down,beat,down),36.,.2)
+        self.assertEqual(grid["bars"][2]["bpm"],120)
+        self.assertEqual(grid["bars"][-3]["bpm"],100)
+
+    def test_grips(self):
+        self.assertEqual(hand((1,3,3,2,1,1))[0],3)
+        self.assertIsNone(hand((1,0,1,2,3,4)))
+        self.assertIsNone(hand((1,8,0,0,0,0)))
+        self.assertTrue(hand((0,0,0,0,0,0)))
+
+    def test_attack_and_release(self):
+        t = np.arange(32000)/16000
+        x = np.sin(2*np.pi*220*t)*.25
+        frames = np.zeros((200,177))
+        frames[:,0] = np.arange(200)*.01
+        frames[20:120,57-20] = .8
+        frames[[20,50,90],57+68] = .9
+        frames[83:90,57-20] = .1
+        attacks = candidates(x,frames)
+        self.assertEqual([n["start"] for n in candidates(.01*x,frames)], [.2,.9])
+        self.assertEqual([n["start"] for n in attacks],[.2,.9])
+        setup, _, result = choose_positions(attacks,frames)
+        self.assertEqual(len(result),2)
+        self.assertLessEqual(result[0]["end"],.9)
+        self.assertAlmostEqual(result[1]["end"],1.2)
+        self.assertEqual(len(setup["tuning"]),6)
+
+    def test_polyphony(self):
+        frames = np.zeros((100,177))
+        frames[:,0] = np.arange(100)*.01
+        events = [dict(frame=10,start=.1,level=.8,onset=.8,rise=.6,gain=3.,
+                       strength=.9,midi=m) for m in (40,45,50,55,59,64,70)]
+        notes = solve(events,frames,dict(tuning=STANDARD,capo=0))
+        self.assertLessEqual(len(notes),6)
+        self.assertEqual(len(notes),len({n["string"] for n in notes}))
+
+    def test_triplets_and_ties(self):
+        grid = pulse(4)
+        notes = [note(.2+i/6,.2+(i+1)/6,57,3) for i in range(6)]
+        notes.append(note(1.7,2.7,40,6))
+        articulation(np.zeros(3*16000), notes)
+        rows = notate(notes,grid)
+        self.assertEqual([n["tick"] for n in notes[:6]],list(range(0,960,160)))
+        self.assertTrue(rows[0]["notes"][-1]["tieOut"])
+        self.assertTrue(rows[1]["notes"][0]["tieIn"])
+        self.assertTrue(rows[0]["rests"])
+        score = dict(duration=24,clock=grid,ppq=PPQ,tracks=[dict(notes=notes,bars=rows,
+                     setup=dict(tuning=list(STANDARD),capo=0))])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"score"
+            save(score,path)
+            validate(json.loads((path/"Партитура.json").read_text('utf8')))
+            self.assertTrue((path/"Партитура.mid").read_bytes().startswith(b"MThd"))
+            self.assertTrue((path/"Партия 1.wav").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
