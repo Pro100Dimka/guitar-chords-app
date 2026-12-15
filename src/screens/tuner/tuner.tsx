@@ -42,9 +42,9 @@ import {
   StyleSheet,
   Pressable,
   ScrollView,
-  TextInput,
   useWindowDimensions
 } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { calibratedNote, signalLevels } from "./chromatic-signal";
 import Text from "../../components/styled-text";

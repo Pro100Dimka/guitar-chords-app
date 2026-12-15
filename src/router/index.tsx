@@ -1,5 +1,5 @@
 import type { LocalLyricsError } from "../components/local-song-chords";
-import { Platform } from "react-native";
+import { songRecognitionAvailable } from "../components/song-autofill/recognition";
 // src/router/index.tsx
 import { createStaticNavigation, RouteProp } from "@react-navigation/native";
 import {
@@ -94,7 +94,7 @@ const RootStack = createNativeStackNavigator({
       }
     },
     recognizeSong: {
-      if: () => Platform.OS === "android",
+      if: songRecognitionAvailable,
       get screen(): typeof import("../screens/recognize-song").default {
         return require("../screens/recognize-song").default;
       },

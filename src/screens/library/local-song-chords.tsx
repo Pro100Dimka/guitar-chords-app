@@ -6,9 +6,9 @@ import {
   Linking,
   Platform,
   StyleSheet,
-  TextInput,
   View
 } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
 import { Action } from "../song/tools";

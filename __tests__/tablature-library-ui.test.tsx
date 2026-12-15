@@ -9,6 +9,8 @@ import {
   saveTablature
 } from "../src/components/tablature-library";
 import type { Tablature } from "../src/components/tablature";
+import { fileCanceled, readLibraryFile } from "../src/components/library-files";
+import { tablatureMusicXml } from "../src/components/tablature-score";
 
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: String })
@@ -18,6 +20,10 @@ jest.mock("../src/components/tablature-library", () => ({
   listTablatureSongs: jest.fn(),
   saveTablature: jest.fn(),
   TAB_LIBRARY_PAGE_SIZE: 30
+}));
+jest.mock("../src/components/library-files", () => ({
+  fileCanceled: jest.fn(),
+  readLibraryFile: jest.fn()
 }));
 jest.mock("../src/screens/song/tools", () => ({
   Sheet: ({ children, ...props }: any) =>
@@ -148,6 +154,30 @@ test.each([false, true])(
     expect(saveTablature).not.toHaveBeenCalled();
   }
 );
+
+test("imports an XML score as a new library item and opens the editable tabs", async () => {
+  jest.mocked(readLibraryFile).mockResolvedValue({
+    text: tablatureMusicXml(tab, "Imported riff", true),
+    name: "riff.xml"
+  });
+  await render({ mode: "open" });
+  await act(async () => action("TabImportXml").props.onPress());
+  expect(readLibraryFile).toHaveBeenCalledWith("score");
+  const call = jest.mocked(saveTablature).mock.lastCall![0];
+  expect(call).toMatchObject({ title: "Imported riff", tablature: { notes: tab.notes } });
+  expect(call.id).toBeUndefined();
+  expect(callbacks.onLoad).toHaveBeenCalledWith({ id: 17, title: "Imported riff" }, call.tablature);
+});
+
+test("a canceled XML pick leaves the score and library alone", async () => {
+  jest.mocked(readLibraryFile).mockRejectedValue(new Error("Cancelled"));
+  jest.mocked(fileCanceled).mockReturnValue(true);
+  await render({ mode: "open" });
+  await act(async () => action("TabImportXml").props.onPress());
+  expect(saveTablature).not.toHaveBeenCalled();
+  expect(callbacks.onLoad).not.toHaveBeenCalled();
+  expect(item("Saved riff")).toBeDefined();
+});
 
 test("lists immediately on open and clearing, and debounces typed searches", async () => {
   await render({ mode: "open" });

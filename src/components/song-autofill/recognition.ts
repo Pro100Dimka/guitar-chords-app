@@ -23,6 +23,12 @@ interface NativeRecognizer {
   consumeResult?(requestId: string): Promise<RecognizedSong | null>;
   cancel(): Promise<void>;
 }
+
+export const songRecognitionAvailable = () =>
+  Platform.OS === "android" ||
+  (Platform.OS === "ios" &&
+    typeof NativeModules.SongRecognition?.recognizeMicrophone === "function");
+
 const native = (): NativeRecognizer => {
   if (
     !["android", "ios"].includes(Platform.OS) ||

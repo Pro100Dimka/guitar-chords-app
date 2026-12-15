@@ -7,10 +7,10 @@ import {
   Modal,
   ImageBackground,
   StyleSheet,
-  TextInput,
   TouchableOpacity,
   View
 } from "react-native";
+import { TextInput } from "./themed-text-input";
 import Text from "../styled-text";
 import palette from "../../theme/palette";
 import { createItem, getAllItems } from "../database/crud";

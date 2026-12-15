@@ -20,6 +20,7 @@ import LibraryItem from "./library-item";
 import SearchBar from "./search";
 import LocalSongChords from "./local-song-chords";
 import { localSongChordsSupported } from "../../components/local-song-chords";
+import { songRecognitionAvailable } from "../../components/song-autofill/recognition";
 import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
@@ -336,7 +337,7 @@ const Library: React.FC = () => {
                     }
                   ]
                 : []),
-              ...(Platform.OS === "android"
+              ...(songRecognitionAvailable()
                 ? [
                     {
                       label: "AutofillRecognize",

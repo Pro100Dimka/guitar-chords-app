@@ -35,6 +35,7 @@ export function sameStaffRowInputs(left: Tablature, right: Tablature) {
   return (
     tabBarTicks(left) === tabBarTicks(right) &&
     left.grid === right.grid &&
+    left.keySignature?.fifths === right.keySignature?.fifths &&
     sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
     sameEventPositions(left.rests, right.rests) &&
     sameEventPositions(left.emptyPositions, right.emptyPositions)
@@ -73,23 +74,6 @@ export function staffRests(
   return rests.slice(first, tabEventOffset(rests, end));
 }
 
-function upperBound(
-  count: number,
-  valueAt: (index: number) => number,
-  target: number
-) {
-  let low = 0;
-  let high = count;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (valueAt(middle) <= target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-/** Regular grid positions are implicit. Only off-grid event ticks and the bars
- * that start new rows need storage, even at the score's 1/960-tick resolution. */
 export function indexStaffRows(
   tab: Tablature,
   width: number,
@@ -98,7 +82,8 @@ export function indexStaffRows(
 ) {
   const step = Math.max(1, Math.round(grid * 960));
   const bars = scoreBars(tab, length);
-  const capacity = Math.max(6, Math.floor((width - 64) / 22));
+  const gutter = 64 + 7 * Math.abs(tab.keySignature?.fifths ?? 0);
+  const capacity = Math.max(1, Math.floor((width - gutter) / 22));
   const extraByBar = new Map<number, Set<number>>();
   const add = ({ tick }: { tick: number }) => {
     const units = Math.round(tick * 960);
@@ -119,85 +104,36 @@ export function indexStaffRows(
   });
   tab.rests?.forEach(add);
   tab.emptyPositions?.forEach(add);
-  const groups: { bar: number; first: number; extra: number[] }[] = [];
-  let count = 0;
+  const rows: StaffRow[] = [];
+  const rowForBar: number[] = [];
   let remaining = 0;
   for (let bar = 0; bar < bars; bar++) {
-    const extra = extraByBar.get(bar);
-    const barSize = (barStart(tab, bar + 1) - barStart(tab, bar)) * 960;
-    const columns = Math.ceil(barSize / step) + (extra?.size ?? 0);
+    const start = barStart(tab, bar);
+    const end = barStart(tab, bar + 1);
+    const columns = Math.ceil(((end - start) * 960) / step) +
+      (extraByBar.get(bar)?.size ?? 0);
     if (
       tab.grid &&
       bar &&
       (tab.grid[bar]?.denominator !== tab.grid[bar - 1]?.denominator ||
         tab.grid[bar]?.numerator !== tab.grid[bar - 1]?.numerator)
-    )
-      remaining = 0;
-    if (columns <= remaining) {
+    ) remaining = 0;
+    if (rows.length && columns <= remaining) {
+      rows[rows.length - 1].end = end;
       remaining -= columns;
-      continue;
+    } else {
+      // A dense measure gets a full row. The staff fits its columns to the paper.
+      rows.push({ bar, start, end });
+      remaining = Math.max(0, capacity - columns);
     }
-    groups.push({
-      bar,
-      first: count,
-      extra: extra ? [...extra].sort((a, b) => a - b) : []
-    });
-    const added = Math.ceil(columns / capacity);
-    remaining = added * capacity - columns;
-    count += added;
+    rowForBar[bar] = rows.length - 1;
   }
-  // VirtualizedList reads the same visible row for measurement, keys and render.
-  const recent = new Map<number, StaffRow>();
-  const get = (index: number): StaffRow => {
-    const cached = recent.get(index);
-    if (cached) return cached;
-    const groupIndex =
-      upperBound(groups.length, (i) => groups[i].first, index) - 1;
-    const { bar, first, extra } = groups[groupIndex];
-    const next = groups[groupIndex + 1];
-    const tickAtColumn = (column: number) => {
-      // Each extra follows all preceding regular columns and earlier extras.
-      const rank = (i: number) => Math.ceil(extra[i] / step) + i;
-      const after = upperBound(extra.length, rank, column);
-      const offset =
-        after && rank(after - 1) === column
-          ? extra[after - 1]
-          : (column - after) * step;
-      return barStart(tab, bar) + offset / 960;
-    };
-    const column = (index - first) * capacity;
-    const row = {
-      bar,
-      start: tickAtColumn(column),
-      end:
-        index + 1 === (next?.first ?? count)
-          ? barStart(tab, next?.bar ?? bars)
-          : tickAtColumn(column + capacity)
-    };
-    if (recent.size >= 64) recent.delete(recent.keys().next().value!);
-    recent.set(index, row);
-    return row;
+  return {
+    count: rows.length,
+    get: (index: number) => rows[index],
+    atTick: (tick: number) =>
+      Number.isFinite(tick) && tick >= 0 && tick < length
+        ? rowForBar[barAt(tab, tick)] ?? -1
+        : -1
   };
-  const atTick = (tick: number) => {
-    if (tick < 0 || tick >= length || !Number.isFinite(tick)) return -1;
-    // A stored musical tick can land a few ulps below its integral subdivision.
-    const raw = tick * 960;
-    const nearest = Math.round(raw);
-    const units = Math.abs(raw - nearest) < 0.000001 ? nearest : raw;
-    const bar = barAt(tab, units / 960);
-    const groupIndex = upperBound(groups.length, (i) => groups[i].bar, bar) - 1;
-    const group = groups[groupIndex];
-    if (bar !== group.bar) return (groups[groupIndex + 1]?.first ?? count) - 1;
-    const offset = units - barStart(tab, bar) * 960;
-    const priorExtras = upperBound(
-      group.extra.length,
-      (i) => group.extra[i],
-      offset
-    );
-    return (
-      group.first +
-      Math.floor((Math.floor(offset / step) + priorExtras) / capacity)
-    );
-  };
-  return { count, get, atTick };
 }

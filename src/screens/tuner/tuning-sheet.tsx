@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { useTranslation } from "react-i18next";

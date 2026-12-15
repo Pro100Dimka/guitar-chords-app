@@ -290,7 +290,7 @@ jobs:
           unzip -t "$RUNNER_TEMP/FreeTune-unsigned-device.ipa" | tail -n 1
           shasum -a 256 "$RUNNER_TEMP/FreeTune-unsigned-device.ipa"
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
-      - name: Verify release excludes song recognition
+      - name: Verify in-app song recognition is packaged
         run: |
           set -euo pipefail
           if [ '${{ inputs.device_ipa }}' = 'true' ]; then
@@ -310,8 +310,8 @@ jobs:
           assert not info.get('NSSupportsLiveActivities')
           assert not info.get('UIBackgroundModes')
           binary = (app / info['CFBundleExecutable']).read_bytes()
-          assert b'amp.shazam.com' not in binary
-          assert b'SongRecognition' not in binary
+          assert b'SongRecognition' in binary
+          assert b'recognizeMicrophone:rejecter:' in binary
           PY
       - name: Record native input identity and cache footprint
         if: ${{ success() && !inputs.refresh_lock }}

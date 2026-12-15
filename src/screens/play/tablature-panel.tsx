@@ -925,7 +925,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
           testID={`tab-rhythm-beam-${beam.from}-${beam.to}-${beam.level}`}
           d={`M${beam.x1} ${beam.y1}L${beam.x2} ${beam.y2}`}
           stroke={palette.glass.accent}
-          strokeWidth={2.8 * scale}
+          strokeWidth={(notation ? 1.8 : 2.8) * scale}
         />
       ))}
       {notation &&

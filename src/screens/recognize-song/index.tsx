@@ -49,6 +49,11 @@ import {
 import initialValues from "../create-song-chords/formik/initial-values";
 import { applyRecognitionDraft } from "../../components/song-autofill/draft";
 import { sourceSong } from "../../components/song-autofill/source-metadata";
+import { localChordDraft } from "../../components/local-song-chords";
+import {
+  analyzeDevOnlineSong,
+  devOnlineSongEndpoint
+} from "../../components/song-autofill/dev-online-song";
 
 export default function RecognizeSong() {
   const insets = useSafeAreaInsets();
@@ -226,6 +231,54 @@ export default function RecognizeSong() {
         }
         setFound(result);
         setMessage(t("AddSongPreparing"));
+        const onlineEndpoint = await devOnlineSongEndpoint(abort.signal);
+        if (request !== generation.current) return;
+        if (onlineEndpoint) {
+          try {
+            const [analysis, cover] = await Promise.all([
+              analyzeDevOnlineSong(
+                onlineEndpoint,
+                result,
+                () => setMessage(t("LocalChordsAnalyzing")),
+                abort.signal
+              ),
+              readRemoteSongCover(result.cover ?? "", abort.signal).catch(
+                () => ""
+              )
+            ]);
+            if (request !== generation.current) return;
+            const next = {
+              ...initialValues,
+              ...localChordDraft(
+                analysis,
+                result.title,
+                t("LocalChordsPart"),
+                t("LocalChordsIntro"),
+                {
+                  verse: t("SongSectionVerse"),
+                  chorus: t("SongSectionChorus"),
+                  interlude: t("SongSectionInterlude"),
+                  outro: t("SongSectionOutro")
+                }
+              ),
+              cover
+            };
+            draftReady.current = true;
+            setDraft(next);
+            setLyricsNotice("AddSongChordsNotice");
+            setMessage(t("AddSongTapResult"));
+            if (["auto", "result"].includes(mode))
+              navigation.replace("createSong", {
+                draft: next,
+                notice: "AddSongChordsNotice"
+              });
+          } catch {
+            if (request !== generation.current) return;
+            setRetrySong(result);
+            setMessage(t("LocalChordsOnlineUnavailable"));
+          }
+          return;
+        }
         let next = applyRecognitionDraft(
           initialValues,
           result.title,

@@ -335,23 +335,30 @@ function withoutOpeningMusicCue(words: LyricWord[]): LyricWord[] {
 
 export async function recognizeLocalSong(
   onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
-  uploadAudio = false
+  uploadAudio = false,
+  input?: { song: SelectedSong; signal: AbortSignal }
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
+  if (input?.signal.aborted) throw new Error("Cancelled");
   const job = { cancelled: false, controller: new AbortController() };
-  const source = Platform.OS === "ios" ? picker() : undefined;
+  const source = !input && Platform.OS === "ios" ? picker() : undefined;
   const engine = analyzer()!;
   active = job;
+  const stopInput = () => void cancelLocalSong().catch(() => {});
+  input?.signal.addEventListener("abort", stopInput, { once: true });
   let selected: SelectedSong | undefined;
   let diagnostic: Awaited<ReturnType<typeof beginRecognitionDiagnostics>>;
   let completed = false;
   const temporaryClips: string[] = [];
   try {
-    onPhase("selecting");
-    selected = await (source
-      ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
-      : pickAndroidSong());
+    selected = input?.song;
+    if (!selected) {
+      onPhase("selecting");
+      selected = await (source
+        ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
+        : pickAndroidSong());
+    }
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
@@ -604,6 +611,7 @@ export async function recognizeLocalSong(
       artist: selected.artist.slice(0, songFieldLimits.band_name)
     };
   } finally {
+    input?.signal.removeEventListener("abort", stopInput);
     await diagnostic?.finish(
       completed ? "complete" : job.cancelled ? "cancelled" : "failed"
     );

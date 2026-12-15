@@ -1,7 +1,8 @@
 import Ionicons from "react-native-vector-icons/Ionicons";
 import LinearGradient from "react-native-linear-gradient";
 import React, { useEffect, useRef, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Keyboard, Pressable, StyleSheet, View } from "react-native";
+import { TextInput } from "../../components/fields/themed-text-input";
 import { useTranslation } from "react-i18next";
 import palette from "../../theme/palette";
 

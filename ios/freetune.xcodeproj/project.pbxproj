@@ -428,6 +428,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5BD81FAB2F61EFBB00227B71 /* MicrophoneStreamModule.m in Sources */,
 				5BD81FA42F61EB5E00227B71 /* MicrophoneStreamModule.swift in Sources */,
                 AAB100000000000000000001 /* PerformanceAudio.swift in Sources */,
+                AAC300000000000000000001 /* SongRecognition.swift in Sources */,
+				AAC400000000000000000028 /* PlaybackCaptureStore.swift in Sources */,
                 AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */,
                 AADE10000000000000000001 /* StemEngine.mm in Sources */,
                 AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */,

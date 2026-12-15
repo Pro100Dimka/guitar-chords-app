@@ -5,11 +5,11 @@ import {
   Linking,
   ScrollView,
   StyleSheet,
-  TextInput,
   Keyboard,
   View,
   useWindowDimensions
 } from "react-native";
+import { TextInput } from "../components/fields/themed-text-input";
 import { ValueWheel } from "../components/value-wheel";
 import Text from "../components/styled-text";
 import LinearGradient from "react-native-linear-gradient";

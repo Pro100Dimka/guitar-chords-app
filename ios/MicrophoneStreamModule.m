@@ -15,6 +15,12 @@ RCT_EXTERN_METHOD(cancelSelection)
 RCT_EXTERN_METHOD(releaseSong:(NSString *)token)
 @end
 
+@interface RCT_EXTERN_MODULE(SongRecognition, NSObject)
+RCT_EXTERN_METHOD(recognizeMicrophone:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(recognizeFile:(NSString *)uri resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(cancel:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+@end
+
 @interface RCT_EXTERN_MODULE(ScreenOrientation, NSObject)
 RCT_EXTERN_METHOD(setPortrait:(BOOL)enabled)
 @end

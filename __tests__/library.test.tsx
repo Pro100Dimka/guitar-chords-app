@@ -72,6 +72,7 @@ test("library search uses a short hint and keeps its descriptive accessibility l
     const search = screen.root.findByType(TextInput);
     expect(search.props.placeholder).toBe("Search");
     expect(search.props.accessibilityLabel).toBe("SearchSongs");
+    expect(search.props.disableFullscreenUI).toBe(true);
     await act(async () => {
       search.props.onSubmitEditing({ nativeEvent: { text: "  Muse  " } });
     });
@@ -171,35 +172,67 @@ test.each(["Favorites", "RecentSongs"])(
   }
 );
 
-test.each(["ios", "android"] as const)(
-  "%s offers only supported song entry methods",
-  async (platform) => {
+test.each([
+  ["ios", false, false],
+  ["ios", true, true],
+  ["android", false, true]
+] as const)(
+  "%s with native iOS recognition %s offers only supported song entry methods",
+  async (platform, hasIOSRecognizer, canRecognize) => {
     jest.replaceProperty(Platform, "OS", platform);
-    jest.mocked(getAllItems).mockResolvedValue(songs);
-    await act(async () => {
-      screen = Renderer.create(<Library />);
-    });
-    await act(async () => screen.root.findByType(SearchBar).props.onAdd());
-    const options = screen.root.findAll(
-      (node) =>
-        ["AddSongManual", "AutofillRecognize"].includes(
-          node.props.accessibilityLabel
-        ) && typeof node.props.onPress === "function"
+    const previousRecognition = Object.getOwnPropertyDescriptor(
+      NativeModules,
+      "SongRecognition"
     );
-    expect(options.map((node) => node.props.accessibilityLabel)).toEqual(
-      platform === "android"
-        ? ["AddSongManual", "AutofillRecognize"]
-        : ["AddSongManual"]
-    );
-    for (const label of [
-      "AutofillRecognizeMic",
-      "AutofillRecognizePlayback",
-      "AutofillRecognizeFile",
-      "ImportSong"
-    ])
-      expect(
-        screen.root.findAll((node) => node.props.accessibilityLabel === label)
-      ).toHaveLength(0);
+    if (hasIOSRecognizer) {
+      Object.defineProperty(NativeModules, "SongRecognition", {
+        configurable: true,
+        value: { recognizeMicrophone: jest.fn() }
+      });
+    }
+    try {
+      jest.mocked(getAllItems).mockResolvedValue(songs);
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onAdd());
+      const options = screen.root.findAll(
+        (node) =>
+          ["AddSongManual", "AutofillRecognize"].includes(
+            node.props.accessibilityLabel
+          ) && typeof node.props.onPress === "function"
+      );
+      expect(options.map((node) => node.props.accessibilityLabel)).toEqual(
+        canRecognize
+          ? ["AddSongManual", "AutofillRecognize"]
+          : ["AddSongManual"]
+      );
+      for (const label of [
+        "AutofillRecognizeMic",
+        "AutofillRecognizePlayback",
+        "AutofillRecognizeFile",
+        "ImportSong"
+      ])
+        expect(
+          screen.root.findAll((node) => node.props.accessibilityLabel === label)
+        ).toHaveLength(0);
+      if (canRecognize) {
+        await act(async () => options[1].props.onPress());
+        expect(mockNavigate).toHaveBeenLastCalledWith("recognizeSong", {
+          mode: "auto",
+          autoStart: true,
+          requestId: expect.any(String)
+        });
+      }
+    } finally {
+      if (previousRecognition)
+        Object.defineProperty(
+          NativeModules,
+          "SongRecognition",
+          previousRecognition
+        );
+      else delete NativeModules.SongRecognition;
+    }
   }
 );
 
