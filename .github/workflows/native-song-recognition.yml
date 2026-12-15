@@ -15,6 +15,9 @@ on:
       - android/gradle.properties
       - android/app/*.gradle
       - android/app/proguard-rules.pro
+      - scripts/stems/android_graph.py
+      - scripts/stems/fast_graph.py
+      - scripts/stems/separate.py
       - __tests__/native/**
       - test-native.ps1
       - android/test-playback-capture.py
@@ -24,11 +27,18 @@ permissions:
   contents: read
 jobs:
   native:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/codex/'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the offline graph builder used by prepareStemModel
+        run: |
+          python -m venv "$HOME/.cache/freetune-stems/venv"
+          "$HOME/.cache/freetune-stems/venv/bin/python" -m pip install numpy==2.2.6 onnx==1.19.1
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
