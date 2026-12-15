@@ -486,10 +486,10 @@ jobs:
         run: |
           set -euo pipefail
           configuration=Release
-          extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune)
+          extra_settings=(FREETUNE_APP_BUNDLE_ID=com.freetune)
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
-            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
+            extra_settings=(FREETUNE_APP_BUNDLE_ID=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
           fi
           if [ "$PREPARE_NATIVE_BASE" = 'true' ]; then
             extra_settings+=(SKIP_BUNDLING=1)

@@ -44,7 +44,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>FreeTune uses the microphone to tune your instrument, identify songs, and record your performance when you choose.</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Select a local song without copy protection to estimate its chords on your iPhone. The audio stays on your device.</string>
+	<string>FreeTune uses your Music library to find an unprotected copy of a recognized song or let you choose one. Chord analysis runs on your iPhone.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIAppFonts</key>

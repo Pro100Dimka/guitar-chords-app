@@ -43,7 +43,9 @@ import {
 } from "./components/preferences";
 
 const linking =
-  Platform.OS === "android" ? createRecognitionLinking() : undefined;
+  Platform.OS === "android" || Platform.OS === "ios"
+    ? createRecognitionLinking()
+    : undefined;
 
 function LaunchBrand({
   onLoad

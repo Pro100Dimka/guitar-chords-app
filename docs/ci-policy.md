@@ -26,8 +26,9 @@ The `app-store-signing` environment needs these secrets:
 - `APPSTORE_CERTIFICATE_BASE64`: distribution certificate and private key as P12.
 - `APPSTORE_CERTIFICATE_PASSWORD`: password for that P12.
 - `APPSTORE_APP_PROFILE_BASE64`: App Store profile for `com.freetune`.
-The first iOS release excludes recognition extensions and uses only the app
-profile. The existing extension secret is retained for future releases.
+- `APPSTORE_EXTENSION_PROFILE_BASE64`: App Store profile for `com.freetune.RecognitionControl`.
+- `PREVIEW_APP_PROFILE_BASE64` and `PREVIEW_EXTENSION_PROFILE_BASE64`: registered-device
+  profiles for `com.freetune.dev` and `com.freetune.dev.RecognitionControl` when exporting a Dev IPA.
 
 Restrict this environment to `main`. The workflow uses a temporary keychain,
 checks the profiles' team, app identifiers, expiry and distribution type, and

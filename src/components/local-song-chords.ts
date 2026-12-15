@@ -89,9 +89,18 @@ interface SelectedSong {
   fileName?: string;
   analysisUri?: string;
 }
+type RecognizedRecording = {
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+};
 interface MusicPicker {
   pickSong(): Promise<SelectedSong>;
   pickSongForAnalysis?(uploadAudio: boolean): Promise<SelectedSong>;
+  matchSongForAnalysis?(
+    identity: RecognizedRecording
+  ): Promise<SelectedSong | null>;
   transcriptionClip?(token: string, start: number): Promise<string>;
   cancelSelection(): void;
   releaseSong(token: string): void;
@@ -333,16 +342,47 @@ function withoutOpeningMusicCue(words: LyricWord[]): LyricWord[] {
     : words;
 }
 
+export async function recognizeMatchedLocalSong(
+  identity: RecognizedRecording,
+  onPhase: Parameters<typeof recognizeLocalSong>[0],
+  signal: AbortSignal
+) {
+  if (
+    Platform.OS !== "ios" ||
+    !localSongChordsSupported() ||
+    !picker()?.matchSongForAnalysis
+  )
+    return null;
+  try {
+    return await recognizeLocalSong(onPhase, false, {
+      match: identity,
+      signal
+    });
+  } catch (error) {
+    if (
+      signal.aborted ||
+      !(error instanceof Error) ||
+      error.message !== "MusicSongUnavailable"
+    )
+      throw error;
+    return null;
+  }
+}
+
 export async function recognizeLocalSong(
   onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
   uploadAudio = false,
-  input?: { song: SelectedSong; signal: AbortSignal }
+  input?: ({ song: SelectedSong } | { match: RecognizedRecording }) & {
+    signal: AbortSignal;
+  }
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
   if (input?.signal.aborted) throw new Error("Cancelled");
   const job = { cancelled: false, controller: new AbortController() };
-  const source = !input && Platform.OS === "ios" ? picker() : undefined;
+  const match = input && "match" in input ? input.match : undefined;
+  const source =
+    (!input || match) && Platform.OS === "ios" ? picker() : undefined;
   const engine = analyzer()!;
   active = job;
   const stopInput = () => void cancelLocalSong().catch(() => {});
@@ -352,8 +392,11 @@ export async function recognizeLocalSong(
   let completed = false;
   const temporaryClips: string[] = [];
   try {
-    selected = input?.song;
-    if (!selected) {
+    if (match) {
+      selected = (await source?.matchSongForAnalysis?.(match)) ?? undefined;
+    } else if (input && "song" in input) {
+      selected = input.song;
+    } else {
       onPhase("selecting");
       selected = await (source
         ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())

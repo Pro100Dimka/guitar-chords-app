@@ -63,6 +63,54 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     beginSelection(uploadAudio: uploadAudio, resolve: resolve, reject: reject)
   }
 
+  @objc func matchSongForAnalysis(_ identity: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    guard !invalidated else { reject("AnalysisUnsupported", "Module unavailable", nil); return }
+    guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Selection already active", nil); return }
+    guard let title = identity["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          let artist = identity["artist"] as? String, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      resolve(nil); return
+    }
+    let album = identity["album"] as? String
+    let duration = (identity["duration"] as? NSNumber)?.doubleValue
+    let request = Request(resolve, reject)
+    request.needsUploadCopy = false
+    current = request
+    let findMatch = { [weak self, weak request] in
+      DispatchQueue.main.async {
+        guard let self = self, let request = request, self.current === request else { return }
+        guard MPMediaLibrary.authorizationStatus() == .authorized else {
+          self.current = nil
+          request.resolve(nil)
+          return
+        }
+        let query = MPMediaQuery.songs()
+        query.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyTitle))
+        let eligible = (query.items ?? []).filter { item in
+          guard item.artist?.localizedCaseInsensitiveCompare(artist) == .orderedSame,
+                !item.isCloudItem, !item.hasProtectedAsset, item.assetURL != nil,
+                item.playbackDuration.isFinite, (1...900).contains(item.playbackDuration) else { return false }
+          if let duration = duration, duration.isFinite, duration > 0 {
+            return abs(item.playbackDuration - duration) <= 7
+          }
+          return true
+        }
+        let albumMatches = album.map { name in
+          eligible.filter { $0.albumTitle?.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        } ?? []
+        let matches = albumMatches.isEmpty ? eligible : albumMatches
+        guard matches.count == 1, let item = matches.first else {
+          self.current = nil
+          request.resolve(nil)
+          return
+        }
+        self.prepare(item, for: request)
+      }
+    }
+    if MPMediaLibrary.authorizationStatus() == .notDetermined {
+      MPMediaLibrary.requestAuthorization { _ in findMatch() }
+    } else { findMatch() }
+  }
+
   private func beginSelection(uploadAudio: Bool, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
     guard !invalidated else { reject("AnalysisUnsupported", "Module unavailable", nil); return }
     guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Selection already active", nil); return }
@@ -118,6 +166,10 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     mediaPicker.dismiss(animated: true)
     guard let request = current, !request.preparing else { return }
     guard let item = collection.items.first else { fail(request, "Cancelled"); return }
+    prepare(item, for: request)
+  }
+
+  private func prepare(_ item: MPMediaItem, for request: Request) {
     guard !item.hasProtectedAsset else { fail(request, "ProtectedSong"); return }
     guard !item.isCloudItem, let source = item.assetURL,
           source.isFileURL || source.scheme?.lowercased() == "ipod-library" else {
