@@ -409,13 +409,23 @@ def write(path, rows):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("dir", type=Path)
-    a.add_argument("--split", choices=["train", "test", "all"], default="train")
+    a.add_argument("--split", choices=["train", "test", "all", "validation", "holdout"], default="train")
+    a.add_argument("--performer-holdout-60", action="store_true",
+                   help="Score the separate prepared GuitarSet performer split")
     a.add_argument("--dataset")
     a.add_argument("--partial", action="store_true")
     a.add_argument("--slakh", type=Path, help="Run the separate frozen Slakh file list")
     args = a.parse_args()
     out = args.dir
-    if args.slakh:
+    if args.performer_holdout_60:
+        if args.slakh or args.dataset not in (None, "GuitarSet") or args.split == "test":
+            a.error("The performer-holdout protocol uses train, validation, holdout, all")
+        from performer_holdout import prepared_tasks
+        meta = {}
+        items = prepared_tasks()
+    elif args.split in ("validation", "holdout"):
+        a.error("This split requires --performer-holdout-60")
+    elif args.slakh:
         meta = {}
         items = [(r["id"], "test", "Slakh") for r in manifest()]
     else:

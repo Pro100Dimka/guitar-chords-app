@@ -556,7 +556,7 @@ impl ChordAnalyzer {
         // This independent decoder reads the same immutable model observations.
         // Neither its events nor any inferred playing style affect chord labels.
         #[cfg(not(feature = "experimental-note-hmm"))]
-        let mut note_events = note_events::decode(&self.notes, duration);
+        let mut note_events = note_events::decode_production(&self.notes, duration);
         #[cfg(all(feature = "experimental-note-hmm", not(feature = "experimental-hybrid")))]
         let mut note_events = crate::experimental_event_hmm::decode(&self.notes, duration);
         #[cfg(feature = "experimental-hybrid")]
