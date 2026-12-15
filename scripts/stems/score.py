@@ -9,7 +9,7 @@ import wave
 import numpy as np
 
 from observations import feature_binary, observe, pcm
-from fretboard import candidates, choose_positions, hand, RATE
+from fretboard import candidates, choose_positions, distinct_attacks, hand, RATE
 from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
@@ -26,6 +26,7 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
     for x, frames, channels in zip(guitars, heads, stereo_parts, strict=True):
         events = candidates(x, frames, channels)
         setup, alternatives, notes = choose_positions(events, frames)
+        notes = distinct_attacks(notes, x, frames)
         attacks.extend(notes)
         tracks.append(dict(setup=setup, alternatives=alternatives,
                            candidates=len(events), notes=notes))

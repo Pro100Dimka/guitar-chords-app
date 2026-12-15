@@ -661,6 +661,94 @@ def solve(events, frames, setup):
     return sorted(kept, key=lambda e: e["start"])
 
 
+def distinct_attacks(notes, audio, frames):
+    """Reject a second peak on the same broad onset after both pass pitch checks."""
+    last = {}
+    kept = []
+    for n in notes:
+        pitch = n["midi"]
+        prev = last.get(pitch)
+        if prev and n["start"]-prev["start"] < .12 and n["gain"] < 2:
+            curve = frames[prev["frame"]:n["frame"]+1,pitch+68]
+            if (curve.min() > .65*min(prev["onset"], n["onset"]) and
+                    not phase_reset(audio, pitch, n["start"])):
+                if prev["string"] != n["string"]:
+                    if abs(prev["end"]-n["end"]) < .012:
+                        continue
+                elif prev["ridgeEnd"] >= n["start"]:
+                    # The solver shortened the first event at the false pick.
+                    # Restore the continuous ridge only where the hand fits.
+                    extended = dict(prev, end=min(prev["ridgeEnd"], n["end"]))
+                    others = [v for v in notes if v is not n and v is not prev]
+                    if fits_sustain(extended, others, []):
+                        prev["end"] = extended["end"]
+                        continue
+        kept.append(n)
+        last[pitch] = n
+    return kept
+
+
+def restore_grip_notes(events, notes):
+    """Revisit rejected attacks only when a nearby voicing confirms the string."""
+    if len(notes) < 3:
+        return notes
+    groups = group(notes, .07)
+    accepted = {(n["frame"], n["midi"]) for n in notes}
+    cursor = 0
+    extra = []
+    for batch in group(events, .065):
+        t = batch[0]["start"]
+        while cursor < len(groups) and groups[cursor][0]["start"] < t-1.6:
+            cursor += 1
+        near = [g for g in groups[cursor:cursor+28] if abs(g[0]["start"]-t) < 1.6]
+        active = [n for g in near for n in g if abs(n["start"]-t) < .07]
+        if len(active) < 3:
+            continue
+        positions = {(n["midi"], n["string"]) for n in active}
+        for e in batch:
+            m = e["midi"]
+            if (e["frame"], m) in accepted or e["gain"] < 2 or e["rise"] < .2:
+                continue
+            if min(abs(n["midi"]-m) for n in active) < 3:
+                continue
+            for g in near:
+                if not .14 < abs(g[0]["start"]-t) < 1.6:
+                    continue
+                if len(positions & {(n["midi"], n["string"]) for n in g}) < 2:
+                    continue
+                match = next((n for n in g if n["midi"] == m), None)
+                if not match or any(n["string"] == match["string"] for n in active):
+                    continue
+                addition = dict(e, string=match["string"], fret=match["fret"],
+                                positions=match["positions"], techniques=[],
+                                end=e["ridgeEnd"], gripRepeat=True)
+                if fits_sustain(addition, notes, extra):
+                    extra.append(addition)
+                    active.append(addition)
+                    break
+    return sorted(notes+extra, key=lambda e: e["start"]) if extra else notes
+
+
+def fits_sustain(note, notes, extra):
+    """Check every hand change without shortening any previously accepted note."""
+    start, end = note["start"], note["end"]
+    if end <= start:
+        return False
+    overlap = [n for part in (notes, extra) for n in part
+               if n["end"] > start and n["start"] < end]
+    if any(n["string"] == note["string"] for n in overlap):
+        return False
+    overlap.append(note)
+    for t in {max(start, n["start"]) for n in overlap}:
+        shape = [-1]*6
+        for n in overlap:
+            if n["start"] <= t < n["end"] and "tapping?" not in n["techniques"]:
+                shape[6-n["string"]] = n["fret"]
+        if not hand(tuple(shape)):
+            return False
+    return True
+
+
 def choose_positions(events, frames):
     """Check the strongest tuning alternatives against complete playing paths."""
     options = tuning_options(events)
@@ -676,4 +764,4 @@ def choose_positions(events, frames):
         setup["pathCost"] = round(fit, 5)
         results.append((fit, setup, notes))
     _, setup, notes = min(results, key=lambda row: row[0])
-    return setup, [o for o in options if o is not setup], notes
+    return setup, [o for o in options if o is not setup], restore_grip_notes(events, notes)

@@ -216,6 +216,42 @@ class TestScore(unittest.TestCase):
                 centered = np.column_stack((mono, mono))
                 self.assertEqual(strum_support(mono, frames, events, centered), events)
 
+    def test_grip_recovers_only_detected_playable_attacks(self):
+        from fretboard import restore_grip_notes
+
+        strings = [(40, 6), (47, 5), (52, 4), (56, 3)]
+        notes = []
+        for start in (.2, .6):
+            for midi, string in strings:
+                if start == .6 and string == 6:
+                    continue
+                n = note(start, start+.2, midi, string)
+                notes.append(dict(n, frame=round(start*100), positions=[(6-string, n["fret"])]))
+        self.assertEqual(restore_grip_notes(notes, notes), notes)
+        weak = dict(start=.6, frame=60, gain=3., rise=.25, midi=40, ridgeEnd=.8)
+        restored = restore_grip_notes(notes+[weak], notes)
+        self.assertEqual(len(restored), 8)
+        self.assertEqual(restored[-1]["string"], 6)
+        # A later pick already needs this string while the candidate rings.
+        occupied = notes+[dict(note(.75, .9, 41, 6), frame=75)]
+        self.assertEqual(restore_grip_notes(notes+[weak], occupied), occupied)
+
+    def test_double_peak_does_not_cut_sustain_or_erase_repluck(self):
+        from fretboard import distinct_attacks
+
+        frames = np.zeros((100, 177))
+        frames[20:29, 57+68] = .7
+        t = np.arange(16000)/16000
+        x = np.sin(2*np.pi*220*t)
+        first = dict(note(.2,.28,57,3), frame=20, ridgeEnd=.6)
+        second = dict(note(.28,.6,57,3), frame=28, gain=1.4, ridgeEnd=.6)
+        merged = distinct_attacks([first.copy(),second], x, frames)
+        self.assertEqual([n["end"] for n in merged], [.6])
+        reset = np.sin(2*np.pi*220*t+2*(t >= .28))
+        self.assertEqual(len(distinct_attacks([first,second], reset, frames)), 2)
+        frames[24, 57+68] = .1
+        self.assertEqual(len(distinct_attacks([first,second], x, frames)), 2)
+
     def test_polyphony(self):
         frames = np.zeros((100,177))
         frames[:,0] = np.arange(100)*.01
