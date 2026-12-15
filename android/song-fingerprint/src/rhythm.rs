@@ -951,6 +951,135 @@ pub(crate) fn trim_unobserved_prefix(
     grid.bars.drain(..remove);
 }
 
+// Use the same downbeat evidence for each metrical hypothesis. An eighth
+// pulse is useful as a subdivision diagnostic, not a supported written meter.
+fn learned_hierarchy(
+    path: &[f64],
+    sample: &impl Fn(f64, usize) -> f64,
+    largest_cycle: usize,
+) -> Option<(usize, usize, f64)> {
+    let mut accents: Vec<_> = path
+        .iter()
+        .map(|&t| {
+            let x = sample(t, 1);
+            x.max(0.0) + (-x.abs()).exp().ln_1p()
+        })
+        .collect();
+    // Local standardization gives a quiet verse an equal vote. A chorus
+    // changing level cannot erase the alternating strong/weak hierarchy.
+    for window in accents.chunks_mut(32) {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let sd = (window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / window.len() as f64)
+            .sqrt()
+            .max(0.5);
+        for v in window {
+            *v = (*v - mean) / sd;
+        }
+    }
+    let mut meters = vec![];
+    for n in 2..=largest_cycle {
+        if path.len() < 4 * n {
+            continue;
+        }
+        let a = &accents[..accents.len() - n];
+        let b = &accents[n..];
+        let power =
+            (a.iter().map(|v| v * v).sum::<f64>() * b.iter().map(|v| v * v).sum::<f64>()).sqrt();
+        if power < 1e-8 {
+            continue;
+        }
+        let correlation = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>() / power;
+        // Prefer a primitive cycle to a redundant multiple of the same bar.
+        meters.push((correlation - 0.02 * n as f64, n, correlation));
+    }
+    meters.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let &(_, n, correlation) = meters.first()?;
+    if correlation < 0.55
+        || meters
+            .iter()
+            .skip(1)
+            .filter(|m| m.1 % n != 0)
+            .any(|m| meters[0].0 - m.0 < 0.08)
+    {
+        return None;
+    }
+    let mut phases: Vec<_> = (0..n)
+        .map(|phase| {
+            let values: Vec<_> = accents.iter().skip(phase).step_by(n).collect();
+            (
+                values.iter().copied().sum::<f64>() / values.len() as f64,
+                phase,
+            )
+        })
+        .collect();
+    phases.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if phases[0].0 - phases[1].0 < 0.3 {
+        return None;
+    }
+    Some((n, phases[0].1, correlation))
+}
+
+// The beat head can mark subdivisions as well as musical beats. Do not
+// discard an independently supported slower 4/4 clock merely because the
+// densest path has the highest beat-peak agreement and an unsupported bar
+// hierarchy. A primitive eight-pulse bar, stronger alternate beat heads,
+// and the same measured downbeat phase at quarter density must all agree.
+// Existing supported learned meters are never changed by this fallback.
+fn learned_subdivision_fallback(
+    path: &[f64],
+    peaks: &[f64],
+    sample: &impl Fn(f64, usize) -> f64,
+    duration: f64,
+) -> Option<(Vec<f64>, f64, usize, f64)> {
+    let (cycle, phase, correlation) = learned_hierarchy(path, sample, 8)?;
+    if cycle != 8 || correlation < 0.85 || phase % 2 != 0 {
+        return None;
+    }
+    // Insist on six heard bar accents. An odd subdivision at the start
+    // would lose a pickup when halved; leave such cases to the old tracker.
+    if path.iter().skip(phase).step_by(8)
+        .filter(|&&t| t < duration && sample(t, 1) > 0.0).count() < 6
+    {
+        return None;
+    }
+    let mut pairs = 0;
+    let mut stronger = 0;
+    for pair in path.chunks_exact(2) {
+        if pair[1] >= duration {
+            continue;
+        }
+        let quarter = sample(pair[0], 0);
+        let subdivision = sample(pair[1], 0);
+        if quarter > 0.0 && subdivision > 0.0 {
+            pairs += 1;
+            if quarter - subdivision >= 1.0 {
+                stronger += 1;
+            }
+        }
+    }
+    if pairs < 24 || stronger * 4 < pairs * 3 || pairs * 4 < (path.len() / 2) * 3 {
+        return None;
+    }
+    // Every retained time was already present in the dense beat path. No
+    // global tempo shift, invented attack, or score reference enters it.
+    let half: Vec<_> = path.iter().step_by(2).copied().collect();
+    let (meter, half_phase, half_correlation) = learned_hierarchy(&half, sample, 7)?;
+    if meter != 4 || half_phase * 2 != phase || half_correlation < 0.85 {
+        return None;
+    }
+    let support = half.iter().filter(|&&t| sample(t, 0) > 0.0).count() as f64
+        / half.len() as f64;
+    let mut gaps: Vec<_> = half.windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    let tempo = 60.0 / gaps[gaps.len() / 2];
+    if support < 0.6 || beat_agreement(&half, peaks) < 0.55
+        || !(30.0..=300.0).contains(&tempo)
+    {
+        return None;
+    }
+    Some((half, support, half_phase, half_correlation))
+}
+
 /// Learned beat and downbeat heads have different jobs. Compare octave
 /// hypotheses by balanced peak agreement (a dense path must not win by count),
 /// then infer the primitive repeating downbeat-strength pattern. In particular,
@@ -1065,70 +1194,19 @@ pub(crate) fn learned_clock(
     if score < 0.55 || support < 0.6 || path.len() < 16 {
         return None;
     }
-    let mut accents: Vec<_> = path
-        .iter()
-        .map(|&t| {
-            let x = sample(t, 1);
-            x.max(0.0) + (-x.abs()).exp().ln_1p()
-        })
-        .collect();
-    // Local standardization gives a quiet verse an equal vote. A chorus
-    // changing level cannot erase the alternating strong/weak hierarchy.
-    for window in accents.chunks_mut(32) {
-        let mean = window.iter().sum::<f64>() / window.len() as f64;
-        let sd = (window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / window.len() as f64)
-            .sqrt()
-            .max(0.5);
-        for v in window {
-            *v = (*v - mean) / sd;
-        }
-    }
-    let mut meters = vec![];
-    for n in 2..=7 {
-        if path.len() < 4 * n {
-            continue;
-        }
-        let a = &accents[..accents.len() - n];
-        let b = &accents[n..];
-        let power =
-            (a.iter().map(|v| v * v).sum::<f64>() * b.iter().map(|v| v * v).sum::<f64>()).sqrt();
-        if power < 1e-8 {
-            continue;
-        }
-        let correlation = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>() / power;
-        // Prefer a primitive cycle to a redundant multiple of the same bar.
-        meters.push((correlation - 0.02 * n as f64, n, correlation));
-    }
-    meters.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let &(_, n, correlation) = meters.first()?;
-    if !(2..=5).contains(&n) {
-        // The app writes larger/compound meters with eighth-note units.
-        // Retain that detector rather than emit an unsupported 6/4 or 7/4.
-        return None;
-    }
-    if correlation < 0.55
-        || meters
-            .iter()
-            .skip(1)
-            .filter(|m| m.1 % n != 0)
-            .any(|m| meters[0].0 - m.0 < 0.08)
-    {
-        return None;
-    }
-    let mut phases: Vec<_> = (0..n)
-        .map(|phase| {
-            let values: Vec<_> = accents.iter().skip(phase).step_by(n).collect();
-            (
-                values.iter().copied().sum::<f64>() / values.len() as f64,
-                phase,
-            )
-        })
-        .collect();
-    phases.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if phases[0].0 - phases[1].0 < 0.3 {
-        return None;
-    }
-    let phase = phases[0].1;
+    let hierarchy = learned_hierarchy(&path, &sample, 7)
+        .filter(|&(n, _, _)| (2..=5).contains(&n));
+    // Preserve every previously accepted learned meter. If the densest
+    // beat path has no valid meter, try the narrow, corroborated 4/4
+    // subdivision alternative before returning to the full-mix tracker.
+    let (n, phase, correlation, support) = if let Some((n, phase, correlation)) = hierarchy {
+        (n, phase, correlation, support)
+    } else {
+        let (slower, confidence, phase, correlation) =
+            learned_subdivision_fallback(&path, &peaks, &sample, duration)?;
+        path = slower;
+        (4, phase, correlation, confidence)
+    };
     // Keep sub-frame full-mix attack timing where the independent clocks
     // agree. This changes the score clock, never the retained note events.
     for i in 0..path.len() {
@@ -1258,6 +1336,139 @@ mod learned_tests {
             );
             assert!(*grid.bars.last().unwrap().beats.last().unwrap() >= duration);
         }
+    }
+
+    fn subdivision_fixture(bpm: f64, span: usize, weak: f32, mid: f32) -> (Grid, Vec<[f32; 2]>) {
+        let duration = 40.0_f64;
+        let mut logits = vec![[-8.0_f32; 2]; (duration * 50.0) as usize];
+        let seconds = 60.0 / bpm;
+        let mut at = 0.3_f64;
+        let mut index = 0;
+        while at < duration {
+            let center = (at * 50.0).round() as isize;
+            for d in -3isize..=3 {
+                let frame = center + d;
+                if frame < 0 || frame as usize >= logits.len() {
+                    continue;
+                }
+                let level = 8.0 - 2.0 * (d * d) as f32;
+                let beat_drop = if index % 2 == 0 { 0.0 } else { 8.0 - weak };
+                logits[frame as usize][0] = (level - beat_drop).max(-8.0);
+                if index % span == 0 {
+                    logits[frame as usize][1] = level.max(-8.0);
+                } else if index % span == span / 2 {
+                    logits[frame as usize][1] = (level - (8.0 - mid)).max(-8.0);
+                }
+            }
+            at += seconds;
+            index += 1;
+        }
+        let bars = (0..((duration / seconds / 4.0).ceil() as usize))
+            .map(|bar| Bar {
+                numerator: 4,
+                denominator: 4,
+                beats: (0..=4).map(|b| 0.3 + (bar * 4 + b) as f64 * seconds).collect(),
+            })
+            .collect();
+        (Grid { tempo: bpm, confidence: 0.9, bars }, logits)
+    }
+
+    #[test]
+    fn independently_confirmed_eight_subdivisions_recover_four_quarters() {
+        // The beat head positively fires at every eighth but favors every
+        // other pulse. The independent downbeat head returns only every eight.
+        let (original, logits) = subdivision_fixture(140.0, 8, 2.6, 1.8);
+        let grid = learned_clock(&logits, Some(&original), 40.0)
+            .expect("a supported four-quarter hierarchy remains after selecting subdivisions");
+        assert!((grid.tempo - 70.0).abs() < 3.0, "{}", grid.tempo);
+        assert!(grid.bars.iter().all(|b| b.numerator == 4 && b.denominator == 4));
+        assert!((grid.bars[0].beats[0] - 0.3).abs() < 0.07);
+        for (i, bar) in grid.bars.iter().enumerate() {
+            assert!((bar.beats[0] - (0.3 + i as f64 * 8.0 * 60.0 / 140.0)).abs() < 0.07);
+        }
+        assert!(*grid.bars.last().unwrap().beats.last().unwrap() >= 40.0);
+    }
+
+    #[test]
+    fn fast_quarters_and_equal_strength_unsupported_cycle_are_not_halved() {
+        // A strong primitive 4/4 pattern at a genuinely fast quarter rate
+        // must retain that rate, even with alternating beat head strengths.
+        let (original, logits) = subdivision_fixture(160.0, 4, 2.6, 1.8);
+        let grid = learned_clock(&logits, Some(&original), 40.0).unwrap();
+        assert!((grid.tempo - 160.0).abs() < 3.0);
+        assert!(grid.bars.iter().all(|b| b.numerator == 4 && b.denominator == 4));
+        // The long bar is ambiguous when all eight beat heads are equally
+        // strong. Do not reinterpret the unsupported meter by fiat.
+        let (original, logits) = subdivision_fixture(140.0, 8, 8.0, 0.0);
+        assert!(learned_clock(&logits, Some(&original), 40.0).is_none());
+    }
+
+    #[test]
+    fn compound_meters_and_an_initial_odd_subdivision_are_not_reinterpreted() {
+        for span in [6usize, 7] {
+            let (_, logits) = subdivision_fixture(180.0, span, 2.6, 1.8);
+            let eighth = 60.0 / 180.0;
+            let original = Grid {
+                tempo: 90.0,
+                confidence: 0.9,
+                bars: (0..24).map(|bar| Bar {
+                    numerator: span,
+                    denominator: 8,
+                    beats: (0..=span).map(|b| 0.3 + (bar * span + b) as f64 * eighth).collect(),
+                }).collect(),
+            };
+            // A real compound grid is still handled by the existing meter
+            // tracker, not replaced by the quarter-only learned clock.
+            assert!(learned_clock(&logits, Some(&original), 40.0).is_none());
+            assert_eq!((original.tempo, original.confidence), (90.0, 0.9));
+            assert_eq!(original.bars.len(), 24);
+            assert!(original.bars.iter().all(|b| b.numerator == span && b.denominator == 8));
+
+            // No forced 4/4 even when testing these periods without an
+            // already recovered compound grid.
+            let path: Vec<_> = (0..96).map(|i| i as f64 * eighth).collect();
+            let sample = |t: f64, head: usize| {
+                let index = (t / eighth).round() as usize;
+                if head == 0 {
+                    if index % 2 == 0 { 8.0 } else { 2.6 }
+                } else if index % span == 0 { 8.0 } else { -8.0 }
+            };
+            assert!(learned_subdivision_fallback(&path, &path, &sample, 96.0 * eighth).is_none());
+        }
+        let step = 0.4;
+        let path: Vec<_> = (0..96).map(|i| i as f64 * step).collect();
+        let sample = |t: f64, head: usize| {
+            let index = (t / step).round() as usize;
+            if head == 0 {
+                if index % 2 == 1 { 8.0 } else { 2.6 }
+            } else if index % 8 == 1 { 8.0 } else { -8.0 }
+        };
+        let (cycle, phase, _) = learned_hierarchy(&path, &sample, 8).unwrap();
+        assert_eq!((cycle, phase), (8, 1));
+        // The first heard attack is a subdivision pickup. A simple
+        // decimation would discard it, so keep the old clock instead.
+        assert!(learned_subdivision_fallback(&path, &path, &sample, 96.0 * step).is_none());
+    }
+
+    #[test]
+    fn short_paths_and_projected_unobserved_bars_cannot_supply_subdivision_evidence() {
+        let step = 0.4;
+        let sample = |t: f64, head: usize| {
+            let index = (t / step).round() as usize;
+            if head == 0 {
+                if index % 2 == 0 { 8.0 } else { 2.6 }
+            } else if index % 8 == 0 { 8.0 } else { -8.0 }
+        };
+        // Even a perfectly recurring synthetic hierarchy is not enough
+        // until six independently heard bar accents have occurred.
+        for count in [0, 1, 16, 31, 32, 40] {
+            let path: Vec<_> = (0..count).map(|i| i as f64 * step).collect();
+            assert!(learned_subdivision_fallback(&path, &path, &sample, count as f64 * step).is_none());
+        }
+        let projected: Vec<_> = (0..96).map(|i| i as f64 * step).collect();
+        // Incomplete measured coverage followed by projected pulses must
+        // not count as observed bar accents, nor panic on the short prefix.
+        assert!(learned_subdivision_fallback(&projected, &projected, &sample, 40.0 * step).is_none());
     }
 
     #[test]
