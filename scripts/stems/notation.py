@@ -155,9 +155,14 @@ def notate(notes, grid):
         window = attacks[max(0, j-7):j+8]
         gaps = [b[0]-a[0] for a,b in zip(window,window[1:])]
         common = max(sorted(set(gaps)), key=gaps.count) if gaps else 0
+        strings = {n["string"] for _,a in window for n in a}
+        pitches = {n["midi"] for _,a in window for n in a}
+        # A regular figure can move between frets on just two strings.
+        two_strings = (len(strings) == 2 and len(pitches) >= 3 and
+                       gaps.count(common) >= .85*len(gaps))
         regular = (60 <= common <= 480 and gaps.count(common) >= max(4, len(gaps)*.55)
                    and sum(len(a)==1 for _,a in window) >= .55*len(window)
-                   and len({n["string"] for _,a in window for n in a}) >= 3)
+                   and (len(strings) >= 3 or two_strings))
         steps.append(common if regular else 0)
     next_string = {}
     for j in reversed(range(len(attacks))):

@@ -10,6 +10,7 @@ import numpy as np
 
 from observations import feature_binary, observe, pcm
 from fretboard import candidates, choose_positions, distinct_attacks, hand, RATE
+from phrases import review_phrases
 from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
@@ -46,8 +47,9 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
                         origin = min(origin, float(peaks[0])/RATE)
     final = clock(features, duration, origin, attacks)
     grid = final or initial
-    for x, track in zip(guitars, tracks):
-        notes = track["notes"]
+    for x, frames, track in zip(guitars, heads, tracks):
+        notes = review_phrases(x, frames, track["notes"], grid)
+        track["notes"] = notes
         articulation(x, notes)
         if grid:
             track["bars"] = notate(notes, grid)

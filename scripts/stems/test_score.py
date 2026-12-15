@@ -252,6 +252,39 @@ class TestScore(unittest.TestCase):
         frames[24, 57+68] = .1
         self.assertEqual(len(distinct_attacks([first,second], x, frames)), 2)
 
+    def test_repeated_phrase_requires_local_attack_and_matching_partials(self):
+        from phrases import supported_pick
+
+        t = np.arange(32000)/16000
+        frames = np.zeros((200, 177))
+        frames[:, 0] = np.arange(200)*.01
+        frames[80, 57+68] = .5
+        frames[80:90, 57-20] = .45
+        refs = [dict(start=s, string=3, fret=2, positions=[(3,2)]) for s in (.3, 1.3)]
+        x = np.zeros_like(t)
+        for s in (.3, 1.3):
+            x += ((t >= s) & (t < s+.12))*np.sin(2*np.pi*220*t)
+        def pick(audio):
+            return supported_pick(audio, frames, 57, np.int64(75), np.int64(85), refs)
+        self.assertIsNone(pick(x))
+        self.assertIsNone(pick(x+(t >= .8)*np.sin(2*np.pi*440*t)*(t < .92)))
+        x += .01*(t >= .8)*np.sin(2*np.pi*220*t)*(t < .92)
+        restored = pick(x)
+        self.assertEqual(restored["phraseMatches"], 2)
+        self.assertEqual(restored["start"], .8)
+        json.dumps(restored)
+        frames[80, 57+68] = .1
+        self.assertIsNone(pick(x))
+
+    def test_phrase_neighbors_exclude_overlapping_windows(self):
+        from phrases import neighbors
+
+        rng = np.random.default_rng(19)
+        pattern = rng.random((20, 55), dtype=np.float32)
+        matches = dict(neighbors(np.tile(pattern, (7, 1))))
+        self.assertEqual(set(matches[8]), set(range(28, 140, 20)))
+        self.assertFalse(list(neighbors(np.zeros((80,55), dtype=np.float32))))
+
     def test_polyphony(self):
         frames = np.zeros((100,177))
         frames[:,0] = np.arange(100)*.01
