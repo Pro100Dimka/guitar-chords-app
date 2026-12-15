@@ -214,7 +214,17 @@ jobs:
         run: |
           set -euo pipefail
           directory="$RUNNER_TEMP/freetune-iphone-release-rust"
-          echo "FREETUNE_RUST_ARCHIVE_DIR=$directory" >> "$GITHUB_ENV"
+          deployment_target=$(bundle exec ruby -rxcodeproj -e '
+            target = Xcodeproj::Project.open("ios/freetune.xcodeproj").targets.find { |entry| entry.name == "freetune" }
+            puts target.build_configurations.find { |entry| entry.name == "Release" }.build_settings["IPHONEOS_DEPLOYMENT_TARGET"]
+          ') || deployment_target=''
+          if ! [[ "$deployment_target" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            exit 0
+          fi
+          {
+            echo "FREETUNE_RUST_ARCHIVE_DIR=$directory"
+            echo "FREETUNE_RUST_MIN_IOS=$deployment_target"
+          } >> "$GITHUB_ENV"
           fingerprint=$({
             # The host compiler target differs on Intel and Apple Silicon.
             # Its version and the iPhone target's SDK must still agree.
@@ -227,6 +237,7 @@ jobs:
           echo "key=ios-rust-static-v1-aarch64-apple-ios-$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Cache iPhone Release Rust static library
         if: ${{ steps.iphone-rust-context.outputs.key != '' && !inputs.cold_archive }}
+        id: iphone-rust-static
         uses: actions/cache@v4
         with:
           path: ${{ env.FREETUNE_RUST_ARCHIVE_DIR }}/libfreetune_song_fingerprint.a
@@ -240,6 +251,32 @@ jobs:
           key: ${{ steps.native-context.outputs.build-cache-prefix }}-${{ steps.native-context.outputs.native-sources }}
           restore-keys: |
             ${{ steps.native-context.outputs.build-cache-prefix }}-
+      - name: Identify reusable Apple Silicon Cargo dependencies
+        if: ${{ runner.arch == 'ARM64' && steps.iphone-rust-context.outputs.key != '' && !inputs.cold_archive && steps.iphone-rust-static.outputs.cache-hit != 'true' }}
+        id: iphone-cargo-context
+        env:
+          RUST_DEPENDENCIES: ${{ hashFiles('android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock', 'ios/build-fingerprint.sh', '**/.cargo/config', '**/.cargo/config.toml', '**/rust-toolchain', '**/rust-toolchain.toml') }}
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/freetune-iphone-cargo"
+          fingerprint=$({
+            rustc -vV
+            cargo --version
+            sw_vers -buildVersion
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-path
+            xcrun --sdk iphoneos --show-sdk-build-version
+            printf '%s\n' "$GITHUB_WORKSPACE" "$target_dir" "$FREETUNE_RUST_MIN_IOS" "$RUST_DEPENDENCIES"
+          } | shasum -a 256 | awk '{print $1}')
+          echo "key=ios-cargo-compiled-v1-$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "FREETUNE_IPHONE_CARGO_DIR=$target_dir" >> "$GITHUB_ENV"
+      - name: Restore compiled Apple Silicon Cargo dependencies
+        if: ${{ steps.iphone-cargo-context.outputs.key != '' }}
+        id: iphone-cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.FREETUNE_IPHONE_CARGO_DIR }}
+          key: ${{ steps.iphone-cargo-context.outputs.key }}
       - name: Start preparing iPhone Release Rust and audio assets
         if: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref }}
         env:
@@ -264,23 +301,17 @@ jobs:
           fi
           rust_prebuild_dir=''
           rust_prebuild_pid=''
-          deployment_target=''
           if [ -n "${FREETUNE_RUST_ARCHIVE_DIR:-}" ]; then
-            deployment_target=$(bundle exec ruby -rxcodeproj -e '
-              target = Xcodeproj::Project.open("ios/freetune.xcodeproj").targets.find { |entry| entry.name == "freetune" }
-              puts target.build_configurations.find { |entry| entry.name == "Release" }.build_settings["IPHONEOS_DEPLOYMENT_TARGET"]
-            ') || deployment_target=''
-            if [ "$HAS_NATIVE_BUILD_CACHE" != 'true' ] &&
-               [[ "$deployment_target" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] &&
+            if { [ "$HAS_NATIVE_BUILD_CACHE" != 'true' ] || [ -n "${FREETUNE_IPHONE_CARGO_DIR:-}" ]; } &&
                [ ! -s "$FREETUNE_RUST_ARCHIVE_DIR/libfreetune_song_fingerprint.a" ]; then
               sdk_root=$(xcrun --sdk iphoneos --show-sdk-path)
               rust_prebuild_dir=$(mktemp -d "$RUNNER_TEMP/ios-rust-prebuild.XXXXXX")
               (
                 export CONFIGURATION=Release PLATFORM_NAME=iphoneos ARCHS=arm64
                 export SDKROOT="$sdk_root"
-                export IPHONEOS_DEPLOYMENT_TARGET="$deployment_target" FREETUNE_RUST_MIN_IOS="$deployment_target"
+                export IPHONEOS_DEPLOYMENT_TARGET="$FREETUNE_RUST_MIN_IOS"
                 export PROJECT_DIR="$GITHUB_WORKSPACE/ios" FREETUNE_RUST_PREBUILD_ONLY=1
-                export CARGO_TARGET_DIR="$rust_prebuild_dir/cargo"
+                export CARGO_TARGET_DIR="${FREETUNE_IPHONE_CARGO_DIR:-$rust_prebuild_dir/cargo}"
                 export FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings"
                 echo "Rust background build started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
                 result=failed
@@ -298,14 +329,13 @@ jobs:
             echo "FREETUNE_STEM_PREFETCH_PID=$stem_prefetch_pid"
             echo "FREETUNE_RUST_PREBUILD_DIR=$rust_prebuild_dir"
             echo "FREETUNE_RUST_PREBUILD_PID=$rust_prebuild_pid"
-            echo "FREETUNE_RUST_MIN_IOS=$deployment_target"
           } >> "$GITHUB_ENV"
-      - run: npm ci --prefer-offline
       - name: Identify CocoaPods cache inputs
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         id: pods-context
         env:
           PODS_INPUTS: ${{ hashFiles('Gemfile', 'Gemfile.lock', 'package.json', 'package-lock.json', '.npmrc', 'ios/Podfile', 'ios/Podfile.lock', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'rnrepo.config.json', 'ios/prepare-prebuilt-pods.py', 'patches/**') }}
+          ENABLE_PREPARED_DEPENDENCIES: ${{ runner.arch == 'ARM64' && env.FREETUNE_IOS_PREBUILTS == '1' && !inputs.cold_archive }}
         run: |
           set -euo pipefail
           tools=$({
@@ -319,10 +349,41 @@ jobs:
             printf '%s\n' "$GITHUB_WORKSPACE" "${USE_FRAMEWORKS:-}" "$FREETUNE_IOS_PREBUILTS"
           } | shasum -a 256 | awk '{print $1}')
           echo "key=ios-pods-v2-$RUNNER_ARCH-$tools-$PODS_INPUTS" >> "$GITHUB_OUTPUT"
+          if [ "$ENABLE_PREPARED_DEPENDENCIES" = 'true' ] &&
+             node -e 'const app = require("./package.json"); if (app.codegenConfig || app.workspaces) process.exit(1)'; then
+            node_path_hash=$(command -v node | shasum -a 256 | awk '{print $1}')
+            echo "prepared-key=ios-prepared-deps-v1-$tools-$node_path_hash-$PODS_INPUTS" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore installed Apple Silicon dependencies
+        if: ${{ steps.pods-context.outputs.prepared-key != '' }}
+        id: prepared-dependencies-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            ios/Pods
+            ios/build/generated
+            ios/.xcode.env.local
+          key: ${{ steps.pods-context.outputs.prepared-key }}
+      - name: Verify restored Apple Silicon dependencies
+        if: ${{ steps.prepared-dependencies-cache.outputs.cache-hit == 'true' }}
+        id: prepared-dependencies
+        run: |
+          set -euo pipefail
+          if bash ios/check-prepared-dependencies.sh; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::Restored dependencies are incomplete. Reinstalling from lockfiles.'
+            rm -rf node_modules ios/Pods ios/build/generated
+            rm -f ios/.xcode.env.local
+          fi
+      - name: Install JavaScript dependencies
+        if: ${{ steps.prepared-dependencies.outputs.ready != 'true' }}
+        run: npm ci --prefer-offline
       # Skia's pod prepare copies 64 framework files outside Pods. A cached
       # installation skips that preparation, so restore both after npm ci.
       - name: Cache exact native dependencies
-        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref && steps.pods-context.outputs.prepared-key == '' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -330,6 +391,7 @@ jobs:
             node_modules/@shopify/react-native-skia/libs
           key: ${{ steps.pods-context.outputs.key }}
       - name: Configure native artifact download client
+        if: ${{ steps.prepared-dependencies.outputs.ready != 'true' }}
         run: |
           set -euo pipefail
           # The public artifact proxy rejects the default curl client with 403.
@@ -340,9 +402,10 @@ jobs:
           printf '%s\n' 'user-agent = "FreeTune-native-build/1.0 (+https://github.com/Pro100Dimka/guitar-chords-app)"' > "$config/.curlrc"
           echo "CURL_HOME=$config" >> "$GITHUB_ENV"
       - name: Prepare pinned iOS XCFrameworks
-        if: ${{ env.FREETUNE_IOS_PREBUILTS == '1' }}
+        if: ${{ env.FREETUNE_IOS_PREBUILTS == '1' && steps.prepared-dependencies.outputs.ready != 'true' }}
         run: python3 ios/prepare-prebuilt-pods.py
       - name: Install native dependencies
+        if: ${{ steps.prepared-dependencies.outputs.ready != 'true' }}
         env:
           REFRESH_LOCK: ${{ inputs.refresh_lock }}
         run: |
@@ -492,6 +555,9 @@ jobs:
           if [ -n "$rust_prebuild_pid" ]; then
             while [ ! -s "$rust_prebuild_dir/result" ] && kill -0 "$rust_prebuild_pid" 2>/dev/null; do sleep 1; done
             tail -n 24 "$RUNNER_TEMP/ios-rust-prebuild.log"
+            if [ -n "${FREETUNE_IPHONE_CARGO_DIR:-}" ] && grep -Fxq ready "$rust_prebuild_dir/result"; then
+              echo 'FREETUNE_IPHONE_CARGO_READY=true' >> "$GITHUB_ENV"
+            fi
             case "$rust_prebuild_dir" in
               "$RUNNER_TEMP"/ios-rust-prebuild.*) rm -rf "$rust_prebuild_dir" ;;
             esac
@@ -543,6 +609,30 @@ jobs:
         with:
           path: ${{ env.IOS_COMPILATION_CACHE }}
           key: ${{ steps.archive-compiler-cache.outputs.cache-primary-key }}
+      - name: Save compiled Apple Silicon Cargo dependencies
+        if: ${{ success() && env.FREETUNE_IPHONE_CARGO_READY == 'true' && steps.iphone-cargo-context.outputs.key != '' && steps.iphone-cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.FREETUNE_IPHONE_CARGO_DIR }}
+          key: ${{ steps.iphone-cargo-context.outputs.key }}
+      - name: Check installed Apple Silicon dependencies before saving
+        if: ${{ success() && steps.pods-context.outputs.prepared-key != '' && steps.prepared-dependencies-cache.outputs.cache-hit != 'true' }}
+        id: save-prepared-dependencies
+        run: |
+          if bash ios/check-prepared-dependencies.sh &&
+             git diff --quiet -- ios/freetune.xcodeproj/project.pbxproj ios/freetune.xcworkspace/contents.xcworkspacedata; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save installed Apple Silicon dependencies
+        if: ${{ success() && steps.save-prepared-dependencies.outputs.ready == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            node_modules
+            ios/Pods
+            ios/build/generated
+            ios/.xcode.env.local
+          key: ${{ steps.pods-context.outputs.prepared-key }}
       - uses: actions/upload-artifact@v4
         if: ${{ success() && inputs.prepare_native_base }}
         with:
