@@ -159,8 +159,15 @@ def polish(x, report):
         # filter. No absolute threshold: a soft pluck may follow a loud chord.
         from cleanup import flux
         before, after = flux(source, stereo=True), flux(result, stereo=True)
-        peaks = ((before > np.roll(before, 1, axis=0)) & (before >= np.roll(before, -1, axis=0)))
-        restore = np.flatnonzero((peaks & (after < .88*before)).any(1))
+        # An increased neighboring transient can bury a soft pluck even
+        # when its absolute flux is barely changed. Preserve peak contrast.
+        def prominence(values):
+            return values[1:-1]-np.maximum(values[:-2], values[2:])
+
+        contrast = prominence(before)
+        weakened = ((after[1:-1] < .88*before[1:-1]) |
+                    (prominence(after) < .65*contrast))
+        restore = np.flatnonzero(((contrast > 0) & weakened).any(1))+1
         report["reflections"]["restored_attacks"] = len(restore)
         for k in restore:
             lo, hi = max(0, k-1)*1024, min(len(x), (k+4)*1024)

@@ -68,6 +68,28 @@ def varying(dry, folders):
               "control change", round(float(np.linalg.norm(control-dry)/np.linalg.norm(dry)), 6))
 
 
+def release_check(dry, impulse):
+    """Measure tails after muting while a second, dry string continues."""
+    time = np.arange(len(dry))/RATE
+    phase = time % 1
+    muted = dry*np.clip((.68-phase)*150, 0, 1).astype("f")[:, None]
+    n = len(dry)+len(impulse)
+    room = np.fft.irfft(np.fft.rfft(muted.T, n)*np.fft.rfft(impulse.T, n), n).T
+    wet = muted+room[:len(dry)].astype("f")
+    tail = (phase > .72) & (phase < .89)
+    sustained = np.sin(2*np.pi*391.995*time)
+    for held in [False, True]:
+        if held:
+            muted[:, 0] += .018*sustained
+            wet[:, 0] += .018*sustained
+        y = polish(wet, {})
+        ratio = np.linalg.norm((y-muted)[tail])/np.linalg.norm((wet-muted)[tail])
+        print("Tail error change dB", round(float(20*np.log10(ratio)), 3))
+        if held:
+            tone = sustained[tail]
+            print("Held amplitude ratio", round(float((tone@y[tail, 0])/(tone@wet[tail, 0])), 4))
+
+
 def run(rows, voice, keys, folders=None):
     targets, attacks = [], []
     for row in rows:
@@ -84,6 +106,7 @@ def run(rows, voice, keys, folders=None):
     rng = np.random.default_rng(19)
     impulse = rng.normal(size=(18000, 2))*np.exp(-np.arange(18000)[:, None]/3500)
     impulse *= .45/np.linalg.norm(impulse, axis=0)
+    release_check(dry, impulse)
     size = len(dry)+len(impulse)
     wet = dry + np.fft.irfft(np.fft.rfft(dry.T, size)*np.fft.rfft(impulse.T, size),
                              size).T[:len(dry)].astype("f")

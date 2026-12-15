@@ -22,6 +22,10 @@ def ringing(v, power):
     # Protect sustained runs (~150 ms), not just a single matching frame.
     held = np.zeros_like(stable)
     held[:, 12:] = np.lib.stride_tricks.sliding_window_view(stable, 13, axis=1).all(-1)
+    # Confirm a ringing partial even when its onset was masked. Looking
+    # ahead avoids waiting another full window before protecting its body.
+    steady = np.lib.stride_tricks.sliding_window_view(stable, 9, axis=1).all(-1)
+    held[:, 4:-4] |= steady
     return held
 
 
@@ -87,14 +91,28 @@ def suppress(x, report):
         loss[onset | np.roll(onset, 1, axis=1) | np.roll(onset, 2, axis=1)] = 0
         loss[:, :8] = 0
         loss[1:-1] = .25*loss[:-2]+.5*loss[1:-1]+.25*loss[2:]
-        loss[onset | ringing(v, power)] = 0
+        held = ringing(v, power)
+        loss[onset | held] = 0
+        # Estimate late energy relative to the same band's recent power,
+        # without treating a short cancellation notch as a release.
+        smooth = power.copy()
+        smooth[1:-1] += .5*(power[:-2]+power[2:])
+        past = np.maximum.reduce([np.roll(smooth, k, axis=1) for k in (6, 10, 14)])
+        current = np.maximum(smooth, np.roll(smooth, -2, axis=1))
+        falling = np.clip(1-10*(current+EPS)/(past+EPS), 0, 1)
+        falling[:, :14] = falling[:, -2:] = 0
+        removed = pred*np.minimum(loss, limit)[:, :, None]
+        # Subdue residual energy during a confirmed decay independently
+        # of the sign of the predicted reflection.
+        removed += (v-removed)*(.48*falling)[:, :, None]
+        removed[onset | held] = 0
         if start:
-            loss[:, :overlap] *= np.linspace(0, 1, overlap, dtype='f')
+            removed[:, :overlap] *= np.linspace(0, 1, overlap, dtype='f')[None, :, None]
         if start+len(block) < len(frames):
-            loss[:, -overlap:] *= np.linspace(1, 0, overlap, dtype='f')
-        if not np.isfinite(loss).all():
+            removed[:, -overlap:] *= np.linspace(1, 0, overlap, dtype='f')[None, :, None]
+        if not np.isfinite(removed).all():
             continue
-        z[:, :, :BINS] = pred.transpose(1, 2, 0)*np.minimum(loss, limit).T[:, None, :]
+        z[:, :, :BINS] = removed.transpose(1, 2, 0)
         z[:, :, BINS:] = 0
         removed = np.fft.irfft(z, axis=-1)*WINDOW/1.5
         if result is x:

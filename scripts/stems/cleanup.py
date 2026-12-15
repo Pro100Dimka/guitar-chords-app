@@ -58,11 +58,13 @@ def leakage(x, ref, local=None):
 
 
 def flux(x, stereo=False):
+    if x.ndim != 2 or x.shape[1] not in (1, 2):
+        raise ValueError("Expected mono or stereo frames")
     window = np.hanning(1024).astype("f")
     chunks = []
     for i in range(0, len(x)-1023, 131072):
         a = x[i:i+131072]
-        a = a[:len(a)//1024*1024].reshape(-1, 1024, 2)
+        a = a[:len(a)//1024*1024].reshape(-1, 1024, x.shape[1])
         mag = abs(np.fft.rfft(a*window[None, :, None], axis=1))[:, 4:240]
         chunks.append(mag if stereo else mag.mean(2))
     return np.maximum(np.diff(np.concatenate(chunks), axis=0), 0).sum(1)

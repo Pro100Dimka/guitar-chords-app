@@ -1,10 +1,17 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
 from polish import polish
-from cleanup import clean, spectral_copy
+from cleanup import clean, spectral_copy, flux
 
 rate = 44100
 rng = np.random.default_rng(34)
+# Evaluation downmixes separated WAVs to one channel. Mono must have
+# exactly the same clock as stereo, including across internal blocks.
+probe = np.zeros((260*1024+13, 1), dtype="f")
+probe[[24*1024+512, 128*1024+512, 251*1024+512]] = .2
+mono = flux(probe)
+np.testing.assert_array_equal(mono, flux(np.repeat(probe, 2, axis=1)))
+np.testing.assert_array_equal(np.flatnonzero(mono)+1, [24, 128, 251])
 t = np.arange(rate*6)/rate
 dry = np.zeros((len(t), 2), 'f')
 for j in range(12):
