@@ -56,6 +56,34 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
+      - name: Validate Metro address for Dev
+        if: ${{ inputs.device_debug }}
+        env:
+          DEVICE_IPA: ${{ inputs.device_ipa }}
+          METRO_HOST: ${{ inputs.metro_host }}
+        run: |
+          set -euo pipefail
+          if [ "$DEVICE_IPA" != 'true' ]; then
+            echo '::error::device_debug requires device_ipa.'
+            exit 1
+          fi
+          python3 - <<'PY'
+          import ipaddress, os, re, sys
+
+          host, _, port = os.environ['METRO_HOST'].rpartition(':')
+          hostname = host.removesuffix('.')
+          label = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+          if not (0 < len(hostname) <= 253
+                  and all(re.fullmatch(label, part) for part in hostname.split('.'))
+                  and re.fullmatch(r'[0-9]{1,5}', port)
+                  and 1 <= int(port) <= 65535):
+              sys.exit('::error::Supply a Metro address such as 192.168.1.20:8081 or mac.local:8081.')
+          if '.' in hostname and re.fullmatch(r'[0-9.]+', hostname):
+              try:
+                  ipaddress.IPv4Address(hostname)
+              except ValueError:
+                  sys.exit('::error::The Metro IPv4 address is invalid.')
+          PY
       - name: Validate isolated Dev source
         env:
           DEV_SOURCE_REF: ${{ inputs.source_ref }}
@@ -137,6 +165,24 @@ jobs:
             ~/.cargo/git
           key: ios-cargo-downloads-${{ runner.arch }}-${{ hashFiles('android/song-fingerprint/Cargo.lock') }}
       - run: npm ci
+      - name: Identify CocoaPods cache inputs
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        id: pods-context
+        env:
+          PODS_INPUTS: ${{ hashFiles('Gemfile', 'Gemfile.lock', 'package.json', 'package-lock.json', '.npmrc', 'ios/Podfile', 'ios/Podfile.lock', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**') }}
+        run: |
+          set -euo pipefail
+          tools=$({
+            sw_vers -productVersion
+            sw_vers -buildVersion
+            xcodebuild -version
+            node --version
+            npm --version
+            ruby --version
+            bundle --version
+            printf '%s\n' "$GITHUB_WORKSPACE" "${USE_FRAMEWORKS:-}"
+          } | shasum -a 256 | awk '{print $1}')
+          echo "key=ios-pods-v2-$RUNNER_ARCH-$tools-$PODS_INPUTS" >> "$GITHUB_OUTPUT"
       # Skia's pod prepare copies 64 framework files outside Pods. A cached
       # installation skips that preparation, so restore both after npm ci.
       - name: Cache exact native dependencies
@@ -146,7 +192,7 @@ jobs:
           path: |
             ios/Pods
             node_modules/@shopify/react-native-skia/libs
-          key: ios-pods-${{ steps.native-context.outputs.key }}
+          key: ${{ steps.pods-context.outputs.key }}
       - name: Restore compatible Xcode and Rust build products
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         id: native-build-cache
@@ -257,7 +303,7 @@ jobs:
           extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune)
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
-            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev)
+            extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
           fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
@@ -284,7 +330,11 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/FreeTune.xcarchive/Products/Applications/freetune.app"
           test -d "$app"
-          if [ '${{ inputs.device_debug }}' != 'true' ]; then test -s "$app/main.jsbundle"; fi
+          if [ '${{ inputs.device_debug }}' = 'true' ]; then
+            test ! -e "$app/main.jsbundle"
+          else
+            test -s "$app/main.jsbundle"
+          fi
           test -s "$app/PrivacyInfo.xcprivacy"
           test -s "$RUNNER_TEMP/FreeTune.xcarchive/dSYMs/freetune.app.dSYM/Contents/Resources/DWARF/freetune"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = iPhoneOS
@@ -293,15 +343,12 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "$expected_bundle"
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             python3 - "$app/Info.plist" <<'PY'
-          import os, plistlib, re, sys
+          import os, plistlib, sys
           from pathlib import Path
           path = Path(sys.argv[1])
-          host = os.environ['METRO_HOST']
-          assert re.fullmatch(r'[A-Za-z0-9.-]+:[0-9]{1,5}', host), 'Supply Metro host:port'
-          assert 1 <= int(host.rsplit(':', 1)[1]) <= 65535
           info = plistlib.loads(path.read_bytes())
           info['CFBundleDisplayName'] = 'FreeTune Dev'
-          info['FreeTuneMetroHost'] = host
+          info['FreeTuneMetroHost'] = os.environ['METRO_HOST']
           info['NSLocalNetworkUsageDescription'] = 'Connect to your computer to preview FreeTune changes during development.'
           info['NSAppTransportSecurity']['NSAllowsArbitraryLoads'] = True
           path.write_bytes(plistlib.dumps(info))
