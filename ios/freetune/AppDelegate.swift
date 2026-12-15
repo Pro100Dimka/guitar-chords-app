@@ -14,6 +14,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
   var reactNativeDelegate: ReactNativeDelegate?
   var reactNativeFactory: RCTReactNativeFactory?
+  private var recognitionLaunchObserver: NSObjectProtocol?
 
   func application(
     _ application: UIApplication,
@@ -27,6 +28,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     reactNativeFactory = factory
 
     window = UIWindow(frame: UIScreen.main.bounds)
+
+    recognitionLaunchObserver = NotificationCenter.default.addObserver(
+      forName: RecognitionLaunch.notification, object: nil, queue: .main
+    ) { notification in
+      guard let value = notification.object as? String, let url = URL(string: value) else { return }
+      _ = RCTLinkingManager.application(application, open: url, options: [:])
+    }
 
     factory.startReactNative(
       withModuleName: "freetune",

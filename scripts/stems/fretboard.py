@@ -114,6 +114,59 @@ def partials(audio, midi, t):
     return np.maximum(0, after-before)
 
 
+def picking_cycles(times, i, *, centered):
+    """Find repeated periods on the local attack clock, independent of meter."""
+    # Require an intervening pick and three independent repetitions. Bound
+    # the search by acoustic time, not by the number of strings in a figure.
+    remaining = len(times) - 1 - i
+    limit = min(i, remaining // 2) if centered else remaining // 3
+    for stride in range(2, limit + 1):
+        if times[i+stride] - times[i] > 1.5:
+            break
+        first = i-stride if centered else i
+        last = i+2*stride if centered else i+3*stride
+        gaps = [times[j+stride]-times[j] for j in range(first, last, stride)]
+        if min(gaps) <= 0 or max(gaps) > min(1.5, 1.14*min(gaps)):
+            continue
+        if centered:
+            yield first, i+stride, last
+        else:
+            yield i+stride, i+2*stride, last
+            # Allow one ambiguous first cycle if the next one is also regular.
+            if last+stride < len(times):
+                gaps.append(times[last+stride]-times[last])
+                if max(gaps) <= min(1.5, 1.14*min(gaps)):
+                    yield i+2*stride, last, last+stride
+
+
+def forward_bass_pick(audio, frames, groups, times, i, event):
+    """Recover a weak bass from subsequent cycles at a picking-pattern change."""
+    if event["level"] >= .65 or event["onset"] >= .7:
+        return event
+    for refs in picking_cycles(times, i, centered=False):
+        if any(len(groups[j]) != 1 for j in refs):
+            continue
+        notes = [groups[j][0] for j in refs]
+        low = notes[0]["midi"]
+        if event["midi"]-low < 7 or any(n["midi"] != low or n["onset"] < .5 for n in notes):
+            continue
+        k = event["frame"]
+        onset = float(frames[max(0,k-3):k+4,68+low].max())
+        if onset < .28:
+            continue
+        bass = partials(audio, low, times[i])
+        high = partials(audio, event["midi"], times[i])
+        # A continuing upper string alone cannot renew both the fundamental
+        # and multiple bass partials. Protect a distinct plucked upper note.
+        if (high[0] > 0 and high[1] < .30*high[0] and max(high[2:]) < .12*high[0]
+                and bass[0] > .10*high[0] and bass[1] > .25*high[0]
+                and max(bass[2:4]) > .10*high[0]):
+            return dict(event, midi=low, onset=onset, recovered=True,
+                        level=float(frames[k:k+7,low-20].max()),
+                        gain=1., rise=0., strength=.54)
+    return event
+
+
 def recurring_picks(audio, frames, events):
     """Check locally repeated picking cycles, without projecting a score."""
     groups = group(events)
@@ -158,14 +211,7 @@ def recurring_picks(audio, frames, events):
         # A missing weak bass attack can have little neural support. Require
         # three matching neighbors in a regular cycle AND new partials here.
         if len(candidates) == 1 and candidates[0]["level"] < .49:
-            for stride in (2,3,4):
-                neighbors = [i+k*stride for k in (-1,1,2)]
-                if min(neighbors)<0 or max(neighbors)>=len(groups):
-                    continue
-                a,b,c = neighbors
-                gaps = [t-times[a],times[b]-t,times[c]-times[b]]
-                if max(gaps)>1.14*min(gaps) or max(gaps)>1.5:
-                    continue
+            for neighbors in picking_cycles(times, i, centered=True):
                 low = [min(n["midi"] for n in groups[j]) for j in neighbors]
                 e = candidates[0]
                 if len(set(low)) != 1 or low[0] >= e["midi"]:
@@ -180,6 +226,8 @@ def recurring_picks(audio, frames, events):
                                        level=float(frames[k:k+7,low[0]-20].max()),
                                        gain=1., rise=0., strength=.54)]
                     break
+        if len(batch) == len(candidates) == 1 and not candidates[0].get("recovered"):
+            candidates[0] = forward_bass_pick(audio, frames, groups, times, i, candidates[0])
         result.extend(candidates)
     return result
 

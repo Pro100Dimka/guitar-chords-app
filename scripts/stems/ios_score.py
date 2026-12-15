@@ -20,6 +20,8 @@ class Model:
         self.run = ct.CFUNCTYPE(ct.c_int, ptr, ptr, ptr, ptr)(functions['run'])
         self.release = ct.CFUNCTYPE(None, ptr)(functions['release'])
         self.update = ct.CFUNCTYPE(ct.c_int, ptr, ct.c_int)(functions['update'])
+        self.capacity = (ct.CFUNCTYPE(ct.c_int, ct.c_int)(functions['capacity'])
+                         if 'capacity' in functions else None)
         self.buffers = []
 
     def start(self):
@@ -30,8 +32,38 @@ class Model:
         for name, count in [('input', 2*N), ('wave', 12*N), ('spectrum', 24*2049*340)]:
             self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=(count,)))
 
+    def cleanupWorkers(self):
+        return self.capacity(2) if self.capacity else 1
+
+    def parallelWindows(self):
+        return self.capacity(6) if self.capacity else 1
+
+    def canContinueParallel(self):
+        return bool(self.capacity and self.capacity(7))
+
+    def reserveSlot(self):
+        import numpy as np
+        from separate import N
+        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (3, 6):
+            return False
+        try:
+            extra = [np.empty((2, N), 'f'), np.empty((1, 6, 2, N), 'f'),
+                     np.empty((12, 2, 2049, 340), 'f')]
+        except (OSError, MemoryError):
+            return False
+        self.buffers.extend(extra)
+        return True
+
+    def slotBuffers(self, slot):
+        source, wave, spectrum = self.buffers[slot*3:slot*3+3]
+        return source, (wave, spectrum)
+
     def predict(self):
-        if not self.run(self.host, *(x.ctypes.data for x in self.buffers)):
+        self.predictSlot(0)
+
+    def predictSlot(self, slot):
+        source, (wave, spectrum) = self.slotBuffers(slot)
+        if not self.run(self.host, source.ctypes.data, wave.ctypes.data, spectrum.ctypes.data):
             raise RuntimeError("HTDemucs inference failed")
 
     def close(self):
@@ -101,7 +133,7 @@ def _analyze(folder, rate, host, functions):
     returns = dict(stems_new=ct.c_void_p, guitars_new=ct.c_void_p,
                    stems_stride=ct.c_size_t, stems_render=ct.c_size_t,
                    stems_active=ct.c_uint32, guitars_count=ct.c_size_t,
-                   stem_features=ct.c_size_t)
+                   stems_resample_16k=ct.c_size_t, stem_features=ct.c_size_t)
     _renderer = SimpleNamespace(**{
         name: ct.CFUNCTYPE(returns.get(name))(address)
         for name, address in functions.items()

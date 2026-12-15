@@ -63,6 +63,54 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     beginSelection(uploadAudio: uploadAudio, resolve: resolve, reject: reject)
   }
 
+  @objc func matchSongForAnalysis(_ identity: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    guard !invalidated else { reject("AnalysisUnsupported", "Module unavailable", nil); return }
+    guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Selection already active", nil); return }
+    guard let title = identity["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          let artist = identity["artist"] as? String, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      resolve(nil); return
+    }
+    let album = identity["album"] as? String
+    let duration = (identity["duration"] as? NSNumber)?.doubleValue
+    let request = Request(resolve, reject)
+    request.needsUploadCopy = false
+    current = request
+    let findMatch = { [weak self, weak request] in
+      DispatchQueue.main.async {
+        guard let self = self, let request = request, self.current === request else { return }
+        guard MPMediaLibrary.authorizationStatus() == .authorized else {
+          self.current = nil
+          request.resolve(nil)
+          return
+        }
+        let query = MPMediaQuery.songs()
+        query.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyTitle))
+        let eligible = (query.items ?? []).filter { item in
+          guard item.artist?.localizedCaseInsensitiveCompare(artist) == .orderedSame,
+                !item.isCloudItem, !item.hasProtectedAsset, item.assetURL != nil,
+                item.playbackDuration.isFinite, (1...900).contains(item.playbackDuration) else { return false }
+          if let duration = duration, duration.isFinite, duration > 0 {
+            return abs(item.playbackDuration - duration) <= 7
+          }
+          return true
+        }
+        let albumMatches = album.map { name in
+          eligible.filter { $0.albumTitle?.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        } ?? []
+        let matches = albumMatches.isEmpty ? eligible : albumMatches
+        guard matches.count == 1, let item = matches.first else {
+          self.current = nil
+          request.resolve(nil)
+          return
+        }
+        self.prepare(item, for: request)
+      }
+    }
+    if MPMediaLibrary.authorizationStatus() == .notDetermined {
+      MPMediaLibrary.requestAuthorization { _ in findMatch() }
+    } else { findMatch() }
+  }
+
   private func beginSelection(uploadAudio: Bool, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
     guard !invalidated else { reject("AnalysisUnsupported", "Module unavailable", nil); return }
     guard current == nil, preparations.operationCount < 2 else { reject("Busy", "Selection already active", nil); return }
@@ -118,6 +166,10 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     mediaPicker.dismiss(animated: true)
     guard let request = current, !request.preparing else { return }
     guard let item = collection.items.first else { fail(request, "Cancelled"); return }
+    prepare(item, for: request)
+  }
+
+  private func prepare(_ item: MPMediaItem, for request: Request) {
     guard !item.hasProtectedAsset else { fail(request, "ProtectedSong"); return }
     guard !item.isCloudItem, let source = item.assetURL,
           source.isFileURL || source.scheme?.lowercased() == "ipod-library" else {
@@ -238,6 +290,22 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     try request.check()
   }
 
+  // AVAssetReader may return PCM that still includes decoder priming or
+  // end padding. Only trim what this decoded buffer explicitly declares.
+  private static func trimFrames(_ sample: CMSampleBuffer, _ key: CFString,
+                                 rate: Double, limit: Int) throws -> Int {
+    guard let value = CMGetAttachment(sample, key: key, attachmentModeOut: nil) else { return 0 }
+    guard CFGetTypeID(value) == CFDictionaryGetTypeID() else {
+      throw NSError(domain: "AudioDecodeFailed", code: 1)
+    }
+    let time = CMTimeMakeFromDictionary(value as! CFDictionary)
+    let count = (time.seconds * rate).rounded()
+    guard count.isFinite, count >= 0, count <= Double(limit) else {
+      throw NSError(domain: "AudioDecodeFailed", code: 1)
+    }
+    return Int(count)
+  }
+
   // Keep stereo and the original sample rate for chord analysis. The compact
   // AAC copy is still available for the existing opt-in lyrics upload.
   private static func prepareAnalysisAudio(_ source: URL, output: URL, request: Request) throws {
@@ -260,6 +328,9 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
     guard reader.startReading() else { throw NSError(domain: "AudioDecodeFailed", code: 1) }
     var file: AVAudioFile?
     var writtenFrames: AVAudioFramePosition = 0
+    let sourceFormat = (track.formatDescriptions as? [CMFormatDescription])?.first
+    var inspectPrefix = sourceFormat.map { CMFormatDescriptionGetMediaSubType($0) == kAudioFormatMPEGLayer3 } ?? false
+    var prefix = [Float]()
     while let sample = audio.copyNextSampleBuffer() {
       try request.check()
       guard let description = CMSampleBufferGetFormatDescription(sample),
@@ -271,7 +342,15 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
             let block = CMSampleBufferGetDataBuffer(sample) else {
         throw NSError(domain: "UnsupportedPcmFormat", code: 1)
       }
-      let frames = CMSampleBufferGetNumSamples(sample)
+      let decoded = CMSampleBufferGetNumSamples(sample)
+      let leading = try trimFrames(sample, kCMSampleBufferAttachmentKey_TrimDurationAtStart,
+                                   rate: format.sampleRate, limit: decoded)
+      let trailing = try trimFrames(sample, kCMSampleBufferAttachmentKey_TrimDurationAtEnd,
+                                    rate: format.sampleRate, limit: decoded - leading)
+      if leading > 0 || format.sampleRate < 32000 || format.channelCount > 2 {
+        inspectPrefix = false
+      }
+      let frames = decoded - leading - trailing
       guard frames > 0 else { continue }
       if file == nil {
         file = try AVAudioFile(forWriting: output, settings: format.settings,
@@ -288,16 +367,45 @@ final class LocalMusicPicker: NSObject, RCTBridgeModule, MPMediaPickerController
       }
       buffer.frameLength = AVAudioFrameCount(frames)
       let storage = buffer.mutableAudioBufferList.pointee.mBuffers
-      let count = frames * Int(stream.pointee.mBytesPerFrame)
-      guard count == CMBlockBufferGetDataLength(block), count <= Int(storage.mDataByteSize),
+      let stride = Int(stream.pointee.mBytesPerFrame)
+      let count = frames * stride
+      guard stride == Int(format.channelCount) * MemoryLayout<Float>.size,
+            decoded * stride == CMBlockBufferGetDataLength(block), count <= Int(storage.mDataByteSize),
             let destination = storage.mData,
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count, destination: destination) == kCMBlockBufferNoErr else {
+            CMBlockBufferCopyDataBytes(block, atOffset: leading * stride, dataLength: count, destination: destination) == kCMBlockBufferNoErr else {
         throw NSError(domain: "AudioDecodeFailed", code: 1)
+      }
+      // Some readers split the first MPEG frame across several PCM buffers.
+      // Inspect only a single frame, before any window of either model runs.
+      if inspectPrefix || !prefix.isEmpty {
+        let channels = Int(format.channelCount)
+        let samples = destination.assumingMemoryBound(to: Float.self)
+        let take = min(frames, 1152 - prefix.count / channels)
+        prefix.append(contentsOf: UnsafeBufferPointer(start: samples, count: take * channels))
+        if prefix.count < 1152 * channels { continue }
+        let skip = inspectPrefix ? prefix.withUnsafeBufferPointer {
+          stems_mp3_preroll($0.baseAddress!, channels)
+        } : 0
+        inspectPrefix = false
+        guard let head = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1152),
+              let data = head.mutableAudioBufferList.pointee.mBuffers.mData else {
+          throw NSError(domain: "UnsupportedPcmFormat", code: 1)
+        }
+        head.frameLength = AVAudioFrameCount(1152 - skip)
+        prefix.withUnsafeBytes {
+          data.copyMemory(from: $0.baseAddress!.advanced(by: skip * stride), byteCount: (1152 - skip) * stride)
+        }
+        try file.write(from: head)
+        prefix.removeAll()
+        writtenFrames -= AVAudioFramePosition(skip)
+        if frames == take { continue }
+        memmove(destination, destination.advanced(by: take * stride), (frames - take) * stride)
+        buffer.frameLength = AVAudioFrameCount(frames - take)
       }
       try file.write(from: buffer)
     }
     try request.check()
-    guard reader.status == .completed, writtenFrames > 0 else {
+    guard reader.status == .completed, writtenFrames > 0, prefix.isEmpty else {
       throw NSError(domain: "AudioDecodeFailed", code: 1)
     }
   }

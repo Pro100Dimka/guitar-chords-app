@@ -8,6 +8,32 @@ import json
 import separate
 
 
+def check_capacity():
+    import ctypes as ct
+    budget = library().stems_capacity
+    budget.argtypes = [ct.c_int32] * 4
+    budget.restype = ct.c_int32
+    for cores in (0, 1, 2, 3, 4, 5, 6, 8, 16):
+        for spare in (0, 767, 768, 1023, 1024, 1535, 1536, 1791, 1792, 2303, 2304, 2815, 2816, 3583, 3584, 8192):
+            for pressure in (0, 1, 2):
+                threads, overlap, workers, arena, spin, mapped = [
+                    budget(mode, cores, spare, pressure) for mode in range(6)]
+                parallel = cores >= 4 and pressure < 2
+                assert threads == max(1, min(cores, 2 if pressure == 2 else 6))
+                assert overlap == (parallel and spare >= 2304)
+                assert mapped == (parallel and spare >= 1024)
+                assert workers == (3 if mapped and cores >= 6 and spare >= 1536 else 2 if mapped else 1)
+                assert arena == (spare >= 1792)
+                assert spin == (parallel and pressure == 0)
+                concurrent = cores >= 6 and pressure == 0
+                assert budget(6, cores, spare, pressure) == (
+                    3 if concurrent and spare >= 3584 else 2 if concurrent and spare >= 2816 else 1)
+                assert budget(7, cores, spare, pressure) == (concurrent and spare >= 768)
+
+
+check_capacity()
+
+
 # Compare all overlaps, both cropped edges, DC and Nyquist against a
 # separate inverse real FFT. Preserve the existing waveform branch.
 def check_inverse():
@@ -29,6 +55,34 @@ def check_inverse():
 
 
 check_inverse()
+
+
+def check_mobile_pcm():
+    import ctypes as ct
+    from mobile_score import resample
+    lib = library()
+    detect = lib.stems_mp3_preroll
+    detect.argtypes = [ct.c_void_p, ct.c_size_t]
+    detect.restype = ct.c_size_t
+    for channels in (1, 2):
+        x = np.zeros((1152, channels), 'f')
+        assert detect(x.ctypes.data, channels) == 0
+        x[576:, 0] = .01
+        assert detect(x.ctypes.data, channels) == 0
+        x[400, 0], x[552, 0] = .00004, .0002
+        assert detect(x.ctypes.data, channels) == 576
+        x[32, -1] = .00001
+        assert detect(x.ctypes.data, channels) == 0
+        x[32, -1], x[552, 0] = 0., .02
+        assert detect(x.ctypes.data, channels) == 0
+    rng = np.random.default_rng(55)
+    for length in (91, 92, 93, 441, 442, 44100+37):
+        pcm = rng.standard_normal((length, 2), dtype='f')
+        expected = resample(pcm, 44100, 16000)
+        np.testing.assert_array_equal(resample(pcm, 44100, 16000, lib), expected)
+
+
+check_mobile_pcm()
 
 
 def check_fallback(fast_cpu=False):

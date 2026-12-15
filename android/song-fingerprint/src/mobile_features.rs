@@ -50,3 +50,16 @@ pub unsafe extern "C" fn stem_features(
         Ok(pos)
     }).ok().and_then(Result::ok).unwrap_or(0)
 }
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_freetune_AndroidStems_capacity(
+    _env: jni::JNIEnv,
+    _host: jni::objects::JObject,
+    mode: i32,
+    cores: i32,
+    spare_mib: i32,
+    pressure: i32,
+) -> i32 {
+    crate::stem_renderer::stems_capacity(mode, cores, spare_mib, pressure)
+}

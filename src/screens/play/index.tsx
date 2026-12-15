@@ -660,18 +660,23 @@ export default function PlayGuitar() {
   }, [finishGuitarTake, guitarRecording]);
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
+      if (!notes.length) {
+        setTabNotes((current) => (current.length ? [] : current));
+        return;
+      }
+      // The score has its own fingering display. Updating the covered guitar
+      // on every attack makes the whole Play screen render during playback.
+      if (tabToolsOpen) return;
       setTabNotes([
         ...new Map(notes.map((entry) => [entry.string, entry])).values()
       ]);
-      if (notes.length) {
-        const counts = [...plucks.value];
-        notes.forEach(({ string }) => {
-          counts[string] = (counts[string] ?? 0) + 1;
-        });
-        plucks.value = counts;
-      }
+      const counts = [...plucks.value];
+      notes.forEach(({ string }) => {
+        counts[string] = (counts[string] ?? 0) + 1;
+      });
+      plucks.value = counts;
     },
-    [plucks]
+    [plucks, tabToolsOpen]
   );
   const tablature = useTablature(active, showTabNotes, false);
   const { capture: captureTabNotes, pause: pauseTabPlayback } = tablature;

@@ -52,6 +52,10 @@ final class SongRecognition: NSObject, RCTBridgeModule {
     startMicrophone(resolve, rejecter: reject, allowsBackground: false)
   }
 
+  @objc func consumeLaunchURL(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.main.async { resolve(RecognitionLaunch.consume()) }
+  }
+
   func recognizeFromControl() async throws -> [String: Any]? {
     try await withCheckedThrowingContinuation { continuation in
       control.async {

@@ -233,6 +233,15 @@ def configure(lib):
     return lib
 
 
+def pack_pcm24(pcm):
+    """Drop sign-extension bytes without Python's strided tobytes copy."""
+    source = pcm.view("u1").reshape(-1, 4)
+    packed = np.empty((len(source), 3), dtype="u1")
+    for byte in range(3):
+        packed[:, byte] = source[:, byte]
+    return memoryview(packed.reshape(-1))
+
+
 def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True):
     from contextlib import ExitStack
     lib = library()
@@ -263,7 +272,7 @@ def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagno
                 raise ValueError("Renderer length error")
             for w, stem in zip(writers, output, strict=True):
                 pcm = np.clip(np.rint(stem[:count]*8388608), -8388608, 8388607).astype("<i4")
-                w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+                w.writeframesraw(pack_pcm24(pcm))
             written += count
         if written != len(x):
             raise ValueError("Incomplete audio")
@@ -352,7 +361,7 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
                 w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
                 for j in range(0, len(prepared), RATE):
                     pcm = np.rint(prepared[j:j+RATE]*8388608).astype("<i4")
-                    w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+                    w.writeframesraw(pack_pcm24(pcm))
         if not diagnostics:
             return
         for number, part in enumerate(report["parts"], 1):
@@ -367,7 +376,7 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
                 for start, end in part["examples"]:
                     clip = prepared[round(start*RATE):round(end*RATE)]
                     pcm = np.clip(np.rint(clip*8388608), -8388608, 8388607).astype("<i4")
-                    w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+                    w.writeframesraw(pack_pcm24(pcm))
                     w.writeframesraw(bytes(6*(RATE//5)))
     elif not diagnostics:
         return

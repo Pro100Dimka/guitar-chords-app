@@ -5,12 +5,15 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.Keep
 import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.CountDownLatch
 
 /** One session per import. NumPy and ORT share the same mapped tensors. */
 @Keep
@@ -21,6 +24,48 @@ class AndroidStems(context: Context, private val folder: File, private val check
     private var network: OrtSession? = null
     private val assets = context.assets
     private val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val decoded = CountDownLatch(1)
+    @Volatile private var failed = false
+
+    fun finishDecode(success: Boolean) {
+        failed = !success
+        decoded.countDown()
+    }
+
+    fun decoding(): Boolean {
+        checkJob()
+        return decoded.count != 0L
+    }
+
+    fun awaitDecoded() {
+        decoded.await()
+        checkJob()
+        check(!failed)
+    }
+
+    private external fun capacity(mode: Int, cores: Int, spareMiB: Int, pressure: Int): Int
+
+    // Report only available resources to the shared policy in core.rs.
+    private fun budget(mode: Int): Int {
+        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+        val spare = if (info.lowMemory || memory.isLowRamDevice) 0 else
+            ((info.availMem - info.threshold).coerceAtLeast(0L) / (1024 * 1024)).toInt()
+        val pressure = when {
+            power.isPowerSaveMode -> 2
+            Build.VERSION.SDK_INT < 29 -> 1
+            else -> when (power.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> 0
+                PowerManager.THERMAL_STATUS_LIGHT, PowerManager.THERMAL_STATUS_MODERATE -> 1
+                else -> 2
+            }
+        }
+        return capacity(mode, Runtime.getRuntime().availableProcessors(), spare, pressure)
+    }
+
+    fun canOverlapDecode(): Boolean = budget(1) != 0
+
+    fun cleanupWorkers(): Int = budget(2)
 
     init { System.loadLibrary("freetune_song_fingerprint") }
 
@@ -42,12 +87,19 @@ class AndroidStems(context: Context, private val folder: File, private val check
         network = OrtSession.SessionOptions().use {
             // Parallelize the large separator kernels within one session.
             // The smaller rhythm network shares CPU time with guitar cleanup.
-            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 6))
+            val threads = budget(0)
+            it.setIntraOpNumThreads(threads)
             it.setInterOpNumThreads(1)
-            // Retaining decoder workspaces between windows exhausts 4 GB devices.
-            it.setCPUArenaAllocator(false)
-            it.setMemoryPatternOptimization(false)
-            it.addConfigEntry("session.intra_op.allow_spinning", "0")
+            val reuse = android.os.Process.is64Bit() && budget(3) != 0
+            it.setCPUArenaAllocator(reuse)
+            // Without a retained arena, use the fixed window's allocation
+            // pattern to avoid allocating every intermediate independently.
+            it.setMemoryPatternOptimization(!reuse)
+            // Keep workers ready between short kernels only during inference.
+            val spin = threads >= 4 && budget(4) != 0
+            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse spin=$spin")
+            it.addConfigEntry("session.intra_op.allow_spinning", if (spin) "1" else "0")
+            if (spin) it.addConfigEntry("session.force_spinning_stop", "1")
             env.createSession(path.absolutePath, it)
         }
         tensor("input", 1, 2, 343980)
@@ -70,17 +122,19 @@ class AndroidStems(context: Context, private val folder: File, private val check
         predictSlot(0)
     }
 
-    fun enablePipeline(): Boolean {
-        // A second mapped output pair is ~80 MiB. Never start a second
-        // inference session, or reserve this space on constrained devices.
-        if (Runtime.getRuntime().availableProcessors() < 4 || memory.isLowRamDevice ||
-            folder.usableSpace < 512L * 1024 * 1024) return false
-        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
-        if (info.lowMemory || info.availMem < info.threshold + 1024L * 1024 * 1024) return false
+    fun parallelWindows(): Int = if (android.os.Process.is64Bit()) budget(6) else 1
+
+    fun canContinueParallel(): Boolean = budget(7) != 0
+
+    fun reserveSlot(): Boolean {
+        // The Python scheduler allocates all slots before any worker starts.
         val count = tensors.size
+        val slot = count / 3
+        if (slot !in 1..2 || folder.usableSpace < 512L * 1024 * 1024 || budget(5) == 0) return false
         return try {
-            tensor("wave1", 1, 6, 2, 343980)
-            tensor("spectrum1", 12, 2, 2049, 340)
+            tensor("input$slot", 1, 2, 343980)
+            tensor("wave$slot", 1, 6, 2, 343980)
+            tensor("spectrum$slot", 12, 2, 2049, 340)
             true
         } catch (e: java.io.IOException) {
             while (tensors.size > count) tensors.removeAt(tensors.lastIndex).close()
@@ -90,12 +144,12 @@ class AndroidStems(context: Context, private val folder: File, private val check
 
     fun predictSlot(slot: Int) {
         checkJob()
-        require(slot in 0..1)
+        require(slot in 0 until tensors.size / 3)
         val session = checkNotNull(network)
         val outputs = session.outputNames.toList()
-        val first = 1 + slot * 2
-        session.run(mapOf("mix" to tensors[0]),
-            mapOf(outputs[0] to tensors[first], outputs[1] to tensors[first + 1])).close()
+        val first = slot * 3
+        session.run(mapOf("mix" to tensors[first]),
+            mapOf(outputs[0] to tensors[first + 1], outputs[1] to tensors[first + 2])).close()
         checkJob()
     }
 

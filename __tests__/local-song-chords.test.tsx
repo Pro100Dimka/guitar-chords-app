@@ -10,7 +10,8 @@ import {
   decodeLocalChords,
   localChordDraft,
   localSongChordsSupported,
-  recognizeLocalSong
+  recognizeLocalSong,
+  recognizeMatchedLocalSong
 } from "../src/components/local-song-chords";
 import LocalSongChords from "../src/screens/library/local-song-chords";
 import MicrophoneStream from "../src/screens/tuner/MicrophoneStream";
@@ -54,6 +55,7 @@ const result = {
 };
 const picker = {
   pickSong: jest.fn(),
+  matchSongForAnalysis: jest.fn(),
   releaseSong: jest.fn(),
   cancelSelection: jest.fn()
 };
@@ -244,14 +246,16 @@ test("writes a muted picking hit when a transient coincides with a joint release
   };
   const accompaniment = {
     tempo: 120,
-    sections: [{
-      start: 0,
-      end: 2,
-      preset: "pick-four",
-      kind: "picking" as const,
-      phase: 0.1,
-      fit: 0.8
-    }]
+    sections: [
+      {
+        start: 0,
+        end: 2,
+        preset: "pick-four",
+        kind: "picking" as const,
+        phase: 0.1,
+        fit: 0.8
+      }
+    ]
   };
   const tab = recordedGuitarTablature(input, 2, [], accompaniment);
   expect(tab?.notes.filter(({ accent }) => accent === "dead")).toEqual([
@@ -260,13 +264,18 @@ test("writes a muted picking hit when a transient coincides with a joint release
     { string: 5, fret: 0, tick: 28.8, duration: 12, accent: "dead" }
   ]);
   const unconfirmed = recordedGuitarTablature(
-    { ...input, stereoNoteEvidence: { ...evidence, transients: [0.1] },
-      pannedChannelNoteEvidence: { ...evidence, transients: [0.1] } },
+    {
+      ...input,
+      stereoNoteEvidence: { ...evidence, transients: [0.1] },
+      pannedChannelNoteEvidence: { ...evidence, transients: [0.1] }
+    },
     2,
     [],
     accompaniment
   );
-  expect(unconfirmed?.notes.some(({ accent }) => accent === "dead")).toBe(false);
+  expect(unconfirmed?.notes.some(({ accent }) => accent === "dead")).toBe(
+    false
+  );
 });
 
 test("uses a guitar part's own release evidence without shifting the other part", () => {
@@ -292,7 +301,11 @@ test("uses a guitar part's own release evidence without shifting the other part"
     {
       tempo: 120,
       guitarParts: [
-        { ...first, pannedChannelNoteEvidence: first, stereoNoteEvidence: first },
+        {
+          ...first,
+          pannedChannelNoteEvidence: first,
+          stereoNoteEvidence: first
+        },
         second
       ]
     },
@@ -300,14 +313,16 @@ test("uses a guitar part's own release evidence without shifting the other part"
     [],
     {
       tempo: 120,
-      sections: [{
-        start: 0,
-        end: duration,
-        preset: "pick-four",
-        kind: "picking",
-        phase: 0.1,
-        fit: 0.8
-      }]
+      sections: [
+        {
+          start: 0,
+          end: duration,
+          preset: "pick-four",
+          kind: "picking",
+          phase: 0.1,
+          fit: 0.8
+        }
+      ]
     }
   );
   expect(score?.notes.filter(({ accent }) => accent === "dead")).toEqual([
@@ -351,62 +366,102 @@ test("writes a regular muted picking bar with exact values and tied held strings
     {
       tempo: 120,
       sections: [
-        { start: 0, end: 2, preset: "pick-four", kind: "picking", phase: 0, fit: 0.8 }
+        {
+          start: 0,
+          end: 2,
+          preset: "pick-four",
+          kind: "picking",
+          phase: 0,
+          fit: 0.8
+        }
       ]
     }
   );
-  expect(score?.notes.filter(({ tie }) => tie).map(({ tick, string }) => [tick, string]))
-    .toEqual([[0, 0], [0, 3], [36, 0], [36, 4]]);
-  expect(score?.notes.every(({ tick, duration }) =>
-    tick % 12 === 0 && (duration === 12 || duration === 24)
-  )).toBe(true);
+  expect(
+    score?.notes
+      .filter(({ tie }) => tie)
+      .map(({ tick, string }) => [tick, string])
+  ).toEqual([
+    [0, 0],
+    [0, 3],
+    [36, 0],
+    [36, 4]
+  ]);
+  expect(
+    score?.notes.every(
+      ({ tick, duration }) =>
+        tick % 12 === 0 && (duration === 12 || duration === 24)
+    )
+  ).toBe(true);
 });
 
 test.each([
   [0.74, 0.7, false],
   [0.94, 0.9, true]
-])("distinguishes a weak octave shadow from a played octave (%s)", (onset, strength, played) => {
-  const evidence = {
-    noteEventsVersion: 1,
-    transients: [0.01, 0.26, 0.505, 1.505],
-    noteEvents: [
-      [0.01, 0.52, 40],
-      [0.009, 0.52, 56],
-      [0.26, 0.514, 52],
-      [0.765, 1.514, 43],
-      [0.77, 1.509, 59],
-      [1.26, 1.51, 55],
-      [1.76, 1.999, 57]
-    ].map(([start, end, midi]) => ({
-      start,
-      end,
-      midi,
-      noteEvidence: 0.9,
-      onsetEvidence: 0.9
-    }))
-  };
-  evidence.noteEvents.push({
-    start: 0.01, end: 0.26, midi: 52, noteEvidence: strength, onsetEvidence: onset
-  });
-  const score = recordedGuitarTablature(
-    {
-      ...evidence,
-      tempo: 120,
-      pannedChannelNoteEvidence: evidence,
-      stereoNoteEvidence: evidence
-    },
-    2,
-    [],
-    {
-      tempo: 120,
-      sections: [
-        { start: 0, end: 2, preset: "pick-four", kind: "picking", phase: 0, fit: 0.8 }
-      ]
-    }
-  );
-  expect(score?.notes.some(({ tick, string, fret }) => tick === 0 && string === 2 && fret === 2)).toBe(played);
-  expect(score?.notes.some(({ tick, string, fret }) => tick === 12 && string === 2 && fret === 2)).toBe(true);
-});
+])(
+  "distinguishes a weak octave shadow from a played octave (%s)",
+  (onset, strength, played) => {
+    const evidence = {
+      noteEventsVersion: 1,
+      transients: [0.01, 0.26, 0.505, 1.505],
+      noteEvents: [
+        [0.01, 0.52, 40],
+        [0.009, 0.52, 56],
+        [0.26, 0.514, 52],
+        [0.765, 1.514, 43],
+        [0.77, 1.509, 59],
+        [1.26, 1.51, 55],
+        [1.76, 1.999, 57]
+      ].map(([start, end, midi]) => ({
+        start,
+        end,
+        midi,
+        noteEvidence: 0.9,
+        onsetEvidence: 0.9
+      }))
+    };
+    evidence.noteEvents.push({
+      start: 0.01,
+      end: 0.26,
+      midi: 52,
+      noteEvidence: strength,
+      onsetEvidence: onset
+    });
+    const score = recordedGuitarTablature(
+      {
+        ...evidence,
+        tempo: 120,
+        pannedChannelNoteEvidence: evidence,
+        stereoNoteEvidence: evidence
+      },
+      2,
+      [],
+      {
+        tempo: 120,
+        sections: [
+          {
+            start: 0,
+            end: 2,
+            preset: "pick-four",
+            kind: "picking",
+            phase: 0,
+            fit: 0.8
+          }
+        ]
+      }
+    );
+    expect(
+      score?.notes.some(
+        ({ tick, string, fret }) => tick === 0 && string === 2 && fret === 2
+      )
+    ).toBe(played);
+    expect(
+      score?.notes.some(
+        ({ tick, string, fret }) => tick === 12 && string === 2 && fret === 2
+      )
+    ).toBe(true);
+  }
+);
 
 test("preserves a ringing bass through a higher onset but keeps a strong bass reattack", () => {
   const analyze = (bassOnset: number) => {
@@ -414,9 +469,27 @@ test("preserves a ringing bass through a higher onset but keeps a strong bass re
       noteEventsVersion: 1,
       transients: [0.1, 0.6],
       noteEvents: [
-        { start: 0.1, end: 0.6, midi: 43, noteEvidence: 0.9, onsetEvidence: 0.86 },
-        { start: 0.6, end: 0.85, midi: 43, noteEvidence: 0.8, onsetEvidence: bassOnset },
-        { start: 0.6, end: 0.85, midi: 55, noteEvidence: 0.9, onsetEvidence: 0.91 }
+        {
+          start: 0.1,
+          end: 0.6,
+          midi: 43,
+          noteEvidence: 0.9,
+          onsetEvidence: 0.86
+        },
+        {
+          start: 0.6,
+          end: 0.85,
+          midi: 43,
+          noteEvidence: 0.8,
+          onsetEvidence: bassOnset
+        },
+        {
+          start: 0.6,
+          end: 0.85,
+          midi: 55,
+          noteEvidence: 0.9,
+          onsetEvidence: 0.91
+        }
       ]
     };
     return recordedGuitarTablature(
@@ -429,7 +502,9 @@ test("preserves a ringing bass through a higher onset but keeps a strong bass re
       2
     )?.notes.filter(({ string }) => string === 0);
   };
-  expect(analyze(0.6)).toEqual([{ string: 0, fret: 3, tick: 4.8, duration: 36 }]);
+  expect(analyze(0.6)).toEqual([
+    { string: 0, fret: 3, tick: 4.8, duration: 36 }
+  ]);
   expect(analyze(0.85)).toHaveLength(2);
 });
 
@@ -464,7 +539,13 @@ test("writes rests in complete gaps without cutting a note at a bar line", () =>
       tempo: 120,
       noteEventsVersion: 1,
       noteEvents: [
-        { start: 1.75, end: 2.25, midi: 52, noteEvidence: 0.9, onsetEvidence: 0.9 },
+        {
+          start: 1.75,
+          end: 2.25,
+          midi: 52,
+          noteEvidence: 0.9,
+          onsetEvidence: 0.9
+        },
         { start: 2.75, end: 3, midi: 55, noteEvidence: 0.9, onsetEvidence: 0.9 }
       ]
     },
@@ -846,7 +927,13 @@ test("joins split note activity only when both stereo views sustain the original
 test("recovers a low guitar fundamental with stereo spectral support while keeping the later octave pluck", () => {
   const noteEvents = [
     { start: 1, end: 1.25, midi: 52, noteEvidence: 0.73, onsetEvidence: 0.74 },
-    { start: 1.25, end: 1.55, midi: 52, noteEvidence: 0.85, onsetEvidence: 0.89 }
+    {
+      start: 1.25,
+      end: 1.55,
+      midi: 52,
+      noteEvidence: 0.85,
+      onsetEvidence: 0.89
+    }
   ];
   const lowOctaveSupport = [[1, 40]];
   const input = {
@@ -859,31 +946,51 @@ test("recovers a low guitar fundamental with stereo spectral support while keepi
   };
   const accompaniment = {
     tempo: 120,
-    sections: [{
-      start: 0,
-      end: 2,
-      preset: "pick-four",
-      kind: "picking" as const,
-      phase: 0,
-      fit: 0.8
-    }]
+    sections: [
+      {
+        start: 0,
+        end: 2,
+        preset: "pick-four",
+        kind: "picking" as const,
+        phase: 0,
+        fit: 0.8
+      }
+    ]
   };
-  const notes = (raw: Omit<typeof input, "stereoNoteEvidence"> & {
-    stereoNoteEvidence?: typeof input.stereoNoteEvidence;
-  }) =>
+  const notes = (
+    raw: Omit<typeof input, "stereoNoteEvidence"> & {
+      stereoNoteEvidence?: typeof input.stereoNoteEvidence;
+    }
+  ) =>
     recordedGuitarTablature(raw, 2, [], accompaniment)?.notes.map(
       ({ string, fret, tick }) => [TAB_TUNING[string] + fret, tick]
     );
-  expect(notes(input)).toEqual([[40, 48], [52, 60]]);
-  expect(notes({ ...input, stereoNoteEvidence: undefined })).toEqual([[52, 48], [52, 60]]);
-  expect(notes({
-    ...input,
-    noteEvents: [{ ...noteEvents[0], onsetEvidence: 0.9 }, noteEvents[1]]
-  })).toEqual([[52, 48], [52, 60]]);
+  expect(notes(input)).toEqual([
+    [40, 48],
+    [52, 60]
+  ]);
+  expect(notes({ ...input, stereoNoteEvidence: undefined })).toEqual([
+    [52, 48],
+    [52, 60]
+  ]);
+  expect(
+    notes({
+      ...input,
+      noteEvents: [{ ...noteEvents[0], onsetEvidence: 0.9 }, noteEvents[1]]
+    })
+  ).toEqual([
+    [52, 48],
+    [52, 60]
+  ]);
 });
 
 test("keeps a held bass under a new treble pluck when one stereo view hears no bass reattack", () => {
-  const pitch = (midi: number, start: number, end: number, onsetEvidence: number) => ({
+  const pitch = (
+    midi: number,
+    start: number,
+    end: number,
+    onsetEvidence: number
+  ) => ({
     midi,
     start,
     end,
@@ -908,16 +1015,20 @@ test("keeps a held bass under a new treble pluck when one stereo view hears no b
       },
       3
     )?.notes.filter(({ string, fret }) => TAB_TUNING[string] + fret === 45);
-  expect(inspectBass({
-    ...evidence,
-    noteEvents: [pitch(45, 1, 1.51, 0.9), treble]
-  })).toEqual([
+  expect(
+    inspectBass({
+      ...evidence,
+      noteEvents: [pitch(45, 1, 1.51, 0.9), treble]
+    })
+  ).toEqual([
     { tick: 48, duration: expect.closeTo(24.48, 2), string: 1, fret: 0 }
   ]);
-  expect(inspectBass({
-    ...evidence,
-    noteEvents: [first, { ...reattack, onsetEvidence: 0.9 }, treble]
-  })).toHaveLength(2);
+  expect(
+    inspectBass({
+      ...evidence,
+      noteEvents: [first, { ...reattack, onsetEvidence: 0.9 }, treble]
+    })
+  ).toHaveLength(2);
 });
 
 test("keeps a run of single plucks inside an estimated strumming section", () => {
@@ -1804,6 +1915,41 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+test("microphone identification analyzes and releases the matching full Music file without opening a picker", async () => {
+  const identity = {
+    title: "My song",
+    artist: "Artist",
+    album: "Album",
+    duration: 182
+  };
+  const owned = { ...selected, analysisUri: "file:///cache/full.caf" };
+  picker.matchSongForAnalysis.mockResolvedValueOnce(owned);
+  const analysis = await recognizeMatchedLocalSong(
+    identity,
+    jest.fn(),
+    new AbortController().signal
+  );
+
+  expect(picker.matchSongForAnalysis).toHaveBeenCalledWith(identity);
+  expect(picker.pickSong).not.toHaveBeenCalled();
+  expect(analyzer.analyzeFile).toHaveBeenCalledWith(owned.analysisUri);
+  expect(picker.releaseSong).toHaveBeenCalledWith(owned.token);
+  expect(analysis?.segments[0].chord).toBe("Am");
+});
+
+test("microphone recognition can fall back to a chord chart when Music has no matching file", async () => {
+  picker.matchSongForAnalysis.mockResolvedValueOnce(null);
+  await expect(
+    recognizeMatchedLocalSong(
+      { title: "My song", artist: "Artist" },
+      jest.fn(),
+      new AbortController().signal
+    )
+  ).resolves.toBeNull();
+  expect(analyzer.analyzeFile).not.toHaveBeenCalled();
+  expect(picker.pickSong).not.toHaveBeenCalled();
+});
+
 test("cloud transcription is opt-in and retains chords when the service fails", async () => {
   const upload = jest
     .spyOn(lyricsService, "transcribeSelectedSong")
@@ -1887,7 +2033,10 @@ test.each(["finish", "error", "close"] as const)(
       screen = undefined;
     }
     await act(async () => complete());
-    expect(awake.mock.calls).toEqual([[true, owner], [false, owner]]);
+    expect(awake.mock.calls).toEqual([
+      [true, owner],
+      [false, owner]
+    ]);
   }
 );
 
@@ -1946,24 +2095,50 @@ test("opens the editor for a note-only multipart import without a chord chart", 
   ]);
 });
 
-test.each(["android", "ios"] as const)("%s fills the track only as native analysis reports work", async (os) => {
-  jest.replaceProperty(Platform, "OS", os);
-  if (os === "android")
-    (pick as jest.Mock).mockResolvedValueOnce([{ uri: selected.uri, name: "audio.mp3" }]);
-  let finish!: (value: typeof result) => void;
-  analyzer.analyzeFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-  await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
-  });
-  for (const [value, expected] of [[0, 0], [36, 36], [12, 36], [101, 36], [100, 100]]) {
-    await act(async () => { DeviceEventEmitter.emit("FreeTuneAnalysisProgress", value); });
-    const bar = screen!.root.findAllByProps({ accessibilityRole: "progressbar" })[0];
-    expect(bar.props.accessibilityValue).toEqual({ min: 0, max: 100, now: expected });
-    expect(bar.findAll((element) => element.props.style?.[1]?.width === expected + "%").length)
-      .toBeGreaterThan(0);
+test.each(["android", "ios"] as const)(
+  "%s fills the track only as native analysis reports work",
+  async (os) => {
+    jest.replaceProperty(Platform, "OS", os);
+    if (os === "android")
+      (pick as jest.Mock).mockResolvedValueOnce([
+        { uri: selected.uri, name: "audio.mp3" }
+      ]);
+    let finish!: (value: typeof result) => void;
+    analyzer.analyzeFile.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    await act(async () => {
+      screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+    });
+    for (const [value, expected] of [
+      [0, 0],
+      [36, 36],
+      [12, 36],
+      [101, 36],
+      [100, 100]
+    ]) {
+      await act(async () => {
+        DeviceEventEmitter.emit("FreeTuneAnalysisProgress", value);
+      });
+      const bar = screen!.root.findAllByProps({
+        accessibilityRole: "progressbar"
+      })[0];
+      expect(bar.props.accessibilityValue).toEqual({
+        min: 0,
+        max: 100,
+        now: expected
+      });
+      expect(
+        bar.findAll(
+          (element) => element.props.style?.[1]?.width === expected + "%"
+        ).length
+      ).toBeGreaterThan(0);
+    }
+    await act(async () => finish(result));
   }
-  await act(async () => finish(result));
-});
+);
 
 test("recognition shows its current stage without the upload explanation", async () => {
   let finish!: (value: typeof result) => void;
@@ -1980,7 +2155,11 @@ test("recognition shows its current stage without the upload explanation", async
     accessibilityRole: "progressbar"
   })[0];
   expect(progress.props.accessibilityLabel).toBe("LocalChordsFindingChords");
-  expect(progress.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 0 });
+  expect(progress.props.accessibilityValue).toEqual({
+    min: 0,
+    max: 100,
+    now: 0
+  });
   expect(
     screen!.root.findAll(
       (node) => node.props.children === "LocalChordsCloudHint"
@@ -2128,17 +2307,20 @@ test.each([
   ["А-Студио — Джулия", "", "А-Студио", "Джулия"],
   ["Рассвет - Закат", "Группа", "Группа", "Рассвет - Закат"],
   ["Нервы – Моя Леди", "Нервы", "Нервы", "Моя Леди"]
-])("recognition fills artist and title for %s", async (title, artist, band, song) => {
-  picker.pickSong.mockResolvedValueOnce({ ...selected, title, artist });
-  const edit = jest.fn();
-  await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
-  });
-  expect(edit.mock.calls[0][0]).toMatchObject({
-    title: song,
-    fk_band: { name: band, search_text_lower: band.toLowerCase() }
-  });
-});
+])(
+  "recognition fills artist and title for %s",
+  async (title, artist, band, song) => {
+    picker.pickSong.mockResolvedValueOnce({ ...selected, title, artist });
+    const edit = jest.fn();
+    await act(async () => {
+      screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+    });
+    expect(edit.mock.calls[0][0]).toMatchObject({
+      title: song,
+      fk_band: { name: band, search_text_lower: band.toLowerCase() }
+    });
+  }
+);
 
 test("recognition opens the normal editor with the filled draft", async () => {
   const edit = jest.fn();
@@ -2449,11 +2631,40 @@ test("fragment boundaries preserve source timestamps for preview and trim aligne
   expect(data.tablature.notes[0].tick).toBe(24);
 });
 
-test("accepts native extensions and slash bass without rounding a fractional source tempo",()=>{
-  const chords=["Am9/E","Bm7b5","D7sus4/A","Gmaj9/B","F7#9","GmMaj7","Cdim7","A7b5"];
-  const raw={...result, duration:chords.length,tempo:119.625,segments:chords.map((chord,i)=>({start:i,end:i+1,chord,confidence:.7}))};
-  const chart=decodeLocalChords(raw);
-  expect(chart.segments.map(s=>s.chord)).toEqual(chords);
-  expect(()=>decodeLocalChords({...raw,segments:[{...raw.segments[0],chord:"A9/invalid"}]})).toThrow();
-  expect(localChordDraft({...chart,tempo:raw.tempo,title:"",artist:""},"Test").tempo).toBe(raw.tempo);
+test("accepts native extensions and slash bass without rounding a fractional source tempo", () => {
+  const chords = [
+    "Am9/E",
+    "Bm7b5",
+    "D7sus4/A",
+    "Gmaj9/B",
+    "F7#9",
+    "GmMaj7",
+    "Cdim7",
+    "A7b5"
+  ];
+  const raw = {
+    ...result,
+    duration: chords.length,
+    tempo: 119.625,
+    segments: chords.map((chord, i) => ({
+      start: i,
+      end: i + 1,
+      chord,
+      confidence: 0.7
+    }))
+  };
+  const chart = decodeLocalChords(raw);
+  expect(chart.segments.map((s) => s.chord)).toEqual(chords);
+  expect(() =>
+    decodeLocalChords({
+      ...raw,
+      segments: [{ ...raw.segments[0], chord: "A9/invalid" }]
+    })
+  ).toThrow();
+  expect(
+    localChordDraft(
+      { ...chart, tempo: raw.tempo, title: "", artist: "" },
+      "Test"
+    ).tempo
+  ).toBe(raw.tempo);
 });

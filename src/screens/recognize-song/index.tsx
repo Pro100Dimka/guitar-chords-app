@@ -49,7 +49,10 @@ import {
 import initialValues from "../create-song-chords/formik/initial-values";
 import { applyRecognitionDraft } from "../../components/song-autofill/draft";
 import { sourceSong } from "../../components/song-autofill/source-metadata";
-import { localChordDraft } from "../../components/local-song-chords";
+import {
+  localChordDraft,
+  recognizeMatchedLocalSong
+} from "../../components/local-song-chords";
 import {
   analyzeDevOnlineSong,
   devOnlineSongEndpoint
@@ -231,17 +234,30 @@ export default function RecognizeSong() {
         }
         setFound(result);
         setMessage(t("AddSongPreparing"));
-        const onlineEndpoint = await devOnlineSongEndpoint(abort.signal);
+        const analyzing = () => setMessage(t("LocalChordsAnalyzing"));
+        const local = await recognizeMatchedLocalSong(
+          result,
+          analyzing,
+          abort.signal
+        ).catch(() => null);
         if (request !== generation.current) return;
-        if (onlineEndpoint) {
+        const onlineEndpoint = local
+          ? undefined
+          : await devOnlineSongEndpoint(abort.signal);
+        if (request !== generation.current) return;
+        const analysisTask =
+          local ??
+          (onlineEndpoint &&
+            analyzeDevOnlineSong(
+              onlineEndpoint,
+              result,
+              analyzing,
+              abort.signal
+            ));
+        if (analysisTask) {
           try {
             const [analysis, cover] = await Promise.all([
-              analyzeDevOnlineSong(
-                onlineEndpoint,
-                result,
-                () => setMessage(t("LocalChordsAnalyzing")),
-                abort.signal
-              ),
+              analysisTask,
               readRemoteSongCover(result.cover ?? "", abort.signal).catch(
                 () => ""
               )

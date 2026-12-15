@@ -160,7 +160,23 @@ const timeModification = (tuplet?: TabNote["tuplet"]) =>
     ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
     : "";
 
-function writtenDurations(ticks: number): number[] {
+function writtenDurations(ticks: number, compatibility: boolean): number[] {
+  // Older readers need an explicit type even for off-grid fragments.
+  if (
+    compatibility &&
+    Number.isInteger(ticks) &&
+    ticks > 0 &&
+    !noteType(ticks)
+  ) {
+    const result: number[] = [];
+    while (ticks > 0) {
+      const length = [96, 48, 24, 12, 6, 3, 2, 1].find((v) => v <= ticks)!;
+      if (noteType(ticks) || writtenTuplet(ticks)) return [...result, ticks];
+      result.push(length);
+      ticks -= length;
+    }
+    return result;
+  }
   let remaining = xmlDuration(ticks);
   if (noteType(ticks) || remaining % xmlDuration(ordinaryLengths.at(-1)!) !== 0)
     return [ticks];
@@ -181,7 +197,8 @@ function tablatureMusicXmlMeasures(
   tab: Tablature,
   barCount: number,
   asTab: boolean,
-  partId: string
+  partId: string,
+  compatibility: boolean
 ): string {
   const drums = tab.instrument === "drums";
   asTab &&= !drums;
@@ -268,6 +285,45 @@ function tablatureMusicXmlMeasures(
     voice.groups.push(group);
     voice.end = group.end;
   }
+  // GP6 accepts only four voices. Slice overlapping notes at every change
+  // of the sounding chord. Keep unisons apart so ties target the right string.
+  if (compatibility && voices.some((v) => v.number > 4)) {
+    voices.length = 0;
+    const ends = new Map<number, number[]>();
+    for (const note of [...tab.notes].sort((a, b) => a.tick - b.tick)) {
+      const pitch = tuning[note.string] + note.fret;
+      const lanes = ends.get(pitch) ?? [0, 0, 0, 0];
+      const i = Math.max(
+        0,
+        lanes.findIndex((end) => end <= note.tick)
+      );
+      const end = tabTickEnd(note.tick, tabNoteDuration(note));
+      lanes[i] = Math.max(lanes[i], end);
+      ends.set(pitch, lanes);
+      voices[i] ??= { number: i + 1, end: 0, groups: [], reserved: false };
+      voices[i].groups.push({ start: note.tick, end, notes: [note] });
+    }
+    for (const voice of voices) {
+      const changes = [
+        ...new Set(voice.groups.flatMap((g) => [g.start, g.end]))
+      ].sort((a, b) => a - b);
+      let active: Group[] = [],
+        next = 0;
+      const slices: Group[] = [];
+      for (const [idx, start] of changes.entries()) {
+        active = active.filter((g) => g.end > start);
+        while (voice.groups[next]?.start === start)
+          active.push(voice.groups[next++]);
+        if (active.length)
+          slices.push({
+            start,
+            end: changes[idx + 1],
+            notes: active.flatMap((g) => g.notes)
+          });
+      }
+      voice.groups = slices;
+    }
+  }
   voices.sort((a, b) => a.number - b.number);
   const groupOffsets = voices.map(() => 0);
   const rests = tab.rests ?? [];
@@ -297,15 +353,17 @@ function tablatureMusicXmlMeasures(
             if (group.notes.some((note) => note.tuplet))
               return [{ ...group, start: first, end: last }];
             let at = first;
-            return writtenDurations(last - first).map((length) => {
-              const segment = {
-                ...group,
-                start: at,
-                end: tabTickEnd(at, length)
-              };
-              at = segment.end;
-              return segment;
-            });
+            return writtenDurations(last - first, compatibility).map(
+              (length) => {
+                const segment = {
+                  ...group,
+                  start: at,
+                  end: tabTickEnd(at, length)
+                };
+                at = segment.end;
+                return segment;
+              }
+            );
           });
         if (index > 0 && !measureGroups.length) return "";
         let cursor = start;
@@ -313,13 +371,13 @@ function tablatureMusicXmlMeasures(
         const silence = (ticks: number) => {
           if (ticks <= 0) return "";
           const duration = `<duration>${xmlDuration(ticks)}</duration>`;
-          if (index > 0)
+          if (index > 0 && !compatibility)
             return `<forward>${duration}<voice>${voiceNumber}</voice></forward>`;
           const rest = (length: number, type: string, measure = false) =>
-            `<note><rest${measure ? ' measure="yes"' : ""}/><duration>${xmlDuration(length)}</duration><voice>${voiceNumber}</voice>${type}</note>`;
-          if (xmlDuration(ticks) === xmlDuration(barTicks))
+            `<note><rest${measure ? ' measure="yes"' : ""}/><duration>${xmlDuration(length)}</duration><voice>${voiceNumber}</voice>${type}${compatibility ? "<staff>1</staff>" : ""}</note>`;
+          if (!compatibility && xmlDuration(ticks) === xmlDuration(barTicks))
             return rest(ticks, "", true);
-          return writtenDurations(ticks)
+          return writtenDurations(ticks, compatibility)
             .map((length) => {
               const tuplet = writtenTuplet(length);
               return rest(
@@ -373,9 +431,11 @@ function tablatureMusicXmlMeasures(
                   ];
                   const ticks = group.end - group.start;
                   const tuplet =
-                    group.start === note.tick && group.end === noteEnd
+                    (group.start === note.tick && group.end === noteEnd
                       ? note.tuplet
-                      : note.tuplet && writtenTuplet(ticks, note.tuplet.actual);
+                      : note.tuplet &&
+                        writtenTuplet(ticks, note.tuplet.actual)) ??
+                    (compatibility ? writtenTuplet(ticks) : undefined);
                   const ring =
                     !tiedFrom && note.techniques?.includes("letRing")
                       ? '<tied type="let-ring"/>'
@@ -392,8 +452,8 @@ function tablatureMusicXmlMeasures(
                       ? `${note.leftFinger ? `<fingering>${note.leftFinger}</fingering>` : ""}${note.rightFinger ? `<pluck>${note.rightFinger}</pluck>` : ""}`
                       : "";
                   const technical =
-                    position || mute || fingers
-                      ? `<technical>${position}${mute}${fingers}</technical>`
+                    position || mute || fingers || (compatibility && ring)
+                      ? `<technical>${position}${mute}${fingers}${compatibility && ring ? "<other-technical>let ring</other-technical>" : ""}</technical>`
                       : "";
                   const fermata =
                     note.fermata && group.end === noteEnd && !chordIndex
@@ -405,13 +465,15 @@ function tablatureMusicXmlMeasures(
                     : `<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch>`;
                   const instrument = drum
                     ? `<instrument id="${partId}-I${note.string + 1}"/>`
-                    : "";
+                    : compatibility
+                      ? `<instrument id="${partId}-I1"/>`
+                      : "";
                   const notehead = !drum
                     ? ""
                     : note.string >= 3
                       ? "<notehead>x</notehead>"
                       : `<notehead${drum.sample === "snareSoft" ? ' parentheses="yes"' : ""}>normal</notehead>`;
-                  return `<note>${chordIndex ? "<chord/>" : ""}${pitched}<duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}${instrument}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${!drum && note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${notehead}${ties.length || ring || technical || fermata ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${ring}${fermata}${technical}</notations>` : ""}</note>`;
+                  return `<note>${chordIndex ? "<chord/>" : ""}${pitched}<duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}${instrument}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${!drum && note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${notehead}${compatibility ? "<staff>1</staff>" : ""}${ties.length || ring || technical || fermata ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${compatibility ? "" : ring}${fermata}${technical}</notations>` : ""}</note>`;
                 })
                 .join("")
             );
@@ -454,7 +516,8 @@ function tablatureMusicXmlMeasures(
 export function tablatureMusicXml(
   tab: Tablature,
   title: string,
-  asTab = false
+  asTab = false,
+  compatibility = false
 ): string {
   const count = (tab.tracks?.length ?? 0) + 1;
   const barCount = scoreBars(tab, tablatureLength(tab));
@@ -469,6 +532,8 @@ export function tablatureMusicXml(
         : count === 1
           ? "Guitar"
           : `Guitar ${index + 1}`);
+    // MIDI channels are 1-based. Reserve channel 10 for percussion.
+    const channel = (index % 15) + 1;
     const instruments = drums
       ? TAB_DRUMS.map(
           (drum, lane) =>
@@ -478,13 +543,40 @@ export function tablatureMusicXml(
           (drum, lane) =>
             `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${drum.midi + 1}</midi-unpitched></midi-instrument>`
         ).join("")
-      : "";
+      : compatibility
+        ? `<score-instrument id="${id}-I1"><instrument-name>Acoustic Guitar</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>26</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
+        : "";
     return {
       id,
       name,
       instruments,
-      measures: tablatureMusicXmlMeasures(part, barCount, asTab, id)
+      measures: tablatureMusicXmlMeasures(
+        part,
+        barCount,
+        asTab,
+        id,
+        compatibility
+      )
     };
   });
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name, instruments }) => `<score-part id="${id}"><part-name>${escapeXml(name)}</part-name>${instruments}</score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${escapeXml(title)}</work-title></work><part-list>${parts.map(({ id, name, instruments }) => `<score-part id="${id}"><part-name>${escapeXml(name)}</part-name>${instruments}</score-part>`).join("")}</part-list>${parts.map(({ id, measures }) => `<part id="${id}">${measures}</part>`).join("")}</score-partwise>\n`;
+  if (!compatibility) return xml;
+  // Scale the entire score together, including backups and chord offsets.
+  // Keep full resolution when 480 divisions would move any event.
+  const units = /<(duration|offset|divisions)>(-?\d+)<\/\1>/g;
+  const exact = Array.from(xml.matchAll(units)).every(
+    (m) => Number(m[2]) % 48 === 0
+  );
+  const scaled = exact
+    ? xml.replace(
+        units,
+        (_, tag, value) => `<${tag}>${Number(value) / 48}</${tag}>`
+      )
+    : xml;
+  return scaled
+    .replace(
+      '<score-partwise version="4.0">',
+      '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 2.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="2.0">'
+    )
+    .replaceAll("><", ">\n<");
 }

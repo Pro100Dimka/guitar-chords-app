@@ -85,7 +85,9 @@ jobs:
           APPSTORE_CERTIFICATE_BASE64: ${{ secrets.APPSTORE_CERTIFICATE_BASE64 }}
           APPSTORE_CERTIFICATE_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATE_PASSWORD }}
           APPSTORE_APP_PROFILE_BASE64: ${{ secrets.APPSTORE_APP_PROFILE_BASE64 }}
+          APPSTORE_EXTENSION_PROFILE_BASE64: ${{ secrets.APPSTORE_EXTENSION_PROFILE_BASE64 }}
           PREVIEW_APP_PROFILE_BASE64: ${{ secrets.PREVIEW_APP_PROFILE_BASE64 }}
+          PREVIEW_EXTENSION_PROFILE_BASE64: ${{ secrets.PREVIEW_EXTENSION_PROFILE_BASE64 }}
           DEVICE_PREVIEW: ${{ inputs.device_preview }}
           UPLOAD_TO_APP_STORE: ${{ inputs.upload_to_app_store }}
         run: |
@@ -130,14 +132,24 @@ jobs:
           team = 'UDM787462L'
           preview = os.environ['DEVICE_PREVIEW'] == 'true'
           bundle_id = 'com.freetune.dev' if preview else 'com.freetune'
-          app_info = plistlib.loads((root / 'FreeTune.xcarchive/Products/Applications/freetune.app/Info.plist').read_bytes())
+          app = root / 'FreeTune.xcarchive/Products/Applications/freetune.app'
+          app_info = plistlib.loads((app / 'Info.plist').read_bytes())
           assert app_info['CFBundleIdentifier'] == bundle_id
           assert bool(app_info.get('FreeTuneMetroHost')) == preview
           profiles = {}
-          for bundle, secret in {
-              bundle_id: 'APPSTORE_APP_PROFILE_BASE64',
-          }.items():
-              data = base64.b64decode(os.environ[secret], validate=True)
+          signing_targets = {bundle_id: 'APPSTORE_APP_PROFILE_BASE64'}
+          control = app / 'PlugIns/RecognitionControl.appex'
+          if control.is_dir():
+              control_info = plistlib.loads((control / 'Info.plist').read_bytes())
+              assert control_info['CFBundleIdentifier'] == bundle_id + '.RecognitionControl'
+              signing_targets[control_info['CFBundleIdentifier']] = (
+                  'PREVIEW_EXTENSION_PROFILE_BASE64' if preview else 'APPSTORE_EXTENSION_PROFILE_BASE64'
+              )
+          for bundle, secret in signing_targets.items():
+              encoded_profile = os.environ.get(secret)
+              if not encoded_profile:
+                  raise SystemExit(f'Missing signing secret: {secret}')
+              data = base64.b64decode(encoded_profile, validate=True)
               source = signing / (bundle + '.mobileprovision')
               source.write_bytes(data)
               profile = plistlib.loads(subprocess.check_output(['security', 'cms', '-D', '-i', str(source)]))
@@ -172,7 +184,9 @@ jobs:
           test -s "${ipas[0]}"
           ditto -x -k "${ipas[0]}" "$RUNNER_TEMP/signed-ipa"
           app="$RUNNER_TEMP/signed-ipa/Payload/freetune.app"
-          test ! -e "$app/PlugIns/RecognitionControl.appex"
+          if [ -d "$archive/Products/Applications/freetune.app/PlugIns/RecognitionControl.appex" ]; then
+            test -d "$app/PlugIns/RecognitionControl.appex"
+          fi
           test ! -e "$app/PlugIns/PlaybackBroadcast.appex"
           codesign --verify --deep --strict "$app"
           codesign -dv "$app" 2>&1 | grep -Fx 'TeamIdentifier=UDM787462L'

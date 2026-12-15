@@ -246,10 +246,11 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				00DD1BFF1BD5951E006B06BC /* Bundle React Native code and images */,
 				D40D52C1512B94B6DAD20BC3 /* [CP] Embed Pods Frameworks */,
 				348A70508EADE18A8CBCC369 /* [CP] Copy Pods Resources */,
+				AAC400000000000000000052 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
-			dependencies = ();
+			dependencies = (AAC400000000000000000054, );
 			name = freetune;
 			productName = freetune;
 			productReference = 13B07F961A680F5B00A75B9A /* freetune.app */;
@@ -307,6 +308,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                 AAD500000000000000000005 /* Chord licenses in Resources */,
                 13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				1175EDDC4BD4E922B2B48DC1 /* PrivacyInfo.xcprivacy in Resources */,
+				AAC40000000000000000002F /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -430,6 +432,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                 AAB100000000000000000001 /* PerformanceAudio.swift in Sources */,
                 AAC300000000000000000001 /* SongRecognition.swift in Sources */,
 				AAC400000000000000000028 /* PlaybackCaptureStore.swift in Sources */,
+				AAC40000000000000000002A /* OpenRecognitionIntent.swift in Sources */,
                 AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */,
                 AADE10000000000000000001 /* StemEngine.mm in Sources */,
                 AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */,
@@ -452,7 +455,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
 				CODE_SIGN_ENTITLEMENTS = freetune/freetune.entitlements;
@@ -463,7 +466,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
                 LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime");
                 HEADER_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime/Python.framework/Headers");
@@ -475,7 +478,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                     "-framework", "Python", "-framework", "onnxruntime",
                     "-weak_framework", "CoreML", "-framework", "Accelerate",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
+				FREETUNE_APP_BUNDLE_ID = com.freetune;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FREETUNE_APP_BUNDLE_ID)";
 				PRODUCT_NAME = freetune;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -495,7 +499,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				CODE_SIGN_ENTITLEMENTS = freetune/freetune.entitlements;
 				INFOPLIST_FILE = freetune/Info.plist;
@@ -505,7 +509,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
                 LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
                 FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime");
                 HEADER_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime/Python.framework/Headers");
@@ -517,7 +521,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                     "-framework", "Python", "-framework", "onnxruntime",
                     "-weak_framework", "CoreML", "-framework", "Accelerate",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
+				FREETUNE_APP_BUNDLE_ID = com.freetune;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FREETUNE_APP_BUNDLE_ID)";
 				PRODUCT_NAME = freetune;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -718,7 +723,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PlaybackBroadcast/Info.plist;
@@ -727,7 +732,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				OTHER_LDFLAGS = ("$(inherited)", "-lc++", "-lfreetune_song_fingerprint");
 				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.freetune.PlaybackBroadcast;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -747,7 +752,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = PlaybackBroadcast/Info.plist;
@@ -756,7 +761,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				OTHER_LDFLAGS = ("$(inherited)", "-lc++", "-lfreetune_song_fingerprint");
 				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
-				MARKETING_VERSION = 1.0.3;
+				MARKETING_VERSION = 1.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.freetune.PlaybackBroadcast;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -775,15 +780,15 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecognitionControl/Info.plist;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) RECOGNITION_CONTROL";
+				FREETUNE_APP_BUNDLE_ID = com.freetune;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
-				MARKETING_VERSION = 1.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.freetune.RecognitionControl;
+				MARKETING_VERSION = 1.0.4;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FREETUNE_APP_BUNDLE_ID).RecognitionControl";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -801,15 +806,15 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecognitionControl/Info.plist;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) RECOGNITION_CONTROL";
+				FREETUNE_APP_BUNDLE_ID = com.freetune;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
-				MARKETING_VERSION = 1.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.freetune.RecognitionControl;
+				MARKETING_VERSION = 1.0.4;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FREETUNE_APP_BUNDLE_ID).RecognitionControl";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

@@ -99,7 +99,92 @@ export const TablatureFretboard = memo(function TablatureFretboard({
   const first = highest <= 5 ? 1 : Math.min(lowest, highest - 4);
   const last = Math.max(first + 4, highest);
   const step = boardWidth / (last - first + 1);
-  const frets = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  const fretboardGrid = useMemo(() => {
+    const frets = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    return (
+      <>
+        <Defs>
+          <LinearGradient id="tabNeck" x1="0%" y1="0%" x2="0%" y2="100%">
+            <Stop offset="0" stopColor="#5b3c2b" />
+            <Stop offset="0.65" stopColor="#352218" />
+            <Stop offset="1" stopColor="#4b3223" />
+          </LinearGradient>
+        </Defs>
+        <Rect
+          x={boardLeft - 9}
+          y={4}
+          width={boardWidth + 9}
+          height={72}
+          rx={3}
+          fill="url(#tabNeck)"
+        />
+        {[9, 20, 31, 42, 53, 64, 73].map((y) => (
+          <Line
+            key={y}
+            x1={boardLeft - 8}
+            x2={348}
+            y1={y}
+            y2={y}
+            stroke="#916545"
+            opacity={0.25}
+          />
+        ))}
+        <Line
+          x1={boardLeft}
+          x2={boardLeft}
+          y1={4}
+          y2={76}
+          stroke="#e6d3ae"
+          strokeWidth={first === 1 ? 2.5 : 0.8}
+        />
+        {frets.map((fret, index) => {
+          const x = boardLeft + step * (index + 0.5);
+          const right = x + step / 2;
+          return (
+            <React.Fragment key={fret}>
+              <Line x1={right} x2={right} y1={4} y2={76} stroke="#aeaa93" />
+              {[3, 5, 7, 9, 12, 15, 17, 19, 21, 24].includes(fret) && (
+                <Circle cx={x} cy={40.5} r={1.9} fill="#c5b793" />
+              )}
+              <SvgText
+                x={x}
+                y={88}
+                fill={playPanel.highlight}
+                fontSize={9}
+                textAnchor="middle"
+              >
+                {fret}
+              </SvgText>
+            </React.Fragment>
+          );
+        })}
+        {tuning.map((pitch, string) => {
+          const y = stringY(string);
+          return (
+            <React.Fragment key={string}>
+              <SvgText
+                x={11}
+                y={y + 3}
+                fill={playPanel.highlight}
+                fontSize={9}
+                textAnchor="middle"
+              >
+                {noteNames[pitch % 12]}
+              </SvgText>
+              <Line
+                x1={boardLeft - 9}
+                x2={348}
+                y1={y}
+                y2={y}
+                stroke="#d5c7a5"
+                strokeWidth={0.5 + (5 - string) * 0.17}
+              />
+            </React.Fragment>
+          );
+        })}
+      </>
+    );
+  }, [first, last, step, tuning]);
   const description = active
     ? `${t("TabString")} ${6 - active.string} · ${t("TabFret")} ${active.fret}`
     : undefined;
@@ -139,85 +224,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
             .join("; ")}
         >
           <Svg width="100%" height={91} viewBox="0 0 352 91">
-            <Defs>
-              <LinearGradient id="tabNeck" x1="0%" y1="0%" x2="0%" y2="100%">
-                <Stop offset="0" stopColor="#5b3c2b" />
-                <Stop offset="0.65" stopColor="#352218" />
-                <Stop offset="1" stopColor="#4b3223" />
-              </LinearGradient>
-            </Defs>
-            <Rect
-              x={boardLeft - 9}
-              y={4}
-              width={boardWidth + 9}
-              height={72}
-              rx={3}
-              fill="url(#tabNeck)"
-            />
-            {[9, 20, 31, 42, 53, 64, 73].map((y) => (
-              <Line
-                key={y}
-                x1={boardLeft - 8}
-                x2={348}
-                y1={y}
-                y2={y}
-                stroke="#916545"
-                opacity={0.25}
-              />
-            ))}
-            <Line
-              x1={boardLeft}
-              x2={boardLeft}
-              y1={4}
-              y2={76}
-              stroke="#e6d3ae"
-              strokeWidth={first === 1 ? 2.5 : 0.8}
-            />
-            {frets.map((fret, index) => {
-              const x = boardLeft + step * (index + 0.5);
-              const right = x + step / 2;
-              return (
-                <React.Fragment key={fret}>
-                  <Line x1={right} x2={right} y1={4} y2={76} stroke="#aeaa93" />
-                  {[3, 5, 7, 9, 12, 15, 17, 19, 21, 24].includes(fret) && (
-                    <Circle cx={x} cy={40.5} r={1.9} fill="#c5b793" />
-                  )}
-                  <SvgText
-                    x={x}
-                    y={88}
-                    fill={playPanel.highlight}
-                    fontSize={9}
-                    textAnchor="middle"
-                  >
-                    {fret}
-                  </SvgText>
-                </React.Fragment>
-              );
-            })}
-            {tuning.map((pitch, string) => {
-              const y = stringY(string);
-              return (
-                <React.Fragment key={string}>
-                  <SvgText
-                    x={11}
-                    y={y + 3}
-                    fill={playPanel.highlight}
-                    fontSize={9}
-                    textAnchor="middle"
-                  >
-                    {noteNames[pitch % 12]}
-                  </SvgText>
-                  <Line
-                    x1={boardLeft - 9}
-                    x2={348}
-                    y1={y}
-                    y2={y}
-                    stroke="#d5c7a5"
-                    strokeWidth={0.5 + (5 - string) * 0.17}
-                  />
-                </React.Fragment>
-              );
-            })}
+            {fretboardGrid}
             {notes.map(({ string, fret }) => {
               const x =
                 fret === 0

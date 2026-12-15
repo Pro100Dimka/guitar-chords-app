@@ -125,8 +125,8 @@ test("simultaneous score exports use independent temporary files", async () => {
   jest.mocked(FileSystem.unlink).mockResolvedValue(undefined);
   jest.mocked(saveDocuments).mockResolvedValue([
     {
-      uri: "content://scores/export.musicxml",
-      name: "Same title.musicxml",
+      uri: "content://scores/export.xml",
+      name: "Same title.xml",
       error: null
     }
   ]);
@@ -139,15 +139,19 @@ test("simultaneous score exports use independent temporary files", async () => {
       .mocked(FileSystem.writeFile)
       .mock.calls.map(([path]) => path);
     expect(new Set(paths).size).toBe(2);
+    for (const [, xml] of jest.mocked(FileSystem.writeFile).mock.calls) {
+      expect(xml).toContain('<score-partwise version="2.0">');
+      expect(xml).toContain("<midi-channel>1</midi-channel>");
+      expect(xml).toContain("<midi-program>26</midi-program>");
+      expect(xml).toContain("<sign>TAB</sign>");
+    }
     expect(
       jest.mocked(FileSystem.unlink).mock.calls.map(([path]) => path)
     ).toEqual(expect.arrayContaining(paths));
-    expect(paths.every((path) => path.endsWith("/Same title.musicxml"))).toBe(
-      true
-    );
+    expect(paths.every((path) => path.endsWith("/Same title.xml"))).toBe(true);
     expect(
       jest.mocked(saveDocuments).mock.calls.map(([options]) => options.fileName)
-    ).toEqual(["Same title.musicxml", "Same title.musicxml"]);
+    ).toEqual(["Same title.xml", "Same title.xml"]);
   } finally {
     now.mockRestore();
   }
@@ -312,4 +316,30 @@ test("PDF preserves binary page payload and points xref at real objects", async 
     expect(text.slice(Number(match[1]))).toMatch(
       new RegExp(`^${index + 1} 0 obj`)
     );
+});
+
+test("GP6 export keeps overlapping strings playable within four voices", () => {
+  const tab = emptyTablature(90);
+  tab.notes = Array.from({ length: 6 }, (_, string) => ({
+    string,
+    fret: 0,
+    tick: string,
+    duration: 24
+  }));
+  const xml = tablatureMusicXml(tab, "Test", true, true);
+  expect(xml).not.toMatch(/<voice>[5-9]<\/voice>/);
+  expect(xml).toContain("<midi-channel>1</midi-channel>");
+  expect(xml).toContain("<midi-program>26</midi-program>");
+  expect(xml).toContain("<volume>85</volume>");
+  const notes = xml
+    .match(/<note>[\s\S]*?<\/note>/g)!
+    .filter((n) => n.includes("<pitch>"));
+  expect(notes.filter((n) => !n.includes('<tie type="stop"/>'))).toHaveLength(
+    6
+  );
+  for (const note of notes) {
+    expect(note).toContain('<instrument id="P1-I1"/>');
+    expect(note).toContain("<type>");
+    expect(note).toContain("<fret>0</fret>");
+  }
 });

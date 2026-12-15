@@ -93,7 +93,11 @@ const now = () => clock.performance.now();
 // Native sample caches hold 32 keys. Leave space for the six live strings.
 const WINDOW_KEYS = 12;
 const STARTUP_LOOKAHEAD_MS = 120;
-const SCORE_LOOKAHEAD_MS = 120;
+const SCORE_LOOKAHEAD_MS = 240;
+const PRELOAD_LOOKAHEAD_MS = 1000;
+// Both native mixers accept note gates of up to 250 ms, independently
+// of the rolling lookahead for the attack.
+const MAX_NATIVE_GATE_MS = 250;
 const MAX_QUEUED_NOTES = 128;
 let scoreSessionId = 0;
 const HISTORY_LIMIT = 50;
@@ -174,6 +178,7 @@ export class TablatureTransport {
   private recordStart: number | undefined;
   private cursor = 0;
   private consumedTick = -1;
+  private waitingForSamples = false;
   private ready = new Set<string>();
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
@@ -312,7 +317,7 @@ export class TablatureTransport {
     return Math.max(1, Math.min(25, Math.ceil(this.timeAt(tick) - now())));
   }
   private currentPosition() {
-    return this.state.status === "playing"
+    return this.state.status === "playing" && !this.waitingForSamples
       ? this.scoreTick(this.performedAt(now()))
       : this.position;
   }
@@ -372,6 +377,7 @@ export class TablatureTransport {
   private cancel() {
     this.cancelPlayPress();
     this.generation++;
+    this.waitingForSamples = false;
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
     this.controller?.abort();
@@ -484,7 +490,7 @@ export class TablatureTransport {
         const end = this.shortScoreGate(index, boundary);
         if (end === undefined) break;
         const release = this.timeAt(end);
-        if (release <= time || release - attack > SCORE_LOOKAHEAD_MS) break;
+        if (release <= time || release - attack > MAX_NATIVE_GATE_MS) break;
         const key = this.keyFor(note);
         if (!this.ready.has(key)) break;
         events.push({
@@ -680,6 +686,11 @@ export class TablatureTransport {
   };
   private rebasePlayback(patch: Partial<Snapshot>) {
     this.cancelPlayPress();
+    if (this.waitingForSamples) {
+      this.update(patch);
+      void this.begin(this.position, false, true);
+      return;
+    }
     if (["countingIn", "preparing"].includes(this.state.status)) this.pause();
     if (this.state.status === "playing") {
       // Keep already sounding voices alive; only their musical release time
@@ -959,7 +970,8 @@ export class TablatureTransport {
       signal,
       physicalScoreString(note.string),
       tabNoteExpression(note, bpm),
-      immediate
+      immediate,
+      true
     );
   }
   private cancelPlayPress() {
@@ -976,7 +988,7 @@ export class TablatureTransport {
       ? this.noteOffset(position)
       : this.startCursor(position);
     const opening = this.window(
-      position + STARTUP_LOOKAHEAD_MS * this.rate(),
+      position + PRELOAD_LOOKAHEAD_MS * this.rate(),
       position,
       cursor
     );
@@ -1030,8 +1042,11 @@ export class TablatureTransport {
       return Promise.resolve();
     // With no new attacks, expiring held notes only free cache entries. They
     // cannot require a new sample. Refill once the score cursor advances.
+    const openingMs = performanceAudio.scoreSchedulingSupported
+      ? SCORE_LOOKAHEAD_MS
+      : STARTUP_LOOKAHEAD_MS;
     const desired = this.window(
-      startup ? this.position + STARTUP_LOOKAHEAD_MS * this.rate() : undefined
+      startup ? this.position + openingMs * this.rate() : undefined
     );
     this.ready.forEach((key) => {
       if (!desired.has(key)) this.ready.delete(key);
@@ -1228,17 +1243,28 @@ export class TablatureTransport {
     };
     // Send the opening chord and its first release deadlines before React can
     // spend a frame laying out the playing controls or the first visible staff.
-    this.update({ status: "playing", countIn: null }, () => {
+    const soundOpening = () => {
       const at = this.currentPosition();
       if (!this.restoreHeld(at, position)) return;
       const boundary = this.nextScoreBoundary();
       if (this.soundUntil(at, boundary) && at < boundary)
         this.clickUntil(at, boundary);
-    });
+    };
+    if (this.waitingForSamples) {
+      this.waitingForSamples = false;
+      soundOpening();
+    } else {
+      this.update({ status: "playing", countIn: null }, soundOpening);
+    }
     // Indexing and warming the rest of the score can follow the control update.
-    if (this.state.status === "playing") this.advance();
+    if (this.state.status === "playing" && !this.waitingForSamples)
+      this.advance();
   }
-  private begin = async (position: number, countIn = false) => {
+  private begin = async (
+    position: number,
+    countIn = false,
+    continuePlayback = false
+  ) => {
     const pressed = this.pressController;
     this.pressController = undefined;
     this.cancel();
@@ -1249,12 +1275,18 @@ export class TablatureTransport {
     // Fractional attacks can be less than one tick apart.
     this.cursor = this.startCursor(position);
     this.ready.clear();
-    this.update({
-      status: "preparing",
-      tick: roundTabTick(position),
-      error: null,
-      countIn: null
-    });
+    if (continuePlayback) {
+      // Keep the document mounted in playback mode while the clock waits.
+      this.waitingForSamples = true;
+      this.update({ tick: roundTabTick(position) });
+    } else {
+      this.update({
+        status: "preparing",
+        tick: roundTabTick(position),
+        error: null,
+        countIn: null
+      });
+    }
     try {
       await this.prepare(controller.signal, generation, true);
       if (
@@ -1365,7 +1397,7 @@ export class TablatureTransport {
         )
       ) {
         if (sounded.length) this.showNotes(sounded);
-        void this.begin(first.tick);
+        void this.begin(first.tick, false, true);
         return false;
       }
       try {
@@ -1419,7 +1451,12 @@ export class TablatureTransport {
     return start;
   }
   private advance = () => {
-    if (!this.active || this.state.status !== "playing") return;
+    if (
+      !this.active ||
+      this.state.status !== "playing" ||
+      this.waitingForSamples
+    )
+      return;
     const bounds = this.bounds();
     let position = this.currentPosition();
     const repeat = this.nextRepeat(bounds);

@@ -5,6 +5,7 @@ import sys
 import ctypes as ct
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import numpy as np
 from score import decode_score, PPQ
@@ -57,10 +58,8 @@ def tablature(score):
     return parts[0]
 
 
-def resample(x, source, target):
-    """Windowed sinc, stereo and absolute sample zero preserved."""
-    if source == target:
-        return x
+@lru_cache(maxsize=2)
+def _filters(source, target):
     cutoff = .97*min(1., target/source)
     radius = int(np.ceil(16/cutoff))
     taps = np.arange(1-radius, radius+1)
@@ -68,7 +67,26 @@ def resample(x, source, target):
     window = np.i0(9*np.sqrt(np.maximum(0., 1-(distance/radius)**2)))
     bank = np.sinc(cutoff*distance)*window
     bank = (bank / bank.sum(axis=1, keepdims=True)).astype('f')
+    bank.flags.writeable = False
+    return radius, bank
+
+
+def resample(x, source, target, lib=None):
+    """Windowed sinc, stereo and absolute sample zero preserved."""
+    if source == target:
+        return x
+    radius, bank = _filters(source, target)
     out = np.empty(((len(x)*target+source-1)//source, 2), 'f')
+    if (lib is not None and source == 44100 and target == 16000
+            and 92 <= len(x) <= 900*source and x.shape == (len(x), 2)
+            and x.dtype == np.float32 and x.flags.c_contiguous and x.flags.aligned
+            and bank.shape == (1025, 92) and bank.flags.c_contiguous):
+        fn = lib.stems_resample_16k
+        fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t]
+        fn.restype = ct.c_size_t
+        if fn(x.ctypes.data, len(x), bank.ctypes.data, out.ctypes.data, len(out)) != len(out):
+            raise ValueError("Incomplete native resampling")
+        return out
     common = math.gcd(source, target)
     step, period = source//common, target//common
     # A rational resampling phase repeats every period output samples.
@@ -84,7 +102,7 @@ def resample(x, source, target):
         region = x[max(0,start):min(len(x),end)]
         if start < 0 or end > len(x):
             region = np.pad(region, ((max(0,-start), max(0,end-len(x))), (0,0)), 'reflect')
-        windows = np.lib.stride_tricks.sliding_window_view(region, len(taps), axis=0)
+        windows = np.lib.stride_tricks.sliding_window_view(region, bank.shape[1], axis=0)
         if count == len(block):
             np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
         else:
@@ -127,10 +145,13 @@ def beat_windows(features, block, predict, beat, downbeat):
     return logits
 
 
-def _predictions(x, stride, model, source, buffers):
-    """One input writer and one inference at a time. Yield outputs in order."""
+def _predictions(x, stride, model, sources, buffers, workers=1):
+    """Share the network, never input or output tensors. Commit in time order."""
+    from collections import deque
+
     def predict(i, slot):
         block = x[i:i+N]
+        source = sources[slot]
         source[:, :len(block)] = block.T
         source[:, len(block):] = 0
         if len(buffers) == 1:
@@ -146,26 +167,76 @@ def _predictions(x, stride, model, source, buffers):
                 break
         return
 
-    # The consumer finishes synthesis and writing before the generator
-    # resumes. Only then can that slot be reused two windows later.
-    with ThreadPoolExecutor(1) as worker:
-        pending = worker.submit(predict, 0, 0)
-        for j, i in enumerate(range(0, len(x), stride)):
-            pending.result()
-            last = i+N >= len(x)
-            if not last:
-                pending = worker.submit(predict, i+stride, (j+1) % 2)
-            yield i, buffers[j % 2]
-            if last:
+    # Reuse each slot only when the consumer has finished overlap-add.
+    # Drain all in-flight runs before the host closes its session, even
+    # when rendering fails, the user cancels, or a later window fails.
+    pending = deque()
+    limit = len(buffers)
+    next_start = 0
+    with ThreadPoolExecutor(workers) as pool:
+        for slot in range(limit):
+            if next_start is None:
                 break
+            pending.append((next_start, slot, pool.submit(predict, next_start, slot)))
+            next_start = next_start+stride if next_start+N < len(x) else None
+        while pending:
+            i, slot, job = pending.popleft()
+            job.result()
+            yield i, buffers[slot]
+            if next_start is None:
+                continue
+            if workers > 1 and limit > 1 and not model.canContinueParallel():
+                limit = 1
+            if len(pending) < limit:
+                pending.append((next_start, slot, pool.submit(predict, next_start, slot)))
+                next_start = next_start+stride if next_start+N < len(x) else None
 
 
-def recognize(folder, rate, model):
+def _outputs(folder, suffix=''):
+    wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
+    spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
+    return wave, spectrum
+
+
+def _decode_prefix(folder, stride, model, lib):
+    """Overlap full native-rate windows with Android MediaCodec. No EOF padding here."""
+    model.progress("HTDemucs during decode")
+    model.start()
+    pcm = folder/'mix.f32'
+    source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
+    wave, spectrum = _outputs(folder)
+    ready = []
+    # At most four synthesized blocks (~63 MiB), never a second ORT session.
+    with ThreadPoolExecutor(2) as pool:
+        for i in range(0, 4*stride, stride):
+            if not model.decoding() or pcm.stat().st_size < (i+N)*8:
+                break
+            source[:] = np.memmap(pcm, 'f', 'r', offset=i*8, shape=(N, 2)).T
+            model.predict()
+            add_spectrum(wave, spectrum, pool, lib)
+            ready.append(wave.copy())
+            model.progress(f"Decoded prefix: {i+N}")
+    model.awaitDecoded()
+    return ready
+
+
+def mono(x):
+    """Downmix stereo for analysis, retaining the louder side in anti-phase."""
+    avg = np.add(x[:, 0], x[:, 1])
+    avg *= .5
+    power = np.mean(x**2, axis=0)
+    return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
+
+
+def recognize(folder, rate, model, streaming=False):
     folder = Path(folder)
-    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
-    mix = resample(original, rate, RATE)
     lib = library()
     stride = lib.stems_stride()
+    if streaming and rate != RATE:
+        raise ValueError("Streaming requires native sample rate")
+    ready = _decode_prefix(folder, stride, model, lib) if streaming else []
+    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
+    mix = resample(original, rate, RATE)
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
     # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.
@@ -176,21 +247,36 @@ def recognize(folder, rate, model):
         nonlocal beat_job
         model.progress("HTDemucs")
         try:
-            model.start()
+            if not streaming:
+                model.start()
             model.completed(1., total)
+            offset = len(ready) * stride
+            for j in range(len(ready)):
+                yield j*stride, ready.pop(0)
+                model.completed(2.+j, total)
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
-            def outputs(suffix):
-                wave = np.memmap(folder/('wave'+suffix), 'f', 'r+').reshape(1, 6, 2, N)
-                spectrum = np.memmap(folder/('spectrum'+suffix), 'f', 'r+').reshape(12, 2, 2049, 340)
-                return wave, spectrum
-
-            buffers = [outputs('')]
-            if windows > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
-                buffers.append(outputs('1'))
+            remaining = windows - offset//stride
+            sources, buffers = [source], [_outputs(folder)]
+            workers = 1
+            if remaining > 1 and (sys.platform == 'ios' or hasattr(sys, 'getandroidapilevel')):
+                workers = min(remaining, model.parallelWindows())
+                for slot in range(1, max(2, workers)):
+                    if not model.reserveSlot():
+                        break
+                    if sys.platform == 'ios':
+                        src, outputs = model.slotBuffers(slot)
+                    else:
+                        src = np.memmap(folder/f'input{slot}', 'f', 'r+').reshape(2, N)
+                        outputs = _outputs(folder, str(slot))
+                    sources.append(src)
+                    buffers.append(outputs)
+                workers = min(workers, len(buffers))
             from contextlib import closing
             with ThreadPoolExecutor(2) as pool:
-                with closing(_predictions(x, stride, model, source, buffers)) as predictions:
+                tail = x[offset:] if remaining else x[:0]
+                with closing(_predictions(tail, stride, model, sources, buffers, workers)) as predictions:
                     for i, (wave, spectrum) in predictions:
+                        i += offset
                         add_spectrum(wave, spectrum, pool, lib)
                         yield i, wave
                         model.completed(2.+i//stride, total)
@@ -202,17 +288,15 @@ def recognize(folder, rate, model):
         beat_job = worker.submit(detect_beats)
         model.progress("Cleaning and splitting guitars")
 
-    def mono(x):
-        avg = x.mean(axis=1)
-        power = np.mean(x**2, axis=0)
-        return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
-
     def optional(name):
         path = folder/name
-        return mono(resample(read_stem(path), RATE, 16000)) if path.exists() else None
+        return mono(resample(read_stem(path), RATE, 16000, lib)) if path.exists() else None
+
+    def rhythm_stems():
+        return optional("Ударные.wav"), optional("Бас.wav")
 
     def detect_beats():
-        rhythm = mono(resample(original, rate, 16000))
+        rhythm = mono(resample(original, rate, 16000, lib))
         if hasattr(sys, "getandroidapilevel"):
             features = observe(lib, rhythm, 2)
             try:
@@ -226,24 +310,36 @@ def recognize(folder, rate, model):
 
     beat_job = None
     with ThreadPoolExecutor(1) as worker:
-        export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        from cleanup import mobile_workers
+        # Only parallelize independent FFT blocks once the separator is closed.
+        # Keep room for the concurrent beat detector and apply results in order.
+        width = model.cleanupWorkers() if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else 1
+        token = mobile_workers.set(width)
+        try:
+            export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        finally:
+            mobile_workers.reset(token)
         model.completed(windows+3., total)
         paths = sorted(folder.glob("Гитар*.wav"))
         model.progress(f"Guitar parts: {len(paths)}")
         if not paths:
             raise ValueError("No guitar detected")
         model.progress("Basic Pitch")
-        stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
+        stereo = [resample(read_stem(p), RATE, 16000, lib) for p in paths]
         guitars = [mono(x) for x in stereo]
+        # Reuse the beat worker after its model exits. Only one full-rate
+        # stem is decoded at once, and constrained devices stay sequential.
+        backing = worker.submit(rhythm_stems) if width > 1 else None
         frames = []
         for x in guitars:
             frames.append(observe(lib, x, True))
             model.completed(windows+3+len(frames)/len(guitars), total)
         model.progress("Waiting for Beat This")
         rhythm, beats = beat_job.result()
+        drums, bass = backing.result() if backing is not None else rhythm_stems()
         model.completed(windows+5., total)
     model.progress("Decoding score")
-    score = decode_score(rhythm, optional("Ударные.wav"), optional("Бас.wav"),
+    score = decode_score(rhythm, drums, bass,
                          guitars, beats, frames, stereo_parts=stereo)
     tab = tablature(score)
     if not tab:

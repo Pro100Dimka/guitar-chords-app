@@ -2491,7 +2491,7 @@ test("range context actions copy, cut and paste all selected pitches with pauses
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
 });
 
-test("clock updates inside a column move the playhead without rebuilding the string targets", async () => {
+test("clock updates within and between columns move the playhead without rebuilding the string targets", async () => {
   let position = 0;
   const listeners = new Set<() => void>();
   const positionSource = {
@@ -2535,7 +2535,7 @@ test("clock updates inside a column move the playhead without rebuilding the str
   await advance(24);
   expect(left()).toBeGreaterThan(approaching);
   expect(left() - approaching).toBeLessThan(2);
-  expect(rowStyle()).not.toBe(row);
+  expect(rowStyle()).toBe(row);
 });
 
 test("the playback cursor covers equal distances in equal time around uneven notes", async () => {

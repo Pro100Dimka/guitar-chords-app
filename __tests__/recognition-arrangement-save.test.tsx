@@ -62,7 +62,7 @@ jest.mock("@react-navigation/native", () => ({
 }));
 
 let mockParams: {
-  mode?: "mic";
+  mode?: "mic" | "auto";
   autoStart?: boolean;
   requestId?: string;
   draft?: FormValues;
@@ -308,49 +308,56 @@ beforeEach(() => {
   });
 });
 
-test("a recognized recording opens the generated chord and tab draft without a chart lookup", async () => {
-  mockParams = { mode: "mic", autoStart: true, requestId: "online-audio" };
-  const endpoint = "http://localhost:8081/__freetune_chords/online-audio";
-  const tablature = {
-    ...emptyTablature(92),
-    notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
-  };
-  jest.mocked(devOnlineSongEndpoint).mockResolvedValue(endpoint);
-  jest.mocked(analyzeDevOnlineSong).mockResolvedValueOnce({
-    title: "Track",
-    artist: "Artist",
-    duration: 4,
-    tempo: 92,
-    segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
-    tablature
-  });
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  expect(analyzeDevOnlineSong).toHaveBeenCalledWith(
-    endpoint,
-    expect.objectContaining({ title: "Track", artist: "Artist" }),
-    expect.any(Function),
-    expect.any(AbortSignal)
-  );
-  expect(lookupSongContent).not.toHaveBeenCalled();
-  const edit = screen!.root.find(
-    (node) =>
-      node.props.accessibilityLabel === "AddSongEditResult" &&
-      typeof node.props.onPress === "function"
-  );
-  await act(async () => edit.props.onPress());
-  expect(mockNavigation.navigate).toHaveBeenCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({
-        content: expect.stringContaining("Am"),
-        tablature,
-        tempo: 92
+test.each(["mic", "auto"] as const)(
+  "recognition in %s mode opens the analyzed recording without a chart lookup",
+  async (mode) => {
+    mockParams = { mode, autoStart: true, requestId: "online-audio" };
+    const endpoint = "http://localhost:8081/__freetune_chords/online-audio";
+    const tablature = {
+      ...emptyTablature(92),
+      notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
+    };
+    jest.mocked(devOnlineSongEndpoint).mockResolvedValue(endpoint);
+    jest.mocked(analyzeDevOnlineSong).mockResolvedValueOnce({
+      title: "Track",
+      artist: "Artist",
+      duration: 4,
+      tempo: 92,
+      segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
+      tablature
+    });
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    expect(analyzeDevOnlineSong).toHaveBeenCalledWith(
+      endpoint,
+      expect.objectContaining({ title: "Track", artist: "Artist" }),
+      expect.any(Function),
+      expect.any(AbortSignal)
+    );
+    expect(lookupSongContent).not.toHaveBeenCalled();
+    if (mode === "mic") {
+      const edit = screen!.root.find(
+        (node) =>
+          node.props.accessibilityLabel === "AddSongEditResult" &&
+          typeof node.props.onPress === "function"
+      );
+      await act(async () => edit.props.onPress());
+    }
+    const openDraft =
+      mode === "auto" ? mockNavigation.replace : mockNavigation.navigate;
+    expect(openDraft).toHaveBeenCalledWith(
+      "createSong",
+      expect.objectContaining({
+        draft: expect.objectContaining({
+          content: expect.stringContaining("Am"),
+          tablature,
+          tempo: 92
+        })
       })
-    })
-  );
-});
+    );
+  }
+);
 
 afterEach(async () => {
   expect(globalThis.fetch).not.toHaveBeenCalled();

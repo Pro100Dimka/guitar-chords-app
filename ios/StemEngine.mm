@@ -1,11 +1,15 @@
 #include <Python.h>
 #include <onnxruntime/onnxruntime_cxx_api.h>
 #include <mutex>
+#include <algorithm>
+#include <os/proc.h>
 #include "StemEngine.h"
 
 extern "C" {
 void *stems_new();
 size_t stems_stride();
+int32_t stems_capacity(int32_t, int32_t, int32_t, int32_t);
+size_t stems_resample_16k(const float *, size_t, const float *, float *, size_t);
 void stems_add_spectrum(const float *, float *);
 size_t stems_render(void *, const float *, const float *, size_t, uint8_t, float *);
 uint32_t stems_active(const void *);
@@ -29,13 +33,32 @@ struct Host {
 int update(Host *host, int percent) { return host->progress(percent); }
 void release(Host *host) { host->session = Ort::Session(nullptr); }
 
+// Only resource measurement is platform-specific. Policy lives in core.rs.
+int capacity(int mode) {
+    @autoreleasepool {
+        NSProcessInfo *info = NSProcessInfo.processInfo;
+        auto thermal = info.thermalState;
+        bool limited = info.lowPowerModeEnabled || thermal >= NSProcessInfoThermalStateSerious;
+        int pressure = limited ? 2 : (thermal == NSProcessInfoThermalStateNominal ? 0 : 1);
+        return stems_capacity(mode, static_cast<int>(info.activeProcessorCount),
+                              static_cast<int>(os_proc_available_memory() / (1024 * 1024)), pressure);
+    }
+}
+
 int openModel(Host *host) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "FreeTune");
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(3).SetInterOpNumThreads(1);
-        options.DisableCpuMemArena().DisableMemPattern();
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        int threads = capacity(0);
+        options.SetIntraOpNumThreads(threads).SetInterOpNumThreads(1);
+        if (capacity(3)) {
+            options.EnableCpuMemArena().DisableMemPattern();
+        } else {
+            options.DisableCpuMemArena().EnableMemPattern();
+        }
+        bool spin = threads >= 4 && capacity(4);
+        options.AddConfigEntry("session.intra_op.allow_spinning", spin ? "1" : "0");
+        if (spin) options.AddConfigEntry("session.force_spinning_stop", "1");
         NSString *path = [NSBundle.mainBundle pathForResource:@"htdemucs" ofType:@"onnx"];
         if (!path) return 0;
         host->session = Ort::Session(env, path.fileSystemRepresentation, options);
@@ -121,12 +144,14 @@ NSString *FTAnalyzeStems(NSString *folder, int rate, BOOL (^progress)(int)) {
         if (addr && table) PyDict_SetItemString(table, key, addr);
         Py_XDECREF(addr);
     };
+    bind("capacity", capacity);
     bind("open", openModel);
     bind("run", predict);
     bind("release", release);
     bind("update", update);
 #define FT_BIND(fn) bind(#fn, fn)
     FT_BIND(stems_new); FT_BIND(stems_stride); FT_BIND(stems_add_spectrum);
+    FT_BIND(stems_resample_16k);
     FT_BIND(stems_render); FT_BIND(stems_active); FT_BIND(stems_free);
     FT_BIND(stem_features); FT_BIND(guitars_new); FT_BIND(guitars_scan);
     FT_BIND(guitars_count); FT_BIND(guitars_axes); FT_BIND(guitars_profiles);
