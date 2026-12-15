@@ -71,6 +71,33 @@ class TestScore(unittest.TestCase):
         self.assertAlmostEqual(result[1]["end"],1.2)
         self.assertEqual(len(setup["tuning"]),6)
 
+    def test_pick_after_precursor_and_ringing_repeat(self):
+        t = np.arange(16000)/16000
+        frames = np.zeros((100, 177))
+        frames[:, 0] = np.arange(100)*.01
+        frames[20:90, 57-20] = .82
+        frames[[16, 20, 60], 57+68] = [.55, .92, .86]
+        tone = np.sin(2*np.pi*220*t)
+        x = tone*(t >= .2)
+        self.assertEqual([e["frame"] for e in candidates(x, frames)], [20])
+        # The fundamental stays constant while a fresh pick excites
+        # both the second and third partials.
+        x += .55*(t >= .6)*(np.sin(2*np.pi*440*t)+np.sin(2*np.pi*660*t))
+        for volume in (1., .003):
+            self.assertEqual([e["frame"] for e in candidates(volume*x, frames)], [20, 60])
+
+    def test_ringing_octave_in_picking_pattern(self):
+        from fretboard import verify_attacks
+
+        t = np.arange(32000)/16000
+        events = [dict(start=i*.25, midi=69, onset=.9, rise=.6, gain=4.)
+                  for i in range(1, 6)]
+        events.insert(3, dict(start=.75, midi=57, onset=.78, rise=.2, gain=2.))
+        x = np.sin(2*np.pi*440*t)*(t >= .75)
+        self.assertEqual(len(verify_attacks(x, events)), 5)
+        x += .65*np.sin(2*np.pi*220*t)*(t >= .75)
+        self.assertEqual(len(verify_attacks(x, events)), 6)
+
     def test_polyphony(self):
         frames = np.zeros((100,177))
         frames[:,0] = np.arange(100)*.01

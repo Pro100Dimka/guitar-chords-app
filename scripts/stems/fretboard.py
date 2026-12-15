@@ -19,6 +19,10 @@ def candidates(audio, frames):
     recent = {}
     for index, pitch in zip(rows.tolist(), pitches.tolist()):
         i, k = index+1, pitch+13
+        # Keep the crest of an onset, before testing pitch support. A
+        # shallow precursor can otherwise lock out the real pick.
+        if attacks[i, k] < attacks[i:i+6, k].max():
+            continue
         ridge = notes[i:i+7, k]
         if len(ridge) < 3 or ridge.max() < .37 or np.count_nonzero(ridge > .29) < 3:
             continue
@@ -42,11 +46,13 @@ def candidates(audio, frames):
         basis = np.hanning(size)*np.exp(-2j*np.pi*freq*np.arange(size)/RATE)
         old, new = abs(block.reshape(2, size) @ basis)
         gain = float(new/(old+1e-7))
-        if midi in recent:
-            dt = start-recent[midi]
-            if dt < .068 or (rise < .17 and gain < 1.35) or (dt < .15 and onset < .52):
-                continue
-        if gain < 1.1 and (rise < .18 or onset < .55):
+        dt = start-recent.get(midi, -float("inf"))
+        if dt < .068 or (dt < .15 and onset < .52):
+            continue
+        uncertain = ((midi in recent and rise < .17 and gain < 1.35)
+                     or (gain < 1.1 and (rise < .18 or onset < .55)))
+        if uncertain and not (dt >= .15 and onset >= .7 and level >= .65 and
+                              rearticulated(audio, midi, start)):
             continue
         strength = .53*level+.34*onset+.13*min(1., gain/2)
         if strength < .455 or (level < .45 and onset < .48):
@@ -54,7 +60,7 @@ def candidates(audio, frames):
         recent[midi] = start
         events.append(dict(start=start, midi=midi, strength=strength, frame=i,
                            onset=onset, level=level, rise=rise, gain=gain))
-    return recurring_picks(audio, frames, events)
+    return verify_attacks(audio, recurring_picks(audio, frames, events))
 
 
 def group(events, width=.039):
@@ -150,6 +156,57 @@ def recurring_picks(audio, frames, events):
     return result
 
 
+def rearticulated(audio, midi, start):
+    pos = round(start*RATE)
+    segment = audio[pos:pos+1600]
+    if len(segment) != 1600:
+        return False
+    peak = abs(np.fft.rfft(segment*np.hanning(1600))).max()
+    return peak > 0 and np.count_nonzero(partials(audio, midi, start) > .14*peak) >= 2
+
+
+def verify_attacks(audio, events):
+    """Check competing strings and re-plucks against growing partials."""
+    batches = group(events)
+    result = []
+    for i, batch in enumerate(batches):
+        near = batches[max(0, i-6):i+7]
+        sparse = len(near) >= 5 and sum(len(g) == 1 for g in near) >= len(near)/2
+        lead = max(batch, key=lambda e: e["rise"] + .5*e["onset"])
+        for e in batch:
+            if e.get("recovered"):
+                result.append(e)
+                continue
+            competing = len(batch) > 1 and lead is not e
+            weak = e["gain"] < 1.1 and e["rise"] < .28
+            if weak or competing:
+                growth = partials(audio, e["midi"], e["start"])
+                # A low note's even partials can all come from its octave.
+                # Discount bins within one analysis lobe of a stronger pick.
+                if competing:
+                    f = 440*2**((e["midi"]-69)/12)
+                    other = 440*2**((lead["midi"]-69)/12)
+                    hz = np.arange(1, 6)*f
+                    shared = abs(hz-other*np.maximum(1, np.rint(hz/other))) < 16
+                    growth[shared] = 0
+                    if sparse and e["rise"] < .29 and lead["rise"] > e["rise"]+.12:
+                        primary = partials(audio, lead["midi"], lead["start"]).sum()
+                        if growth.sum() < .35*primary:
+                            continue
+                if weak and e["onset"] >= .62:
+                    # Resolve disagreement with the short fundamental window
+                    # only with independent acoustic support.
+                    pos = round(e["start"]*RATE)
+                    segment = audio[pos:pos+1600]
+                    if len(segment) == 1600:
+                        peak = abs(np.fft.rfft(segment*np.hanning(1600))).max()
+                        if peak > 0 and (growth[0] > .45*peak or
+                                         np.count_nonzero(growth > .18*peak) >= 2):
+                            e["partialAttack"] = True
+            result.append(e)
+    return result
+
+
 def tuning_options(events):
     # Capo and a raised tuning can be acoustically equivalent. Keep runners-up.
     if not events:
@@ -236,7 +293,8 @@ def solve(events, frames, setup):
             harmonic = any(abs(event["midi"]-other["midi"]) in (12, 19, 24, 28, 31)
                            and other["level"] > event["level"]+.18 for other in batch)
             confidence = event["strength"]-(.36 if harmonic else 0)
-            if event["gain"] < 1.1 and event["rise"] < .28 and not event.get("recovered"):
+            if (event["gain"] < 1.1 and event["rise"] < .28 and
+                    not event.get("recovered") and not event.get("partialAttack")):
                 confidence -= .30
             for score, held, anchor, last, history, assigned, mask in beam:
                 for string, fret in [(-1, -1)]+event["positions"]:
