@@ -196,6 +196,8 @@ def save(score, target):
         validate(loaded)
         if loaded["clock"]:
             from score_midi import midi
+            from score_xml import musicxml
+            (folder/"Партитура.xml").write_bytes(musicxml(loaded))
             (folder/"Партитура.mid").write_bytes(midi(loaded))
         render(loaded, folder)
         view(loaded, folder)

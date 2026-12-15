@@ -1,0 +1,154 @@
+"""Uncompressed MusicXML for guitar editors, including Guitar Pro 6."""
+import xml.etree.ElementTree as ET
+
+from notation import chunks, NAMES
+from pulse import PPQ
+
+TYPES = {1: "whole", 2: "half", 4: "quarter", 8: "eighth", 16: "16th",
+         32: "32nd", 64: "64th"}
+HEADER = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+          b'<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 2.0 Partwise//EN" '
+          b'"http://www.musicxml.org/dtds/partwise.dtd">\n')
+
+
+def tag(parent, key, value=None, **attrs):
+    child = ET.SubElement(parent, key, attrs)
+    if value is not None:
+        child.text = str(value)
+    return child
+
+
+def pitch(parent, midi, prefix=""):
+    name = NAMES[midi % 12]
+    tag(parent, prefix+"step", name[0])
+    if len(name) > 1:
+        tag(parent, prefix+"alter", 1 if name[1] == "#" else -1)
+    tag(parent, prefix+"octave", midi//12-1)
+
+
+def attributes(measure, setup, grid):
+    attrs = tag(measure, "attributes")
+    tag(attrs, "divisions", PPQ)
+    time = tag(attrs, "time")
+    tag(time, "beats", grid["meter"][0])
+    tag(time, "beat-type", grid["meter"][1])
+    clef = tag(attrs, "clef", number="1")
+    tag(clef, "sign", "TAB")
+    tag(clef, "line", 5)
+    details = tag(attrs, "staff-details")
+    tag(details, "staff-lines", 6)
+    # MusicXML tuning lines run low to high, technical strings high to low.
+    for line, midi in enumerate(setup["tuning"], 1):
+        pitch(tag(details, "staff-tuning", line=str(line)), midi, "tuning-")
+    if setup["capo"]:
+        tag(details, "capo", setup["capo"])
+
+
+def write_note(measure, tick, duration, value, voice, event=None, chord=False):
+    note = tag(measure, "note")
+    if chord:
+        tag(note, "chord")
+    ties = []
+    if event is None:
+        tag(note, "rest")
+    else:
+        pitch(tag(note, "pitch"), event["midi"])
+        if event["tick"] < tick:
+            ties.append("stop")
+        if tick+duration < event["tick"]+event["ticks"]:
+            ties.append("start")
+    tag(note, "duration", duration)
+    for kind in ties:
+        tag(note, "tie", type=kind)
+    tag(note, "voice", voice)
+    tag(note, "type", TYPES[int(value.split("/")[-1].rstrip(".T"))])
+    if value.endswith("."):
+        tag(note, "dot")
+    if value.endswith("T"):
+        mod = tag(note, "time-modification")
+        tag(mod, "actual-notes", 3)
+        tag(mod, "normal-notes", 2)
+    tag(note, "staff", 1)
+    if event is not None:
+        marks = tag(note, "notations")
+        for kind in ties:
+            tag(marks, "tied", type=kind)
+        tech = tag(marks, "technical")
+        tag(tech, "string", event["string"])
+        tag(tech, "fret", event["fret"])
+
+
+def assign_voices(notes):
+    # Some readers key ties by voice and pitch, ignoring string number.
+    # Keep overlapping unisons in distinct voices, including across barlines.
+    busy = {}
+    voices = []
+    for event in notes:
+        ends = busy.setdefault(event["midi"], [0]*4)
+        voice = next((i for i, end in enumerate(ends) if end <= event["tick"]), None)
+        if voice is None:
+            # GP6 supports four voices. Preserve exceptional fifth unisons
+            # with explicit string numbers in the first voice.
+            voice = 0
+        ends[voice] = max(ends[voice], event["tick"]+event["ticks"])
+        voices.append(voice+1)
+    return voices
+
+
+def write_voice(measure, bar, events, voice):
+    # Split only at starts, releases and barlines. Tie continuing strings.
+    start, end = bar["tick"], bar["tick"]+bar["ticks"]
+    edges = {start, end}
+    for event in events:
+        edges.update((max(event["tick"], start), min(event["tick"]+event["ticks"], end)))
+    times = sorted(edges)
+    for a, b in zip(times, times[1:]):
+        active = [e for e in events if e["tick"] <= a < e["tick"]+e["ticks"]]
+        for at, size, value in chunks(a, b):
+            if not active:
+                write_note(measure, at, size, value, voice)
+            for k, event in enumerate(active):
+                write_note(measure, at, size, value, voice, event, k > 0)
+
+
+def musicxml(score, title="FreeTune"):
+    grid = score["clock"]
+    if not grid or score["ppq"] != PPQ:
+        raise ValueError("MusicXML requires the FreeTune metrical clock")
+    root = ET.Element("score-partwise", version="2.0")
+    tag(root, "movement-title", title)
+    parts = tag(root, "part-list")
+    for i, track in enumerate(score["tracks"], 1):
+        name = f"P{i}"
+        part = tag(parts, "score-part", id=name)
+        tag(part, "part-name", f"Гитара {i}")
+        tag(part, "part-abbreviation", f"Gtr {i}")
+        inst = name+"-I1"
+        tag(tag(part, "score-instrument", id=inst), "instrument-name", "Acoustic Guitar")
+        midi = tag(part, "midi-instrument", id=inst)
+        tag(midi, "midi-channel", i if i < 10 else i+1)
+        tag(midi, "midi-program", 26)
+        body = tag(root, "part", id=name)
+        voices = assign_voices(track["notes"])
+        tempo = None
+        for j, (bar, row) in enumerate(zip(grid["bars"], track["bars"], strict=True)):
+            measure = tag(body, "measure", number=str(j+1))
+            if bar["pickup"]:
+                measure.set("implicit", "yes")
+            if not j:
+                attributes(measure, track["setup"], grid)
+            if i == 1 and tempo != bar["bpm"]:
+                tempo = bar["bpm"]
+                direction = tag(measure, "direction")
+                metronome = tag(tag(direction, "direction-type"), "metronome")
+                tag(metronome, "beat-unit", "quarter")
+                tag(metronome, "per-minute", tempo)
+                tag(direction, "sound", tempo=str(tempo))
+            indices = sorted({n["id"] for n in row["notes"]})
+            for voice in sorted({1} | {voices[idx] for idx in indices}):
+                if voice != 1:
+                    tag(tag(measure, "backup"), "duration", bar["ticks"])
+                events = [track["notes"][idx] for idx in indices if voices[idx] == voice]
+                write_voice(measure, bar, events, voice)
+    ET.indent(root)
+    return HEADER+ET.tostring(root, encoding="utf-8")

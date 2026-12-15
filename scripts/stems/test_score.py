@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 import numpy as np
 
@@ -97,6 +98,17 @@ class TestScore(unittest.TestCase):
             validate(json.loads((path/"Партитура.json").read_text('utf8')))
             self.assertTrue((path/"Партитура.mid").read_bytes().startswith(b"MThd"))
             self.assertTrue((path/"Партия 1.wav").exists())
+            xml = ET.parse(path/"Партитура.xml")
+            self.assertEqual(len(xml.findall(".//staff-tuning")), 6)
+            self.assertTrue(xml.findall(".//time-modification"))
+            self.assertTrue(xml.findall(".//tie[@type='stop']"))
+            self.assertEqual(len(xml.findall(".//technical/string")),
+                             len(xml.findall(".//pitch")))
+
+    def test_unison_voices(self):
+        from score_xml import assign_voices
+        notes = [dict(midi=45, tick=t, ticks=480) for t in (0, 120, 480)]
+        self.assertEqual(assign_voices(notes), [1, 2, 1])
 
 
 if __name__ == "__main__":
