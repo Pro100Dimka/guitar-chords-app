@@ -1,6 +1,8 @@
 #include <Python.h>
 #include <onnxruntime/onnxruntime_cxx_api.h>
 #include <mutex>
+#include <algorithm>
+#include <os/proc.h>
 #include "StemEngine.h"
 
 extern "C" {
@@ -29,11 +31,26 @@ struct Host {
 int update(Host *host, int percent) { return host->progress(percent); }
 void release(Host *host) { host->session = Ort::Session(nullptr); }
 
+// Report a conservative compute budget for the current thermal and memory state.
+// Mode 0 selects ONNX threads, 1 enables prefetch, 2 selects cleanup workers.
+int capacity(int mode) {
+    @autoreleasepool {
+        NSProcessInfo *info = NSProcessInfo.processInfo;
+        int cores = std::max(1, static_cast<int>(info.activeProcessorCount));
+        bool limited = info.lowPowerModeEnabled || info.thermalState >= NSProcessInfoThermalStateSerious;
+        if (mode == 0) return std::min(cores, limited ? 2 : 5);
+        size_t available = os_proc_available_memory() / (1024 * 1024);
+        if (mode == 1) return !limited && cores >= 4 && available >= 2304;
+        if (limited || cores < 4 || available < 1024) return 1;
+        return cores >= 6 && available >= 1536 ? 3 : 2;
+    }
+}
+
 int openModel(Host *host) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "FreeTune");
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(3).SetInterOpNumThreads(1);
+        options.SetIntraOpNumThreads(capacity(0)).SetInterOpNumThreads(1);
         options.DisableCpuMemArena().DisableMemPattern();
         options.AddConfigEntry("session.intra_op.allow_spinning", "0");
         NSString *path = [NSBundle.mainBundle pathForResource:@"htdemucs" ofType:@"onnx"];
@@ -121,6 +138,7 @@ NSString *FTAnalyzeStems(NSString *folder, int rate, BOOL (^progress)(int)) {
         if (addr && table) PyDict_SetItemString(table, key, addr);
         Py_XDECREF(addr);
     };
+    bind("capacity", capacity);
     bind("open", openModel);
     bind("run", predict);
     bind("release", release);

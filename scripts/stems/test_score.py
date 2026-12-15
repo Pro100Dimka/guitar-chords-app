@@ -27,6 +27,21 @@ def note(t, end, midi, string):
 
 
 class TestScore(unittest.TestCase):
+    def test_weak_bass_requires_independent_new_partials(self):
+        from fretboard import forward_bass_pick
+        from unittest.mock import patch
+        times = [i*.2 for i in range(10)]
+        groups = [[dict(midi=45 if i % 3 == 0 else 64, onset=.8)] for i in range(10)]
+        event = dict(frame=4, midi=59, level=.45, onset=.5)
+        frames = np.zeros((20,177))
+        frames[4,68+45] = .4
+        for low, high, expected in [([2,5,3,0,0],[10,1,0,0,0],45),
+                                    ([0,5,0,0,0],[10,1,0,0,0],59),
+                                    ([2,5,3,0,0],[10,5,3,0,0],59)]:
+            with patch("fretboard.partials", side_effect=[low,high]):
+                result = forward_bass_pick(None, frames, groups, times, 0, event)
+                self.assertEqual(result["midi"], expected)
+
     def test_pulse(self):
         for meter in (3, 4, 5):
             grid = pulse(meter,1)

@@ -164,6 +164,7 @@ def phrase_masks(z, offset, spans, primary):
 
 
 def split(lib, x, folder, mix_spectrum=None, report=None):
+    from separate import pack_pcm24
     from profiles import learn, observe
     if report is None:
         report = {}
@@ -255,5 +256,5 @@ def split(lib, x, folder, mix_spectrum=None, report=None):
                 samples /= norm[None, :, None]
                 samples = block[max(0, -offset):min(length, len(x)-offset)]
                 pcm = np.clip(np.rint(samples*8388608), -8388608, 8388607).astype("<i4")
-                w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+                w.writeframesraw(pack_pcm24(pcm))
         return n

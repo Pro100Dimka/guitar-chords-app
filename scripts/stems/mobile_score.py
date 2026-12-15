@@ -217,8 +217,8 @@ def recognize(folder, rate, model, streaming=False):
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
             remaining = windows - offset//stride
             buffers = [_outputs(folder)]
-            if remaining > 1 and hasattr(sys, 'getandroidapilevel') and model.enablePipeline():
-                buffers.append(_outputs(folder, '1'))
+            if remaining > 1 and (sys.platform == 'ios' or hasattr(sys, 'getandroidapilevel')) and model.enablePipeline():
+                buffers.append(model.secondOutput() if sys.platform == 'ios' else _outputs(folder, '1'))
             from contextlib import closing
             with ThreadPoolExecutor(2) as pool:
                 tail = x[offset:] if remaining else x[:0]
@@ -263,7 +263,7 @@ def recognize(folder, rate, model, streaming=False):
         from cleanup import mobile_workers
         # Only parallelize independent FFT blocks once the separator is closed.
         # Keep room for the concurrent beat detector and apply results in order.
-        width = model.cleanupWorkers() if hasattr(sys, "getandroidapilevel") else 1
+        width = model.cleanupWorkers() if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else 1
         token = mobile_workers.set(width)
         try:
             export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))

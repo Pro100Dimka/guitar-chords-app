@@ -114,6 +114,40 @@ def partials(audio, midi, t):
     return np.maximum(0, after-before)
 
 
+def forward_bass_pick(audio, frames, groups, times, i, event):
+    """Recover a weak bass from subsequent cycles at a picking-pattern change."""
+    if event["level"] >= .65 or event["onset"] >= .7:
+        return event
+    for stride in (2, 3, 4):
+        # Allow one ambiguous cycle. The three references must be single picks.
+        for skip in (1, 2):
+            refs = [i+j*stride for j in range(skip, skip+3)]
+            if refs[-1] >= len(groups) or any(len(groups[j]) != 1 for j in refs):
+                continue
+            notes = [groups[j][0] for j in refs]
+            low = notes[0]["midi"]
+            if event["midi"]-low < 7 or any(n["midi"] != low or n["onset"] < .5 for n in notes):
+                continue
+            gaps = np.diff(times[i:refs[-1]+1:stride])
+            if max(gaps) > min(1.5, 1.14*min(gaps)):
+                continue
+            k = event["frame"]
+            onset = float(frames[max(0,k-3):k+4,68+low].max())
+            if onset < .28:
+                continue
+            bass = partials(audio, low, times[i])
+            high = partials(audio, event["midi"], times[i])
+            # A continuing upper string alone cannot renew both the fundamental
+            # and multiple bass partials. Protect a distinct plucked upper note.
+            if (high[0] > 0 and high[1] < .30*high[0] and max(high[2:]) < .12*high[0]
+                    and bass[0] > .10*high[0] and bass[1] > .25*high[0]
+                    and max(bass[2:4]) > .10*high[0]):
+                return dict(event, midi=low, onset=onset, recovered=True,
+                            level=float(frames[k:k+7,low-20].max()),
+                            gain=1., rise=0., strength=.54)
+    return event
+
+
 def recurring_picks(audio, frames, events):
     """Check locally repeated picking cycles, without projecting a score."""
     groups = group(events)
@@ -180,6 +214,8 @@ def recurring_picks(audio, frames, events):
                                        level=float(frames[k:k+7,low[0]-20].max()),
                                        gain=1., rise=0., strength=.54)]
                     break
+        if len(batch) == len(candidates) == 1 and not candidates[0].get("recovered"):
+            candidates[0] = forward_bass_pick(audio, frames, groups, times, i, candidates[0])
         result.extend(candidates)
     return result
 

@@ -73,7 +73,7 @@ export async function saveTablatureScore(
       .trim()
       .replace(/[^\p{L}\p{N} _-]/gu, "_")
       .slice(0, 80) || "FreeTune"
-  }.${format}`;
+  }.${format === "musicxml" ? "xml" : format}`;
   const directory = `${Dirs.CacheDir}/score-${Date.now()}-${++exportSequence}`;
   const path = `${directory}/${name}`;
   await FileSystem.mkdir(directory);
@@ -95,15 +95,16 @@ export async function saveTablatureScore(
         signal
       );
     } else
-      await FileSystem.writeFile(path, tablatureMusicXml(tab, title), "utf8");
+      await FileSystem.writeFile(
+        path,
+        tablatureMusicXml(tab, title, true, true),
+        "utf8"
+      );
     if (signal?.aborted) return;
     const results = await saveDocuments({
       sourceUris: [encodeURI(`file://${path}`)],
       fileName: name,
-      mimeType:
-        format === "pdf"
-          ? "application/pdf"
-          : "application/vnd.recordare.musicxml+xml",
+      mimeType: format === "pdf" ? "application/pdf" : "application/xml",
       copy: true
     });
     if (results.some((result) => result.error))

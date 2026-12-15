@@ -20,6 +20,8 @@ class Model:
         self.run = ct.CFUNCTYPE(ct.c_int, ptr, ptr, ptr, ptr)(functions['run'])
         self.release = ct.CFUNCTYPE(None, ptr)(functions['release'])
         self.update = ct.CFUNCTYPE(ct.c_int, ptr, ct.c_int)(functions['update'])
+        self.capacity = (ct.CFUNCTYPE(ct.c_int, ct.c_int)(functions['capacity'])
+                         if 'capacity' in functions else None)
         self.buffers = []
 
     def start(self):
@@ -30,8 +32,33 @@ class Model:
         for name, count in [('input', 2*N), ('wave', 12*N), ('spectrum', 24*2049*340)]:
             self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=(count,)))
 
+    def cleanupWorkers(self):
+        return self.capacity(2) if self.capacity else 1
+
+    def enablePipeline(self):
+        import numpy as np
+        from separate import N
+        if not self.capacity or not self.capacity(1) or len(self.buffers) != 3:
+            return False
+        try:
+            # No JNI boundary on iOS. ORT and the renderer use the same arrays.
+            extra = [np.empty((1, 6, 2, N), 'f'), np.empty((12, 2, 2049, 340), 'f')]
+        except (OSError, MemoryError):
+            return False
+        self.buffers.extend(extra)
+        return True
+
+    def secondOutput(self):
+        return tuple(self.buffers[3:5])
+
     def predict(self):
-        if not self.run(self.host, *(x.ctypes.data for x in self.buffers)):
+        self.predictSlot(0)
+
+    def predictSlot(self, slot):
+        if slot not in (0, 1) or len(self.buffers) < 3+slot*2:
+            raise ValueError("Invalid separator buffer")
+        wave, spectrum = self.buffers[1+slot*2:3+slot*2]
+        if not self.run(self.host, self.buffers[0].ctypes.data, wave.ctypes.data, spectrum.ctypes.data):
             raise RuntimeError("HTDemucs inference failed")
 
     def close(self):

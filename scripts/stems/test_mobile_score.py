@@ -38,6 +38,7 @@ class IOSAdapterTest(unittest.TestCase):
         functions = dict(
             open=ct.CFUNCTYPE(ct.c_int, ptr)(lambda host: 1),
             run=predict,
+            capacity=ct.CFUNCTYPE(ct.c_int, ct.c_int)(lambda mode: 1 if mode==1 else 2),
             release=ct.CFUNCTYPE(None, ptr)(lambda host: calls.append("released")),
             update=ct.CFUNCTYPE(ct.c_int, ptr, ct.c_int)(
                 lambda host, value: calls.append(value) or int(value < 100)),
@@ -52,6 +53,16 @@ class IOSAdapterTest(unittest.TestCase):
                 model.predict()
                 self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
                 self.assertEqual(np.memmap(folder/"spectrum", "f", "r")[0], .25)
+                self.assertEqual(model.cleanupWorkers(), 2)
+                capacity = model.capacity
+                model.capacity = lambda _: 0
+                self.assertFalse(model.enablePipeline())
+                model.capacity = capacity
+                self.assertTrue(model.enablePipeline())
+                np.memmap(folder/"input", "f", "r+")[0] = .75
+                model.predictSlot(1)
+                self.assertEqual(model.secondOutput()[0].flat[0], .75)
+                self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
                 model.completed(1, 3)
                 model.completed(3, 3)
             finally:
