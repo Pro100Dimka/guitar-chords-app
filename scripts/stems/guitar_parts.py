@@ -28,8 +28,10 @@ def spectra(x, pool=None):
 
 
 def synthesize(z, weights):
-    frames = np.fft.irfft(z * weights[:, :, None], axis=1) * WINDOW[None, :, None]
     block = np.zeros((len(z)*HOP+SIZE-HOP, 2), "f")
+    if not weights.any():
+        return block
+    frames = np.fft.irfft(z * weights[:, :, None], axis=1) * WINDOW[None, :, None]
     for j, frame in enumerate(frames):
         block[j*HOP:j*HOP+SIZE] += frame
     return block
@@ -97,6 +99,7 @@ def independent_phrase(x):
 def wide_phrases(x, z):
     """Find sustained, decorrelated stereo passages hidden by a global pan peak."""
     from profiles import RATE, STEP
+    from cleanup import ordered_blocks
     left, right = z.transpose(2, 0, 1)
     l, r = abs(left)**2, abs(right)**2
 
@@ -121,7 +124,7 @@ def wide_phrases(x, z):
         start, end = int(run[0])*STEP, min(len(x), int(run[-1]+1)*STEP)
         edges = np.linspace(start, end, round((end-start)/(4*RATE))+1, dtype=int).tolist()
         blocks = list(zip(edges, edges[1:]))
-        passed = [independent_phrase(x[a:b]) for a, b in blocks]
+        passed = list(ordered_blocks(independent_phrase, (x[a:b] for a, b in blocks)))
         if sum(passed) < 2:
             continue
         for i, (a, b) in enumerate(blocks):
@@ -137,16 +140,18 @@ def phrase_masks(z, offset, spans, primary):
     from profiles import STEP
     # Identical weights on both complex channels keep the stereo image.
     # A shared partial has one owner. Complementary masks reconstruct the bus.
+    centers = offset+SIZE//2+np.arange(len(z))*HOP
+    gate = np.zeros(len(z))
+    for start, end in spans:
+        gate = np.maximum(gate, np.minimum(centers-start, end-centers)+3*STEP)
+    if not gate.any():
+        return np.broadcast_to(np.array([1., 0.], 'f'), (*z.shape[:2], 2))
     power = abs(z)**2
     local = power.copy()
     local[:, 1:] += .4*power[:, :-1]
     local[:, :-1] += .4*power[:, 1:]
     main, other = local[:, :, primary], local[:, :, 1-primary]
     weight = other**2/(other**2+main**2+1e-24)
-    centers = offset+SIZE//2+np.arange(len(z))*HOP
-    gate = np.zeros(len(z))
-    for start, end in spans:
-        gate = np.maximum(gate, np.minimum(centers-start, end-centers)+3*STEP)
     # The sparse phrase boundary can be several hops early or late. Open
     # slightly ahead of it, but return coherent solo frames to one track.
     l, r = z[:, 7:650].transpose(2, 0, 1)

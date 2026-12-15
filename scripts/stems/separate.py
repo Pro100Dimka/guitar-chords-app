@@ -217,6 +217,24 @@ def export(x, folder, blocks=windows, keep_all=False):
     refine(lib, x, panorama, folder, active)
 
 
+def read_stem(path):
+    """Read only the adapter's own stereo PCM24, without a decoder process."""
+    with wave.open(str(path), "rb") as w:
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (2, 3, RATE):
+            raise ValueError("Expected stereo PCM24 at 44100 Hz")
+        n = w.getnframes()
+        out = np.empty((n, 2), dtype="f")
+        for start in range(0, n, 131072):
+            chunk = out[start:start+131072]
+            # One prefix byte permits a signed 32-bit view at stride 3.
+            # Discard the low byte belonging to the preceding sample.
+            data = b"\0"+w.readframes(len(chunk))
+            samples = np.ndarray(chunk.shape, "<i4", data, strides=(6, 3))
+            chunk[:] = samples >> 8
+            chunk *= 2**-23
+    return out
+
+
 def refine(lib, x, panorama, folder, active):
     from profiles import effects, observe, save_scene, scene
     analysis = folder / "Анализ"
@@ -229,7 +247,7 @@ def refine(lib, x, panorama, folder, active):
         names = [name for i, name in enumerate(LABELS) if i != 4 and active & (1 << i)]
 
         def read(name):
-            audio = decode(folder / (name + ".wav"))
+            audio = read_stem(folder / (name + ".wav"))
             return audio, scene(observe(audio))
 
         # Retain the original cleanup order. Limit concurrent decoded PCM.
@@ -248,7 +266,7 @@ def refine(lib, x, panorama, folder, active):
         from guitar_parts import split
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.
-        original = decode(guitar)
+        original = read_stem(guitar)
         z = observe(original)
         report["stems"][LABELS[4]] = scene(z)
         report["effects"] = effects(original, z)

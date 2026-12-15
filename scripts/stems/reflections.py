@@ -1,5 +1,6 @@
 """Cross-validated weighted prediction of late stereo reflections."""
 import numpy as np
+from cleanup import ordered_blocks
 
 N = 2048
 HOP = 512
@@ -32,8 +33,10 @@ def ringing(v, power):
 def fit(v, power, test=False):
     # Complex two-channel predictor. Skip the direct sound and early
     # reflections, then use six frames spanning 35 to 93 ms in the past.
-    past = np.concatenate([np.roll(v, lag, axis=1) for lag in range(3, 9)], axis=2)
+    past = np.empty((*v.shape[:2], 12), v.dtype)
     past[:, :8] = 0
+    for j, lag in enumerate(range(3, 9)):
+        past[:, 8:, 2*j:2*j+2] = v[:, 8-lag:v.shape[1]-lag]
     stop = v.shape[1]//2 if test else v.shape[1]
     estimate = v
     for _ in range(1 if test else 2):
@@ -66,20 +69,24 @@ def suppress(x, report):
     # Each segment includes context. Crossfade predictions, never the
     # underlying recording. No recursive filtering at a segment boundary.
     step, overlap = 960, 64
-    for start in range(0, len(frames), step):
+
+    def process(start):
         block = frames[start:start+step+overlap]
-        if len(block) < 256:
-            break
         z = np.fft.rfft(block*WINDOW, axis=-1)
         v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
         power = (abs(v)**2).sum(2)
         score = fit(v[4::4], power[4::4], test=True)
-        scores.append(score)
         if score is None or score < .25:
-            continue
-        pred = fit(v, power)
-        if pred is None:
-            continue
+            return start, score, None
+        # Frequencies are independent in the predictor. Tile the large
+        # lag and covariance buffers to keep parallel workers cache-local.
+        pred = np.empty_like(v)
+        for first in range(0, len(v), 30):
+            band = slice(first, first+30)
+            estimate = fit(v[band], power[band])
+            if estimate is None:
+                return start, score, None
+            pred[band] = estimate
         # Bound both channels together. Complex prediction allows reflection
         # removal even where the reflection partially cancels direct sound.
         strength = min(.8, 1.6*(score-.2))
@@ -111,10 +118,17 @@ def suppress(x, report):
         if start+len(block) < len(frames):
             removed[:, -overlap:] *= np.linspace(1, 0, overlap, dtype='f')[None, :, None]
         if not np.isfinite(removed).all():
-            continue
+            return start, score, None
         z[:, :, :BINS] = removed.transpose(1, 2, 0)
         z[:, :, BINS:] = 0
         removed = np.fft.irfft(z, axis=-1)*WINDOW/1.5
+        return start, score, removed
+
+    starts = range(0, len(frames)-255, step)
+    for start, score, removed in ordered_blocks(process, starts, workers=4):
+        scores.append(score)
+        if removed is None:
+            continue
         if result is x:
             result = x.copy()
         for i, frame in enumerate(removed):

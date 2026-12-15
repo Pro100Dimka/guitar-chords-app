@@ -1,5 +1,22 @@
 """Preconditioning for 44.1 kHz stereo guitar estimates."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import os
+
 import numpy as np
+
+
+def ordered_blocks(func, starts, workers=6):
+    """Bound memory and apply overlapping corrections in their original order."""
+    width = min(workers, os.cpu_count() or 1)
+    pending = deque()
+    with ThreadPoolExecutor(width) as pool:
+        for start in starts:
+            pending.append(pool.submit(func, start))
+            if len(pending) >= width+1:
+                yield pending.popleft().result()
+        for job in pending:
+            yield job.result()
 
 
 def echo(x, fixed=None):
@@ -114,13 +131,15 @@ def spectral_copy(x, ref, row, bass=False):
     window = np.sqrt(np.hanning(size+1)[:-1]).astype('f')
     result = x
     affected = 0
-    for start in range(-hop, len(x), 96*hop):
+
+    def process(start):
         count = min(96, (len(x)-start+hop-1)//hop)
         left, right = start-2*hop, start+(count+3)*hop
 
         def fft(y):
-            block = np.pad(y[max(0, left):right],
-                           ((max(0, -left), max(0, right-len(x))), (0, 0)))
+            block = y[max(0, left):right]
+            if left < 0 or right > len(x):
+                block = np.pad(block, ((max(0, -left), max(0, right-len(x))), (0, 0)))
             frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
             return np.fft.rfft(frames*window, axis=-1)
 
@@ -133,7 +152,7 @@ def spectral_copy(x, ref, row, bass=False):
         r = fft(ref)[:, :, band]
         rp = smooth((r.real**2+r.imag**2).sum(1))
         if rp.max() < .001:
-            continue
+            return 0, ()
         g = fft(x)[:, :, band]
         gp = smooth((g.real**2+g.imag**2).sum(1))
         dot = smooth((r.real*g.real+r.imag*g.imag).sum(1))
@@ -150,7 +169,7 @@ def spectral_copy(x, ref, row, bass=False):
         rich = peaks.any(1) & (span >= (4 if bass else 6))
         supported &= rich[:, None]
         if not supported.any():
-            continue
+            return 0, ()
         # Recheck each frame against the prediction. This prevents a
         # quiet uncorrelated attack being erased by a nearby louder copy.
         predicted = r[2:-2]*gain[:, None]
@@ -159,16 +178,23 @@ def spectral_copy(x, ref, row, bass=False):
         mismatch = (abs(residual)**2).sum(1)
         quality = np.clip((coherence-.86)/.13, 0, 1)
         weight = supported * quality * np.clip(1-mismatch/(energy+1e-12), 0, 1)
-        affected += int(np.count_nonzero(weight > .1))
+        matches = int(np.count_nonzero(weight > .1))
         if not weight.any():
-            continue
-        removed = np.zeros((count, 2, size//2+1), 'complex64')
-        removed[:, :, band] = predicted*(.8*weight[:, None])
+            return 0, ()
+        active = np.flatnonzero(weight.any(1))
+        removed = np.zeros((len(active), 2, size//2+1), 'complex64')
+        removed[:, :, band] = predicted[active]*(.8*weight[active, None])
         frames = np.fft.irfft(removed, axis=-1)*window
+        return matches, zip((start+active*hop).tolist(), frames)
+
+    starts = range(-hop, len(x), 96*hop)
+    for matches, frames in ordered_blocks(process, starts):
+        affected += matches
+        if not frames:
+            continue
         if result is x:
             result = x.copy()
-        for j, frame in enumerate(frames):
-            offset = start+j*hop
+        for offset, frame in frames:
             lo, hi = max(0, offset), min(len(x), offset+size)
             result[lo:hi] -= frame[:, lo-offset:hi-offset].T
     row["matched_bins"] = affected
@@ -176,9 +202,9 @@ def spectral_copy(x, ref, row, bass=False):
         return x
     # Leave a local dry margin around overloaded peaks. An existing
     # clipped sample must not disable subtraction in all other passages.
-    overload = np.flatnonzero(((result < -1) | (result > 1-2**-23)).any(1))
+    overload = np.flatnonzero((result < -1) | (result > 1-2**-23))
     if len(overload):
-        for j in np.unique(overload//hop):
+        for j in np.unique(overload//(2*hop)):
             lo, hi = max(0, (j-1)*hop), min(len(x), (j+2)*hop)
             position = np.arange(lo, hi)
             wet = np.clip(np.maximum(j*hop-position, position-(j+1)*hop)/hop, 0, 1)

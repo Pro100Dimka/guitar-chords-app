@@ -1,5 +1,5 @@
 """Stereo-linked transient and late-field suppression before guitar separation."""
-from concurrent.futures import ThreadPoolExecutor
+from cleanup import ordered_blocks
 import numpy as np
 from reflections import suppress
 
@@ -18,7 +18,7 @@ def declick(x):
         stop = min(start+131072, len(x)-1)
         seg = x[start-1:stop+1]
         delta = np.diff(seg, axis=0)
-        change = np.max(abs(delta), axis=1)
+        change = np.maximum(abs(delta[:, 0]), abs(delta[:, 1]))
         floor = np.sqrt(np.mean(change**2))
         idx = np.flatnonzero(np.minimum(change[1:], change[:-1]) > max(5*floor, .0001))+start
         idx = idx[(idx >= 9) & (idx+9 < len(x))]
@@ -124,13 +124,11 @@ def polish(x, report):
         return first, rejected
 
     starts = range(-3*HOP, len(x), 96*HOP)
-    with ThreadPoolExecutor(3) as pool:
-        for batch in range(0, len(starts), 6):
-            for first, rejected in pool.map(filter_block, starts[batch:batch+6]):
-                for j, frame in enumerate(rejected):
-                    start = first+j*HOP
-                    left, right = max(0, start), min(len(x), start+SIZE)
-                    result[left:right] -= frame[:, left-start:right-start].T
+    for first, rejected in ordered_blocks(filter_block, starts):
+        for j, frame in enumerate(rejected):
+            start = first+j*HOP
+            left, right = max(0, start), min(len(x), start+SIZE)
+            result[left:right] -= frame[:, left-start:right-start].T
     # Local guard in every 12 ms interval, without a loudness threshold.
     # Blend back continuously where the candidate removes too much.
     end = len(x)//HOP*HOP
@@ -142,8 +140,9 @@ def polish(x, report):
     amount = np.minimum(1, np.sqrt((limit+EPS)/(change+EPS)))
     # Existing clipped samples must not veto a whole recording. Revert
     # only the affected block, with a shared ramp on both channels.
-    peaks = np.flatnonzero(np.max(abs(result), axis=1) > 1-2**-23)
-    amount[peaks//HOP] = 0
+    peaks = np.flatnonzero(abs(result) > 1-2**-23)
+    # Flat indices include both interleaved channels.
+    amount[peaks//(2*HOP)] = 0
     protected = int(np.sum(amount < 1))
     if protected:
         neighbors = np.minimum(amount, np.r_[amount[1:], amount[-1]])
