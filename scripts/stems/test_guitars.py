@@ -5,6 +5,8 @@ import sys
 import tempfile
 
 import numpy as np
+from cleanup import clean
+from profiles import observe, spatial
 from guitar_parts import split
 from separate import decode, library
 
@@ -55,3 +57,14 @@ if __name__ == "__main__":
     late[:88200] = 0
     check(lib, [a + .2*late + .15*np.roll(a, 3400),
                 .2*a + late + .12*np.roll(a, 5500)], [a, late], solo_samples=84000)
+    # Original level and phase are retained, even for inverted channels.
+    stereo = np.stack([a, -.5*a], axis=1)
+    power, pan, phase = spatial(observe(stereo))
+    strong = power > power.max()*.01
+    assert np.allclose(pan[strong], -1/3) and np.allclose(phase.real[strong], -1)
+    # A correlated residual must also be present in the original.
+    refs = [("Прочие звуки", .15*stereo)]
+    reduced = .85*stereo
+    assert clean(reduced, refs, reduced) is reduced
+    recovered = clean(reduced, refs, stereo)
+    assert np.linalg.norm(recovered-stereo) < .25*np.linalg.norm(reduced-stereo)

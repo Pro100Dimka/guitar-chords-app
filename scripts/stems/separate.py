@@ -2,6 +2,7 @@
 import argparse
 import ctypes as ct
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -96,6 +97,8 @@ def export(x, folder, blocks=windows, keep_all=False):
     output = np.empty((6, N, 2), np.float32)
     if x.dtype != np.float32 or not x.flags.c_contiguous or x.shape != (len(x), 2):
         raise ValueError("Expected interleaved float32 stereo")
+    from profiles import observe
+    panorama = observe(x)
     with ExitStack() as stack:
         stack.callback(lib.stems_free, state)
         writers = []
@@ -127,20 +130,67 @@ def export(x, folder, blocks=windows, keep_all=False):
             (folder / (label + ".wav")).unlink()
     if not active and not keep_all:
         raise ValueError("Не обнаружено активных дорожек")
+    refine(lib, x, panorama, folder, active)
+
+
+def refine(lib, x, panorama, folder, active):
+    from profiles import effects, observe, save_scene, scene
+    analysis = folder / "Анализ"
+    analysis.mkdir()
+    save_scene(analysis / "Стерео.npz", panorama)
+    report = dict(rate=RATE, samples=len(x), model_sha256=SHA, original=scene(panorama),
+                  stems={}, cleanup={}, parts=[])
+
+    def references():
+        for i, name in enumerate(LABELS):
+            if i != 4 and active & (1 << i):
+                audio = decode(folder / (name + ".wav"))
+                report["stems"][name] = scene(observe(audio))
+                yield name, audio
+
     guitar = folder / "Гитары.wav"
     if guitar.exists():
         from cleanup import clean
         from guitar_parts import split
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.
-        refs = ((name, decode(folder / (name + ".wav")))
-                for i, name in enumerate(LABELS) if i != 4 and active & (1 << i))
         original = decode(guitar)
-        prepared = clean(original, refs)
-        if split(lib, prepared, folder) > 1:
+        z = observe(original)
+        report["stems"][LABELS[4]] = scene(z)
+        report["effects"] = effects(original, z)
+        prepared = clean(original, references(), x, report["cleanup"])
+        n = split(lib, prepared, folder, panorama, report)
+        print("Гитарные партии:", n, flush=True)
+        if n > 1 or prepared is not original:
             backup = folder / "Общая дорожка"
             backup.mkdir()
             guitar.rename(backup / guitar.name)
+        if prepared is not original:
+            target = backup / "После очистки.wav" if n > 1 else guitar
+            with wave.open(str(target), "wb") as w:
+                w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
+                for j in range(0, len(prepared), RATE):
+                    pcm = np.rint(prepared[j:j+RATE]*8388608).astype("<i4")
+                    w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+        for number, part in enumerate(report["parts"], 1):
+            filename = f"Гитара {number}.wav" if n > 1 else guitar.name
+            part["file"] = filename
+            if not part["examples"]:
+                continue
+            # Audition the actual excerpts used to learn the profile,
+            # before applying any of the final part masks.
+            with wave.open(str(analysis / f"Образцы {number}.wav"), "wb") as w:
+                w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
+                for start, end in part["examples"]:
+                    clip = prepared[round(start*RATE):round(end*RATE)]
+                    pcm = np.clip(np.rint(clip*8388608), -8388608, 8388607).astype("<i4")
+                    w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+                    w.writeframesraw(bytes(6*(RATE//5)))
+    else:
+        for _ in references():
+            pass
+    (analysis / "Гитары.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
 def main():

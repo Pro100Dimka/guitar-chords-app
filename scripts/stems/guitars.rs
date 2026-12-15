@@ -11,6 +11,7 @@ struct Evidence {
     power_hist: Vec<f64>,
     local: Vec<[f32; 2]>,
     activity: Vec<f32>,
+    profiles: Vec<f32>,
     covariance: Vec<[f64; 4]>,
     tonal: usize,
 }
@@ -180,6 +181,7 @@ pub unsafe extern "C" fn guitars_count(ptr: *mut std::ffi::c_void) -> usize {
         return 1;
     }
     s.axes.clear();
+    s.profiles.clear();
     if independent(&s.frames, 0, 1) || independent(&s.frames, 2, 3) {
         // Amplitude retains quieter instruments. Power favours prominent
         // notes over a broad floor of reverberation and separation noise.
@@ -225,6 +227,20 @@ fn directions(weights: &[f64]) -> Vec<usize> {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn guitars_axes(ptr: *mut std::ffi::c_void, out: *mut f32) {
+    let s = &*ptr.cast::<Evidence>();
+    std::slice::from_raw_parts_mut(out, s.axes.len()).copy_from_slice(&s.axes);
+}
+
+// Per-direction spectral envelopes learned from isolated excerpts.
+// Two sets of eight bands per part: sustained and attack.
+#[no_mangle]
+pub unsafe extern "C" fn guitars_profiles(ptr: *mut std::ffi::c_void, data: *const f32) {
+    let s = &mut *ptr.cast::<Evidence>();
+    s.profiles = std::slice::from_raw_parts(data, 16 * s.axes.len()).to_vec();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn guitars_masks(
     ptr: *mut std::ffi::c_void,
     data: *const f32,
@@ -238,6 +254,7 @@ pub unsafe extern "C" fn guitars_masks(
     }
     let masks = std::slice::from_raw_parts_mut(out, frames * B * n);
     let mut support = vec![0.; n];
+    let mut attack = vec![0.; n];
     for (frame, rows) in std::slice::from_raw_parts(data, frames * B * 4)
         .chunks_exact(4 * B)
         .zip(masks.chunks_exact_mut(B * n))
@@ -258,7 +275,8 @@ pub unsafe extern "C" fn guitars_masks(
                 }
             }
         }
-        for (prior, v) in s.activity.iter_mut().zip(&support) {
+        for ((prior, v), a) in s.activity.iter_mut().zip(&support).zip(&mut attack) {
+            *a = ((*v - 0.28 * *prior) / (*v + 1e-20)).max(0.);
             *prior = 0.72 * *prior + *v;
         }
         let floor = 0.01 * s.activity.iter().sum::<f32>() + 1e-20;
@@ -284,9 +302,19 @@ pub unsafe extern "C" fn guitars_masks(
                     .fold(1., f32::min);
                 pan += (instant - pan) * 0.85 / (1. + (distance / 0.09).powi(2));
             }
+            let band = [15, 24, 38, 61, 98, 157, 251].partition_point(|&edge| k >= edge);
             let mut sum = 0.;
             for (i, &axis) in s.axes.iter().enumerate() {
-                let weight = (s.activity[i] + floor) / (0.012 + (pan - axis).powi(2)).powi(2);
+                let mut weight = (s.activity[i] + floor) / (0.012 + (pan - axis).powi(2)).powi(2);
+                if !s.profiles.is_empty() && (7..650).contains(&k) {
+                    let j = 16 * i + band;
+                    let tone = s.profiles[j];
+                    let pick = s.profiles[j + 8];
+                    // Bound the influence of timbre. The same instrument can
+                    // change register or switch effects between phrases.
+                    let ambiguity = ((pan - axis).abs() / 0.22).min(1.);
+                    weight *= 1. + ambiguity * (tone + attack[i] * (pick - tone) - 1.);
+                }
                 row[i] = weight;
                 sum += weight;
             }

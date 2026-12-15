@@ -65,20 +65,70 @@ def safe(x, y, interference):
             and np.mean(y*y) > .2*np.mean(x*x))
 
 
-def clean(x, references):
-    if len(x) < 176400:
-        return x
+def recover(x, ref, mix, expected):
+    """Return only locally corroborated, in-phase energy from the other bus."""
+    size, hop = 4096, 2048
+    window = np.sqrt(np.hanning(size+1)[:-1]).astype("f")
+    correction = np.zeros_like(x)
+    for start in range(-hop, len(x), 32*hop):
+        starts = range(start, min(start+32*hop, len(x)), hop)
+        stop = starts[-1]+size
+
+        def fft(y):
+            block = np.pad(y[max(start, 0):stop], ((max(-start, 0), max(stop-len(x), 0)), (0, 0)))
+            frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
+            return np.fft.rfft(frames*window, axis=-1)
+
+        g, r = fft(x), fft(ref)
+        residual = fft(mix)-g
+        power = np.sum(abs(g)**2, axis=1)
+        gain = np.sum((r*g.conj()).real, axis=1)/(power+1e-12)
+        error = np.sum(abs(r-g*gain[:, None])**2+abs(residual-r)**2, axis=1)
+        confidence = np.clip(1-error/(power*gain**2+1e-12), 0, 1)
+        confidence *= np.clip(2-abs(gain-expected)/(.5*expected), 0, 1)
+        confidence[:, :7] = confidence[:, 650:] = 0
+        frames = np.fft.irfft(r*confidence[:, None], axis=-1)*window
+        for i, frame in zip(starts, frames):
+            lo, hi = max(0, i), min(i+size, len(x))
+            correction[lo:hi] += frame[:, lo-i:hi-i].T
+    return correction
+
+
+def clean(x, references, mix=None, report=None):
+    if report is None:
+        report = {}
     for label, ref in references:
-        if len(ref) != len(x):
+        if len(ref) != len(x) or len(x) < 176400:
             continue
         gain, stability = leakage(x, ref)
+        row = report[label] = dict(gain=gain, stability=stability, removed=False)
+        # A guitar component routed to "other" can be recovered only if
+        # both it and the original confirm the same missing coherent gain.
+        # Do not add the entire other stem (it can contain keys or vocals).
+        if mix is not None and label == "Прочие звуки":
+            lost, confidence = leakage(ref, x)
+            observed, consistency = leakage(mix-x, x)
+            row.update(guitar_copy=lost, original_excess=observed, restored=False)
+            if (.04 <= lost <= .35 and min(confidence, consistency) >= .75
+                    and abs(observed-lost) < .2*lost):
+                correction = recover(x, ref, mix, lost)
+                candidate = x+correction
+                if (abs(leakage(mix-candidate, x)[0]) < .25*lost
+                        and safe(x, candidate, correction)):
+                    x = candidate
+                    row["restored"] = True
+                continue
         if not (.025 <= gain <= .35 and stability >= .7):
             continue
         y = x - np.float32(gain)*ref
         if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
             print("Leakage", label, round(gain, 3))
+            row["removed"] = True
             x = y
+    if len(x) < 176400:
+        return x
     lag, gain = echo(x)
+    report["delay"] = dict(samples=lag, gain=gain, removed=False)
     if .10 <= abs(gain) <= .65:
         # Finite cepstral windows bias the amplitude of long delays. Refine
         # the inverse filter against the residual at the same physical lag.
@@ -93,5 +143,6 @@ def clean(x, references):
             gain += residual
         if abs(residual) < abs(gain)*.15 and safe(x, y, x-y):
             print("Echo", lag, round(gain, 3))
+            report["delay"]["removed"] = True
             x = y
     return x

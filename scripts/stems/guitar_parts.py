@@ -46,14 +46,31 @@ def delayed_copy(x):
     return False
 
 
-def split(lib, x, folder):
-    if delayed_copy(x):
+def split(lib, x, folder, mix_spectrum=None, report=None):
+    from profiles import learn, observe
+    if report is None:
+        report = {}
+    z_guitar = observe(x)
+    if mix_spectrum is None:
+        mix_spectrum = z_guitar
+
+    def single():
+        level = abs(z_guitar)**2
+        l, r = np.sqrt(level.sum((0, 1)))
+        axis = (r-l)/(r+l+1e-15)
+        report["parts"] = learn(z_guitar, mix_spectrum, [axis], x)[1]
         return 1
+
+    if delayed_copy(x):
+        return single()
     ptr, size = ct.c_void_p, ct.c_size_t
     lib.guitars_new.restype = ptr
     lib.guitars_scan.argtypes = [ptr, ptr, size]
     lib.guitars_count.argtypes = [ptr]
     lib.guitars_count.restype = size
+    lib.guitars_axes.argtypes = [ptr, ptr]
+    lib.guitars_profiles.argtypes = [ptr, ptr]
+    lib.guitars_axes.restype = lib.guitars_profiles.restype = None
     lib.guitars_masks.argtypes = [ptr, ptr, size, ptr]
     lib.guitars_free.argtypes = [ptr]
     with ExitStack() as stack:
@@ -62,9 +79,19 @@ def split(lib, x, folder):
         for _, z in spectra(x):
             lib.guitars_scan(state, z.ctypes.data, len(z))
         n = lib.guitars_count(state)
-        print("Гитарные партии:", n, flush=True)
         if n < 2:
-            return n
+            return single()
+        axes = np.empty(n, "f")
+        lib.guitars_axes(state, axes.ctypes.data)
+        gains, parts, energy = learn(z_guitar, mix_spectrum, axes, x)
+        # A pan change alone is not evidence of two simultaneous parts.
+        strong = energy > np.maximum(.015 * energy.max(1, keepdims=True),
+                                     .08 * energy.sum(0, keepdims=True))
+        overlap = (strong & (strong.sum(0) >= 2)).sum(1)
+        if np.min(overlap) < 3:
+            return single()
+        report["parts"] = parts
+        lib.guitars_profiles(state, gains.ctypes.data)
         tracks = []
         for i in range(n):
             w = stack.enter_context(wave.open(str(folder / f"Гитара {i+1}.wav"), "wb"))
