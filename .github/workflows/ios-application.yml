@@ -1,7 +1,7 @@
 name: ios-application
 run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || 'ios-application' }}
 concurrency:
-  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && '-cold' || '' }}
+  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && format('-cold-{0}', github.sha) || '' }}
   cancel-in-progress: false
 on:
   push:
@@ -59,6 +59,7 @@ jobs:
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      FREETUNE_IOS_PREBUILTS: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref && '1' || '0' }}
     steps:
       - name: Validate Metro address for Dev
         if: ${{ inputs.device_debug }}
@@ -127,7 +128,7 @@ jobs:
           DEVICE_IPA: ${{ inputs.device_ipa }}
           DEVICE_DEBUG: ${{ inputs.device_debug }}
           POD_INPUTS: ${{ hashFiles('package-lock.json', 'patches/**') }}
-          NATIVE_CONFIG_HASH: ${{ hashFiles('package.json', 'package-lock.json', '.npmrc', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock') }}
+          NATIVE_CONFIG_HASH: ${{ hashFiles('package.json', 'package-lock.json', '.npmrc', 'Gemfile', 'Gemfile.lock', 'ios/Podfile', 'ios/Podfile.lock', 'ios/.xcode.env*', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcodeproj/xcshareddata/**', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'rnrepo.config.json', 'ios/prepare-prebuilt-pods.py', 'patches/**', 'ios/build-fingerprint.sh', 'scripts/ios-build-cache.py', 'android/song-fingerprint/Cargo.toml', 'android/song-fingerprint/Cargo.lock') }}
         run: |
           set -euo pipefail
           if [ "$DEVICE_IPA" = 'true' ]; then
@@ -286,7 +287,7 @@ jobs:
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         id: pods-context
         env:
-          PODS_INPUTS: ${{ hashFiles('Gemfile', 'Gemfile.lock', 'package.json', 'package-lock.json', '.npmrc', 'ios/Podfile', 'ios/Podfile.lock', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'patches/**') }}
+          PODS_INPUTS: ${{ hashFiles('Gemfile', 'Gemfile.lock', 'package.json', 'package-lock.json', '.npmrc', 'ios/Podfile', 'ios/Podfile.lock', 'ios/freetune.xcodeproj/project.pbxproj', 'ios/freetune.xcworkspace/contents.xcworkspacedata', 'react-native.config.*', 'rnrepo.config.json', 'ios/prepare-prebuilt-pods.py', 'patches/**') }}
         run: |
           set -euo pipefail
           tools=$({
@@ -297,7 +298,7 @@ jobs:
             npm --version
             ruby --version
             bundle --version
-            printf '%s\n' "$GITHUB_WORKSPACE" "${USE_FRAMEWORKS:-}"
+            printf '%s\n' "$GITHUB_WORKSPACE" "${USE_FRAMEWORKS:-}" "$FREETUNE_IOS_PREBUILTS"
           } | shasum -a 256 | awk '{print $1}')
           echo "key=ios-pods-v2-$RUNNER_ARCH-$tools-$PODS_INPUTS" >> "$GITHUB_OUTPUT"
       # Skia's pod prepare copies 64 framework files outside Pods. A cached
@@ -320,6 +321,9 @@ jobs:
           mkdir -p "$config"
           printf '%s\n' 'user-agent = "FreeTune-native-build/1.0 (+https://github.com/Pro100Dimka/guitar-chords-app)"' > "$config/.curlrc"
           echo "CURL_HOME=$config" >> "$GITHUB_ENV"
+      - name: Prepare pinned iOS XCFrameworks
+        if: ${{ env.FREETUNE_IOS_PREBUILTS == '1' }}
+        run: python3 ios/prepare-prebuilt-pods.py
       - name: Install native dependencies
         env:
           REFRESH_LOCK: ${{ inputs.refresh_lock }}
@@ -395,6 +399,8 @@ jobs:
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
+        env:
+          FREETUNE_REQUIRE_PARALLEL_METRO: ${{ inputs.cold_archive && !inputs.device_debug && '1' || '0' }}
         run: |
           set -euo pipefail
           configuration=Release
@@ -408,6 +414,22 @@ jobs:
           rust_prebuild_dir="${FREETUNE_RUST_PREBUILD_DIR:-}"
           rust_prebuild_pid="${FREETUNE_RUST_PREBUILD_PID:-}"
           deployment_target="${FREETUNE_RUST_MIN_IOS:-}"
+          metro_bundle_dir=''
+          metro_bundle_pid=''
+          if [ "$configuration" = Release ]; then
+            metro_bundle_dir=$(mktemp -d "$RUNNER_TEMP/freetune-metro.XXXXXX")
+            (
+              echo "Release Metro/Hermes preparation started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              if REACT_NATIVE_PATH="$GITHUB_WORKSPACE/node_modules/react-native" \
+                 FREETUNE_METRO_BUNDLE_DIR="$metro_bundle_dir" \
+                 nice -n 5 /bin/bash ios/bundle-react-native.sh --prepare; then
+                echo "Release Metro/Hermes preparation finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              else
+                touch "$metro_bundle_dir/failed"
+              fi
+            ) < /dev/null > "$RUNNER_TEMP/ios-metro-bundle.log" 2>&1 &
+            metro_bundle_pid=$!
+          fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -425,12 +447,26 @@ jobs:
             FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
             FREETUNE_STEM_PREFETCH_RESULT="$stem_prefetch_result" \
             FREETUNE_STEM_PREFETCH_PID="$stem_prefetch_pid" \
+            FREETUNE_METRO_BUNDLE_DIR="$metro_bundle_dir" \
+            FREETUNE_METRO_BUNDLE_PID="$metro_bundle_pid" \
+            FREETUNE_REQUIRE_PARALLEL_METRO="$FREETUNE_REQUIRE_PARALLEL_METRO" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
+              if [ -n "$metro_bundle_pid" ]; then tail -n 30 "$RUNNER_TEMP/ios-metro-bundle.log"; fi
               exit 1
             }
+          if [ -n "$metro_bundle_pid" ]; then
+            wait "$metro_bundle_pid"
+            tail -n 12 "$RUNNER_TEMP/ios-metro-bundle.log"
+            case "$metro_bundle_dir" in
+              "$RUNNER_TEMP"/freetune-metro.*) rm -rf "$metro_bundle_dir" ;;
+            esac
+          fi
+          if [ "$FREETUNE_REQUIRE_PARALLEL_METRO" = 1 ]; then
+            grep -Fq 'Using the Release Metro/Hermes bundle prepared in parallel.' "$RUNNER_TEMP/ios-application-build.log"
+          fi
           if [ -n "$rust_prebuild_pid" ]; then
             while [ ! -s "$rust_prebuild_dir/result" ] && kill -0 "$rust_prebuild_pid" 2>/dev/null; do sleep 1; done
             tail -n 24 "$RUNNER_TEMP/ios-rust-prebuild.log"
@@ -569,5 +605,6 @@ jobs:
             ${{ runner.temp }}/ios-cache-sizes.txt
             ${{ runner.temp }}/ios-rust-prebuild.log
             ${{ runner.temp }}/ios-stems-prefetch.log
+            ${{ runner.temp }}/ios-metro-bundle.log
             ${{ runner.temp }}/ios-cargo-timings/*.html
           retention-days: 7

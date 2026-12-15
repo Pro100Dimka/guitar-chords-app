@@ -16,6 +16,11 @@ end
 
 require_relative '../node_modules/react-native-permissions/scripts/setup.rb'
 
+use_freetune_prebuilts = ENV['FREETUNE_IOS_PREBUILTS'] == '1'
+if use_freetune_prebuilts
+  require_relative '../node_modules/@rnrepo/build-tools/cocoapods-plugin/lib/plugin'
+end
+
 target 'freetune' do
   config = use_native_modules!
 
@@ -36,6 +41,19 @@ target 'freetune' do
       :mac_catalyst_enabled => false,
       # :ccache_enabled => true
     )
-        
+
+    if use_freetune_prebuilts
+      expected = %w[RNReanimated RNSVG RNWorklets]
+      actual = Pod::Installer.prebuilt_rnrepo_pods.map { |pod| pod.fetch(:name) }.sort
+      raise "FreeTune expected prebuilt #{expected.join(', ')} but found #{actual.join(', ')}" unless actual == expected
+
+      rnrepo_post_install(installer)
+      expected.each do |name|
+        target = installer.pods_project.targets.find { |entry| entry.name == name }
+        unless target && target.shell_script_build_phases.any? { |phase| phase.name == '[AA RUN FIRST] RNREPO Build Start' }
+          raise "FreeTune prebuilt framework is not configured for #{name}"
+        end
+      end
+    end
   end
 end
