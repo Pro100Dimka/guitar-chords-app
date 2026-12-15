@@ -17,6 +17,8 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import java.io.Closeable
 import java.io.File
+import java.io.FileDescriptor
+import java.security.MessageDigest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
@@ -159,6 +161,40 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
         catch (error: ExecutionException) { throw error.cause ?: error }
     }
 
+    // Hash only the selected asset range. pread leaves the decoder's offset alone.
+    private fun scoreFile(fd: FileDescriptor, offset: Long, length: Long, job: ChordAnalysisJob): File? {
+        if (length !in 1L..256L * 1024 * 1024) return null
+        val hash = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(128 * 1024)
+        var pos = 0L
+        while (pos < length) {
+            job.check()
+            val size = try {
+                Os.pread(fd, block, 0, minOf(length - pos, block.size.toLong()).toInt(), offset + pos)
+            } catch (_: ErrnoException) { return null }
+            if (size <= 0) return null
+            hash.update(block, 0, size)
+            pos += size
+        }
+        val key = android.util.Base64.encodeToString(hash.digest(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        @Suppress("DEPRECATION")
+        val build = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        return File(context.cacheDir, "stem-scores/$build-$key.json")
+    }
+
+    private fun remember(file: File, result: String) {
+        // App-private, bounded, best effort. Never cache source audio.
+        val dir = file.parentFile ?: return
+        dir.mkdirs()
+        val tmp = File.createTempFile("score", ".tmp", dir)
+        try {
+            tmp.writeText(result)
+            if (tmp.length() > 8_388_608 || !tmp.renameTo(file)) return
+            dir.listFiles()?.filter { it != file && it.extension == "json" }
+                ?.sortedByDescending { it.lastModified() }?.drop(7)?.forEach { it.delete() }
+        } finally { tmp.delete() }
+    }
+
     private fun decodeFile(uri: Uri, job: ChordAnalysisJob, clipStart: Double?): String {
         var lastPercent = -1
         fun report(fraction: Double) {
@@ -209,6 +245,19 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                 extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
             } else extractor.setDataSource(asset.fileDescriptor)
             job.check()
+            val cache = when {
+                clipStart != null -> null
+                staged != null -> staged.inputStream().use { scoreFile(it.fd, 0, staged.length(), job) }
+                else -> scoreFile(asset.fileDescriptor, asset.startOffset, asset.length, job)
+            }
+            if (cache != null && cache.length() in 1L..8_388_608L) {
+                val result = runCatching { cache.readText() }.getOrNull()
+                if (result != null && result.endsWith("}")) {
+                    if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "Score cache hit")
+                    report(1.0)
+                    return result
+                }
+            }
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: throw IllegalStateException("NoAudioTrack")
@@ -229,6 +278,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder.configure(format, null, null, 0)
             decoder.start()
             val clipPcm = clipStart?.let { ByteBuffer.allocate(15 * 16000 * 2).order(ByteOrder.LITTLE_ENDIAN) }
+            val stereo16 = ShortArray(16384)
             val block = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN)
             var framesWritten = 0L
             if (clipPcm == null) {
@@ -287,7 +337,20 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                             val frameBytes = channels * if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
                             if (bytes.remaining() % frameBytes != 0) throw IllegalStateException("UnsupportedPcmFormat")
                             val frames = bytes.remaining() / frameBytes
-                            for (frame in 0 until frames) {
+                            if (output != null && channels == 2 && encoding == AudioFormat.ENCODING_PCM_16BIT) {
+                                framesWritten += frames
+                                if (framesWritten > 900L * rate) throw IllegalStateException("AudioTooLong")
+                                val samples = bytes.asShortBuffer()
+                                while (samples.hasRemaining()) {
+                                    val count = minOf(stereo16.size, samples.remaining(), block.remaining() / 4)
+                                    samples.get(stereo16, 0, count)
+                                    for (i in 0 until count) block.putFloat(stereo16[i] * (1f / 32768))
+                                    if (!block.hasRemaining()) {
+                                        output.write(block.array())
+                                        block.clear()
+                                    }
+                                }
+                            } else for (frame in 0 until frames) {
                                 if ((frame and 2047) == 0) job.check()
                                 var mono = 0.0
                                 var left = 0.0
@@ -338,10 +401,13 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             synchronized(Python::class.java) {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(context))
             }
-            return AndroidStems(context, work!!, job::check, ::report).use { model ->
+            val result = AndroidStems(context, work!!, job::check, ::report).use { model ->
                 Python.getInstance().getModule("mobile_score")
                     .callAttr("recognize", work.path, rate, model).toString()
             }
+            job.check()
+            if (cache != null) runCatching { remember(cache, result) }
+            return result
         } finally {
             runCatching { output?.close() }
             work?.deleteRecursively()

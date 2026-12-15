@@ -6,8 +6,9 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
+if sys.platform != "ios":
+    import subprocess
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import time
@@ -199,6 +200,9 @@ def windows(x, stride):
 
 
 def library():
+    if sys.platform == 'ios':
+        from ios_score import renderer
+        return configure(renderer())
     if hasattr(sys, 'getandroidapilevel'):
         return configure(ct.CDLL("libfreetune_song_fingerprint.so"))
 
@@ -229,7 +233,7 @@ def configure(lib):
     return lib
 
 
-def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None):
+def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True):
     from contextlib import ExitStack
     lib = library()
     stride = lib.stems_stride()
@@ -270,7 +274,7 @@ def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None):
             (folder / (label + ".wav")).unlink()
     if not active and not keep_all:
         raise ValueError("Не обнаружено активных дорожек")
-    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned)
+    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics)
 
 
 def read_stem(path):
@@ -291,12 +295,13 @@ def read_stem(path):
     return out
 
 
-def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
+def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=True):
     from profiles import effects, observe, save_scene, scene
     analysis = folder / "Анализ"
-    analysis.mkdir()
-    save_scene(analysis / "Стерео.npz", panorama)
-    report = dict(rate=RATE, samples=len(x), model_sha256=SHA, original=scene(panorama),
+    if diagnostics:
+        analysis.mkdir()
+        save_scene(analysis / "Стерео.npz", panorama)
+    report = dict(rate=RATE, samples=len(x), model_sha256=SHA, original=scene(panorama) if diagnostics else None,
                   stems={}, cleanup={}, parts=[])
 
     def references():
@@ -304,10 +309,10 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
 
         def read(name):
             audio = read_stem(folder / (name + ".wav"))
-            return audio, scene(observe(audio))
+            return audio, scene(observe(audio)) if diagnostics else None
 
         # Retain the original cleanup order. Limit concurrent decoded PCM.
-        width = 1 if hasattr(sys, "getandroidapilevel") else min(3, max(1, 320_000_000 // x.nbytes))
+        width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(3, max(1, 320_000_000 // x.nbytes))
         with ThreadPoolExecutor(width) as pool:
             for j in range(0, len(names), width):
                 group = names[j:j+width]
@@ -323,14 +328,15 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.
         original = read_stem(guitar)
-        z = observe(original)
-        report["stems"][LABELS[4]] = scene(z)
-        report["effects"] = effects(original, z)
+        if diagnostics:
+            z = observe(original)
+            report["stems"][LABELS[4]] = scene(z)
+            report["effects"] = effects(original, z)
         prepared = clean(original, references(), x, report["cleanup"])
         prepared = polish(prepared, report["cleanup"])
         if on_cleaned:
             on_cleaned()
-        if prepared is not original:
+        if diagnostics and prepared is not original:
             report["after_cleanup"] = scene(observe(prepared))
             report["change_rms_ratio"] = float(np.sqrt(
                 np.sum((original-prepared)**2)/(np.sum(original**2)+1e-15)))
@@ -340,13 +346,15 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
             backup = folder / "Общая дорожка"
             backup.mkdir()
             guitar.rename(backup / guitar.name)
-        if prepared is not original:
+        if prepared is not original and (diagnostics or n == 1):
             target = backup / "После очистки.wav" if n > 1 else guitar
             with wave.open(str(target), "wb") as w:
                 w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
                 for j in range(0, len(prepared), RATE):
                     pcm = np.rint(prepared[j:j+RATE]*8388608).astype("<i4")
                     w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+        if not diagnostics:
+            return
         for number, part in enumerate(report["parts"], 1):
             filename = f"Гитара {number}.wav" if n > 1 else guitar.name
             part["file"] = filename
@@ -361,6 +369,8 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
                     pcm = np.clip(np.rint(clip*8388608), -8388608, 8388607).astype("<i4")
                     w.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
                     w.writeframesraw(bytes(6*(RATE//5)))
+    elif not diagnostics:
+        return
     else:
         for _ in references():
             pass

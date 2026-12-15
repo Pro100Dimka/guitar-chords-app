@@ -7,7 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-        AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000002; };
+        AADE10000000000000000001 /* StemEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = AADE10000000000000000002; };
+                AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000002; };
         AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000004; };
         AAD500000000000000000005 /* Chord licenses in Resources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000006; };
         AAB200000000000000000008 /* Notation license in Resources */ = {isa = PBXBuildFile; fileRef = AAB200000000000000000007; };
@@ -49,7 +50,8 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-        AAD500000000000000000002 /* OfflineChordAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineChordAnalysis.swift; sourceTree = "<group>"; };
+        AADE10000000000000000002 /* StemEngine.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = StemEngine.mm; sourceTree = "<group>"; };
+                AAD500000000000000000002 /* OfflineChordAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineChordAnalysis.swift; sourceTree = "<group>"; };
         AAD500000000000000000004 /* LocalMusicPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicPicker.swift; sourceTree = "<group>"; };
         AAD500000000000000000006 /* Chord licenses */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../assets/offline-chords-notices.json"; sourceTree = "<group>"; };
         AAB200000000000000000007 /* Notation license */ = {isa = PBXFileReference; lastKnownFileType = text; name = "notation-symbols.LICENSE.txt"; path = "../assets/notation-symbols.LICENSE.txt"; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5BD81FA92F61EF4D00227B71 /* freetune-Bridging-Header.h */,
 				5BD81FA32F61EB5E00227B71 /* MicrophoneStreamModule.swift */,
                 AAB100000000000000000002 /* PerformanceAudio.swift */,
+                AADE10000000000000000002 /* StemEngine.mm */,
                 AAD500000000000000000002 /* OfflineChordAnalysis.swift */,
                 AAD500000000000000000004 /* LocalMusicPicker.swift */,
                 AAD500000000000000000006 /* Chord licenses */,
@@ -412,7 +415,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
             outputPaths = ("$(BUILT_PRODUCTS_DIR)/fingerprint/libfreetune_song_fingerprint.a");
             runOnlyForDeploymentPostprocessing = 0;
             shellPath = /bin/bash;
-            shellScript = "bash \"${PROJECT_DIR}/build-fingerprint.sh\"";
+            shellScript = "set -e\npython3 \"$PROJECT_DIR/build-stems.py\"\nbash \"${PROJECT_DIR}/build-fingerprint.sh\"";
         };
 /* End PBXShellScriptBuildPhase section */
 
@@ -426,6 +429,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5BD81FA42F61EB5E00227B71 /* MicrophoneStreamModule.swift in Sources */,
                 AAB100000000000000000001 /* PerformanceAudio.swift in Sources */,
                 AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */,
+                AADE10000000000000000001 /* StemEngine.mm in Sources */,
                 AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -459,11 +463,15 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				);
 				MARKETING_VERSION = 1.0.3;
                 LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
+                FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime");
+                HEADER_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime/Python.framework/Headers");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
                     "-lfreetune_song_fingerprint",
+                    "-framework", "Python", "-framework", "onnxruntime",
+                    "-weak_framework", "CoreML", "-framework", "Accelerate",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;
@@ -497,11 +505,15 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				);
 				MARKETING_VERSION = 1.0.3;
                 LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/fingerprint");
+                FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime");
+                HEADER_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)/stem-runtime/Python.framework/Headers");
                 OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
                     "-lfreetune_song_fingerprint",
+                    "-framework", "Python", "-framework", "onnxruntime",
+                    "-weak_framework", "CoreML", "-framework", "Accelerate",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.freetune";
 				PRODUCT_NAME = freetune;

@@ -9,7 +9,7 @@ import numpy as np
 
 def ordered_blocks(func, starts, workers=6):
     """Bound memory and apply overlapping corrections in their original order."""
-    width = 1 if hasattr(sys, "getandroidapilevel") else min(workers, os.cpu_count() or 1)
+    width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(workers, os.cpu_count() or 1)
     pending = deque()
     with ThreadPoolExecutor(width) as pool:
         for start in starts:

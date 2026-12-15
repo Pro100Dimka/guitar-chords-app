@@ -38,8 +38,9 @@ class AndroidStems(context: Context, private val folder: File, private val check
             path.outputStream().use { input.copyTo(it) }
         }
         network = OrtSession.SessionOptions().use {
-            it.setIntraOpNumThreads(2)
+            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
             it.setInterOpNumThreads(1)
+            // Retaining decoder workspaces between windows exhausts 4 GB devices.
             it.setCPUArenaAllocator(false)
             it.setMemoryPatternOptimization(false)
             it.addConfigEntry("session.intra_op.allow_spinning", "0")

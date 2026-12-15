@@ -93,9 +93,9 @@ mod bridge_tests {
     }
 }
 
-#[cfg(all(target_os = "android", feature = "offline-chords"))]
+#[cfg(all(any(target_os = "android", target_os = "ios"), feature = "offline-chords"))]
 #[path = "../../../scripts/stems/core.rs"]
 mod stem_renderer;
 
-#[cfg(all(target_os = "android", feature = "offline-chords"))]
+#[cfg(all(any(target_os = "android", target_os = "ios"), feature = "offline-chords"))]
 mod mobile_features;

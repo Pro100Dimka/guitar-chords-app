@@ -1,7 +1,53 @@
 import unittest
+import ctypes as ct
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import ios_score
 from mobile_score import resample, tablature
+
+
+class IOSAdapterTest(unittest.TestCase):
+    def test_callback_buffers_progress_and_cleanup(self):
+        calls = []
+        ptr = ct.c_void_p
+
+        @ct.CFUNCTYPE(ct.c_int, ptr, ptr, ptr, ptr)
+        def predict(host, source, wave, spectrum):
+            ct.c_float.from_address(wave).value = ct.c_float.from_address(source).value
+            ct.c_float.from_address(spectrum).value = .25
+            return 1
+
+        functions = dict(
+            open=ct.CFUNCTYPE(ct.c_int, ptr)(lambda host: 1),
+            run=predict,
+            release=ct.CFUNCTYPE(None, ptr)(lambda host: calls.append("released")),
+            update=ct.CFUNCTYPE(ct.c_int, ptr, ct.c_int)(
+                lambda host, value: calls.append(value) or int(value < 100)),
+            stems_stride=ct.CFUNCTYPE(ct.c_size_t)(lambda: 257985),
+        )
+
+        def recognize(folder, rate, model):
+            self.assertEqual(ios_score.renderer().stems_stride(), 257985)
+            model.start()
+            try:
+                np.memmap(folder/"input", "f", "r+")[0] = .5
+                model.predict()
+                self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
+                self.assertEqual(np.memmap(folder/"spectrum", "f", "r")[0], .25)
+                model.completed(1, 3)
+                model.completed(3, 3)
+            finally:
+                model.close()
+
+        addresses = {key: ct.cast(fn, ptr).value for key, fn in functions.items()}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ios_score, "recognize", recognize):
+            with self.assertRaises(InterruptedError):
+                ios_score.analyze(Path(tmp), 44100, 1, addresses)
+        self.assertIsNone(ios_score.renderer())
+        self.assertEqual(calls, [50, 100, "released"])
 
 
 class AndroidScoreTest(unittest.TestCase):

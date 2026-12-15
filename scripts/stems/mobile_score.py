@@ -1,4 +1,4 @@
-"""Android adapter. PCM and model frames never cross the React Native bridge."""
+"""Mobile adapter. PCM and model frames never cross the React Native bridge."""
 import json
 import ctypes as ct
 from pathlib import Path
@@ -100,16 +100,17 @@ def recognize(folder, rate, model):
     lib = library()
     stride = lib.stems_stride()
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
-    # Work units, not an elapsed-time estimate. Kotlin counts decode separately.
+    # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.
     total = windows + 6
     model.completed(0., total)
 
     def blocks(x, stride):
+        nonlocal beat_job
         model.progress("HTDemucs")
-        model.start()
-        model.completed(1., total)
         try:
+            model.start()
+            model.completed(1., total)
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
             wave = np.memmap(folder/'wave', 'f', 'r+').reshape(1, 6, 2, N)
             spectrum = np.memmap(folder/'spectrum', 'f', 'r+').reshape(12, 2, 2049, 340)
@@ -127,14 +128,10 @@ def recognize(folder, rate, model):
                         break
         finally:
             model.close()
+        # Release the separator before starting the rhythm model. Its input
+        # is the original mix, independent of cleanup, parts and note frames.
+        beat_job = worker.submit(detect_beats)
         model.progress("Cleaning and splitting guitars")
-
-    export(mix, folder, blocks, on_cleaned=lambda: model.completed(windows+2., total))
-    model.completed(windows+3., total)
-    paths = sorted(folder.glob("Гитар*.wav"))
-    model.progress(f"Guitar parts: {len(paths)}")
-    if not paths:
-        raise ValueError("No guitar detected")
 
     def mono(x):
         avg = x.mean(axis=1)
@@ -145,17 +142,28 @@ def recognize(folder, rate, model):
         path = folder/name
         return mono(resample(read_stem(path), RATE, 16000)) if path.exists() else None
 
-    rhythm = mono(resample(original, rate, 16000))
-    model.progress("Beat This")
-    beats = observe(lib, rhythm, False)
-    model.completed(windows+4., total)
-    model.progress("Basic Pitch")
-    stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
-    guitars = [mono(x) for x in stereo]
-    frames = []
-    for x in guitars:
-        frames.append(observe(lib, x, True))
-        model.completed(windows+4+len(frames)/len(guitars), total)
+    def detect_beats():
+        rhythm = mono(resample(original, rate, 16000))
+        return rhythm, observe(lib, rhythm, False)
+
+    beat_job = None
+    with ThreadPoolExecutor(1) as worker:
+        export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+        model.completed(windows+3., total)
+        paths = sorted(folder.glob("Гитар*.wav"))
+        model.progress(f"Guitar parts: {len(paths)}")
+        if not paths:
+            raise ValueError("No guitar detected")
+        model.progress("Basic Pitch")
+        stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
+        guitars = [mono(x) for x in stereo]
+        frames = []
+        for x in guitars:
+            frames.append(observe(lib, x, True))
+            model.completed(windows+3+len(frames)/len(guitars), total)
+        model.progress("Waiting for Beat This")
+        rhythm, beats = beat_job.result()
+        model.completed(windows+5., total)
     model.progress("Decoding score")
     score = decode_score(rhythm, optional("Ударные.wav"), optional("Бас.wav"),
                          guitars, beats, frames, stereo_parts=stereo)

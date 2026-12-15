@@ -1946,9 +1946,10 @@ test("opens the editor for a note-only multipart import without a chord chart", 
   ]);
 });
 
-test("Android fills the track only as native analysis reports work", async () => {
-  jest.replaceProperty(Platform, "OS", "android");
-  (pick as jest.Mock).mockResolvedValueOnce([{ uri: selected.uri, name: "audio.mp3" }]);
+test.each(["android", "ios"] as const)("%s fills the track only as native analysis reports work", async (os) => {
+  jest.replaceProperty(Platform, "OS", os);
+  if (os === "android")
+    (pick as jest.Mock).mockResolvedValueOnce([{ uri: selected.uri, name: "audio.mp3" }]);
   let finish!: (value: typeof result) => void;
   analyzer.analyzeFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
   await act(async () => {

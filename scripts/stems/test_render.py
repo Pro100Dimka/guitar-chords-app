@@ -79,6 +79,10 @@ for size in (17, N, N+1, 2*N+123):
             decoded = ((data[:, 0] << 8) | (data[:, 1] << 16) | (data[:, 2] << 24)) / 2**31
             assert np.max(abs(decoded - audio.ravel())) <= 2**-23
         np.testing.assert_array_equal(read_stem(path).ravel(), decoded)
+        with tempfile.TemporaryDirectory() as mobile:
+            export(audio, Path(mobile), identity, diagnostics=False)
+            assert not (Path(mobile) / "Анализ").exists()
+            assert digest(Path(mobile) / path.name) == digest(path)
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     source = folder / 'input.wav'

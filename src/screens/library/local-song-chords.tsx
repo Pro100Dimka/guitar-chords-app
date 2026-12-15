@@ -158,7 +158,7 @@ export default function LocalSongChords({
     const request = ++generation.current;
     setPercent(null);
     const progress =
-      !previewOnPC && Platform.OS === "android"
+      !previewOnPC && (Platform.OS === "android" || Platform.OS === "ios")
         ? DeviceEventEmitter.addListener(
             "FreeTuneAnalysisProgress",
             (value: unknown) => {
