@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import {
   Pressable,
   AppState,
+  DeviceEventEmitter,
   Linking,
   Platform,
   StyleSheet,
@@ -146,6 +147,7 @@ export default function LocalSongChords({
   const [legal, setLegal] = useState(false);
   const [showCloudDetails, setShowCloudDetails] = useState(false);
   const generation = useRef(0);
+  const [percent, setPercent] = useState<number | null>(null);
   const pending = useRef(false);
   const selecting = useRef(false);
   const start = async (uploadAudio = uploadChoice.current) => {
@@ -154,6 +156,23 @@ export default function LocalSongChords({
     setAwaitingChoice(false);
     pending.current = true;
     const request = ++generation.current;
+    setPercent(null);
+    const progress =
+      !previewOnPC && Platform.OS === "android"
+        ? DeviceEventEmitter.addListener(
+            "FreeTuneAnalysisProgress",
+            (value: unknown) => {
+              if (
+                request === generation.current &&
+                typeof value === "number" &&
+                Number.isInteger(value) &&
+                value >= 0 &&
+                value <= 100
+              )
+                setPercent((previous) => Math.max(previous ?? 0, value));
+            }
+          )
+        : undefined;
     setError("");
     try {
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
@@ -184,6 +203,7 @@ export default function LocalSongChords({
           setError(knownErrors.has(code) ? code : "AudioAnalysisFailed");
       }
     } finally {
+      progress?.remove();
       pending.current = false;
       selecting.current = false;
       if (request === generation.current) setPhase(null);
@@ -290,6 +310,7 @@ export default function LocalSongChords({
     );
   const stage = phase === "selecting" ? 0 : phase === "analyzing" ? 1 : 2;
   const stages = uploadChoice.current ? 3 : 2;
+  const measured = phase === "analyzing" ? percent : null;
   const status =
     phase === "selecting"
       ? "LocalChordsPreparingAudio"
@@ -332,23 +353,36 @@ export default function LocalSongChords({
       )}
       {phase && (
         <View style={s.progress} accessibilityLiveRegion="polite">
-          <Text style={s.status}>{t(status)}</Text>
+          <View style={s.statusRow}>
+            <Text style={s.status}>{t(status)}</Text>
+            {measured !== null && <Text style={s.percent}>{measured}%</Text>}
+          </View>
           <View
             accessibilityRole="progressbar"
             accessibilityLabel={t(status)}
-            accessibilityValue={{ text: `${stage + 1} / ${stages}` }}
+            accessibilityValue={
+              measured === null
+                ? { text: `${stage + 1} / ${stages}` }
+                : { min: 0, max: 100, now: measured }
+            }
             style={s.stageTrack}
           >
-            {Array.from({ length: stages }, (_, index) => (
-              <View
-                key={index}
-                style={[
-                  s.stage,
-                  index < stage && s.stageDone,
-                  index === stage && s.stageActive
-                ]}
-              />
-            ))}
+            {measured !== null ? (
+              <View style={s.stage}>
+                <View style={[s.fill, { width: `${measured}%` }]} />
+              </View>
+            ) : (
+              Array.from({ length: stages }, (_, index) => (
+                <View
+                  key={index}
+                  style={[
+                    s.stage,
+                    index < stage && s.stageDone,
+                    index === stage && s.stageActive
+                  ]}
+                />
+              ))
+            )}
           </View>
           <Action
             glass
@@ -397,7 +431,23 @@ export default function LocalSongChords({
 }
 const s = StyleSheet.create({
   progress: { alignItems: "stretch", gap: 12 },
-  status: { color: palette.glass.ink, fontSize: 15, fontWeight: "600" },
+  statusRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  status: {
+    flex: 1,
+    color: palette.glass.ink,
+    fontSize: 15,
+    fontWeight: "600"
+  },
+  percent: {
+    color: palette.finish.highlight,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "600"
+  },
+  fill: {
+    height: "100%",
+    borderRadius: 3,
+    backgroundColor: palette.playPanel.accent
+  },
   stageTrack: { flexDirection: "row", gap: 5 },
   stage: {
     flex: 1,

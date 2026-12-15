@@ -1,41 +1,12 @@
 """Android adapter. PCM and model frames never cross the React Native bridge."""
 import json
-import os
-import struct
-from bisect import bisect_left
+import ctypes as ct
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 from score import decode_score, PPQ
-
-
-def read_capture(path):
-    size = os.path.getsize(path)
-    with open(path, 'rb') as src:
-        src.seek(-8, 2)
-        frames, beats = struct.unpack('<II', src.read(8))
-    samples = (size-8)//4 - frames*177 - beats*2
-    if size % 4 or samples <= 0 or not frames:
-        raise ValueError("Incomplete Android model stream")
-    pcm = np.memmap(path, '<i2', 'r', shape=(samples, 2))
-    heads = np.memmap(path, '<f4', 'r', offset=samples*4, shape=(frames, 177))
-    logits = np.memmap(path, '<f4', 'r', offset=size-8-beats*8, shape=(beats, 2))
-    return pcm, heads, logits
-
-
-def independent(primary, side):
-    # Side is spatial evidence, not automatically a second guitar. Reject
-    # shared attacks and require overlapping, distinct playing over time.
-    times = {}
-    for n in primary:
-        times.setdefault(n['midi'], []).append(n['start'])
-    unique = []
-    for n in side:
-        seq = times.get(n['midi'], [])
-        i = bisect_left(seq, n['start']-.085)
-        if i == len(seq) or seq[i] > n['start']+.085:
-            unique.append(n)
-    active = {int(n['start']) for n in primary}
-    overlap = {int(n['start']) for n in unique} & active
-    return unique if len(overlap) >= 3 and len(unique) >= max(8, .4*len(side)) else []
+from separate import export, library, add_spectrum, read_stem, N, RATE
 
 
 def tablature(score):
@@ -84,19 +55,126 @@ def tablature(score):
     return parts[0]
 
 
-def recognize(path, side_path):
-    pcm, frames, beats = read_capture(path)
-    if not len(beats):
-        return 'null'
-    mix = pcm[:, 0].astype('f')/32768
-    guitars = [pcm[:, 1].astype('f')/32768]
-    heads = [frames]
-    if side_path:
-        side, side_frames, _ = read_capture(side_path)
-        if len(side) == len(pcm):
-            guitars.append(side[:, 1].astype('f')/32768)
-            heads.append(side_frames)
-    score = decode_score(mix, None, None, guitars, beats, heads,
-                         select_secondary=independent)
-    return json.dumps(tablature(score), allow_nan=False, separators=(',', ':'),
-                      default=lambda v: v.item())
+def resample(x, source, target):
+    """Windowed sinc, stereo and absolute sample zero preserved."""
+    if source == target:
+        return x
+    cutoff = .97*min(1., target/source)
+    radius = int(np.ceil(16/cutoff))
+    taps = np.arange(1-radius, radius+1)
+    distance = taps[None, :]-np.arange(1025)[:, None]/1024
+    window = np.i0(9*np.sqrt(np.maximum(0., 1-(distance/radius)**2)))
+    bank = np.sinc(cutoff*distance)*window
+    bank = (bank / bank.sum(axis=1, keepdims=True)).astype('f')
+    out = np.empty(((len(x)*target+source-1)//source, 2), 'f')
+    for i in range(0, len(out), 8192):
+        block = out[i:i+8192]
+        base, rem = np.divmod(np.arange(i, i+len(block), dtype='i8')*source, target)
+        phase = (rem*1024 + target//2)//target
+        start, end = int(base[0])+1-radius, int(base[-1])+radius+1
+        region = x[max(0,start):min(len(x),end)]
+        if start < 0 or end > len(x):
+            region = np.pad(region, ((max(0,-start), max(0,end-len(x))), (0,0)), 'reflect')
+        windows = np.lib.stride_tricks.sliding_window_view(region, len(taps), axis=0)
+        np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
+    return out
+
+
+def observe(lib, audio, pitch):
+    x = np.clip(np.rint(audio*32768), -32768, 32767).astype('<i2')
+    width = 177 if pitch else 2
+    data = np.empty((len(x)//150+256)*width, 'f')
+    fn = lib.stem_features
+    fn.argtypes = [ct.c_int, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
+    fn.restype = ct.c_size_t
+    size = fn(pitch, x.ctypes.data, len(x), data.ctypes.data, data.size)
+    if not size or size % width:
+        raise ValueError('Invalid native feature output')
+    return data[:size].reshape(-1, width)
+
+
+def recognize(folder, rate, model):
+    folder = Path(folder)
+    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
+    mix = resample(original, rate, RATE)
+    lib = library()
+    stride = lib.stems_stride()
+    windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
+    # Work units, not an elapsed-time estimate. Kotlin counts decode separately.
+    # Session setup, inference windows, cleanup, split, beats, pitches, notation.
+    total = windows + 6
+    model.completed(0., total)
+
+    def blocks(x, stride):
+        model.progress("HTDemucs")
+        model.start()
+        model.completed(1., total)
+        try:
+            source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
+            wave = np.memmap(folder/'wave', 'f', 'r+').reshape(1, 6, 2, N)
+            spectrum = np.memmap(folder/'spectrum', 'f', 'r+').reshape(12, 2, 2049, 340)
+            with ThreadPoolExecutor(2) as pool:
+                for i in range(0, len(x), stride):
+                    block = x[i:i+N]
+                    source[:, :len(block)] = block.T
+                    source[:, len(block):] = 0
+                    model.predict()
+                    add_spectrum(wave, spectrum, pool, lib)
+                    yield i, wave
+                    model.completed(2.+i//stride, total)
+                    model.progress(f"Separated {min(len(x), i+N)}/{len(x)}")
+                    if i+N >= len(x):
+                        break
+        finally:
+            model.close()
+        model.progress("Cleaning and splitting guitars")
+
+    export(mix, folder, blocks, on_cleaned=lambda: model.completed(windows+2., total))
+    model.completed(windows+3., total)
+    paths = sorted(folder.glob("Гитар*.wav"))
+    model.progress(f"Guitar parts: {len(paths)}")
+    if not paths:
+        raise ValueError("No guitar detected")
+
+    def mono(x):
+        avg = x.mean(axis=1)
+        power = np.mean(x**2, axis=0)
+        return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
+
+    def optional(name):
+        path = folder/name
+        return mono(resample(read_stem(path), RATE, 16000)) if path.exists() else None
+
+    rhythm = mono(resample(original, rate, 16000))
+    model.progress("Beat This")
+    beats = observe(lib, rhythm, False)
+    model.completed(windows+4., total)
+    model.progress("Basic Pitch")
+    stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
+    guitars = [mono(x) for x in stereo]
+    frames = []
+    for x in guitars:
+        frames.append(observe(lib, x, True))
+        model.completed(windows+4+len(frames)/len(guitars), total)
+    model.progress("Decoding score")
+    score = decode_score(rhythm, optional("Ударные.wav"), optional("Бас.wav"),
+                         guitars, beats, frames, stereo_parts=stereo)
+    tab = tablature(score)
+    if not tab:
+        raise ValueError("No score")
+    grid = tab['grid']
+    times = [b for row in grid for b in row['beats'][:-1]]+[grid[-1]['beats'][-1]]
+    unit = 96/tab['beatUnit']
+    labels = tab['chords']
+    segments = []
+    for i, label in enumerate(labels):
+        start = times[round(label['tick']/unit)]
+        end = min(score['duration'], times[round(labels[i+1]['tick']/unit)]
+                  if i+1 < len(labels) else times[-1])
+        if start < end:
+            segments.append(dict(start=start, end=end, chord=label['name'], confidence=0.))
+    model.progress("Score ready")
+    model.completed(float(total), total)
+    return json.dumps(dict(engine="chroma-v2", duration=score['duration'],
+                           segments=segments, tempo=tab['tempo'], stemScore=tab),
+                      allow_nan=False, separators=(',', ':'), default=lambda v: v.item())

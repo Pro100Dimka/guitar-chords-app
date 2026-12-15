@@ -6,8 +6,6 @@ use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 struct Analyzer {
-    #[cfg(target_os = "android")]
-    capture: Option<android::Capture>,
     chords: ChordAnalyzer,
     sources: Option<Box<Separator>>,
     original: Vec<i16>,
@@ -19,8 +17,6 @@ struct Analyzer {
 fn new_analyzer(filtered: bool, route: usize) -> *mut c_void {
     catch_unwind(|| {
         Box::into_raw(Box::new(Analyzer {
-            #[cfg(target_os = "android")]
-            capture: None,
             chords: ChordAnalyzer::new(),
             sources: (route != 0).then(|| Box::new(Separator::new(route))),
             original: Vec::new(),
@@ -56,10 +52,6 @@ pub extern "C" fn freetune_chords_new_route(route: i32) -> *mut c_void {
 impl Analyzer {
     fn consume(&mut self, projection: &[i16]) -> Result<(), &'static str> {
         if self.route == 3 {
-            #[cfg(target_os = "android")]
-            if let Some(c) = &mut self.capture {
-                c.samples(&self.original[..projection.len()], projection)?;
-            }
             self.chords
                 .push_sources(&self.original[..projection.len()], projection)?;
             self.original.drain(..projection.len());
@@ -76,12 +68,7 @@ impl Analyzer {
             }
             self.consume(&projection)
         } else if let Some(filter) = &mut self.filter {
-            let filtered = filter.push(mid)?;
-            #[cfg(target_os = "android")]
-            if let Some(c) = &mut self.capture {
-                c.samples(&filtered, &filtered)?;
-            }
-            self.chords.push(&filtered)
+            self.chords.push(&filter.push(mid)?)
         } else {
             self.chords.push(mid)
         };
@@ -100,29 +87,15 @@ impl Analyzer {
         }
         if let Some(filter) = &mut self.filter {
             let tail = filter.finish();
-            #[cfg(target_os = "android")]
-            if let Some(c) = &mut self.capture {
-                c.samples(&tail, &tail)?;
-            }
             if !tail.is_empty() {
                 self.chords.push(&tail)?;
             }
         }
         let mut result = self.chords.finish()?;
-        #[cfg(target_os = "android")]
-        if self.beats.is_none() {
-            if let Some(c) = self.capture.take() {
-                c.finish(&self.chords, &[])?;
-            }
-        }
         let mut beat_status = "disabled";
         if let Some(beats) = self.beats.take() {
             match beats.finish() {
                 Ok(logits) => {
-                    #[cfg(target_os = "android")]
-                    if let Some(c) = self.capture.take() {
-                        c.finish(&self.chords, &logits)?;
-                    }
                     beat_status = "insufficient-evidence";
                     if let Some(mut grid) = crate::rhythm::learned_clock(&logits, result.rhythm_grid.as_ref(), result.duration) {
                         crate::rhythm::trim_unobserved_prefix(&mut grid, &logits,
@@ -259,50 +232,6 @@ pub unsafe extern "C" fn freetune_chords_free(handle: *mut c_void) {
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
-    use std::io::{BufWriter, Write};
-    use std::fs::File;
-
-    // Private temporary stream, read by mobile_score.py after the worker finishes.
-    // Interleaved PCM16 mix/projection, model heads, beat logits, then counts.
-    pub(super) struct Capture(BufWriter<File>);
-    impl Capture {
-        pub(super) fn samples(&mut self, mix: &[i16], guitar: &[i16]) -> Result<(), &'static str> {
-            for (&a, &b) in mix.iter().zip(guitar) {
-                let pair = (a as u16 as u32) | ((b as u16 as u32) << 16);
-                self.0.write_all(&pair.to_le_bytes()).map_err(|_| "score pcm")?;
-            }
-            Ok(())
-        }
-
-        pub(super) fn finish(mut self, chords: &ChordAnalyzer, beats: &[[f32; 2]]) -> Result<(), &'static str> {
-            let out = &mut self.0;
-            chords.visit_note_frames(|frame| {
-                out.write_all(&(frame.time as f32).to_le_bytes())?;
-                for v in frame.notes.iter().chain(&frame.onsets) {
-                    out.write_all(&v.to_le_bytes())?;
-                }
-                Ok::<_, std::io::Error>(true)
-            }).map_err(|_| "score heads")?;
-            for v in beats.iter().flatten() {
-                out.write_all(&v.to_le_bytes()).map_err(|_| "score beats")?;
-            }
-            for n in [chords.retained_note_frame_count(), beats.len()] {
-                out.write_all(&(n as u32).to_le_bytes()).map_err(|_| "score size")?;
-            }
-            out.flush().map_err(|_| "score flush")
-        }
-    }
-
-    #[no_mangle]
-    pub extern "system" fn Java_com_freetune_OfflineChordAnalyzer_capture(
-        mut env: JNIEnv<'_>, _object: JObject<'_>, handle: jlong, path: jni::objects::JString<'_>,
-    ) -> jint {
-        let Some(worker) = (unsafe { (handle as *mut Analyzer).as_mut() }) else { return -1 };
-        let Ok(name) = env.get_string(&path) else { return -1 };
-        let Ok(file) = File::create(String::from(name)) else { return -1 };
-        worker.capture = Some(Capture(BufWriter::new(file)));
-        0
-    }
     use jni::objects::{JObject, JShortArray};
     use jni::sys::{jint, jlong, jstring};
     use jni::JNIEnv;

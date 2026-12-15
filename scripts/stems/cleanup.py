@@ -2,13 +2,14 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sys
 
 import numpy as np
 
 
 def ordered_blocks(func, starts, workers=6):
     """Bound memory and apply overlapping corrections in their original order."""
-    width = min(workers, os.cpu_count() or 1)
+    width = 1 if hasattr(sys, "getandroidapilevel") else min(workers, os.cpu_count() or 1)
     pending = deque()
     with ThreadPoolExecutor(width) as pool:
         for start in starts:

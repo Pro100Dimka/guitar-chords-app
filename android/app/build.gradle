@@ -13,6 +13,7 @@ chaquopy {
         main {
             srcDir("../../scripts/stems")
             include("score.py", "pulse.py", "fretboard.py", "notation.py", "phrases.py", "mobile_score.py")
+            include("profiles.py", "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "separate.py")
         }
     }
 }
@@ -56,6 +57,7 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.freetune"
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/stem-model"))
     sourceSets.main.jniLibs.setSrcDirs([fingerprintOutput])
     defaultConfig {
         applicationId "com.freetune"
@@ -110,6 +112,7 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
     implementation("com.facebook.react:react-android")
     implementation project(':react-native-splash-screen')
     if (hermesEnabled.toBoolean()) {
@@ -122,6 +125,7 @@ project.ext.vectoricons = [iconFontNames: ["MaterialCommunityIcons.ttf", "Ionico
 apply from: "../../node_modules/react-native-vector-icons/fonts.gradle"
 
 tasks.register("buildSongFingerprintNative", Exec) {
+    inputs.files(file("../../scripts/stems/core.rs"), file("../../scripts/stems/guitars.rs"))
     def architectures = providers.gradleProperty("reactNativeArchitectures")
         .orElse("armeabi-v7a,arm64-v8a,x86_64").get().split(",").toList()
     workingDir file("../song-fingerprint")
@@ -136,6 +140,19 @@ tasks.register("buildSongFingerprintNative", Exec) {
         ["-o", fingerprintOutput.get().asFile.absolutePath, "build", "--release", "--locked", "--lib", "--features", "offline-chords"])
 }
 tasks.named("preBuild").configure { dependsOn("buildSongFingerprintNative") }
+
+def stemPython = providers.gradleProperty("freeTuneStemPython").orElse(
+    System.getProperty("user.home") + "/.cache/freetune-stems/venv/" +
+        (System.getProperty("os.name").startsWith("Windows") ? "Scripts/python.exe" : "bin/python"))
+tasks.register("prepareStemModel", Exec) {
+    def model = layout.buildDirectory.file("generated/stem-model/htdemucs.onnx")
+    inputs.files(file("../../scripts/stems/android_graph.py"), file("../../scripts/stems/fast_graph.py"),
+        file("../../scripts/stems/separate.py"))
+    outputs.file(model)
+    environment "OPENBLAS_NUM_THREADS", "1"
+    commandLine stemPython.get(), file("../../scripts/stems/android_graph.py"), model.get().asFile
+}
+tasks.named("preBuild").configure { dependsOn("prepareStemModel") }
 
 if (rootProject.file("../.git").exists()) {
     def sourceRevision = providers.exec {

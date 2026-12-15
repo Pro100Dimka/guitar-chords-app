@@ -1,4 +1,6 @@
 import React from "react";
+import { DeviceEventEmitter } from "react-native";
+import { pick } from "@react-native-documents/picker";
 import Renderer, { act } from "react-test-renderer";
 import { NativeModules, Platform, TextInput } from "react-native";
 import {
@@ -1942,6 +1944,24 @@ test("opens the editor for a note-only multipart import without a chord chart", 
     [{ tick: 48, string: 5, fret: 0, duration: 12 }],
     [{ tick: 48, string: 1, fret: 0, duration: 12 }]
   ]);
+});
+
+test("Android fills the track only as native analysis reports work", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  (pick as jest.Mock).mockResolvedValueOnce([{ uri: selected.uri, name: "audio.mp3" }]);
+  let finish!: (value: typeof result) => void;
+  analyzer.analyzeFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  for (const [value, expected] of [[0, 0], [36, 36], [12, 36], [101, 36], [100, 100]]) {
+    await act(async () => { DeviceEventEmitter.emit("FreeTuneAnalysisProgress", value); });
+    const bar = screen!.root.findAllByProps({ accessibilityRole: "progressbar" })[0];
+    expect(bar.props.accessibilityValue).toEqual({ min: 0, max: 100, now: expected });
+    expect(bar.findAll((element) => element.props.style?.[1]?.width === expected + "%").length)
+      .toBeGreaterThan(0);
+  }
+  await act(async () => finish(result));
 });
 
 test("recognition shows its current stage without the upload explanation", async () => {

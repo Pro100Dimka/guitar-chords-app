@@ -199,6 +199,9 @@ def windows(x, stride):
 
 
 def library():
+    if hasattr(sys, 'getandroidapilevel'):
+        return configure(ct.CDLL("libfreetune_song_fingerprint.so"))
+
     src = ROOT / "core.rs"
     CACHE.mkdir(exist_ok=True, parents=True)
     dll = CACHE / ("renderer-" + hashlib.sha256(src.read_bytes() + (ROOT / "guitars.rs").read_bytes()).hexdigest()[:16] +
@@ -209,7 +212,10 @@ def library():
             compiler = Path(os.getenv("RUSTUP_HOME", Path.home() / ".rustup")) / "toolchains/stable-x86_64-pc-windows-msvc/bin/rustc.exe"
         subprocess.run([str(compiler), "--edition=2021", "--crate-type", "cdylib",
                         "-O", str(src), "-o", str(dll)], check=True)
-    lib = ct.CDLL(str(dll))
+    return configure(ct.CDLL(str(dll)))
+
+
+def configure(lib):
     ptr = ct.c_void_p
     lib.stems_new.restype = ptr
     lib.stems_stride.restype = ct.c_size_t
@@ -223,7 +229,7 @@ def library():
     return lib
 
 
-def export(x, folder, blocks=windows, keep_all=False):
+def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None):
     from contextlib import ExitStack
     lib = library()
     stride = lib.stems_stride()
@@ -264,7 +270,7 @@ def export(x, folder, blocks=windows, keep_all=False):
             (folder / (label + ".wav")).unlink()
     if not active and not keep_all:
         raise ValueError("Не обнаружено активных дорожек")
-    refine(lib, x, panorama, folder, active)
+    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned)
 
 
 def read_stem(path):
@@ -285,7 +291,7 @@ def read_stem(path):
     return out
 
 
-def refine(lib, x, panorama, folder, active):
+def refine(lib, x, panorama, folder, active, *, on_cleaned=None):
     from profiles import effects, observe, save_scene, scene
     analysis = folder / "Анализ"
     analysis.mkdir()
@@ -301,7 +307,7 @@ def refine(lib, x, panorama, folder, active):
             return audio, scene(observe(audio))
 
         # Retain the original cleanup order. Limit concurrent decoded PCM.
-        width = min(3, max(1, 320_000_000 // x.nbytes))
+        width = 1 if hasattr(sys, "getandroidapilevel") else min(3, max(1, 320_000_000 // x.nbytes))
         with ThreadPoolExecutor(width) as pool:
             for j in range(0, len(names), width):
                 group = names[j:j+width]
@@ -322,6 +328,8 @@ def refine(lib, x, panorama, folder, active):
         report["effects"] = effects(original, z)
         prepared = clean(original, references(), x, report["cleanup"])
         prepared = polish(prepared, report["cleanup"])
+        if on_cleaned:
+            on_cleaned()
         if prepared is not original:
             report["after_cleanup"] = scene(observe(prepared))
             report["change_rms_ratio"] = float(np.sqrt(
