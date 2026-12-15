@@ -1,7 +1,7 @@
 name: ios-application
 run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || 'ios-application' }}
 concurrency:
-  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}
+  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}${{ inputs.cold_archive && '-cold' || '' }}
   cancel-in-progress: false
 on:
   push:
@@ -41,6 +41,10 @@ on:
         default: ''
       refresh_lock:
         description: Resolve native dependencies and upload updated lockfiles
+        type: boolean
+        default: false
+      cold_archive:
+        description: Time an iPhone archive with empty Xcode and Rust build caches
         type: boolean
         default: false
 permissions:
@@ -204,7 +208,7 @@ jobs:
             node_modules/@shopify/react-native-skia/libs
           key: ${{ steps.pods-context.outputs.key }}
       - name: Restore compatible Xcode and Rust build products
-        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
         id: native-build-cache
         uses: actions/cache/restore@v4
         with:
@@ -264,7 +268,7 @@ jobs:
       # Archive can regenerate its intermediates even when DerivedData was restored.
       # Keep content-addressed compiler results outside that directory.
       - name: Restore Xcode archive compilation cache
-        if: ${{ inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref }}
+        if: ${{ inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
         id: archive-compiler-cache
         uses: actions/cache/restore@v4
         with:
@@ -299,13 +303,13 @@ jobs:
           } | shasum -a 256 | awk '{print $1}')
           echo "key=ios-rust-static-v1-aarch64-apple-ios-$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Cache iPhone Release Rust static library
-        if: ${{ steps.iphone-rust-context.outputs.key != '' }}
+        if: ${{ steps.iphone-rust-context.outputs.key != '' && !inputs.cold_archive }}
         uses: actions/cache@v4
         with:
           path: ${{ env.FREETUNE_RUST_ARCHIVE_DIR }}/libfreetune_song_fingerprint.a
           key: ${{ steps.iphone-rust-context.outputs.key }}
       - name: Restore timestamps only for identical native inputs
-        if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
+        if: ${{ !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive }}
         run: |
           if ! python3 scripts/ios-build-cache.py restore \
             --workspace "$GITHUB_WORKSPACE" \
@@ -338,6 +342,36 @@ jobs:
             configuration=Debug
             extra_settings=(PRODUCT_BUNDLE_IDENTIFIER=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)
           fi
+          rust_prebuild_dir=''
+          rust_prebuild_pid=''
+          deployment_target=''
+          if [ -n "${FREETUNE_RUST_ARCHIVE_DIR:-}" ]; then
+            deployment_target=$(bundle exec ruby -rxcodeproj -e '
+              target = Xcodeproj::Project.open("ios/freetune.xcodeproj").targets.find { |entry| entry.name == "freetune" }
+              puts target.build_configurations.find { |entry| entry.name == "Release" }.build_settings["IPHONEOS_DEPLOYMENT_TARGET"]
+            ') || deployment_target=''
+            if [[ "$deployment_target" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] &&
+               [ ! -s "$FREETUNE_RUST_ARCHIVE_DIR/libfreetune_song_fingerprint.a" ]; then
+              sdk_root=$(xcrun --sdk iphoneos --show-sdk-path)
+              rust_prebuild_dir=$(mktemp -d "$RUNNER_TEMP/ios-rust-prebuild.XXXXXX")
+              (
+                export CONFIGURATION=Release PLATFORM_NAME=iphoneos ARCHS=arm64
+                export SDKROOT="$sdk_root"
+                export IPHONEOS_DEPLOYMENT_TARGET="$deployment_target" FREETUNE_RUST_MIN_IOS="$deployment_target"
+                export PROJECT_DIR="$GITHUB_WORKSPACE/ios" FINGERPRINT_OUTPUT_DIR="$rust_prebuild_dir"
+                export CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint"
+                export FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings"
+                echo "Rust background build started at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                if CARGO_BUILD_JOBS=2 nice -n 5 /bin/bash "$PROJECT_DIR/build-fingerprint.sh"; then
+                  printf 'ready\n' > "$rust_prebuild_dir/result"
+                else
+                  printf 'failed\n' > "$rust_prebuild_dir/result"
+                fi
+                echo "Rust background build finished at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              ) > "$RUNNER_TEMP/ios-rust-prebuild.log" 2>&1 &
+              rust_prebuild_pid=$!
+            fi
+          fi
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration "$configuration" -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -349,6 +383,9 @@ jobs:
             COMPILATION_CACHE_CAS_PATH="$IOS_COMPILATION_CACHE" \
             CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint" \
             FREETUNE_RUST_ARCHIVE_DIR="${FREETUNE_RUST_ARCHIVE_DIR:-}" \
+            FREETUNE_RUST_MIN_IOS="$deployment_target" \
+            FREETUNE_RUST_PREBUILD_DIR="$rust_prebuild_dir" \
+            FREETUNE_RUST_PREBUILD_PID="$rust_prebuild_pid" \
             FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
@@ -356,6 +393,10 @@ jobs:
               tail -n 120 "$RUNNER_TEMP/ios-application-build.log"
               exit 1
             }
+          if [ -n "$rust_prebuild_pid" ]; then
+            wait "$rust_prebuild_pid" || true
+            tail -n 24 "$RUNNER_TEMP/ios-rust-prebuild.log"
+          fi
           tail -n 60 "$RUNNER_TEMP/ios-application-build.log"
       - name: Validate and package unsigned iPhone archive and IPA
         if: ${{ inputs.device_ipa }}
@@ -448,13 +489,13 @@ jobs:
           fi
           du -sh "$IOS_DERIVED_DATA" ios/Pods "$HOME/.cargo/registry" | tee "$RUNNER_TEMP/ios-cache-sizes.txt"
       - name: Save verified Xcode and Rust build products
-        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive && steps.input-snapshot.outputs.ready == 'true' && steps.native-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.IOS_DERIVED_DATA }}
           key: ${{ steps.native-build-cache.outputs.cache-primary-key }}
       - name: Save Xcode archive compilation cache
-        if: ${{ success() && inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && steps.archive-compiler-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && inputs.device_ipa && !inputs.refresh_lock && !inputs.source_ref && !inputs.cold_archive && steps.archive-compiler-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.IOS_COMPILATION_CACHE }}
@@ -479,5 +520,6 @@ jobs:
             ${{ runner.temp }}/ios-application-build.log
             ${{ runner.temp }}/ios-cache-context.txt
             ${{ runner.temp }}/ios-cache-sizes.txt
+            ${{ runner.temp }}/ios-rust-prebuild.log
             ${{ runner.temp }}/ios-cargo-timings/*.html
           retention-days: 7

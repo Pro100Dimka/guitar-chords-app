@@ -25,8 +25,18 @@ for arch in ${ARCHS}; do
   esac
   archive_cache=""
   if [ "$target" = aarch64-apple-ios ] && [ "${CONFIGURATION:-Release}" = Release ] &&
-     [ -n "${FREETUNE_RUST_ARCHIVE_DIR:-}" ]; then
+     [ -n "${FREETUNE_RUST_ARCHIVE_DIR:-}" ] && [ -n "${FREETUNE_RUST_MIN_IOS:-}" ] &&
+     [ "$FREETUNE_RUST_MIN_IOS" = "${IPHONEOS_DEPLOYMENT_TARGET:-}" ]; then
     archive_cache="$FREETUNE_RUST_ARCHIVE_DIR/libfreetune_song_fingerprint.a"
+  fi
+  prebuild_dir="${FREETUNE_RUST_PREBUILD_DIR:-}"
+  prebuild_pid="${FREETUNE_RUST_PREBUILD_PID:-}"
+  if [ -n "$archive_cache" ] && [ ! -s "$archive_cache" ] && [ -n "$prebuild_dir" ] &&
+     [ -n "$prebuild_pid" ]; then
+    echo 'Waiting for the iPhone Release Rust build running alongside Xcode.'
+    while [ ! -s "$prebuild_dir/result" ] && kill -0 "$prebuild_pid" 2>/dev/null; do
+      sleep 1
+    done
   fi
   if [ -n "$archive_cache" ] && [ -s "$archive_cache" ] &&
      xcrun lipo "$archive_cache" -verify_arch arm64; then
