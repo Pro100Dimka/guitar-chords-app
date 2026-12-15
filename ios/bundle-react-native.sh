@@ -13,7 +13,9 @@ if [ "${1:-}" = "--prepare" ]; then
   export CONFIGURATION_BUILD_DIR="$bundle_dir" UNLOCALIZED_RESOURCES_FOLDER_PATH=resources
   export EXTRA_PACKAGER_ARGS="--max-workers 2"
   pods_config="$PODS_ROOT/Target Support Files/Pods-freetune/Pods-freetune.release.xcconfig"
-  HERMES_CLI_PATH=$(sed -n 's/^HERMES_CLI_PATH = //p' "$pods_config")
+  if [ -z "${HERMES_CLI_PATH:-}" ]; then
+    HERMES_CLI_PATH=$(sed -n 's/^HERMES_CLI_PATH = //p' "$pods_config")
+  fi
   export HERMES_CLI_PATH="${HERMES_CLI_PATH:-$PODS_ROOT/hermes-engine/destroot/bin/hermesc}"
   mkdir -p "$bundle_dir/resources"
   test -x "$HERMES_CLI_PATH"
