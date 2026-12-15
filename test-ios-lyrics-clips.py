@@ -37,6 +37,7 @@ let preparations = OperationQueue()
 '''
     for marker in ["  private final class Request", "  @objc func transcriptionClip(",
                    "  private static func makeTranscriptionClip(",
+                   "  private static func trimFrames(",
                    "  private static func prepareAnalysisAudio(", "  private func fail(",
                    "  @objc func releaseSong("]:
         probe += extract(source, marker) + "\n"
@@ -157,7 +158,14 @@ print("Music PCM clips: original audio preserved; 16 kHz mono, timestamps, cance
         path = Path(temporary)
         swift = path / "Clips.swift"
         swift.write_text(probe, encoding="utf-8")
-        subprocess.run([compiler, "-swift-version", "5", str(swift), "-o", str(path / "checks")], check=True)
+        # The Music decoder shares MP3 alignment with the mobile Rust engine.
+        # Link that exact implementation even when the fixture is PCM.
+        library = path / "libstems.a"
+        subprocess.run(["rustc", "--edition=2021", "--crate-type", "staticlib",
+                        str(root / "scripts/stems/core.rs"), "-o", str(library)], check=True)
+        subprocess.run([compiler, "-swift-version", "5", "-import-objc-header",
+                        str(root / "ios/StemEngine.h"), str(swift), str(library),
+                        "-o", str(path / "checks")], check=True)
         subprocess.run([str(path / "checks")], check=True, timeout=60)
 
 
