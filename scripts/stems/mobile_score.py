@@ -206,6 +206,14 @@ def _decode_prefix(folder, stride, model, lib):
     return ready
 
 
+def mono(x):
+    """Downmix stereo for analysis, retaining the louder side in anti-phase."""
+    avg = np.add(x[:, 0], x[:, 1])
+    avg *= .5
+    power = np.mean(x**2, axis=0)
+    return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
+
+
 def recognize(folder, rate, model, streaming=False):
     folder = Path(folder)
     lib = library()
@@ -253,11 +261,6 @@ def recognize(folder, rate, model, streaming=False):
         # is the original mix, independent of cleanup, parts and note frames.
         beat_job = worker.submit(detect_beats)
         model.progress("Cleaning and splitting guitars")
-
-    def mono(x):
-        avg = x.mean(axis=1)
-        power = np.mean(x**2, axis=0)
-        return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
 
     def optional(name):
         path = folder/name

@@ -175,22 +175,40 @@ def spectral_copy(x, ref, row, bass=False):
         span = peaks.shape[1]-1-peaks.argmax(1)-peaks[:, ::-1].argmax(1)
         rich = peaks.any(1) & (span >= (4 if bass else 6))
         supported &= rich[:, None]
-        if not supported.any():
+        n = np.count_nonzero(supported)
+        if not n:
             return 0, ()
-        # Recheck each frame against the prediction. This prevents a
-        # quiet uncorrelated attack being erased by a nearby louder copy.
-        predicted = r[2:-2]*gain[:, None]
-        residual = g[2:-2]-predicted
+        # Recheck each prediction against the guitar before subtraction.
+        # Sparse leakage is typical. For dense copies contiguous operations
+        # cost less than gathering and scattering individual stereo pairs.
+        sparse = n < supported.size//4
+        if sparse:
+            frame, freq = np.nonzero(supported)
+            predicted = r[frame+2, :, freq]*gain[frame, freq, None]
+            residual = g[frame+2, :, freq]-predicted
+            coherence = coherence[frame, freq]
+        else:
+            predicted = r[2:-2]*gain[:, None]
+            residual = g[2:-2]-predicted
         energy = (abs(predicted)**2).sum(1)
         mismatch = (abs(residual)**2).sum(1)
         quality = np.clip((coherence-.86)/.13, 0, 1)
-        weight = supported * quality * np.clip(1-mismatch/(energy+1e-12), 0, 1)
+        weight = quality * np.clip(1-mismatch/(energy+1e-12), 0, 1)
+        if not sparse:
+            weight *= supported
         matches = int(np.count_nonzero(weight > .1))
         if not weight.any():
             return 0, ()
-        active = np.flatnonzero(weight.any(1))
+        if sparse:
+            keep = weight != 0
+            active, index = np.unique(frame[keep], return_inverse=True)
+        else:
+            active = np.flatnonzero(weight.any(1))
         removed = np.zeros((len(active), 2, size//2+1), 'complex64')
-        removed[:, :, band] = predicted[active]*(.8*weight[active, None])
+        if sparse:
+            removed[index, :, band.start+freq[keep]] = predicted[keep]*(.8*weight[keep, None])
+        else:
+            removed[:, :, band] = predicted[active]*(.8*weight[active, None])
         frames = np.fft.irfft(removed, axis=-1)*window
         return matches, zip((start+active*hop).tolist(), frames)
 

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import ios_score
-from mobile_score import beat_windows, resample, tablature
+from mobile_score import beat_windows, mono, resample, tablature
 
 
 class IOSAdapterTest(unittest.TestCase):
@@ -204,6 +204,15 @@ class AndroidScoreTest(unittest.TestCase):
         self.assertLess(abs(result[50:-50, 1]).max(), .002)
         expected = np.sin(2*np.pi*440*np.arange(16000)/16000)
         self.assertLess(abs(result[50:-50, 0]-expected[50:-50]).max(), .002)
+
+    def test_stereo_downmix_preserves_input_and_phase_fallback(self):
+        x = np.random.default_rng(23).standard_normal((44101, 2)).astype('f')
+        before = x.copy()
+        np.testing.assert_array_equal(mono(x), x.mean(axis=1))
+        np.testing.assert_array_equal(x, before)
+        x[:, 0] = -.9*x[:, 1]
+        np.testing.assert_array_equal(mono(x), x[:, 1])
+        np.testing.assert_array_equal(mono(x[:, ::-1]), x[:, 1])
 
     def test_compound_pickup_and_duration(self):
         clock = dict(bpm=120, meter=[6, 8], bars=[
