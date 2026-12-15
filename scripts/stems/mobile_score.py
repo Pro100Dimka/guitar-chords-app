@@ -1,5 +1,6 @@
 """Mobile adapter. PCM and model frames never cross the React Native bridge."""
 import json
+import math
 import sys
 import ctypes as ct
 from pathlib import Path
@@ -68,16 +69,28 @@ def resample(x, source, target):
     bank = np.sinc(cutoff*distance)*window
     bank = (bank / bank.sum(axis=1, keepdims=True)).astype('f')
     out = np.empty(((len(x)*target+source-1)//source, 2), 'f')
+    common = math.gcd(source, target)
+    step, period = source//common, target//common
+    # A rational resampling phase repeats every period output samples.
+    # Filter strided views directly instead of copying a window and a
+    # coefficient vector for each sample. Bound work for uncommon rates.
     for i in range(0, len(out), 8192):
         block = out[i:i+8192]
-        base, rem = np.divmod(np.arange(i, i+len(block), dtype='i8')*source, target)
+        count = min(period, len(block)) if period <= 256 else len(block)
+        base, rem = np.divmod(np.arange(i, i+count, dtype='i8')*source, target)
         phase = (rem*1024 + target//2)//target
-        start, end = int(base[0])+1-radius, int(base[-1])+radius+1
+        start = int(base[0])+1-radius
+        end = (i+len(block)-1)*source//target+radius+1
         region = x[max(0,start):min(len(x),end)]
         if start < 0 or end > len(x):
             region = np.pad(region, ((max(0,-start), max(0,end-len(x))), (0,0)), 'reflect')
         windows = np.lib.stride_tricks.sliding_window_view(region, len(taps), axis=0)
-        np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
+        if count == len(block):
+            np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
+        else:
+            for j, (pos, k) in enumerate(zip(base-base[0], phase)):
+                dest = block[j::period]
+                np.einsum('ijk,k->ij', windows[pos::step][:len(dest)], bank[k], out=dest)
     return out
 
 

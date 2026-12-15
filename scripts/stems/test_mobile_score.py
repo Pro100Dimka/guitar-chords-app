@@ -66,6 +66,17 @@ class IOSAdapterTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_resample_repeated_phases_and_short_final_block(self):
+        rng = np.random.default_rng(31)
+        for source, target in [(22050, 44100), (44100, 16000), (48000, 44100)]:
+            x = rng.standard_normal((16384*source//target+1, 2), dtype=np.float32)
+            # A coprime ratio approximating the same rate can change rounding.
+            # Exercise the original gather path with the exact same rates.
+            expected = resample(x, source, target)
+            with patch("mobile_score.math.gcd", return_value=1):
+                reference = resample(x, source, target)
+            np.testing.assert_array_equal(expected, reference)
+
     def test_beat_window_order_and_padding(self):
         for count in [50, 1488, 1489, 2976, 2977, 15961]:
             block = np.empty((1500, 128), 'f')
