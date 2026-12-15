@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import time
 import urllib.request
 import wave
 
 import numpy as np
-import onnxruntime as ort
 
 MODEL = "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/49df9b6989cf2150840ea65b0bef77a2e471b678/htdemucs_6s_fp16weights.onnx"
 SHA = "7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869"
@@ -22,9 +23,33 @@ CACHE = Path.home() / ".cache/freetune-stems"
 N = 343980
 RATE = 44100
 LABELS = ["Ударные", "Бас", "Прочие звуки", "Вокал", "Гитары", "Фортепиано"]
+GPU = CACHE / "gpu-1.32.0"
+TOOLS = CACHE / "graph-tools"
+ACCELERATE = (os.name == "nt" and (GPU / "runtime").is_dir()
+              and (GPU / "onnxruntime").is_dir() and not os.getenv("FREETUNE_CPU"))
+if ACCELERATE:
+    sys.path.insert(0, str(GPU))
+    _dlls = os.add_dll_directory(str(GPU / "runtime"))
+    os.environ["PATH"] = str(GPU / "runtime") + os.pathsep + os.environ["PATH"]
 
 
-def session():
+def optimized(path):
+    if not (TOOLS / "onnx").exists():
+        return path
+    version = hashlib.sha256((ROOT / "fast_graph.py").read_bytes()).hexdigest()[:16]
+    target = CACHE / f"{SHA[:16]}-{version}.onnx"
+    if not target.exists():
+        sys.path.append(str(TOOLS))
+        from fast_graph import build
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            candidate = Path(tmp) / "model.onnx"
+            build(path, candidate)
+            candidate.replace(target)
+    return target
+
+
+def session(cpu=False):
+    import onnxruntime as ort
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / "six.onnx"
     if not path.exists():
@@ -37,7 +62,19 @@ def session():
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA:
         raise ValueError(f"Invalid model: {path}")
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
+    options.intra_op_num_threads = min(os.cpu_count() or 4, 10)
+    try:
+        fast = optimized(path)
+        if fast != path:
+            providers = ["CPUExecutionProvider"]
+            if ACCELERATE and not cpu and "CUDAExecutionProvider" in ort.get_available_providers():
+                options.intra_op_num_threads = 4
+                providers.insert(0, ("CUDAExecutionProvider", {
+                    "arena_extend_strategy": "kSameAsRequested", "use_tf32": "0",
+                    "cudnn_conv_algo_search": "HEURISTIC", "cudnn_conv_use_max_workspace": "0"}))
+            return ort.InferenceSession(str(fast), options, providers=providers)
+    except Exception as error:
+        print("Используется исходная модель на CPU:", error, flush=True)
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
@@ -52,17 +89,41 @@ def decode(source):
 
 def windows(x, stride):
     net = session()
-    for start in range(0, len(x), stride):
+    print(net.get_providers()[0], flush=True)
+
+    def predict(start):
+        nonlocal net
         stop = min(len(x), start + N)
         chunk = np.zeros((1, 2, N), np.float32)
         chunk[0, :, :stop-start] = x[start:stop].T
-        y = net.run(["stems"], {"mix": chunk})[0]
-        if y.shape != (1, 6, 2, N) or not np.isfinite(y).all():
+        try:
+            y = net.run(["stems"], {"mix": chunk})[0]
+            if not np.isfinite(y).all():
+                raise ValueError("Non-finite prediction")
+        except Exception:
+            if "CUDAExecutionProvider" not in net.get_providers():
+                raise
+            print("Переход на CPU", flush=True)
+            net = session(cpu=True)
+            y = net.run(["stems"], {"mix": chunk})[0]
+            if not np.isfinite(y).all():
+                raise ValueError("Non-finite prediction")
+        if y.shape != (1, 6, 2, N):
             raise ValueError("Invalid model output")
-        yield start, y
-        print(f"{stop / len(x):.0%}", flush=True)
-        if stop == len(x):
-            break
+        return y
+
+    # One prediction ahead, bounded even on hour-long recordings.
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(predict, 0)
+        for start in range(0, len(x), stride):
+            y = pending.result()
+            last = start+N >= len(x)
+            if not last:
+                pending = pool.submit(predict, start+stride)
+            yield start, y
+            print(f"{min(start+N, len(x)) / len(x):.0%}", flush=True)
+            if last:
+                break
 
 
 
@@ -142,11 +203,20 @@ def refine(lib, x, panorama, folder, active):
                   stems={}, cleanup={}, parts=[])
 
     def references():
-        for i, name in enumerate(LABELS):
-            if i != 4 and active & (1 << i):
-                audio = decode(folder / (name + ".wav"))
-                report["stems"][name] = scene(observe(audio))
-                yield name, audio
+        names = [name for i, name in enumerate(LABELS) if i != 4 and active & (1 << i)]
+
+        def read(name):
+            audio = decode(folder / (name + ".wav"))
+            return audio, scene(observe(audio))
+
+        # Retain the original cleanup order. Limit concurrent decoded PCM.
+        width = min(3, max(1, 320_000_000 // x.nbytes))
+        with ThreadPoolExecutor(width) as pool:
+            for j in range(0, len(names), width):
+                group = names[j:j+width]
+                for name, (audio, info) in zip(group, pool.map(read, group)):
+                    report["stems"][name] = info
+                    yield name, audio
 
     guitar = folder / "Гитары.wav"
     if guitar.exists():
@@ -193,11 +263,39 @@ def refine(lib, x, panorama, folder, active):
         json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def cache_key(source, keep_all):
+    code = ("separate.py", "core.rs", "guitars.rs", "fast_graph.py",
+            "cleanup.py", "guitar_parts.py", "profiles.py")
+    key = [digest(source), SHA, keep_all, ACCELERATE, (TOOLS / "onnx").exists(),
+           np.__version__, *[digest(ROOT / f) for f in code]]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def previous(folder, key):
+    try:
+        info = json.loads((folder / "Анализ" / "Результат.json").read_text("utf8"))
+        if info["key"] != key or not info["files"]:
+            return False
+        for name, checksum in info["files"].items():
+            path = (folder / name).resolve()
+            if not path.is_relative_to(folder.resolve()) or digest(path) != checksum:
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description="Разделить песню на дорожки")
     parser.add_argument("song", type=Path, nargs="?")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--all", action="store_true", help="Сохранить и тихие каналы")
+    parser.add_argument("--fresh", action="store_true", help="Повторить вычисления")
     args = parser.parse_args()
     if not args.song:
         from tkinter.filedialog import askopenfilename
@@ -206,19 +304,28 @@ def main():
             return
         args.song = Path(path)
     source = args.song.resolve(strict=True)
+    t = time.monotonic()
+    key = cache_key(source, args.all)
     dest = args.output or source.with_name(source.stem + " — дорожки")
     if dest.exists() and args.output:
         parser.error("Папка уже существует, выбери новую")
     suffix = 2
     while dest.exists():
+        if not args.fresh and previous(dest, key):
+            print("Готовые дорожки проверены", dest, round(time.monotonic()-t, 2), "с")
+            if os.name == "nt":
+                os.startfile(dest)
+            return
         dest = source.with_name(f"{source.stem} — дорожки ({suffix})")
         suffix += 1
     dest.parent.mkdir(exist_ok=True, parents=True)
-    t = time.monotonic()
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ready = Path(tmp) / "tracks"
         ready.mkdir()
         export(decode(source), ready, keep_all=args.all)
+        files = {str(p.relative_to(ready)): digest(p) for p in ready.rglob("*") if p.is_file()}
+        (ready / "Анализ" / "Результат.json").write_text(
+            json.dumps(dict(key=key, files=files), ensure_ascii=False), encoding="utf8")
         ready.rename(dest)
     print(dest, round(time.monotonic()-t, 1), "с")
     if os.name == "nt" and not args.output:

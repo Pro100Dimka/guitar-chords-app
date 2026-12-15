@@ -2,6 +2,7 @@
 import ctypes as ct
 import wave
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 SIZE = 4096
@@ -9,13 +10,29 @@ HOP = 1024
 WINDOW = np.hanning(SIZE).astype("f")
 
 
-def spectra(x):
-    for offset in range(-SIZE + HOP, len(x), HOP * 64):
+def spectra(x, pool=None):
+    def transform(offset):
         count = min(64, (len(x) - offset + HOP - 1) // HOP)
         stop = offset + (count - 1) * HOP + SIZE
         block = np.pad(x[max(0, offset):stop], ((max(0, -offset), max(0, stop-len(x))), (0, 0)))
         frames = np.lib.stride_tricks.sliding_window_view(block, SIZE, axis=0)[::HOP]
-        yield offset, np.ascontiguousarray(np.fft.rfft(frames * WINDOW, axis=-1).transpose(0, 2, 1), dtype="complex64")
+        return offset, np.ascontiguousarray(np.fft.rfft(frames * WINDOW, axis=-1).transpose(0, 2, 1), dtype="complex64")
+
+    offsets = range(-SIZE + HOP, len(x), HOP * 64)
+    if pool is None:
+        yield from map(transform, offsets)
+    else:
+        # Fixed batches bound memory even on long recordings.
+        for start in range(0, len(offsets), 8):
+            yield from pool.map(transform, offsets[start:start+8])
+
+
+def synthesize(z, weights):
+    frames = np.fft.irfft(z * weights[:, :, None], axis=1) * WINDOW[None, :, None]
+    block = np.zeros((len(z)*HOP+SIZE-HOP, 2), "f")
+    for j, frame in enumerate(frames):
+        block[j*HOP:j*HOP+SIZE] += frame
+    return block
 
 
 def delayed_copy(x):
@@ -76,7 +93,8 @@ def split(lib, x, folder, mix_spectrum=None, report=None):
     with ExitStack() as stack:
         state = lib.guitars_new()
         stack.callback(lib.guitars_free, state)
-        for _, z in spectra(x):
+        pool = stack.enter_context(ThreadPoolExecutor(6))
+        for _, z in spectra(x, pool):
             lib.guitars_scan(state, z.ctypes.data, len(z))
         n = lib.guitars_count(state)
         if n < 2:
@@ -99,16 +117,23 @@ def split(lib, x, folder, mix_spectrum=None, report=None):
             tracks.append(w)
         norm = (WINDOW**2).reshape(-1, HOP).sum(0)
         tail = np.zeros((n, SIZE-HOP, 2), "f")
-        for offset, z in spectra(x):
-            masks = np.empty((*z.shape[:2], n), "f")
-            lib.guitars_masks(state, z.ctypes.data, len(z), masks.ctypes.data)
-            length = len(z)*HOP
+        def batches():
+            # Rust mask history depends on all previous frames. Only the
+            # independent inverse FFTs can run ahead of the ordered writer.
+            pending = []
+            for offset, z in spectra(x, pool):
+                masks = np.empty((*z.shape[:2], n), "f")
+                lib.guitars_masks(state, z.ctypes.data, len(z), masks.ctypes.data)
+                pending.append((offset, len(z)*HOP, [
+                    pool.submit(synthesize, z, masks[:, :, i]) for i in range(n)]))
+                if len(pending) >= 3:
+                    yield pending.pop(0)
+            yield from pending
+
+        for offset, length, jobs in batches():
             for i, w in enumerate(tracks):
-                frames = np.fft.irfft(z * masks[:, :, i, None], axis=1) * WINDOW[None, :, None]
-                block = np.zeros((length+SIZE-HOP, 2), "f")
-                block[:SIZE-HOP] = tail[i]
-                for j, frame in enumerate(frames):
-                    block[j*HOP:j*HOP+SIZE] += frame
+                block = jobs[i].result()
+                block[:SIZE-HOP] += tail[i]
                 tail[i] = block[length:]
                 samples = block[:length].reshape(-1, HOP, 2)
                 samples /= norm[None, :, None]

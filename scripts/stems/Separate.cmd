@@ -6,8 +6,12 @@ if not defined RUSTUP_HOME if exist "D:\Caches\rustup\toolchains" set "RUSTUP_HO
 if not exist "%RUNNER%" (
   python -m venv "%USERPROFILE%\.cache\freetune-stems\venv" || goto failed
 )
-"%RUNNER%" -c "import numpy,onnxruntime" 2>nul || (
+"%RUNNER%" -c "from importlib.util import find_spec; assert find_spec('numpy') and find_spec('onnxruntime')" 2>nul || (
   "%RUNNER%" -m pip install numpy==2.5.3 onnxruntime==1.32.0 || goto failed
+)
+set "TOOLS=%USERPROFILE%\.cache\freetune-stems\graph-tools"
+if not exist "%TOOLS%\onnx\__init__.py" (
+  "%RUNNER%" -m pip install --target "%TOOLS%" --no-deps onnx==1.23.2 ml_dtypes==0.7.0 typing_extensions==4.16.0 || echo Using the original CPU graph
 )
 "%RUNNER%" "%~dp0separate.py" %* || goto failed
 exit /b 0
