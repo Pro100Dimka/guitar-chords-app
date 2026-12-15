@@ -35,9 +35,14 @@ def fuse_attention(graph, helper, numpy_helper):
         out.append(helper.make_node("Reshape", [f"context{i}", shape], list(transpose.output)))
         # Skip the replaced product and transpose on the next iterations.
         skip_until = i+3
+    del graph.node[:]
+    graph.node.extend(out)
+
+
+def prune(graph):
     needed = {v.name for v in graph.output}
     result = []
-    for node in reversed(out):
+    for node in reversed(graph.node):
         if needed.intersection(node.output):
             result.append(node)
             needed.update(node.input)
@@ -48,9 +53,22 @@ def fuse_attention(graph, helper, numpy_helper):
     graph.initializer.extend(keep)
 
 
-def build(source, target, external_fft=False):
+def fold_basis(node, odd, numpy_helper):
+    """Pair mirrored samples using the actual rounded weights of this export."""
+    tensor = node.attribute[0].t
+    weights = numpy_helper.to_array(tensor).reshape(2049, 4096)
+    mirror = weights[:, :0:-1]
+    if np.any(weights[:, 0]) or not np.array_equal(weights[:, 1:], -mirror if odd else mirror):
+        raise ValueError("Unexpected Fourier symmetry")
+    # The Hann centre has no partner. Mask its duplicate in the graph.
+    tensor.CopyFrom(numpy_helper.from_array(weights[:, 1:2049].copy()))
+
+
+def build(source, target, external_fft=False, portable=False):
     import onnx
     from onnx import helper, numpy_helper
+    if portable and not external_fft:
+        raise ValueError("Portable graph requires external synthesis")
     model = onnx.load(source)
     graph = model.graph
     nodes = list(graph.node)
@@ -78,6 +96,8 @@ def build(source, target, external_fft=False):
     # Fixed 340 frames, 4096-point periodic Hann window, 1024-sample hop.
     # Only full-overlap samples survive the model's two final crops.
     for i, node in enumerate(nodes):
+        if external_fft and node.name in ('/real_stft/Constant_14', '/real_stft/Constant_15'):
+            fold_basis(node, node.name.endswith('_15'), numpy_helper)
         if i == first:
             frames = emit('Add', list(node.input), 'inverse_frames')
             blocks = reshape(frames, [12, 340, 4, 1024], 'blocks')
@@ -99,12 +119,28 @@ def build(source, target, external_fft=False):
         elif node.name in ('/real_stft/Conv', '/real_stft/Conv_1'):
             x, kernel = node.input
             if node.name == '/real_stft/Conv':
-                idx = np.arange(340, dtype='i4')[:, None]*1024+np.arange(4096, dtype='i4')
-                framed = emit('Gather', [reshape(x, [2, -1], 'samples'),
-                                         constant('indices', idx)], 'framed', axis=1)
-                emit('Transpose', [framed], 'framed_t', perm=[0, 2, 1])
-            basis = reshape(kernel, [2049, 4096], node.name+'_matrix')
-            emit('MatMul', [basis, 'framed_t'], node.output[0])
+                samples = reshape(x, [2, -1], 'samples')
+                starts = np.arange(340, dtype='i4')[:, None]*1024
+                if external_fft:
+                    # cos(-t)=cos(t), sin(-t)=-sin(t). Both products now
+                    # have half the inner dimension. No learned weights change.
+                    taps = np.arange(1, 2049, dtype='i4')
+                    front = emit('Gather', [samples, constant('front_indices', starts+taps)], 'front', axis=1)
+                    back = emit('Gather', [samples, constant('back_indices', starts+4096-taps)], 'back', axis=1)
+                    mask = np.ones(2048, dtype='f')
+                    mask[-1] = 0
+                    mirror = emit('Mul', [back, constant('paired', mask)], 'mirror')
+                else:
+                    idx = starts+np.arange(4096, dtype='i4')
+                    framed = emit('Gather', [samples, constant('indices', idx)], 'framed', axis=1)
+                    emit('Transpose', [framed], 'framed_t', perm=[0, 2, 1])
+            data = 'framed_t'
+            if external_fft:
+                op = 'Add' if node.name == '/real_stft/Conv' else 'Sub'
+                folded = emit(op, [front, mirror], 'fold_'+op)
+                data = emit('Transpose', [folded], folded+'_t', perm=[0, 2, 1])
+            basis = reshape(kernel, [2049, 2048 if external_fft else 4096], node.name+'_matrix')
+            emit('MatMul', [basis, data], node.output[0])
         else:
             result.append(node)
     del graph.node[:]
@@ -114,7 +150,9 @@ def build(source, target, external_fft=False):
         for name, shape in [("/Add_4_output_0", [1, 6, 2, 343980]),
                             ("/real_istft/Reshape_output_0", [12, 2, 2049, 340])]:
             graph.output.append(helper.make_tensor_value_info(name, 1, shape))
-    fuse_attention(graph, helper, numpy_helper)
-    model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
+    if not portable:
+        fuse_attention(graph, helper, numpy_helper)
+        model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
+    prune(graph)
     onnx.checker.check_model(model)
     onnx.save(model, target)

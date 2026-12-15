@@ -31,11 +31,11 @@ def check_inverse():
 check_inverse()
 
 
-def check_fallback():
-    # A failed GPU call must retry the same window, including the final
+def check_fallback(fast_cpu=False):
+    # A failed accelerator call must retry the same window, including the final
     # padded block. Prefetch must not reorder or duplicate results.
-    gpu, cpu = Mock(), Mock()
-    gpu.get_providers.return_value = ["CUDAExecutionProvider"]
+    gpu, cpu = Mock(spec=separate.CpuNetwork) if fast_cpu else Mock(), Mock()
+    gpu.get_providers.return_value = ["OpenVINO CPU FP32" if fast_cpu else "CUDAExecutionProvider"]
     gpu.run.return_value = [np.zeros(1, "f")]
     stride = library().stems_stride()
     x = np.zeros((N+1, 2), "f")
@@ -54,6 +54,7 @@ def check_fallback():
 
 
 check_fallback()
+check_fallback(fast_cpu=True)
 
 
 def identity(x, stride):

@@ -13,6 +13,13 @@ set "TOOLS=%USERPROFILE%\.cache\freetune-stems\graph-tools"
 if not exist "%TOOLS%\onnx\__init__.py" (
   "%RUNNER%" -m pip install --target "%TOOLS%" --no-deps onnx==1.23.2 ml_dtypes==0.7.0 typing_extensions==4.16.0 || echo Using the original CPU graph
 )
+if defined FREETUNE_ORT goto run
+if not defined FREETUNE_CPU if exist "%USERPROFILE%\.cache\freetune-stems\gpu-1.32.0\runtime" goto run
+set "CPU_DIR=%USERPROFILE%\.cache\freetune-stems\cpu-2026.5.1"
+if not exist "%CPU_DIR%\openvino\__init__.py" (
+  "%RUNNER%" -m pip install --target "%CPU_DIR%" --no-deps openvino==2026.5.1 || echo Using ONNX Runtime CPU
+)
+:run
 "%RUNNER%" "%~dp0separate.py" %* || goto failed
 exit /b 0
 :failed

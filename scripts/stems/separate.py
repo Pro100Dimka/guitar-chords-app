@@ -25,6 +25,8 @@ RATE = 44100
 LABELS = ["Ударные", "Бас", "Прочие звуки", "Вокал", "Гитары", "Фортепиано"]
 GPU = CACHE / "gpu-1.32.0"
 TOOLS = CACHE / "graph-tools"
+CPU_RUNTIME = CACHE / "cpu-2026.5.1"
+FAST_CPU = (CPU_RUNTIME / "openvino").is_dir() and not os.getenv("FREETUNE_ORT")
 ACCELERATE = (os.name == "nt" and (GPU / "runtime").is_dir()
               and (GPU / "onnxruntime").is_dir() and not os.getenv("FREETUNE_CPU"))
 if ACCELERATE:
@@ -33,23 +35,48 @@ if ACCELERATE:
     os.environ["PATH"] = str(GPU / "runtime") + os.pathsep + os.environ["PATH"]
 
 
-def optimized(path, external_fft=False):
+def optimized(path, external_fft=False, portable=False):
     if not (TOOLS / "onnx").exists():
         return path
     version = hashlib.sha256((ROOT / "fast_graph.py").read_bytes()).hexdigest()[:16]
-    mode = "fft" if external_fft else "dense"
+    mode = "portable" if portable else "fft" if external_fft else "dense"
     target = CACHE / f"{SHA[:16]}-{version}-{mode}.onnx"
     if not target.exists():
         sys.path.append(str(TOOLS))
         from fast_graph import build
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             candidate = Path(tmp) / "model.onnx"
-            build(path, candidate, external_fft)
+            build(path, candidate, external_fft, portable)
             candidate.replace(target)
     return target
 
 
-def session(cpu=False):
+class CpuNetwork:
+    """Run the standard ONNX graph with FP32 kernels on the local CPU."""
+
+    def __init__(self, path):
+        sys.path.append(str(CPU_RUNTIME))
+        import openvino as ov
+        self.core = ov.Core()
+        self.network = self.core.compile_model(str(path), "CPU", {
+            "INFERENCE_PRECISION_HINT": "f32", "NUM_STREAMS": "1",
+            "INFERENCE_NUM_THREADS": os.cpu_count() or 4})
+        self.request = self.network.create_infer_request()
+        self.shapes = [tuple(port.shape) for port in self.network.outputs]
+        if self.shapes != [(1, 6, 2, N), (12, 2, 2049, 340)]:
+            raise ValueError("Unexpected CPU graph outputs")
+
+    def get_providers(self):
+        return ["OpenVINO CPU FP32"]
+
+    def run(self, _, inputs):
+        # The next prediction can start before Rust finishes synthesis.
+        # Keep independent output arrays instead of borrowing request memory.
+        result = self.request.infer({0: inputs["mix"]}, share_inputs=True, share_outputs=False)
+        return [result[0], result[1]]
+
+
+def session(cpu=False, ort_only=False):
     import onnxruntime as ort
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / "six.onnx"
@@ -69,6 +96,11 @@ def session(cpu=False):
     options.intra_op_num_threads = min(cores, max(10, cores-4), 16)
     try:
         gpu = ACCELERATE and not cpu and "CUDAExecutionProvider" in ort.get_available_providers()
+        if not gpu and FAST_CPU and not ort_only and (TOOLS / "onnx").exists():
+            try:
+                return CpuNetwork(optimized(path, external_fft=True, portable=True))
+            except Exception as error:
+                print("Переход на ONNX Runtime CPU:", error, flush=True)
         fast = optimized(path, external_fft=not gpu)
         if fast != path:
             providers = ["CPUExecutionProvider"]
@@ -135,10 +167,14 @@ def windows(x, stride):
         try:
             return run()
         except Exception:
-            if "CUDAExecutionProvider" not in net.get_providers():
+            if "CUDAExecutionProvider" in net.get_providers():
+                print("Переход на CPU", flush=True)
+                net = session(cpu=True, ort_only=True)
+            elif isinstance(net, CpuNetwork):
+                print("Переход на ONNX Runtime CPU", flush=True)
+                net = session(cpu=True, ort_only=True)
+            else:
                 raise
-            print("Переход на CPU", flush=True)
-            net = session(cpu=True)
             return run()
 
     # One prediction ahead, bounded even on hour-long recordings.
@@ -332,7 +368,7 @@ def digest(path):
 def cache_key(source, keep_all):
     code = ("separate.py", "core.rs", "guitars.rs", "fast_graph.py",
             "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "profiles.py")
-    key = [digest(source), SHA, keep_all, ACCELERATE, (TOOLS / "onnx").exists(),
+    key = [digest(source), SHA, keep_all, ACCELERATE, FAST_CPU, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
