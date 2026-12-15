@@ -315,6 +315,7 @@ jobs:
             COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
             COMPILATION_CACHE_CAS_PATH="$IOS_COMPILATION_CACHE" \
             CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint" \
+            FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
               grep -n -E '(fatal )?error:|ARCHIVE FAILED|Command .*failed' "$RUNNER_TEMP/ios-application-build.log" | tail -n 40 || true
@@ -444,4 +445,5 @@ jobs:
             ${{ runner.temp }}/ios-application-build.log
             ${{ runner.temp }}/ios-cache-context.txt
             ${{ runner.temp }}/ios-cache-sizes.txt
+            ${{ runner.temp }}/ios-cargo-timings/*.html
           retention-days: 7
