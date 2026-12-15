@@ -52,3 +52,45 @@ class FourierParityTest(unittest.TestCase):
         pads = params[optimized.node[1].input[1]].reshape(2, -1).T
         np.testing.assert_array_equal(output_shape, [12, 2, 2048, 336])
         np.testing.assert_array_equal(pads, [[0, 0], [0, 0], [0, 1], [2, 2]])
+
+    def test_mobile_separator_preserves_both_outputs(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from android_graph import fold_decoder_crops, fuse_spectrum_padding, tile_frequency_layers
+        from fast_graph import build
+        from separate import CACHE, N, SHA
+
+        source = CACHE / "six.onnx"
+        if not source.is_file():
+            self.skipTest("requires cached HTDemucs weights")
+        try:
+            import onnx
+            import onnxruntime as ort
+        except ImportError:
+            self.skipTest("requires ONNX and ONNX Runtime")
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), SHA)
+        audio = np.random.default_rng(87).standard_normal((1, 2, N), dtype=np.float32)
+        audio[:, :, -1024:] = 0
+        audio[0, 1, -1025] = 1
+
+        def fingerprints(model):
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 4
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            session = ort.InferenceSession(model.SerializeToString(), opts,
+                                           providers=["CPUExecutionProvider"])
+            outputs = session.run(None, {"mix": audio})
+            self.assertEqual(len(outputs), 2)
+            return [(y.shape, hashlib.sha256(y).digest()) for y in outputs]
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "separator.onnx"
+            build(source, path, external_fft=True, parity=True)
+            model = fuse_spectrum_padding(onnx.load(path))
+            expected = fingerprints(model)
+            tile_frequency_layers(model.graph)
+            fold_decoder_crops(model.graph)
+            onnx.checker.check_model(model)
+            self.assertEqual(fingerprints(model), expected)

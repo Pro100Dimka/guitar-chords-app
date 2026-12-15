@@ -51,7 +51,8 @@ int openModel(Host *host) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "FreeTune");
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(capacity(0)).SetInterOpNumThreads(1);
+        int threads = capacity(0);
+        options.SetIntraOpNumThreads(threads).SetInterOpNumThreads(1);
         // Reuse ~2 GiB of decoder scratch until release() only if the process
         // has another GiB for the streaming pipeline. Keep patterns off because
         // their contiguous buffer can nearly double the peak.
@@ -62,7 +63,9 @@ int openModel(Host *host) {
             options.DisableCpuMemArena();
         }
         options.DisableMemPattern();
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        bool spin = threads >= 4 && NSProcessInfo.processInfo.thermalState == NSProcessInfoThermalStateNominal;
+        options.AddConfigEntry("session.intra_op.allow_spinning", spin ? "1" : "0");
+        if (spin) options.AddConfigEntry("session.force_spinning_stop", "1");
         NSString *path = [NSBundle.mainBundle pathForResource:@"htdemucs" ofType:@"onnx"];
         if (!path) return 0;
         host->session = Ort::Session(env, path.fileSystemRepresentation, options);

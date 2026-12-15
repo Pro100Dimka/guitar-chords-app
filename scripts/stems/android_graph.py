@@ -48,6 +48,71 @@ def fuse_spectrum_padding(model):
     return model
 
 
+def tile_frequency_layers(graph):
+    """Bound the DConv working set without cutting the 336-frame time axis."""
+    from copy import deepcopy
+    from onnx import helper
+
+    # The pinned graph folds frequency into the batch axis at these four
+    # layers. Every normalization and convolution is independent per row.
+    for layer, count in (("encoder.0", 8), ("decoder.3", 8),
+                         ("encoder.1", 4), ("decoder.2", 4)):
+        prefix = "/" + layer + "/dconv/"
+        nodes = list(graph.node)
+        indexes = [i for i, n in enumerate(nodes) if n.name.startswith(prefix)]
+        if len(indexes) != 66 or indexes[-1] - indexes[0] != 65:
+            raise ValueError("Unexpected HTDemucs DConv layout")
+        start, stop = indexes[0], indexes[-1] + 1
+        block = nodes[start:stop]
+        source = block[0].input[0]
+        target = block[-1].output[0]
+        if source != "/" + layer + "/Reshape_output_0" or block[-1].name != prefix + "Add_1":
+            raise ValueError("Unexpected HTDemucs frequency axis")
+        chunks = [prefix + "batch" + str(i) for i in range(count)]
+        tiled = [helper.make_node("Split", [source], chunks, axis=0)]
+        outputs = []
+        for i, chunk in enumerate(chunks):
+            mapping = {source: chunk}
+            suffix = "_batch" + str(i)
+            for node in block:
+                if node.op_type == "Constant":
+                    if i == 0:
+                        tiled.append(node)
+                    continue
+                clone = deepcopy(node)
+                clone.name += suffix
+                for j, name in enumerate(node.input):
+                    clone.input[j] = mapping.get(name, name)
+                for j, name in enumerate(node.output):
+                    clone.output[j] = mapping[name] = name + suffix
+                tiled.append(clone)
+            outputs.append(mapping[target])
+        tiled.append(helper.make_node("Concat", outputs, [target], axis=0))
+        del graph.node[:]
+        graph.node.extend(nodes[:start] + tiled + nodes[stop:])
+
+
+def fold_decoder_crops(graph):
+    """Apply fixed decoder margins inside ConvTranspose, before allocation."""
+    from fast_graph import prune
+
+    nodes = {n.name: n for n in graph.node}
+    for branch in ("decoder", "tdecoder"):
+        for i in range(4):
+            prefix = f"/{branch}.{i}/"
+            conv = nodes[prefix + "conv_tr/ConvTranspose"]
+            crop = nodes[prefix + "Slice"]
+            pads = next(a for a in conv.attribute if a.name == "pads")
+            if crop.input[0] != conv.output[0] or any(pads.ints):
+                raise ValueError("Unexpected decoder crop")
+            # Temporal lengths before strided encoding were 343980, 85995,
+            # 21499, 5375. The three odd lengths each lose one extra sample.
+            pads.ints[:] = [2, 0, 2, 0] if branch == "decoder" else [2, 3 if i < 3 else 2]
+            conv.output[0] = crop.output[0]
+            graph.node.remove(crop)
+    prune(graph)
+
+
 def beat_attention(model):
     """Pack [batch, heads, time, width] into the ORT CPU attention kernel."""
     import numpy as np
@@ -112,6 +177,8 @@ def prepare(target, *, parity=False):
         build(source, portable, external_fft=True, parity=parity)
         import onnx
         model = fuse_spectrum_padding(onnx.load(portable))
+        tile_frequency_layers(model.graph)
+        fold_decoder_crops(model.graph)
         onnx.checker.check_model(model)
         onnx.save(model, portable)
         os.replace(portable, target)

@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.Keep
 import java.io.Closeable
 import java.io.File
@@ -22,6 +24,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
     private var network: OrtSession? = null
     private val assets = context.assets
     private val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val decoded = CountDownLatch(1)
     @Volatile private var failed = false
 
@@ -79,7 +82,8 @@ class AndroidStems(context: Context, private val folder: File, private val check
         network = OrtSession.SessionOptions().use {
             // Parallelize the large separator kernels within one session.
             // The smaller rhythm network shares CPU time with guitar cleanup.
-            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 6))
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 6)
+            it.setIntraOpNumThreads(threads)
             it.setInterOpNumThreads(1)
             // HTDemucs retains ~2 GiB until close(). Leave another GiB for
             // decoding, mapped outputs and overlap processing above the OS reserve.
@@ -89,8 +93,12 @@ class AndroidStems(context: Context, private val folder: File, private val check
             it.setCPUArenaAllocator(reuse)
             // A second, contiguous memory pattern nearly doubles the peak.
             it.setMemoryPatternOptimization(false)
-            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse")
-            it.addConfigEntry("session.intra_op.allow_spinning", "0")
+            // Keep workers ready between short kernels only during inference.
+            val spin = threads >= 4 && !power.isPowerSaveMode &&
+                Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE
+            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse spin=$spin")
+            it.addConfigEntry("session.intra_op.allow_spinning", if (spin) "1" else "0")
+            if (spin) it.addConfigEntry("session.force_spinning_stop", "1")
             env.createSession(path.absolutePath, it)
         }
         tensor("input", 1, 2, 343980)
