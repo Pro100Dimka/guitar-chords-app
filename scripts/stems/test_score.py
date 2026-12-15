@@ -188,6 +188,34 @@ class TestScore(unittest.TestCase):
         x += .45*(t >= .8)*np.sin(2*np.pi*293.66*t)
         self.assertEqual(check_picking(x, frames, events), events)
 
+    def test_stereo_octave_across_voicings(self):
+        from fretboard import strum_support
+
+        t = np.arange(32000)/16000
+        for bass, interval in ((40, 7), (45, 8), (49, 6), (53, 9), (55, 10)):
+            with self.subTest(bass=bass, interval=interval):
+                frames = np.zeros((200, 177))
+                frames[:, 0] = np.arange(200)*.01
+                middle, high = bass+interval, bass+12
+                events = []
+                for i in (20, 50, 80, 110, 140):
+                    for m in (bass, middle):
+                        events.append(dict(start=i/100, frame=i, midi=m))
+                        frames[:, m-20] = .6
+                        frames[i, m+68] = .8
+                frames[80, high+68] = .62
+                frames[80:90, high-20] = .31
+                phase = 2*np.pi*440*2**((bass-69)/12)*t
+                low = np.sin(phase)
+                upper = (t >= .8)*np.sin(2*phase)
+                wide = np.column_stack((low, upper))
+                mono = wide.mean(1)
+                added = [e for e in strum_support(mono, frames, events, wide)
+                         if e.get("innerOctave")]
+                self.assertEqual([(e["frame"], e["midi"]) for e in added], [(80, high)])
+                centered = np.column_stack((mono, mono))
+                self.assertEqual(strum_support(mono, frames, events, centered), events)
+
     def test_polyphony(self):
         frames = np.zeros((100,177))
         frames[:,0] = np.arange(100)*.01

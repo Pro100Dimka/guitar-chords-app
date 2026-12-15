@@ -14,15 +14,17 @@ from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
 
-def decode_score(mix, drums, bass, guitars, beats, heads):
+def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
     duration = len(mix)/RATE
     features = evidence(beats, mix, drums, bass, guitars)
     active = np.flatnonzero(abs(mix) > .01*abs(mix).max())
     first = float(active[0])/RATE if len(active) else 0.
     initial = clock(features, duration, first)
     tracks, attacks = [], []
-    for x, frames in zip(guitars, heads, strict=True):
-        events = candidates(x, frames)
+    if stereo_parts is None:
+        stereo_parts = [None]*len(guitars)
+    for x, frames, channels in zip(guitars, heads, stereo_parts, strict=True):
+        events = candidates(x, frames, channels)
         setup, alternatives, notes = choose_positions(events, frames)
         attacks.extend(notes)
         tracks.append(dict(setup=setup, alternatives=alternatives,
@@ -217,12 +219,12 @@ def transcribe(song, folder, target):
         return pcm(path) if path.exists() else None
     with ThreadPoolExecutor(3) as pool:
         beat_job = pool.submit(observe, binary, "beat", mix)
-        guitars = [pcm(p) for p in paths]
+        guitars, channels = zip(*(pcm(p, keep_stereo=True) for p in paths))
         if any(abs(len(x)-len(mix)) > 2 for x in guitars):
             raise ValueError("Длительность партий отличается от исходной записи")
         jobs = [pool.submit(observe, binary, "pitch", x) for x in guitars]
         data = decode_score(mix, optional("Ударные.wav"), optional("Бас.wav"), guitars,
-                            beat_job.result(), [job.result() for job in jobs])
+                            beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 

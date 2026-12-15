@@ -8,7 +8,7 @@ STANDARD = (40, 45, 50, 55, 59, 64)
 RATE = 16000
 
 
-def candidates(audio, frames):
+def candidates(audio, frames, stereo=None):
     times = frames[:, 0]
     notes, attacks = frames[:, 1:89], frames[:, 89:]
     # A pitch-specific onset must also develop a sustained pitch ridge.
@@ -69,7 +69,7 @@ def candidates(audio, frames):
             events[-1]["phaseReset"] = True
     picks = verify_attacks(audio, recurring_picks(audio, frames, events))
     picks = chord_repeats(audio, frames, coupled_octaves(audio, picks))
-    return strum_support(audio, frames, check_picking(audio, frames, picks))
+    return strum_support(audio, frames, check_picking(audio, frames, picks), stereo)
 
 
 def group(events, width=.039):
@@ -229,7 +229,26 @@ def check_picking(audio, frames, events):
     return kept
 
 
-def strum_support(audio, frames, events):
+def spatial_octave(stereo, pitch, start):
+    """Check whether the upper pitch has a different stereo image from its bass."""
+    pos = round(start*RATE)
+    if stereo is None or pos < 1600 or pos+1600 > len(stereo):
+        return False
+    freq = 440*2**((pitch-69)/12)
+    phase = -2j*np.pi*freq*np.arange(1600)/RATE
+    basis = np.exp(np.array([.5, 1., 2., 3.])[:, None]*phase)*np.hanning(1600)
+    before, after = basis @ stereo[pos-1600:pos+1600].reshape(2,1600,2)
+    power = np.linalg.norm(after, axis=1)
+    if power[0] < .1*power.max() or power[0] < 1e-7:
+        return False
+    growth = power-np.linalg.norm(before, axis=1)
+    # Normalized determinant is invariant to gain and common phase.
+    det = abs(after[0,0]*after[1:,1]-after[0,1]*after[1:,0])
+    return bool(np.any((growth[1:] > .18*power.max()) &
+                       (det > .35*power[0]*power[1:])))
+
+
+def strum_support(audio, frames, events, stereo=None):
     """Revisit underrepresented strings only in sustained polyphonic runs."""
     groups = group(events, .075)
     # The onset head starts at column 89 and its first bin is MIDI 21.
@@ -264,19 +283,19 @@ def strum_support(audio, frames, events):
         if np.count_nonzero(onset >= .55) < 3:
             continue
         active = {e["midi"] for e in batch}
-        # In a moving chord, the root and fifth can mask the octave.
-        # Recheck only if both low strings persist across the strike.
+        # Any sustained tone in the chord can be doubled. Don't assume
+        # the lowest pitch is the root or require a particular chord shape.
         k = batch[0]["frame"]
         levels = frames[max(0,k-60):k+60,1:89].mean(0)
-        roots = [m for m in range(35,55) if min(levels[m-21], levels[m-14]) > .28]
-        octave = None
-        if roots:
-            root = max(roots, key=lambda m: levels[m-21]+levels[m-14]+levels[m-9])
-            if active & {root, root+7, root+19, root+24}:
-                octave = root+12
+        anchors = {m for m in range(lowest, highest-11) if levels[m-21] > .28}
+        # A second stable voice must span at least half of the octave.
+        # This guards against treating a close cluster as a full grip.
+        octaves = {m+12 for m in anchors for middle in anchors
+                   if m+6 <= middle < m+12 and active & {m, middle, middle+12}}
         supported = (repeated >= 3) & (onset >= .54)
-        if octave is not None and onset[octave-lowest] >= .42:
-            supported[octave-lowest] = True
+        for pitch in octaves:
+            if onset[pitch-lowest] >= .42:
+                supported[pitch-lowest] = True
         for index in np.flatnonzero(supported).tolist():
             pitch = index+lowest
             if (pitch > max(active)+12 or pitch < min(active)-12 or pitch in active
@@ -287,9 +306,12 @@ def strum_support(audio, frames, events):
             j = left+int(local[:,index].argmax())
             if j+7 >= len(frames) or frames[j-1:j+2,pitch+68].max() > onset[index]:
                 continue
+            inner = pitch in octaves and spatial_octave(stereo, pitch, float(frames[j,0]))
+            if not inner and (repeated[index] < 3 or onset[index] < .54):
+                continue
             level = float(frames[j:j+7,pitch-20].max())
             # Require a persistent ridge or strong consensus in the surrounding strokes.
-            if level < .23 or (pitch != octave and level < .36 and repeated[index] < .45*len(near)):
+            if level < .23 or (not inner and level < .36 and repeated[index] < .45*len(near)):
                 continue
             start = float(frames[j,0])
             pos = round(start*RATE)
@@ -299,14 +321,14 @@ def strum_support(audio, frames, events):
             peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
             if peak <= 0 or growth.max() < .18*peak or growth.sum() < .32*peak:
                 continue
-            if pitch != octave and any(pitch-bass in (12, 19, 24, 28, 31) for bass in active) and (
+            if not inner and any(pitch-bass in (12, 19, 24, 28, 31) for bass in active) and (
                     level < .42 or growth[1:].max() < .2*peak):
                 continue
             last[pitch] = start
             added.append(dict(start=start, midi=pitch, frame=j, level=level,
                               onset=float(onset[index]), strength=.38*level+.42*float(onset[index])+.16,
                               gain=1., rise=level-float(frames[max(0,j-6):j,pitch-20].min()),
-                              strumSupport=True, innerOctave=pitch == octave, recovered=True))
+                              strumSupport=True, innerOctave=inner, recovered=True))
     return sorted(events+added, key=lambda e: e["start"])
 
 
@@ -391,6 +413,21 @@ def coupled_octaves(audio, events):
             p = partials(audio, low["midi"], low["start"])
             q = partials(audio, pitch, high["start"])
             if p[::2].sum() > .25*q[0] and q[1:].max() < .24*q[0]:
+                reject.add((high["frame"], pitch))
+    # A transient two octaves above a stronger low string can be its
+    # fourth partial. Check whether it also occurs without that bass.
+    for i, batch in enumerate(batches):
+        for high in batch:
+            pitch = high["midi"]
+            if high["strength"] >= .75 or not any(
+                    pitch-low["midi"] in (24, 28, 31, 36)
+                    and low["strength"] > high["strength"] for low in batch):
+                continue
+            if any(e["midi"] == pitch and abs(e["start"]-high["start"]) < 1.5
+                   for g in batches[max(0,i-20):i+21] if g is not batch for e in g):
+                continue
+            growth = partials(audio, pitch, high["start"])
+            if growth[1:].max() <= .4*growth[0]:
                 reject.add((high["frame"], pitch))
     return [e for e in events if (e["frame"], e["midi"]) not in reject]
 
@@ -543,7 +580,9 @@ def solve(events, frames, setup):
             # A strong attack on a playable upper string can coincide
             # with a much louder, already ringing octave below.
             independent = (event["onset"] >= .8 and event["gain"] >= 3
-                           and event["rise"] >= .35 and len(batch) >= 3)
+                           and event["rise"] >= .35 and len(batch) >= 3
+                           and any(n["midi"] == event["midi"]-12 and n["gain"] < 1.1
+                                   for n in batch))
             penalty = .26 if independent else .36
             confidence = event["strength"]
             if harmonic and not event.get("innerOctave"):

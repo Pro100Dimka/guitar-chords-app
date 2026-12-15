@@ -34,7 +34,7 @@ def feature_binary():
     raise RuntimeError("Cargo did not produce stem_features")
 
 
-def pcm(path):
+def pcm(path, *, keep_stereo=False):
     data = subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
         "-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"])
     stereo = np.frombuffer(data, "<f4").reshape(-1, 2)
@@ -42,7 +42,7 @@ def pcm(path):
     mono = stereo.mean(1)
     if np.mean(mono**2) < .2*np.mean(stereo**2):
         mono = stereo[:, np.argmax((stereo**2).sum(0))].copy()
-    return mono
+    return (mono, stereo) if keep_stereo else mono
 
 
 def observe(exe, mode, audio):
