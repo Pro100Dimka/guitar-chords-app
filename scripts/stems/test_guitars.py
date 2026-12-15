@@ -49,6 +49,29 @@ if __name__ == "__main__":
     # Several reflections of a single performance evade the one-delay veto.
     check(lib, [a + .32*np.roll(a, 2541) + .21*np.roll(a, 7600),
                 a + .35*np.roll(a, 4010) + .24*np.roll(a, 8390)], [a])
+    # One central solo before and after a wide duet. Check the duet
+    # separately so the longer solo cannot inflate the matched score.
+    solo = np.tile(a, 3)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        x = np.stack([solo, np.r_[a, b, a]], axis=1)
+        report = {}
+        assert split(lib, x, folder, report=report) == 2
+        assert report["wide_phrases_seconds"]
+        parts = [decode(path) for path in sorted(folder.glob("*.wav"))]
+        assert np.max(abs(sum(parts)-x)) < 1e-6
+        duet = [part[len(a):2*len(a)].mean(1) for part in parts]
+        corr = np.corrcoef(duet + [a, b])[:2, 2:]
+        print("Local duet correlation", corr.round(3))
+        assert np.min(corr.diagonal()) > .85
+        assert max(abs(corr[0, 1]), abs(corr[1, 0])) < .25
+        for section in (parts[1][:len(a)], parts[1][2*len(a):]):
+            assert np.linalg.norm(section) < .03*np.linalg.norm(a)
+    # Applying delay or moving the same performance during the middle
+    # section must not qualify it as a second part.
+    for effect in (np.roll(a, 5142), np.roll(a, 3100)+.5*np.roll(a, 1270),
+                   a*(1+.7*np.sin(np.arange(len(a))*.0008))):
+        check(lib, [solo, np.r_[a, effect, a]], [solo])
     check(lib, [a, b], [a, b])
     check(lib, [a+.2*b, b+.2*a], [a, b])
     check(lib, [a+.2*b+.6*c, b+.2*a+.6*c], [a, b, c])
