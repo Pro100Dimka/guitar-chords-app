@@ -9,7 +9,7 @@ from guitar_parts import split
 from separate import decode, library
 
 
-def check(lib, channels, refs):
+def check(lib, channels, refs, solo_samples=0):
     x = np.ascontiguousarray(np.stack(channels, axis=1), dtype="f")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -27,6 +27,13 @@ def check(lib, channels, refs):
                     for order in permutations(range(count)))
         print("Minimum matched correlation", round(score, 3))
         assert score > .8
+        if solo_samples:
+            # One instrument enters later. Do not turn the first one's
+            # stereo reflections into a second performance during the intro.
+            silent = np.argmax(corr[:, 1])
+            leak = np.linalg.norm(parts[silent][:solo_samples]) / np.linalg.norm(x[:solo_samples])
+            print("Intro leakage (dB)", round(20*np.log10(leak+1e-12), 1))
+            assert leak < .1
 
 
 if __name__ == "__main__":
@@ -37,6 +44,14 @@ if __name__ == "__main__":
     check(lib, [a, a], [a])
     check(lib, [a, np.roll(a, 2205)], [a])
     check(lib, [a, .6*a + .6*np.roll(a, 1361)], [a])
+    # Several reflections of a single performance evade the one-delay veto.
+    check(lib, [a + .32*np.roll(a, 2541) + .21*np.roll(a, 7600),
+                a + .35*np.roll(a, 4010) + .24*np.roll(a, 8390)], [a])
+    check(lib, [a, b], [a, b])
     check(lib, [a+.2*b, b+.2*a], [a, b])
     check(lib, [a+.2*b+.6*c, b+.2*a+.6*c], [a, b, c])
     check(lib, [a+.2*b, a+b], [a, b])
+    late = b.copy()
+    late[:88200] = 0
+    check(lib, [a + .2*late + .15*np.roll(a, 3400),
+                .2*a + late + .12*np.roll(a, 5500)], [a, late], solo_samples=84000)

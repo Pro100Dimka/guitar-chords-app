@@ -8,7 +8,9 @@ struct Evidence {
     frames: Vec<[f32; 4]>,
     last: Vec<[f32; 4]>,
     axes: Vec<f32>,
-    diffuse: bool,
+    power_hist: Vec<f64>,
+    local: Vec<[f32; 2]>,
+    activity: Vec<f32>,
     covariance: Vec<[f64; 4]>,
     tonal: usize,
 }
@@ -17,6 +19,8 @@ struct Evidence {
 pub extern "C" fn guitars_new() -> *mut std::ffi::c_void {
     Box::into_raw(Box::new(Evidence {
         hist: vec![0.; P],
+        power_hist: vec![0.; P],
+        local: vec![[0.; 2]; B],
         covariance: vec![[0.; 4]; B],
         last: vec![[0.; 4]; B],
         ..Default::default()
@@ -62,8 +66,11 @@ pub unsafe extern "C" fn guitars_scan(ptr: *mut std::ffi::c_void, data: *const f
                 continue;
             }
             let bin = ((p + 1.) * 50.).round() as usize;
-            if c > 0.94 || p.abs() > 0.94 {
+            // Relaxing phase selection near the edges creates artificial
+            // peaks at the cutoff. Only a silent channel has no phase.
+            if c > 0.94 || p.abs() == 1. {
                 s.hist[bin.min(P - 1)] += amp as f64;
+                s.power_hist[bin.min(P - 1)] += (amp * amp) as f64;
             }
             let center = direct(d);
             let values = [
@@ -172,10 +179,28 @@ pub unsafe extern "C" fn guitars_count(ptr: *mut std::ffi::c_void) -> usize {
     if residual <= total * 0.015 || s.tonal * 10 < s.frames.len() {
         return 1;
     }
+    s.axes.clear();
+    if independent(&s.frames, 0, 1) || independent(&s.frames, 2, 3) {
+        // Amplitude retains quieter instruments. Power favours prominent
+        // notes over a broad floor of reverberation and separation noise.
+        let mut peaks = directions(&s.hist);
+        if peaks.len() < 2 {
+            peaks = directions(&s.power_hist);
+        }
+        if peaks.len() >= 2 {
+            s.axes = peaks.iter().map(|i| *i as f32 / 50. - 1.).collect();
+        }
+    }
+    s.activity = vec![0.; s.axes.len()];
+    s.local.fill([0.; 2]);
+    s.axes.len().max(1)
+}
+
+fn directions(weights: &[f64]) -> Vec<usize> {
     let mut hist = [0.; P];
     for (i, h) in hist.iter_mut().enumerate() {
         for j in i.saturating_sub(3)..=(i + 3).min(P - 1) {
-            *h += s.hist[j] * (4 - i.abs_diff(j)) as f64;
+            *h += weights[j] * (4 - i.abs_diff(j)) as f64;
         }
     }
     let peak = hist.iter().copied().fold(0f64, f64::max);
@@ -196,16 +221,7 @@ pub unsafe extern "C" fn guitars_count(ptr: *mut std::ffi::c_void) -> usize {
         }
     }
     peaks.sort();
-    s.axes = peaks.iter().map(|i| *i as f32 / 50. - 1.).collect();
-    let lr = independent(&s.frames, 0, 1);
-    let ms = independent(&s.frames, 2, 3);
-    s.diffuse = s.axes.len() < 2 && ms;
-    if s.diffuse {
-        s.axes = vec![0., 1.];
-    } else if !lr && !ms {
-        s.axes.clear();
-    }
-    s.axes.len().max(1)
+    peaks
 }
 
 #[no_mangle]
@@ -215,26 +231,64 @@ pub unsafe extern "C" fn guitars_masks(
     frames: usize,
     out: *mut f32,
 ) {
-    let s = &*ptr.cast::<Evidence>();
+    let s = &mut *ptr.cast::<Evidence>();
     let n = s.axes.len();
     if n < 2 {
         return;
     }
     let masks = std::slice::from_raw_parts_mut(out, frames * B * n);
-    for (z, row) in std::slice::from_raw_parts(data, frames * B * 4)
-        .chunks_exact(4)
-        .zip(masks.chunks_exact_mut(n))
+    let mut support = vec![0.; n];
+    for (frame, rows) in std::slice::from_raw_parts(data, frames * B * 4)
+        .chunks_exact(4 * B)
+        .zip(masks.chunks_exact_mut(B * n))
     {
-        let (_, p, _, d) = features(z);
-        if s.diffuse {
-            row[0] = direct(d);
-            row[1] = 1. - row[0];
-        } else {
+        // Estimate each partial's direction over several hops. Keep this
+        // history across calls, including at FFT adapter block boundaries.
+        support.fill(0.);
+        for (k, z) in frame.chunks_exact(4).enumerate() {
+            let l = z[0] * z[0] + z[1] * z[1];
+            let r = z[2] * z[2] + z[3] * z[3];
+            let local = &mut s.local[k];
+            local[0] = 0.6 * local[0] + l;
+            local[1] = 0.6 * local[1] + r;
+            if (7..650).contains(&k) {
+                let (_, p, _, _) = features(z);
+                for (v, axis) in support.iter_mut().zip(&s.axes) {
+                    *v += (l + r) / (1. + ((p - axis) / 0.18).powi(2)).powi(2);
+                }
+            }
+        }
+        for (prior, v) in s.activity.iter_mut().zip(&support) {
+            *prior = 0.72 * *prior + *v;
+        }
+        let floor = 0.01 * s.activity.iter().sum::<f32>() + 1e-20;
+        for (k, row) in rows.chunks_exact_mut(n).enumerate() {
+            // The Hann main lobe spans adjacent bins. Avoid sending one
+            // note's flanks to another instrument on an instantaneous pan flip.
+            let mut power = s.local[k];
+            for j in [k.saturating_sub(1), (k + 1).min(B - 1)] {
+                for (v, side) in power.iter_mut().zip(s.local[j]) {
+                    *v += 0.45 * side;
+                }
+            }
+            let [l, r] = power.map(f32::sqrt);
+            let mut pan = (r - l) / (r + l + 1e-15);
+            // Respond promptly to a new attack at a known position,
+            // even when another guitar is ringing in the same band.
+            let (_, instant, phase, _) = features(&frame[4 * k..]);
+            if phase > 0.96 || instant.abs() == 1. {
+                let distance = s
+                    .axes
+                    .iter()
+                    .map(|p| (p - instant).abs())
+                    .fold(1., f32::min);
+                pan += (instant - pan) * 0.85 / (1. + (distance / 0.09).powi(2));
+            }
             let mut sum = 0.;
-            for (i, &a) in s.axes.iter().enumerate() {
-                let weight = 1. / (0.004 + (p - a).powi(2)).powi(2);
-                sum += weight;
+            for (i, &axis) in s.axes.iter().enumerate() {
+                let weight = (s.activity[i] + floor) / (0.012 + (pan - axis).powi(2)).powi(2);
                 row[i] = weight;
+                sum += weight;
             }
             for weight in row {
                 *weight /= sum;

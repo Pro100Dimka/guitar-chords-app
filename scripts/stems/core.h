@@ -20,7 +20,8 @@ void stems_free(Renderer *state);
 void *guitars_new(void);
 void guitars_scan(void *state, const float *input, size_t frames);
 size_t guitars_count(void *state);
-// Output [frames,2049,count], only when count > 1.
+// Output [frames,2049,count], only when count > 1. Process in order
+// starting at frame zero. guitars_count resets the mask history.
 void guitars_masks(void *state, const float *input, size_t frames, float *out);
 void guitars_free(void *state);
 #ifdef __cplusplus
