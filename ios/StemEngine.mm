@@ -52,7 +52,16 @@ int openModel(Host *host) {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "FreeTune");
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(capacity(0)).SetInterOpNumThreads(1);
-        options.DisableCpuMemArena().DisableMemPattern();
+        // Reuse ~2 GiB of decoder scratch until release() only if the process
+        // has another GiB for the streaming pipeline. Keep patterns off because
+        // their contiguous buffer can nearly double the peak.
+        constexpr size_t minAvailable = size_t{3072} * 1024 * 1024;
+        if (os_proc_available_memory() >= minAvailable) {
+            options.EnableCpuMemArena();
+        } else {
+            options.DisableCpuMemArena();
+        }
+        options.DisableMemPattern();
         options.AddConfigEntry("session.intra_op.allow_spinning", "0");
         NSString *path = [NSBundle.mainBundle pathForResource:@"htdemucs" ofType:@"onnx"];
         if (!path) return 0;

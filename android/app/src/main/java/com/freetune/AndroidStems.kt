@@ -81,9 +81,15 @@ class AndroidStems(context: Context, private val folder: File, private val check
             // The smaller rhythm network shares CPU time with guitar cleanup.
             it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 6))
             it.setInterOpNumThreads(1)
-            // Retaining decoder workspaces between windows exhausts 4 GB devices.
-            it.setCPUArenaAllocator(false)
+            // HTDemucs retains ~2 GiB until close(). Leave another GiB for
+            // decoding, mapped outputs and overlap processing above the OS reserve.
+            val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+            val reuse = android.os.Process.is64Bit() && !memory.isLowRamDevice &&
+                !info.lowMemory && info.availMem - info.threshold >= 3072L * 1024 * 1024
+            it.setCPUArenaAllocator(reuse)
+            // A second, contiguous memory pattern nearly doubles the peak.
             it.setMemoryPatternOptimization(false)
+            if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse")
             it.addConfigEntry("session.intra_op.allow_spinning", "0")
             env.createSession(path.absolutePath, it)
         }
