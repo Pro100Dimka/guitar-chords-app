@@ -1,0 +1,138 @@
+//! Shared portable stem renderer. No filesystem, device, GPU or Python dependency.
+//! Input: contiguous float32 [6,2,343980], output: six interleaved stereo blocks.
+const N: usize = 343980;
+const OVERLAP: usize = N / 4;
+const STEP: usize = N - OVERLAP;
+const RATE: usize = 44100;
+
+#[derive(Default)]
+struct Activity {
+    energy: f64,
+    peak: f64,
+    block: f64,
+    count: usize,
+}
+impl Activity {
+    fn add(&mut self, l: f32, r: f32) {
+        let power = (l as f64 * l as f64 + r as f64 * r as f64) * 0.5;
+        self.energy += power;
+        self.block += power;
+        self.count += 1;
+        if self.count == RATE {
+            self.peak = self.peak.max(self.block);
+            self.block = 0.;
+            self.count = 0;
+        }
+    }
+}
+
+pub struct Renderer {
+    tail: Vec<f32>,
+    activity: [Activity; 7],
+    started: bool,
+    done: bool,
+}
+
+#[no_mangle]
+pub extern "C" fn stems_new() -> *mut Renderer {
+    Box::into_raw(Box::new(Renderer {
+        tail: vec![0.; 12 * OVERLAP],
+        activity: Default::default(),
+        started: false,
+        done: false,
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn stems_stride() -> usize {
+    STEP
+}
+
+/// # Safety
+/// State is exclusive and live. Input and output are disjoint. Mix contains
+/// valid stereo frames. Prediction and output contain 12*N floats each.
+/// The last call passes last=1 and the exact unpadded frame count.
+#[no_mangle]
+pub unsafe extern "C" fn stems_render(
+    state: *mut Renderer,
+    mix: *const f32,
+    prediction: *const f32,
+    valid: usize,
+    last: u8,
+    output: *mut f32,
+) -> usize {
+    if state.is_null()
+        || mix.is_null()
+        || prediction.is_null()
+        || output.is_null()
+        || valid == 0
+        || valid > N
+        || (last == 0 && valid != N)
+    {
+        return 0;
+    }
+    let s = &mut *state;
+    if s.done || (s.started && valid <= OVERLAP) {
+        return 0;
+    }
+    let x = std::slice::from_raw_parts(mix, 2 * valid);
+    let y = std::slice::from_raw_parts(prediction, 12 * N);
+    let out = std::slice::from_raw_parts_mut(output, 12 * N);
+    let count = if last != 0 { valid } else { STEP };
+    for i in 0..count {
+        s.activity[6].add(x[2 * i], x[2 * i + 1]);
+    }
+    for j in 0..6 {
+        let stereo = &mut out[2 * N * j..2 * N * (j + 1)];
+        for c in 0..2 {
+            let plane = 2 * j + c;
+            let src = &y[plane * N..(plane + 1) * N];
+            let prev = &mut s.tail[plane * OVERLAP..(plane + 1) * OVERLAP];
+            for i in 0..count {
+                stereo[2 * i + c] = if s.started && i < OVERLAP {
+                    let a = i as f32 / (OVERLAP - 1) as f32;
+                    prev[i] + a * (src[i] - prev[i])
+                } else {
+                    src[i]
+                };
+            }
+            if last == 0 {
+                prev.copy_from_slice(&src[STEP..]);
+            }
+        }
+        for pair in stereo[..2 * count].chunks_exact(2) {
+            s.activity[j].add(pair[0], pair[1]);
+        }
+    }
+    s.started = true;
+    s.done = last != 0;
+    count
+}
+
+/// # Safety
+/// State is live. Return a bit per active stem. Compare one-second peak
+/// power as well as integrated power so short solos can survive.
+#[no_mangle]
+pub unsafe extern "C" fn stems_active(state: *const Renderer) -> u32 {
+    let s = &*state;
+    let mix = &s.activity[6];
+    let mut bits = 0;
+    for (j, a) in s.activity[..6].iter().enumerate() {
+        if a.energy > 1e-10
+            && (a.energy > mix.energy * 0.001
+                || a.peak.max(a.block) > mix.peak.max(mix.block) * 0.01)
+        {
+            bits |= 1 << j;
+        }
+    }
+    bits
+}
+
+/// # Safety
+/// Pass the handle returned by stems_new exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn stems_free(state: *mut Renderer) {
+    if !state.is_null() {
+        drop(Box::from_raw(state));
+    }
+}
