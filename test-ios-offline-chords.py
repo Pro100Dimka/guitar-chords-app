@@ -19,6 +19,45 @@ import AVFoundation
 import Foundation
 typealias RCTPromiseResolveBlock = (Any?) -> Void
 typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
+final class RCTBridge {
+  func enqueueJSCall(_ name: String, args: [Any]) {}
+}
+final class RCTCallableJSModules {
+  func invokeModule(_ module: String, method: String, withArgs: [Any]) {}
+}
+
+// The macOS host has no embedded iOS Python runtime. Verify the actual
+// decoded mix at the engine boundary and retain the Rust ABI checks below.
+func FTAnalyzeStems(_ folder: String, _ rate: Int32, _ progress: (Int32) -> Bool) -> String? {
+  let file = URL(fileURLWithPath: folder).appendingPathComponent("mix.f32")
+  guard let data = try? Data(contentsOf: file), rate == 44100,
+        let handle = freetune_chords_new() else { return nil }
+  defer { freetune_chords_free(handle) }
+  precondition(data.count % 8 == 0 && abs(Double(data.count / 8) / Double(rate) - 16) < 0.1)
+  let stream = ChordPCMStream(rate: Double(rate)) { samples, count in
+    precondition(freetune_chords_push(handle, samples, UInt(count)) == 0)
+  }
+  do {
+    try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      let pcm = raw.bindMemory(to: Float.self)
+      var left = 0.0, right = 0.0
+      for i in stride(from: 0, to: pcm.count, by: 2) {
+        let a = Double(pcm[i]), b = Double(pcm[i+1])
+        left += a*a
+        right += b*b
+        try stream.append((a+b)*16384)
+      }
+      precondition(left > 0 && abs(sqrt(right/left) - 0.8) < 0.05)
+    }
+    try stream.finish()
+    guard progress(80), let raw = freetune_chords_finish(handle) else { return nil }
+    defer { freetune_fingerprint_free(raw) }
+    var result = try JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as! [String: Any]
+    // Only the transport envelope is simulated. All notes come from Rust.
+    result["stemScore"] = ["hostProbe": true]
+    return String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
+  } catch { return nil }
+}
 
 func writeAudio(_ url: URL, aac: Bool, seconds: Double = 16) throws {
   let rate = 44100.0
@@ -222,7 +261,7 @@ precondition(done.wait(timeout: .now() + 2) == .success)
 precondition(analyze(module, short.absoluteString).1 == "AudioTooShort", "Cancelled job blocks retry")
 
 // A provider that ignores cancellation may keep its worker; its logical session must settle.
-let blocked = ChordAnalysisSession()
+let blocked = ChordAnalysisSession(progress: { _ in })
 blocked.didStart()
 let detached = DispatchSemaphore(value: 0)
 DispatchQueue.global().async {
@@ -244,9 +283,19 @@ subprocess.run(["cargo", "build", "--release", "--locked", "--lib", "--features"
 target = Path(os.environ.get("CARGO_TARGET_DIR", root / "android/song-fingerprint/target"))
 with tempfile.TemporaryDirectory(prefix="freetune-chords-") as directory:
     temporary = Path(directory)
-    (temporary / "Probe.swift").write_text(fixture + source + checks, encoding="utf-8")
+    adapter = (root / "__tests__/native/ChordPCMStream.swift").read_text(encoding="utf-8")
+    (temporary / "Probe.swift").write_text(
+        fixture + adapter.replace("private ", "") + source + checks, encoding="utf-8")
+    header = temporary / "Rust.h"
+    header.write_text("""#include <stdint.h>
+void *freetune_chords_new(void);
+int32_t freetune_chords_push(void *, const int16_t *, uintptr_t);
+char *freetune_chords_finish(void *);
+void freetune_chords_free(void *);
+void freetune_fingerprint_free(char *);
+""", encoding="utf-8")
     subprocess.run(["swiftc", "-O", str(temporary / "Probe.swift"), "-import-objc-header",
-                    str(root / "ios/freetune-Bridging-Header.h"),
+                    str(header),
                     str(target / "release/libfreetune_song_fingerprint.a"),
                     "-o", str(temporary / "probe")], check=True)
     subprocess.run([str(temporary / "probe"), directory], check=True, timeout=120)

@@ -397,15 +397,18 @@ cancelledHandler.processSampleBuffer(audio, with: .audioApp)
 precondition(cancelledHandler.finished && cancelledHandler.samples.isEmpty)
 precondition(extensionReady.wait(timeout: .now() + 0.1) == .timedOut, "Cancellation posted a result notification")
 
-RecognitionLaunch.open("playback")
-let firstLaunch = RecognitionLaunch.consume()!
-precondition(firstLaunch.hasPrefix("freetune://recognize/playback?autoStart=true&requestId="))
-precondition(RecognitionLaunch.consume() == nil, "Cold launch replayed the same shortcut")
-RecognitionLaunch.open("playback")
-precondition(RecognitionLaunch.consume() != firstLaunch, "Repeated controls share the same request ID")
-RecognitionLaunch.open("mic")
-UserDefaults.standard.set(Date().addingTimeInterval(-180), forKey: RecognitionLaunch.createdKey)
-precondition(RecognitionLaunch.consume() == nil, "An expired shortcut auto-started recognition")
+MainActor.assumeIsolated {
+  RecognitionLaunch.open()
+  let firstLaunch = RecognitionLaunch.consume()!
+  precondition(firstLaunch.hasPrefix("freetune://recognize/auto?autoStart=true&requestId="))
+  precondition(RecognitionLaunch.consume() == nil, "Cold launch replayed the same shortcut")
+  RecognitionLaunch.open()
+  let secondLaunch = RecognitionLaunch.consume()!
+  precondition(secondLaunch != firstLaunch, "Repeated controls share the same request ID")
+  RecognitionLaunch.open()
+  UserDefaults.standard.set(Date().addingTimeInterval(-180), forKey: RecognitionLaunch.createdKey)
+  precondition(RecognitionLaunch.consume() == nil, "An expired shortcut auto-started recognition")
+}
 print("Production iOS recognition passed: microphone mixing, PCM rates, metadata/cache/HTTP 429, cancellation/cleanup, WAV decoding, ReplayKit background lifecycle, bounded stereo PCM handoff across 18 format/rate combinations, silence/private buffer rejection, stale session cancellation, and Control Center launch consumption.")
 
 HTTPFixture.enabled = false
