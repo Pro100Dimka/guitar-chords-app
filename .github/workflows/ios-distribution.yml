@@ -136,6 +136,16 @@ jobs:
           app_info = plistlib.loads((app / 'Info.plist').read_bytes())
           assert app_info['CFBundleIdentifier'] == bundle_id
           assert bool(app_info.get('FreeTuneMetroHost')) == preview
+          # Earlier archives packaged NumPy link inputs. Only modify the
+          # runner's extracted copy before Xcode signs the distribution.
+          numpy = app / 'StemPython/lib/python3.13/numpy'
+          for name in ('random/lib/libnpyrandom.a', '_core/lib/libnpymath.a'):
+              library = numpy / name
+              if not library.resolve().is_relative_to(app.resolve()):
+                  raise SystemExit('Unexpected NumPy library path')
+              library.unlink(missing_ok=True)
+          if any(app.rglob('*.a')):
+              raise SystemExit('Unexpected static library in application bundle')
           profiles = {}
           signing_targets = {bundle_id: 'APPSTORE_APP_PROFILE_BASE64'}
           control = app / 'PlugIns/RecognitionControl.appex'
@@ -227,7 +237,13 @@ jobs:
           trap 'rm -rf "$upload"' EXIT
           printf '%s' "$APPSTORE_API_KEY_BASE64" | base64 --decode > "$upload/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8"
           cd "$upload"
-          xcrun altool --validate-app -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
-            -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
-          xcrun altool --upload-app -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
-            -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
+          # Some altool versions report a 409 on stderr but exit with zero.
+          for action in --validate-app --upload-app; do
+            xcrun altool "$action" -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
+              -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID" \
+              2>&1 | tee "$upload/result.log"
+            test -s "$upload/result.log"
+            if grep -Ei 'ERROR:|Validation failed|UPLOAD FAILED|product-errors' "$upload/result.log"; then
+              exit 1
+            fi
+          done

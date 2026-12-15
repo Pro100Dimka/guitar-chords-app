@@ -106,7 +106,7 @@ def stage(app, link, arch, platform):
     (python / "Python").chmod(0o755)
     with zipfile.ZipFile(wheel) as z:
         for item in z.namelist():
-            if "tests" not in Path(item).parts and not item.endswith((".pyc", ".h")):
+            if "tests" not in Path(item).parts and not item.endswith((".pyc", ".h", ".a")):
                 z.extract(item, lib)
     frameworks = [python]
     for path in list(lib.rglob("*.so")):

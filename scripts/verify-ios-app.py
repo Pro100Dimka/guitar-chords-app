@@ -4,6 +4,8 @@ import sys
 
 
 app = Path(sys.argv[1])
+if any(app.rglob("*.a")):
+    raise SystemExit("Static libraries are not allowed in the iOS app bundle")
 assert (app / "notation-symbols.LICENSE.txt").stat().st_size > 0
 assert not (app / "PlugIns" / "PlaybackBroadcast.appex").exists()
 info = plistlib.loads((app / 'Info.plist').read_bytes())
