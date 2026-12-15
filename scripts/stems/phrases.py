@@ -3,7 +3,7 @@ from collections import Counter
 
 import numpy as np
 
-from fretboard import RATE, fits_sustain, partials, release
+from fretboard import PICK_WINDOW, RATE, fits_sustain, partials, release
 
 
 def neighbors(features):
@@ -12,12 +12,28 @@ def neighbors(features):
     padded = np.pad(features/np.maximum(.07, norm), ((6, 6), (0, 0)))
     context = np.lib.stride_tricks.sliding_window_view(padded, 13, axis=0)
     context = np.ascontiguousarray(context.reshape(len(features), -1))
-    context /= np.maximum(1, np.linalg.norm(context, axis=1, keepdims=True))
+    scales = np.maximum(1, np.linalg.norm(context, axis=1, keepdims=True))
+    context /= scales
     # Bound memory on long recordings. Keep at most six other occurrences.
     for start in range(0, len(context), 128):
-        block = context[start:start+128] @ context.T
+        size = min(128, len(context)-start)
+        # Adjacent 13-slot windows share 12 dot products along the diagonal.
+        # Reuse them, retaining only one block of the song's similarity matrix.
+        dots = padded[start:start+size+12] @ padded.T
+        block = dots[:size, :len(context)].copy()
+        for k in range(1, 13):
+            block += dots[k:k+size, k:k+len(context)]
+        block /= scales[start:start+size] * scales.T
         for i, row in enumerate(block, start):
             row[max(0,i-12):i+13] = 0
+            # Resolve near ties and threshold cases using the original layout.
+            if len(row) > 6:
+                best = np.sort(np.partition(row, -7)[-7:])
+                if best[-4] < .55-1e-4:
+                    continue
+                if np.any(abs(best-.55) < 1e-4) or np.any(np.diff(best[best > .55]) < 1e-4):
+                    row = context[i] @ context.T
+                    row[max(0,i-12):i+13] = 0
             top = np.argpartition(row, -6)[-6:]
             top = top[row[top] > .55]
             if len(top) >= 4:
@@ -38,7 +54,7 @@ def supported_pick(audio, frames, pitch, first, stop, refs):
     if level < .22 or pos < 1600 or pos+1600 > len(audio):
         return None
     p = partials(audio, pitch, start)
-    peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
+    peak = abs(np.fft.rfft(audio[pos:pos+1600]*PICK_WINDOW)).max()
     if peak <= 0 or p.max() < .15*peak:
         return None
     templates = np.array([partials(audio, pitch, r["start"]) for r in refs])

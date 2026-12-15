@@ -6,6 +6,20 @@ import numpy as np
 
 STANDARD = (40, 45, 50, 55, 59, 64)
 RATE = 16000
+PICK_WINDOW = np.hanning(1600)
+PICK_WINDOW.flags.writeable = False
+
+
+@lru_cache(maxsize=48)
+def _attack_basis(midi):
+    freq = 440*2**((midi-69)/12)
+    return np.hanning(1024)*np.exp(-2j*np.pi*freq*np.arange(1024)/RATE)
+
+
+@lru_cache(maxsize=16)
+def _reset_basis(midi, size):
+    freq = 440*2**((midi-69)/12)
+    return np.hanning(size), np.exp(-2j*np.pi*freq*np.arange(4*size)/RATE).reshape(4, size)
 
 
 def candidates(audio, frames, stereo=None):
@@ -45,9 +59,7 @@ def candidates(audio, frames, stereo=None):
                            (max(0,size-pos), max(0,pos+size-len(audio))))
         else:
             block = audio[pos-size:pos+size]
-        freq = 440*2**((midi-69)/12)
-        basis = np.hanning(size)*np.exp(-2j*np.pi*freq*np.arange(size)/RATE)
-        old, new = abs(block.reshape(2, size) @ basis)
+        old, new = abs(block.reshape(2, size) @ _attack_basis(midi))
         gain = float(new/(old+1e-7))
         dt = start-recent.get(midi, -float("inf"))
         if dt < .068 or (dt < .15 and onset < .52):
@@ -86,7 +98,7 @@ def group(events, width=.039):
 def _partial_basis(midi):
     f = 440*2**((midi-69)/12)
     phase = -2j*np.pi*f*np.arange(1600)/RATE
-    basis = np.exp(np.arange(1,6)[:, None]*phase)*np.hanning(1600)
+    basis = np.exp(np.arange(1,6)[:, None]*phase)*PICK_WINDOW
     basis.flags.writeable = False
     return basis
 
@@ -178,9 +190,8 @@ def phase_reset(audio, midi, start):
     size = 640
     if pos < 2*size or pos+2*size > len(audio):
         return False
-    freq = 440*2**((midi-69)/12)
-    wave = audio[pos-2*size:pos+2*size].reshape(4, size)*np.hanning(size)
-    basis = np.exp(-2j*np.pi*freq*np.arange(4*size)/RATE).reshape(4, size)
+    window, basis = _reset_basis(midi, size)
+    wave = audio[pos-2*size:pos+2*size].reshape(4, size)*window
     z = (wave*basis).sum(axis=1)
     peaks = abs(np.fft.rfft(wave[1:3])).max(axis=1)
     if np.any(abs(z[1:3]) <= .3*peaks):
@@ -196,7 +207,7 @@ def rearticulated(audio, midi, start):
     segment = audio[pos:pos+1600]
     if len(segment) != 1600:
         return False
-    peak = abs(np.fft.rfft(segment*np.hanning(1600))).max()
+    peak = abs(np.fft.rfft(segment*PICK_WINDOW)).max()
     return peak > 0 and np.count_nonzero(partials(audio, midi, start) > .14*peak) >= 2
 
 
@@ -236,14 +247,19 @@ def check_picking(audio, frames, events):
     return kept
 
 
+@lru_cache(maxsize=16)
+def _stereo_basis(pitch):
+    freq = 440*2**((pitch-69)/12)
+    phase = -2j*np.pi*freq*np.arange(1600)/RATE
+    return np.exp(np.array([.5, 1., 2., 3.])[:, None]*phase)*PICK_WINDOW
+
+
 def spatial_octave(stereo, pitch, start):
     """Check whether the upper pitch has a different stereo image from its bass."""
     pos = round(start*RATE)
     if stereo is None or pos < 1600 or pos+1600 > len(stereo):
         return False
-    freq = 440*2**((pitch-69)/12)
-    phase = -2j*np.pi*freq*np.arange(1600)/RATE
-    basis = np.exp(np.array([.5, 1., 2., 3.])[:, None]*phase)*np.hanning(1600)
+    basis = _stereo_basis(pitch)
     before, after = basis @ stereo[pos-1600:pos+1600].reshape(2,1600,2)
     power = np.linalg.norm(after, axis=1)
     if power[0] < .1*power.max() or power[0] < 1e-7:
@@ -325,7 +341,7 @@ def strum_support(audio, frames, events, stereo=None):
             if pos+1600 > len(audio):
                 continue
             growth = partials(audio, pitch, start)
-            peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
+            peak = abs(np.fft.rfft(audio[pos:pos+1600]*PICK_WINDOW)).max()
             if peak <= 0 or growth.max() < .18*peak or growth.sum() < .32*peak:
                 continue
             if not inner and any(pitch-bass in (12, 19, 24, 28, 31) for bass in active) and (
@@ -380,7 +396,7 @@ def chord_repeats(audio, frames, events):
             pos = round(start*RATE)
             if pos+1600 > len(audio):
                 continue
-            peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
+            peak = abs(np.fft.rfft(audio[pos:pos+1600]*PICK_WINDOW)).max()
             # A harmonic shared with the current chord is insufficient.
             hz = 440*2**((pitch-69)/12)*np.arange(1, 6)
             unique = growth.copy()
@@ -490,7 +506,7 @@ def verify_attacks(audio, events):
                     pos = round(e["start"]*RATE)
                     segment = audio[pos:pos+1600]
                     if len(segment) == 1600:
-                        peak = abs(np.fft.rfft(segment*np.hanning(1600))).max()
+                        peak = abs(np.fft.rfft(segment*PICK_WINDOW)).max()
                         if peak > 0 and (growth[0] > .45*peak or
                                          np.count_nonzero(growth > .18*peak) >= 2):
                             e["partialAttack"] = True
@@ -598,15 +614,17 @@ def solve(events, frames, setup):
                     not event.get("recovered") and not event.get("partialAttack") and
                     not event.get("phaseReset")):
                 confidence -= .30
+            placements = [(-1, -1)]+event["positions"]
             for score, held, anchor, last, history, assigned, mask in beam:
-                for string, fret in [(-1, -1)]+event["positions"]:
+                active = [pair if pair[1] > start else (-1, 0.) for pair in held]
+                for string, fret in placements:
                     if string < 0:
                         choice = (score, held, anchor, last, history, assigned, mask)
                     else:
                         if mask & (1 << string):
                             continue
                         penalty = .023*fret + .25*(held[string][1] > start+.06)
-                        sounding = [(f, end) if end > start else (-1, 0.) for f, end in held]
+                        sounding = active.copy()
                         sounding[string] = (fret, event["ridgeEnd"])
                         locked = mask | (1 << string)
                         shape = tuple(f for f, _ in sounding)

@@ -34,6 +34,9 @@ def chord(notes):
     return max(matches)[1] if matches and max(matches)[0] >= 2 else None
 
 
+_TRAJECTORY_WINDOW = np.hanning(1024)
+
+
 def trajectory(audio, n):
     # A continuous partial, not a mere change of MIDI number, suggests a bend.
     a = round(n["start"]*RATE)
@@ -42,7 +45,9 @@ def trajectory(audio, n):
         return []
     f = 440*2**((n["midi"]-69)/12)
     frames = np.lib.stride_tricks.sliding_window_view(audio[a:b], 1024)[::320]
-    spec = abs(np.fft.rfft(frames*np.hanning(1024), 4096))
+    if len(frames) <= 5:
+        return []
+    spec = abs(np.fft.rfft(frames*_TRAJECTORY_WINDOW, 4096))
     lo, hi = round(f*.79*4096/RATE), round(f*1.27*4096/RATE)
     peaks = lo+spec[:, lo:hi].argmax(1)
     strong = spec[np.arange(len(spec)),peaks] > .33*spec.max(1)

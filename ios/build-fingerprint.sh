@@ -41,6 +41,7 @@ for arch in ${ARCHS}; do
   if [ -n "$archive_cache" ] && [ -s "$archive_cache" ] &&
      xcrun lipo "$archive_cache" -verify_arch arm64; then
     echo 'Reusing the cached iPhone Release Rust static library.'
+    if [ "${FREETUNE_RUST_PREBUILD_ONLY:-}" = 1 ]; then exit 0; fi
     libraries+=("$archive_cache")
     continue
   fi
@@ -53,6 +54,11 @@ for arch in ${ARCHS}; do
     mkdir -p "$FREETUNE_RUST_ARCHIVE_DIR"
     cp "$library" "$archive_cache.tmp"
     mv "$archive_cache.tmp" "$archive_cache"
+  fi
+  if [ "${FREETUNE_RUST_PREBUILD_ONLY:-}" = 1 ]; then
+    test -n "$archive_cache"
+    xcrun lipo "$archive_cache" -verify_arch arm64
+    exit
   fi
   libraries+=("$library")
 done
