@@ -6,6 +6,26 @@ const OVERLAP: usize = N / 4;
 const STEP: usize = N - OVERLAP;
 const RATE: usize = 44100;
 
+/// Shared scheduling policy. The host reports resources only. Neither audio,
+/// device identifiers nor platform names participate in these decisions.
+/// Pressure: 0 = nominal, 1 = warm or unknown, 2 = hot or power saving.
+#[no_mangle]
+pub extern "C" fn stems_capacity(mode: i32, cores: i32, spare_mib: i32, pressure: i32) -> i32 {
+    let limited = pressure >= 2;
+    let parallel = !limited && cores >= 4;
+    match mode {
+        0 => cores.clamp(1, if limited { 2 } else { 6 }), // HTDemucs threads
+        1 => (parallel && spare_mib >= 2304) as i32, // overlap decode or prefetch in RAM
+        2 if parallel && cores >= 6 && spare_mib >= 1536 => 3,
+        2 if parallel && spare_mib >= 1024 => 2,
+        2 => 1, // serial cleanup
+        3 => (spare_mib >= 3072) as i32, // retain decoder arena only with headroom
+        4 => (parallel && pressure == 0) as i32, // spin only during inference
+        5 => (parallel && spare_mib >= 1024) as i32, // file-backed prefetch
+        _ => 0,
+    }
+}
+
 /// Conservative fallback for untrimmed MPEG-1 Layer III PCM on Apple.
 /// A granule is 576 samples. Look for digital zero, low-level filter
 /// pre-ringing and a rise at the granule boundary. Silence alone, an

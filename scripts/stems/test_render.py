@@ -8,6 +8,28 @@ import json
 import separate
 
 
+def check_capacity():
+    import ctypes as ct
+    budget = library().stems_capacity
+    budget.argtypes = [ct.c_int32] * 4
+    budget.restype = ct.c_int32
+    for cores in (0, 1, 2, 3, 4, 5, 6, 8, 16):
+        for spare in (0, 1023, 1024, 1535, 1536, 2303, 2304, 3071, 3072, 8192):
+            for pressure in (0, 1, 2):
+                threads, overlap, workers, arena, spin, mapped = [
+                    budget(mode, cores, spare, pressure) for mode in range(6)]
+                parallel = cores >= 4 and pressure < 2
+                assert threads == max(1, min(cores, 2 if pressure == 2 else 6))
+                assert overlap == (parallel and spare >= 2304)
+                assert mapped == (parallel and spare >= 1024)
+                assert workers == (3 if mapped and cores >= 6 and spare >= 1536 else 2 if mapped else 1)
+                assert arena == (spare >= 3072)
+                assert spin == (parallel and pressure == 0)
+
+
+check_capacity()
+
+
 # Compare all overlaps, both cropped edges, DC and Nyquist against a
 # separate inverse real FFT. Preserve the existing waveform branch.
 def check_inverse():

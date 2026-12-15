@@ -44,23 +44,28 @@ class AndroidStems(context: Context, private val folder: File, private val check
         check(!failed)
     }
 
-    fun canOverlapDecode(): Boolean {
-        if (Runtime.getRuntime().availableProcessors() < 4 || memory.isLowRamDevice) return false
+    private external fun capacity(mode: Int, cores: Int, spareMiB: Int, pressure: Int): Int
+
+    // Report only available resources to the shared policy in core.rs.
+    private fun budget(mode: Int): Int {
         val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
-        return !info.lowMemory && info.availMem > info.threshold + 2304L * 1024 * 1024
+        val spare = if (info.lowMemory || memory.isLowRamDevice) 0 else
+            ((info.availMem - info.threshold).coerceAtLeast(0L) / (1024 * 1024)).toInt()
+        val pressure = when {
+            power.isPowerSaveMode -> 2
+            Build.VERSION.SDK_INT < 29 -> 1
+            else -> when (power.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> 0
+                PowerManager.THERMAL_STATUS_LIGHT, PowerManager.THERMAL_STATUS_MODERATE -> 1
+                else -> 2
+            }
+        }
+        return capacity(mode, Runtime.getRuntime().availableProcessors(), spare, pressure)
     }
 
-    fun cleanupWorkers(): Int {
-        val cores = Runtime.getRuntime().availableProcessors()
-        if (cores < 4 || memory.isLowRamDevice) return 1
-        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
-        val spare = info.availMem - info.threshold
-        return when {
-            info.lowMemory || spare < 1024L * 1024 * 1024 -> 1
-            cores >= 6 && spare >= 1536L * 1024 * 1024 -> 3
-            else -> 2
-        }
-    }
+    fun canOverlapDecode(): Boolean = budget(1) != 0
+
+    fun cleanupWorkers(): Int = budget(2)
 
     init { System.loadLibrary("freetune_song_fingerprint") }
 
@@ -82,20 +87,15 @@ class AndroidStems(context: Context, private val folder: File, private val check
         network = OrtSession.SessionOptions().use {
             // Parallelize the large separator kernels within one session.
             // The smaller rhythm network shares CPU time with guitar cleanup.
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 6)
+            val threads = budget(0)
             it.setIntraOpNumThreads(threads)
             it.setInterOpNumThreads(1)
-            // HTDemucs retains ~2 GiB until close(). Leave another GiB for
-            // decoding, mapped outputs and overlap processing above the OS reserve.
-            val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
-            val reuse = android.os.Process.is64Bit() && !memory.isLowRamDevice &&
-                !info.lowMemory && info.availMem - info.threshold >= 3072L * 1024 * 1024
+            val reuse = android.os.Process.is64Bit() && budget(3) != 0
             it.setCPUArenaAllocator(reuse)
             // A second, contiguous memory pattern nearly doubles the peak.
             it.setMemoryPatternOptimization(false)
             // Keep workers ready between short kernels only during inference.
-            val spin = threads >= 4 && !power.isPowerSaveMode &&
-                Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE
+            val spin = threads >= 4 && budget(4) != 0
             if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs arena=$reuse spin=$spin")
             it.addConfigEntry("session.intra_op.allow_spinning", if (spin) "1" else "0")
             if (spin) it.addConfigEntry("session.force_spinning_stop", "1")
@@ -124,10 +124,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
     fun enablePipeline(): Boolean {
         // A second mapped output pair is ~80 MiB. Never start a second
         // inference session, or reserve this space on constrained devices.
-        if (Runtime.getRuntime().availableProcessors() < 4 || memory.isLowRamDevice ||
-            folder.usableSpace < 512L * 1024 * 1024) return false
-        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
-        if (info.lowMemory || info.availMem < info.threshold + 1024L * 1024 * 1024) return false
+        if (folder.usableSpace < 512L * 1024 * 1024 || budget(5) == 0) return false
         val count = tensors.size
         return try {
             tensor("wave1", 1, 6, 2, 343980)

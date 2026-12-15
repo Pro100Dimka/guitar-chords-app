@@ -7,6 +7,7 @@ extern "C" {
 typedef struct Renderer Renderer;
 Renderer *stems_new(void);
 size_t stems_stride(void);
+int32_t stems_capacity(int32_t mode, int32_t cores, int32_t spare_mib, int32_t pressure);
 size_t stems_resample_16k(const float *input, size_t frames, const float *bank,
                           float *output, size_t count);
 // mix: valid * 2 interleaved float samples, 44100 Hz.

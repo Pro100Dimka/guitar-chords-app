@@ -8,6 +8,7 @@
 extern "C" {
 void *stems_new();
 size_t stems_stride();
+int32_t stems_capacity(int32_t, int32_t, int32_t, int32_t);
 size_t stems_resample_16k(const float *, size_t, const float *, float *, size_t);
 void stems_add_spectrum(const float *, float *);
 size_t stems_render(void *, const float *, const float *, size_t, uint8_t, float *);
@@ -32,18 +33,15 @@ struct Host {
 int update(Host *host, int percent) { return host->progress(percent); }
 void release(Host *host) { host->session = Ort::Session(nullptr); }
 
-// Report a conservative compute budget for the current thermal and memory state.
-// Mode 0 selects ONNX threads, 1 enables prefetch, 2 selects cleanup workers.
+// Only resource measurement is platform-specific. Policy lives in core.rs.
 int capacity(int mode) {
     @autoreleasepool {
         NSProcessInfo *info = NSProcessInfo.processInfo;
-        int cores = std::max(1, static_cast<int>(info.activeProcessorCount));
-        bool limited = info.lowPowerModeEnabled || info.thermalState >= NSProcessInfoThermalStateSerious;
-        if (mode == 0) return std::min(cores, limited ? 2 : 5);
-        size_t available = os_proc_available_memory() / (1024 * 1024);
-        if (mode == 1) return !limited && cores >= 4 && available >= 2304;
-        if (limited || cores < 4 || available < 1024) return 1;
-        return cores >= 6 && available >= 1536 ? 3 : 2;
+        auto thermal = info.thermalState;
+        bool limited = info.lowPowerModeEnabled || thermal >= NSProcessInfoThermalStateSerious;
+        int pressure = limited ? 2 : (thermal == NSProcessInfoThermalStateNominal ? 0 : 1);
+        return stems_capacity(mode, static_cast<int>(info.activeProcessorCount),
+                              static_cast<int>(os_proc_available_memory() / (1024 * 1024)), pressure);
     }
 }
 
@@ -53,17 +51,13 @@ int openModel(Host *host) {
         Ort::SessionOptions options;
         int threads = capacity(0);
         options.SetIntraOpNumThreads(threads).SetInterOpNumThreads(1);
-        // Reuse ~2 GiB of decoder scratch until release() only if the process
-        // has another GiB for the streaming pipeline. Keep patterns off because
-        // their contiguous buffer can nearly double the peak.
-        constexpr size_t minAvailable = size_t{3072} * 1024 * 1024;
-        if (os_proc_available_memory() >= minAvailable) {
+        if (capacity(3)) {
             options.EnableCpuMemArena();
         } else {
             options.DisableCpuMemArena();
         }
         options.DisableMemPattern();
-        bool spin = threads >= 4 && NSProcessInfo.processInfo.thermalState == NSProcessInfoThermalStateNominal;
+        bool spin = threads >= 4 && capacity(4);
         options.AddConfigEntry("session.intra_op.allow_spinning", spin ? "1" : "0");
         if (spin) options.AddConfigEntry("session.force_spinning_stop", "1");
         NSString *path = [NSBundle.mainBundle pathForResource:@"htdemucs" ofType:@"onnx"];

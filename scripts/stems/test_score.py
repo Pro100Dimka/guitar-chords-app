@@ -42,6 +42,30 @@ class TestScore(unittest.TestCase):
                 result = forward_bass_pick(None, frames, groups, times, 0, event)
                 self.assertEqual(result["midi"], expected)
 
+    def test_picking_period_is_measured_from_audio_events(self):
+        from fretboard import forward_bass_pick, picking_cycles
+        for count, bass, period, offset in [(2, 40, .51, .25), (5, 43, .84, 3.7),
+                                             (7, 46, 1.19, 14.2), (9, 50, 1.31, 2.1)]:
+            with self.subTest(count=count, bass=bass):
+                times = [offset + j*period/count for j in range(3*count+1)]
+                groups = [[dict(midi=bass if j % count == 0 else bass+16, onset=.85)]
+                          for j in range(len(times))]
+                self.assertIn((0, 2*count, 3*count), list(picking_cycles(times, count, centered=True)))
+                event = dict(frame=4, midi=bass+16, level=.48, onset=.4)
+                groups[0] = [event]
+                frames = np.zeros((16, 177))
+                frames[4, bass+68] = .45
+                pcm = np.zeros(round(offset*16000)+1601)
+                t = np.arange(1600)/16000
+                phase = 2*np.pi*440*2**((bass-69)/12)*t
+                pcm[-1601:-1] = .1*(np.sin(phase)+np.sin(2*phase)+np.sin(3*phase)
+                                    +np.sin(phase*2**(16/12)))
+                result = forward_bass_pick(pcm, frames, groups, times, 0, event)
+                self.assertEqual(result["midi"], bass)
+                self.assertIs(forward_bass_pick(pcm*0, frames, groups, times, 0, event), event)
+                times[-1] += period*.45
+                self.assertIs(forward_bass_pick(pcm, frames, groups, times, 0, event), event)
+
     def test_pulse(self):
         for meter in (3, 4, 5):
             grid = pulse(meter,1)
