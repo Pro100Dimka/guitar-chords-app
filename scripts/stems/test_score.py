@@ -154,6 +154,40 @@ class TestScore(unittest.TestCase):
         notate(notes, pulse(4))
         self.assertEqual([e["tick"] for e in notes], [0, 120, 240, 300, *range(360, 960, 120)])
 
+    def test_repeated_strum_requires_local_energy_and_onset(self):
+        from fretboard import strum_support
+
+        frames = np.zeros((200, 177))
+        frames[:, 0] = np.arange(200)*.01
+        t = np.arange(32000)/16000
+        events = []
+        for i in (20, 50, 80, 110, 140):
+            for pitch in (50, 55, 57):
+                frames[i, pitch+68] = .74
+                frames[i:i+7, pitch-20] = .32
+                if pitch != 57:
+                    events.append(dict(start=i/100, frame=i, midi=pitch))
+        # A quiet third string is present at only one of the five strokes.
+        x = .01*(t >= .8)*(t < .91)*np.sin(2*np.pi*220*t)
+        added = [e for e in strum_support(x, frames, events) if e.get("strumSupport")]
+        self.assertEqual([(e["frame"], e["midi"]) for e in added], [(80, 57)])
+        frames[80, 57+68] = 0
+        self.assertEqual(strum_support(x, frames, events), events)
+
+    def test_regular_picking_retains_independent_quiet_string(self):
+        from fretboard import check_picking
+
+        frames = np.zeros((200, 177))
+        frames[:, 0] = np.arange(200)*.01
+        t = np.arange(32000)/16000
+        events = [dict(start=i/100, frame=i, midi=57, strength=.9, rise=.6, level=.8)
+                  for i in range(20, 180, 20)]
+        events.insert(4, dict(start=.8, frame=80, midi=62, strength=.62, rise=.25, level=.6))
+        x = (t >= .8)*np.sin(2*np.pi*220*t)
+        self.assertEqual(len(check_picking(x, frames, events)), 8)
+        x += .45*(t >= .8)*np.sin(2*np.pi*293.66*t)
+        self.assertEqual(check_picking(x, frames, events), events)
+
     def test_polyphony(self):
         frames = np.zeros((100,177))
         frames[:,0] = np.arange(100)*.01

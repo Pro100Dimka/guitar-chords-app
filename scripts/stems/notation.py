@@ -120,12 +120,18 @@ def notate(notes, grid):
     for i, batch in by_bar.items():
         # Select subdivision by the error over the whole phrase. Prefer the
         # simplest adequate pulse and penalize merging distinct re-plucks.
+        # Strummed strings can span multiple onset frames. Weight attacks
+        # together when inferring the subdivision in dense passages.
+        dense = sum(len(g) > 1 for _,g in batch) >= .35*len(batch) and len(batch) >= 5
+
         def cost(step):
             positions = [round(v/step)*step for v, _ in batch]
             loss = sum(min(80, abs(p-v)) for p,(v,_) in zip(positions,batch))
             # A single rolled chord must not switch the entire bar to
             # triplets. Charge collisions on the same scale as timing error.
             collisions = len(batch)-len(set(positions))
+            if dense:
+                return (loss+35*collisions)/len(batch)+10*math.log2(240/step)
             return (loss+80*collisions)/len(batch)+6*math.log2(240/step)
         step = min((240,160,120,80,60), key=cost)
         for raw, attack in batch:

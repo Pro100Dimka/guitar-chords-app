@@ -68,7 +68,8 @@ def candidates(audio, frames):
         if reset:
             events[-1]["phaseReset"] = True
     picks = verify_attacks(audio, recurring_picks(audio, frames, events))
-    return chord_repeats(audio, frames, coupled_octaves(audio, picks))
+    picks = chord_repeats(audio, frames, coupled_octaves(audio, picks))
+    return strum_support(audio, frames, check_picking(audio, frames, picks))
 
 
 def group(events, width=.039):
@@ -190,6 +191,110 @@ def rearticulated(audio, midi, start):
         return False
     peak = abs(np.fft.rfft(segment*np.hanning(1600))).max()
     return peak > 0 and np.count_nonzero(partials(audio, midi, start) > .14*peak) >= 2
+
+
+def check_picking(audio, frames, events):
+    """Test weak coincident ridges within a steady single-string pattern."""
+    groups = group(events, .075)
+    kept = []
+    for i, batch in enumerate(groups):
+        if len(batch) == 1:
+            kept.extend(batch)
+            continue
+        near = groups[max(0,i-10):i+11]
+        gaps = np.diff([g[0]["start"] for g in near])
+        if len(gaps) < 6 or sum(len(g)==1 for g in near) < .55*len(near):
+            kept.extend(batch)
+            continue
+        step = np.median(gaps)
+        if not .12 < step < .46 or np.mean(abs(gaps-step) < .24*step) < .6:
+            kept.extend(batch)
+            continue
+        growth = [partials(audio, e["midi"], e["start"]) for e in batch]
+        masses = [p.sum() for p in growth]
+        scale = max(masses) or 1.
+        scores = [e["strength"]+.12*m/scale for e,m in zip(batch,masses)]
+        best = max(scores)
+        for e, score, p in zip(batch, scores, growth):
+            if (score+.11 < best and e["strength"] < .72 and e["rise"] < .31 and p.sum() < .65*scale
+                    and p[0] < .28*scale and np.count_nonzero(p > .12*scale) < 2):
+                continue
+            # A fleeting low-level ridge does not establish a second
+            # string when it disappears before the next regular pick.
+            if (score+.06 < best and e["level"] < .56 and
+                    release(frames, e)-e["start"] < .92*step and
+                    not any(n["midi"] == e["midi"] for g in near if g is not batch for n in g)):
+                continue
+            kept.append(e)
+    return kept
+
+
+def strum_support(audio, frames, events):
+    """Revisit underrepresented strings only in sustained polyphonic runs."""
+    groups = group(events, .075)
+    # The onset head starts at column 89 and its first bin is MIDI 21.
+    lowest, highest = 34, 88
+    attacks = frames[:, 89+lowest-21:89+highest-21+1]
+    # Non-overlapping strike windows prevent counting one peak twice.
+    windows = []
+    for i, batch in enumerate(groups):
+        k = batch[0]["frame"]
+        left = max(1, k-3)
+        right = k+5
+        if i:
+            left = max(left, (groups[i-1][0]["frame"]+k+1)//2)
+        if i+1 < len(groups):
+            right = min(right, (groups[i+1][0]["frame"]+k+1)//2)
+        windows.append((left, attacks[left:right]))
+    added = []
+    last = {}
+    for i, batch in enumerate(groups):
+        t = batch[0]["start"]
+        indices = [j for j in range(max(0,i-9), min(len(groups),i+10))
+                   if abs(groups[j][0]["start"]-t) < 1.75]
+        near = [groups[j] for j in indices]
+        if len(near) < 5 or sum(len(g) >= 2 for g in near) < .5*len(near):
+            continue
+        left, local = windows[i]
+        if len(local) < 4:
+            continue
+        evidence = np.array([windows[j][1].max(0) for j in indices])
+        repeated = (evidence >= .5).sum(0)
+        onset = local.max(0)
+        if np.count_nonzero(onset >= .55) < 3:
+            continue
+        active = {e["midi"] for e in batch}
+        for index in np.flatnonzero((repeated >= 3) & (onset >= .54)).tolist():
+            pitch = index+lowest
+            if (pitch > max(active)+12 or pitch < min(active)-12 or pitch in active
+                    or t-last.get(pitch, -1.) < .15):
+                continue
+            if any(e["midi"] == pitch and abs(e["start"]-t) < .14 for g in near for e in g):
+                continue
+            j = left+int(local[:,index].argmax())
+            if j+7 >= len(frames) or frames[j-1:j+2,pitch+68].max() > onset[index]:
+                continue
+            level = float(frames[j:j+7,pitch-20].max())
+            # Require a persistent ridge or strong consensus in the surrounding strokes.
+            if level < .23 or (level < .36 and repeated[index] < .45*len(near)):
+                continue
+            start = float(frames[j,0])
+            pos = round(start*RATE)
+            if pos+1600 > len(audio):
+                continue
+            growth = partials(audio, pitch, start)
+            peak = abs(np.fft.rfft(audio[pos:pos+1600]*np.hanning(1600))).max()
+            if peak <= 0 or growth.max() < .18*peak or growth.sum() < .32*peak:
+                continue
+            if any(pitch-bass in (12, 19, 24, 28, 31) for bass in active) and (
+                    level < .42 or growth[1:].max() < .2*peak):
+                continue
+            last[pitch] = start
+            added.append(dict(start=start, midi=pitch, frame=j, level=level,
+                              onset=float(onset[index]), strength=.38*level+.42*float(onset[index])+.16,
+                              gain=1., rise=level-float(frames[max(0,j-6):j,pitch-20].min()),
+                              strumSupport=True, recovered=True))
+    return sorted(events+added, key=lambda e: e["start"])
 
 
 def chord_repeats(audio, frames, events):
@@ -420,6 +525,7 @@ def solve(events, frames, setup):
         for event in sorted(batch, key=lambda e: -e["strength"]):
             options = {}
             harmonic = any(abs(event["midi"]-other["midi"]) in (12, 19, 24, 28, 31)
+                           and not other.get("strumSupport")
                            and other["level"] > event["level"]+.18 for other in batch)
             confidence = event["strength"]-(.36 if harmonic else 0)
             if (event["gain"] < 1.1 and event["rise"] < .28 and
