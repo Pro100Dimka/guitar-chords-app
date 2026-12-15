@@ -1,5 +1,7 @@
 import AVFoundation
+import AudioToolbox
 import CryptoKit
+import Darwin
 import Foundation
 import React
 
@@ -106,16 +108,6 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
 
   private static func decodeFile(_ url: URL, session: ChordAnalysisSession) throws -> [String: Any] {
     try session.check()
-    let audio = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-    let format = audio.processingFormat
-    guard format.sampleRate.isFinite, (8000...384000).contains(format.sampleRate),
-          (1...32).contains(format.channelCount), audio.length > 0,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else {
-      throw error("UnsupportedAudio")
-    }
-    let duration = Double(audio.length) / format.sampleRate
-    guard duration <= 900 else { throw error("AudioTooLong") }
-    guard duration >= 1 else { throw error("AudioTooShort") }
     let fm = FileManager.default
     let folder = fm.temporaryDirectory.appendingPathComponent("stems-" + UUID().uuidString)
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -131,47 +123,10 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
     }
 
     let file = folder.appendingPathComponent("mix.f32")
-    guard fm.createFile(atPath: file.path, contents: nil) else { throw error("FileUnavailable") }
-    let output = try FileHandle(forWritingTo: file)
-    do {
-      var frames: Int64 = 0
-      let channels = Int(format.channelCount)
-      var stereo = [Float](repeating: 0, count: Int(buffer.frameCapacity) * 2)
-      while true {
-        try session.check()
-        try audio.read(into: buffer)
-        let count = Int(buffer.frameLength)
-        if count == 0 { break }
-        frames += Int64(count)
-        session.report(Int(min(5, frames * 5 / audio.length)))
-        guard Double(frames) <= format.sampleRate * 900 else { throw error("AudioTooLong") }
-        guard let pcm = buffer.floatChannelData else { throw error("UnsupportedPcmFormat") }
-        for i in 0..<count {
-          let left = pcm[0][i]
-          var right = left
-          if channels > 1 {
-            right = pcm[1][i]
-            if channels > 2 {
-              for channel in 2..<channels { right += pcm[channel][i] }
-              right /= Float(channels - 1)
-            }
-          }
-          guard left.isFinite, right.isFinite else { throw error("UnsupportedPcmFormat") }
-          stereo[2*i] = left
-          stereo[2*i+1] = right
-        }
-        try stereo.withUnsafeBytes { bytes in
-          try output.write(contentsOf: Data(bytes: bytes.baseAddress!, count: count * 8))
-        }
-      }
-      try output.close()
-      guard Double(frames) >= format.sampleRate else { throw error("AudioTooShort") }
-    } catch {
-      try? output.close()
-      throw error
-    }
+    session.trace("Opening PCM decoder")
+    let rate = try prepareStereo(url, file, session: session)
     session.trace("PCM ready, starting engine")
-    let json = FTAnalyzeStems(folder.path, Int32(format.sampleRate.rounded())) { value in
+    let json = FTAnalyzeStems(folder.path, rate) { value in
       do { try session.check() } catch { return false }
       if value >= 0 { session.report(5 + Int(value) * 94 / 100) }
       return true
@@ -195,6 +150,102 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       }
     }
     return result
+  }
+
+  // Use AudioToolbox's explicit status and frame count for both CAF and
+  // compressed imports. A short final read still contains valid samples.
+  private static func prepareStereo(_ url: URL, _ destination: URL, session: ChordAnalysisSession) throws -> Int32 {
+    func checkStatus(_ status: OSStatus, _ stage: String) throws {
+      if status != noErr {
+        session.trace("\(stage): OSStatus \(status)")
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+      }
+    }
+    func ioFailure(_ stage: String) -> NSError {
+      let code = Int(errno)
+      session.trace("\(stage): errno \(code)")
+      return NSError(domain: NSPOSIXErrorDomain, code: code)
+    }
+    var opened: ExtAudioFileRef?
+    try checkStatus(ExtAudioFileOpenURL(url as CFURL, &opened), "Open audio")
+    guard let input = opened else { throw error("UnsupportedAudio") }
+    defer { ExtAudioFileDispose(input) }
+    var format = AudioStreamBasicDescription()
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    try checkStatus(ExtAudioFileGetProperty(input, kExtAudioFileProperty_FileDataFormat, &size, &format), "Read format")
+    let rate = format.mSampleRate
+    let channels = Int(format.mChannelsPerFrame)
+    guard rate.isFinite, (8000...384000).contains(rate), (1...32).contains(channels),
+          let client = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                     channels: format.mChannelsPerFrame, interleaved: true) else {
+      throw error("UnsupportedAudio")
+    }
+    var length: Int64 = 0
+    size = UInt32(MemoryLayout<Int64>.size)
+    try checkStatus(ExtAudioFileGetProperty(input, kExtAudioFileProperty_FileLengthFrames, &size, &length), "Read length")
+    guard length > 0 else { throw error("UnsupportedAudio") }
+    guard Double(length) <= rate * 900 else { throw error("AudioTooLong") }
+    let linear = format.mFormatID == kAudioFormatLinearPCM
+    var stream = client.streamDescription.pointee
+    try checkStatus(ExtAudioFileSetProperty(input, kExtAudioFileProperty_ClientDataFormat,
+        UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &stream), "Configure float PCM")
+    let fd = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { throw ioFailure("Create mix") }
+    var closed = false
+    defer { if !closed { _ = Darwin.close(fd) } }
+    session.trace("Decoding \(length) frames, \(channels) channels, \(rate) Hz")
+    let capacity = 4096
+    var pcm = [Float](repeating: 0, count: capacity * channels)
+    var stereo = [Float](repeating: 0, count: capacity * 2)
+    var frames: Int64 = 0
+    // PCM length is exact. AAC/MP3 length can be an estimate, so use the
+    // decoder's EOF for compressed files instead of trimming their tails.
+    while !linear || frames < length {
+      try session.check()
+      var count = linear ? UInt32(min(Int64(capacity), length - frames)) : UInt32(capacity)
+      let requested = count
+      let status = pcm.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> OSStatus in
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+          mNumberChannels: format.mChannelsPerFrame, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+        return ExtAudioFileRead(input, &count, &list)
+      }
+      if status != noErr { try checkStatus(status, "Decode at frame \(frames)") }
+      guard count <= requested else { throw error("UnsupportedPcmFormat") }
+      if count == 0 { break }
+      guard Double(frames + Int64(count)) <= rate * 900 else { throw error("AudioTooLong") }
+      for i in 0..<Int(count) {
+        let offset = i * channels
+        let left = pcm[offset]
+        var right = channels == 1 ? left : pcm[offset + 1]
+        if channels > 2 {
+          for c in 2..<channels { right += pcm[offset + c] }
+          right /= Float(channels - 1)
+        }
+        guard left.isFinite, right.isFinite else { throw error("UnsupportedPcmFormat") }
+        stereo[2*i] = left
+        stereo[2*i+1] = right
+      }
+      try stereo.withUnsafeBytes { bytes in
+        let length = Int(count) * 2 * MemoryLayout<Float>.size
+        var offset = 0
+        while offset < length {
+          let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), length - offset)
+          if n < 0 && errno == EINTR { continue }
+          guard n > 0 else { throw ioFailure("Write mix") }
+          offset += n
+        }
+      }
+      frames += Int64(count)
+      session.report(Int(min(5, frames * 5 / length)))
+    }
+    closed = true
+    guard Darwin.close(fd) == 0 else { throw ioFailure("Close mix") }
+    if linear && frames != length {
+      session.trace("Incomplete PCM: \(frames) of \(length)")
+      throw error("AudioDecodeFailed")
+    }
+    guard Double(frames) >= rate else { throw error("AudioTooShort") }
+    return Int32(rate.rounded())
   }
 
   private static func scoreCache(_ url: URL, session: ChordAnalysisSession) throws -> URL? {
