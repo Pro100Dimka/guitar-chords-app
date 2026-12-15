@@ -35,7 +35,7 @@ func FTAnalyzeStems(_ folder: String, _ rate: Int32, _ progress: (Int32) -> Bool
   defer { freetune_chords_free(handle) }
   precondition(data.count % 8 == 0 && abs(Double(data.count / 8) / Double(rate) - 16) < 0.1)
   let stream = ChordPCMStream(rate: Double(rate)) { samples, count in
-    precondition(freetune_chords_push(handle, samples, count) == 0)
+    precondition(freetune_chords_push(handle, samples, UInt(count)) == 0)
   }
   do {
     try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
