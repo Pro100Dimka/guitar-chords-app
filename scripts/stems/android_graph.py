@@ -62,7 +62,7 @@ def beat_attention(model):
     return model
 
 
-def prepare(target):
+def prepare(target, *, parity=False):
     target.parent.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -74,15 +74,21 @@ def prepare(target):
             raise ValueError("Incorrect HTDemucs weights")
         portable = Path(tmp)/"portable.onnx"
         # ORT's CPU MultiHeadAttention handles all heads in a single kernel.
-        build(source, portable, external_fft=True)
+        build(source, portable, external_fft=True, parity=parity)
         os.replace(portable, target)
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]))
-    if len(sys.argv) == 3:
-        meta = json.loads(Path(sys.argv[2]).read_text(encoding="utf8"))
-        target = Path(sys.argv[1]).with_name("beat.onnx")
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("target", type=Path)
+    parser.add_argument("beats", type=Path, nargs="?")
+    parser.add_argument("--parity", action="store_true")
+    args = parser.parse_args()
+    prepare(args.target, parity=args.parity)
+    if args.beats:
+        meta = json.loads(args.beats.read_text(encoding="utf8"))
+        target = args.target.with_name("beat.onnx")
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
             source = Path(tmp)/"beat.onnx"
             urllib.request.urlretrieve(meta["onnx_source"], source)

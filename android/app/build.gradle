@@ -152,7 +152,7 @@ tasks.register("prepareStemModel", Exec) {
     inputs.file(beats)
     outputs.files(model, layout.buildDirectory.file("generated/stem-model/beat.onnx"))
     environment "OPENBLAS_NUM_THREADS", "1"
-    commandLine stemPython.get(), file("../../scripts/stems/android_graph.py"), model.get().asFile, beats
+    commandLine stemPython.get(), file("../../scripts/stems/android_graph.py"), model.get().asFile, beats, "--parity"
 }
 tasks.named("preBuild").configure { dependsOn("prepareStemModel") }
 

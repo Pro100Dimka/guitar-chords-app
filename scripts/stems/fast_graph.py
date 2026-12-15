@@ -53,7 +53,15 @@ def prune(graph):
     graph.initializer.extend(keep)
 
 
-def fold_basis(node, odd, numpy_helper):
+def parity_basis(weights, odd):
+    """Recover the upper bins by reversing k and changing the odd-tap sign."""
+    signs = np.tile([1, -1] if odd else [-1, 1], 1024)
+    if not np.array_equal(weights[::-1], weights * signs):
+        raise ValueError("Unexpected Fourier bin symmetry")
+    return np.stack((weights[:1025, ::2], weights[:1025, 1::2]))
+
+
+def fold_basis(node, odd, numpy_helper, parity=False):
     """Pair mirrored samples using the actual rounded weights of this export."""
     tensor = node.attribute[0].t
     weights = numpy_helper.to_array(tensor).reshape(2049, 4096)
@@ -61,10 +69,11 @@ def fold_basis(node, odd, numpy_helper):
     if np.any(weights[:, 0]) or not np.array_equal(weights[:, 1:], -mirror if odd else mirror):
         raise ValueError("Unexpected Fourier symmetry")
     # The Hann centre has no partner. Mask its duplicate in the graph.
-    tensor.CopyFrom(numpy_helper.from_array(weights[:, 1:2049].copy()))
+    half = weights[:, 1:2049]
+    tensor.CopyFrom(numpy_helper.from_array(parity_basis(half, odd) if parity else half.copy()))
 
 
-def build(source, target, external_fft=False, portable=False):
+def build(source, target, external_fft=False, portable=False, parity=False):
     import onnx
     from onnx import helper, numpy_helper
     if portable and not external_fft:
@@ -97,7 +106,7 @@ def build(source, target, external_fft=False, portable=False):
     # Only full-overlap samples survive the model's two final crops.
     for i, node in enumerate(nodes):
         if external_fft and node.name in ('/real_stft/Constant_14', '/real_stft/Constant_15'):
-            fold_basis(node, node.name.endswith('_15'), numpy_helper)
+            fold_basis(node, node.name.endswith('_15'), numpy_helper, parity)
         if i == first:
             frames = emit('Add', list(node.input), 'inverse_frames')
             blocks = reshape(frames, [12, 340, 4, 1024], 'blocks')
@@ -125,6 +134,8 @@ def build(source, target, external_fft=False, portable=False):
                     # cos(-t)=cos(t), sin(-t)=-sin(t). Both products now
                     # have half the inner dimension. No learned weights change.
                     taps = np.arange(1, 2049, dtype='i4')
+                    if parity:
+                        taps = np.concatenate((taps[::2], taps[1::2]))
                     front = emit('Gather', [samples, constant('front_indices', starts+taps)], 'front', axis=1)
                     back = emit('Gather', [samples, constant('back_indices', starts+4096-taps)], 'back', axis=1)
                     mask = np.ones(2048, dtype='f')
@@ -138,6 +149,19 @@ def build(source, target, external_fft=False, portable=False):
             if external_fft:
                 op = 'Add' if node.name == '/real_stft/Conv' else 'Sub'
                 folded = emit(op, [front, mirror], 'fold_'+op)
+                if parity:
+                    # t starts at 1. The unpaired centre remains the last even tap.
+                    pairs = reshape(folded, [2, 340, 2, 1024], folded+'_pairs')
+                    data = emit('Transpose', [pairs], folded+'_t', perm=[0, 2, 3, 1])
+                    products = emit('MatMul', [kernel, data], folded+'_products')
+                    a, b = [emit('Gather', [products, constant(folded+str(j), np.int64(j))],
+                                 folded+'_part'+str(j), axis=1) for j in range(2)]
+                    low = emit('Add', [a, b], folded+'_low')
+                    diff = emit('Sub', [b, a] if op == 'Add' else [a, b], folded+'_diff')
+                    high = emit('Gather', [diff, constant(folded+'_reverse', np.arange(1023, -1, -1, dtype='i4'))],
+                                folded+'_high', axis=1)
+                    emit('Concat', [low, high], node.output[0], axis=1)
+                    continue
                 data = emit('Transpose', [folded], folded+'_t', perm=[0, 2, 1])
             basis = reshape(kernel, [2049, 2048 if external_fft else 4096], node.name+'_matrix')
             emit('MatMul', [basis, data], node.output[0])
