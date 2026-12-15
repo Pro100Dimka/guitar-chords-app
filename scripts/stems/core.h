@@ -15,6 +15,14 @@ size_t stems_render(Renderer *state, const float *mix, const float *prediction,
                     size_t valid, uint8_t last, float *output);
 uint32_t stems_active(const Renderer *state);
 void stems_free(Renderer *state);
+// Periodic step 1024, symmetric Hann 4096, unscaled forward FFT.
+// Input [frames,2049,2,2] complex stereo packed as real/imaginary.
+void *guitars_new(void);
+void guitars_scan(void *state, const float *input, size_t frames);
+size_t guitars_count(void *state);
+// Output [frames,2049,count], only when count > 1.
+void guitars_masks(void *state, const float *input, size_t frames, float *out);
+void guitars_free(void *state);
 #ifdef __cplusplus
 }
 #endif

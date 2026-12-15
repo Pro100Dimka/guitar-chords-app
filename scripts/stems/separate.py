@@ -68,7 +68,7 @@ def windows(x, stride):
 def library():
     src = ROOT / "core.rs"
     CACHE.mkdir(exist_ok=True, parents=True)
-    dll = CACHE / ("renderer-" + hashlib.sha256(src.read_bytes()).hexdigest()[:16] +
+    dll = CACHE / ("renderer-" + hashlib.sha256(src.read_bytes() + (ROOT / "guitars.rs").read_bytes()).hexdigest()[:16] +
                    (".dll" if os.name == "nt" else ".so"))
     if not dll.exists():
         compiler = shutil.which("rustc")
@@ -127,6 +127,13 @@ def export(x, folder, blocks=windows, keep_all=False):
             (folder / (label + ".wav")).unlink()
     if not active and not keep_all:
         raise ValueError("Не обнаружено активных дорожек")
+    guitar = folder / "Гитары.wav"
+    if guitar.exists():
+        from guitar_parts import split
+        if split(lib, decode(guitar), folder) > 1:
+            backup = folder / "Общая дорожка"
+            backup.mkdir()
+            guitar.rename(backup / guitar.name)
 
 
 def main():

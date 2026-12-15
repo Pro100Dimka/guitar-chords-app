@@ -1,5 +1,6 @@
 //! Shared portable stem renderer. No filesystem, device, GPU or Python dependency.
 //! Input: contiguous float32 [6,2,343980], output: six interleaved stereo blocks.
+mod guitars;
 const N: usize = 343980;
 const OVERLAP: usize = N / 4;
 const STEP: usize = N - OVERLAP;
