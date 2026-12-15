@@ -1980,7 +1980,7 @@ test("recognition shows its current stage without the upload explanation", async
     accessibilityRole: "progressbar"
   })[0];
   expect(progress.props.accessibilityLabel).toBe("LocalChordsFindingChords");
-  expect(progress.props.accessibilityValue.text).toBe("2 / 2");
+  expect(progress.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 0 });
   expect(
     screen!.root.findAll(
       (node) => node.props.children === "LocalChordsCloudHint"

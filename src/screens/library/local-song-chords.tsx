@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Pressable,
   AppState,
   DeviceEventEmitter,
@@ -308,9 +309,8 @@ export default function LocalSongChords({
         ))}
       </>
     );
-  const stage = phase === "selecting" ? 0 : phase === "analyzing" ? 1 : 2;
-  const stages = uploadChoice.current ? 3 : 2;
-  const measured = phase === "analyzing" ? percent : null;
+  const measured =
+    phase === "analyzing" && !previewOnPC ? (percent ?? 0) : null;
   const status =
     phase === "selecting"
       ? "LocalChordsPreparingAudio"
@@ -355,35 +355,22 @@ export default function LocalSongChords({
         <View style={s.progress} accessibilityLiveRegion="polite">
           <View style={s.statusRow}>
             <Text style={s.status}>{t(status)}</Text>
-            {measured !== null && <Text style={s.percent}>{measured}%</Text>}
-          </View>
-          <View
-            accessibilityRole="progressbar"
-            accessibilityLabel={t(status)}
-            accessibilityValue={
-              measured === null
-                ? { text: `${stage + 1} / ${stages}` }
-                : { min: 0, max: 100, now: measured }
-            }
-            style={s.stageTrack}
-          >
             {measured !== null ? (
-              <View style={s.stage}>
-                <View style={[s.fill, { width: `${measured}%` }]} />
-              </View>
+              <Text style={s.percent}>{measured}%</Text>
             ) : (
-              Array.from({ length: stages }, (_, index) => (
-                <View
-                  key={index}
-                  style={[
-                    s.stage,
-                    index < stage && s.stageDone,
-                    index === stage && s.stageActive
-                  ]}
-                />
-              ))
+              <ActivityIndicator color={palette.playPanel.accent} />
             )}
           </View>
+          {measured !== null && (
+            <View
+              accessibilityRole="progressbar"
+              accessibilityLabel={t(status)}
+              accessibilityValue={{ min: 0, max: 100, now: measured }}
+              style={s.stage}
+            >
+              <View style={[s.fill, { width: `${measured}%` }]} />
+            </View>
+          )}
           <Action
             glass
             label={t("Cancel")}
@@ -448,15 +435,11 @@ const s = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: palette.playPanel.accent
   },
-  stageTrack: { flexDirection: "row", gap: 5 },
   stage: {
-    flex: 1,
     height: 5,
     borderRadius: 3,
     backgroundColor: palette.playPanel.divider
   },
-  stageDone: { backgroundColor: palette.playPanel.accent },
-  stageActive: { backgroundColor: palette.finish.highlight },
   detailsButton: {
     minHeight: 40,
     justifyContent: "center",

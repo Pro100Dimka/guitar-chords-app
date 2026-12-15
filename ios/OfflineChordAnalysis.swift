@@ -8,6 +8,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
   static func moduleName() -> String! { "OfflineChordAnalysis" }
   @objc static func requiresMainQueueSetup() -> Bool { false }
   @objc weak var bridge: RCTBridge?
+  @objc weak var callableJSModules: RCTCallableJSModules?
   private let control = DispatchQueue(label: "chord.analysis.control")
   private let worker = DispatchQueue(label: "chord.analysis.worker", qos: .userInitiated)
   @objc var methodQueue: DispatchQueue! { control }
@@ -29,11 +30,17 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
     }
     let started = ProcessInfo.processInfo.systemUptime
     let session = ChordAnalysisSession { [weak self] value in
-      self?.bridge?.enqueueJSCall("RCTDeviceEventEmitter.emit", args: ["FreeTuneAnalysisProgress", value])
+      let args: [Any] = ["FreeTuneAnalysisProgress", value]
+      if let modules = self?.callableJSModules {
+        modules.invokeModule("RCTDeviceEventEmitter", method: "emit", withArgs: args)
+      } else {
+        self?.bridge?.enqueueJSCall("RCTDeviceEventEmitter.emit", args: args)
+      }
     }
     active = session
     let operation = BlockOperation {
       session.didStart()
+      session.trace("Preparing audio")
       let scoped = url.startAccessingSecurityScopedResource()
       var result: [String: Any]?
       var failure: Error?
@@ -50,7 +57,11 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         if let failure = failure { throw failure }
         guard coordinationError == nil, result != nil else { throw Self.error("FileUnavailable") }
         result?["elapsedMs"] = (ProcessInfo.processInfo.systemUptime - started) * 1000
-      } catch { failure = error }
+      } catch {
+        failure = error
+        let cause = error as NSError
+        session.trace("Failed: \(cause.domain) \(cause.code)")
+      }
       session.detach()
       if scoped { url.stopAccessingSecurityScopedResource() }
       session.complete(result, error: failure)
@@ -109,6 +120,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
     let folder = fm.temporaryDirectory.appendingPathComponent("stems-" + UUID().uuidString)
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? fm.removeItem(at: folder) }
+    session.trace("Checking cache")
     session.report(0)
     let cache = try scoreCache(url, session: session)
     if let cache, let data = try? Data(contentsOf: cache),
@@ -131,6 +143,7 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
         let count = Int(buffer.frameLength)
         if count == 0 { break }
         frames += Int64(count)
+        session.report(Int(min(5, frames * 5 / audio.length)))
         guard Double(frames) <= format.sampleRate * 900 else { throw error("AudioTooLong") }
         guard let pcm = buffer.floatChannelData else { throw error("UnsupportedPcmFormat") }
         for i in 0..<count {
@@ -157,15 +170,18 @@ final class OfflineChordAnalysis: NSObject, RCTBridgeModule {
       try? output.close()
       throw error
     }
+    session.trace("PCM ready, starting engine")
     let json = FTAnalyzeStems(folder.path, Int32(format.sampleRate.rounded())) { value in
       do { try session.check() } catch { return false }
-      if value >= 0 { session.report(Int(value)) }
+      if value >= 0 { session.report(5 + Int(value) * 94 / 100) }
       return true
     }
     try session.check()
     guard let json, let data = json.data(using: .utf8),
           let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
           result["stemScore"] != nil else { throw error("AudioAnalysisFailed") }
+    session.report(100)
+    session.trace("Score decoded")
     if let cache, data.count <= 8_388_608 {
       let dir = cache.deletingLastPathComponent()
       try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -215,6 +231,12 @@ private final class ChordAnalysisSession {
 
   private let progress: (Int) -> Void
   private var percent = -1
+  private var stage = ""
+  func trace(_ message: String) {
+    guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    stage += message + "\n"
+    try? stage.write(to: docs.appendingPathComponent("FreeTune-import.txt"), atomically: true, encoding: .utf8)
+  }
   init(progress: @escaping (Int) -> Void) { self.progress = progress }
   func report(_ value: Int) {
     if value > percent {

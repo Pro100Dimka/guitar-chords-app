@@ -66,6 +66,14 @@ int predict(Host *host, float *input, float *wave, float *spectrum) {
     }
 }
 
+void reportFailure(NSString *stage, const char *reason) {
+    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                      inDomains:NSUserDomainMask].firstObject;
+    NSString *message = [NSString stringWithFormat:@"%@: %s", stage, reason ?: "unknown"];
+    [message writeToURL:[docs URLByAppendingPathComponent:@"FreeTune-runtime.txt"]
+             atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 bool initialize() {
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
@@ -77,7 +85,20 @@ bool initialize() {
     if (!PyStatus_Exception(status))
         status = PyConfig_SetBytesString(&config, &config.executable,
                                          NSBundle.mainBundle.executablePath.fileSystemRepresentation);
+    // Do not rely on the host executable's location or the build prefix of
+    // Python.framework to discover the bundled standard library.
+    NSString *lib = [home stringByAppendingPathComponent:@"lib/python3.13"];
+    for (NSString *path in @[lib, [lib stringByAppendingPathComponent:@"lib-dynload"]]) {
+        if (PyStatus_Exception(status)) break;
+        wchar_t *wide = nullptr;
+        status = PyConfig_SetBytesString(&config, &wide, path.fileSystemRepresentation);
+        if (!PyStatus_Exception(status))
+            status = PyWideStringList_Append(&config.module_search_paths, wide);
+        PyMem_RawFree(wide);
+    }
+    config.module_search_paths_set = 1;
     if (!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
+    if (PyStatus_Exception(status)) reportFailure(@"Python startup", status.err_msg);
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) return false;
     PyEval_SaveThread();
@@ -116,7 +137,15 @@ NSString *FTAnalyzeStems(NSString *folder, int rate, BOOL (^progress)(int)) {
                               rate, (unsigned long long)(uintptr_t)&host, table) : nullptr;
     const char *json = result ? PyUnicode_AsUTF8(result) : nullptr;
     NSString *answer = json ? [NSString stringWithUTF8String:json] : nil;
-    if (PyErr_Occurred()) PyErr_Print();
+    if (PyErr_Occurred()) {
+        PyObject *exception = PyErr_GetRaisedException();
+        PyObject *detail = exception ? PyObject_Str(exception) : nullptr;
+        reportFailure(module ? @"Analysis" : @"Import ios_score",
+                      detail ? PyUnicode_AsUTF8(detail) : nullptr);
+        Py_XDECREF(detail);
+        Py_XDECREF(exception);
+        PyErr_Clear();
+    }
     Py_XDECREF(result);
     Py_XDECREF(table);
     Py_XDECREF(module);
