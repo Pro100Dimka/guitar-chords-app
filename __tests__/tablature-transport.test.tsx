@@ -56,6 +56,58 @@ const timerClock = () =>
     .performance;
 let transport: TablatureTransport;
 let onNotes: jest.Mock;
+
+test("drum hits are prepared and scheduled on their own lanes alongside guitar", async () => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = true;
+  const hit = { fret: 0, tick: 0, duration: 3 };
+  const guitar = { ...hit, string: 0 };
+  const drums = {
+    ...emptyTablature(),
+    instrument: "drums" as const,
+    notes: [
+      { ...hit, string: 0 },
+      { ...hit, string: 3 }
+    ]
+  };
+  expect(transport.replaceTab({ ...score([guitar]), tracks: [drums] })).toBe(
+    true
+  );
+  await transport.play();
+  expect(performanceAudio.prepareGuitar).toHaveBeenCalledWith(
+    "score:drum:kick",
+    expect.stringMatching(/^UklGR/)
+  );
+  expect(performanceAudio.prepareGuitar).toHaveBeenCalledWith(
+    "score:drum:hat",
+    expect.stringMatching(/^UklGR/)
+  );
+  const events = jest
+    .mocked(performanceAudio.scheduleScoreNotes)
+    .mock.calls.flatMap((call) => call[2]);
+  expect(events).toEqual([
+    expect.objectContaining({ key: "440:40:string0", string: 0 }),
+    expect.objectContaining({ key: "score:drum:kick", string: 7 }),
+    expect.objectContaining({ key: "score:drum:hat", string: 10 })
+  ]);
+  expect(new Set(events.map(({ atMs }) => atMs)).size).toBe(1);
+  expect(onNotes).toHaveBeenCalledWith([expect.objectContaining(guitar)]);
+
+  transport.pause();
+  transport.replaceTab({
+    ...score([guitar]),
+    tracks: [{ ...drums, solo: true }]
+  });
+  jest.mocked(performanceAudio.scheduleScoreNotes).mockClear();
+  transport.rewind();
+  await transport.play();
+  expect(
+    jest
+      .mocked(performanceAudio.scheduleScoreNotes)
+      .mock.calls.flatMap((call) => call[2])
+      .map(({ key }) => key)
+  ).toEqual(["score:drum:kick", "score:drum:hat"]);
+});
 beforeEach(() => {
   jest.useFakeTimers();
   usePreferences.setState({ metronome: defaultMetronome });
@@ -576,25 +628,28 @@ test("a tied note continues without a second string attack", async () => {
   expect(performanceAudio.stopGuitarString).not.toHaveBeenCalled();
 });
 
-test("a written repeat plays twice before advancing to the following bar", async () => {
-  transport.setTab({
-    ...emptyTablature(),
-    beatsPerBar: 1,
-    repeats: [{ startBar: 0, endBar: 0 }],
-    notes: [
-      { string: 0, fret: 0, tick: 0, duration: 24 },
-      { string: 0, fret: 3, tick: 24, duration: 24 }
-    ]
-  });
-  await transport.play();
-  await jest.advanceTimersByTimeAsync(2400);
-  expect(
-    onNotes.mock.calls.flatMap(([notes]) =>
-      notes.map(({ fret }: { fret: number }) => fret)
-    )
-  ).toEqual([0, 0, 3]);
-  expect(transport.getSnapshot().status).toBe("idle");
-});
+test.each([undefined, 4])(
+  "a written repeat with %s passes advances to the following bar",
+  async (passes) => {
+    transport.setTab({
+      ...emptyTablature(),
+      beatsPerBar: 1,
+      repeats: [{ startBar: 0, endBar: 0, passes }],
+      notes: [
+        { string: 0, fret: 0, tick: 0, duration: 24 },
+        { string: 0, fret: 3, tick: 24, duration: 24 }
+      ]
+    });
+    await transport.play();
+    await jest.advanceTimersByTimeAsync((1 + (passes ?? 2)) * 800);
+    expect(
+      onNotes.mock.calls.flatMap(([notes]) =>
+        notes.map(({ fret }: { fret: number }) => fret)
+      )
+    ).toEqual([...Array(passes ?? 2).fill(0), 3]);
+    expect(transport.getSnapshot().status).toBe("idle");
+  }
+);
 
 test.each(["tempo change", "pause and resume"])(
   "a %s after a delayed timer still takes the pending repeat",
@@ -2638,7 +2693,6 @@ test.each([false, true])(
   }
 );
 
-
 test("stopping a sparse arrangement does not visit every empty part's six slots", async () => {
   performanceAudio.multiTrackScoreSupported = true;
   const blank = emptyTablature();
@@ -2647,9 +2701,8 @@ test("stopping a sparse arrangement does not visit every empty part's six slots"
     notes: [],
     tracks: Array.from({ length: 120 }, (_, index) => ({
       ...blank,
-      notes: index === 119
-        ? [{ string: 0, fret: 0, tick: 0, duration: 24 }]
-        : []
+      notes:
+        index === 119 ? [{ string: 0, fret: 0, tick: 0, duration: 24 }] : []
     }))
   });
   await transport.play();

@@ -868,13 +868,10 @@ test("a complete fast sweep plays the real stroke and a partial sweep plays only
     mockMove(event(2.65), manager);
     mockUp(event(2.65), manager);
   });
+  await act(async () => jest.advanceTimersByTimeAsync(116));
   expect(attacks.mock.calls.map(([key, index]) => [key, index])).toEqual([
-    ["440:64:string5", 5],
-    ["440:60:string4", 4],
-    ["440:57:string3", 3]
+    ["live-mixed-brush:,,,57,60,64:up", 5]
   ]);
-  await act(async () => jest.advanceTimersByTime(116));
-  expect(attacks).toHaveBeenCalledTimes(3);
 
   attacks.mockClear();
   await act(async () => {
@@ -882,9 +879,7 @@ test("a complete fast sweep plays the real stroke and a partial sweep plays only
     mockUp(event(2.65), manager);
   });
   expect(attacks.mock.calls.map(([key]) => key)).toEqual([
-    "440:64:string5",
-    "440:60:string4",
-    "440:57:string3"
+    "live-mixed-brush:,,,57,60,64:up"
   ]);
 });
 
@@ -976,9 +971,39 @@ test("a partial sweep sounds when the finger reverses between strings without li
     mockMove(stringEvent(3.2), manager);
     mockMove(stringEvent(3.14), manager);
   });
-  expect(attacks.mock.calls.map(([, index]) => index)).toEqual([1, 2, 3]);
-  await act(async () => jest.advanceTimersByTime(116));
-  expect(attacks).toHaveBeenCalledTimes(3);
+  await act(async () => jest.advanceTimersByTimeAsync(116));
+  expect(attacks.mock.calls.map(([key, index]) => [key, index])).toEqual([
+    ["live-mixed-brush:,45,52,57,,:down", 1]
+  ]);
+});
+
+test("full sweeps use one mixed stroke in both directions if there is no recording", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  const { readLiveStrokes } = require("../src/components/live-guitar-strokes");
+  const read = jest.mocked(readLiveStrokes);
+  const original = read.getMockImplementation();
+  read.mockReturnValue(undefined);
+  try {
+    await render();
+    await act(async () => jest.advanceTimersByTimeAsync(120));
+    const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+    for (const [start, middle, end] of [[0.5, 2.35, 5.35], [5.4, 2.65, 0.45]]) {
+      await act(async () => {
+        mockDown(stringEvent(start), manager);
+        mockMove(stringEvent(middle), manager);
+        mockUp(stringEvent(end), manager);
+        await jest.advanceTimersByTimeAsync(120);
+      });
+    }
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+      "live-mixed-brush:,45,52,57,60,64:down",
+      "live-mixed-brush:,45,52,57,60,64:up"
+    ]);
+    await pluck(5);
+    expect(attacks.mock.lastCall?.[0]).toBe("440:64:string5");
+  } finally {
+    read.mockImplementation(original!);
+  }
 });
 
 test.each([true, false])(

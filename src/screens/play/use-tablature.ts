@@ -6,12 +6,15 @@ import {
   musicalTick
 } from "../../components/score-grid";
 import {
+  isDrumScoreSlot,
   physicalScoreString,
   replaceTablatureTrack,
   scorePlaybackTab,
   tablatureHasEvents,
   tablatureTrack
 } from "../../components/tablature-tracks";
+import { drumScoreKey } from "../../components/tablature-drums";
+import { prepareScoreDrum } from "../../components/yamaha-groove";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
@@ -187,7 +190,7 @@ export class TablatureTransport {
   private trainerBpm = 60;
   private completeLoop = true;
   private playbackTempo: number | undefined;
-  private playedRepeats = new Set<number>();
+  private playedRepeats = new Map<number, number>();
 
   constructor(private onNotes: (notes: TabNote[]) => void) {}
   private get score() {
@@ -200,6 +203,8 @@ export class TablatureTransport {
     return this.playbackDocument;
   }
   private keyFor(note: TabNote) {
+    if (isDrumScoreSlot(this.state.tab, note.string))
+      return drumScoreKey(physicalScoreString(note.string));
     if (note.string < 6)
       return guitarNoteKey(note, this.state.practiceBpm, this.score.tuning);
     const string = physicalScoreString(note.string);
@@ -227,14 +232,17 @@ export class TablatureTransport {
     );
   }
   private showNotes(notes: TabNote[]) {
+    const guitarNotes = notes.filter(
+      (note) => !isDrumScoreSlot(this.state.tab, note.string)
+    );
     this.onNotes(
       this.state.tab.tracks?.length
-        ? notes.map((note) =>
+        ? guitarNotes.map((note) =>
             note.string < 6
               ? note
               : { ...note, string: physicalScoreString(note.string) }
           )
-        : notes
+        : guitarNotes
     );
   }
 
@@ -839,6 +847,7 @@ export class TablatureTransport {
       if (index === undefined) continue;
       const note = this.score.notes[index];
       if (
+        !isDrumScoreSlot(this.state.tab, note.string) &&
         this.noteEnd(note) > position &&
         (note.tick < attacksFrom || note.tick <= this.consumedTick)
       )
@@ -942,6 +951,8 @@ export class TablatureTransport {
     signal: AbortSignal,
     immediate = false
   ) {
+    if (isDrumScoreSlot(this.state.tab, note.string))
+      return prepareScoreDrum(physicalScoreString(note.string), signal);
     return warmGuitar(
       [(this.score.tuning ?? TAB_TUNING)[note.string] + note.fret],
       440,
@@ -1390,12 +1401,19 @@ export class TablatureTransport {
     for (let index = first; index < repeats.length; index++) {
       const repeat = repeats[index];
       if (barStart(this.state.tab, repeat.endBar + 1) > bounds.end) return;
-      if (!this.playedRepeats.has(repeat.startBar)) return repeat;
+      if (
+        (this.playedRepeats.get(repeat.startBar) ?? 0) <
+        (repeat.passes ?? 2) - 1
+      )
+        return repeat;
     }
   }
   private consumeRepeat(startBar: number) {
     const start = barStart(this.state.tab, startBar);
-    this.playedRepeats.add(startBar);
+    this.playedRepeats.set(
+      startBar,
+      (this.playedRepeats.get(startBar) ?? 0) + 1
+    );
     this.consumedTick = start - 1;
     this.lastClickTick = start - 1 / 960;
     return start;
@@ -1501,6 +1519,11 @@ export class TablatureTransport {
       Number.isInteger(track) && track >= 0
         ? Math.min(track, this.state.tab.tracks?.length ?? 0)
         : 0;
+    if (
+      tablatureTrack(this.state.tab, this.recordTrackIndex).instrument ===
+      "drums"
+    )
+      return;
     this.cancel();
     if (this.state.practice.countInBars > 0) {
       // Do not replace the document or touch history while the user counts in.

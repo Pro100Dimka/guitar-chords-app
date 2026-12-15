@@ -1,5 +1,6 @@
 import { fromByteArray } from "base64-js";
 import { decodeAudioAsset } from "./audio-asset-codec";
+import { finishParserAsync } from "./cooperative-work";
 import {
   prioritizeGuitarTouch,
   waitForGuitarTouch
@@ -164,6 +165,68 @@ function* readString(index: number, frames: number, required: number) {
 }
 
 const previews = new Map<string, string>();
+const brushPreviews = new Map<string, string>();
+type BrushDirection = "down" | "up";
+type Brush = { direction: BrushDirection; strings: readonly number[] };
+
+const pickAttacks = new Map<BrushDirection, Float32Array>();
+function pickAttack(direction: BrushDirection) {
+  const cached = pickAttacks.get(direction);
+  if (cached) return cached;
+  // Use only the short, high-frequency pick noise from the owner's E stroke.
+  // The notes and decay of the new chord come from its own strings.
+  const recording: typeof import("../../assets/guitar-live-strokes/E.json") = require("../../assets/guitar-live-strokes/E.json");
+  const bytes = decodeAudioAsset(recording[direction]);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const attack = new Float32Array(Math.round(22050 * 0.078));
+  let peak = 0;
+  for (let i = 2; i < attack.length; i++) {
+    const at = 44 + i * 2;
+    const value =
+      (view.getInt16(at, true) -
+        2 * view.getInt16(at - 2, true) +
+        view.getInt16(at - 4, true)) /
+      32768;
+    attack[i] = value * Math.min(1, (attack.length - i) / 360);
+    peak = Math.max(peak, Math.abs(attack[i]));
+  }
+  if (peak) for (let i = 0; i < attack.length; i++) attack[i] *= 0.16 / peak;
+  pickAttacks.set(direction, attack);
+  return attack;
+}
+
+export function liveBrushKey(
+  voicing: readonly (number | null)[],
+  direction: BrushDirection
+) {
+  return `live-mixed-brush:${voicing.join(",")}:${direction}`;
+}
+
+export function prepareLiveBrush(
+  voicing: readonly (number | null)[],
+  direction: BrushDirection,
+  signal?: AbortSignal
+) {
+  const strings = voicing.flatMap((midi, index) =>
+    midi === null ? [] : [index]
+  );
+  if (direction === "up") strings.reverse();
+  return finishParserAsync(
+    renderGuitar(
+      strings.map((index) => voicing[index]!),
+      440,
+      undefined,
+      undefined,
+      {
+        direction,
+        strings
+      }
+    ),
+    signal,
+    false
+  );
+}
+
 export const preparedGuitarWave = (key: string) => previews.get(key);
 const warming = new Map<
   string,
@@ -210,20 +273,35 @@ function* renderGuitar(
   notes: number[],
   reference: number,
   stringIndex?: number,
-  expression?: GuitarExpression
+  expression?: GuitarExpression,
+  liveBrush?: Brush
 ): Generator<void, string> {
-  const key = guitarKey(notes, reference, stringIndex, expression);
-  const cached = previews.get(key);
+  const key = liveBrush
+    ? liveBrushKey(
+        Array.from(
+          { length: 6 },
+          (_, index) => notes[liveBrush.strings.indexOf(index)] ?? null
+        ),
+        liveBrush.direction
+      )
+    : guitarKey(notes, reference, stringIndex, expression);
+  const cache = liveBrush ? brushPreviews : previews;
+  const cached = cache.get(key);
   if (cached) return cached;
   const references: typeof import("../../assets/guitar-samples/references.json") = require("../../assets/guitar-samples/references.json");
   const rate = performanceAudio.sampleRate ?? 22050;
   const frames = Math.ceil(
-    rate * Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0)
+    rate *
+      (liveBrush
+        ? 2.6
+        : Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0))
   );
   const bytes = new Uint8Array(44 + frames * 2);
   const view = new DataView(bytes.buffer);
   const mix =
-    !expression && notes.length === 1 ? undefined : new Float32Array(frames);
+    !liveBrush && !expression && notes.length === 1
+      ? undefined
+      : new Float32Array(frames);
   const techniques = new Set(expression?.techniques);
   const tremolo = techniques.has("tremolo");
   const rasgueado = techniques.has("rasgueado");
@@ -263,7 +341,8 @@ function* renderGuitar(
   for (const [string, midi] of notes.entries()) {
     const frequency = reference * 2 ** ((midi - 69) / 12);
     const index =
-      stringIndex !== undefined && references[stringIndex]
+      liveBrush?.strings[string] ??
+      (stringIndex !== undefined && references[stringIndex]
         ? stringIndex
         : references.reduce(
             (best, item, candidate) =>
@@ -272,7 +351,7 @@ function* renderGuitar(
                 ? candidate
                 : best,
             0
-          );
+          ));
     const source = references[index];
     const step = (frequency / source.frequency) * (22050 / rate);
     // A plain voice is linear in source time. Expressions may alter phase at
@@ -293,15 +372,27 @@ function* renderGuitar(
           arpeggio: (stringIndex ?? 0) * 2
         } as Record<string, number>
       )[expression.pick];
-    const offset = Math.round(rate * (string * 0.016 + (brush || 0) * 0.012));
+    const offset = Math.round(
+      rate *
+        (liveBrush
+          ? string * (liveBrush.direction === "down" ? 0.0085 : 0.0068) +
+            (string % 2 ? 0.0012 : 0)
+          : string * 0.016 + (brush || 0) * 0.012)
+    );
     const length = Math.min(
       frames - offset,
       Math.floor((data.length - 1) / step)
     );
-    const attack = rate * (legato || techniques.has("tapping") ? 0.025 : 0.012);
+    const attack =
+      rate *
+      (liveBrush
+        ? 0.0015
+        : legato || techniques.has("tapping")
+          ? 0.025
+          : 0.012);
     const release = rate * 0.16;
     const gain =
-      (0.7 / Math.sqrt(notes.length)) *
+      ((liveBrush ? 1.12 - string * 0.045 : 0.7) / Math.sqrt(notes.length)) *
       // References play at unity; match the native string voices' headroom.
       (stringIndex === undefined && notes.length === 1 ? 0.22 : 1) *
       Math.sqrt((expression?.velocity ?? 64) / 64);
@@ -419,12 +510,28 @@ function* renderGuitar(
   view.setUint16(34, 16, true);
   text(36, "data");
   view.setUint32(40, frames * 2, true);
+  let scale = 1;
+  if (liveBrush && mix) {
+    const texture = pickAttack(liveBrush.direction);
+    let peak = 0;
+    for (let i = 0; i < frames; i++) {
+      if (i % 8192 === 0) yield;
+      const pickFrame = Math.floor((i * 22050) / rate);
+      const age = i / rate;
+      // Let the first brush lead the body of the chord, like the recorded hit.
+      const body = 0.6 + 0.4 * Math.exp(-Math.max(0, age - 0.07) / 0.12);
+      mix[i] = mix[i] * body + (texture[pickFrame] ?? 0);
+      peak = Math.max(peak, Math.abs(mix[i]));
+    }
+    const directionGain = liveBrush.direction === "up" ? 0.8 : 1;
+    scale = peak > 0 ? Math.min(1.6, 0.88 / peak) * directionGain : 1;
+  }
   if (mix)
     for (let i = 0; i < frames; i++) {
       if (i % 8192 === 0) yield;
       view.setInt16(
         44 + i * 2,
-        Math.max(-1, Math.min(1, mix[i])) * 32767,
+        Math.max(-1, Math.min(1, mix[i] * scale)) * 32767,
         true
       );
     }
@@ -435,8 +542,9 @@ function* renderGuitar(
     chunks.push(fromByteArray(bytes.subarray(offset, offset + 12288)));
   }
   const wave = chunks.join("");
-  if (previews.size >= 32) previews.delete(previews.keys().next().value!);
-  previews.set(key, wave);
+  if (cache.size >= (liveBrush ? 12 : 32))
+    cache.delete(cache.keys().next().value!);
+  cache.set(key, wave);
   return wave;
 }
 export function prepareGuitar(

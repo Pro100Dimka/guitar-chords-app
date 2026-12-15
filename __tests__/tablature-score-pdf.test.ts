@@ -3,6 +3,7 @@ import {
   writeScorePdf
 } from "../src/components/tablature-score-pdf";
 import { emptyTablature } from "../src/components/tablature";
+import { tablatureMusicXml } from "../src/components/tablature-score";
 import { saveTablatureScore } from "../src/components/tablature-score-file";
 import { saveDocuments } from "@react-native-documents/picker";
 import { FileSystem } from "react-native-file-access";
@@ -39,6 +40,33 @@ function renderScorePages(
     score.dispose();
   }
 }
+
+test("guitar and drums export together with unpitched percussion", () => {
+  const tab = {
+    ...emptyTablature(),
+    notes: [{ string: 0, fret: 3, tick: 0, duration: 24 }],
+    tracks: [
+      {
+        ...emptyTablature(),
+        instrument: "drums" as const,
+        notes: [
+          { string: 0, fret: 0, tick: 0, duration: 24 },
+          { string: 3, fret: 0, tick: 0, duration: 24 }
+        ]
+      }
+    ]
+  };
+  const xml = tablatureMusicXml(tab, "Guitar and drums", true);
+  expect(xml).toContain("<sign>TAB</sign>");
+  expect(xml).toContain("<sign>percussion</sign>");
+  expect(xml.match(/<unpitched>/g)).toHaveLength(2);
+  expect(xml).toContain('<instrument id="P2-I4"/>');
+  expect(
+    renderScorePages(tab, "Guitar and drums")
+      .map(({ svg }) => svg)
+      .join("")
+  ).toMatch(/Drums\s2/);
+});
 
 test("PDF export engraves both guitar parts and saves a named PDF", async () => {
   jest.mocked(FileSystem.writeFile).mockClear();

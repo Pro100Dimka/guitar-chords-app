@@ -32,6 +32,7 @@ export type TabEditResult =
   | { tab?: never; error: string };
 
 export interface TabBarClipboard {
+  instrument?: Tablature["instrument"];
   ticks: number;
   barCount?: number;
   widths?: number[];
@@ -162,7 +163,8 @@ export function putTabNote(
   );
   if (
     notes.some((entry) => sameNote(note, entry)) ||
-    ((!previous || !sameNote(previous, note)) &&
+    (tab.instrument !== "drums" &&
+      (!previous || !sameNote(previous, note)) &&
       reservedDottedEnd(notes, note) > note.tick)
   )
     return { error: "TabNoteCollision" };
@@ -306,7 +308,8 @@ export function changeTabMeter(
   };
 
   const newTicks = tabBarTicks(next);
-  const repeats = tab.repeats?.map(({ startBar, endBar }) => ({
+  const repeats = tab.repeats?.map(({ startBar, endBar, ...settings }) => ({
+    ...settings,
     startBar: Math.floor(barStart(tab, startBar) / newTicks),
     endBar: Math.ceil(barStart(tab, endBar + 1) / newTicks) - 1
   }));
@@ -366,6 +369,7 @@ export function copyTabBars(
   const empty = tab.emptyPositions && sortedEmptyPositions(tab.emptyPositions);
   return {
     ticks,
+    ...(tab.instrument ? { instrument: tab.instrument } : {}),
     ...(last > first ? { barCount: last - first + 1 } : {}),
     ...(tab.grid
       ? {
@@ -482,7 +486,8 @@ export function insertTabBar(
         tick: entry.tick + start
       }))
     ],
-    repeats: tab.repeats?.map(({ startBar, endBar }) => ({
+    repeats: tab.repeats?.map(({ startBar, endBar, ...settings }) => ({
+      ...settings,
       startBar: startBar + Number(bar <= startBar),
       endBar: endBar + Number(bar <= endBar)
     })),
@@ -544,7 +549,8 @@ export function deleteTabBar(
     ),
     repeats: tab.repeats
       ?.filter(({ startBar, endBar }) => startBar !== bar || endBar !== bar)
-      .map(({ startBar, endBar }) => ({
+      .map(({ startBar, endBar, ...settings }) => ({
+        ...settings,
         startBar: startBar - Number(bar < startBar),
         endBar: endBar - Number(bar <= endBar)
       })),
@@ -665,6 +671,7 @@ export function copyTabSelection(
 ): TabBarClipboard {
   return {
     ticks: roundTabTick(end - start),
+    ...(tab.instrument ? { instrument: tab.instrument } : {}),
     notes: tab.notes
       .slice(tabEventOffset(tab.notes, start), tabEventOffset(tab.notes, end))
       .filter(

@@ -47,9 +47,29 @@ export const TAB_TECHNIQUES = {
   pickScrape: "scr."
 } as const;
 export type TabTechnique = keyof typeof TAB_TECHNIQUES;
-export type TabAccidental = "sharp" | "flat" | "natural";
+export const TAB_DYNAMICS = {
+  ppp: 16,
+  pp: 32,
+  p: 48,
+  mp: 56,
+  mf: 64,
+  f: 96,
+  ff: 112,
+  fff: 127
+} as const;
+const dynamicsByVelocity = new Map<number, string>(
+  Object.entries(TAB_DYNAMICS).map(([mark, velocity]) => [velocity, mark])
+);
+export const tabDynamicMark = (velocity: number | undefined) =>
+  velocity === undefined ? undefined : dynamicsByVelocity.get(velocity);
+export type TabAccidental =
+  | "sharp"
+  | "flat"
+  | "natural"
+  | "double-sharp"
+  | "flat-flat";
 export type TabKey = { fifths: number; mode: "major" | "minor" };
-export type TabRepeat = { startBar: number; endBar: number };
+export type TabRepeat = { startBar: number; endBar: number; passes?: number };
 
 export interface TabNote {
   /** Zero is the low E string; five is the high e string. */
@@ -123,6 +143,7 @@ export interface Tablature {
   keySignature?: TabKey;
   repeats?: TabRepeat[];
   /** Optional identity and mix state for independent score parts. */
+  instrument?: "drums";
   trackName?: string;
   muted?: boolean;
   solo?: boolean;
@@ -153,6 +174,11 @@ export const tabNoteSymbols = (note: TabNote): string =>
     ...(note.techniques ?? []).map((technique) => TAB_TECHNIQUES[technique]),
     note.tie ? "⌒" : "",
     note.fermata ? "𝄐" : "",
+    note.leftFinger ?? "",
+    note.rightFinger ?? "",
+    note.fade
+      ? { in: "↗", out: "↘", crescendo: "<", diminuendo: ">" }[note.fade]
+      : "",
     note.tuplet ? `${note.tuplet.actual}:${note.tuplet.normal}` : "",
     note.accent
       ? { accent: ">", strong: ">>", staccato: "·", ghost: "( )", dead: "×" }[
@@ -328,7 +354,16 @@ const noteFields = [
   optional("sourceFret", (entry): entry is number => integer(entry, 0, 24)),
   optional("leftFinger", (entry): entry is number => integer(entry, 1, 4)),
   optional("voice", (entry): entry is number => integer(entry, 1, 4)),
-  optional("accidental", choice<TabAccidental>(["sharp", "flat", "natural"])),
+  optional(
+    "accidental",
+    choice<TabAccidental>([
+      "sharp",
+      "flat",
+      "natural",
+      "double-sharp",
+      "flat-flat"
+    ])
+  ),
   ...(["bendRelease", "tie", "fermata"] as const).map((key) =>
     optional(key, (entry): entry is boolean => typeof entry === "boolean")
   ),
@@ -602,10 +637,17 @@ export function normalizeTablature(
       if (
         !record(repeat) ||
         !integer(repeat.startBar, 0, TAB_MAX_BARS - 1) ||
-        !integer(repeat.endBar, repeat.startBar, TAB_MAX_BARS - 1)
+        !integer(repeat.endBar, repeat.startBar, TAB_MAX_BARS - 1) ||
+        (repeat.passes !== undefined && !integer(repeat.passes, 2, 8))
       )
         return undefined;
-      repeats.push({ startBar: repeat.startBar, endBar: repeat.endBar });
+      repeats.push({
+        startBar: repeat.startBar,
+        endBar: repeat.endBar,
+        ...(typeof repeat.passes === "number" && repeat.passes > 2
+          ? { passes: repeat.passes }
+          : {})
+      });
     }
     repeats.sort((left, right) => left.startBar - right.startBar);
     if (
@@ -638,6 +680,7 @@ export function normalizeTablature(
     ...(key ? { keySignature: key as TabKey } : {}),
     ...(repeats.length ? { repeats } : {}),
     ...(chords.length ? { chords } : {}),
+    ...(value.instrument === "drums" ? { instrument: "drums" as const } : {}),
     ...(typeof value.trackName === "string" &&
     value.trackName.trim().length > 0 &&
     value.trackName.length <= 80

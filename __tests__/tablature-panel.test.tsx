@@ -2417,13 +2417,41 @@ test("the marks tab shows techniques immediately and leaves meter outside note c
     "TabCopyNotes"
   ])
     expect(button(screen!, label)).toBeUndefined();
-  expect(
-    button(screen!, 'TabDurationChoice:{"denominator":64}')
-  ).toBeUndefined();
+  expect(button(screen!, 'TabDurationChoice:{"denominator":64}')).toBeDefined();
   expect(button(screen!, "TabAccidental_sharp")).toBeDefined();
   expect(button(screen!, "TabKeypadMore")).toBeUndefined();
   expect(button(screen!, "TabDuplet")).toBeDefined();
   expect(button(screen!, "TabMeter")).toBeDefined();
+});
+
+test("advanced notation can be entered manually without changing another string's fingering", async () => {
+  const { updates } = await editable({
+    ...emptyTablature(),
+    notes: [
+      { string: 3, fret: 5, tick: 0, duration: 24 },
+      { string: 5, fret: 7, tick: 0, duration: 24 }
+    ]
+  });
+  await pressNote(1, 7);
+  await press(screen!, "TabKeypadMarks");
+  await press(screen!, 'TabDurationChoice:{"denominator":64}');
+  await press(screen!, "TabDoubleDotted");
+  expect(
+    updates.at(-1)?.notes.find((note) => note.string === 5)?.duration
+  ).toBe(2.625);
+  await press(screen!, "TabCustomTuplet");
+  await press(screen!, "Apply");
+  await press(screen!, "TabFermata");
+  await press(screen!, "TabTechnique_trill");
+  await press(screen!, "TabLeftShort 2");
+  const notes = updates.at(-1)?.notes;
+  expect(notes?.find((note) => note.string === 5)).toMatchObject({
+    tuplet: { actual: 7, normal: 4, denominator: 64 },
+    fermata: true,
+    techniques: ["trill"],
+    leftFinger: 2
+  });
+  expect(notes?.find((note) => note.string === 3)?.leftFinger).toBeUndefined();
 });
 
 test("bar actions expose meter and insertion without clipboard shortcuts", async () => {
@@ -3412,6 +3440,21 @@ test("a range of bars can become a repeat without modifying the notes", async ()
   expect(updates.at(-1)?.notes).toEqual(example.notes);
 });
 
+test("an existing repeat can be changed to four passes from its bar menu", async () => {
+  const { updates } = await editable({
+    ...example,
+    repeats: [{ startBar: 0, endBar: 1 }]
+  });
+  await act(async () =>
+    button(screen!, 'TabBarActions:{"bar":2}').props.onLongPress()
+  );
+  await press(screen!, "TabRepeatPasses");
+  await press(screen!, 'TabRepeatPassValue:{"count":4}');
+  expect(updates.at(-1)?.repeats).toEqual([
+    { startBar: 0, endBar: 1, passes: 4 }
+  ]);
+});
+
 test("holding an empty cell cuts its whole bar and preserves the clipboard for pasting", async () => {
   const initial = normalizeTablature({
     ...example,
@@ -3560,6 +3603,7 @@ test("adding a second guitar keeps the first part and edits the new part indepen
   const { updates } = await editable({ ...emptyTablature(), notes: [first] });
   await press(screen!, "TabChooseTrack");
   await press(screen!, "TabAddTrack");
+  await press(screen!, "guitar");
   expect(updates.at(-1)?.tracks).toHaveLength(1);
   expect(button(screen!, "TabChooseTrack").props.accessibilityValue.text).toBe(
     "guitar 2"
@@ -3584,6 +3628,30 @@ test("adding a second guitar keeps the first part and edits the new part indepen
           row.props.tab.notes[0].fret === first.fret
       )
   ).toBe(true);
+});
+
+test("the drum keypad toggles independent hits on the same beat", async () => {
+  const guitar = { string: 5, fret: 4, tick: 0, duration: 24 };
+  const { updates } = await editable({ ...emptyTablature(), notes: [guitar] });
+  await press(screen!, "TabChooseTrack");
+  await press(screen!, "TabAddTrack");
+  await press(screen!, "MetronomeDrums");
+  const staff = screen!.root.findByType(TablatureBar);
+  await act(async () => staff.props.onCell({ string: 0, tick: 0 }));
+  await press(screen!, "TabDrumKick");
+  await press(screen!, "TabDrumHat");
+  expect(updates.at(-1)?.tracks?.[0]).toMatchObject({
+    instrument: "drums",
+    notes: [
+      { string: 0, fret: 0, tick: 0 },
+      { string: 3, fret: 0, tick: 0 }
+    ]
+  });
+  await press(screen!, "TabDrumKick");
+  expect(updates.at(-1)?.tracks?.[0].notes).toEqual([
+    { string: 3, fret: 0, tick: 0, duration: 24 }
+  ]);
+  expect(updates.at(-1)?.notes).toEqual([guitar]);
 });
 
 test("undo closes the keypad when the selected track is removed", async () => {

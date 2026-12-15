@@ -191,7 +191,7 @@ test("extra parts extend the normalized score in the shared meter", () => {
   expect(shortened.barCount).toBe(2);
 });
 
-test("MusicXML gives each guitar the full score and the same repeat boundaries", () => {
+test.each([undefined, 4])("MusicXML shares repeat boundaries and %s passes between guitars", (passes) => {
   const first = {
     ...emptyTablature(),
     notes: [{ string: 0, fret: 0, tick: 0, duration: 24 }]
@@ -202,13 +202,31 @@ test("MusicXML gives each guitar the full score and the same repeat boundaries",
     notes: [{ string: 0, fret: 2, tick: 96, duration: 24 }]
   };
   const xml = tablatureMusicXml(
-    { ...first, tracks: [second], repeats: [{ startBar: 0, endBar: 2 }] },
+    { ...first, tracks: [second], repeats: [{ startBar: 0, endBar: 2, passes }] },
     "Duet"
   );
   for (const part of xml.split(/<part id="P[12]">/).slice(1)) {
     expect(part.match(/<measure number=/g)).toHaveLength(3);
-    expect(part).toContain('<repeat direction="backward" times="2"/>');
+    expect(part).toContain(`<repeat direction="backward" times="${passes ?? 2}"/>`);
   }
+});
+
+test("MusicXML preserves written double accidentals, fermata and both fingerings", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      { string: 5, fret: 2, tick: 0, duration: 24, accidental: "double-sharp", fermata: true, leftFinger: 2, rightFinger: "i" },
+      { string: 5, fret: 3, tick: 24, duration: 24, accidental: "flat-flat" }
+    ]
+  })!;
+  const xml = tablatureMusicXml(tab, "Accidentals");
+  expect(xml).toContain("<step>E</step><alter>2</alter>");
+  expect(xml).toContain("<accidental>double-sharp</accidental>");
+  expect(xml).toContain("<step>A</step><alter>-2</alter>");
+  expect(xml).toContain("<accidental>flat-flat</accidental>");
+  expect(xml).toContain("<fermata/>");
+  expect(xml).toContain("<fingering>2</fingering><pluck>i</pluck>");
 });
 
 test("MusicXML uses the same pitch spelling across an explicit tie", () => {
