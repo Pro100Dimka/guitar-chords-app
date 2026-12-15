@@ -1,14 +1,21 @@
 name: ios-application
 run-name: ${{ inputs.source_ref && format('Isolated FreeTune Dev {0}', inputs.source_ref) || 'ios-application' }}
 concurrency:
-  group: ios-application-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ios-application-${{ github.event_name }}-${{ github.ref }}-${{ inputs.device_ipa && 'device' || 'simulator' }}${{ inputs.dev_intel && '-intel' || '' }}
+  cancel-in-progress: false
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    branches: [main]
+    paths:
+      - ios/**
+      - android/song-fingerprint/**
+      - package.json
+      - package-lock.json
+      - Gemfile*
+      - react-native.config.*
+      - patches/**
+      - scripts/ios-build-cache.py
+      - .github/workflows/ios-application.yml
   workflow_dispatch:
     inputs:
       device_ipa:
@@ -41,8 +48,7 @@ jobs:
   ios-application:
     if: >-
       ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
-          (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) ||
-          (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+          (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/')) }}
     # Intel can cross-compile the device target during Apple Silicon capacity shortages.
     runs-on: ${{ inputs.device_ipa && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90

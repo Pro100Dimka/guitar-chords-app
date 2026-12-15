@@ -1,25 +1,54 @@
 name: ios-recognition-validation
 on:
   push:
-    branches: [codex/mobile-audio-import]
-    paths: [.github/workflows/ios-recognition-validation.yml]
+    branches: [main]
+    paths:
+      - ios/**
+      - android/song-fingerprint/**
+      - test-ios-*.py
+      - .github/workflows/ios-recognition-validation.yml
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  swift-rust-recognition:
+  ios:
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 25
     env:
-      CARGO_PROFILE_RELEASE_LTO: "false"
+      # Host probes need optimized inference, not expensive whole-program LTO.
+      # Device builds keep the production release profile.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
       - uses: actions/checkout@v4
+      # Catch clip-export regressions before the substantially slower Rust build.
+      - name: Production Music lyrics clip export with real PCM
+        run: python3 test-ios-lyrics-clips.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: android/song-fingerprint
+          key: ios-host-recognition-release
           cache-bin: false
-      - name: Test production Swift decoding and Rust recognition on WAV and AAC
-        run: python3 test-ios-offline-chords.py
-      - name: Test iOS recognition cancellation and retry
+      - name: Production iOS recognition and cancellation
         run: python3 test-ios-recognition.py
+      - name: Offline chord decoder and model tests
+        run: cargo test --release --locked --lib --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
+      - name: Production Swift local chord analysis with real WAV and AAC
+        run: python3 test-ios-offline-chords.py
+      - name: Production Swift pitch methods
+        run: python3 test-ios-pitch.py
+      - name: Production Swift capture route guards (fixtures)
+        if: ${{ !cancelled() }}
+        run: python3 test-ios-capture.py
+      - name: Production Swift recording file methods with real AAC
+        if: ${{ !cancelled() }}
+        run: python3 test-ios-recordings.py
+      - name: Production Swift instrument playback and lifecycle guards
+        if: ${{ !cancelled() }}
+        run: python3 test-ios-performance.py
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: system-signature-proof
+          path: ${{ runner.temp }}/freetune-system-signature-proof
+          retention-days: 1

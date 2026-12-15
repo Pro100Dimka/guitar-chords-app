@@ -1,7 +1,4 @@
 name: native-song-recognition
-concurrency:
-  group: native-song-recognition-${{ github.ref }}
-  cancel-in-progress: true
 on:
   push:
     branches: [main]
@@ -21,22 +18,13 @@ on:
       - __tests__/native/**
       - test-native.ps1
       - android/test-playback-capture.py
-      - ios/**
-      - test-ios-pitch.py
-      - test-ios-capture.py
-      - test-ios-recordings.py
-      - test-ios-lyrics-clips.py
-      - test-ios-performance.py
-      - test-ios-recognition.py
       - .github/workflows/native-song-recognition.yml
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    branches: [main]
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   native:
-    if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -108,47 +96,3 @@ jobs:
             test -s "$library"
             file "$library"
           done
-
-  ios:
-    if: >-
-      ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.draft == false) }}
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    env:
-      # Host probes need optimized inference, not expensive whole-program LTO.
-      # Device builds keep the production release profile.
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-    steps:
-      - uses: actions/checkout@v4
-      # Catch clip-export regressions before the substantially slower Rust build.
-      - name: Production Music lyrics clip export with real PCM
-        run: python3 test-ios-lyrics-clips.py
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: android/song-fingerprint
-          key: ios-host-recognition-release
-          cache-bin: false
-      - name: Production iOS recognition and cancellation
-        run: python3 test-ios-recognition.py
-      - name: Offline chord decoder and model tests
-        run: cargo test --release --locked --lib --features offline-chords --manifest-path android/song-fingerprint/Cargo.toml
-      - name: Production Swift local chord analysis with real WAV and AAC
-        run: python3 test-ios-offline-chords.py
-      - name: Production Swift pitch methods
-        run: python3 test-ios-pitch.py
-      - name: Production Swift capture route guards (fixtures)
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-capture.py
-      - name: Production Swift recording file methods with real AAC
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-recordings.py
-      - name: Production Swift instrument playback and lifecycle guards
-        if: ${{ !cancelled() }}
-        run: python3 test-ios-performance.py
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: system-signature-proof
-          path: ${{ runner.temp }}/freetune-system-signature-proof
-          retention-days: 1
