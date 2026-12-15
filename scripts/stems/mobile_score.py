@@ -145,10 +145,13 @@ def beat_windows(features, block, predict, beat, downbeat):
     return logits
 
 
-def _predictions(x, stride, model, source, buffers):
-    """One input writer and one inference at a time. Yield outputs in order."""
+def _predictions(x, stride, model, sources, buffers, workers=1):
+    """Share the network, never input or output tensors. Commit in time order."""
+    from collections import deque
+
     def predict(i, slot):
         block = x[i:i+N]
+        source = sources[slot]
         source[:, :len(block)] = block.T
         source[:, len(block):] = 0
         if len(buffers) == 1:
@@ -164,18 +167,29 @@ def _predictions(x, stride, model, source, buffers):
                 break
         return
 
-    # The consumer finishes synthesis and writing before the generator
-    # resumes. Only then can that slot be reused two windows later.
-    with ThreadPoolExecutor(1) as worker:
-        pending = worker.submit(predict, 0, 0)
-        for j, i in enumerate(range(0, len(x), stride)):
-            pending.result()
-            last = i+N >= len(x)
-            if not last:
-                pending = worker.submit(predict, i+stride, (j+1) % 2)
-            yield i, buffers[j % 2]
-            if last:
+    # Reuse each slot only when the consumer has finished overlap-add.
+    # Drain all in-flight runs before the host closes its session, even
+    # when rendering fails, the user cancels, or a later window fails.
+    pending = deque()
+    limit = len(buffers)
+    next_start = 0
+    with ThreadPoolExecutor(workers) as pool:
+        for slot in range(limit):
+            if next_start is None:
                 break
+            pending.append((next_start, slot, pool.submit(predict, next_start, slot)))
+            next_start = next_start+stride if next_start+N < len(x) else None
+        while pending:
+            i, slot, job = pending.popleft()
+            job.result()
+            yield i, buffers[slot]
+            if next_start is None:
+                continue
+            if workers > 1 and limit > 1 and not model.canContinueParallel():
+                limit = 1
+            if len(pending) < limit:
+                pending.append((next_start, slot, pool.submit(predict, next_start, slot)))
+                next_start = next_start+stride if next_start+N < len(x) else None
 
 
 def _outputs(folder, suffix=''):
@@ -242,13 +256,25 @@ def recognize(folder, rate, model, streaming=False):
                 model.completed(2.+j, total)
             source = np.memmap(folder/'input', 'f', 'r+').reshape(2, N)
             remaining = windows - offset//stride
-            buffers = [_outputs(folder)]
-            if remaining > 1 and (sys.platform == 'ios' or hasattr(sys, 'getandroidapilevel')) and model.enablePipeline():
-                buffers.append(model.secondOutput() if sys.platform == 'ios' else _outputs(folder, '1'))
+            sources, buffers = [source], [_outputs(folder)]
+            workers = 1
+            if remaining > 1 and (sys.platform == 'ios' or hasattr(sys, 'getandroidapilevel')):
+                workers = min(remaining, model.parallelWindows())
+                for slot in range(1, max(2, workers)):
+                    if not model.reserveSlot():
+                        break
+                    if sys.platform == 'ios':
+                        src, outputs = model.slotBuffers(slot)
+                    else:
+                        src = np.memmap(folder/f'input{slot}', 'f', 'r+').reshape(2, N)
+                        outputs = _outputs(folder, str(slot))
+                    sources.append(src)
+                    buffers.append(outputs)
+                workers = min(workers, len(buffers))
             from contextlib import closing
             with ThreadPoolExecutor(2) as pool:
                 tail = x[offset:] if remaining else x[:0]
-                with closing(_predictions(tail, stride, model, source, buffers)) as predictions:
+                with closing(_predictions(tail, stride, model, sources, buffers, workers)) as predictions:
                     for i, (wave, spectrum) in predictions:
                         i += offset
                         add_spectrum(wave, spectrum, pool, lib)

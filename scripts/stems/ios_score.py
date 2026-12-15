@@ -35,30 +35,35 @@ class Model:
     def cleanupWorkers(self):
         return self.capacity(2) if self.capacity else 1
 
-    def enablePipeline(self):
+    def parallelWindows(self):
+        return self.capacity(6) if self.capacity else 1
+
+    def canContinueParallel(self):
+        return bool(self.capacity and self.capacity(7))
+
+    def reserveSlot(self):
         import numpy as np
         from separate import N
-        if not self.capacity or not self.capacity(1) or len(self.buffers) != 3:
+        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (3, 6):
             return False
         try:
-            # No JNI boundary on iOS. ORT and the renderer use the same arrays.
-            extra = [np.empty((1, 6, 2, N), 'f'), np.empty((12, 2, 2049, 340), 'f')]
+            extra = [np.empty((2, N), 'f'), np.empty((1, 6, 2, N), 'f'),
+                     np.empty((12, 2, 2049, 340), 'f')]
         except (OSError, MemoryError):
             return False
         self.buffers.extend(extra)
         return True
 
-    def secondOutput(self):
-        return tuple(self.buffers[3:5])
+    def slotBuffers(self, slot):
+        source, wave, spectrum = self.buffers[slot*3:slot*3+3]
+        return source, (wave, spectrum)
 
     def predict(self):
         self.predictSlot(0)
 
     def predictSlot(self, slot):
-        if slot not in (0, 1) or len(self.buffers) < 3+slot*2:
-            raise ValueError("Invalid separator buffer")
-        wave, spectrum = self.buffers[1+slot*2:3+slot*2]
-        if not self.run(self.host, self.buffers[0].ctypes.data, wave.ctypes.data, spectrum.ctypes.data):
+        source, (wave, spectrum) = self.slotBuffers(slot)
+        if not self.run(self.host, source.ctypes.data, wave.ctypes.data, spectrum.ctypes.data):
             raise RuntimeError("HTDemucs inference failed")
 
     def close(self):

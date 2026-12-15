@@ -122,14 +122,19 @@ class AndroidStems(context: Context, private val folder: File, private val check
         predictSlot(0)
     }
 
-    fun enablePipeline(): Boolean {
-        // A second mapped output pair is ~80 MiB. Never start a second
-        // inference session, or reserve this space on constrained devices.
-        if (folder.usableSpace < 512L * 1024 * 1024 || budget(5) == 0) return false
+    fun parallelWindows(): Int = if (android.os.Process.is64Bit()) budget(6) else 1
+
+    fun canContinueParallel(): Boolean = budget(7) != 0
+
+    fun reserveSlot(): Boolean {
+        // The Python scheduler allocates all slots before any worker starts.
         val count = tensors.size
+        val slot = count / 3
+        if (slot !in 1..2 || folder.usableSpace < 512L * 1024 * 1024 || budget(5) == 0) return false
         return try {
-            tensor("wave1", 1, 6, 2, 343980)
-            tensor("spectrum1", 12, 2, 2049, 340)
+            tensor("input$slot", 1, 2, 343980)
+            tensor("wave$slot", 1, 6, 2, 343980)
+            tensor("spectrum$slot", 12, 2, 2049, 340)
             true
         } catch (e: java.io.IOException) {
             while (tensors.size > count) tensors.removeAt(tensors.lastIndex).close()
@@ -139,12 +144,12 @@ class AndroidStems(context: Context, private val folder: File, private val check
 
     fun predictSlot(slot: Int) {
         checkJob()
-        require(slot in 0..1)
+        require(slot in 0 until tensors.size / 3)
         val session = checkNotNull(network)
         val outputs = session.outputNames.toList()
-        val first = 1 + slot * 2
-        session.run(mapOf("mix" to tensors[0]),
-            mapOf(outputs[0] to tensors[first], outputs[1] to tensors[first + 1])).close()
+        val first = slot * 3
+        session.run(mapOf("mix" to tensors[first]),
+            mapOf(outputs[0] to tensors[first + 1], outputs[1] to tensors[first + 2])).close()
         checkJob()
     }
 

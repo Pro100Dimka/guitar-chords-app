@@ -24,6 +24,13 @@ pub extern "C" fn stems_capacity(mode: i32, cores: i32, spare_mib: i32, pressure
         3 => (spare_mib >= 1792) as i32,
         4 => (parallel && pressure == 0) as i32, // spin only during inference
         5 => (parallel && spare_mib >= 1024) as i32, // file-backed prefetch
+        // Concurrent runs share one CPU pool but retain separate workspaces.
+        // Budget for ~0.8 GiB per slot plus the rest of the import.
+        6 if cores >= 6 && pressure == 0 && spare_mib >= 3584 => 3,
+        6 if cores >= 6 && pressure == 0 && spare_mib >= 2816 => 2,
+        6 => 1,
+        // After allocation, check remaining headroom rather than reserving twice.
+        7 => (cores >= 6 && pressure == 0 && spare_mib >= 768) as i32,
         _ => 0,
     }
 }

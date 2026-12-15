@@ -56,12 +56,17 @@ class IOSAdapterTest(unittest.TestCase):
                 self.assertEqual(model.cleanupWorkers(), 2)
                 capacity = model.capacity
                 model.capacity = lambda _: 0
-                self.assertFalse(model.enablePipeline())
+                self.assertFalse(model.reserveSlot())
                 model.capacity = capacity
-                self.assertTrue(model.enablePipeline())
-                np.memmap(folder/"input", "f", "r+")[0] = .75
+                self.assertTrue(model.reserveSlot())
+                self.assertTrue(model.reserveSlot())
+                self.assertFalse(model.reserveSlot())
+                model.slotBuffers(1)[0].flat[0] = .75
+                model.slotBuffers(2)[0].flat[0] = .125
+                model.predictSlot(2)
+                self.assertEqual(model.slotBuffers(2)[1][0].flat[0], .125)
                 model.predictSlot(1)
-                self.assertEqual(model.secondOutput()[0].flat[0], .75)
+                self.assertEqual(model.slotBuffers(1)[1][0].flat[0], .75)
                 self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
                 model.completed(1, 3)
                 model.completed(3, 3)
@@ -145,15 +150,63 @@ class AndroidScoreTest(unittest.TestCase):
                 model.close.assert_called_once()
                 del source
 
+    def test_concurrent_windows_drain_in_order_when_load_increases(self):
+        from threading import Event
+        from mobile_score import _predictions
+        sources = [np.empty((2, 8), 'f') for _ in range(3)]
+        outputs = [np.empty_like(src) for src in sources]
+        completed = Event()
+        used = []
+
+        class Model:
+            def predictSlot(self, slot):
+                if slot == 0 and not completed.wait(5):
+                    raise AssertionError("third worker did not start")
+                outputs[slot][:] = sources[slot]
+                used.append(slot)
+                if slot == 2:
+                    completed.set()
+
+            def canContinueParallel(self):
+                return False
+
+        x = np.arange(100, dtype='f').reshape(-1, 2)
+        with patch("mobile_score.N", 8):
+            actual = [(i, y.copy()) for i, y in _predictions(x, 6, Model(), sources, outputs, 3)]
+        self.assertLess(used.index(2), used.index(0))
+        self.assertEqual(used[3:], [2]*5)
+        self.assertEqual([i for i, _ in actual], list(range(0, 43, 6)))
+        for i, y in actual:
+            np.testing.assert_array_equal(y, x[i:i+8].T)
+
+    def test_inference_failure_drains_other_slots_before_release(self):
+        from threading import Event
+        from mobile_score import _predictions
+        sources = [np.empty((2, 8), 'f') for _ in range(2)]
+        done = Event()
+
+        class Model:
+            def predictSlot(self, slot):
+                if slot == 0:
+                    raise RuntimeError("inference failure")
+                done.set()
+
+        with patch("mobile_score.N", 8), self.assertRaisesRegex(RuntimeError, "inference failure"):
+            list(_predictions(np.zeros((14, 2), 'f'), 6, Model(), sources, [None, None], 2))
+        self.assertTrue(done.is_set())
+
     def test_pipeline_preserves_overlap_and_padding(self):
         from mobile_score import _predictions
-        for count in (1, 2):
+        for count, workers in ((1, 1), (2, 1), (2, 2), (3, 3)):
             buffers = [np.empty((2, 8), dtype='f') for _ in range(count)]
-            source = np.empty_like(buffers[0])
+            sources = [np.empty_like(y) for y in buffers]
 
             class Model:
                 def predictSlot(self, slot):
-                    buffers[slot][:] = source
+                    buffers[slot][:] = sources[slot]
+
+                def canContinueParallel(self):
+                    return True
 
                 def predict(self):
                     self.predictSlot(0)
@@ -161,11 +214,11 @@ class AndroidScoreTest(unittest.TestCase):
             for length in (3, 8, 9, 14, 27):
                 x = np.arange(length*2, dtype='f').reshape(-1, 2)
                 with patch("mobile_score.N", 8):
-                    actual = [(i, y.copy()) for i, y in _predictions(x, 6, Model(), source, buffers)]
+                    actual = [(i, y.copy()) for i, y in _predictions(x, 6, Model(), sources, buffers, workers)]
                 self.assertEqual(len(actual), 1+(max(0, length-8)+5)//6)
                 for j, (i, y) in enumerate(actual):
                     self.assertEqual(i, 6*j)
-                    expected = np.zeros_like(source)
+                    expected = np.zeros_like(sources[0])
                     chunk = x[i:i+8]
                     expected[:, :len(chunk)] = chunk.T
                     np.testing.assert_array_equal(y, expected)
