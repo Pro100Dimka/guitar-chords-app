@@ -110,14 +110,16 @@ export function indexStaffRows(
   for (let bar = 0; bar < bars; bar++) {
     const start = barStart(tab, bar);
     const end = barStart(tab, bar + 1);
-    const columns = Math.ceil(((end - start) * 960) / step) +
+    const columns =
+      Math.ceil(((end - start) * 960) / step) +
       (extraByBar.get(bar)?.size ?? 0);
     if (
       tab.grid &&
       bar &&
       (tab.grid[bar]?.denominator !== tab.grid[bar - 1]?.denominator ||
         tab.grid[bar]?.numerator !== tab.grid[bar - 1]?.numerator)
-    ) remaining = 0;
+    )
+      remaining = 0;
     if (rows.length && columns <= remaining) {
       rows[rows.length - 1].end = end;
       remaining -= columns;
@@ -131,9 +133,13 @@ export function indexStaffRows(
   return {
     count: rows.length,
     get: (index: number) => rows[index],
-    atTick: (tick: number) =>
-      Number.isFinite(tick) && tick >= 0 && tick < length
-        ? rowForBar[barAt(tab, tick)] ?? -1
-        : -1
+    atTick: (tick: number) => {
+      if (!Number.isFinite(tick) || tick < 0 || tick >= length) return -1;
+      const units = tick * 960;
+      const nearest = Math.round(units);
+      const position =
+        Math.abs(units - nearest) < 0.000001 ? nearest / 960 : tick;
+      return rowForBar[barAt(tab, position)] ?? -1;
+    }
   };
 }

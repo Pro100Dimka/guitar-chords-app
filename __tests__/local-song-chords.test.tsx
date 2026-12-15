@@ -2123,6 +2123,23 @@ test("local recognition requires the platform native analyzer and the iOS Music 
   delete NativeModules.OfflineChordAnalysis;
   expect(localSongChordsSupported()).toBe(false);
 });
+test.each([
+  ["Lumen - Гореть", "", "Lumen", "Гореть"],
+  ["А-Студио — Джулия", "", "А-Студио", "Джулия"],
+  ["Рассвет - Закат", "Группа", "Группа", "Рассвет - Закат"],
+  ["Нервы – Моя Леди", "Нервы", "Нервы", "Моя Леди"]
+])("recognition fills artist and title for %s", async (title, artist, band, song) => {
+  picker.pickSong.mockResolvedValueOnce({ ...selected, title, artist });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
+  });
+  expect(edit.mock.calls[0][0]).toMatchObject({
+    title: song,
+    fk_band: { name: band, search_text_lower: band.toLowerCase() }
+  });
+});
+
 test("recognition opens the normal editor with the filled draft", async () => {
   const edit = jest.fn();
   await act(async () => {

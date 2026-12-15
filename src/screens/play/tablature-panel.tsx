@@ -2525,6 +2525,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         )}
                         <Text
                           allowFontScaling={!reading}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit={compact}
                           style={[
                             styles.fret,
                             compact && styles.compactFret,

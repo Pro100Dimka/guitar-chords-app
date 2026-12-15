@@ -607,8 +607,11 @@ export async function recognizeLocalSong(
       observedSegments: segments.some((segment) => segment.theoryAdjusted)
         ? result.segments
         : undefined,
-      title: selected.title.slice(0, songFieldLimits.title),
-      artist: selected.artist.slice(0, songFieldLimits.band_name)
+      title: identity.title.slice(0, songFieldLimits.title),
+      artist: (selected.artist.trim() || identity.artist).slice(
+        0,
+        songFieldLimits.band_name
+      )
     };
   } finally {
     input?.signal.removeEventListener("abort", stopInput);

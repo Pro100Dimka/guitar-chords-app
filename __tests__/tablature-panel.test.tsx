@@ -3519,7 +3519,7 @@ test("the editor exposes all bars vertically without a pager or horizontal scrol
   ).toBe(false);
 });
 
-test("staff rows fill the available width with whole bars and split dense bars when necessary", () => {
+test("staff rows pack sparse bars and keep a dense measure on one row", () => {
   const sparse = { ...emptyTablature(), barCount: 5 };
   expect(tablatureRows(sparse, 390)).toEqual([
     { bar: 0, start: 0, end: 288 },
@@ -3536,12 +3536,7 @@ test("staff rows fill the available width with whole bars and split dense bars w
     }))
   })!;
   const rows = tablatureRows(tab, 320, 3);
-  expect(rows.length).toBeGreaterThan(1);
-  expect(rows[0].start).toBe(0);
-  expect(rows.at(-1)!.end).toBe(96);
-  rows
-    .slice(1)
-    .forEach((row, index) => expect(row.start).toBe(rows[index].end));
+  expect(rows).toEqual([{ bar: 0, start: 0, end: 96 }]);
 });
 
 test.each([280, 390, 720])(
