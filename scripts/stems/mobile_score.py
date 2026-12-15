@@ -5,6 +5,7 @@ import sys
 import ctypes as ct
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import numpy as np
 from score import decode_score, PPQ
@@ -57,10 +58,8 @@ def tablature(score):
     return parts[0]
 
 
-def resample(x, source, target):
-    """Windowed sinc, stereo and absolute sample zero preserved."""
-    if source == target:
-        return x
+@lru_cache(maxsize=2)
+def _filters(source, target):
     cutoff = .97*min(1., target/source)
     radius = int(np.ceil(16/cutoff))
     taps = np.arange(1-radius, radius+1)
@@ -68,7 +67,26 @@ def resample(x, source, target):
     window = np.i0(9*np.sqrt(np.maximum(0., 1-(distance/radius)**2)))
     bank = np.sinc(cutoff*distance)*window
     bank = (bank / bank.sum(axis=1, keepdims=True)).astype('f')
+    bank.flags.writeable = False
+    return radius, bank
+
+
+def resample(x, source, target, lib=None):
+    """Windowed sinc, stereo and absolute sample zero preserved."""
+    if source == target:
+        return x
+    radius, bank = _filters(source, target)
     out = np.empty(((len(x)*target+source-1)//source, 2), 'f')
+    if (lib is not None and source == 44100 and target == 16000
+            and 92 <= len(x) <= 900*source and x.shape == (len(x), 2)
+            and x.dtype == np.float32 and x.flags.c_contiguous and x.flags.aligned
+            and bank.shape == (1025, 92) and bank.flags.c_contiguous):
+        fn = lib.stems_resample_16k
+        fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_size_t]
+        fn.restype = ct.c_size_t
+        if fn(x.ctypes.data, len(x), bank.ctypes.data, out.ctypes.data, len(out)) != len(out):
+            raise ValueError("Incomplete native resampling")
+        return out
     common = math.gcd(source, target)
     step, period = source//common, target//common
     # A rational resampling phase repeats every period output samples.
@@ -84,7 +102,7 @@ def resample(x, source, target):
         region = x[max(0,start):min(len(x),end)]
         if start < 0 or end > len(x):
             region = np.pad(region, ((max(0,-start), max(0,end-len(x))), (0,0)), 'reflect')
-        windows = np.lib.stride_tricks.sliding_window_view(region, len(taps), axis=0)
+        windows = np.lib.stride_tricks.sliding_window_view(region, bank.shape[1], axis=0)
         if count == len(block):
             np.einsum('ijk,ik->ij', windows[base-base[0]], bank[phase], out=block)
         else:
@@ -243,10 +261,13 @@ def recognize(folder, rate, model, streaming=False):
 
     def optional(name):
         path = folder/name
-        return mono(resample(read_stem(path), RATE, 16000)) if path.exists() else None
+        return mono(resample(read_stem(path), RATE, 16000, lib)) if path.exists() else None
+
+    def rhythm_stems():
+        return optional("Ударные.wav"), optional("Бас.wav")
 
     def detect_beats():
-        rhythm = mono(resample(original, rate, 16000))
+        rhythm = mono(resample(original, rate, 16000, lib))
         if hasattr(sys, "getandroidapilevel"):
             features = observe(lib, rhythm, 2)
             try:
@@ -275,17 +296,21 @@ def recognize(folder, rate, model, streaming=False):
         if not paths:
             raise ValueError("No guitar detected")
         model.progress("Basic Pitch")
-        stereo = [resample(read_stem(p), RATE, 16000) for p in paths]
+        stereo = [resample(read_stem(p), RATE, 16000, lib) for p in paths]
         guitars = [mono(x) for x in stereo]
+        # Reuse the beat worker after its model exits. Only one full-rate
+        # stem is decoded at once, and constrained devices stay sequential.
+        backing = worker.submit(rhythm_stems) if width > 1 else None
         frames = []
         for x in guitars:
             frames.append(observe(lib, x, True))
             model.completed(windows+3+len(frames)/len(guitars), total)
         model.progress("Waiting for Beat This")
         rhythm, beats = beat_job.result()
+        drums, bass = backing.result() if backing is not None else rhythm_stems()
         model.completed(windows+5., total)
     model.progress("Decoding score")
-    score = decode_score(rhythm, optional("Ударные.wav"), optional("Бас.wav"),
+    score = decode_score(rhythm, drums, bass,
                          guitars, beats, frames, stereo_parts=stereo)
     tab = tablature(score)
     if not tab:

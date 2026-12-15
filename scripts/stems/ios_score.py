@@ -128,7 +128,7 @@ def _analyze(folder, rate, host, functions):
     returns = dict(stems_new=ct.c_void_p, guitars_new=ct.c_void_p,
                    stems_stride=ct.c_size_t, stems_render=ct.c_size_t,
                    stems_active=ct.c_uint32, guitars_count=ct.c_size_t,
-                   stem_features=ct.c_size_t)
+                   stems_resample_16k=ct.c_size_t, stem_features=ct.c_size_t)
     _renderer = SimpleNamespace(**{
         name: ct.CFUNCTYPE(returns.get(name))(address)
         for name, address in functions.items()

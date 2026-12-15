@@ -118,7 +118,7 @@ def stage(app, link, arch, platform):
 
 
 def model_asset():
-    version = hashlib.sha256()
+    version = hashlib.sha256(b"external-fft-parity-v1")
     for name in ("android_graph.py", "fast_graph.py", "separate.py"):
         version.update((SRC / name).read_bytes())
     asset = CACHE / (version.hexdigest() + ".onnx")
@@ -133,14 +133,14 @@ def model_asset():
         elif sys.version_info >= (3, 14):
             packages = ("numpy==2.5.3", "onnx==1.23.2")
         subprocess.run([python, "-m", "pip", "install", *packages], check=True)
-        subprocess.run([python, SRC / "android_graph.py", asset], check=True)
+        subprocess.run([python, SRC / "android_graph.py", asset, "--parity"], check=True)
     return asset, version
 
 
 def model(app):
     asset, version = model_asset()
     shutil.copyfile(asset, app / "htdemucs.onnx")
-    for file in [Path(__file__), ROOT / "OfflineChordAnalysis.swift", ROOT / "StemEngine.mm",
+    for file in [Path(__file__), ROOT / "OfflineChordAnalysis.swift", ROOT / "LocalMusicPicker.swift", ROOT / "StemEngine.mm",
                  *(SRC / (name + ".py") for name in MODULES),
                  *(SRC / name for name in ("core.rs", "guitars.rs")),
                  *sorted((ROOT.parent / "android/song-fingerprint/src").glob("*.rs"))]:

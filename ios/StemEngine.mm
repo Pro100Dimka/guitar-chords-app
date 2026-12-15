@@ -8,6 +8,7 @@
 extern "C" {
 void *stems_new();
 size_t stems_stride();
+size_t stems_resample_16k(const float *, size_t, const float *, float *, size_t);
 void stems_add_spectrum(const float *, float *);
 size_t stems_render(void *, const float *, const float *, size_t, uint8_t, float *);
 uint32_t stems_active(const void *);
@@ -145,6 +146,7 @@ NSString *FTAnalyzeStems(NSString *folder, int rate, BOOL (^progress)(int)) {
     bind("update", update);
 #define FT_BIND(fn) bind(#fn, fn)
     FT_BIND(stems_new); FT_BIND(stems_stride); FT_BIND(stems_add_spectrum);
+    FT_BIND(stems_resample_16k);
     FT_BIND(stems_render); FT_BIND(stems_active); FT_BIND(stems_free);
     FT_BIND(stem_features); FT_BIND(guitars_new); FT_BIND(guitars_scan);
     FT_BIND(guitars_count); FT_BIND(guitars_axes); FT_BIND(guitars_profiles);

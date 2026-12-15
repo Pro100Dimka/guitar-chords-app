@@ -6,6 +6,72 @@ const OVERLAP: usize = N / 4;
 const STEP: usize = N - OVERLAP;
 const RATE: usize = 44100;
 
+/// Conservative fallback for untrimmed MPEG-1 Layer III PCM on Apple.
+/// A granule is 576 samples. Look for digital zero, low-level filter
+/// pre-ringing and a rise at the granule boundary. Silence alone, an
+/// immediate attack or an ambiguous lead-in must leave sample zero alone.
+/// # Safety
+/// Input contains at least 1152 * channels contiguous f32 samples.
+#[no_mangle]
+pub unsafe extern "C" fn stems_mp3_preroll(input: *const f32, channels: usize) -> usize {
+    if input.is_null() || !(1..=2).contains(&channels) {
+        return 0;
+    }
+    let pcm = std::slice::from_raw_parts(input, 1152 * channels);
+    let peak = |start, end| pcm[start * channels..end * channels]
+        .iter().fold(0f32, |v, s| v.max(s.abs()));
+    let floor = peak(256, 512);
+    let rise = peak(512, 576);
+    let signal = peak(576, 1152);
+    if peak(0, 256) == 0. && floor > 0. && floor < 0.1 * signal
+        && rise > 2. * floor && rise < 0.65 * signal && rise <= 0.001 {
+        576
+    } else {
+        0
+    }
+}
+
+/// 44.1 kHz stereo to 16 kHz. Keep the Python filter, phase rounding,
+/// reflected edges and accumulation order used by both transcription models.
+/// # Safety
+/// Nonoverlapping buffers: frames stereo pairs, 1025 x 92 coefficients,
+/// and count writable stereo pairs. All are contiguous and f32 aligned.
+#[no_mangle]
+pub unsafe extern "C" fn stems_resample_16k(
+    input: *const [f32; 2], frames: usize, bank: *const [f32; 92],
+    output: *mut [f32; 2], count: usize,
+) -> usize {
+    if input.is_null() || output.is_null() || bank.is_null()
+        || !(92..=900 * RATE).contains(&frames) || count != ((frames as u64 * 160 + 440) / 441) as usize {
+        return 0;
+    }
+    let samples = std::slice::from_raw_parts(input, frames);
+    let filters = std::slice::from_raw_parts(bank, 1025);
+    let out = std::slice::from_raw_parts_mut(output, count);
+    let mut edge = [[0.; 2]; 92];
+    for (i, pair) in out.iter_mut().enumerate() {
+        let position = (i as u64) * 441;
+        let center = (position / 160) as usize;
+        let phase = ((position % 160 * 1024 + 80) / 160) as usize;
+        let window = if center >= 45 && center + 46 < frames {
+            &samples[center - 45..center + 47]
+        } else {
+            for (j, sample) in edge.iter_mut().enumerate() {
+                let k = (center + j).abs_diff(45);
+                *sample = samples[if k < frames { k } else { 2 * (frames - 1) - k }];
+            }
+            &edge[..]
+        };
+        let mut sum = [0.0f32; 2];
+        for (s, w) in window.iter().zip(&filters[phase]) {
+            sum[0] += s[0] * w;
+            sum[1] += s[1] * w;
+        }
+        *pair = sum;
+    }
+    count
+}
+
 /// Synthesize one 44.1 kHz channel of the frequency branch. The exported
 /// model uses an orthonormal DFT and a periodic Hann with 75% overlap.
 /// # Safety

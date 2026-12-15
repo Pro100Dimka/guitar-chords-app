@@ -31,6 +31,34 @@ def check_inverse():
 check_inverse()
 
 
+def check_mobile_pcm():
+    import ctypes as ct
+    from mobile_score import resample
+    lib = library()
+    detect = lib.stems_mp3_preroll
+    detect.argtypes = [ct.c_void_p, ct.c_size_t]
+    detect.restype = ct.c_size_t
+    for channels in (1, 2):
+        x = np.zeros((1152, channels), 'f')
+        assert detect(x.ctypes.data, channels) == 0
+        x[576:, 0] = .01
+        assert detect(x.ctypes.data, channels) == 0
+        x[400, 0], x[552, 0] = .00004, .0002
+        assert detect(x.ctypes.data, channels) == 576
+        x[32, -1] = .00001
+        assert detect(x.ctypes.data, channels) == 0
+        x[32, -1], x[552, 0] = 0., .02
+        assert detect(x.ctypes.data, channels) == 0
+    rng = np.random.default_rng(55)
+    for length in (91, 92, 93, 441, 442, 44100+37):
+        pcm = rng.standard_normal((length, 2), dtype='f')
+        expected = resample(pcm, 44100, 16000)
+        np.testing.assert_array_equal(resample(pcm, 44100, 16000, lib), expected)
+
+
+check_mobile_pcm()
+
+
 def check_fallback(fast_cpu=False):
     # A failed accelerator call must retry the same window, including the final
     # padded block. Prefetch must not reorder or duplicate results.
