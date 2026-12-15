@@ -196,25 +196,12 @@ if __name__ == "__main__":
     a.add_argument("--library", type=Path)
     a.add_argument("-j", type=int, default=5)
     a.add_argument("--dataset", choices=["GuitarSet", "GAPS", "synth", "EGSet12"])
-    a.add_argument("--split", choices=["train", "test", "validation", "holdout", "all"])
-    a.add_argument("--performer-holdout-60", action="store_true",
-                   help="Use the separately prepared, frozen GuitarSet performer split")
+    a.add_argument("--split", choices=["train", "test"])
     a.add_argument("--limit", type=int)
     a.add_argument("--balanced-guitarset", action="store_true",
                    help="round-robin development takes across players; GuitarSet train only")
     a.add_argument("--stage", choices=["raw", "tab", "both"], default="both")
     args = a.parse_args()
-    if args.performer_holdout_60:
-        if args.split not in ("train", "validation", "holdout", "all"):
-            a.error("Choose --split train, validation, holdout or all explicitly")
-        if args.dataset not in (None, "GuitarSet") or args.balanced_guitarset:
-            a.error("The performer-holdout protocol is fixed GuitarSet only")
-        from performer_holdout import prepared_tasks
-        source_items = prepared_tasks()
-    else:
-        if args.split in ("validation", "holdout", "all"):
-            a.error("This split requires --performer-holdout-60")
-        source_items = tasks()
     repo = args.repo.resolve()
     cli = args.cli.resolve()
     out = args.output / "raw"
@@ -229,9 +216,9 @@ if __name__ == "__main__":
         d.mkdir(parents=True, exist_ok=True)
     items = [
         x
-        for x in source_items
+        for x in tasks()
         if (not args.dataset or x[2] == args.dataset)
-        and (args.split in (None, "all") or x[1] == args.split)
+        and (not args.split or x[1] == args.split)
     ]
     items.sort(
         key=lambda x: (x[1] != "train", x[2] != "GuitarSet", x[0].split("_")[0], x[0])
