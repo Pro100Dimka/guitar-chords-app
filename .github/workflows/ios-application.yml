@@ -281,6 +281,29 @@ jobs:
             ~/.cache/freetune-stems/apple/*.whl
             ~/.cache/freetune-stems/apple/*.onnx
           key: ios-stem-assets-v1-${{ steps.native-context.outputs.toolchain }}-${{ hashFiles('ios/build-stems.py', 'scripts/stems/android_graph.py', 'scripts/stems/fast_graph.py', 'scripts/stems/separate.py') }}
+      - name: Identify reusable iPhone Release Rust library
+        if: ${{ inputs.device_ipa && !inputs.device_debug && !inputs.refresh_lock && !inputs.source_ref }}
+        id: iphone-rust-context
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/freetune-iphone-release-rust"
+          echo "FREETUNE_RUST_ARCHIVE_DIR=$directory" >> "$GITHUB_ENV"
+          fingerprint=$({
+            # The host compiler target differs on Intel and Apple Silicon.
+            # Its version and the iPhone target's SDK must still agree.
+            rustc -vV | sed '/^host: /d'
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            git ls-tree -r HEAD -- android/song-fingerprint scripts/stems/core.rs scripts/stems/guitars.rs \
+              ios/build-fingerprint.sh ios/freetune.xcodeproj/project.pbxproj .cargo rust-toolchain rust-toolchain.toml
+          } | shasum -a 256 | awk '{print $1}')
+          echo "key=ios-rust-static-v1-aarch64-apple-ios-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Cache iPhone Release Rust static library
+        if: ${{ steps.iphone-rust-context.outputs.key != '' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FREETUNE_RUST_ARCHIVE_DIR }}/libfreetune_song_fingerprint.a
+          key: ${{ steps.iphone-rust-context.outputs.key }}
       - name: Restore timestamps only for identical native inputs
         if: ${{ !inputs.refresh_lock && !inputs.source_ref }}
         run: |
@@ -325,6 +348,7 @@ jobs:
             COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
             COMPILATION_CACHE_CAS_PATH="$IOS_COMPILATION_CACHE" \
             CARGO_TARGET_DIR="$IOS_DERIVED_DATA/fingerprint" \
+            FREETUNE_RUST_ARCHIVE_DIR="${FREETUNE_RUST_ARCHIVE_DIR:-}" \
             FREETUNE_CARGO_TIMINGS_DIR="$RUNNER_TEMP/ios-cargo-timings" \
             "${extra_settings[@]}" \
             archive 2>&1 | tee "$RUNNER_TEMP/ios-application-build.log" || {
