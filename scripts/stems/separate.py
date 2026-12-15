@@ -244,6 +244,7 @@ def refine(lib, x, panorama, folder, active):
     guitar = folder / "Гитары.wav"
     if guitar.exists():
         from cleanup import clean
+        from polish import polish
         from guitar_parts import split
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.
@@ -252,6 +253,11 @@ def refine(lib, x, panorama, folder, active):
         report["stems"][LABELS[4]] = scene(z)
         report["effects"] = effects(original, z)
         prepared = clean(original, references(), x, report["cleanup"])
+        prepared = polish(prepared, report["cleanup"])
+        if prepared is not original:
+            report["after_cleanup"] = scene(observe(prepared))
+            report["change_rms_ratio"] = float(np.sqrt(
+                np.sum((original-prepared)**2)/(np.sum(original**2)+1e-15)))
         n = split(lib, prepared, folder, panorama, report)
         print("Гитарные партии:", n, flush=True)
         if n > 1 or prepared is not original:
@@ -293,7 +299,7 @@ def digest(path):
 
 def cache_key(source, keep_all):
     code = ("separate.py", "core.rs", "guitars.rs", "fast_graph.py",
-            "cleanup.py", "guitar_parts.py", "profiles.py")
+            "cleanup.py", "polish.py", "guitar_parts.py", "profiles.py")
     key = [digest(source), SHA, keep_all, ACCELERATE, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()

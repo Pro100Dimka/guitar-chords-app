@@ -7,6 +7,7 @@ import numpy as np
 from separate import library, decode, RATE
 from guitar_parts import split
 from cleanup import clean, flux
+from polish import polish
 
 
 def aligned_parts(lib, x, targets):
@@ -70,7 +71,7 @@ def run(rows, voice, keys):
     for name, x in [("dry", dry), ("echo", echo), ("room", wet), ("drive", clip),
                     ("voice", dry+.2*voice), ("keys", dry+.2*keys),
                     ("combined", echo+.2*voice)]:
-        y = clean(x, [("voice", voice), ("keys", keys)])
+        y = polish(clean(x, [("voice", voice), ("keys", keys)]), {})
         before = measure(lib, x, targets, attacks)
         after = measure(lib, y, targets, attacks) if y is not x else before
         if name == "dry":

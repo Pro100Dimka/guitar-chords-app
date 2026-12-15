@@ -25,7 +25,7 @@ def echo(x, fixed=None):
     return lag, gain
 
 
-def leakage(x, ref):
+def leakage(x, ref, local=None):
     # A direct copy has a stable signed gain in reference-dominated bins.
     estimates = []
     window = np.hanning(4096).astype("f")
@@ -36,7 +36,12 @@ def leakage(x, ref):
         g = np.fft.rfft(x[i:i+4096].T * window)[:, 8:650]
         mask = abs(r) > .1*abs(r).max()
         if mask.sum() >= 8:
-            estimates.append(float(np.median((g[mask]/r[mask]).real)))
+            ratio = g[mask]/r[mask]
+            value = float(np.median(ratio.real))
+            estimates.append(value)
+            if local is not None and .025 <= value <= .35:
+                if np.median(abs(ratio-value)) < .32*value:
+                    local.append((i, value))
     if len(estimates) < 8:
         return 0., 0.
     v = np.asarray(estimates)
@@ -63,6 +68,30 @@ def safe(x, y, interference):
     near = np.maximum.reduce([b, np.r_[0, b[:-1]], np.r_[b[1:], 0]])
     return (abs(y).max() < 1 and hot.any() and np.all(near[hot] >= .8*a[hot])
             and np.mean(y*y) > .2*np.mean(x*x))
+
+
+def local_copy(x, ref, local):
+    """Require four consecutive half-second observations of the same copy."""
+    if len(local) < 4:
+        return x
+    envelope = np.zeros(len(x), 'f')
+    for k in range(len(local)-3):
+        group = local[k:k+4]
+        start, end = group[0][0], group[-1][0]+4096
+        if end-start != 3*22050+4096:
+            continue
+        values = [v for _, v in group]
+        if max(values) > 1.25*min(values):
+            continue
+        ramp = np.minimum(1, np.minimum(np.arange(end-start), np.arange(end-start)[::-1])/4096)
+        envelope[start:end] = np.maximum(envelope[start:end], min(values)*ramp)
+    if not envelope.any():
+        return x
+    component = envelope[:, None]*ref
+    candidate = x-component
+    if abs(np.sum(candidate*component)) < .35*abs(np.sum(x*component)) and safe(x, candidate, component):
+        return candidate
+    return x
 
 
 def recover(x, ref, mix, expected):
@@ -100,7 +129,8 @@ def clean(x, references, mix=None, report=None):
     for label, ref in references:
         if len(ref) != len(x) or len(x) < 176400:
             continue
-        gain, stability = leakage(x, ref)
+        local = []
+        gain, stability = leakage(x, ref, local)
         row = report[label] = dict(gain=gain, stability=stability, removed=False)
         # A guitar component routed to "other" can be recovered only if
         # both it and the original confirm the same missing coherent gain.
@@ -119,6 +149,10 @@ def clean(x, references, mix=None, report=None):
                     row["restored"] = True
                 continue
         if not (.025 <= gain <= .35 and stability >= .7):
+            if label != "Прочие звуки":
+                candidate = local_copy(x, ref, local)
+                row["local_removed"] = candidate is not x
+                x = candidate
             continue
         y = x - np.float32(gain)*ref
         if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
