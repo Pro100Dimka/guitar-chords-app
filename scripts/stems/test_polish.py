@@ -63,4 +63,29 @@ assert np.array_equal(clean(dry, [("Ударные", ref)]), dry)
 tone = np.repeat(np.sin(2*np.pi*440*t)[:, None], 2, axis=1).astype("f")
 shared = .2*tone
 assert spectral_copy(shared, tone, {}) is shared
+
+# A quiet pluck over a sustained, differently panned string.
+held = (.2*np.exp(-.15*t)*np.sin(2*np.pi*196*t))[:, None]*[1., .5]
+picked = (.05*np.exp(-8*(t % .47))*np.sin(2*np.pi*370*t))[:, None]*[.2, 1.]
+chord = (held+picked).astype("f")
+out = polish(clean(chord, []), {})
+assert np.linalg.norm(out-chord) < .01*np.linalg.norm(chord)
+for k in range(10):
+    start = round(.47*k*rate)
+    s = slice(start, start+2205)
+    assert np.sum((out[s]-held[s])*picked[s]) > .94*np.sum(picked[s]**2)
+
+# Feed-forward and feedback delays need different inverse filters.
+direct = dry + .001*ref
+for lag, feedback in [(6174, False), (6174, True), (15876, True)]:
+    delayed = direct.copy()
+    for i in range(lag, len(direct), lag):
+        end = min(i+lag, len(direct))
+        src = delayed if feedback else direct
+        delayed[i:end] += .38*src[i-lag:end-lag]
+    report = {}
+    result = clean(delayed, [], report=report)
+    assert report["delay"]["removed"]
+    assert report["delay"]["feedback"] == feedback
+    assert np.linalg.norm(result-direct) < .1*np.linalg.norm(delayed-direct)
 print("OK")

@@ -8,6 +8,23 @@ WINDOW = np.hanning(N+1)[:-1].astype('f')
 EPS = 1e-12
 
 
+def ringing(v, power):
+    """A decaying sinusoid still advances in phase by a stable amount."""
+    # Compare consecutive complex phase increments, independent of level
+    # and pan. Require both temporal neighbors, avoiding padding wraparound.
+    delta = (v[:, 1:]*v[:, :-1].conj()).sum(2)
+    consistency = (delta[:, 1:]*delta[:, :-1].conj()).real
+    norm = power[:, 1:-1]*np.sqrt(power[:, 2:]*power[:, :-2])
+    stable = np.zeros_like(power, dtype=bool)
+    stable[:, 1:-1] = ((consistency > .97*norm) & (power[:, 2:] > .5*power[:, :-2])
+                       & (power[:, :-2] > .5*power[:, 2:]))
+    # A reflection can have stable phase for several hops as well.
+    # Protect sustained runs (~150 ms), not just a single matching frame.
+    held = np.zeros_like(stable)
+    held[:, 12:] = np.lib.stride_tricks.sliding_window_view(stable, 13, axis=1).all(-1)
+    return held
+
+
 def fit(v, power, test=False):
     # Complex two-channel predictor. Skip the direct sound and early
     # reflections, then use six frames spanning 35 to 93 ms in the past.
@@ -70,7 +87,7 @@ def suppress(x, report):
         loss[onset | np.roll(onset, 1, axis=1) | np.roll(onset, 2, axis=1)] = 0
         loss[:, :8] = 0
         loss[1:-1] = .25*loss[:-2]+.5*loss[1:-1]+.25*loss[2:]
-        loss[onset] = 0
+        loss[onset | ringing(v, power)] = 0
         if start:
             loss[:, :overlap] *= np.linspace(0, 1, overlap, dtype='f')
         if start+len(block) < len(frames):

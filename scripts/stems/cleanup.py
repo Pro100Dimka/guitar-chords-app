@@ -4,23 +4,31 @@ import numpy as np
 
 def echo(x, fixed=None):
     # Require a recurring sharp cepstral peak, not just repeating notes.
-    n = 65536
+    n = 131072 if fixed is not None and fixed >= 22050 else 65536
     peaks = []
-    for i in range(0, len(x)-n+1, n):
+    # The second peak must be measured even on the shortest recordings
+    # that have four complete first-lag observations.
+    hop = min(n//2, max(n//4, (len(x)-n)//3)) if n > 65536 else n
+    for i in range(0, len(x)-n+1, hop):
         a = x[i:i+n]
         if abs(a).max() < .001:
             continue
         mag = abs(np.fft.rfft(a.T))
         cep = np.fft.irfft(np.log(np.maximum(mag, mag.max()*1e-6)))
-        peaks.append(cep[:, 1764:13231].mean(0))
+        if fixed is not None:
+            peaks.append(cep[:, fixed].mean())
+        else:
+            peaks.append(cep[:, 1764:22051].mean(0))
     if len(peaks) < 4:
         return 0, 0.
     peaks = np.asarray(peaks)
+    if fixed is not None:
+        return fixed, 2*float(np.median(peaks))/(1-fixed/n)
     median = np.median(peaks, axis=0)
-    k = int(np.argmax(abs(median))) if fixed is None else fixed-1764
+    k = int(np.argmax(abs(median)))
     lag = k + 1764
     gain = 2 * float(median[k]) / (1 - lag/n)
-    if fixed is None and np.mean(peaks[:, k]*np.sign(gain) > .025) < .75:
+    if np.mean(peaks[:, k]*np.sign(gain) > .025) < .75:
         return 0, 0.
     return lag, gain
 
@@ -94,9 +102,13 @@ def local_copy(x, ref, local):
     return x
 
 
-def spectral_copy(x, ref, row):
+def spectral_copy(x, ref, row, bass=False):
     """Suppress short, frequency-dependent copies confirmed in both channels."""
-    size, hop = 2048, 1024
+    # Resolve neighboring low partials without subtracting the entire
+    # guitar low end. Keep shorter windows for percussion and vocals.
+    size = 8192 if bass else 2048
+    hop = size//2
+    band = slice(5, 210) if bass else slice(2, 420)
     window = np.sqrt(np.hanning(size+1)[:-1]).astype('f')
     result = x
     affected = 0
@@ -116,11 +128,11 @@ def spectral_copy(x, ref, row):
             s[:, 1:-1] += .5*(s[:, :-2]+s[:, 2:])
             return s
 
-        r = fft(ref)[:, :, 2:420]
+        r = fft(ref)[:, :, band]
         rp = smooth((r.real**2+r.imag**2).sum(1))
         if rp.max() < .001:
             continue
-        g = fft(x)[:, :, 2:420]
+        g = fft(x)[:, :, band]
         gp = smooth((g.real**2+g.imag**2).sum(1))
         dot = smooth((r.real*g.real+r.imag*g.imag).sum(1))
         gain = dot/(rp+1e-12)
@@ -133,7 +145,7 @@ def spectral_copy(x, ref, row):
         # Insist on distinct spectral peaks, not two sides of one Hann lobe
         # straddling a fixed band boundary.
         span = peaks.shape[1]-1-peaks.argmax(1)-peaks[:, ::-1].argmax(1)
-        rich = peaks.any(1) & (span >= 6)
+        rich = peaks.any(1) & (span >= (4 if bass else 6))
         supported &= rich[:, None]
         if not supported.any():
             continue
@@ -149,7 +161,7 @@ def spectral_copy(x, ref, row):
         if not weight.any():
             continue
         removed = np.zeros((count, 2, size//2+1), 'complex64')
-        removed[:, :, 2:420] = predicted*(.8*weight[:, None])
+        removed[:, :, band] = predicted*(.8*weight[:, None])
         frames = np.fft.irfft(removed, axis=-1)*window
         if result is x:
             result = x.copy()
@@ -233,7 +245,7 @@ def clean(x, references, mix=None, report=None):
             if label != "Прочие звуки":
                 candidate = local_copy(x, ref, local)
                 row["local_removed"] = candidate is not x
-                x = candidate if candidate is not x else spectral_copy(x, ref, row)
+                x = candidate if candidate is not x else spectral_copy(x, ref, row, bass=label == "Бас")
             continue
         y = x - np.float32(gain)*ref
         if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
@@ -245,18 +257,29 @@ def clean(x, references, mix=None, report=None):
     lag, gain = echo(x)
     report["delay"] = dict(samples=lag, gain=gain, removed=False)
     if .10 <= abs(gain) <= .65:
+        # The second cepstral coefficient has opposite signs for a single
+        # copy and a feedback train. The wrong inverse creates a new echo
+        # at twice the lag even when the first peak has disappeared.
+        second = echo(x, 2*lag)[1]
+        feedback = second > .15*gain**2
         # Finite cepstral windows bias the amplitude of long delays. Refine
         # the inverse filter against the residual at the same physical lag.
         for step in range(3):
             y = x.copy()
-            for i in range(lag, len(x), lag):
-                block = y[i:i+lag]
-                block -= gain*y[i-lag:i-lag+len(block)]
+            if feedback:
+                y[lag:] -= gain*x[:-lag]
+            else:
+                for i in range(lag, len(x), lag):
+                    block = y[i:i+lag]
+                    block -= gain*y[i-lag:i-lag+len(block)]
             residual = echo(y, lag)[1]
-            if abs(residual) < .005 or step == 2 or not .10 <= gain+residual <= .65:
+            if abs(residual) < .005 or step == 2 or not .10 <= abs(gain+residual) <= .65:
                 break
             gain += residual
-        if abs(residual) < abs(gain)*.15 and safe(x, y, x-y):
+        residual2 = echo(y, 2*lag)[1]
+        report["delay"].update(feedback=feedback, gain=gain, residual=residual, residual2=residual2)
+        if (abs(residual) < abs(gain)*.15 and abs(residual2) < max(.015, abs(second))
+                and safe(x, y, x-y)):
             print("Echo", lag, round(gain, 3))
             report["delay"]["removed"] = True
             x = y

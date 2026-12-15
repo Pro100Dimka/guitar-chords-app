@@ -60,8 +60,7 @@ def mask(z):
     burst = np.sum(p[:, 90:], axis=1, keepdims=True) > 1.8*np.sum(
         (prev+ahead)[:, 90:]*.5, axis=1, keepdims=True)
     sweep = p > .15*p[:, 90:].max(1, keepdims=True)
-    noise = ephemeral*np.maximum(high*.55*(burst | sweep), low*.52)
-    noise *= np.where(struck, .38, 1).astype('f')
+    noise = ephemeral*np.maximum(high*np.where(burst, .72, .55).astype('f')*(burst | sweep), low*.52)
     # Late reflections are weaker than their earlier energy and tend
     # to change stereo direction. Compare complex channel vectors,
     # so a stable hard-panned sustained string is not treated as room.
@@ -85,9 +84,12 @@ def mask(z):
     masked = p < .03*np.max(p, axis=1, keepdims=True)
     # Require a sustained decay over multiple frames. A single spectral
     # dip also occurs at the very beginning of a quiet overlapping pick.
-    late += decay*.08*struck*masked*(old > prev)*(prev > p)*(ahead < .5*p)
+    late += decay*.18*struck*masked*(old > prev)*(prev > p)*(ahead < .5*p)
     noise[near, :75] = 0
-    noise[near] *= .45
+    # A pick can hit at exactly the same instant as the musical attack.
+    # Keep emerging partials protected below, while attenuating the
+    # non-persistent upper burst rather than restoring it wholesale.
+    noise[near] *= np.where(burst[near], .72, .35).astype('f')
     loss = np.maximum(noise, late).astype('f')
     loss[rise] = 0
     # Smooth the shared mask over neighboring bins, preserving L/R phase.
