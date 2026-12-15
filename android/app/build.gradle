@@ -148,9 +148,11 @@ tasks.register("prepareStemModel", Exec) {
     def model = layout.buildDirectory.file("generated/stem-model/htdemucs.onnx")
     inputs.files(file("../../scripts/stems/android_graph.py"), file("../../scripts/stems/fast_graph.py"),
         file("../../scripts/stems/separate.py"))
-    outputs.file(model)
+    def beats = file("../song-fingerprint/models/beat-this/provenance.json")
+    inputs.file(beats)
+    outputs.files(model, layout.buildDirectory.file("generated/stem-model/beat.onnx"))
     environment "OPENBLAS_NUM_THREADS", "1"
-    commandLine stemPython.get(), file("../../scripts/stems/android_graph.py"), model.get().asFile
+    commandLine stemPython.get(), file("../../scripts/stems/android_graph.py"), model.get().asFile, beats
 }
 tasks.named("preBuild").configure { dependsOn("prepareStemModel") }
 

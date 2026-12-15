@@ -16,10 +16,15 @@ pub unsafe extern "C" fn stem_features(
         let pcm = std::slice::from_raw_parts(samples, len);
         let out = std::slice::from_raw_parts_mut(output, capacity);
         let mut pos = 0;
-        if pitch == 0 {
+        if pitch == 0 || pitch == 2 {
             let mut analyzer = beat_model::Analyzer::new();
             for chunk in pcm.chunks(16384) {
                 analyzer.push(chunk);
+            }
+            if pitch == 2 {
+                let mel = analyzer.finish_mels()?;
+                out.get_mut(..mel.len()).ok_or("capacity")?.copy_from_slice(&mel);
+                return Ok(mel.len());
             }
             for pair in analyzer.finish()? {
                 out.get_mut(pos..pos + 2).ok_or("capacity")?.copy_from_slice(&pair);

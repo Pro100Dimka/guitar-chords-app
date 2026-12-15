@@ -1,5 +1,6 @@
 """Mobile adapter. PCM and model frames never cross the React Native bridge."""
 import json
+import sys
 import ctypes as ct
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -82,7 +83,7 @@ def resample(x, source, target):
 
 def observe(lib, audio, pitch):
     x = np.clip(np.rint(audio*32768), -32768, 32767).astype('<i2')
-    width = 177 if pitch else 2
+    width = (2, 177, 128)[int(pitch)]
     data = np.empty((len(x)//150+256)*width, 'f')
     fn = lib.stem_features
     fn.argtypes = [ct.c_int, ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t]
@@ -91,6 +92,26 @@ def observe(lib, audio, pitch):
     if not size or size % width:
         raise ValueError('Invalid native feature output')
     return data[:size].reshape(-1, width)
+
+
+def beat_windows(features, block, predict, beat, downbeat):
+    # Identical padding and overlap priority to beat_model.rs.
+    count = len(features)
+    starts = list(range(-6, count-6, 1488))
+    if count > 1488:
+        starts[-1] = count-1494
+    logits = np.full((count, 2), -np.inf, 'f')
+    for start in reversed(starts):
+        a, b = max(start, 0), min(count, start+1500)
+        block.fill(0)
+        block[a-start:b-start] = features[a:b]
+        predict()
+        a, b = max(start+6, 0), min(count, start+1494)
+        logits[a:b, 0] = beat[a-start:b-start]
+        logits[a:b, 1] = downbeat[a-start:b-start]
+    if not np.isfinite(logits).all():
+        raise ValueError("Incomplete beat predictions")
+    return logits
 
 
 def recognize(folder, rate, model):
@@ -144,6 +165,15 @@ def recognize(folder, rate, model):
 
     def detect_beats():
         rhythm = mono(resample(original, rate, 16000))
+        if hasattr(sys, "getandroidapilevel"):
+            features = observe(lib, rhythm, 2)
+            try:
+                model.startBeats()
+                block = np.memmap(folder/'mel', 'f', 'r+').reshape(1500, 128)
+                outputs = [np.memmap(folder/p, 'f', 'r') for p in ('beats', 'downbeats')]
+                return rhythm, beat_windows(features, block, model.predictBeats, *outputs)
+            finally:
+                model.close()
         return rhythm, observe(lib, rhythm, False)
 
     beat_job = None

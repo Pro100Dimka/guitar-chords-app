@@ -115,7 +115,11 @@ impl Analyzer {
         self.base = discard_to;
     }
 
-    pub(crate) fn finish(mut self) -> Result<Vec<[f32; 2]>, &'static str> {
+    pub(crate) fn finish(self) -> Result<Vec<[f32; 2]>, &'static str> {
+        infer(&self.finish_mels()?)
+    }
+
+    pub(crate) fn finish_mels(mut self) -> Result<Vec<f32>, &'static str> {
         let tail = self.resampler.finish();
         self.received += tail.len();
         self.pcm.extend(tail);
@@ -123,7 +127,7 @@ impl Analyzer {
             return Err("RhythmTooShort");
         }
         self.extract(true);
-        infer(&self.features)
+        Ok(self.features)
     }
 }
 

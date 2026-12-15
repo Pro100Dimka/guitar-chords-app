@@ -71,6 +71,27 @@ class AndroidStems(context: Context, private val folder: File, private val check
         checkJob()
     }
 
+    fun startBeats() {
+        checkJob()
+        check(network == null && tensors.isEmpty())
+        val bytes = assets.open("beat.onnx").use { it.readBytes() }
+        network = OrtSession.SessionOptions().use {
+            it.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 3))
+            it.setInterOpNumThreads(1)
+            it.addConfigEntry("session.intra_op.allow_spinning", "0")
+            env.createSession(bytes, it)
+        }
+        tensor("mel", 1, 1500, 128)
+        tensor("beats", 1, 1500)
+        tensor("downbeats", 1, 1500)
+    }
+
+    fun predictBeats() {
+        checkJob()
+        checkNotNull(network).run(mapOf("spect" to tensors[0]),
+            mapOf("beat" to tensors[1], "downbeat" to tensors[2])).close()
+    }
+
     override fun close() {
         tensors.forEach { it.close() }
         tensors.clear()

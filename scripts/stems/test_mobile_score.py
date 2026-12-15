@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import ios_score
-from mobile_score import resample, tablature
+from mobile_score import beat_windows, resample, tablature
 
 
 class IOSAdapterTest(unittest.TestCase):
@@ -51,6 +51,21 @@ class IOSAdapterTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_beat_window_order_and_padding(self):
+        for count in [50, 1488, 1489, 2976, 2977, 15961]:
+            block = np.empty((1500, 128), 'f')
+            features = np.arange(count, dtype='f')[:, None]
+            beat, down = np.empty((2, 1500), 'f')
+            def predict():
+                beat[:] = block[:, 0]
+                down[:] = np.arange(1500)
+            output = beat_windows(features, block, predict, beat, down)
+            np.testing.assert_array_equal(output[:, 0], features[:, 0])
+            np.testing.assert_array_equal(output[:min(count, 1488), 1],
+                                          np.arange(min(count, 1488))+6)
+            if count > 1488:
+                self.assertEqual(output[-1, 1], 1493)
+
     def test_bandlimited_stereo(self):
         t = np.arange(44100)/44100
         stereo = np.stack([np.sin(2*np.pi*f*t) for f in (440, 11000)], axis=1).astype('f')
