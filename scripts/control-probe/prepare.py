@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -57,7 +58,7 @@ def prepare(root: Path, tool: Path, scratch: Path):
             config["properties"] = {"symbol-rendering-intent": "template"}
         (symbol / "Contents.json").write_text(json.dumps(config))
         entries.append((name, f'Label("{index} {name}", image: "{asset}")'))
-    entries.append(("Check", 'Label("5 Check", systemImage: ProbeCheck.icon)'))
+    entries.append(("Check", 'Label("5 Check", systemImage: SymbolStatus.icon)'))
     for index, (name, label) in enumerate(entries, 1):
         controls.append(f"""
 struct Probe{name}: ControlWidget {{
@@ -72,15 +73,18 @@ struct Probe{name}: ControlWidget {{
 }}
 """)
     bundle = "; ".join(f"Probe{name}()" for name, _ in entries) + "; RecognitionActivity()"
-    source.write_text(text.replace(original, bundle) + """
-private enum ProbeCheck {
+    generated = text.replace(original, bundle) + """
+private enum SymbolStatus {
   static var icon: String {
     guard let pick = UIImage(named: "PickStreaks", in: .main, compatibleWith: nil)
     else { return "exclamationmark.triangle" }
     return pick.isSymbolImage ? "checkmark.circle" : "xmark.circle"
   }
 }
-""" + "".join(controls))
+""" + "".join(controls)
+    types = re.findall(r"\b(?:enum|struct|class)\s+(\w+)", generated)
+    assert len(types) == len(set(types)), "Duplicate Swift type in probe"
+    source.write_text(generated)
 
 
 if __name__ == "__main__":
