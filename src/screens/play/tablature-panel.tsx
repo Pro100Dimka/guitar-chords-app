@@ -24,7 +24,6 @@ import React, {
 } from "react";
 import {
   ActivityIndicator,
-  Animated,
   VirtualizedList,
   type GestureResponderEvent,
   type ViewToken,
@@ -1069,9 +1068,7 @@ function StaffPlayhead({
   smooth,
   onPosition,
   cellWidth,
-  start,
   end,
-  tab,
   top,
   height,
   bar,
@@ -1086,9 +1083,7 @@ function StaffPlayhead({
   smooth: boolean;
   onPosition?: (x: number) => void;
   cellWidth: number;
-  start: number;
   end: number;
-  tab: Tablature;
   top: number;
   height: number;
   bar: number;
@@ -1098,10 +1093,10 @@ function StaffPlayhead({
   onRelease: () => void;
 }) {
   const { t } = useTranslation();
-  const readPlayback = smooth ? positionSource?.getPlaybackPosition : undefined;
+  const sounding = useContext(ActiveStaffColumn);
   const tick = useTablaturePosition({
     tick: initialTick,
-    positionSource: readPlayback ? undefined : positionSource
+    positionSource: smooth ? undefined : positionSource
   });
   const active = Math.max(0, columnAtTick(columns, tick));
   const current = columns[active];
@@ -1110,69 +1105,26 @@ function StaffPlayhead({
     next > current
       ? Math.max(0, Math.min(1, (tick - current) / (next - current)))
       : 0;
-  const x =
-    (active + 0.5 + progress * (active === columns.length - 1 ? 0.5 : 1)) *
-    cellWidth;
-  const xAtTime = useCallback(
-    (at: number) => {
-      const bounded = Math.max(start, Math.min(end, at));
-      if (bounded === end) return columns.length * cellWidth;
-      const row = barAt(tab, bounded);
-      const measure = barStart(tab, row);
-      const from = Math.max(start, measure);
-      const to = Math.min(end, barStart(tab, row + 1));
-      const left = columnAtTick(columns, from) * cellWidth;
-      const right =
-        (to === end ? columns.length : columnAtTick(columns, to)) * cellWidth;
-      return left + ((bounded - from) / (to - from)) * (right - left);
-    },
-    [tab, cellWidth, columns, end, start]
-  );
-  const [offset] = useState(
-    () => new Animated.Value(smooth ? xAtTime(tick) : x)
-  );
+  // Moving cursors and highlighting use the very same onset. Empty grid
+  // divisions inside a sustained note must not advance either of them.
+  const x = smooth
+    ? (sounding + 0.5) * cellWidth
+    : (active + 0.5 + progress * (active === columns.length - 1 ? 0.5 : 1)) *
+      cellWidth;
   useLayoutEffect(() => {
-    if (!readPlayback) {
-      const next = smooth ? xAtTime(tick) : x;
-      if (smooth) offset.setValue(next);
-      onPosition?.(next);
-      return;
-    }
-    let frame: number;
-    let previous = NaN;
-    const update = () => {
-      const next = xAtTime(readPlayback());
-      if (next !== previous) {
-        previous = next;
-        offset.setValue(next);
-        onPosition?.(next);
-      }
-      frame = requestAnimationFrame(update);
-    };
-    update();
-    return () => cancelAnimationFrame(frame);
-  }, [offset, onPosition, readPlayback, smooth, tick, x, xAtTime]);
+    onPosition?.(x);
+  }, [onPosition, x]);
   return (
     <>
-      <Animated.View
+      <View
         pointerEvents="none"
         testID={`tab-playhead-${bar}`}
-        style={[
-          styles.playhead,
-          { left: smooth ? -1 : x - 1, top, height },
-          smooth && { transform: [{ translateX: offset }] }
-        ]}
+        style={[styles.playhead, { left: x - 1, top, height }]}
       >
         <View style={styles.playheadCap} />
-      </Animated.View>
+      </View>
       {onGrab && (
-        <Animated.View
-          style={[
-            styles.playheadHandle,
-            { left: smooth ? -11 : x - 11, top: top - 14 },
-            smooth && { transform: [{ translateX: offset }] }
-          ]}
-        >
+        <View style={[styles.playheadHandle, { left: x - 11, top: top - 14 }]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("TabMoveCursor")}
@@ -1186,7 +1138,7 @@ function StaffPlayhead({
                 : undefined
             }
             onLongPress={(event) =>
-              onGrab(readPlayback?.() ?? tick, event.nativeEvent.pageY)
+              onGrab(smooth ? columns[sounding] : tick, event.nativeEvent.pageY)
             }
             onTouchMove={(event) =>
               onMove(event.nativeEvent.pageX, event.nativeEvent.pageY)
@@ -1194,7 +1146,7 @@ function StaffPlayhead({
             onPressOut={onRelease}
             style={StyleSheet.absoluteFill}
           />
-        </Animated.View>
+        </View>
       )}
     </>
   );
@@ -1204,6 +1156,8 @@ const ActiveStaffColumn = createContext(-1);
 const MovingStaffCursor = createContext(false);
 
 function StaffCursorScope({
+  events,
+  playback,
   tick,
   positionSource,
   columns,
@@ -1217,10 +1171,19 @@ function StaffCursorScope({
   start: number;
   end: number;
   children: React.ReactNode;
+  events: ReadonlySet<number>;
+  playback: boolean;
 }) {
-  const active = useTablaturePosition({ tick, positionSource }, (at) =>
-    at >= start && at < end ? columnAtTick(columns, at) : -1
+  const moving = useContext(MovingStaffCursor);
+  const onsets = useMemo(
+    () => [start, ...events].sort((a, b) => a - b),
+    [events, start]
   );
+  const active = useTablaturePosition({ tick, positionSource }, (at) => {
+    if (at < start || at >= end) return -1;
+    const position = moving || playback ? onsets[columnAtTick(onsets, at)] : at;
+    return columnAtTick(columns, position);
+  });
   return (
     <ActiveStaffColumn.Provider value={active}>
       {children}
@@ -2891,9 +2854,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
             smooth={smoothPlayback}
             onPosition={onPlayheadPosition}
             cellWidth={cellWidth}
-            start={start}
             end={staffEnd}
-            tab={tab}
             top={playheadTop}
             height={
               notation
@@ -2967,6 +2928,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
   );
   return (
     <StaffCursorScope
+      events={eventTimes}
+      playback={smoothPlayback}
       tick={initialTick}
       positionSource={positionSource}
       columns={columns}

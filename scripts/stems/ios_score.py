@@ -23,14 +23,17 @@ class Model:
         self.capacity = (ct.CFUNCTYPE(ct.c_int, ct.c_int)(functions['capacity'])
                          if 'capacity' in functions else None)
         self.buffers = []
+        self.inference = ""
 
     def start(self):
         import numpy as np
         from separate import N
         if not self.open(self.host):
             raise RuntimeError("HTDemucs initialization failed")
-        for name, count in [('input', 2*N), ('wave', 12*N), ('spectrum', 24*2049*340)]:
-            self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=(count,)))
+        if not self.reserveSlot():
+            for name, shape in [('input', (2, N)), ('wave', (1, 6, 2, N)),
+                                ('spectrum', (12, 2, 2049, 340))]:
+                self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=shape))
 
     def cleanupWorkers(self):
         return self.capacity(2) if self.capacity else 1
@@ -44,7 +47,7 @@ class Model:
     def reserveSlot(self):
         import numpy as np
         from separate import N
-        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (3, 6):
+        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (0, 3, 6):
             return False
         try:
             extra = [np.empty((2, N), 'f'), np.empty((1, 6, 2, N), 'f'),
@@ -75,6 +78,8 @@ class Model:
             raise InterruptedError()
 
     def progress(self, stage):
+        if stage.startswith("HTDemucs inference_ms="):
+            self.inference = stage
         if not self.update(self.host, -1):
             raise InterruptedError()
 
@@ -100,8 +105,9 @@ def analyze(folder, rate, host, functions):
             pass
 
     record("Starting Python adapter")
+    metrics = []
     try:
-        result = _analyze(folder, rate, host, functions)
+        result = _analyze(folder, rate, host, functions, metrics)
     except InterruptedError:
         record("Cancelled")
         raise
@@ -119,11 +125,11 @@ def analyze(folder, rate, host, functions):
                 break
         record("\n".join(lines))
         raise
-    record("Score generated")
+    record("\n".join(["Score generated", *metrics]))
     return result
 
 
-def _analyze(folder, rate, host, functions):
+def _analyze(folder, rate, host, functions, metrics=None):
     import ctypes as ct
     from types import SimpleNamespace
     global _renderer
@@ -140,6 +146,10 @@ def _analyze(folder, rate, host, functions):
         if name.startswith(('stem', 'guitars_'))
     })
     try:
-        return recognize(folder, rate, Model(folder, host, functions))
+        model = Model(folder, host, functions)
+        result = recognize(folder, rate, model)
+        if metrics is not None and model.inference:
+            metrics.append(model.inference)
+        return result
     finally:
         _renderer = None

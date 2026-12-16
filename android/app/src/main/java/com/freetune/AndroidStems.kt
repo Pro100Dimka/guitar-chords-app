@@ -7,10 +7,12 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SharedMemory
 import androidx.annotation.Keep
 import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.concurrent.CountDownLatch
@@ -21,6 +23,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
                    private val onProgress: (Double) -> Unit) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val tensors = mutableListOf<OnnxTensor>()
+    private val shared = mutableMapOf<String, ByteBuffer>()
     private var network: OrtSession? = null
     private val assets = context.assets
     private val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -69,12 +72,42 @@ class AndroidStems(context: Context, private val folder: File, private val check
 
     init { System.loadLibrary("freetune_song_fingerprint") }
 
-    private fun tensor(name: String, vararg shape: Long): OnnxTensor {
-        val bytes = shape.fold(4L) { a, b -> a * b }
-        val buffer = RandomAccessFile(File(folder, name), "rw").use { file ->
+    private external fun address(buffer: ByteBuffer): Long
+
+    // Older debug libraries have capacity() but no direct-buffer JNI bridge.
+    // Choose the file-backed path before allocating any shared tensors.
+    private val supportsSharedBuffers by lazy {
+        try { address(ByteBuffer.allocateDirect(1)) != 0L }
+        catch (_: UnsatisfiedLinkError) { false }
+    }
+
+    fun bufferAddress(name: String, bytes: Int): Long {
+        val buffer = shared[name] ?: return 0
+        require(buffer.capacity() == bytes)
+        return address(buffer).also { check(it != 0L) }
+    }
+
+    // The mapped buffer stays valid after closing the descriptor. Keep it
+    // alive until all Python workers have joined and ORT releases its tensors.
+    private fun mappedBuffer(name: String, bytes: Long): ByteBuffer {
+        if (Build.VERSION.SDK_INT >= 27 && android.os.Process.is64Bit() &&
+            bytes >= 1024 * 1024 && budget(1) != 0 && supportsSharedBuffers) {
+            try {
+                val buffer = SharedMemory.create(name, bytes.toInt()).use { it.mapReadWrite() }
+                shared[name] = buffer
+                return buffer
+            } catch (_: android.system.ErrnoException) {
+                // Fall back to the cache file on devices without enough shared memory.
+            }
+        }
+        return RandomAccessFile(File(folder, name), "rw").use { file ->
             file.setLength(bytes)
             file.channel.map(FileChannel.MapMode.READ_WRITE, 0, bytes)
         }
+    }
+
+    private fun tensor(name: String, vararg shape: Long): OnnxTensor {
+        val buffer = mappedBuffer(name, shape.fold(4L) { a, b -> a * b })
         return OnnxTensor.createTensor(env, buffer.order(ByteOrder.nativeOrder()).asFloatBuffer(), shape)
             .also { tensors.add(it) }
     }
@@ -105,6 +138,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
         tensor("input", 1, 2, 343980)
         tensor("wave", 1, 6, 2, 343980)
         tensor("spectrum", 12, 2, 2049, 340)
+        if (BuildConfig.DEBUG) android.util.Log.i("FreeTuneStems", "HTDemucs RAM buffers=${shared.size}/3")
     }
 
     fun progress(stage: String) {
@@ -138,6 +172,7 @@ class AndroidStems(context: Context, private val folder: File, private val check
             true
         } catch (e: java.io.IOException) {
             while (tensors.size > count) tensors.removeAt(tensors.lastIndex).close()
+            for (name in listOf("input", "wave", "spectrum")) shared.remove("$name$slot")
             false
         }
     }
@@ -177,6 +212,8 @@ class AndroidStems(context: Context, private val folder: File, private val check
     override fun close() {
         tensors.forEach { it.close() }
         tensors.clear()
+        if (Build.VERSION.SDK_INT >= 27) shared.values.forEach { SharedMemory.unmap(it) }
+        shared.clear()
         network?.close()
         network = null
     }

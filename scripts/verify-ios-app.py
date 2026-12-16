@@ -17,13 +17,15 @@ assert (control / control_info['CFBundleExecutable']).stat().st_size > 0
 for target in (app, control):
     assert b'RecognitionPick' in (target / 'Assets.car').read_bytes(), f'Missing pick symbol in {target.name}'
     actions = (target / 'Metadata.appintents' / 'extract.actionsdata').read_bytes()
+    assert b'RecognizeSongIntent' in actions and b'StopRecognitionIntent' in actions
     assert b'OpenRecognitionIntent' in actions, f'Missing recognition intent in {target.name}'
 for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
     assert control_info[key] == info[key]
 assert not info.get('CFBundleURLTypes')
-assert not info.get('NSSupportsLiveActivities')
-assert not info.get('UIBackgroundModes')
+assert info.get('NSSupportsLiveActivities') is True
+assert info.get('UIBackgroundModes') == ['audio']
 binary = (app / info['CFBundleExecutable']).read_bytes()
 assert b'SongRecognition' in binary
 assert b'recognizeMicrophone:rejecter:' in binary
+assert b'consumeResult:resolver:rejecter:' in binary
 assert b'consumeLaunchURL:rejecter:' in binary

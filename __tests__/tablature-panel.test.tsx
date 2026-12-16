@@ -2655,15 +2655,19 @@ test("clock updates within and between columns move the playhead without rebuild
   expect(rowStyle()).toBe(row);
 });
 
-test("the playback cursor covers equal distances in equal time around uneven notes", async () => {
+test("playback stays centered on each attack across uneven durations and empty beats", async () => {
   jest.useFakeTimers();
   let tick = 0;
   const moved = jest.fn();
   const positionSource = {
-    getSnapshot: () => 0,
+    getSnapshot: () => tick,
     getPlaybackPosition: () => tick,
-    subscribe: () => () => {}
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    }
   };
+  const listeners = new Set<() => void>();
   try {
     await act(async () => {
       screen = Renderer.create(
@@ -2686,18 +2690,22 @@ test("the playback cursor covers equal distances in equal time around uneven not
       );
     });
     const start = moved.mock.lastCall![0];
-    await act(async () => {
-      tick = 12;
-      jest.advanceTimersByTime(20);
-    });
-    const first = moved.mock.lastCall![0];
-    await act(async () => {
-      tick = 24;
-      jest.advanceTimersByTime(20);
-    });
-    const second = moved.mock.lastCall![0];
-    expect(first).toBeGreaterThan(start);
-    expect(second - first).toBeCloseTo(first - start);
+    const at = async (position: number) => {
+      await act(async () => {
+        tick = position;
+        listeners.forEach((listener) => listener());
+        jest.advanceTimersByTime(20);
+      });
+      return moved.mock.lastCall![0];
+    };
+    expect(start).toBeGreaterThan(0);
+    expect(await at(5.9)).toBeCloseTo(start);
+    const second = await at(6);
+    expect(second).toBeCloseTo(3 * start);
+    expect(await at(24)).toBeCloseTo(second);
+    expect(await at(53.99)).toBeCloseTo(second);
+    expect(await at(54)).toBeGreaterThan(second);
+    expect(await at(0)).toBeCloseTo(start);
   } finally {
     await act(async () => screen?.unmount());
     screen = undefined;

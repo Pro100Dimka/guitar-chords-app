@@ -47,8 +47,11 @@ class IOSAdapterTest(unittest.TestCase):
 
         def recognize(folder, rate, model):
             self.assertEqual(ios_score.renderer().stems_stride(), 257985)
+            capacity = model.capacity
+            model.capacity = lambda _: 0
             model.start()
             try:
+                model.capacity = capacity
                 np.memmap(folder/"input", "f", "r+")[0] = .5
                 model.predict()
                 self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
@@ -68,6 +71,16 @@ class IOSAdapterTest(unittest.TestCase):
                 model.predictSlot(1)
                 self.assertEqual(model.slotBuffers(1)[1][0].flat[0], .75)
                 self.assertEqual(np.memmap(folder/"wave", "f", "r")[0], .5)
+            finally:
+                model.close()
+            model.start()
+            try:
+                source, (wave, spectrum) = model.slotBuffers(0)
+                self.assertNotIsInstance(source, np.memmap)
+                source.flat[0] = .125
+                model.predict()
+                self.assertEqual(wave.flat[0], .125)
+                self.assertEqual(spectrum.flat[0], .25)
                 model.completed(1, 3)
                 model.completed(3, 3)
             finally:
@@ -78,10 +91,112 @@ class IOSAdapterTest(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 ios_score.analyze(Path(tmp), 44100, 1, addresses)
         self.assertIsNone(ios_score.renderer())
-        self.assertEqual(calls, [50, 100, "released"])
+        self.assertEqual(calls, ["released", 50, 100, "released"])
+
+
+class PitchSchedulingTest(unittest.TestCase):
+    def test_parallel_tracks_preserve_order_and_inputs(self):
+        from threading import Event
+        from mobile_score import _pitch_frames
+        ready = Event()
+        tracks = [np.full(16, n, 'f') for n in range(2)]
+
+        def predict(lib, audio, pitch):
+            self.assertTrue(pitch)
+            if audio is tracks[0]:
+                self.assertTrue(ready.wait(3))
+            else:
+                ready.set()
+            return audio.copy()
+
+        with patch('mobile_score.observe', predict):
+            actual = list(_pitch_frames(None, tracks, True))
+        np.testing.assert_array_equal(actual, tracks)
+
+    def test_single_or_constrained_tracks_stay_serial(self):
+        from mobile_score import _pitch_frames
+        with patch('mobile_score.ThreadPoolExecutor') as pool, patch(
+                'mobile_score.observe', side_effect=lambda lib, x, pitch: x):
+            self.assertEqual(list(_pitch_frames(None, [1], True)), [1])
+            self.assertEqual(list(_pitch_frames(None, [1, 2], False)), [1, 2])
+            pool.assert_not_called()
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_shared_tensor_and_file_fallback(self):
+        import sys
+        from unittest.mock import Mock
+        from mobile_score import _tensor
+
+        model = Mock()
+        data = np.zeros(8, 'f')
+        with patch.object(sys, 'getandroidapilevel', create=True), tempfile.TemporaryDirectory() as tmp:
+            model.bufferAddress.return_value = data.ctypes.data
+            shared = _tensor(Path(tmp), model, 'input2', 2, 4)
+            model.bufferAddress.assert_called_once_with('input2', 32)
+            shared[1, 2] = 3
+            self.assertEqual(data[6], 3)
+            data.tofile(Path(tmp)/'input')
+            model.bufferAddress.return_value = 0
+            np.testing.assert_array_equal(_tensor(Path(tmp), model, 'input', 2, 4), shared)
+
+    def test_network_time_merges_overlaps_but_excludes_idle_gaps(self):
+        from mobile_score import _inference_ms
+        self.assertEqual(_inference_ms([(10, 12), (2, 6), (1, 4), (3, 5)]), 7000)
+        self.assertEqual(_inference_ms([]), 0)
+
+    def test_rhythm_overlap_respects_capacity_and_host_session(self):
+        import sys
+        from threading import Event
+        from unittest.mock import Mock
+        from mobile_score import recognize
+
+        for android, capacity, windows in ((True, True, 6), (False, True, 3),
+                                            (True, False, 6), (False, True, 2)):
+            with self.subTest(android=android, capacity=capacity, windows=windows), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                np.ones((6*windows+2, 2), 'f').tofile(folder/'mix.f32')
+                np.zeros(16, 'f').tofile(folder/'input')
+                for name, count in [('mel', 1500*128), ('beats', 1500), ('downbeats', 1500)]:
+                    np.zeros(count, 'f').tofile(folder/name)
+                model, lib = Mock(), Mock()
+                model.cleanupWorkers.return_value = 3
+                model.bufferAddress.return_value = 0
+                model.parallelWindows.return_value = 1
+                model.reserveSlot.return_value = False
+                model.slotBuffers.return_value = np.empty((2, 8), 'f'), (None, None)
+                model.canContinueParallel.return_value = capacity
+                lib.stems_stride.return_value = 6
+                prepared = Event()
+                events = []
+
+                def observe(renderer, audio, mode):
+                    events.append(('features', mode))
+                    prepared.set()
+                    return np.zeros((10, 128 if android else 2), 'f')
+
+                def render(x, target, blocks, **kwargs):
+                    for i, _ in blocks(x, 6):
+                        if capacity and windows >= 3 and i == 6*(windows - windows//3):
+                            self.assertTrue(prepared.wait(3))
+
+                model.close.side_effect = lambda: events.append('close')
+                model.startBeats.side_effect = lambda: events.append('beats')
+                platform = (patch.object(sys, 'getandroidapilevel', create=True) if android
+                            else patch.object(sys, 'platform', 'ios'))
+                with platform, patch('mobile_score.N', 8), patch('mobile_score.library', return_value=lib), patch(
+                        'mobile_score._outputs', return_value=(None, None)), patch('mobile_score.add_spectrum'), patch(
+                        'mobile_score.export', render), patch('mobile_score.observe', observe):
+                    with self.assertRaisesRegex(ValueError, 'No guitar detected'):
+                        recognize(folder, 44100, model)
+                expected = [('features', 2 if android else False), 'close']
+                if not capacity or windows < 3:
+                    expected.reverse()
+                if android:
+                    expected.extend(['beats', 'close'])
+                    model.predictBeats.assert_called_once()
+                self.assertEqual(events, expected)
+
     def test_decode_prefix_publishes_only_complete_stereo_windows(self):
         from mobile_score import _decode_prefix
         from unittest.mock import Mock
@@ -178,6 +293,29 @@ class AndroidScoreTest(unittest.TestCase):
         self.assertEqual([i for i, _ in actual], list(range(0, 43, 6)))
         for i, y in actual:
             np.testing.assert_array_equal(y, x[i:i+8].T)
+
+    def test_cancel_waits_for_inflight_tensor_before_unmapping(self):
+        from threading import Event
+        from mobile_score import _predictions
+        sources = [np.empty((2, 8), 'f') for _ in range(2)]
+        started, release, finished = Event(), Event(), Event()
+
+        class Model:
+            def predictSlot(self, slot):
+                if slot == 1:
+                    started.set()
+                    if release.wait(2):
+                        finished.set()
+
+        with patch("mobile_score.N", 8):
+            windows = _predictions(np.zeros((14, 2), 'f'), 6, Model(), sources, [None, None], 2)
+            try:
+                self.assertEqual(next(windows)[0], 0)
+                self.assertTrue(started.wait(2))
+            finally:
+                release.set()
+                windows.close()
+            self.assertTrue(finished.is_set())
 
     def test_inference_failure_drains_other_slots_before_release(self):
         from threading import Event

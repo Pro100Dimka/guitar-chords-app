@@ -37,8 +37,8 @@ import kotlin.math.roundToInt
  * Audio stays on the device: microphone capture is bounded to 20 seconds; fingerprints use up to 12 seconds.
  * Only the Shazam signature is sent over HTTPS. No audio files or DB rows are created.
  */
-class SongRecognitionModule(private val context: ReactApplicationContext) :
-    ReactContextBaseJavaModule(context) {
+class SongRecognitionModule(private val context: android.content.Context) :
+    ReactContextBaseJavaModule(context as? ReactApplicationContext) {
     private val worker = Executors.newSingleThreadExecutor()
     private val captureWorker = Executors.newSingleThreadExecutor()
     private val session = RecognitionSession()
@@ -54,6 +54,11 @@ class SongRecognitionModule(private val context: ReactApplicationContext) :
     override fun getName() = "SongRecognition"
 
     @ReactMethod
+    fun consumeResult(requestId: String, promise: Promise) {
+        promise.resolve(TileMatch.take(requestId))
+    }
+
+    @ReactMethod
     fun recognizeMicrophone(promise: Promise) = start(promise) { captureMicrophone() }
 
     @ReactMethod
@@ -61,7 +66,7 @@ class SongRecognitionModule(private val context: ReactApplicationContext) :
         if (Build.VERSION.SDK_INT < 29) throw IllegalStateException("PlaybackCaptureUnavailable")
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             throw SecurityException("MicrophonePermissionDenied")
-        val capture = PlaybackAudioCapture(context) {
+        val capture = PlaybackAudioCapture(context as ReactApplicationContext) {
             try { recorder?.stop() } catch (_: Exception) {}
             connection?.disconnect()
         }
@@ -94,7 +99,7 @@ class SongRecognitionModule(private val context: ReactApplicationContext) :
     @ReactMethod
     fun requestQuickSettingsTile(promise: Promise) {
         if (Build.VERSION.SDK_INT < 33) { promise.resolve(false); return }
-        val activity = context.currentActivity
+        val activity = (context as? ReactApplicationContext)?.currentActivity
         if (activity == null) { promise.reject("PlaybackCaptureUnavailable", "Activity unavailable"); return }
         activity.runOnUiThread {
             try {

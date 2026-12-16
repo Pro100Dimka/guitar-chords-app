@@ -22,6 +22,8 @@ module.exports = {
     blockList: [
       ...[defaultConfig.resolver.blockList].flat().filter(Boolean),
       /[/\\]\.local-signing(?:[/\\]|$)/,
+      /[/\\]node_modules[/\\]\.cache(?:[/\\]|$)/,
+      /[/\\]android[/\\]\.gradle(?:[/\\]|$)/,
       /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
     ],
     sourceExts: [...defaultConfig.resolver.sourceExts, "ts", "tsx"] // добавляем ts и tsx

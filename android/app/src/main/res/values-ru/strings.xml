@@ -2,4 +2,8 @@
     <string name="recognition_tile">Найти аккорды песни</string>
     <string name="recognition_playback_active">Слушаем звук с этого телефона</string>
     <string name="recognition_stop">Остановить</string>
+    <string name="recognition_listening">Слушаю…</string>
+    <string name="recognition_no_match">Песня не найдена</string>
+    <string name="recognition_permission">Разрешите доступ к микрофону в настройках</string>
+    <string name="recognition_error">Не удалось распознать песню</string>
 </resources>

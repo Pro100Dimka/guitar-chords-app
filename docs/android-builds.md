@@ -11,6 +11,19 @@ when both installers are required. Without `-TestSigning`, configure the existin
 `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
 `RELEASE_KEY_PASSWORD` environment variables. Never commit signing credentials.
 
+For the recovered Google Play upload key, run this from the repository root
+in the PowerShell session used for signing. Gradle resolves relative paths
+from `android/app`, so pass an absolute path.
+
+```powershell
+$env:RELEASE_STORE_FILE = (Resolve-Path -LiteralPath '.local-signing/freetune-upload.p12' -ErrorAction Stop).Path
+$env:RELEASE_KEY_ALIAS = 'freetune-upload'
+```
+
+Keep both passwords private. The local recovery instructions are in
+`.local-signing/README.md`. The Windows DPAPI backup requires the original
+Windows user profile.
+
 The command retains release lint, R8 and resource shrinking. It checks the
 application ID, signature, 16 KB ZIP alignment and the 40,000,000-byte APK limit.
 It does not replace the separate regression suite, native algorithm checks or

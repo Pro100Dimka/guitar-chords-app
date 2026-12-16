@@ -639,7 +639,9 @@ export default function RecognizeSong() {
                 <Text style={styles.hint}>
                   {t(
                     Platform.OS === "ios"
-                      ? "AddSongControlCenterHint"
+                      ? Number.parseInt(String(Platform.Version), 10) >= 18
+                        ? "AddSongControlCenterHint"
+                        : "AddSongPlaybackIOSHint"
                       : "AddSongQuickTileHint"
                   )}
                 </Text>
