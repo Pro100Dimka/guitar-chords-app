@@ -47,10 +47,7 @@ import {
   localChordDraft,
   recognizeMatchedLocalSong
 } from "../../components/local-song-chords";
-import {
-  analyzeDevOnlineSong,
-  devOnlineSongEndpoint
-} from "../../components/song-autofill/dev-online-song";
+import { analyzeArchiveRecording } from "../../components/song-autofill/archive-recording";
 
 export default function RecognizeSong() {
   const insets = useSafeAreaInsets();
@@ -221,20 +218,8 @@ export default function RecognizeSong() {
             abort.signal
           );
           if (request !== generation.current) return;
-          const onlineEndpoint = local
-            ? undefined
-            : await devOnlineSongEndpoint(abort.signal);
-          if (request !== generation.current) return;
           const analysisTask =
-            local ??
-            (onlineEndpoint &&
-              analyzeDevOnlineSong(
-                onlineEndpoint,
-                result,
-                () => setPhase("analyzing"),
-                abort.signal
-              ));
-          if (!analysisTask) throw new Error("MusicSongUnavailable");
+            local ?? analyzeArchiveRecording(result, setPhase, abort.signal);
           const [analysis, cover] = await Promise.all([
             analysisTask,
             readRemoteSongCover(result.cover ?? "", abort.signal).catch(
@@ -242,6 +227,7 @@ export default function RecognizeSong() {
             )
           ]);
           if (request !== generation.current) return;
+          if (!analysis) throw new Error("MusicSongUnavailable");
           if (
             !analysis.segments.some((segment) => segment.chord !== "N") &&
             !analysis.lyricWords?.length &&
@@ -265,6 +251,7 @@ export default function RecognizeSong() {
                 outro: t("SongSectionOutro")
               }
             ),
+            contentSource: analysis.contentSource,
             cover
           };
           draftReady.current = true;

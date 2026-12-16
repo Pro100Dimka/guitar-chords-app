@@ -17,10 +17,7 @@ import * as localChords from "../src/components/local-song-chords";
 import { db } from "../src/components/database";
 import checkMicPermission from "../src/components/permissions";
 import { usePreferences } from "../src/components/preferences";
-import {
-  analyzeDevOnlineSong,
-  devOnlineSongEndpoint
-} from "../src/components/song-autofill/dev-online-song";
+import { analyzeArchiveRecording } from "../src/components/song-autofill/archive-recording";
 import {
   lookupSongContent,
   lookupSongTempo
@@ -42,9 +39,8 @@ jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
 jest.mock("../src/components/permissions", () => jest.fn());
-jest.mock("../src/components/song-autofill/dev-online-song", () => ({
-  analyzeDevOnlineSong: jest.fn(),
-  devOnlineSongEndpoint: jest.fn()
+jest.mock("../src/components/song-autofill/archive-recording", () => ({
+  analyzeArchiveRecording: jest.fn()
 }));
 jest.mock("../src/components/song-autofill/lyrics", () => ({
   ...jest.requireActual("../src/components/song-autofill/lyrics"),
@@ -261,7 +257,7 @@ beforeEach(() => {
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);
   jest.mocked(checkMicPermission).mockResolvedValue(true);
-  jest.mocked(devOnlineSongEndpoint).mockResolvedValue(undefined);
+  jest.mocked(analyzeArchiveRecording).mockResolvedValue(null);
   jest.mocked(lookupSongTempo).mockResolvedValue(undefined);
   jest.mocked(lookupSongContent).mockResolvedValue([pickedChart]);
   NativeModules.SongRecognition = {
@@ -315,7 +311,7 @@ test("a local analysis failure offers retry without switching to a published cha
   ).toBe(47);
   await act(async () => fail(new Error("AudioDecodeFailed")));
   expect(lookupSongContent).not.toHaveBeenCalled();
-  expect(devOnlineSongEndpoint).not.toHaveBeenCalled();
+  expect(analyzeArchiveRecording).not.toHaveBeenCalled();
   expect(JSON.stringify(screen!.toJSON())).toContain("AddSongRetryChords");
   expect(mockNavigation.replace).not.toHaveBeenCalled();
 });
@@ -324,13 +320,11 @@ test.each(["mic", "auto"] as const)(
   "recognition in %s mode opens the analyzed recording without a chart lookup",
   async (mode) => {
     mockParams = { mode, autoStart: true, requestId: "online-audio" };
-    const endpoint = "http://localhost:8081/__freetune_chords/online-audio";
     const tablature = {
       ...emptyTablature(92),
       notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
     };
-    jest.mocked(devOnlineSongEndpoint).mockResolvedValue(endpoint);
-    jest.mocked(analyzeDevOnlineSong).mockResolvedValueOnce({
+    jest.mocked(analyzeArchiveRecording).mockResolvedValueOnce({
       title: "Track",
       artist: "Artist",
       duration: 4,
@@ -341,8 +335,7 @@ test.each(["mic", "auto"] as const)(
     await act(async () => {
       screen = Renderer.create(<RecognizeSong />);
     });
-    expect(analyzeDevOnlineSong).toHaveBeenCalledWith(
-      endpoint,
+    expect(analyzeArchiveRecording).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Track", artist: "Artist" }),
       expect.any(Function),
       expect.any(AbortSignal)
@@ -425,16 +418,14 @@ test("recognition carries an automatically found guitar score through the editor
       url: "https://gtptabs.com/tabs/1/artist/track.html"
     }
   };
-  jest
-    .spyOn(localChords, "recognizeMatchedLocalSong")
-    .mockResolvedValueOnce({
-      title: "Track",
-      artist: "Artist",
-      tempo: 92,
-      duration: 4,
-      segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
-      tablature
-    });
+  jest.spyOn(localChords, "recognizeMatchedLocalSong").mockResolvedValueOnce({
+    title: "Track",
+    artist: "Artist",
+    tempo: 92,
+    duration: 4,
+    segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
+    tablature
+  });
   mockParams = { mode: "auto", autoStart: true, requestId: "local" };
   await act(async () => {
     screen = Renderer.create(<RecognizeSong />);
@@ -477,15 +468,13 @@ test.each([NaN, 201, 137])(
       source: "Shazam",
       tempo
     });
-    jest
-      .spyOn(localChords, "recognizeMatchedLocalSong")
-      .mockResolvedValueOnce({
-        title: "Track",
-        artist: "Artist",
-        tempo: 96,
-        duration: 4,
-        segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }]
-      });
+    jest.spyOn(localChords, "recognizeMatchedLocalSong").mockResolvedValueOnce({
+      title: "Track",
+      artist: "Artist",
+      tempo: 96,
+      duration: 4,
+      segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }]
+    });
     mockParams = { mode: "auto", autoStart: true, requestId: "tempo" };
     await act(async () => {
       screen = Renderer.create(<RecognizeSong />);

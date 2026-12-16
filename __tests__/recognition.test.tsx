@@ -31,6 +31,9 @@ jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
   setKeepAwake: jest.fn()
 }));
 import * as localChords from "../src/components/local-song-chords";
+jest.mock("../src/components/song-autofill/archive-recording", () => ({
+  analyzeArchiveRecording: jest.fn().mockResolvedValue(null)
+}));
 import RecognizeSong from "../src/screens/recognize-song";
 
 jest.mock("../src/components/permissions", () => jest.fn());
