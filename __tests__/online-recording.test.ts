@@ -292,6 +292,8 @@ test.each([
   { title: "Track live" },
   { id: "../track" },
   { license: "CC BY-NC" },
+  { license: "All rights reserved" },
+  { license_url: "https://example.org/custom" },
   { permalink: "//other.host" }
 ])("Audius rejects unsafe or mismatched result %#", async (change) => {
   audius([{ ...track, ...change }]);
@@ -349,6 +351,27 @@ const liveAnalysis = () =>
     phase,
     new AbortController().signal
   );
+test("release never contacts web players when licensed sources miss", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "__DEV__")!;
+  Object.defineProperty(globalThis, "__DEV__", { ...descriptor, value: false });
+  try {
+    livePage(liveTrack);
+    expect(await liveAnalysis()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(FileSystem.fetchManaged).not.toHaveBeenCalled();
+    expect(recognizeLocalSong).not.toHaveBeenCalled();
+    jest.mocked(fetch).mockReset();
+    jest.mocked(recognizeLocalSong).mockResolvedValue(result);
+    jest.mocked(FileSystem.fetchManaged).mockReturnValue({
+      cancel: jest.fn(),
+      result: Promise.resolve({ status: 200, getHeader: () => "audio/mpeg" })
+    } as unknown as ReturnType<typeof FileSystem.fetchManaged>);
+    serve();
+    expect((await analyze())?.contentSource?.name).toBe("Internet Archive");
+  } finally {
+    Object.defineProperty(globalThis, "__DEV__", descriptor);
+  }
+});
 test("LiveMuz uses the full matched song with the local analyzer and cleans up", async () => {
   livePage(
     { ...liveTrack, duration: "64", url: "/getlk/preview.mp3" },

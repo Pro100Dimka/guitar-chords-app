@@ -1,3 +1,4 @@
+/* global __DEV__ */
 import type { RecognizedSong } from "./recognition";
 import { DomUtils, Parser, parseDocument } from "htmlparser2";
 import { transliteration } from "./transliteration";
@@ -212,7 +213,7 @@ async function findAudiusRecording(song: RecognizedSong, signal: AbortSignal) {
       !t.is_delete &&
       record(t.access) &&
       t.access.download === true &&
-      (t.license === null || t.license === "All rights reserved") &&
+      t.license === null &&
       !t.license_url &&
       typeof t.duration === "number" &&
       sameDuration(t.duration, song.duration)
@@ -392,6 +393,8 @@ export async function findOnlineRecording(
   const audius = await findAudiusRecording(song, signal).catch(() => undefined);
   if (signal.aborted) throw new Error("Cancelled");
   if (audius) return audius;
+  // A public web player alone does not authorize a third-party download.
+  if (!__DEV__) return;
   const live = await findLiveMuzRecording(song, signal).catch(() => undefined);
   if (signal.aborted) throw new Error("Cancelled");
   if (live) return live;
