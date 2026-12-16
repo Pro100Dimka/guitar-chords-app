@@ -230,7 +230,8 @@ export function prepareLiveBrush(
   );
 }
 
-export const preparedGuitarWave = (key: string) => previews.get(key);
+export const preparedGuitarWave = (key: string) =>
+  previews.get(key) ?? brushPreviews.get(key);
 const warming = new Map<
   string,
   {

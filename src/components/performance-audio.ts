@@ -6,6 +6,7 @@ import {
   waitForGuitarTouch
 } from "./guitar-preparation";
 
+const decodedBrushes = new Map<string, string>();
 const preparingStrokes = new Map<
   string,
   {
@@ -66,6 +67,7 @@ export interface PerformanceEvent {
 const native = NativeModules.PerformanceAudio;
 const emitter = new NativeEventEmitter(native);
 export const performanceAudio = {
+  preparedBrush: (key: string) => decodedBrushes.get(key),
   sampleRate: native.sampleRate,
   hasMetronomeVoice: native.hasMetronomeVoice === true,
   start: (songId: number): Promise<string> => native.startTake(String(songId)),
@@ -107,11 +109,15 @@ export const performanceAudio = {
     const promise = unpackStroke(wave, active, () =>
       [...urgent].some((consumer) => !consumer?.aborted)
     )
-      .then((decoded) =>
-        decoded && active()
-          ? (native.prepareFingering(key, decoded) as Promise<boolean>)
-          : false
-      )
+      .then((decoded) => {
+        if (!decoded || !active()) return false;
+        if (key.startsWith("live-brush:")) {
+          decodedBrushes.set(key, decoded);
+          if (decodedBrushes.size > 8)
+            decodedBrushes.delete(decodedBrushes.keys().next().value!);
+        }
+        return native.prepareFingering(key, decoded) as Promise<boolean>;
+      })
       .finally(() => {
         if (preparingStrokes.get(key)?.consumers === consumers)
           preparingStrokes.delete(key);

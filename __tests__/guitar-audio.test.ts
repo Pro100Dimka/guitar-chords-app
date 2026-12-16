@@ -1,7 +1,27 @@
 import { toByteArray } from "base64-js";
+import { audioAssetBase64 } from "../src/components/audio-asset-codec";
+import { sustainWave } from "../src/components/guitar-sustain";
 import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar } from "../src/components/guitar-audio";
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
+
+test("revoicing keeps the elapsed time and ends with the original PCM samples", () => {
+  for (const source of [
+    audioAssetBase64(require("../assets/guitar-live-strokes/C.json").up),
+    prepareGuitar([48], 440, 1)
+  ]) {
+    const bytes = toByteArray(source);
+    const rate = new DataView(bytes.buffer).getUint32(24, true);
+    const remaining = toByteArray(sustainWave(source, 735)!);
+    const view = new DataView(remaining.buffer);
+    expect(view.getUint32(4, true)).toBe(remaining.length - 8);
+    expect(view.getUint32(40, true)).toBe(remaining.length - 44);
+    expect(view.getInt16(44, true)).toBe(0);
+    expect((bytes.length - remaining.length) / (2 * rate)).toBeCloseTo(0.735, 3);
+    expect(remaining.slice(-128)).toEqual(bytes.slice(-128));
+    expect(sustainWave(source, 4000)).toBeUndefined();
+  }
+});
 
 const renderedNote = (patch: Partial<TabNote>) => {
   const note: TabNote = { string: 1, fret: 0, tick: 0, duration: 24, ...patch };
