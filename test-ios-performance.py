@@ -662,16 +662,31 @@ do {
     precondition(abs(first.attackTimes[0] - 0.084) < 0.00001 && abs(first.attackTimes[1] - 0.090) < 0.00001)
     precondition(!first.isPlaying && player.guitarStrings.isEmpty)
 }
+// A sustained note and a later attack can both exceed the old 250 ms window.
+do {
+    let (player, first, _) = fresh()
+    player.scheduleScoreNotes(1, elapsedMs: 200, notes: [
+        score("first", 2, 600, 620), score("first", 2, 200, 490)
+    ])
+    player.control.advance(0.27)
+    precondition(first.isPlaying && first.plays == 1)
+    player.control.advance(0.08)
+    precondition(!first.isPlaying)
+    player.control.advance(0.06)
+    precondition(first.isPlaying && first.plays == 2)
+    player.control.advance(0.09)
+    precondition(!first.isPlaying)
+}
 // Refuse expired notes, invalid voices and unbounded scheduling requests.
 do {
     let (player, first, second) = fresh()
     player.scheduleScoreNotes(1, elapsedMs: 200, notes: [
         score("first", 0, 80, 180), score("first", -1, 210, 225),
-        score("first", 2, 600, 620), score("first", 2, 200, 490),
+        score("first", 2, 4301, 4321), score("first", 2, 200, 60201),
         score("missing", 0, 210, 220), score("first", 2, .nan, 215),
         score("second", 5, 180, 220)
     ])
-    player.control.advance(0.50)
+    player.control.advance(4.20)
     precondition(first.plays == 0 && second.plays == 1 && !second.isPlaying)
 }
 // Each physical string remains independent.

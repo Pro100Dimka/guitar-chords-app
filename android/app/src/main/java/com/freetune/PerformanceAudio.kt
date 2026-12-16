@@ -644,7 +644,8 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             if (Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return@post
             val vibrator = guitarVibrator ?: return@post
             if (!vibrator.hasVibrator()) return@post
-            val needsPulse = Build.VERSION.SDK_INT >= 30 && !vibrator.hasAmplitudeControl() &&
+            val amplitudeControl = Build.VERSION.SDK_INT >= 26 && vibrator.hasAmplitudeControl()
+            val needsPulse = Build.VERSION.SDK_INT >= 30 && !amplitudeControl &&
                 vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_TICK) != Vibrator.VIBRATION_EFFECT_SUPPORT_YES
             val effect = if (Build.VERSION.SDK_INT >= 34) {
                 if (index < 3) HapticFeedbackConstants.SEGMENT_TICK
@@ -656,10 +657,9 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             val now = SystemClock.uptimeMillis()
             // The meter takes priority over a nearby pluck. A following manual
             // impact still observes the motor recovery interval.
-            val minimumSpacing = if (!vibrator.hasAmplitudeControl()) 88L else 50L
+            val minimumSpacing = if (amplitudeControl) 50L else 88L
             if (now - attack >= 40L || (!metronome && now - lastGuitarImpact < minimumSpacing)) return@post
             lastGuitarImpact = now
-            val amplitudeControl = Build.VERSION.SDK_INT >= 26 && vibrator.hasAmplitudeControl()
             if (!needsPulse && !amplitudeControl && intensity >= 0.95f && view.performHapticFeedback(effect)) return@post
             val duration = if (amplitudeControl) {
                 if (index < 3) 18L else 12L
