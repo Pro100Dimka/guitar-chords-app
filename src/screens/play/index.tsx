@@ -125,6 +125,24 @@ type StrokeSound = {
   mixedReady?: Promise<boolean>;
 };
 const strokeOverlapMs = 48;
+// Both native mixers use 0–5 for plucks and 6 for the metronome.
+// A sweep must survive the first plucks of the following gesture.
+const nextBrushVoice = (current?: number) => (current === 7 ? 8 : 7);
+
+function releaseBrush(
+  releases: Map<number, ReturnType<typeof setTimeout>>,
+  index: number,
+  take: GuitarTake | null
+) {
+  clearTimeout(releases.get(index));
+  const timer = setTimeout(() => {
+    if (releases.get(index) !== timer) return;
+    releases.delete(index);
+    performanceAudio.stopGuitarString(index);
+    take?.release(index);
+  }, strokeOverlapMs);
+  releases.set(index, timer);
+}
 
 function loadRecordedStroke(
   chord: string,
@@ -1076,10 +1094,19 @@ export default function PlayGuitar() {
         if (!valid()) return;
         if (!ready) return silence();
         voice.pitch = pitch;
-        if (direction && soundingStroke.current?.anchor === index)
-          soundingStroke.current.voicing = pitch;
-        performanceAudio.dynamicGuitarString(tailKey, index, volume, 0);
-        guitarTake.current?.pluck(index, tail, undefined, volume);
+        const next = direction ? nextBrushVoice(index) : index;
+        if (direction) {
+          const releases = releasingStrokes.current;
+          clearTimeout(releases.get(next));
+          releases.delete(next);
+          ringing.current.delete(index);
+          ringing.current.set(next, voice);
+          soundingStroke.current = { anchor: next, voicing: pitch };
+        }
+        performanceAudio.dynamicGuitarString(tailKey, next, volume, 0);
+        guitarTake.current?.pluck(next, tail, undefined, volume);
+        if (direction)
+          releaseBrush(releasingStrokes.current, index, guitarTake.current);
       };
       void changePitch().catch(silence);
     }
@@ -1448,26 +1475,13 @@ export default function PlayGuitar() {
       const reuseVoice = (index: number) => {
         clearTimeout(releases.get(index));
         releases.delete(index);
-        if (soundingStroke.current?.anchor === index)
-          soundingStroke.current = null;
       };
       const releaseStroke = (anchor: number) => {
         ringing.current.delete(anchor);
-        const take = guitarTake.current;
-        const timer = setTimeout(() => {
-          if (releases.get(anchor) !== timer) return;
-          releases.delete(anchor);
-          performanceAudio.stopGuitarString(anchor);
-          take?.release(anchor);
-        }, strokeOverlapMs);
-        releases.set(anchor, timer);
+        releaseBrush(releases, anchor, guitarTake.current);
       };
       if (sample) {
-        // Start the pick on a different voice so the previous chord can ring
-        // under the attack, including when the same sweep starts on the same string.
-        const anchor = (
-          attacks.find(({ index }) => index !== sounding?.anchor) ?? attacks[0]
-        ).index;
+        const anchor = nextBrushVoice(sounding?.anchor);
         const take = guitarTake.current;
         const strength =
           attacks.reduce((total, hit) => total + hit.strength, 0) /
@@ -1499,11 +1513,9 @@ export default function PlayGuitar() {
           direction: sample.key.endsWith(":up") ? "up" : "down",
           strings: partial ? attacks.map((a) => a.index) : undefined
         });
-        if (sounding && sounding.anchor !== anchor)
-          releaseStroke(sounding.anchor);
+        if (sounding) releaseStroke(sounding.anchor);
         for (const { index } of attacks) {
           lastSounded.current[index] = sequence;
-          if (index === anchor || releases.has(index)) continue;
           ringing.current.delete(index);
           performanceAudio.stopGuitarString(index);
           take?.release(index);
@@ -1528,7 +1540,6 @@ export default function PlayGuitar() {
           if (lastSounded.current[index] > sequence) return;
           lastSounded.current[index] = sequence;
           const previous = soundingStroke.current;
-          reuseVoice(index);
           performanceAudio.dynamicGuitarString(key, index, volume, intensity);
           ringing.current.set(index, {
             started: playClockNow(),
@@ -1537,7 +1548,7 @@ export default function PlayGuitar() {
           });
           if (
             previous &&
-            previous.anchor !== index &&
+            !clock.current.playing &&
             previous.voicing !== voicing
           ) {
             soundingStroke.current = null;

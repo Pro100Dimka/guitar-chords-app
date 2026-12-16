@@ -919,7 +919,7 @@ test.each(["click", "drums"] as const)(
     await act(async () => metronomeToggle.props.onPress());
     const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
     const strokes = () =>
-      attacks.mock.calls.filter(([, index]) => index < 6).map(([key]) => key);
+      attacks.mock.calls.filter(([, index]) => index !== 6).map(([key]) => key);
     const bass = ["440:45:string1", "440:52:string2"];
     const down = [...bass, "live-brush:Am:down"];
     const rising = [...down, "440:64:string5", "440:60:string4"];
@@ -944,6 +944,45 @@ test.each(["click", "drums"] as const)(
   }
 );
 
+test("the first strings of the next downstroke cannot steal a ringing chord with drums", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await act(async () => usePreferences.setState((state) => ({
+    metronome: { ...state.metronome, sound: "drums" }
+  })));
+  await render();
+  for (const label of ["Metronome", "AutoChords"]) {
+    await act(async () => screen!.root.findAll(
+      node => node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === "function" &&
+        node.props.accessibilityState?.selected === false
+    )[0].props.onPress());
+  }
+  await act(async () => jest.advanceTimersByTimeAsync(2250));
+  const play = jest.mocked(performanceAudio.dynamicGuitarString);
+  const stop = jest.mocked(performanceAudio.stopGuitarString);
+  await act(async () => {
+    mockDown(stringEvent(0.5), manager);
+    mockUp(stringEvent(5.35), manager);
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(750));
+  const ringing = play.mock.lastCall![1];
+  expect(play.mock.lastCall![0]).toContain("ring:live-brush:C:");
+  play.mockClear();
+  stop.mockClear();
+  await act(async () => {
+    mockDown(stringEvent(0.5), manager);
+    mockMove(stringEvent(2.35), manager);
+  });
+  expect(play.mock.calls.map(([, index]) => index)).not.toContain(ringing);
+  expect(stop).not.toHaveBeenCalledWith(ringing);
+  await act(async () => mockUp(stringEvent(5.35), manager));
+  expect(play.mock.lastCall![0]).toBe("live-brush:C:down");
+  expect(play.mock.lastCall![1]).not.toBe(ringing);
+  expect(stop).not.toHaveBeenCalledWith(ringing);
+  await act(async () => jest.advanceTimersByTimeAsync(60));
+  expect(stop).toHaveBeenCalledWith(ringing);
+});
+
 test("a ringing Am changes to the sustain of C on the downbeat without a second swipe", async () => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
@@ -961,7 +1000,8 @@ test("a ringing Am changes to the sustain of C on the downbeat without a second 
   const attack = sound.mock.lastCall!;
   expect(attack[0]).toBe("live-brush:Am:down");
   await act(async () => jest.advanceTimersByTimeAsync(500));
-  expect(sound.mock.lastCall).toEqual(["ring:live-brush:C:down:500", attack[1], attack[2], 0]);
+  expect(sound.mock.lastCall).toEqual(["ring:live-brush:C:down:500", expect.any(Number), attack[2], 0]);
+  expect(sound.mock.lastCall![1]).not.toBe(attack[1]);
   const count = sound.mock.calls.length;
   await act(async () => jest.advanceTimersByTimeAsync(3000));
   expect(sound).toHaveBeenCalledTimes(count);
@@ -990,14 +1030,15 @@ test("repeated and changed chords ring underneath the next pick attack", async (
       typeof node.props.onPress === "function"
   )[0].props.onPress());
   expect(stop).not.toHaveBeenCalledWith(second);
+  expect(attacks.mock.lastCall?.[1]).toBe(first);
   await down();
   expect(attacks.mock.lastCall?.[0]).toBe("live-brush:C:down");
-  expect(attacks.mock.lastCall?.[1]).toBe(first);
+  expect(attacks.mock.lastCall?.[1]).toBe(second);
   expect(stop).not.toHaveBeenCalledWith(second);
 
   stop.mockClear();
   await act(async () => jest.advanceTimersByTimeAsync(60));
-  expect(stop.mock.calls).toEqual([[second]]);
+  expect(stop.mock.calls).toEqual([[first]]);
 });
 
 test("a delayed recorded stroke cannot overtake the next audible stroke", async () => {
