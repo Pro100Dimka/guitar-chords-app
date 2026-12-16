@@ -401,7 +401,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     // After the first output frame the sample rate is fixed.
                     // Publish complete stereo frames only. The decoder owns the file
                     // until finishDecode; Python reads just the immutable prefix.
-                    if (overlap && rate == 44100 && framesWritten > 0 && !outputDone) {
+                    if (overlap && framesWritten > 0 && !outputDone) {
                         overlap = false
                         val model = checkNotNull(stems)
                         val folder = checkNotNull(work)

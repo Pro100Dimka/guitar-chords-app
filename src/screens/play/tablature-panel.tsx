@@ -1202,6 +1202,13 @@ function StaffCursor(props: React.ComponentProps<typeof StaffPlayhead>) {
   );
 }
 
+// Keep the type size independent of how iOS rounds each string's height.
+// Reserve room for both digits and the parentheses on ties and ghost notes.
+function fretWidth(note: TabNote, continued?: boolean) {
+  const digits = note.fret >= 10 ? 21 : 12;
+  return digits + (continued || note.accent === "ghost" ? 9 : 0);
+}
+
 function StaffBeat({
   column,
   style,
@@ -1552,12 +1559,11 @@ const TablatureStaff = React.memo(function TablatureStaff({
       };
       if (bareFrets) {
         columns.forEach((position, index) => {
-          const note = notes.get(`${string}:${position}`)?.note;
-          if (!note) return;
+          const entry = notes.get(`${string}:${position}`);
+          if (!entry) return;
           const gap = Math.min(
             cellWidth,
-            (note.fret >= 10 || note.accent === "ghost" ? 21 : 12) *
-              readingScale
+            fretWidth(entry.note, entry.continued) * readingScale
           );
           const center = (index + 0.5) * cellWidth;
           segment(center - gap / 2);
@@ -2438,6 +2444,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   // In reading mode blank paper has no touch or accessibility target.
                   // Position the sounding frets directly on their original columns.
                   if (!note) return null;
+                  const labelWidth = fretWidth(note, continued) * readingScale;
                   const highlighted = isScorePositionSelected(
                     position,
                     selectedTick,
@@ -2592,7 +2599,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         <Text
                           allowFontScaling={!reading}
                           numberOfLines={1}
-                          adjustsFontSizeToFit={compact}
+                          adjustsFontSizeToFit={compact && !bareFrets}
                           style={[
                             styles.fret,
                             compact && styles.compactFret,
@@ -2600,6 +2607,12 @@ const TablatureStaff = React.memo(function TablatureStaff({
                             reading && {
                               fontSize: (bareFrets ? 12 : 20) * readingScale,
                               lineHeight: (bareFrets ? 14 : 22) * readingScale
+                            },
+                            bareFrets && {
+                              width: labelWidth,
+                              transform: [
+                                { scaleX: Math.min(1, cellWidth / labelWidth) }
+                              ]
                             },
                             {
                               color: highlighted
@@ -6547,6 +6560,7 @@ const styles = StyleSheet.create({
   cursorText: { color: palette.glass.accent, fontSize: 20 },
   activeNote: { backgroundColor: palette.glass.accent },
   fret: {
+    textAlign: "center",
     fontSize: 14,
     lineHeight: 16,
     fontWeight: "600",

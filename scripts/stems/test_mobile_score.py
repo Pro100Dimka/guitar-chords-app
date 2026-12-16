@@ -212,14 +212,41 @@ class AndroidScoreTest(unittest.TestCase):
                     "mobile_score.add_spectrum") as synth:
                 for length, expected in [(7, 0), (8, 1), (13, 1), (14, 2), (45, 4)]:
                     audio[:length].tofile(folder/'mix.f32')
-                    result = _decode_prefix(folder, 6, model, None)
+                    result, prefix = _decode_prefix(folder, 6, model, None)
+                    self.assertIsNone(prefix)
                     self.assertEqual(len(result), expected)
                     for j, block in enumerate(result):
                         np.testing.assert_array_equal(block, audio[6*j:6*j+8].T)
                 self.assertEqual(synth.call_count, 8)
                 self.assertEqual(model.awaitDecoded.call_count, 5)
                 model.decoding.return_value = False
-                self.assertEqual(_decode_prefix(folder, 6, model, None), [])
+                self.assertEqual(_decode_prefix(folder, 6, model, None), ([], None))
+            del source
+
+    def test_partial_rate_conversion_matches_complete_file_at_every_boundary(self):
+        from mobile_score import _decode_prefix, _filters, resample, RATE
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as tmp, patch("mobile_score.N", 8190):
+            folder = Path(tmp)
+            source = np.memmap(folder/'input', 'f', 'w+', shape=(2, 8190))
+            wave = np.empty_like(source)
+            model = Mock()
+            model.predict.side_effect = lambda: np.copyto(wave, source)
+            model.decoding.return_value = True
+            with patch("mobile_score._outputs", return_value=(wave, None)), patch("mobile_score.add_spectrum"):
+                for rate in (22050, 32000, 48000, 96000):
+                    radius, _ = _filters(rate, RATE)
+                    need = 8191*rate//RATE + radius + 1
+                    audio = np.random.default_rng(42).standard_normal((need*5, 2)).astype('f')
+                    full = resample(audio, rate, RATE)
+                    for length, expected in [(need-1, 0), (need, 1), (need*2, 2), (len(audio), 4)]:
+                        audio[:length].tofile(folder/'mix.f32')
+                        ready, prefix = _decode_prefix(folder, 6150, model, None, rate=rate)
+                        self.assertEqual(len(ready), expected)
+                        for i, block in enumerate(ready):
+                            np.testing.assert_array_equal(block, full[i*6150:i*6150+8190].T)
+                        np.testing.assert_array_equal(resample(audio, rate, RATE, prefix=prefix), full)
             del source
 
     def test_prefix_and_tail_visit_each_start_once(self):

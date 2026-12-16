@@ -73,7 +73,10 @@ def _filters(source, target):
     return radius, bank
 
 
-def resample(x, source, target, lib=None):
+_RESAMPLE_BLOCK = 8192
+
+
+def resample(x, source, target, lib=None, *, prefix=None):
     """Windowed sinc, stereo and absolute sample zero preserved."""
     if source == target:
         return x
@@ -89,13 +92,24 @@ def resample(x, source, target, lib=None):
         if fn(x.ctypes.data, len(x), bank.ctypes.data, out.ctypes.data, len(out)) != len(out):
             raise ValueError("Incomplete native resampling")
         return out
+    first = 0
+    if prefix is not None:
+        first = len(prefix)
+        if first > len(out) or first % _RESAMPLE_BLOCK:
+            raise ValueError("Invalid resampled prefix")
+        out[:first] = prefix
+    _resample_blocks(x, source, target, out, first, radius, bank)
+    return out
+
+
+def _resample_blocks(x, source, target, out, first, radius, bank):
     common = math.gcd(source, target)
     step, period = source//common, target//common
     # A rational resampling phase repeats every period output samples.
     # Filter strided views directly instead of copying a window and a
     # coefficient vector for each sample. Bound work for uncommon rates.
-    for i in range(0, len(out), 8192):
-        block = out[i:i+8192]
+    for i in range(first, len(out), _RESAMPLE_BLOCK):
+        block = out[i:i+_RESAMPLE_BLOCK]
         count = min(period, len(block)) if period <= 256 else len(block)
         base, rem = np.divmod(np.arange(i, i+count, dtype='i8')*source, target)
         phase = (rem*1024 + target//2)//target
@@ -111,7 +125,6 @@ def resample(x, source, target, lib=None):
             for j, (pos, k) in enumerate(zip(base-base[0], phase)):
                 dest = block[j::period]
                 np.einsum('ijk,k->ij', windows[pos::step][:len(dest)], bank[k], out=dest)
-    return out
 
 
 def observe(lib, audio, pitch):
@@ -222,20 +235,42 @@ def _outputs(folder, model, suffix=''):
     return wave, spectrum
 
 
-def _decode_prefix(folder, stride, model, lib, intervals=None):
-    """Overlap full native-rate windows with Android MediaCodec. No EOF padding here."""
+def _decode_prefix(folder, stride, model, lib, intervals=None, rate=RATE):
+    """Start inference on immutable PCM. Only the actual EOF may reflect samples."""
     model.progress("HTDemucs during decode")
     model.start()
     pcm = folder/'mix.f32'
     source = _tensor(folder, model, 'input', 2, N)
     wave, spectrum = _outputs(folder, model)
     ready = []
+    converted = None
+    filled = 0
+    if rate != RATE:
+        radius, bank = _filters(rate, RATE)
     # At most four synthesized blocks (~63 MiB), never a second ORT session.
     with ThreadPoolExecutor(2) as pool:
         for i in range(0, 4*stride, stride):
-            if not model.decoding() or pcm.stat().st_size < (i+N)*8:
+            if not model.decoding():
                 break
-            source[:] = np.memmap(pcm, 'f', 'r', offset=i*8, shape=(N, 2)).T
+            available = pcm.stat().st_size // 8
+            if rate == RATE:
+                if available < i+N:
+                    break
+                source[:] = np.memmap(pcm, 'f', 'r', offset=i*8, shape=(N, 2)).T
+            else:
+                # Keep absolute phase and the same block boundaries as the full
+                # pass. Wait for the rightmost sinc tap, including lookahead.
+                stop = math.ceil((i+N)/_RESAMPLE_BLOCK)*_RESAMPLE_BLOCK
+                required = (stop-1)*rate//RATE + radius + 1
+                if available < required:
+                    break
+                if converted is None:
+                    limit = math.ceil((3*stride+N)/_RESAMPLE_BLOCK)*_RESAMPLE_BLOCK
+                    converted = np.empty((limit, 2), 'f')
+                x = np.memmap(pcm, 'f', 'r', shape=(required, 2))
+                _resample_blocks(x, rate, RATE, converted[:stop], filled, radius, bank)
+                filled = stop
+                source[:] = converted[i:i+N].T
             started = time.monotonic()
             model.predict()
             if intervals is not None:
@@ -244,7 +279,7 @@ def _decode_prefix(folder, stride, model, lib, intervals=None):
             ready.append(wave.copy())
             model.progress(f"Decoded prefix: {i+N}")
     model.awaitDecoded()
-    return ready
+    return ready, converted[:filled] if filled else None
 
 
 def mono(x):
@@ -270,12 +305,11 @@ def recognize(folder, rate, model, streaming=False):
     folder = Path(folder)
     lib = library()
     stride = lib.stems_stride()
-    if streaming and rate != RATE:
-        raise ValueError("Streaming requires native sample rate")
     intervals = []
-    ready = _decode_prefix(folder, stride, model, lib, intervals) if streaming else []
+    ready, prefix = _decode_prefix(folder, stride, model, lib, intervals, rate) if streaming else ([], None)
     original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
-    mix = resample(original, rate, RATE)
+    mix = resample(original, rate, RATE, prefix=prefix)
+    del prefix
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
     # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.

@@ -2151,6 +2151,47 @@ test.each([false, true])(
   }
 );
 
+test.each([319, 320, 321, 390, 430])(
+  "keeps open strings at the same size across rounded staff rows at %i",
+  async (initialWidth) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      notes: Array.from({ length: 16 }, (_, i) => ({
+        tick: i * 6,
+        string: i % 6,
+        duration: 6,
+        fret: i === 15 ? 12 : 0,
+        ...(i === 15 ? { accent: "ghost" } : {})
+      }))
+    })!;
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={0}
+          tick={0}
+          compact
+          notation
+          readingScale={0.97}
+          initialWidth={initialWidth}
+          onCell={jest.fn()}
+        />
+      );
+    });
+    const digits = screen!.root.findAll(
+      (node) => node.props.numberOfLines === 1 &&
+        node.props.allowFontScaling === false && node.props.children === 0
+    );
+    expect(digits.length).toBeGreaterThanOrEqual(15);
+    for (const digit of digits) {
+      expect(digit.props.adjustsFontSizeToFit).toBe(false);
+      expect(StyleSheet.flatten(digit.props.style).fontSize).toBeCloseTo(12 * 0.97);
+    }
+    const ghost = screen!.root.findAllByProps({ children: "(12)" })[0];
+    expect(StyleSheet.flatten(ghost.props.style).transform[0].scaleX).toBeLessThan(1);
+  }
+);
+
 test("engraves the ties, accidentals, beams and muted hits of the reference bar", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(),
