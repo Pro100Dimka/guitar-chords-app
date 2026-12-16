@@ -15,7 +15,7 @@ assert control_info['CFBundleIdentifier'] == info['CFBundleIdentifier'] + '.Reco
 assert control_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
 assert (control / control_info['CFBundleExecutable']).stat().st_size > 0
 for target in (app, control):
-    assert b'RecognitionPick' in (target / 'Assets.car').read_bytes(), f'Missing pick symbol in {target.name}'
+    assert b'PickStreaks' in (target / 'Assets.car').read_bytes(), f'Missing pick symbol in {target.name}'
     actions = (target / 'Metadata.appintents' / 'extract.actionsdata').read_bytes()
     assert b'RecognizeSongIntent' in actions and b'StopRecognitionIntent' in actions
     assert b'OpenRecognitionIntent' in actions, f'Missing recognition intent in {target.name}'

@@ -193,6 +193,7 @@ jobs:
           fi
       - name: Build self-contained simulator release app
         run: |
+          bash scripts/control-probe/build-symbol.sh
           xcodebuild -workspace ios/freetune.xcworkspace -scheme freetune \
             -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \

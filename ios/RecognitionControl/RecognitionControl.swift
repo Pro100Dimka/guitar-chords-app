@@ -13,7 +13,7 @@ struct RecognitionControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "com.freetune.recognition.playback") {
       ControlWidgetButton(action: RecognizeSongIntent()) {
-        Label("Recognize with microphone", image: "RecognitionPick")
+        Label("Recognize with microphone", image: "PickStreaks")
       }
     }
     .displayName("Recognize with microphone")
@@ -23,7 +23,7 @@ struct RecognitionControl: ControlWidget {
 
 struct RecognitionActivity: Widget {
   private var pick: some View {
-    Image("RecognitionPick").renderingMode(.template).resizable().scaledToFit()
+    Image("PickStreaks").renderingMode(.template).resizable().scaledToFit()
       .symbolEffect(.pulse, options: .repeating)
   }
   private var listening: some View {

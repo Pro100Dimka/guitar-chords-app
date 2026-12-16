@@ -80,3 +80,6 @@ server/lyrics/.wrangler/
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+
+# Compiled from ios/RecognitionControl/pick.svg by SwiftDraw
+/ios/RecognitionControl/ControlSymbols.xcassets/PickStreaks.symbolset/pick.svg

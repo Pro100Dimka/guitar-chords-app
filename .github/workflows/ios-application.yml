@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       control_probe:
-        description: Build only the Control Center icon comparison extension on a codex branch
+        description: Build only the Control Center recognition extension on a codex branch
         type: boolean
         default: false
       device_ipa:
@@ -80,14 +80,7 @@ jobs:
       - name: Compile the standalone WidgetKit target
         run: |
           test -s ios/OpenRecognitionIntent.swift
-          # Match the input conversion used by Streaks. SwiftDraw 0.28.0 has
-          # no external Swift package dependencies and runs only in this probe.
-          tool="$RUNNER_TEMP/SwiftDraw"
-          git clone --depth 1 --branch 0.28.0 https://github.com/swhitty/SwiftDraw.git "$tool"
-          test "$(git -C "$tool" rev-parse HEAD)" = c30af35f753aa1f54872522d6530b485fdb43d14
-          swift build --package-path "$tool" --product swiftdrawcli
-          cp "$tool/.build/debug/swiftdrawcli" "$RUNNER_TEMP/swiftdrawcli"
-          python3 scripts/control-probe/prepare.py
+          bash scripts/control-probe/build-symbol.sh
           xcodebuild -project ios/freetune.xcodeproj -target RecognitionControl \
             -configuration Release -sdk iphoneos ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             FREETUNE_APP_BUNDLE_ID=com.freetune.dev CURRENT_PROJECT_VERSION=18.0.3 \
@@ -173,6 +166,14 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
+      - name: Prepare Control Center pick for the app and extension
+        run: bash scripts/control-probe/build-symbol.sh
+      - name: Keep the converted vector for reuse in local Xcode builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: freetune-pick-symbol
+          path: ios/RecognitionControl/ControlSymbols.xcassets/PickStreaks.symbolset/pick.svg
+          retention-days: 7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.device_ipa && 'aarch64-apple-ios' || 'aarch64-apple-ios-sim' }}
