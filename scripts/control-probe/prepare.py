@@ -28,7 +28,14 @@ def prepare(root: Path, tool: Path, scratch: Path):
     subprocess.run([str(tool), str(plain), "--format", "sfsymbol",
                     "--output", str(converted)], check=True)
     drawn = converted.read_bytes()
-    assert ET.fromstring(drawn).find(".//{*}g[@id='Regular-M']") is not None
+    # SwiftDraw 0.28.0 writes the small scale. Our input template uses medium.
+    symbols = ET.fromstring(drawn).find(".//{*}g[@id='Symbols']")
+    assert symbols is not None
+    for weight in ("Ultralight", "Regular", "Black"):
+        variant = symbols.find(f"{{*}}g[@id='{weight}-S']")
+        assert variant is not None and any(
+            path.get("d") for path in variant.iterfind(".//{*}path")
+        ), f"Missing SwiftDraw geometry for {weight}-S"
 
     # Same API and fresh asset names for all four combinations.
     variants = [
