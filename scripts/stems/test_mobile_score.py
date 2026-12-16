@@ -1,5 +1,6 @@
 import unittest
 import ctypes as ct
+import json
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +11,27 @@ from mobile_score import beat_windows, mono, resample, tablature
 
 
 class IOSAdapterTest(unittest.TestCase):
+    def test_ios_reports_only_timing_lines(self):
+        def recognize(folder, rate, model):
+            model.progress('Not a timing line')
+            model.progress('HTDemucs inference_ms=420 windows=1 workers=1')
+            model.progress('Stages total_ms=510 audio_ms=4000')
+            return '{}'
+
+        update = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_int)(lambda host, value: 1)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ios_score, 'recognize', recognize), \
+                patch.object(ios_score.sys, 'platform', 'ios'):
+            docs = Path(tmp)/'Documents'
+            docs.mkdir()
+            folder = Path(tmp)/'tmp'/'stems-test'
+            folder.mkdir(parents=True)
+            functions = {name: ct.cast(update, ct.c_void_p).value
+                         for name in ('open', 'run', 'release', 'update')}
+            ios_score.analyze(folder, 44100, 1, functions)
+            self.assertEqual((docs/'FreeTune-analysis.txt').read_text().splitlines(), [
+                'Score generated', 'HTDemucs inference_ms=420 windows=1 workers=1',
+                'Stages total_ms=510 audio_ms=4000'])
+
     def test_ios_startup_failure_survives_work_folder_cleanup(self):
         with tempfile.TemporaryDirectory() as root:
             docs = Path(root) / "Documents"
@@ -123,6 +145,76 @@ class PitchSchedulingTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_mobile_score_matches_complete_export_and_retains_clock_fallback(self):
+        import score
+        import notation
+        beats = np.full((500, 2), -6., 'f')
+        beats[10::25, 0] = 5
+        beats[10::100, 1] = 5
+        guitars, heads = [], []
+        for pitches in ((40, 47, 52), (57, 60, 64)):
+            audio = np.zeros(160000, 'f')
+            frames = np.zeros((1000, 177), 'f')
+            frames[:, 0] = np.arange(len(frames))*.01
+            for i in range(20, 950, 50):
+                for n, midi in enumerate(pitches):
+                    j = i+n if i%100 == 20 else i
+                    t = np.arange(5600)/16000
+                    audio[j*160:j*160+len(t)] += .1*np.sin(2*np.pi*440*2**((midi-69)/12)*t)
+                    frames[j:j+65, midi-20] = .75
+                    frames[j, midi+68] = .92
+            guitars.append(audio)
+            heads.append(frames)
+        args = (sum(guitars), None, None, guitars, beats, heads)
+        with patch('notation.trajectory', wraps=notation.trajectory) as trajectory:
+            desktop = score.decode_score(*args)
+            self.assertTrue(trajectory.called)
+            trajectory.reset_mock()
+            with patch('score.clock', wraps=score.clock) as clock:
+                mobile = score.decode_score(*args, mobile=True)
+                clock.assert_called_once()
+            trajectory.assert_not_called()
+        tab = tablature(mobile)
+        self.assertTrue(tab['chords'] and tab['tracks'][0]['chords'])
+        self.assertEqual(tab, tablature(desktop))
+        with patch('score.clock', side_effect=[None, desktop['initialClock']]) as clock:
+            fallback = score.decode_score(*args, mobile=True)
+            self.assertIs(fallback['clock'], desktop['initialClock'])
+            self.assertEqual(len(clock.call_args_list[1].args), 3)
+
+    def test_wall_time_stages_partition_the_adapter_without_changing_payload(self):
+        from mobile_score import recognize
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            np.ones((8, 2), 'f').tofile(folder/'mix.f32')
+            np.zeros(16, 'f').tofile(folder/'input')
+            (folder/'Гитары.wav').touch()
+            model, lib = Mock(), Mock()
+            lib.stems_stride.return_value = 6
+            tab = dict(grid=[dict(beats=[0., 1.])], chords=[], tempo=60, beatUnit=4)
+
+            def render(x, target, blocks, **kwargs):
+                list(blocks(x, 6))
+                kwargs['on_cleaned']()
+
+            with patch('mobile_score.library', return_value=lib), patch('mobile_score.N', 8), \
+                    patch('mobile_score._outputs', return_value=(None, None)), \
+                    patch('mobile_score.add_spectrum'), patch('mobile_score.export', render), \
+                    patch('mobile_score.observe'), patch('mobile_score.read_stem', return_value=np.ones((8,2),'f')), \
+                    patch('mobile_score.decode_score', return_value=dict(duration=1.)) as decode, \
+                    patch('mobile_score.tablature', return_value=tab):
+                result = json.loads(recognize(folder, 44100, model))
+            self.assertTrue(decode.call_args.kwargs['mobile'])
+            self.assertEqual(result, dict(engine='chroma-v2', duration=1., segments=[], tempo=60, stemScore=tab))
+            line, = [c.args[0] for c in model.progress.call_args_list if c.args[0].startswith('Stages ')]
+            values = dict(field.split('=') for field in line.split()[1:])
+            total = int(values.pop('total_ms'))
+            values.pop('audio_ms')
+            self.assertEqual(list(values), ['separation_ms', 'cleanup_ms', 'split_ms',
+                                            'pitch_ms', 'rhythm_wait_ms', 'score_ms'])
+            self.assertEqual(total, sum(map(int, values.values())))
+
     def test_shared_tensor_and_file_fallback(self):
         import sys
         from unittest.mock import Mock

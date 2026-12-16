@@ -155,3 +155,10 @@ test("Traditional Chinese system locale selects the Traditional dictionary", asy
   expect(i18n.resolvedLanguage).toBe("zh-Hant");
   expect(i18n.t("TabViewNotes")).toBe("五線譜");
 });
+
+test("all optional languages disclose online song analysis", () => {
+  for (const load of Object.values(extraLocales)) {
+    expect(load().PrivacyText).toContain("archive.org");
+    expect(load().PrivacyText).toContain("audius.co/documents/ApiTerms.pdf");
+  }
+});

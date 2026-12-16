@@ -23,7 +23,7 @@ class Model:
         self.capacity = (ct.CFUNCTYPE(ct.c_int, ct.c_int)(functions['capacity'])
                          if 'capacity' in functions else None)
         self.buffers = []
-        self.inference = ""
+        self.metrics = []
 
     def start(self):
         import numpy as np
@@ -78,8 +78,8 @@ class Model:
             raise InterruptedError()
 
     def progress(self, stage):
-        if stage.startswith("HTDemucs inference_ms="):
-            self.inference = stage
+        if stage.startswith(("HTDemucs inference_ms=", "Stages total_ms=")):
+            self.metrics.append(stage)
         if not self.update(self.host, -1):
             raise InterruptedError()
 
@@ -148,8 +148,8 @@ def _analyze(folder, rate, host, functions, metrics=None):
     try:
         model = Model(folder, host, functions)
         result = recognize(folder, rate, model)
-        if metrics is not None and model.inference:
-            metrics.append(model.inference)
+        if metrics is not None:
+            metrics.extend(model.metrics)
         return result
     finally:
         _renderer = None

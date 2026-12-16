@@ -4,7 +4,7 @@ import wave
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-from cleanup import ordered_blocks, overlap_frames
+from cleanup import inverse_fft, ordered_blocks, overlap_frames, windowed_fft
 
 SIZE = 4096
 HOP = 1024
@@ -17,7 +17,7 @@ def spectra(x, pool=None):
         stop = offset + (count - 1) * HOP + SIZE
         block = np.pad(x[max(0, offset):stop], ((max(0, -offset), max(0, stop-len(x))), (0, 0)))
         frames = np.lib.stride_tricks.sliding_window_view(block, SIZE, axis=0)[::HOP]
-        return offset, np.ascontiguousarray(np.fft.rfft(frames * WINDOW, axis=-1).transpose(0, 2, 1), dtype="complex64")
+        return offset, np.ascontiguousarray(windowed_fft(frames, WINDOW).transpose(0, 2, 1), dtype="complex64")
 
     offsets = range(-SIZE + HOP, len(x), HOP * 64)
     if pool is None:
@@ -32,7 +32,8 @@ def synthesize(z, weights):
     block = np.zeros((len(z)*HOP+SIZE-HOP, 2), "f")
     if not weights.any():
         return block
-    frames = np.fft.irfft(z * weights[:, :, None], axis=1) * WINDOW[None, :, None]
+    masked = np.multiply(z.transpose(0, 2, 1), weights[:, None], order="C")
+    frames = (inverse_fft(masked) * WINDOW).transpose(0, 2, 1)
     overlap_frames(block, frames, 0, HOP, subtract=False)
     return block
 

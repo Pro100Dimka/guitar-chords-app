@@ -399,17 +399,25 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         "Akkords.fun",
         "LalaTracker",
         "Shazam",
+        "Audius",
+        "LiveMuz",
         "Internet Archive"
       ].includes(source.name) &&
       typeof source.url === "string" &&
       source.url.length < 1000 &&
-      (source.name === "Internet Archive"
-        ? /^https:\/\/archive\.org\/details\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(
-            source.url
-          )
-        : /^https:\/\/(?:pisennyk\.com\.ua|lrclib\.net|api\.lyrics\.ovh|www\.cifraclub\.com|www\.e-chords\.com|www\.cifras\.com\.br|www\.guitaretab\.com|akkords\.pro|musicaccord\.ru|www\.chords-and-tabs\.net|www\.sonidos\.com\.br|guitar\.weingchicken\.com|akkords\.fun|lalatracker\.com|www\.shazam\.com)\//.test(
-            source.url
-          ))
+      (source.name === "LiveMuz"
+        ? /^https:\/\/livemuz\.com\/song\/[a-z0-9-]{1,320}\/$/.test(source.url)
+        : source.name === "Audius"
+          ? /^https:\/\/audius\.co\/[a-zA-Z0-9_]{1,64}\/[a-zA-Z0-9_-]{1,320}$/.test(
+              source.url
+            )
+          : source.name === "Internet Archive"
+            ? /^https:\/\/archive\.org\/details\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(
+                source.url
+              )
+            : /^https:\/\/(?:pisennyk\.com\.ua|lrclib\.net|api\.lyrics\.ovh|www\.cifraclub\.com|www\.e-chords\.com|www\.cifras\.com\.br|www\.guitaretab\.com|akkords\.pro|musicaccord\.ru|www\.chords-and-tabs\.net|www\.sonidos\.com\.br|guitar\.weingchicken\.com|akkords\.fun|lalatracker\.com|www\.shazam\.com)\//.test(
+                source.url
+              ))
         ? {
             name: source.name,
             url: source.url,

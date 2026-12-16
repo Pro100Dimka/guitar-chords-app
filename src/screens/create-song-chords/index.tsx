@@ -569,7 +569,9 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                       {t(route.params.notice)}
                     </Text>
                   )}
-                  {formik.values.contentSource?.name === "Internet Archive" &&
+                  {(formik.values.contentSource?.name === "Internet Archive" ||
+                    formik.values.contentSource?.name === "Audius" ||
+                    formik.values.contentSource?.name === "LiveMuz") &&
                     !!formik.values.contentSource.credit && (
                       <Text style={styles.importNotice}>
                         {formik.values.contentSource.credit}

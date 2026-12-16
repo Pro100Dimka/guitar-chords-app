@@ -47,7 +47,7 @@ import {
   localChordDraft,
   recognizeMatchedLocalSong
 } from "../../components/local-song-chords";
-import { analyzeArchiveRecording } from "../../components/song-autofill/archive-recording";
+import { analyzeOnlineRecording } from "../../components/song-autofill/online-recording";
 
 export default function RecognizeSong() {
   const insets = useSafeAreaInsets();
@@ -219,7 +219,7 @@ export default function RecognizeSong() {
           );
           if (request !== generation.current) return;
           const analysisTask =
-            local ?? analyzeArchiveRecording(result, setPhase, abort.signal);
+            local ?? analyzeOnlineRecording(result, setPhase, abort.signal);
           const [analysis, cover] = await Promise.all([
             analysisTask,
             readRemoteSongCover(result.cover ?? "", abort.signal).catch(

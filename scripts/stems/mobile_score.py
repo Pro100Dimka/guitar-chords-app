@@ -302,6 +302,18 @@ def _pitch_frames(lib, guitars, parallel):
 
 
 def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
+    # Record consecutive wall-time spans. Background work such as beat
+    # inference contributes only its uncovered tail to the wait stage.
+    started = time.monotonic()
+    stages = {}
+    elapsed_ms = 0
+
+    def mark(name):
+        nonlocal elapsed_ms
+        now = round(1000 * (time.monotonic() - started))
+        stages[name] = now - elapsed_ms
+        elapsed_ms = now
+
     folder = Path(folder)
     lib = library()
     stride = lib.stems_stride()
@@ -377,6 +389,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
 
     def start_rhythm():
         nonlocal beat_job
+        mark('separation')
         if beat_job is None:
             beat_job = worker.submit(prepare_rhythm)
         # Android reuses the host session and tensors. Only the independent
@@ -419,6 +432,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         try:
             def cleaned():
                 nonlocal backing
+                mark('cleanup')
                 model.completed(windows+2., total)
                 model.progress("Guitar cleanup complete")
                 # Drum and bass WAVs are immutable by now. Queue them behind
@@ -436,6 +450,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                 refine(lib, mix, panorama(mix), folder, rendered, on_cleaned=cleaned, diagnostics=False)
         finally:
             mobile_workers.reset(token)
+        mark('split')
         model.completed(windows+3., total)
         paths = sorted(folder.glob("Гитар*.wav"))
         model.progress(f"Guitar parts: {len(paths)}")
@@ -455,13 +470,15 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
             for prediction in predictions:
                 frames.append(prediction)
                 model.completed(windows+3+len(frames)/len(guitars), total)
+        mark('pitch')
         model.progress("Waiting for Beat This")
         rhythm, beats = beat_job.result()
         drums, bass = backing.result() if backing is not None else rhythm_stems()
         model.completed(windows+5., total)
+    mark('rhythm_wait')
     model.progress("Decoding score")
     score = decode_score(rhythm, drums, bass,
-                         guitars, beats, frames, stereo_parts=stereo)
+                         guitars, beats, frames, stereo_parts=stereo, mobile=True)
     tab = tablature(score)
     if not tab:
         raise ValueError("No score")
@@ -476,8 +493,12 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                   if i+1 < len(labels) else times[-1])
         if start < end:
             segments.append(dict(start=start, end=end, chord=label['name'], confidence=0.))
+    result = json.dumps(dict(engine="chroma-v2", duration=score['duration'],
+                             segments=segments, tempo=tab['tempo'], stemScore=tab),
+                        allow_nan=False, separators=(',', ':'), default=lambda v: v.item())
+    mark('score')
+    model.progress(f"Stages total_ms={elapsed_ms} audio_ms={round(1000*len(mix)/RATE)} "
+                   + " ".join(f"{name}_ms={ms}" for name, ms in stages.items()))
     model.progress("Score ready")
     model.completed(float(total), total)
-    return json.dumps(dict(engine="chroma-v2", duration=score['duration'],
-                           segments=segments, tempo=tab['tempo'], stemScore=tab),
-                      allow_nan=False, separators=(',', ':'), default=lambda v: v.item())
+    return result

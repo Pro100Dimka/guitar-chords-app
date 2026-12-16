@@ -12,6 +12,19 @@ import numpy as np
 mobile_workers = ContextVar("mobile_workers", default=1)
 
 
+def windowed_fft(frames, window):
+    """Pack the overlapping stereo views once, contiguous along the FFT axis."""
+    samples = np.multiply(frames, window, order="C")
+    size = samples.shape[-1]
+    return np.fft.rfft(samples.reshape(-1, size)).reshape(*samples.shape[:-1], size//2+1)
+
+
+def inverse_fft(spectrum):
+    """Batch independent channels and frames, retaining their original order."""
+    bins = spectrum.shape[-1]
+    return np.fft.irfft(spectrum.reshape(-1, bins)).reshape(*spectrum.shape[:-1], 2*(bins-1))
+
+
 def ordered_blocks(func, starts, workers=6):
     """Bound memory and apply overlapping corrections in their original order."""
     mobile = sys.platform == "ios" or hasattr(sys, "getandroidapilevel")
@@ -182,7 +195,7 @@ def spectral_copy(x, ref, row, bass=False):
             if left < 0 or right > len(x):
                 block = np.pad(block, ((max(0, -left), max(0, right-len(x))), (0, 0)))
             frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
-            return np.fft.rfft(frames*window, axis=-1)
+            return windowed_fft(frames, window)
 
         def smooth(a):
             # Five frames, three neighboring frequency bins.
@@ -243,7 +256,7 @@ def spectral_copy(x, ref, row, bass=False):
             removed[index, :, band.start+freq[keep]] = predicted[keep]*(.8*weight[keep, None])
         else:
             removed[:, :, band] = predicted[active]*(.8*weight[active, None])
-        frames = np.fft.irfft(removed, axis=-1)*window
+        frames = inverse_fft(removed)*window
         return matches, zip((start+active*hop).tolist(), frames)
 
     starts = range(-hop, len(x), 96*hop)
@@ -286,7 +299,7 @@ def recover(x, ref, mix, expected):
         def fft(y):
             block = np.pad(y[max(start, 0):stop], ((max(-start, 0), max(stop-len(x), 0)), (0, 0)))
             frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
-            return np.fft.rfft(frames*window, axis=-1)
+            return windowed_fft(frames, window)
 
         g, r = fft(x), fft(ref)
         residual = fft(mix)-g

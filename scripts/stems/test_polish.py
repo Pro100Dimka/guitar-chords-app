@@ -1,7 +1,8 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
 from polish import polish
-from cleanup import clean, spectral_copy, flux, overlap_frames
+from cleanup import clean, spectral_copy, flux, overlap_frames, inverse_fft, windowed_fft
+from reflections import ringing
 
 rate = 44100
 rng = np.random.default_rng(34)
@@ -120,4 +121,50 @@ for lag, feedback in [(6174, False), (6174, True), (15876, True)]:
     assert report["delay"]["removed"]
     assert report["delay"]["feedback"] == feedback
     assert np.linalg.norm(result-direct) < .1*np.linalg.norm(delayed-direct)
+
+# The packed transforms must preserve adjacent channel order and partial
+# batches including the final frame in the recording.
+check_rng = np.random.default_rng(451)
+for size, count in [(2048, 1), (4096, 17), (8192, 9)]:
+    step = size//4
+    x = check_rng.standard_normal((size+(count-1)*step, 2), dtype='f')
+    frames = np.lib.stride_tricks.sliding_window_view(x, size, axis=0)[::step]
+    window = np.hanning(size).astype('f')
+    expected = np.fft.rfft(frames*window, axis=-1)
+    actual = windowed_fft(frames, window)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(inverse_fft(actual), np.fft.irfft(expected, axis=-1))
+
+# Compare both sustained runs to a direct sliding-window evaluation.
+# Interruptions split a stable note into runs containing 8, 9, 12 or 13
+# stable increments, testing the exact duration and off-by-one boundaries.
+v = np.zeros((5, 54, 2), dtype='complex64')
+for row, length in enumerate([8, 9, 12, 13, 25]):
+    v[row, 3:5+length] = [1, .45j]
+    v[row, -17:] = [.5, .25]
+power = (abs(v)**2).sum(2)
+stable = np.zeros_like(power, dtype=bool)
+stable[:, 1:-1] = (power[:, :-2] > 0) & (power[:, 1:-1] > 0) & (power[:, 2:] > 0)
+expected = np.zeros_like(stable)
+expected[:, 12:] = np.lib.stride_tricks.sliding_window_view(stable, 13, axis=1).all(-1)
+expected[:, 4:-4] |= np.lib.stride_tricks.sliding_window_view(stable, 9, axis=1).all(-1)
+np.testing.assert_array_equal(ringing(v, power), expected)
+
+# Include initial left padding, partial final blocks and non-contiguous
+# frequency masks as used when several guitars have been detected.
+import guitar_parts as gp
+audio = check_rng.standard_normal((gp.HOP*65+7, 2), dtype='f')
+for offset, z in gp.spectra(audio):
+    stop = offset + (len(z)-1)*gp.HOP + gp.SIZE
+    samples = np.pad(audio[max(0, offset):stop], ((max(0, -offset), max(0, stop-len(audio))), (0, 0)))
+    windows = np.lib.stride_tricks.sliding_window_view(samples, gp.SIZE, axis=0)[::gp.HOP]
+    reference = np.fft.rfft(windows*gp.WINDOW, axis=-1).transpose(0, 2, 1).astype('complex64')
+    np.testing.assert_array_equal(z, reference)
+    masks = check_rng.random((*z.shape[:2], 2), dtype='f')[:, :, 1]
+    output = gp.synthesize(z, masks)
+    frames = np.fft.irfft(reference*masks[:, :, None], axis=1)*gp.WINDOW[None, :, None]
+    expected = np.zeros_like(output)
+    for j, frame in enumerate(frames):
+        expected[j*gp.HOP:j*gp.HOP+gp.SIZE] += frame
+    np.testing.assert_array_equal(output, expected)
 print("OK")

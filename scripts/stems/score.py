@@ -14,12 +14,14 @@ from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
 
-def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
+def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, mobile=False):
     duration = len(mix)/RATE
     features = evidence(beats, mix, drums, bass, guitars)
     active = np.flatnonzero(abs(mix) > .01*abs(mix).max())
     first = float(active[0])/RATE if len(active) else 0.
-    initial = clock(features, duration, first)
+    # Only desktop exports the preliminary grid. On mobile it is needed
+    # solely as a fallback if the grid informed by attacks fails.
+    initial = None if mobile else clock(features, duration, first)
     tracks, attacks = [], []
     if stereo_parts is None:
         stereo_parts = [None]*len(guitars)
@@ -45,11 +47,13 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None):
                     if len(peaks):
                         origin = min(origin, float(peaks[0])/RATE)
     final = clock(features, duration, origin, attacks)
+    if mobile and not final:
+        initial = clock(features, duration, first)
     grid = final or initial
     for x, frames, track in zip(guitars, heads, tracks):
         notes = review_phrases(x, frames, track["notes"], grid)
         track["notes"] = notes
-        articulation(x, notes)
+        articulation(x, notes, mobile=mobile)
         if grid:
             track["bars"] = notate(notes, grid)
     return dict(version=1, duration=duration, ppq=PPQ, initialClock=initial,

@@ -1,5 +1,5 @@
 """Stereo-linked transient and late-field suppression before guitar separation."""
-from cleanup import ordered_blocks, overlap_frames
+from cleanup import inverse_fft, ordered_blocks, overlap_frames, windowed_fft
 import numpy as np
 from reflections import suppress
 
@@ -118,9 +118,9 @@ def polish(x, report):
         hi = first+(count+2)*HOP+SIZE
         block = np.pad(direct[max(0, lo):hi], ((max(0,-lo), max(0,hi-len(x))), (0,0)))
         frames = np.lib.stride_tricks.sliding_window_view(block, SIZE, axis=0)[::HOP]
-        z = np.fft.rfft(frames*WINDOW, axis=-1)
+        z = windowed_fft(frames, WINDOW)
         loss = mask(z)
-        rejected = np.fft.irfft(z[6:-3]*loss[:, None], axis=-1)*WINDOW/1.5
+        rejected = inverse_fft(z[6:-3]*loss[:, None])*WINDOW/1.5
         return first, rejected
 
     starts = range(-3*HOP, len(x), 96*HOP)

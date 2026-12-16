@@ -17,7 +17,7 @@ import * as localChords from "../src/components/local-song-chords";
 import { db } from "../src/components/database";
 import checkMicPermission from "../src/components/permissions";
 import { usePreferences } from "../src/components/preferences";
-import { analyzeArchiveRecording } from "../src/components/song-autofill/archive-recording";
+import { analyzeOnlineRecording } from "../src/components/song-autofill/online-recording";
 import {
   lookupSongContent,
   lookupSongTempo
@@ -39,8 +39,8 @@ jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
 jest.mock("../src/components/permissions", () => jest.fn());
-jest.mock("../src/components/song-autofill/archive-recording", () => ({
-  analyzeArchiveRecording: jest.fn()
+jest.mock("../src/components/song-autofill/online-recording", () => ({
+  analyzeOnlineRecording: jest.fn()
 }));
 jest.mock("../src/components/song-autofill/lyrics", () => ({
   ...jest.requireActual("../src/components/song-autofill/lyrics"),
@@ -257,7 +257,7 @@ beforeEach(() => {
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);
   jest.mocked(checkMicPermission).mockResolvedValue(true);
-  jest.mocked(analyzeArchiveRecording).mockResolvedValue(null);
+  jest.mocked(analyzeOnlineRecording).mockResolvedValue(null);
   jest.mocked(lookupSongTempo).mockResolvedValue(undefined);
   jest.mocked(lookupSongContent).mockResolvedValue([pickedChart]);
   NativeModules.SongRecognition = {
@@ -311,7 +311,7 @@ test("a local analysis failure offers retry without switching to a published cha
   ).toBe(47);
   await act(async () => fail(new Error("AudioDecodeFailed")));
   expect(lookupSongContent).not.toHaveBeenCalled();
-  expect(analyzeArchiveRecording).not.toHaveBeenCalled();
+  expect(analyzeOnlineRecording).not.toHaveBeenCalled();
   expect(JSON.stringify(screen!.toJSON())).toContain("AddSongRetryChords");
   expect(mockNavigation.replace).not.toHaveBeenCalled();
 });
@@ -324,7 +324,7 @@ test.each(["mic", "auto"] as const)(
       ...emptyTablature(92),
       notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
     };
-    jest.mocked(analyzeArchiveRecording).mockResolvedValueOnce({
+    jest.mocked(analyzeOnlineRecording).mockResolvedValueOnce({
       title: "Track",
       artist: "Artist",
       duration: 4,
@@ -335,7 +335,7 @@ test.each(["mic", "auto"] as const)(
     await act(async () => {
       screen = Renderer.create(<RecognizeSong />);
     });
-    expect(analyzeArchiveRecording).toHaveBeenCalledWith(
+    expect(analyzeOnlineRecording).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Track", artist: "Artist" }),
       expect.any(Function),
       expect.any(AbortSignal)
