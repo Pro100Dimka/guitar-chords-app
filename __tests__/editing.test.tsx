@@ -76,8 +76,13 @@ jest.mock("react-i18next", () => ({
 }));
 jest.mock("../src/locales", () => ({ t: String }));
 let mockSongFocused = true;
+const mockOpenTabs = jest.fn();
 jest.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ setParams: jest.fn(), replace: jest.fn() }),
+  useNavigation: () => ({
+    setParams: jest.fn(),
+    replace: jest.fn(),
+    popTo: mockOpenTabs
+  }),
   usePreventRemove: jest.fn(),
   useIsFocused: () => mockSongFocused,
   useRoute: () => ({ params: { id: "1" } }),
@@ -2039,6 +2044,28 @@ test("virtualized lyrics recover from an unmeasured playback row", async () => {
   });
 });
 
+test.each([279, 280, 281, 360])("tab strip keeps the open action in one row at width %i", async (width) => {
+  const openTabs = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <SongTabStrip
+        tab={emptyTablature()}
+        width={width}
+        paddingLeft={12}
+        paddingRight={12}
+        selectedIndex={0}
+        onOpenTabs={openTabs}
+      />
+    );
+  });
+  const open = screen!.root.findAllByProps({ testID: "song-tab-strip-open" })[0];
+  expect(open.parent!.props.style.height).toBe(44);
+  const labels = open.findAllByType(Text).filter((item) => item.props.children === "TabOpen");
+  expect(labels).toHaveLength(width >= 280 ? 1 : 0);
+  await act(async () => open.props.onPress());
+  expect(openTabs).toHaveBeenCalledTimes(1);
+});
+
 test("the song reader's tab strip starts open and can be collapsed", async () => {
   const { usePreferences } = require("../src/components/preferences");
   const tab = emptyTablature();
@@ -2071,6 +2098,14 @@ test("the song reader's tab strip starts open and can be collapsed", async () =>
     screen!.root.findAllByProps({ accessibilityLabel: "TabNextBar" })
   ).toHaveLength(0);
   await act(async () => toggle().props.onPress());
+  expect(screen!.root.findAllByType(TablatureBar)).toHaveLength(0);
+  const open = screen!.root.findAllByProps({ testID: "song-tab-strip-open" })[0];
+  expect(open.props.accessibilityLabel).toBe("TabOpenInPlay");
+  await act(async () => open.props.onPress());
+  expect(mockOpenTabs).toHaveBeenCalledWith("Tabs", {
+    screen: "play",
+    params: { tablatureSongId: 1, tablatureRequest: expect.any(Number) }
+  });
   expect(screen!.root.findAllByType(TablatureBar)).toHaveLength(0);
   await act(async () => toggle().props.onPress());
   expect(screen!.root.findByType(TablatureBar).props.bar).toBe(0);

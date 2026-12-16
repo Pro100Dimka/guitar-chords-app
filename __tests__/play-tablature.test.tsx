@@ -3036,6 +3036,29 @@ test("the Play recording control offers audio and note recording", async () => {
   });
 });
 
+test.each([2999, 3000])("a string released at %i ms follows the click before React commits the chord", async (ms) => {
+  await render();
+  const press = (label: string) =>
+    screen!.root.findAll((node) => node.props.accessibilityLabel === label &&
+      (label !== "Metronome" || node.props.accessibilityState?.selected === false) &&
+      typeof node.props.onPress === "function")[0].props.onPress();
+  await act(async () => press("Metronome"));
+  await act(async () => press("AutoChords"));
+  const frame = guitarLayout(dimensions.width, dimensions.height, screen!.root.findByType(Strings).props.zoom);
+  const y = Math.max(220, frame.stringTop + 100);
+  const span = guitarStringSpan(frame, y);
+  const input = { changedTouches: [{ id: 1, x: span.left + span.width * 3 / 5, y }] };
+  await act(async () => jest.advanceTimersByTime(2980));
+  await act(async () => {
+    mockDown(input, manager);
+    jest.advanceTimersByTime(ms - 2980);
+    mockUp(input, manager);
+  });
+  expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+    ms === 3000 ? "440:55:string3" : "440:57:string3", 3, expect.any(Number), expect.any(Number)
+  );
+});
+
 test("starting auto chords resets the running metronome to an accented first beat", async () => {
   await render();
   const button = (label: string) =>

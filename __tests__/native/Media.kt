@@ -52,7 +52,11 @@ class AudioTrack {
     var bufferSizeInFrames = 512
         private set
     val bufferCapacityInFrames = 2048
-    init { instances.add(this); created.add(this); maximumLive.accumulateAndGet(live.incrementAndGet(), ::maxOf) }
+    init {
+        maximumLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
+        instances.add(this)
+        created.add(this)
+    }
     fun setBufferSizeInFrames(frames: Int): Int {
         requestedBufferSizes.add(frames)
         bufferSizeInFrames = frames.coerceIn(minimumFrames, bufferCapacityInFrames)

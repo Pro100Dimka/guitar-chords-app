@@ -14,6 +14,16 @@ const energy = (pcm: number[], from = 0.05, to = 0.5) => {
   return Math.sqrt(segment.reduce((sum, value) => sum + value * value, 0) / segment.length);
 };
 
+test("let ring reuses the same pluck across written durations without losing its tail", () => {
+  const plain: TabNote = { string: 1, fret: 0, tick: 0, duration: 6 };
+  const ringing: TabNote = { ...plain, techniques: ["letRing"] };
+  expect(guitarNoteKey(ringing, 67)).toBe(guitarNoteKey(plain, 67));
+  expect(guitarNoteKey({ ...ringing, duration: 12 }, 90)).toBe(guitarNoteKey(plain, 67));
+  expect(energy(renderedNote(ringing), 0.4, 0.6)).toBeGreaterThan(0.001);
+  expect(tabNoteExpression({ ...ringing, duration: 96 }, 60)?.seconds).toBe(4);
+  expect(tabNoteExpression({ ...ringing, techniques: ["letRing", "vibrato"] }, 67)?.techniques).toContain("vibrato");
+});
+
 test("a mixed stroke has a strong front, a ringing tail and separate up/down attacks", async () => {
   const pitches = [42, 49, 52, 58, 61, 66];
   const pcm = async (direction: "down" | "up") => {

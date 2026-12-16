@@ -80,8 +80,8 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         // cached PCM. Neither allocation nor sample lookup runs on the audio thread.
         val prepared = notes.mapNotNull { note ->
             if (note.string < 0 || note.string == 6 || !note.atMs.isFinite() || !note.endMs.isFinite() ||
-                note.atMs < 0 || note.atMs > elapsed + 250 || note.endMs <= elapsed || note.endMs <= note.atMs ||
-                note.endMs - note.atMs > 250) return@mapNotNull null
+                note.atMs < 0 || note.atMs > elapsed + 4100 || note.endMs <= elapsed || note.endMs <= note.atMs ||
+                note.endMs - note.atMs > 60000) return@mapNotNull null
             note to GuitarVoice(this, note.pcm, scoreSession = id, scoreAtMs = note.atMs).apply { gain = GUITAR_STRING_VOLUME }
         }
         synchronized(lock) {

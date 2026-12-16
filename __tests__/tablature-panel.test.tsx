@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import { Ellipse, G, Path, Text as SvgText } from "react-native-svg";
+import notationSymbols from "../assets/notation-symbols.json";
 import {
   TablatureBar,
   tablatureRows,
@@ -1478,6 +1479,57 @@ test("draft hydration disables opening, editing, recording, saving and playback"
     expect(button(screen!, label).props.disabled).toBe(true);
 });
 
+test.each([320, 390, 430])(
+  "recognized sixteenth gaps appear on the staff at width %i without editing the song",
+  async (width) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      version: 3,
+      grid: [0, 1].map((i) => ({
+        tick: i * 96,
+        numerator: 4,
+        denominator: 4,
+        beats: [0, 1, 2, 3, 4].map((beat) => i * 4 + beat)
+      })),
+      notes: Array.from({ length: 32 }, (_, i) => ({
+        string: i % 6,
+        fret: 3,
+        tick: i * 6,
+        duration: 6,
+        attackSeconds: i / 4,
+        techniques: ["letRing"]
+      })).filter((n) => ![90, 102, 138].includes(n.tick))
+    })!;
+    const before = JSON.stringify(tab);
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={0}
+          barCount={2}
+          scoreBars={2}
+          initialWidth={width}
+          notation
+          compact
+          tick={0}
+          onCell={jest.fn()}
+        />
+      );
+    });
+    expect(
+      screen!.root
+        .findAllByType(Path)
+        .filter((node) => node.props.d === notationSymbols.glyphs.rest16)
+    ).toHaveLength(3);
+    expect(
+      screen!.root.findAll((node) =>
+        node.props.testID?.startsWith("tab-invalid-duration-")
+      )
+    ).toHaveLength(0);
+    expect(JSON.stringify(tab)).toBe(before);
+  }
+);
+
 test("sustained notes and rests remain visible and selectable in subsequent bars", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(80, 6, 8),
@@ -2033,6 +2085,71 @@ test("rhythm engraving preserves different voices and separates beams at beat bo
     "tab-rhythm-beam-24-36-0"
   ]);
 });
+
+test.each([false, true])(
+  "a held open string ties across a line break and within one row (explicit %s)",
+  async (explicit) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      version: 3,
+      grid: [0, 1].map((i) => ({
+        tick: i * 96,
+        numerator: 4,
+        denominator: 4,
+        beats: [0, 1, 2, 3, 4].map((beat) => i * 4 + beat)
+      })),
+      notes: [
+        {
+          string: 2,
+          fret: 0,
+          tick: 90,
+          duration: explicit ? 6 : 12,
+          tie: explicit,
+          attackSeconds: 3.75
+        },
+        { string: 1, fret: 5, tick: 90, duration: 6 },
+        ...(explicit ? [{ string: 2, fret: 0, tick: 96, duration: 6 }] : []),
+        { string: 3, fret: 1, tick: 96, duration: 6 }
+      ]
+    })!;
+    const row = (bar: number, count = 1) => (
+      <TablatureBar
+        tab={tab}
+        scoreBars={2}
+        bar={bar}
+        barCount={count}
+        tick={-1}
+        initialWidth={360}
+        compact
+        notation
+        onCell={jest.fn()}
+      />
+    );
+    const ties = () =>
+      screen!.root
+        .findAllByType(Path)
+        .map((n) => n.props.testID)
+        .filter((id) => id?.startsWith("tab-notation-tie-"));
+    await act(async () => {
+      screen = Renderer.create(row(0));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-90-96-2"]);
+    expect(
+      screen!.root.findAllByProps({ testID: "tab-invalid-duration-0" })
+    ).toHaveLength(0);
+    await act(async () => {
+      screen!.update(row(1));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-in-96-2"]);
+    expect(
+      screen!.root.findAllByProps({ children: "(0)" }).length
+    ).toBeGreaterThan(0);
+    await act(async () => {
+      screen!.update(row(0, 2));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-90-96-2"]);
+  }
+);
 
 test("engraves the ties, accidentals, beams and muted hits of the reference bar", async () => {
   const tab = normalizeTablature({

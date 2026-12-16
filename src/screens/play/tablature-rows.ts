@@ -1,5 +1,9 @@
 import { barAt, barStart, scoreBars } from "../../components/score-grid";
-import { dottedNoteEnd } from "./tablature-editor";
+import {
+  dottedNoteEnd,
+  durationChoices,
+  durationTicks
+} from "./tablature-editor";
 import {
   tabBarTicks,
   tabBeatTicks,
@@ -14,6 +18,75 @@ import {
 } from "../../components/tablature";
 
 export type StaffRow = { bar: number; start: number; end: number };
+
+// A transcribed track stores written attacks, not the rests between them.
+// Keep these glyphs out of the editable score: a real rest stops let-ring.
+const displayScores = new WeakMap<Tablature, Tablature>();
+const restLengths = durationChoices.map((value) => durationTicks(value));
+const shortestRest = restLengths.at(-1)!;
+const tripletLengths = durationChoices
+  .flatMap((value) => [durationTicks(value), durationTicks(value, "triplet")])
+  .filter(Number.isInteger);
+export function staffScore(tab: Tablature): Tablature {
+  if (!tab.grid?.length || tab.unmetered) return tab;
+  const cached = displayScores.get(tab);
+  if (cached) return cached;
+  if (!tab.notes.some((note) => note.attackSeconds !== undefined)) {
+    displayScores.set(tab, tab);
+    return tab;
+  }
+  const explicit = tab.rests ?? [];
+  const rests: (TabRest & { implicit?: true })[] = [];
+  let noteIndex = 0,
+    restIndex = 0,
+    cursor = 0;
+  for (let bar = 0; bar < tab.grid.length; bar++) {
+    const start = barStart(tab, bar);
+    const end = barStart(tab, bar + 1);
+    const gap = (until: number) => {
+      // The transcription grid mixes straight and triplet subdivisions.
+      // Don't round a triplet gap to a shorter binary rest.
+      if (cursor >= until) return;
+      const binary =
+        (until - start) % shortestRest === 0 &&
+        (cursor - start) % shortestRest === 0;
+      if (!binary && (!Number.isInteger(cursor) || !Number.isInteger(until)))
+        return;
+      const lengths = binary ? restLengths : tripletLengths;
+      while (cursor < until) {
+        const duration = lengths.find(
+          (length) =>
+            (cursor - start) % length === 0 && cursor + length <= until
+        );
+        if (!duration) break;
+        rests.push({ tick: cursor, duration, implicit: true });
+        cursor += duration;
+      }
+    };
+    while (true) {
+      const note = tab.notes[noteIndex];
+      const rest = explicit[restIndex];
+      const next = rest && (!note || rest.tick < note.tick) ? rest : note;
+      if (!next || next.tick >= end) break;
+      gap(next.tick);
+      if (next === rest) {
+        rests.push(rest);
+        restIndex++;
+        cursor = Math.max(cursor, tabTickEnd(rest.tick, rest.duration));
+      } else {
+        noteIndex++;
+        cursor = Math.max(cursor, tabTickEnd(note.tick, tabNoteDuration(note)));
+      }
+    }
+    gap(end);
+    cursor = Math.max(cursor, end);
+  }
+  for (; restIndex < explicit.length; restIndex++)
+    rests.push(explicit[restIndex]);
+  const score = { ...tab, rests };
+  displayScores.set(tab, score);
+  return score;
+}
 
 function sameEventPositions<T extends { tick: number }>(
   left: readonly T[] | undefined,
@@ -37,7 +110,7 @@ export function sameStaffRowInputs(left: Tablature, right: Tablature) {
     left.grid === right.grid &&
     left.keySignature?.fifths === right.keySignature?.fifths &&
     sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
-    sameEventPositions(left.rests, right.rests) &&
+    sameEventPositions(staffScore(left).rests, staffScore(right).rests) &&
     sameEventPositions(left.emptyPositions, right.emptyPositions)
   );
 }
@@ -102,7 +175,7 @@ export function indexStaffRows(
     const release = dottedNoteEnd(note);
     if (release !== undefined && release < length) add({ tick: release });
   });
-  tab.rests?.forEach(add);
+  staffScore(tab).rests?.forEach(add);
   tab.emptyPositions?.forEach(add);
   const rows: StaffRow[] = [];
   const rowForBar: number[] = [];

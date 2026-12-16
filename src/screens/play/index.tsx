@@ -496,6 +496,11 @@ export default function PlayGuitar() {
     [activeShape]
   );
   const touchFrets = useSharedValue<readonly (number | null)[]>(frets);
+  const timedFrets = useSharedValue<{
+    current: readonly (number | null)[];
+    next: readonly (number | null)[];
+    changeAt: number;
+  } | null>(null);
   useLayoutEffect(() => {
     touchFrets.value = frets;
   }, [frets, touchFrets]);
@@ -947,14 +952,38 @@ export default function PlayGuitar() {
       if (progression.length === 1 && parts === 1) return;
       const next =
         (Math.floor(elapsed / beats) + (position.part + 1) / parts) * beats;
+      // Publish the next shape before the beat. A touch can cross the bar
+      // while React is still rendering the new selection on the JS thread.
+      const following =
+        progression[position.index][position.part + 1] ??
+        progression[(position.index + 1) % progression.length][0];
+      const open = [0, 0, 0, 0, 0, 0];
+      timedFrets.value = {
+        current:
+          shapeForChord(progression[position.index][position.part])?.frets ??
+          open,
+        next: shapeForChord(following)?.frets ?? open,
+        changeAt: Date.now() + (origin + next * beatMs - playClockNow())
+      };
       timer = setTimeout(
         advance,
         Math.max(1, Math.ceil(origin + next * beatMs - playClockNow()))
       );
     };
     advance();
-    return () => clearTimeout(timer);
-  }, [runChords, measureBeatMs, beats, beatUnit, progression]);
+    return () => {
+      clearTimeout(timer);
+      timedFrets.value = null;
+    };
+  }, [
+    runChords,
+    measureBeatMs,
+    beats,
+    beatUnit,
+    progression,
+    shapeForChord,
+    timedFrets
+  ]);
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       warmingChord.value = false;
@@ -1530,6 +1559,12 @@ export default function PlayGuitar() {
     [soundStrings]
   );
   const gesture = useMemo(() => {
+    const atAttack = (time: number, fallback: readonly (number | null)[]) => {
+      "worklet";
+      const timed = timedFrets.value;
+      if (!timed) return fallback;
+      return time >= timed.changeAt ? timed.next : timed.current;
+    };
     const publish = (
       hit: PlayedString[],
       motion?: StrokeMotion,
@@ -1594,7 +1629,7 @@ export default function PlayGuitar() {
         }
         const tracked = { ...touches.value };
         const time = Date.now();
-        const frets = touchFrets.value;
+        const frets = atAttack(time, touchFrets.value);
         for (const { id, x, y } of event.changedTouches) {
           const span = guitarStringSpan(frame, y);
           const position = (x - span.left) / (span.width / 5);
@@ -1629,7 +1664,7 @@ export default function PlayGuitar() {
         let motion: StrokeMotion | undefined;
         const time = Date.now();
         for (const { id, x, y } of event.changedTouches) {
-          const previous = tracked[id];
+          let previous = tracked[id];
           if (!previous) continue;
           const span = guitarStringSpan(frame, y);
           const spacing = span.width / 5;
@@ -1644,6 +1679,8 @@ export default function PlayGuitar() {
             (position - lastSweep.edge) * lastSweep.direction <=
               -releaseDistance;
           if (turned || (!inside && lastSweep)) reversed.push(id);
+          if (!lastSweep || turned || time - lastSweep.time > 105)
+            previous = { ...previous, frets: atAttack(time, previous.frets) };
           let released = inside
             ? sweepStrings(
                 previous.position,
@@ -1749,8 +1786,10 @@ export default function PlayGuitar() {
         let motion: StrokeMotion | undefined;
         const time = Date.now();
         for (const { id, x, y } of event.changedTouches) {
-          const touch = tracked[id];
+          let touch = tracked[id];
           if (touch && inStringArea(y)) {
+            if (!touch.lastSweep || time - touch.lastSweep.time > 105)
+              touch = { ...touch, frets: atAttack(time, touch.frets) };
             const span = guitarStringSpan(frame, y);
             const spacing = span.width / 5;
             const position = (x - span.left) / spacing;
@@ -1864,6 +1903,7 @@ export default function PlayGuitar() {
     guitarSensitivity,
     stringBends,
     touchFrets,
+    timedFrets,
     touches,
     warmingChord,
     warmContact,

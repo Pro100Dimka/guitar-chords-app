@@ -222,7 +222,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     deinit { recorder?.finish(interrupted: true) { _ in }; clearMetronomeBeats(); observers.forEach(NotificationCenter.default.removeObserver) }
     @objc override static func requiresMainQueueSetup() -> Bool { true }
-    @objc override func constantsToExport() -> [AnyHashable: Any] { ["hasMetronomeVoice": true, "hasMultiTrackScore": true] }
+    @objc override func constantsToExport() -> [AnyHashable: Any] {
+        ["hasMetronomeVoice": true, "hasMultiTrackScore": true, "hasExtendedScoreQueue": true]
+    }
     override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio"] }
     override func startObserving() { observing = true }
@@ -841,8 +843,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard scoreEvents.count <= 510, let key = note["key"] as? String, key.utf8.count <= 256,
                   let index = note["string"] as? Int, index >= 0, index != 6,
                   let at = note["atMs"] as? Double, let end = note["endMs"] as? Double,
-                  at.isFinite, at >= 0, end.isFinite, end > at, end - at <= 250,
-                  at - positionMs <= 250, end > positionMs,
+                  at.isFinite, at >= 0, end.isFinite, end > at, end - at <= 60000,
+                  at - positionMs <= 4100, end > positionMs,
                   let primary = preparedStrings[key] else { continue }
             // Keep the accepted sample alive even if preload evicts its key before the attack.
             scoreSerial &+= 1

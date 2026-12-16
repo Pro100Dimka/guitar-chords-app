@@ -48,9 +48,21 @@ export function tabNoteExpression(
     note.attackSeconds !== undefined
       ? undefined
       : note.pick;
+  // Let-ring changes the string's release in the transport. It does not
+  // change the pluck waveform. Reuse the normal three-second sample unless
+  // the written note actually needs a longer render or another effect.
+  const seconds =
+    ((tabNoteDuration(note) / TAB_TICKS_PER_BEAT) *
+      60 *
+      (note.fermata ? 2 : 1)) /
+    tempo;
+  const techniques =
+    seconds <= 3
+      ? note.techniques?.filter((technique) => technique !== "letRing")
+      : note.techniques;
   if (
     !(
-      note.techniques?.length ||
+      techniques?.length ||
       note.velocity !== undefined ||
       note.accent ||
       note.fade ||
@@ -60,22 +72,13 @@ export function tabNoteExpression(
     return undefined;
   return {
     velocity: note.velocity,
-    techniques: [...(note.techniques ?? [])].sort(),
+    techniques: [...(techniques ?? [])].sort(),
     bend: note.bend,
     bendRelease: note.bendRelease,
     accent: note.accent,
     fade: note.fade,
     pick,
-    seconds: Math.min(
-      6,
-      Math.max(
-        0.025,
-        ((tabNoteDuration(note) / TAB_TICKS_PER_BEAT) *
-          60 *
-          (note.fermata ? 2 : 1)) /
-          tempo
-      )
-    ),
+    seconds: Math.min(6, Math.max(0.025, seconds)),
     sourceInterval: (note.sourceFret ?? Math.max(0, note.fret - 2)) - note.fret,
     harmonicInterval:
       ({ 5: 19, 7: 12, 12: 0 } as Record<number, number>)[note.fret] ?? 12,
