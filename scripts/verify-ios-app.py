@@ -14,6 +14,10 @@ control_info = plistlib.loads((control / 'Info.plist').read_bytes())
 assert control_info['CFBundleIdentifier'] == info['CFBundleIdentifier'] + '.RecognitionControl'
 assert control_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
 assert (control / control_info['CFBundleExecutable']).stat().st_size > 0
+assert (control / 'Assets.car').stat().st_size > 0, 'Missing Control Center symbol catalog'
+for target in (app, control):
+    actions = (target / 'Metadata.appintents' / 'extract.actionsdata').read_bytes()
+    assert b'OpenRecognitionIntent' in actions, f'Missing recognition intent in {target.name}'
 for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
     assert control_info[key] == info[key]
 assert not info.get('CFBundleURLTypes')

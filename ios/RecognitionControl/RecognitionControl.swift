@@ -10,8 +10,8 @@ struct RecognitionControls: WidgetBundle {
 struct RecognitionControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "com.freetune.recognition.playback") {
-      ControlWidgetButton(action: OpenRecognitionIntent(target: .mic)) {
-        Label("Recognize with microphone", systemImage: "waveform")
+      ControlWidgetButton(action: OpenRecognitionIntent()) {
+        Label("Recognize with microphone", image: "RecognitionPick")
       }
     }
     .displayName("Recognize with microphone")

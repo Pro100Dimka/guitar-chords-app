@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AAC400000000000000000072 /* ControlSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAC400000000000000000071; };
+		AAC400000000000000000073 /* ControlSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAC400000000000000000071; };
         AADE10000000000000000001 /* StemEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = AADE10000000000000000002; };
                 AAD500000000000000000001 /* OfflineChordAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000002; };
         AAD500000000000000000003 /* LocalMusicPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD500000000000000000004; };
@@ -50,6 +52,7 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AAC400000000000000000071 /* ControlSymbols.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = ControlSymbols.xcassets; sourceTree = "<group>"; };
         AADE10000000000000000002 /* StemEngine.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = StemEngine.mm; sourceTree = "<group>"; };
                 AAD500000000000000000002 /* OfflineChordAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineChordAnalysis.swift; sourceTree = "<group>"; };
         AAD500000000000000000004 /* LocalMusicPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicPicker.swift; sourceTree = "<group>"; };
@@ -230,7 +233,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			sourceTree = "<group>";
 		};
 		AAC40000000000000000003C /* PlaybackBroadcast */ = {isa = PBXGroup; children = (AAC40000000000000000000A, AAC40000000000000000000B, AAC40000000000000000000C, ); path = PlaybackBroadcast; sourceTree = "<group>"; };
-		AAC40000000000000000003D /* RecognitionControl */ = {isa = PBXGroup; children = (AAC400000000000000000014, AAC400000000000000000015, AAC400000000000000000016, ); path = RecognitionControl; sourceTree = "<group>"; };
+		AAC40000000000000000003D /* RecognitionControl */ = {isa = PBXGroup; children = (AAC400000000000000000014, AAC400000000000000000015, AAC400000000000000000016, AAC400000000000000000071, ); path = RecognitionControl; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -309,11 +312,12 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
                 13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				1175EDDC4BD4E922B2B48DC1 /* PrivacyInfo.xcprivacy in Resources */,
 				AAC40000000000000000002F /* Localizable.xcstrings in Resources */,
+				AAC400000000000000000072 /* ControlSymbols.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		AAC400000000000000000048 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AAC400000000000000000034, ); runOnlyForDeploymentPostprocessing = 0; };
-		AAC40000000000000000004B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AAC400000000000000000030, AAC400000000000000000033, ); runOnlyForDeploymentPostprocessing = 0; };
+		AAC40000000000000000004B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AAC400000000000000000030, AAC400000000000000000033, AAC400000000000000000073, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */

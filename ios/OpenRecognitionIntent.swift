@@ -24,24 +24,9 @@ enum RecognitionLaunch {
 }
 
 @available(iOS 18.0, *)
-enum RecognitionSource: String, AppEnum {
-  case mic
-
-  static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Audio source")
-  static var caseDisplayRepresentations: [RecognitionSource: DisplayRepresentation] = [
-    .mic: DisplayRepresentation(title: "Microphone")
-  ]
-}
-
-@available(iOS 18.0, *)
-struct OpenRecognitionIntent: OpenIntent {
+struct OpenRecognitionIntent: AppIntent {
   static var title: LocalizedStringResource = "Recognize with microphone"
   static var openAppWhenRun: Bool { true }
-
-  @Parameter(title: "Audio source") var target: RecognitionSource
-
-  init() {}
-  init(target: RecognitionSource) { self.target = target }
 
   @MainActor
   func perform() async throws -> some IntentResult {

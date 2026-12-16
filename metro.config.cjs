@@ -21,6 +21,7 @@ module.exports = {
     ...defaultConfig.resolver,
     blockList: [
       ...[defaultConfig.resolver.blockList].flat().filter(Boolean),
+      /[/\\]\.local-signing(?:[/\\]|$)/,
       /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
     ],
     sourceExts: [...defaultConfig.resolver.sourceExts, "ts", "tsx"] // добавляем ts и tsx

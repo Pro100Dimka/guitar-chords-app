@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3300" height="2200" viewBox="0 0 3300 2200">
+  <g id="Notes">
+    <text id="template-version" x="3036" y="1933">Template v.3.0</text>
+  </g>
+  <g id="Guides" fill="none" stroke="#27AAE1" stroke-width="0.5">
+    <line id="Baseline-S" x1="263" x2="3036" y1="696" y2="696"/>
+    <line id="Capline-S" x1="263" x2="3036" y1="625.5" y2="625.5"/>
+    <line id="Baseline-M" x1="263" x2="3036" y1="1126" y2="1126"/>
+    <line id="Capline-M" x1="263" x2="3036" y1="1055.5" y2="1055.5"/>
+    <line id="Baseline-L" x1="263" x2="3036" y1="1556" y2="1556"/>
+    <line id="Capline-L" x1="263" x2="3036" y1="1485.5" y2="1485.5"/>
+    <line id="left-margin-Ultralight-M" x1="453" x2="453" y1="1020" y2="1160"/>
+    <line id="right-margin-Ultralight-M" x1="547" x2="547" y1="1020" y2="1160"/>
+    <line id="left-margin-Regular-M" x1="1339" x2="1339" y1="1020" y2="1160"/>
+    <line id="right-margin-Regular-M" x1="1441" x2="1441" y1="1020" y2="1160"/>
+    <line id="left-margin-Black-M" x1="2726" x2="2726" y1="1020" y2="1160"/>
+    <line id="right-margin-Black-M" x1="2834" x2="2834" y1="1020" y2="1160"/>
+  </g>
+  <g id="Symbols">
+    <g id="Ultralight-M" transform="matrix(0.93 0 0 0.93 500 1091)">
+      <path d="M0 -53 C26 -53 46 -39 46 -17 C46 4 21 38 6 51 Q0 57 -6 51 C-21 38 -46 4 -46 -17 C-46 -39 -26 -53 0 -53 Z M-15 -20 L-15 4 C-30 4 -30 22 -18 21 Q-8 20 -8 11 L-8 -14 L13 -20 L13 -3 C-2 -3 -2 15 10 14 Q20 13 20 4 L20 -29 Q20 -33 16 -32 L-12 -24 Q-15 -23 -15 -20 Z"/>
+    </g>
+    <g id="Regular-M" transform="matrix(1 0 0 1 1390 1091)">
+      <path d="M0 -53 C26 -53 46 -39 46 -17 C46 4 21 38 6 51 Q0 57 -6 51 C-21 38 -46 4 -46 -17 C-46 -39 -26 -53 0 -53 Z M-15 -20 L-15 4 C-30 4 -30 22 -18 21 Q-8 20 -8 11 L-8 -14 L13 -20 L13 -3 C-2 -3 -2 15 10 14 Q20 13 20 4 L20 -29 Q20 -33 16 -32 L-12 -24 Q-15 -23 -15 -20 Z"/>
+    </g>
+    <g id="Black-M" transform="matrix(1.06 0 0 1.06 2780 1091)">
+      <path d="M0 -53 C26 -53 46 -39 46 -17 C46 4 21 38 6 51 Q0 57 -6 51 C-21 38 -46 4 -46 -17 C-46 -39 -26 -53 0 -53 Z M-15 -20 L-15 4 C-30 4 -30 22 -18 21 Q-8 20 -8 11 L-8 -14 L13 -20 L13 -3 C-2 -3 -2 15 10 14 Q20 13 20 4 L20 -29 Q20 -33 16 -32 L-12 -24 Q-15 -23 -15 -20 Z"/>
+    </g>
+  </g>
+</svg>
