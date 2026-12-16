@@ -69,6 +69,7 @@ export type LocalLyricsError =
   | "LyricsUnavailable";
 
 export interface LocalSongChords {
+  contentSource?: FormValues["contentSource"];
   title: string;
   artist: string;
   duration: number;

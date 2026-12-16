@@ -41,6 +41,7 @@ jest.mock("../src/components/performance-audio", () => ({
 jest.mock("../src/components/metronome-audio", () => ({
   prepareMetronomeSounds: jest.fn(),
   playMetronomePulse: jest.fn(),
+  preloadClick: jest.fn(),
   prepareDrumLoop: jest.fn(),
   stopMetronomeSounds: jest.fn()
 }));

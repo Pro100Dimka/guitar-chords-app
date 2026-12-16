@@ -23,19 +23,31 @@ class Model:
         self.capacity = (ct.CFUNCTYPE(ct.c_int, ct.c_int)(functions['capacity'])
                          if 'capacity' in functions else None)
         self.buffers = []
+        self.metrics = []
+        self.coreml = False
 
     def start(self):
         import numpy as np
         from separate import N
-        if not self.open(self.host):
+        import time
+        started = time.monotonic()
+        backend = self.open(self.host)
+        if not backend:
             raise RuntimeError("HTDemucs initialization failed")
-        for name, count in [('input', 2*N), ('wave', 12*N), ('spectrum', 24*2049*340)]:
-            self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=(count,)))
+        self.coreml = backend == 2
+        self.metrics.append(f"HTDemucs session_ms={round(1000*(time.monotonic()-started))} "
+                            f"provider={'CoreML' if self.coreml else 'CPU'}")
+        if not self.reserveSlot():
+            for name, shape in [('input', (2, N)), ('wave', (1, 6, 2, N)),
+                                ('spectrum', (12, 2, 2049, 340))]:
+                self.buffers.append(np.memmap(self.folder/name, 'f', 'w+', shape=shape))
 
     def cleanupWorkers(self):
         return self.capacity(2) if self.capacity else 1
 
     def parallelWindows(self):
+        if self.coreml:
+            return 1
         return self.capacity(6) if self.capacity else 1
 
     def canContinueParallel(self):
@@ -44,7 +56,7 @@ class Model:
     def reserveSlot(self):
         import numpy as np
         from separate import N
-        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (3, 6):
+        if not self.capacity or not self.capacity(1) or len(self.buffers) not in (0, 3, 6):
             return False
         try:
             extra = [np.empty((2, N), 'f'), np.empty((1, 6, 2, N), 'f'),
@@ -63,8 +75,12 @@ class Model:
 
     def predictSlot(self, slot):
         source, (wave, spectrum) = self.slotBuffers(slot)
-        if not self.run(self.host, source.ctypes.data, wave.ctypes.data, spectrum.ctypes.data):
+        status = self.run(self.host, source.ctypes.data, wave.ctypes.data, spectrum.ctypes.data)
+        if not status:
             raise RuntimeError("HTDemucs inference failed")
+        if status == 2:
+            self.metrics.append("HTDemucs CoreML window retried on CPU")
+            self.coreml = False
 
     def close(self):
         self.release(self.host)
@@ -75,6 +91,8 @@ class Model:
             raise InterruptedError()
 
     def progress(self, stage):
+        if stage.startswith(("HTDemucs inference_ms=", "Stages total_ms=")):
+            self.metrics.append(stage)
         if not self.update(self.host, -1):
             raise InterruptedError()
 
@@ -100,8 +118,9 @@ def analyze(folder, rate, host, functions):
             pass
 
     record("Starting Python adapter")
+    metrics = []
     try:
-        result = _analyze(folder, rate, host, functions)
+        result = _analyze(folder, rate, host, functions, metrics)
     except InterruptedError:
         record("Cancelled")
         raise
@@ -119,11 +138,11 @@ def analyze(folder, rate, host, functions):
                 break
         record("\n".join(lines))
         raise
-    record("Score generated")
+    record("\n".join(["Score generated", *metrics]))
     return result
 
 
-def _analyze(folder, rate, host, functions):
+def _analyze(folder, rate, host, functions, metrics=None):
     import ctypes as ct
     from types import SimpleNamespace
     global _renderer
@@ -140,6 +159,10 @@ def _analyze(folder, rate, host, functions):
         if name.startswith(('stem', 'guitars_'))
     })
     try:
-        return recognize(folder, rate, Model(folder, host, functions))
+        model = Model(folder, host, functions)
+        result = recognize(folder, rate, model)
+        if metrics is not None:
+            metrics.extend(model.metrics)
+        return result
     finally:
         _renderer = None

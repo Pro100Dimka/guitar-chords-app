@@ -71,6 +71,7 @@ final class CaptureSession {
   static let interruptionNotification = Notification.Name("interruption")
   static let instance = CaptureSession()
   static func sharedInstance() -> CaptureSession { instance }
+  func requestRecordPermission(_ callback: (Bool) -> Void) { callback(true) }
   var recordPermission = Permission.granted
   var active = false
   func setCategory(_ category: Category, mode: Mode, options: Options) throws {
@@ -398,14 +399,21 @@ precondition(cancelledHandler.finished && cancelledHandler.samples.isEmpty)
 precondition(extensionReady.wait(timeout: .now() + 0.1) == .timedOut, "Cancellation posted a result notification")
 
 MainActor.assumeIsolated {
-  RecognitionLaunch.open()
+  RecognitionLaunch.open("missing")
+  precondition(RecognitionLaunch.consume() == nil)
+  let firstID = RecognitionLaunch.save(["title": "First"])
+  RecognitionLaunch.open(firstID)
   let firstLaunch = RecognitionLaunch.consume()!
-  precondition(firstLaunch.hasPrefix("freetune://recognize/auto?autoStart=true&requestId="))
+  precondition(firstLaunch == "freetune://recognize/result?autoStart=true&requestId=" + firstID)
   precondition(RecognitionLaunch.consume() == nil, "Cold launch replayed the same shortcut")
-  RecognitionLaunch.open()
+  precondition(RecognitionLaunch.take("wrong") == nil)
+  precondition(RecognitionLaunch.take(firstID)?["title"] as? String == "First")
+  precondition(RecognitionLaunch.take(firstID) == nil)
+  let secondID = RecognitionLaunch.save(["title": "Second"])
+  RecognitionLaunch.open(secondID)
   let secondLaunch = RecognitionLaunch.consume()!
   precondition(secondLaunch != firstLaunch, "Repeated controls share the same request ID")
-  RecognitionLaunch.open()
+  RecognitionLaunch.open(secondID)
   UserDefaults.standard.set(Date().addingTimeInterval(-180), forKey: RecognitionLaunch.createdKey)
   precondition(RecognitionLaunch.consume() == nil, "An expired shortcut auto-started recognition")
 }

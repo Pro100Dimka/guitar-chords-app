@@ -15,7 +15,8 @@ class RecognitionTileService : TileService() {
     @Suppress("StartActivityAndCollapseDeprecated") // Intent overload is needed below API 34.
     override fun onClick() {
         unlockAndRun {
-            val intent = recognitionIntent(this, true)
+            val intent = Intent(this, RecognitionOverlayActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (Build.VERSION.SDK_INT >= 34) {
                 startActivityAndCollapse(PendingIntent.getActivity(this, 1, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))

@@ -46,6 +46,7 @@ import {
   tabNoteDuration,
   tabPlaybackEnd,
   tabEventOffset,
+  tabNotesByString,
   tabTickEnd,
   roundTabTick,
   tablatureLength,
@@ -93,11 +94,10 @@ const now = () => clock.performance.now();
 // Native sample caches hold 32 keys. Leave space for the six live strings.
 const WINDOW_KEYS = 12;
 const STARTUP_LOOKAHEAD_MS = 120;
-const SCORE_LOOKAHEAD_MS = 240;
+// Leave a margin below the native deadline. Older binaries running Metro
+// silently discard attacks and releases beyond their 250 ms limits.
+const scoreLookahead = () => (performanceAudio.extendedScoreQueue ? 4000 : 240);
 const PRELOAD_LOOKAHEAD_MS = 1000;
-// Both native mixers accept note gates of up to 250 ms, independently
-// of the rolling lookahead for the attack.
-const MAX_NATIVE_GATE_MS = 250;
 const MAX_QUEUED_NOTES = 128;
 let scoreSessionId = 0;
 const HISTORY_LIMIT = 50;
@@ -180,6 +180,7 @@ export class TablatureTransport {
   private consumedTick = -1;
   private waitingForSamples = false;
   private ready = new Set<string>();
+  private preparedKeys = new Set<string>();
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
   private scoreSession: { id: number; time: number } | undefined;
@@ -254,6 +255,17 @@ export class TablatureTransport {
   getSnapshot = () => this.state;
   getControlsSnapshot = () => this.controls;
   getPosition = () => this.state.tick;
+  getPlaybackMotion = (end: number) => {
+    if (this.state.status !== "playing" || this.waitingForSamples) return;
+    const boundary = Math.min(end, this.nextScoreBoundary());
+    const until = this.timeAt(boundary);
+    return {
+      clock: this.clock,
+      until,
+      tickAt: (time: number) =>
+        Math.min(boundary, this.scoreTick(this.performedAt(time)))
+    };
+  };
   getPlaybackPosition = () =>
     this.state.status === "playing"
       ? Math.min(this.currentPosition(), this.nextScoreBoundary())
@@ -427,19 +439,21 @@ export class TablatureTransport {
     this.queuedUntil = 0;
     return held;
   }
-  private shortScoreGate(index: number, boundary: number) {
+  private scoreGate(index: number, boundary: number) {
     const { notes } = this.score;
     const note = notes[index];
     const gate = this.gates.get(note.string);
-    if (
-      note.tie ||
-      note.techniques?.includes("letRing") ||
-      (gate && (!gate.voice || gate.end > note.tick))
-    )
+    if (note.tie || (gate && (!gate.voice || gate.end > note.tick)))
       return undefined;
-    const end = Math.min(boundary, tabPlaybackEnd(this.score, note));
-    // Keep overlapping notes on one string with the existing voice/tie logic.
-    // A bounded scan also leaves unusually dense imported passages on that path.
+    const end = Math.min(boundary, this.noteEnd(note));
+    // A bass can ring across hundreds of attacks on other strings. The same
+    // per-string index used to compute its release also detects real overlaps.
+    if (note.techniques?.includes("letRing")) {
+      const lane = tabNotesByString(notes)[note.string];
+      const following = lane[tabEventOffset(lane, note.tick, true)];
+      return following && following.tick < end ? undefined : end;
+    }
+    // Keep the small bounded scan for ordinary notes without a string index.
     for (
       let next = index + 1;
       next < notes.length && notes[next].tick < end;
@@ -460,7 +474,8 @@ export class TablatureTransport {
     let index = Math.max(this.cursor, this.queuedUntil);
     while (index < notes.length && this.queued.has(notes[index])) index++;
     const time = now();
-    const horizon = time + SCORE_LOOKAHEAD_MS;
+    const horizon = time + scoreLookahead();
+    const maxGate = performanceAudio.extendedScoreQueue ? 60000 : 250;
     if (
       index >= notes.length ||
       notes[index].tick >= boundary ||
@@ -487,10 +502,10 @@ export class TablatureTransport {
       for (; index < group; index++) {
         const note = notes[index];
         if (this.queued.has(note)) continue;
-        const end = this.shortScoreGate(index, boundary);
+        const end = this.scoreGate(index, boundary);
         if (end === undefined) break;
         const release = this.timeAt(end);
-        if (release <= time || release - attack > MAX_NATIVE_GATE_MS) break;
+        if (release <= time || release - attack > maxGate) break;
         const key = this.keyFor(note);
         if (!this.ready.has(key)) break;
         events.push({
@@ -893,7 +908,10 @@ export class TablatureTransport {
     // many parts share the score. Keep room for live playing and the click.
     const maxKeys = Math.min(
       24,
-      Math.max(WINDOW_KEYS, ((this.state.tab.tracks?.length ?? 0) + 1) * 6)
+      Math.max(
+        performanceAudio.extendedScoreQueue ? 18 : WINDOW_KEYS,
+        ((this.state.tab.tracks?.length ?? 0) + 1) * 6
+      )
     );
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();
@@ -1043,7 +1061,7 @@ export class TablatureTransport {
     // With no new attacks, expiring held notes only free cache entries. They
     // cannot require a new sample. Refill once the score cursor advances.
     const openingMs = performanceAudio.scoreSchedulingSupported
-      ? SCORE_LOOKAHEAD_MS
+      ? scoreLookahead()
       : STARTUP_LOOKAHEAD_MS;
     const desired = this.window(
       startup ? this.position + openingMs * this.rate() : undefined
@@ -1051,6 +1069,11 @@ export class TablatureTransport {
     this.ready.forEach((key) => {
       if (!desired.has(key)) this.ready.delete(key);
     });
+    // Playback alone does not update either platform's native cache order.
+    // Refresh the retained voices before new samples evict a repeating bass.
+    for (const key of desired.keys()) this.preparedKeys.add(key);
+    const refresh = this.preparedKeys.size > 24;
+    if (refresh) this.preparedKeys = new Set(desired.keys());
     const entries = desired.entries();
     const warmNext = async () => {
       for (const [key, note] of entries) {
@@ -1062,6 +1085,13 @@ export class TablatureTransport {
       }
     };
     const work = (async () => {
+      if (refresh) {
+        for (const [key, note] of desired) {
+          if (signal.aborted || generation !== this.generation) return;
+          if (this.ready.has(key))
+            await this.warmNote(note, requested.bpm, signal);
+        }
+      }
       // Overlap one native decode/bridge round trip with the next voice.
       // Background prefetch retains one renderer to leave time for gestures.
       if (startup && desired.size > 1)
@@ -1275,6 +1305,7 @@ export class TablatureTransport {
     // Fractional attacks can be less than one tick apart.
     this.cursor = this.startCursor(position);
     this.ready.clear();
+    this.preparedKeys.clear();
     if (continuePlayback) {
       // Keep the document mounted in playback mode while the clock waits.
       this.waitingForSamples = true;
@@ -1770,6 +1801,11 @@ export interface PositionSource {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => number;
   getPlaybackPosition?: () => number;
+  getPlaybackMotion?: (
+    end: number
+  ) =>
+    | { clock: object; until: number; tickAt: (time: number) => number }
+    | undefined;
 }
 
 const noPositionSubscription = () => () => {};
@@ -1830,6 +1866,7 @@ export function useTablature(
       positionSource: {
         subscribe: transport.subscribe,
         getSnapshot: transport.getPosition,
+        getPlaybackMotion: transport.getPlaybackMotion,
         getPlaybackPosition: transport.getPlaybackPosition
       }
     })

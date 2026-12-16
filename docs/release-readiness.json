@@ -740,9 +740,9 @@
     }
   ],
   "signing": {
-    "upload_key": "E:/Releases/FreeTune/signing/freetune-upload.p12",
+    "upload_key": ".local-signing/freetune-upload.p12",
     "alias": "freetune-upload",
-    "private_password_file": "E:/Releases/FreeTune/signing/upload-password.txt",
+    "private_password_file": ".local-signing/upload-password.txt",
     "certificate_sha256": "0D6D0E8E0CBA8606B059F6E144E36ACEB8321E8007CFF00819E07F583ADECB72",
     "note": "Sideload APK uses the existing debug certificate to preserve compatibility with previous test installations. Store AAB uses the upload certificate. Back up library and export recordings before changing installation channel."
   },

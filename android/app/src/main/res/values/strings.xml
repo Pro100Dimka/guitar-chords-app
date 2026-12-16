@@ -3,4 +3,8 @@
     <string name="recognition_tile">Find song chords</string>
     <string name="recognition_playback_active">Listening to audio from this phone</string>
     <string name="recognition_stop">Stop</string>
+    <string name="recognition_listening">Listening…</string>
+    <string name="recognition_no_match">Song not found</string>
+    <string name="recognition_permission">Allow microphone access in Settings</string>
+    <string name="recognition_error">Couldn’t recognize the song</string>
 </resources>

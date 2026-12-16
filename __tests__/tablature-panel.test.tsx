@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import { Ellipse, G, Path, Text as SvgText } from "react-native-svg";
+import notationSymbols from "../assets/notation-symbols.json";
 import {
   TablatureBar,
   tablatureRows,
@@ -1478,6 +1479,57 @@ test("draft hydration disables opening, editing, recording, saving and playback"
     expect(button(screen!, label).props.disabled).toBe(true);
 });
 
+test.each([320, 390, 430])(
+  "recognized sixteenth gaps appear on the staff at width %i without editing the song",
+  async (width) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      version: 3,
+      grid: [0, 1].map((i) => ({
+        tick: i * 96,
+        numerator: 4,
+        denominator: 4,
+        beats: [0, 1, 2, 3, 4].map((beat) => i * 4 + beat)
+      })),
+      notes: Array.from({ length: 32 }, (_, i) => ({
+        string: i % 6,
+        fret: 3,
+        tick: i * 6,
+        duration: 6,
+        attackSeconds: i / 4,
+        techniques: ["letRing"]
+      })).filter((n) => ![90, 102, 138].includes(n.tick))
+    })!;
+    const before = JSON.stringify(tab);
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={0}
+          barCount={2}
+          scoreBars={2}
+          initialWidth={width}
+          notation
+          compact
+          tick={0}
+          onCell={jest.fn()}
+        />
+      );
+    });
+    expect(
+      screen!.root
+        .findAllByType(Path)
+        .filter((node) => node.props.d === notationSymbols.glyphs.rest16)
+    ).toHaveLength(3);
+    expect(
+      screen!.root.findAll((node) =>
+        node.props.testID?.startsWith("tab-invalid-duration-")
+      )
+    ).toHaveLength(0);
+    expect(JSON.stringify(tab)).toBe(before);
+  }
+);
+
 test("sustained notes and rests remain visible and selectable in subsequent bars", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(80, 6, 8),
@@ -2034,6 +2086,112 @@ test("rhythm engraving preserves different voices and separates beams at beat bo
   ]);
 });
 
+test.each([false, true])(
+  "a held open string ties across a line break and within one row (explicit %s)",
+  async (explicit) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      version: 3,
+      grid: [0, 1].map((i) => ({
+        tick: i * 96,
+        numerator: 4,
+        denominator: 4,
+        beats: [0, 1, 2, 3, 4].map((beat) => i * 4 + beat)
+      })),
+      notes: [
+        {
+          string: 2,
+          fret: 0,
+          tick: 90,
+          duration: explicit ? 6 : 12,
+          tie: explicit,
+          attackSeconds: 3.75
+        },
+        { string: 1, fret: 5, tick: 90, duration: 6 },
+        ...(explicit ? [{ string: 2, fret: 0, tick: 96, duration: 6 }] : []),
+        { string: 3, fret: 1, tick: 96, duration: 6 }
+      ]
+    })!;
+    const row = (bar: number, count = 1) => (
+      <TablatureBar
+        tab={tab}
+        scoreBars={2}
+        bar={bar}
+        barCount={count}
+        tick={-1}
+        initialWidth={360}
+        compact
+        notation
+        onCell={jest.fn()}
+      />
+    );
+    const ties = () =>
+      screen!.root
+        .findAllByType(Path)
+        .map((n) => n.props.testID)
+        .filter((id) => id?.startsWith("tab-notation-tie-"));
+    await act(async () => {
+      screen = Renderer.create(row(0));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-90-96-2"]);
+    expect(
+      screen!.root.findAllByProps({ testID: "tab-invalid-duration-0" })
+    ).toHaveLength(0);
+    await act(async () => {
+      screen!.update(row(1));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-in-96-2"]);
+    expect(
+      screen!.root.findAllByProps({ children: "(0)" }).length
+    ).toBeGreaterThan(0);
+    await act(async () => {
+      screen!.update(row(0, 2));
+    });
+    expect(ties()).toEqual(["tab-notation-tie-90-96-2"]);
+  }
+);
+
+test.each([319, 320, 321, 390, 430])(
+  "keeps open strings at the same size across rounded staff rows at %i",
+  async (initialWidth) => {
+    const tab = normalizeTablature({
+      ...emptyTablature(),
+      notes: Array.from({ length: 16 }, (_, i) => ({
+        tick: i * 6,
+        string: i % 6,
+        duration: 6,
+        fret: i === 15 ? 12 : 0,
+        ...(i === 15 ? { accent: "ghost" } : {})
+      }))
+    })!;
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar
+          tab={tab}
+          bar={0}
+          tick={0}
+          compact
+          notation
+          readingScale={0.97}
+          initialWidth={initialWidth}
+          onCell={jest.fn()}
+        />
+      );
+    });
+    const digits = screen!.root.findAll(
+      (node) => node.props.numberOfLines === 1 &&
+        node.props.allowFontScaling === false && node.props.children === 0
+    );
+    expect(digits.length).toBeGreaterThanOrEqual(15);
+    for (const digit of digits) {
+      expect(digit.props.adjustsFontSizeToFit).toBe(false);
+      expect(StyleSheet.flatten(digit.props.style).fontSize).toBeCloseTo(12 * 0.97);
+    }
+    const ghost = screen!.root.findAllByProps({ children: "(12)" })[0];
+    expect(StyleSheet.flatten(ghost.props.style).transform[0].scaleX).toBeLessThan(1);
+  }
+);
+
 test("engraves the ties, accidentals, beams and muted hits of the reference bar", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(),
@@ -2135,6 +2293,61 @@ test.each([
     );
   }
 );
+
+test.each([
+  [96, 1, 0, 1.252],
+  [48, 2, 0, 1.72],
+  [24, 4, 0, 2.004],
+  [12, 8, 0, 2.154],
+  [6, 16, 0, 2.642],
+  [3, 32, 0, 2.148],
+  [1.5, 64, 0, 2.646],
+  [0.75, 128, 0, 2.122],
+  [36, 4, 1, 2.004],
+  [21, 8, 2, 2.154]
+] as const)("staff rest of %f ticks uses the correct glyph, position and dots", async (duration, denominator, dots, center) => {
+  const tab = { ...emptyTablature(), rests: [{ tick: 0, duration }] };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const rest = screen!.root.findByProps({ testID: "tab-rest-0" });
+  const glyph = rest.findByType(Path);
+  expect(glyph.props.d).toBe(notationSymbols.glyphs[`rest${denominator}` as keyof typeof notationSymbols.glyphs]);
+  expect(rest.findAllByType(Ellipse)).toHaveLength(dots);
+  const lines = screen!.root.findAllByType(Path)
+    .map(p => /^M0 ([\d.]+)H/.exec(p.props.d))
+    .filter(Boolean).map(match => Number(match![1]));
+  const [, y, size] = glyph.props.transform.match(/[-\d.]+/g).map(Number);
+  expect(y + 12 * size).toBeCloseTo(lines[0] + center * (lines[1] - lines[0]));
+});
+
+test.each([
+  [6, 6, 12, true],
+  [6, 3, 12, false],
+  [18, 6, 24, false]
+] as const)("a rest at %i of length %i bridges only a complete gap inside the pulse", async (tick, duration, next, bridge) => {
+  const tab = {
+    ...emptyTablature(),
+    rests: [{ tick, duration }],
+    notes: [
+      { string: 3, fret: 0, tick: tick - 6, duration: 6 },
+      { string: 5, fret: 3, tick: next, duration: 6 },
+      { string: 3, fret: 0, tick: next + 6, duration: 6 }
+    ]
+  };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const paths = screen!.root.findAllByType(Path);
+  const ids = paths.map((p) => p.props.testID);
+  expect(ids.includes(`tab-rhythm-beam-${tick - 6}-${next}-0`)).toBe(bridge);
+  expect(ids).not.toContain(`tab-rhythm-beam-${tick - 6}-${next}-1`);
+  expect(ids).toContain(`tab-rhythm-beam-${next}-${next + 6}-1`);
+  if (bridge) {
+    expect(ids).toContain("tab-rhythm-beamlet-0-1-1");
+    expect(paths.filter((p) => p.props.d === notationSymbols.glyphs.rest16)).toHaveLength(1);
+  }
+});
 
 test("six-eight rhythm beams stay within each dotted-quarter pulse", async () => {
   const tab = normalizeTablature({
@@ -2538,15 +2751,19 @@ test("clock updates within and between columns move the playhead without rebuild
   expect(rowStyle()).toBe(row);
 });
 
-test("the playback cursor covers equal distances in equal time around uneven notes", async () => {
+test("playback glides between exact attack centers across uneven durations and empty beats", async () => {
   jest.useFakeTimers();
   let tick = 0;
   const moved = jest.fn();
   const positionSource = {
-    getSnapshot: () => 0,
+    getSnapshot: () => tick,
     getPlaybackPosition: () => tick,
-    subscribe: () => () => {}
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    }
   };
+  const listeners = new Set<() => void>();
   try {
     await act(async () => {
       screen = Renderer.create(
@@ -2569,18 +2786,27 @@ test("the playback cursor covers equal distances in equal time around uneven not
       );
     });
     const start = moved.mock.lastCall![0];
-    await act(async () => {
-      tick = 12;
-      jest.advanceTimersByTime(20);
-    });
-    const first = moved.mock.lastCall![0];
-    await act(async () => {
-      tick = 24;
-      jest.advanceTimersByTime(20);
-    });
-    const second = moved.mock.lastCall![0];
-    expect(first).toBeGreaterThan(start);
-    expect(second - first).toBeCloseTo(first - start);
+    const at = async (position: number) => {
+      await act(async () => {
+        tick = position;
+        listeners.forEach((listener) => listener());
+        jest.advanceTimersByTime(20);
+      });
+      return moved.mock.lastCall![0];
+    };
+    expect(start).toBeGreaterThan(0);
+    expect(await at(3)).toBeCloseTo(2 * start);
+    expect(await at(5.9)).toBeCloseTo(start * (1 + 2 * 5.9 / 6));
+    const second = await at(6);
+    expect(second).toBeCloseTo(3 * start);
+    const between = await at(24);
+    const almost = await at(53.99);
+    const third = await at(54);
+    expect(third).toBeGreaterThan(second);
+    expect(between).toBeCloseTo(second + (third - second) * 18 / 48);
+    expect(almost).toBeCloseTo(third, 1);
+    expect(await at(80)).toBeGreaterThan(third);
+    expect(await at(0)).toBeCloseTo(start);
   } finally {
     await act(async () => screen?.unmount());
     screen = undefined;

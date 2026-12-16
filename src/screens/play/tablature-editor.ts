@@ -642,8 +642,13 @@ export function tabBarCoverage(tab: Tablature, bar: number) {
     const release = tabTickEnd(tick, duration);
     if (release > start) events.push({ start: tick, end: release, tied });
   };
+  // A continuous transcribed note is split into tied heads at the barline.
   for (const note of tab.notes)
-    add(note.tick, tabNoteDuration(note), note.tie === true);
+    add(
+      note.tick,
+      tabNoteDuration(note),
+      note.tie === true || (!!tab.grid && note.attackSeconds !== undefined)
+    );
   for (const rest of tab.rests ?? []) add(rest.tick, rest.duration, false);
   events.sort((a, b) => a.start - b.start);
   let covered = 0,

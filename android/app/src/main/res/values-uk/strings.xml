@@ -2,4 +2,8 @@
     <string name="recognition_tile">Знайти акорди пісні</string>
     <string name="recognition_playback_active">Слухаємо звук із цього телефона</string>
     <string name="recognition_stop">Зупинити</string>
+    <string name="recognition_listening">Слухаю…</string>
+    <string name="recognition_no_match">Пісню не знайдено</string>
+    <string name="recognition_permission">Дозвольте доступ до мікрофона в налаштуваннях</string>
+    <string name="recognition_error">Не вдалося розпізнати пісню</string>
 </resources>

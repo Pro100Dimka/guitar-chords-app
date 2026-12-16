@@ -19,6 +19,10 @@ on:
       - .github/workflows/ios-application.yml
   workflow_dispatch:
     inputs:
+      control_probe:
+        description: Build only the Control Center recognition extension on a codex branch
+        type: boolean
+        default: false
       device_ipa:
         description: Build an unsigned iPhone archive and IPA for signing
         type: boolean
@@ -58,9 +62,43 @@ on:
 permissions:
   contents: read
 jobs:
+  control-probe:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.control_probe && startsWith(github.ref, 'refs/heads/codex/') }}
+    runs-on: ${{ inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 12
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ios/RecognitionControl
+            ios/freetune.xcodeproj
+            ios/freetune
+            scripts/control-probe
+      - name: Compile the standalone WidgetKit target
+        run: |
+          test -s ios/OpenRecognitionIntent.swift
+          bash scripts/control-probe/build-symbol.sh
+          xcodebuild -project ios/freetune.xcodeproj -target RecognitionControl \
+            -configuration Release -sdk iphoneos ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            FREETUNE_APP_BUNDLE_ID=com.freetune.dev CURRENT_PROJECT_VERSION=18.0.3 \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/control" build
+          cd "$RUNNER_TEMP/control"
+          test -s RecognitionControl.appex/RecognitionControl
+          test -s RecognitionControl.appex/Assets.car
+          grep -aq PickStreaks RecognitionControl.appex/Assets.car
+          grep -aq RecognizeSongIntent RecognitionControl.appex/Metadata.appintents/extract.actionsdata
+          ditto -c -k --keepParent RecognitionControl.appex "$RUNNER_TEMP/control-probe.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: control-probe
+          path: ${{ runner.temp }}/control-probe.zip
+          retention-days: 2
   ios-application:
     if: >-
-      ${{ !inputs.native_base_run &&
+      ${{ !inputs.control_probe && !inputs.native_base_run &&
           ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
            (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/'))) }}
     # Intel can cross-compile the device target during Apple Silicon capacity shortages.
@@ -128,6 +166,14 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
+      - name: Prepare Control Center pick for the app and extension
+        run: bash scripts/control-probe/build-symbol.sh
+      - name: Keep the converted vector for reuse in local Xcode builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: freetune-pick-symbol
+          path: ios/RecognitionControl/ControlSymbols.xcassets/PickStreaks.symbolset/pick.svg
+          retention-days: 7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.device_ipa && 'aarch64-apple-ios' || 'aarch64-apple-ios-sim' }}
@@ -671,7 +717,7 @@ jobs:
           retention-days: 7
   ios-fast-release:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' && inputs.native_base_run != '' &&
+      ${{ !inputs.control_probe && github.event_name == 'workflow_dispatch' && inputs.native_base_run != '' &&
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')) }}
     runs-on: macos-15
     timeout-minutes: 10

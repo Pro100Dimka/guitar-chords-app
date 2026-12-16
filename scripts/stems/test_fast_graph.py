@@ -6,6 +6,98 @@ from fast_graph import parity_basis
 
 
 class FourierParityTest(unittest.TestCase):
+    def test_frequency_affine_is_per_row_and_channel(self):
+        from android_graph import fuse_frequency_norm
+        try:
+            import onnxruntime as ort
+            from onnx import helper, numpy_helper, TensorProto
+        except ImportError:
+            self.skipTest("requires mobile graph dependencies")
+        shape = [3, 2, 336]
+        x = np.random.default_rng(84).standard_normal(shape, dtype="f")
+        x[0] = 0
+        x[1] *= .001
+        nodes, weights, outputs = [], [], []
+        for i in range(32):
+            prefix = f"/encoder.0/dconv/{i}/"
+
+            def emit(kind, inputs, name, **attrs):
+                key = prefix+name
+                nodes.append(helper.make_node(kind, inputs, [key], name=key, **attrs))
+                return key
+
+            def const(name, value):
+                key = prefix+name
+                weights.append(numpy_helper.from_array(np.asarray(value), key))
+                return key
+
+            flat = emit("Reshape", ["x", const("flat", np.int64([0, 1, -1]))], "in")
+            scale, bias = [emit("Constant", [], str(v),
+                                value=numpy_helper.from_array(np.array([v], "f"))) for v in (1, 0)]
+            norm = emit("InstanceNormalization", [flat, scale, bias], "norm", epsilon=1e-5)
+            dims = emit("Shape", ["x"], "shape")
+            restored = emit("Reshape", [norm, dims], "restored")
+            y = emit("Mul", [restored, const("gamma", np.float32([[.4], [-.3]]))], "scaled")
+            z = emit("Add", [y, const("beta", np.float32([[.1], [.2]]))], "out")
+            outputs.append(helper.make_tensor_value_info(z, TensorProto.FLOAT, shape))
+        inp = helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)
+        model = helper.make_model(helper.make_graph(nodes, "norm", [inp], outputs, weights),
+                                  opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+        def run():
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            return ort.InferenceSession(model.SerializeToString(), opts,
+                                        providers=["CPUExecutionProvider"]).run(None, {"x": x})
+
+        expected = run()
+        fuse_frequency_norm(model.graph)
+        for a, b in zip(expected, run()):
+            np.testing.assert_allclose(a, b, atol=2e-6, rtol=1e-5)
+
+    def test_decoder_overlap_and_edges(self):
+        from android_graph import pack_decoder
+        try:
+            import onnxruntime as ort
+            from onnx import helper, numpy_helper, TensorProto
+        except ImportError:
+            self.skipTest("requires mobile graph dependencies")
+        rng = np.random.default_rng(271)
+        nodes, inputs, outputs, weights, feed = [], [], [], [], {}
+        for freq in (True, False):
+            lengths = (8, 32, 128, 512) if freq else (1344, 5375, 21499, 85995)
+            for i, length in enumerate(lengths):
+                name = ("/decoder." if freq else "/tdecoder.")+str(i)
+                x, w, b, y = (name+t for t in ("x", "w", "b", "y"))
+                extra = [336] if freq else []
+                shape = [1, 2, length]+extra
+                trim = int(not freq and i < 3)
+                feed[x] = rng.integers(-8, 9, shape).astype("f")
+                inputs.append(helper.make_tensor_value_info(x, TensorProto.FLOAT, shape))
+                outputs.append(helper.make_tensor_value_info(
+                    y, TensorProto.FLOAT, [1, 3, 4*length-trim]+extra))
+                taps = rng.integers(-8, 9, [2, 3, 8]+([1] if freq else []))
+                weights.extend([numpy_helper.from_array(taps.astype("e"), w+"__fp16"),
+                                numpy_helper.from_array(np.arange(3, dtype="f"), b)])
+                nodes.append(helper.make_node("Cast", [w+"__fp16"], [w], to=TensorProto.FLOAT))
+                nodes.append(helper.make_node("ConvTranspose", [x, w, b], [y],
+                                              name=name+"/conv_tr/ConvTranspose",
+                                              pads=[2, 0, 2, 0] if freq else [2, 2+trim],
+                                              strides=[4, 1] if freq else [4]))
+        model = helper.make_model(helper.make_graph(nodes, "decoder", inputs, outputs, weights),
+                                  opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+        def run():
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            return ort.InferenceSession(model.SerializeToString(), opts,
+                                        providers=["CPUExecutionProvider"]).run(None, feed)
+
+        expected = run()
+        pack_decoder(model.graph)
+        for a, b in zip(expected, run()):
+            np.testing.assert_array_equal(a, b)
+
     def test_reconstructs_both_channels_including_dc_and_nyquist(self):
         rng = np.random.default_rng(231)
         samples = rng.standard_normal((2, 2048, 3), dtype=np.float32)

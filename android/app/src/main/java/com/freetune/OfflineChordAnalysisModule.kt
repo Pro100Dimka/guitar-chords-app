@@ -291,6 +291,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             decoder.start()
             val clipPcm = clipStart?.let { ByteBuffer.allocate(15 * 16000 * 2).order(ByteOrder.LITTLE_ENDIAN) }
             val stereo16 = ShortArray(16384)
+            val floats = FloatArray(stereo16.size)
             val block = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN)
             var framesWritten = 0L
             if (clipPcm == null) {
@@ -311,15 +312,21 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
             var clipDone = false
             while (!outputDone && !clipDone) {
                 job.check()
+                // Feed available codec slots before waiting for output. Do not
+                // block on input while decoded frames may hold every output slot.
+                // Keep clip extraction on its original single-frame schedule.
+                val batch = if (clipPcm == null) 8 else 1
                 if (!inputDone) {
-                    val index = decoder.dequeueInputBuffer(10_000)
-                    if (index >= 0) {
+                    for (slot in 0 until batch) {
+                        val index = decoder.dequeueInputBuffer(if (batch == 1) 10_000L else 0L)
+                        if (index < 0) break
                         val input = decoder.getInputBuffer(index) ?: throw IllegalStateException("AudioDecodeFailed")
                         val size = extractor.readSampleData(input, 0)
                         job.check()
                         if (size < 0) {
                             decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
+                            break
                         } else {
                             decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
                             extractor.advance()
@@ -358,7 +365,9 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                                 while (samples.hasRemaining()) {
                                     val count = minOf(stereo16.size, samples.remaining(), block.remaining() / 4)
                                     samples.get(stereo16, 0, count)
-                                    for (i in 0 until count) block.putFloat(stereo16[i] * (1f / 32768))
+                                    for (i in 0 until count) floats[i] = stereo16[i] * (1f / 32768)
+                                    block.asFloatBuffer().put(floats, 0, count)
+                                    block.position(block.position() + count * 4)
                                     if (!block.hasRemaining()) {
                                         output.write(block.array())
                                         block.clear()
@@ -401,7 +410,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     // After the first output frame the sample rate is fixed.
                     // Publish complete stereo frames only. The decoder owns the file
                     // until finishDecode; Python reads just the immutable prefix.
-                    if (overlap && rate == 44100 && framesWritten > 0 && !outputDone) {
+                    if (overlap && framesWritten > 0 && !outputDone) {
                         overlap = false
                         val model = checkNotNull(stems)
                         val folder = checkNotNull(work)

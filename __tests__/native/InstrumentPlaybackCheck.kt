@@ -543,6 +543,17 @@ private fun checkGuitarMixer() {
             pcm.putShort(44 + (frame * channels + channel) * 2, sample(frame, channel).toShort())
         return pcm.array()
     }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val pcm = wave(frames = 48000)
+        fun event(at: Double, end: Double) = com.freetune.GuitarScoreNote(0, at, end, pcm)
+        mix.schedule(1.0, 0.0, listOf(event(3200.0, 3800.0), event(4101.0, 4300.0), event(0.0, 60001.0)))
+        fun render(frames: Int) = ShortArray(2 * frames).also { mix.render(it) }
+        check(render(153600).all { it == 0.toShort() })
+        check(render(28800).all { it in 218..221 }) { "A ringing string was lost during a JS stall" }
+        render(1024)
+        check(render(28800).all { it == 0.toShort() })
+    }
     for (invalid in listOf(ByteArray(44), wave().copyOf(47), wave(rate = 0))) {
         check(runCatching { com.freetune.GuitarVoice(com.freetune.GuitarMix(48000), invalid) }.isFailure)
     }

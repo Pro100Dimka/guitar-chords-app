@@ -6,7 +6,6 @@ import ShazamKit
 
 @objc(SongRecognition)
 final class SongRecognition: NSObject, RCTBridgeModule {
-  static weak var controlInstance: SongRecognition?
   static func moduleName() -> String! { "SongRecognition" }
   @objc static func requiresMainQueueSetup() -> Bool { false }
   private let control = DispatchQueue(label: "song.recognition.control")
@@ -19,7 +18,6 @@ final class SongRecognition: NSObject, RCTBridgeModule {
 
   override init() {
     super.init()
-    Self.controlInstance = self
     for name in [AVAudioSession.interruptionNotification, UIApplication.didEnterBackgroundNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
         self?.control.async { [weak self] in
@@ -54,6 +52,20 @@ final class SongRecognition: NSObject, RCTBridgeModule {
 
   @objc func consumeLaunchURL(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
     DispatchQueue.main.async { resolve(RecognitionLaunch.consume()) }
+  }
+
+  @objc func consumeResult(_ id: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.main.async { resolve(RecognitionLaunch.take(id)) }
+  }
+
+  func stopControl() {
+    control.async { self.active?.cancel() }
+  }
+
+  func requestControlPermission() async -> Bool {
+    await withCheckedContinuation { continuation in
+      AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+    }
   }
 
   func recognizeFromControl() async throws -> [String: Any]? {

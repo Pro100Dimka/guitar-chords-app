@@ -2,8 +2,49 @@ import { emptyTablature } from "../src/components/tablature";
 import {
   indexStaffRows,
   staffNotes,
+  staffScore,
   staffRests
 } from "../src/screens/play/tablature-rows";
+
+test("written rests respect pickups, overlapping strings, carried notes and explicit rests", () => {
+  const explicit = { tick: 42, duration: 6 };
+  const tab = {
+    ...emptyTablature(),
+    grid: [
+      {
+        tick: 0,
+        numerator: 4,
+        denominator: 4 as const,
+        beats: [0, 1],
+        pickup: true as const
+      },
+      {
+        tick: 24,
+        numerator: 4,
+        denominator: 4 as const,
+        beats: [1, 2, 3, 4, 5]
+      }
+    ],
+    notes: [
+      { tick: 6, duration: 30, string: 1, fret: 2, attackSeconds: 0.25 },
+      { tick: 12, duration: 6, string: 0, fret: 0 },
+      { tick: 48, duration: 68, string: 2, fret: 0 }
+    ],
+    rests: [explicit]
+  };
+  const display = staffScore(tab);
+  expect(display.rests).toEqual([
+    { tick: 0, duration: 6, implicit: true },
+    { tick: 36, duration: 6, implicit: true },
+    explicit,
+    { tick: 116, duration: 4, implicit: true }
+  ]);
+  expect(display.rests?.[2]).toBe(explicit);
+  expect(tab.rests).toEqual([explicit]);
+  expect(staffScore(tab)).toBe(display);
+  const draft = { ...tab, notes: tab.notes.slice(1) };
+  expect(staffScore(draft)).toBe(draft);
+});
 
 test("off-grid chords, rests and blank positions keep the bar intact on a narrow row", () => {
   const tab = {

@@ -19,7 +19,8 @@ class Intent {
     var action: String? = null
     var data: Uri? = null
     val extras = mutableMapOf<String, Any>()
-    constructor(context: Context, type: Class<*>)
+    var target: Class<*>? = null
+    constructor(context: Context, type: Class<*>) { target = type }
     constructor(action: String, uri: Uri, context: Context, type: Class<*>) { this.action=action; data=uri }
     fun setAction(value: String): Intent { action=value; return this }
     fun addFlags(value: Int) = this

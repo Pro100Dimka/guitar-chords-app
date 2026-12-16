@@ -261,6 +261,14 @@ const SongDetail: React.FC = () => {
     )
       updateSong(songId, { position: metrics.current.position });
   }, [songId, updateSong]);
+  const openTabs = useCallback(() => {
+    setTools(false);
+    savePosition();
+    navigation.popTo("Tabs", {
+      screen: "play",
+      params: { tablatureSongId: songId, tablatureRequest: Date.now() }
+    });
+  }, [navigation, savePosition, songId]);
   const finishRestoration = useCallback(() => {
     const bounds = metrics.current;
     const end = Math.max(0, bounds.content - bounds.viewport);
@@ -1163,6 +1171,7 @@ const SongDetail: React.FC = () => {
           {!savedTabPreview && stripTab && (
             <SongTabStrip
               tab={stripTab}
+              onOpenTabs={openTabs}
               width={screenWidth - insets.left - insets.right - 24}
               paddingLeft={insets.left + 12}
               paddingRight={insets.right + 12}
@@ -1262,17 +1271,7 @@ const SongDetail: React.FC = () => {
               value={preferences}
               onChange={change}
               onClose={() => setTools(false)}
-              onOpenTabs={() => {
-                setTools(false);
-                savePosition();
-                navigation.popTo("Tabs", {
-                  screen: "play",
-                  params: {
-                    tablatureSongId: songId,
-                    tablatureRequest: Date.now()
-                  }
-                });
-              }}
+              onOpenTabs={openTabs}
             />
           )}
           {!!previewChord && (

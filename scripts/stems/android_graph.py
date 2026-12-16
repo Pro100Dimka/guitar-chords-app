@@ -194,7 +194,126 @@ def beat_attention(model):
     return model
 
 
-def prepare(target, *, parity=False):
+def pack_decoder(graph):
+    """Experimental lowering of the eight fixed stride-four overlap-add layers."""
+    import numpy as np
+    from onnx import helper, numpy_helper, TensorProto
+    from fast_graph import prune
+
+    weights = {w.name: w for w in graph.initializer}
+    nodes = []
+    count = 0
+    for node in graph.node:
+        if node.op_type != "ConvTranspose":
+            nodes.append(node)
+            continue
+        x, weight, bias = node.input
+        kernel = numpy_helper.to_array(weights[weight+"__fp16"])
+        channels, outputs = kernel.shape[:2]
+        freq = node.name.startswith("/decoder.")
+        index = int(node.name.split(".")[1].split("/")[0])
+        length = (8, 32, 128, 512)[index] if freq else (1344, 5375, 21499, 85995)[index]
+        width = 336 if freq else 1
+        trim = int(not freq and index < 3)
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if (attrs["pads"] != ([2, 0, 2, 0] if freq else [2, 2+trim]) or
+                attrs["strides"] != ([4, 1] if freq else [4]) or
+                kernel.shape[2:] != ((8, 1) if freq else (8,))):
+            raise ValueError("Unexpected HTDemucs decoder geometry")
+        prefix = node.name+"/"
+        count += 1
+
+        def const(key, value):
+            graph.initializer.append(numpy_helper.from_array(np.asarray(value), prefix+key))
+            return prefix+key
+
+        def op(key, kind, *inputs, **attrs):
+            nodes.append(helper.make_node(kind, inputs, [prefix+key], name=prefix+key, **attrs))
+            return prefix+key
+
+        def reshape(key, value, shape):
+            return op(key, "Reshape", value, const(key+"_shape", np.int64(shape)))
+
+        # A trailing zero row per input channel produces a zero after each
+        # output row. Shifting the second plane back by one row therefore
+        # starts every channel/phase with zero, including the first one.
+        span = (length+1)*width
+        data = reshape("input", x, [channels, length*width])
+        data = op("padded", "Pad", data, const("pads", np.int64([0, 0, 0, width])))
+        packed = kernel.reshape(channels, outputs, 2, 4).transpose(0, 2, 1, 3)
+        matrix = op("weights", "Cast", const("kernel", packed.reshape(channels, -1)),
+                    to=TensorProto.FLOAT)
+        product = op("product", "Gemm", matrix, data, transA=1)
+        flat = reshape("flat", product, [-1])
+        size = outputs*4*span
+        front = op("front", "Slice", flat, const("zero", np.int64([0])),
+                   const("middle", np.int64([size])))
+        back = op("back", "Slice", flat, const("shift", np.int64([size-width])),
+                  const("end", np.int64([2*size-width])))
+        blocks = reshape("blocks", op("sum", "Add", front, back),
+                         [1, outputs, 4, length+1, width])
+        rows = op("rows", "Transpose", blocks, perm=[0, 1, 3, 2, 4])
+        rows = reshape("merged", rows, [1, outputs, -1]+([width] if freq else []))
+        axis = const("axis", np.int64([2]))
+        crop = op("crop", "Slice", rows, axis, const("stop", np.int64([2+4*length-trim])), axis)
+        offset = reshape("offset", bias, [1, outputs, 1]+([1] if freq else []))
+        nodes.append(helper.make_node("Add", [crop, offset], list(node.output)))
+    if count != 8:
+        raise ValueError("Unexpected HTDemucs decoder count")
+    del graph.node[:]
+    graph.node.extend(nodes)
+    prune(graph)
+
+
+def fuse_frequency_norm(graph):
+    """Normalize each independent frequency row and apply learned affine weights."""
+    import numpy as np
+    from onnx import helper, numpy_helper
+    from fast_graph import prune
+
+    initial = {w.name: w for w in graph.initializer}
+    source = {y: n for n in graph.node for y in n.output}
+    nodes = list(graph.node)
+    emitted = set()
+    expanded = []
+    for i, node in enumerate(nodes):
+        if (node.op_type != 'InstanceNormalization' or '/dconv/' not in node.name
+                or not node.name.startswith(('/encoder.', '/decoder.'))):
+            continue
+        shape, restore, mul, add = nodes[i+1:i+5]
+        x = source[node.input[0]].input[0]
+        if ([n.op_type for n in (shape, restore, mul, add)] != ['Shape', 'Reshape', 'Mul', 'Add']
+                or shape.input[0] != x or list(restore.input) != [node.output[0], shape.output[0]]
+                or mul.input[0] != restore.output[0] or add.input[0] != mul.output[0]):
+            raise ValueError('Unexpected frequency normalization')
+        for key, expected in zip(node.input[1:], (1, 0)):
+            value = numpy_helper.to_array(source[key].attribute[0].t)
+            if value.shape != (1,) or value[0] != expected:
+                raise ValueError('Unexpected normalization scale')
+        params = []
+        for key in (mul.input[1], add.input[1]):
+            name = key+'_frames'
+            if name not in emitted:
+                data = numpy_helper.to_array(initial[key])
+                if data.ndim != 2 or data.shape[1] != 1:
+                    raise ValueError('Unexpected affine weights')
+                # Expand once during ORT constant folding, keeping the asset compact.
+                dims = name+'_shape'
+                graph.initializer.append(numpy_helper.from_array(np.int64([len(data), 336]), dims))
+                expanded.append(helper.make_node('Expand', [key, dims], [name]))
+                emitted.add(name)
+            params.append(name)
+        epsilon = next(a.f for a in node.attribute if a.name == 'epsilon')
+        nodes[i+4] = helper.make_node('LayerNormalization', [x, *params], list(add.output),
+                                     name=node.name+'_affine', axis=1, epsilon=epsilon)
+    if len(emitted) != 64:
+        raise ValueError('Unexpected frequency layer count')
+    del graph.node[:]
+    graph.node.extend(expanded + nodes)
+    prune(graph)
+
+
+def prepare(target, *, parity=False, packed_decoder=False, frequency_norm=False):
     target.parent.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -210,7 +329,11 @@ def prepare(target, *, parity=False):
         import onnx
         model = fuse_spectrum_padding(onnx.load(portable))
         tile_frequency_layers(model.graph)
+        if frequency_norm:
+            fuse_frequency_norm(model.graph)
         fold_decoder_crops(model.graph)
+        if packed_decoder:
+            pack_decoder(model.graph)
         bound_workspace(model.graph)
         onnx.checker.check_model(model)
         onnx.save(model, portable)
@@ -223,8 +346,11 @@ if __name__ == "__main__":
     parser.add_argument("target", type=Path)
     parser.add_argument("beats", type=Path, nargs="?")
     parser.add_argument("--parity", action="store_true")
+    parser.add_argument("--packed-decoder", action="store_true")
+    parser.add_argument("--frequency-norm", action="store_true")
     args = parser.parse_args()
-    prepare(args.target, parity=args.parity)
+    prepare(args.target, parity=args.parity, packed_decoder=args.packed_decoder,
+            frequency_norm=args.frequency_norm)
     if args.beats:
         meta = json.loads(args.beats.read_text(encoding="utf8"))
         target = args.target.with_name("beat.onnx")

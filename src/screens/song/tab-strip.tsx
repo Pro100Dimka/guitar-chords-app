@@ -27,6 +27,7 @@ export default React.memo(function SongTabStrip({
   paddingLeft,
   paddingRight,
   selectedIndex,
+  onOpenTabs,
   positionSource
 }: {
   tab: Tablature;
@@ -34,6 +35,7 @@ export default React.memo(function SongTabStrip({
   paddingLeft: number;
   paddingRight: number;
   selectedIndex: number;
+  onOpenTabs?: () => void;
   positionSource?: PositionSource;
 }) {
   const { t } = useTranslation();
@@ -105,7 +107,39 @@ export default React.memo(function SongTabStrip({
             size={19}
             color={palette.glass.ink}
           />
-          <Text style={styles.label}>{t("TabTitle")}</Text>
+          <Text numberOfLines={1} style={styles.label}>
+            {t("TabTitle")}
+          </Text>
+        </Pressable>
+        {onOpenTabs && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("TabOpenInPlay")}
+            testID="song-tab-strip-open"
+            onPress={onOpenTabs}
+            style={styles.open}
+          >
+            {({ pressed }) => (
+              <View style={[styles.pill, pressed && styles.pressed]}>
+                <MaterialCommunityIcons
+                  name="arrow-expand"
+                  size={16}
+                  color={palette.glass.accent}
+                />
+                {viewport >= 280 && (
+                  <Text numberOfLines={1} style={styles.action}>
+                    {t("TabOpen")}
+                  </Text>
+                )}
+              </View>
+            )}
+          </Pressable>
+        )}
+        <Pressable
+          accessible={false}
+          onPress={() => setExpanded((value) => !value)}
+          style={styles.chevron}
+        >
           <MaterialCommunityIcons
             name={expanded ? "chevron-down" : "chevron-up"}
             size={18}
@@ -143,9 +177,36 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: palette.glass.edge
   },
-  header: { flexDirection: "row" },
+  header: { flexDirection: "row", height: 44 },
+  open: { justifyContent: "center", minWidth: 44, maxWidth: "45%" },
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    height: 30,
+    borderRadius: 15,
+    paddingHorizontal: 11,
+    backgroundColor: palette.glass.cell,
+    borderWidth: 1,
+    borderColor: palette.glass.edge
+  },
+  pressed: { backgroundColor: palette.glass.activeLine },
+  action: {
+    color: palette.glass.accent,
+    fontWeight: "600",
+    fontSize: 13,
+    flexShrink: 1
+  },
+  chevron: {
+    width: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: -10
+  },
   toggle: {
     flex: 1,
+    marginRight: 6,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,

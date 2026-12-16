@@ -56,7 +56,7 @@ def trajectory(audio, n):
     return 12*np.log2(peaks*RATE/(4096*f))
 
 
-def articulation(audio, notes):
+def _technique_hints(audio, notes):
     prev = {}
     for n in notes:
         old = prev.get(n["string"])
@@ -82,6 +82,13 @@ def articulation(audio, notes):
                 techniques.append("bend?")
             elif abs(drift) >= 1.:
                 techniques.append("slide?")
+
+
+def articulation(audio, notes, *, mobile=False):
+    # Mobile exports attack kind and letRing only. The per-note spectra
+    # above supply optional desktop hints and never affect either decision.
+    if not mobile:
+        _technique_hints(audio, notes)
     groups = group(notes)
     for i, attack in enumerate(groups):
         t = attack[0]["start"]
@@ -113,9 +120,10 @@ def notate(notes, grid):
     bars = grid["bars"]
     times = [b["beats"][0] for b in bars]+[bars[-1]["beats"][-1]]
     ticks = [b["tick"] for b in bars]+[bars[-1]["tick"]+bars[-1]["ticks"]]
-    beats = [s for b in bars for s in b["beats"][:-1]]+[times[-1]]
+    beats = np.asarray([s for b in bars for s in b["beats"][:-1]]+[times[-1]])
+    beat_ticks = np.arange(len(beats), dtype=float)*grid["pulseTicks"]
     def tick(time):
-        return float(np.interp(time, beats, np.arange(len(beats))*grid["pulseTicks"]))
+        return float(np.interp(time, beats, beat_ticks))
     rows = [dict(notes=[], rests=[], chords=[]) for _ in bars]
     by_bar = defaultdict(list)
     for attack in group(notes):

@@ -63,3 +63,13 @@ pub extern "system" fn Java_com_freetune_AndroidStems_capacity(
 ) -> i32 {
     crate::stem_renderer::stems_capacity(mode, cores, spare_mib, pressure)
 }
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_freetune_AndroidStems_address(
+    env: jni::JNIEnv,
+    _host: jni::objects::JObject,
+    buffer: jni::objects::JByteBuffer,
+) -> jni::sys::jlong {
+    env.get_direct_buffer_address(&buffer).map_or(0, |ptr| ptr as jni::sys::jlong)
+}

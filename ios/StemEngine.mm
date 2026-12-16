@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <os/proc.h>
 #include "StemEngine.h"
+#if DEBUG
+#include "StemCoreML.hpp"
+#endif
 
 extern "C" {
 void *stems_new();
@@ -28,10 +31,18 @@ namespace {
 struct Host {
     BOOL (^progress)(int);
     Ort::Session session{nullptr};
+#if DEBUG
+    std::unique_ptr<StemCoreML> accelerator;
+#endif
 };
 
 int update(Host *host, int percent) { return host->progress(percent); }
-void release(Host *host) { host->session = Ort::Session(nullptr); }
+void release(Host *host) {
+#if DEBUG
+    host->accelerator.reset();
+#endif
+    host->session = Ort::Session(nullptr);
+}
 
 // Only resource measurement is platform-specific. Policy lives in core.rs.
 int capacity(int mode) {
@@ -45,11 +56,30 @@ int capacity(int mode) {
     }
 }
 
-int openModel(Host *host) {
+int openBackend(Host *host, bool probe) {
     try {
         static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "FreeTune");
         Ort::SessionOptions options;
         int threads = capacity(0);
+#if DEBUG
+        if (probe) {
+            NSBundle *bundle = NSBundle.mainBundle;
+            NSString *front = [bundle pathForResource:@"ft-frontend" ofType:@"onnx"];
+            NSString *body = [bundle pathForResource:@"ft-network" ofType:@"onnx"];
+            NSString *pad = [bundle pathForResource:@"ft-padding" ofType:@"onnx"];
+            if (front && body && pad) {
+                try {
+                    host->accelerator = std::make_unique<StemCoreML>(
+                        env, threads, front.fileSystemRepresentation, body.fileSystemRepresentation,
+                        pad.fileSystemRepresentation);
+                    NSLog(@"FreeTune HTDemucs CoreML assigned nodes=%zu", host->accelerator->assigned);
+                    return 2;
+                } catch (const std::exception &e) {
+                    NSLog(@"FreeTune CoreML setup failed, using CPU: %s", e.what());
+                }
+            }
+        }
+#endif
         options.SetIntraOpNumThreads(threads).SetInterOpNumThreads(1);
         if (capacity(3)) {
             options.EnableCpuMemArena().DisableMemPattern();
@@ -69,6 +99,8 @@ int openModel(Host *host) {
     }
 }
 
+int openModel(Host *host) { return openBackend(host, true); }
+
 int predict(Host *host, float *input, float *wave, float *spectrum) {
     try {
         constexpr int64_t n = 343980;
@@ -81,10 +113,25 @@ int predict(Host *host, float *input, float *wave, float *spectrum) {
             Ort::Value::CreateTensor<float>(mem, wave, 12*n, y, 4),
             Ort::Value::CreateTensor<float>(mem, spectrum, 24*2049*340, z, 4)
         };
+#if DEBUG
+        if (host->accelerator) {
+            host->accelerator->run(source, result);
+            return 1;
+        }
+#endif
         host->session.Run(Ort::RunOptions{nullptr}, inputs, &source, 1, outputs, result, 2);
         return 1;
     } catch (const std::exception &e) {
         NSLog(@"FreeTune inference: %s", e.what());
+#if DEBUG
+        // A single worker owns the accelerated session. Rebuild both pinned
+        // outputs from the same input on CPU before returning this window.
+        if (host->accelerator) {
+            release(host);
+            if (update(host, -1) && openBackend(host, false) && predict(host, input, wave, spectrum))
+                return 2;
+        }
+#endif
         return 0;
     }
 }

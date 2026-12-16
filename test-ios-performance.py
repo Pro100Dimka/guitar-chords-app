@@ -32,6 +32,7 @@ def main():
     root = Path(__file__).resolve().parent
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "startDrumGroove", "updateDrumGroove", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
+    production += "\n" + method(source, "activateInstrumentSession", "private")
     production += "\n" + method(source, "playDrumGroove", "private")
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "guitarImpact", "private")
@@ -203,6 +204,10 @@ final class AVAudioSession {
     var category = Category.playback
     var deny = false
     var activations = 0
+    var bufferRequests: [Double] = []
+    func setPreferredIOBufferDuration(_ seconds: Double) throws {
+        bufferRequests.append(seconds)
+    }
     var activatedOnMain = false
     static func sharedInstance() -> AVAudioSession { instance }
     func setCategory(_ category: Category, mode: Mode, options: Set<Option>) throws {
@@ -265,6 +270,7 @@ func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     DispatchQueue.main.reset()
     AVAudioSession.instance.deny = false
     AVAudioSession.instance.activations = 0
+    AVAudioSession.instance.bufferRequests = []
     UIApplication.shared.applicationState = .active
     let player = StringPlayer()
     let first = AVAudioPlayer()
@@ -296,6 +302,7 @@ do {
             player.playGuitarString("s" + String(i), index: i)
         }
     }
+    precondition(AVAudioSession.instance.bufferRequests == [0.005])
     precondition(down.plays == 8 && up.plays == 8 && picked.reduce(0) { $0 + $1.plays } == 16)
     precondition(clicks[0].plays == 16 && clicks[1].plays == 12 && clicks[2].plays == 4)
     let times = clicks.flatMap { $0.attackTimes }.sorted()

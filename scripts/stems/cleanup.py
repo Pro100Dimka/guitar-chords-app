@@ -12,6 +12,19 @@ import numpy as np
 mobile_workers = ContextVar("mobile_workers", default=1)
 
 
+def windowed_fft(frames, window):
+    """Pack the overlapping stereo views once, contiguous along the FFT axis."""
+    samples = np.multiply(frames, window, order="C")
+    size = samples.shape[-1]
+    return np.fft.rfft(samples.reshape(-1, size)).reshape(*samples.shape[:-1], size//2+1)
+
+
+def inverse_fft(spectrum):
+    """Batch independent channels and frames, retaining their original order."""
+    bins = spectrum.shape[-1]
+    return np.fft.irfft(spectrum.reshape(-1, bins)).reshape(*spectrum.shape[:-1], 2*(bins-1))
+
+
 def ordered_blocks(func, starts, workers=6):
     """Bound memory and apply overlapping corrections in their original order."""
     mobile = sys.platform == "ios" or hasattr(sys, "getandroidapilevel")
@@ -26,6 +39,26 @@ def ordered_blocks(func, starts, workers=6):
             yield job.result()
 
 
+def overlap_frames(out, frames, offset, hop, *, subtract=True):
+    """Apply a batch of [frame, sample, channel] in original per-sample order."""
+    count, size, channels = frames.shape
+    if size % hop or offset % hop:
+        raise ValueError('Unaligned overlap')
+    op = np.subtract if subtract else np.add
+    # For any given output sample the oldest contributing frame has the
+    # largest within-frame offset. Preserve rounding after each operation.
+    for part in range(size-hop, -1, -hop):
+        start = offset+part
+        first = max(0, -start//hop)
+        stop = min(count, (len(out)-start)//hop)
+        if stop > first:
+            block = out[start+first*hop:start+stop*hop].reshape(-1, hop, channels)
+            op(block, frames[first:stop, part:part+hop], out=block)
+        tail = start+stop*hop
+        if first <= stop < count and tail < len(out):
+            op(out[tail:], frames[stop, part:part+len(out)-tail], out=out[tail:])
+
+
 def echo(x, fixed=None):
     # Require a recurring sharp cepstral peak, not just repeating notes.
     n = 131072 if fixed is not None and fixed >= 22050 else 65536
@@ -33,16 +66,19 @@ def echo(x, fixed=None):
     # The second peak must be measured even on the shortest recordings
     # that have four complete first-lag observations.
     hop = min(n//2, max(n//4, (len(x)-n)//3)) if n > 65536 else n
-    for i in range(0, len(x)-n+1, hop):
+    def cepstrum(i):
         a = x[i:i+n]
         if abs(a).max() < .001:
-            continue
+            return None
         mag = abs(np.fft.rfft(a.T))
         cep = np.fft.irfft(np.log(np.maximum(mag, mag.max()*1e-6)))
         if fixed is not None:
-            peaks.append(cep[:, fixed].mean())
-        else:
-            peaks.append(cep[:, 1764:22051].mean(0))
+            return cep[:, fixed].mean()
+        return cep[:, 1764:22051].mean(0)
+
+    for peak in ordered_blocks(cepstrum, range(0, len(x)-n+1, hop), workers=3):
+        if peak is not None:
+            peaks.append(peak)
     if len(peaks) < 4:
         return 0, 0.
     peaks = np.asarray(peaks)
@@ -57,23 +93,34 @@ def echo(x, fixed=None):
     return lag, gain
 
 
+def _probes(audio):
+    """Compact half-second observations, independent of the reference stem."""
+    window = np.hanning(4096).astype('f')
+    if len(audio) < len(window):
+        return ()
+    frames = np.lib.stride_tricks.sliding_window_view(audio, len(window), axis=0)[::22050]
+    return [np.fft.rfft(frames[i:i+32]*window, axis=-1)[:, :, 8:650].copy()
+            for i in range(0, len(frames), 32)]
+
+
 def leakage(x, ref, local=None):
+    return _probe_leakage(_probes(x), _probes(ref), local)
+
+
+def _probe_leakage(left, right, local=None):
     # A direct copy has a stable signed gain in reference-dominated bins.
     estimates = []
-    window = np.hanning(4096).astype("f")
-    for i in range(0, len(x)-4095, 22050):
-        r = np.fft.rfft(ref[i:i+4096].T * window)[:, 8:650]
-        if abs(r).max() < .3:
-            continue
-        g = np.fft.rfft(x[i:i+4096].T * window)[:, 8:650]
-        mask = abs(r) > .1*abs(r).max()
-        if mask.sum() >= 8:
-            ratio = g[mask]/r[mask]
+    for block, (g, r) in enumerate(zip(left, right, strict=True)):
+        magnitude = abs(r)
+        peaks = magnitude.max((1, 2))
+        mask = magnitude > .1*peaks[:, None, None]
+        for j in np.flatnonzero((peaks >= .3) & (mask.sum((1, 2)) >= 8)):
+            ratio = g[j][mask[j]]/r[j][mask[j]]
             value = float(np.median(ratio.real))
             estimates.append(value)
             if local is not None and .025 <= value <= .35:
                 if np.median(abs(ratio-value)) < .32*value:
-                    local.append((i, value))
+                    local.append(((32*block+int(j))*22050, value))
     if len(estimates) < 8:
         return 0., 0.
     v = np.asarray(estimates)
@@ -148,7 +195,7 @@ def spectral_copy(x, ref, row, bass=False):
             if left < 0 or right > len(x):
                 block = np.pad(block, ((max(0, -left), max(0, right-len(x))), (0, 0)))
             frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
-            return np.fft.rfft(frames*window, axis=-1)
+            return windowed_fft(frames, window)
 
         def smooth(a):
             # Five frames, three neighboring frequency bins.
@@ -209,7 +256,7 @@ def spectral_copy(x, ref, row, bass=False):
             removed[index, :, band.start+freq[keep]] = predicted[keep]*(.8*weight[keep, None])
         else:
             removed[:, :, band] = predicted[active]*(.8*weight[active, None])
-        frames = np.fft.irfft(removed, axis=-1)*window
+        frames = inverse_fft(removed)*window
         return matches, zip((start+active*hop).tolist(), frames)
 
     starts = range(-hop, len(x), 96*hop)
@@ -252,7 +299,7 @@ def recover(x, ref, mix, expected):
         def fft(y):
             block = np.pad(y[max(start, 0):stop], ((max(-start, 0), max(stop-len(x), 0)), (0, 0)))
             frames = np.lib.stride_tricks.sliding_window_view(block, size, axis=0)[::hop]
-            return np.fft.rfft(frames*window, axis=-1)
+            return windowed_fft(frames, window)
 
         g, r = fft(x), fft(ref)
         residual = fft(mix)-g
@@ -272,24 +319,29 @@ def recover(x, ref, mix, expected):
 def clean(x, references, mix=None, report=None):
     if report is None:
         report = {}
+    previous = guitar = None
     for label, ref in references:
         if len(ref) != len(x) or len(x) < 176400:
             continue
         local = []
-        gain, stability = leakage(x, ref, local)
+        if previous is not x:
+            guitar = _probes(x)
+            previous = x
+        probes = _probes(ref)
+        gain, stability = _probe_leakage(guitar, probes, local)
         row = report[label] = dict(gain=gain, stability=stability, removed=False)
         # A guitar component routed to "other" can be recovered only if
         # both it and the original confirm the same missing coherent gain.
         # Do not add the entire other stem (it can contain keys or vocals).
         if mix is not None and label == "Прочие звуки":
-            lost, confidence = leakage(ref, x)
-            observed, consistency = leakage(mix-x, x)
+            lost, confidence = _probe_leakage(probes, guitar)
+            observed, consistency = _probe_leakage(_probes(mix-x), guitar)
             row.update(guitar_copy=lost, original_excess=observed, restored=False)
             if (.04 <= lost <= .35 and min(confidence, consistency) >= .75
                     and abs(observed-lost) < .2*lost):
                 correction = recover(x, ref, mix, lost)
                 candidate = x+correction
-                if (abs(leakage(mix-candidate, x)[0]) < .25*lost
+                if (abs(_probe_leakage(_probes(mix-candidate), guitar)[0]) < .25*lost
                         and safe(x, candidate, correction)):
                     x = candidate
                     row["restored"] = True
@@ -301,7 +353,7 @@ def clean(x, references, mix=None, report=None):
                 x = candidate if candidate is not x else spectral_copy(x, ref, row, bass=label == "Бас")
             continue
         y = x - np.float32(gain)*ref
-        if abs(leakage(y, ref)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
+        if abs(_probe_leakage(_probes(y), probes)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
             print("Leakage", label, round(gain, 3))
             row["removed"] = True
             x = y

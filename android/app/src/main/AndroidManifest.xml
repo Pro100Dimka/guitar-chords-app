@@ -31,6 +31,12 @@
             <data android:scheme="freetune" android:host="recognize" />
         </intent-filter>
       </activity>
+      <activity android:name=".RecognitionOverlayActivity"
+        android:theme="@android:style/Theme.Material.Dialog.NoActionBar"
+        android:exported="false" android:excludeFromRecents="true"
+        android:taskAffinity="${applicationId}.listening"
+        android:launchMode="singleTask"
+        android:configChanges="orientation|screenSize|keyboardHidden" />
       <service android:name=".PlaybackCaptureService"
         android:enabled="false" android:exported="false" android:foregroundServiceType="mediaProjection" />
       <service android:name=".RecognitionTileService"

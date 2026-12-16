@@ -99,6 +99,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     override fun getConstants(): Map<String, Any> = mapOf(
         "sampleRate" to instrumentSampleRate,
         "hasMetronomeVoice" to true,
+        "hasExtendedScoreQueue" to true,
         "hasMultiTrackScore" to true
     )
     private fun emit(state: String, uri: String? = null) {

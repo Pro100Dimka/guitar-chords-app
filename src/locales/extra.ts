@@ -109,6 +109,16 @@ const scoreDefaults = {
 export const extraLocales: typeof loaders = Object.fromEntries(
   Object.entries(loaders).map(([code, load]) => [
     code,
-    () => ({ ...scoreDefaults, ...load() })
+    () => {
+      const dictionary = load();
+      // Optional languages without a translated policy share the current English notice.
+      return {
+        ...scoreDefaults,
+        ...dictionary,
+        PrivacyText: ["be", "ja", "pl"].includes(code)
+          ? dictionary.PrivacyText
+          : en.PrivacyText
+      };
+    }
   ])
 );

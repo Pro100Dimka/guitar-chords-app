@@ -1,19 +1,23 @@
 import React from "react";
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
+import initialValues from "../src/screens/create-song-chords/formik/initial-values";
+import { sourceSong } from "../src/components/song-autofill/source-metadata";
 import Renderer, { act } from "react-test-renderer";
 import {
   AccessibilityInfo,
+  DeviceEventEmitter,
   Alert,
   AppState,
   NativeModules
 } from "react-native";
 import type { SQLTransaction } from "react-native-sqlite-2";
+import * as localChords from "../src/components/local-song-chords";
 import { db } from "../src/components/database";
 import checkMicPermission from "../src/components/permissions";
 import { usePreferences } from "../src/components/preferences";
-import {
-  analyzeDevOnlineSong,
-  devOnlineSongEndpoint
-} from "../src/components/song-autofill/dev-online-song";
+import { analyzeOnlineRecording } from "../src/components/song-autofill/online-recording";
 import {
   lookupSongContent,
   lookupSongTempo
@@ -35,9 +39,8 @@ jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
 jest.mock("../src/components/permissions", () => jest.fn());
-jest.mock("../src/components/song-autofill/dev-online-song", () => ({
-  analyzeDevOnlineSong: jest.fn(),
-  devOnlineSongEndpoint: jest.fn()
+jest.mock("../src/components/song-autofill/online-recording", () => ({
+  analyzeOnlineRecording: jest.fn()
 }));
 jest.mock("../src/components/song-autofill/lyrics", () => ({
   ...jest.requireActual("../src/components/song-autofill/lyrics"),
@@ -154,11 +157,7 @@ test("imports the published Behind Blue Eyes picking as playable tabs and saves 
     "      C    D                G",
     "but my dreams they aren't as empty"
   ].join("\n");
-  jest
-    .mocked(lookupSongContent)
-    .mockResolvedValue([{ ...plainChart, content }]);
-  await start();
-  const draft = await openEditor();
+  const draft = await openEditor({ ...plainChart, content });
   expect(draft.content).not.toMatch(
     /E\||Tabber:|Artist:|very very beautiful|\|-0/
   );
@@ -198,11 +197,7 @@ test("imports chord annotations inside provider tab rows through the song form",
     "N[Em]o one knows what it's l[G6]ike, to be the b[D5(9)]ad man,",
     "To be the s[C9]ad man, beh[A5(9)]ind blue eyes"
   ].join("\n");
-  jest
-    .mocked(lookupSongContent)
-    .mockResolvedValue([{ ...plainChart, content, source: "Cifra Club" }]);
-  await start();
-  const draft = await openEditor();
+  const draft = await openEditor({ ...plainChart, content });
   expect(draft.content).not.toMatch(/[EBGDA]\|/);
   expect(draft.content).toContain("N[Em]o one knows");
   const persisted = await save();
@@ -214,43 +209,24 @@ test("imports chord annotations inside provider tab rows through the song form",
   );
 });
 
-async function press(label: string) {
-  await act(async () =>
-    screen!.root
-      .find(
-        (node) =>
-          node.props.accessibilityLabel === label &&
-          typeof node.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-}
-
-async function choose(album: string) {
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => String(node.props.label).startsWith(`${album} ·`))!
-      .props.onPress()
-  );
-}
-
-async function start() {
+async function openEditor(
+  chart: typeof pickedChart | typeof plainChart,
+  fallback?: number
+) {
+  const imported = sourceSong(chart.content, chart.tempo ?? fallback);
+  const draft = {
+    ...initialValues,
+    ...imported,
+    title: chart.title,
+    fk_band: { ...initialValues.fk_band, name: chart.artist },
+    tempo: chart.tempo ?? imported.tempo ?? fallback,
+    rhythm: chart.rhythm ?? imported.rhythm
+  };
+  mockParams = { draft };
   await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
+    screen = Renderer.create(<CreateChordSong />);
   });
-  await press("AddSongStart");
-}
-
-async function openEditor() {
-  await press("AddSongEditResult");
-  expect(mockNavigation.navigate).toHaveBeenLastCalledWith(
-    "createSong",
-    expect.objectContaining({ notice: "AddSongChordsNotice" })
-  );
-  mockParams = mockNavigation.navigate.mock.calls.at(-1)![1];
-  await act(async () => screen!.update(<CreateChordSong />));
-  return mockParams.draft!;
+  return draft;
 }
 
 async function save() {
@@ -281,7 +257,7 @@ beforeEach(() => {
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);
   jest.mocked(checkMicPermission).mockResolvedValue(true);
-  jest.mocked(devOnlineSongEndpoint).mockResolvedValue(undefined);
+  jest.mocked(analyzeOnlineRecording).mockResolvedValue(null);
   jest.mocked(lookupSongTempo).mockResolvedValue(undefined);
   jest.mocked(lookupSongContent).mockResolvedValue([pickedChart]);
   NativeModules.SongRecognition = {
@@ -308,17 +284,47 @@ beforeEach(() => {
   });
 });
 
+test("a local analysis failure offers retry without switching to a published chart", async () => {
+  mockParams = { mode: "auto", autoStart: true, requestId: "local-audio" };
+  let fail!: (error: Error) => void;
+  jest
+    .spyOn(localChords, "recognizeMatchedLocalSong")
+    .mockImplementationOnce((_, onPhase) => {
+      onPhase("analyzing");
+      return new Promise((_, reject) => {
+        fail = reject;
+      });
+    });
+  await act(async () => {
+    screen = Renderer.create(<RecognizeSong />);
+  });
+  expect(JSON.stringify(screen!.toJSON())).toContain(
+    "LocalChordsFindingChords"
+  );
+  await act(async () => {
+    DeviceEventEmitter.emit("FreeTuneAnalysisProgress", 47);
+    DeviceEventEmitter.emit("FreeTuneAnalysisProgress", 26);
+  });
+  expect(
+    screen!.root.findByProps({ accessibilityRole: "progressbar" }).props
+      .accessibilityValue.now
+  ).toBe(47);
+  await act(async () => fail(new Error("AudioDecodeFailed")));
+  expect(lookupSongContent).not.toHaveBeenCalled();
+  expect(analyzeOnlineRecording).not.toHaveBeenCalled();
+  expect(JSON.stringify(screen!.toJSON())).toContain("AddSongRetryChords");
+  expect(mockNavigation.replace).not.toHaveBeenCalled();
+});
+
 test.each(["mic", "auto"] as const)(
   "recognition in %s mode opens the analyzed recording without a chart lookup",
   async (mode) => {
     mockParams = { mode, autoStart: true, requestId: "online-audio" };
-    const endpoint = "http://localhost:8081/__freetune_chords/online-audio";
     const tablature = {
       ...emptyTablature(92),
       notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
     };
-    jest.mocked(devOnlineSongEndpoint).mockResolvedValue(endpoint);
-    jest.mocked(analyzeDevOnlineSong).mockResolvedValueOnce({
+    jest.mocked(analyzeOnlineRecording).mockResolvedValueOnce({
       title: "Track",
       artist: "Artist",
       duration: 4,
@@ -329,8 +335,7 @@ test.each(["mic", "auto"] as const)(
     await act(async () => {
       screen = Renderer.create(<RecognizeSong />);
     });
-    expect(analyzeDevOnlineSong).toHaveBeenCalledWith(
-      endpoint,
+    expect(analyzeOnlineRecording).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Track", artist: "Artist" }),
       expect.any(Function),
       expect.any(AbortSignal)
@@ -369,54 +374,39 @@ afterEach(async () => {
   jest.clearAllMocks();
 });
 
-test.each(["recognized", "looked up"])(
-  "the chosen chart overrides %s tempo and saves picking plus section rhythms",
-  async (fallback) => {
-    if (fallback === "recognized")
-      NativeModules.SongRecognition.recognizeMicrophone.mockResolvedValue({
-        title: "Track",
-        artist: "Artist",
-        source: "Shazam",
-        tempo: 144
-      });
-    else jest.mocked(lookupSongTempo).mockResolvedValue(144);
-    await start();
-    const draft = await openEditor();
-    expect(draft.tempo).toBe(92);
-    const expected = {
-      tempo: 92,
-      strum: "B3231323",
-      strumMeter: 4,
-      strumDivision: 2,
-      strumPreset: "pick-eight",
-      rhythmSections: {
-        verse: {
-          strum: "D-U-D-U-",
-          strumMeter: 4,
-          strumDivision: 2,
-          strumPreset: "four"
-        },
-        chorus: {
-          strum: "B32123",
-          strumMeter: 2,
-          strumDivision: 3,
-          strumPreset: "pick-six"
-        }
+test("imported chart saves picking plus section rhythms", async () => {
+  const draft = await openEditor(pickedChart, 144);
+  expect(draft.tempo).toBe(92);
+  const expected = {
+    tempo: 92,
+    strum: "B3231323",
+    strumMeter: 4,
+    strumDivision: 2,
+    strumPreset: "pick-eight",
+    rhythmSections: {
+      verse: {
+        strum: "D-U-D-U-",
+        strumMeter: 4,
+        strumDivision: 2,
+        strumPreset: "four"
+      },
+      chorus: {
+        strum: "B32123",
+        strumMeter: 2,
+        strumDivision: 3,
+        strumPreset: "pick-six"
       }
-    };
-    const persisted = await save();
-    expect(persisted).toMatchObject(expected);
-    expect(usePreferences.getState().songs[73]).toEqual(persisted);
-    expect(
-      writes.find((write) => write.sql.startsWith("INSERT INTO songs"))
-    ).toMatchObject({
-      args: ["Track", arrangementText, 11, "track"]
-    });
-    expect(lookupSongTempo).toHaveBeenCalledTimes(
-      fallback === "recognized" ? 0 : 1
-    );
-  }
-);
+    }
+  };
+  const persisted = await save();
+  expect(persisted).toMatchObject(expected);
+  expect(usePreferences.getState().songs[73]).toEqual(persisted);
+  expect(
+    writes.find((write) => write.sql.startsWith("INSERT INTO songs"))
+  ).toMatchObject({
+    args: ["Track", arrangementText, 11, "track"]
+  });
+});
 
 test("recognition carries an automatically found guitar score through the editor and atomic save", async () => {
   const tablature = {
@@ -428,11 +418,21 @@ test("recognition carries an automatically found guitar score through the editor
       url: "https://gtptabs.com/tabs/1/artist/track.html"
     }
   };
-  jest
-    .mocked(lookupSongContent)
-    .mockResolvedValue([{ ...pickedChart, tablature }]);
-  await start();
-  expect((await openEditor()).tablature).toEqual(tablature);
+  jest.spyOn(localChords, "recognizeMatchedLocalSong").mockResolvedValueOnce({
+    title: "Track",
+    artist: "Artist",
+    tempo: 92,
+    duration: 4,
+    segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
+    tablature
+  });
+  mockParams = { mode: "auto", autoStart: true, requestId: "local" };
+  await act(async () => {
+    screen = Renderer.create(<RecognizeSong />);
+  });
+  mockParams = mockNavigation.replace.mock.calls.at(-1)![1];
+  expect(mockParams.draft?.tablature).toEqual(tablature);
+  await act(async () => screen!.update(<CreateChordSong />));
   expect((await save()).tablature).toMatchObject(tablature);
 });
 
@@ -441,17 +441,9 @@ test.each([
   { fallback: 137, next: plainChart, expectedTempo: 137 },
   { fallback: undefined, next: plainChart, expectedTempo: undefined }
 ])(
-  "switching to $next.album restores its settings with external tempo $fallback",
+  "importing $next.album restores its settings with external tempo $fallback",
   async ({ fallback, next, expectedTempo }) => {
-    jest.mocked(lookupSongTempo).mockResolvedValue(fallback);
-    jest
-      .mocked(lookupSongContent)
-      .mockResolvedValue([pickedChart, strummedChart, plainChart]);
-    await start();
-    await choose("Picked");
-    await press("ChooseLyricsVersion");
-    await choose(next.album);
-    const draft = await openEditor();
+    const draft = await openEditor(next, fallback);
     expect(draft.content).toBe(next.content);
     expect(draft.tempo).toBe(expectedTempo);
     expect(draft.rhythm).toEqual(next.rhythm);
@@ -463,12 +455,12 @@ test.each([
       rhythmSections: {}
     });
     expect(usePreferences.getState().songs[73]).toEqual(persisted);
-    expect(lookupSongContent).toHaveBeenCalledTimes(1);
+    expect(lookupSongContent).not.toHaveBeenCalled();
   }
 );
 
-test.each([NaN, 201])(
-  "invalid native tempo %s cannot replace the verified independent fallback",
+test.each([NaN, 201, 137])(
+  "the audio analysis tempo supersedes metadata %s",
   async (tempo) => {
     NativeModules.SongRecognition.recognizeMicrophone.mockResolvedValue({
       title: "Track",
@@ -476,20 +468,18 @@ test.each([NaN, 201])(
       source: "Shazam",
       tempo
     });
-    jest.mocked(lookupSongTempo).mockResolvedValue(136);
-    jest.mocked(lookupSongContent).mockResolvedValue([plainChart]);
-    await start();
-    expect((await openEditor()).tempo).toBe(136);
-    expect(lookupSongTempo).toHaveBeenCalledTimes(1);
+    jest.spyOn(localChords, "recognizeMatchedLocalSong").mockResolvedValueOnce({
+      title: "Track",
+      artist: "Artist",
+      tempo: 96,
+      duration: 4,
+      segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }]
+    });
+    mockParams = { mode: "auto", autoStart: true, requestId: "tempo" };
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    expect(mockNavigation.replace.mock.calls.at(-1)![1].draft.tempo).toBe(96);
+    expect(lookupSongTempo).not.toHaveBeenCalled();
   }
 );
-
-test("a new recognition attempt cannot reuse the previous song's fallback tempo", async () => {
-  jest.mocked(lookupSongTempo).mockResolvedValueOnce(137);
-  await start();
-  jest.mocked(lookupSongContent).mockResolvedValue([plainChart]);
-  mockParams = { mode: "mic", autoStart: true, requestId: "next-track" };
-  await act(async () => screen!.update(<RecognizeSong />));
-  expect((await openEditor()).tempo).toBeUndefined();
-  expect(lookupSongContent).toHaveBeenCalledTimes(2);
-});

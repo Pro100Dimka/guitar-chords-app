@@ -137,9 +137,35 @@ def model_asset():
     return asset, version
 
 
+def stage_coreml(app, version):
+    """Opt-in local device experiment. Never package a probe in a release."""
+    source = os.environ.get("FREETUNE_COREML_PROBE")
+    assets = ("frontend.onnx", "network.onnx", "padding.onnx")
+    if not source:
+        # A local incremental build may be reusing the previous debug bundle.
+        for name in assets:
+            (app / ("ft-" + name)).unlink(missing_ok=True)
+        return
+    if os.environ.get("CONFIGURATION") != "Debug" or os.environ.get("PLATFORM_NAME") != "iphoneos":
+        raise ValueError("FREETUNE_COREML_PROBE requires a Debug iPhone device build")
+    folder = Path(source)
+    checksums = plistlib.loads((folder / "probe.plist").read_bytes())
+    version.update(b"coreml-probe-v1")
+    version.update((ROOT / "StemCoreML.hpp").read_bytes())
+    for name in assets:
+        path = folder / name
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if checksums.get(name) != digest:
+            raise ValueError("Mismatched HTDemucs probe: " + name)
+        version.update(digest.encode())
+    for name in assets:
+        shutil.copyfile(folder / name, app / ("ft-" + name))
+
+
 def model(app):
     asset, version = model_asset()
     shutil.copyfile(asset, app / "htdemucs.onnx")
+    stage_coreml(app, version)
     for file in [Path(__file__), ROOT / "OfflineChordAnalysis.swift", ROOT / "LocalMusicPicker.swift", ROOT / "StemEngine.mm",
                  *(SRC / (name + ".py") for name in MODULES),
                  *(SRC / name for name in ("core.rs", "guitars.rs")),

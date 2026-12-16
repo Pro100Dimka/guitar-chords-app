@@ -1,6 +1,6 @@
 """Cross-validated weighted prediction of late stereo reflections."""
 import numpy as np
-from cleanup import ordered_blocks
+from cleanup import inverse_fft, ordered_blocks, overlap_frames, windowed_fft
 
 N = 2048
 HOP = 512
@@ -9,11 +9,15 @@ WINDOW = np.hanning(N+1)[:-1].astype('f')
 EPS = 1e-12
 
 
+def stereo_sum(values):
+    return values[:, :, 0]+values[:, :, 1]
+
+
 def ringing(v, power):
     """A decaying sinusoid still advances in phase by a stable amount."""
     # Compare consecutive complex phase increments, independent of level
     # and pan. Require both temporal neighbors, avoiding padding wraparound.
-    delta = (v[:, 1:]*v[:, :-1].conj()).sum(2)
+    delta = stereo_sum(v[:, 1:]*v[:, :-1].conj())
     consistency = (delta[:, 1:]*delta[:, :-1].conj()).real
     norm = power[:, 1:-1]*np.sqrt(power[:, 2:]*power[:, :-2])
     stable = np.zeros_like(power, dtype=bool)
@@ -22,10 +26,14 @@ def ringing(v, power):
     # A reflection can have stable phase for several hops as well.
     # Protect sustained runs (~150 ms), not just a single matching frame.
     held = np.zeros_like(stable)
-    held[:, 12:] = np.lib.stride_tricks.sliding_window_view(stable, 13, axis=1).all(-1)
+    # Share the 8-frame run between the 13- and 9-frame tests.
+    pair = stable[:, 1:] & stable[:, :-1]
+    four = pair[:, 2:] & pair[:, :-2]
+    eight = four[:, 4:] & four[:, :-4]
+    held[:, 12:] = eight[:, :-5] & four[:, 8:-1] & stable[:, 12:]
     # Confirm a ringing partial even when its onset was masked. Looking
     # ahead avoids waiting another full window before protecting its body.
-    steady = np.lib.stride_tricks.sliding_window_view(stable, 9, axis=1).all(-1)
+    steady = eight[:, :-1] & stable[:, 8:]
     held[:, 4:-4] |= steady
     return held
 
@@ -38,25 +46,30 @@ def fit(v, power, test=False):
     for j, lag in enumerate(range(3, 9)):
         past[:, 8:, 2*j:2*j+2] = v[:, 8-lag:v.shape[1]-lag]
     stop = v.shape[1]//2 if test else v.shape[1]
-    estimate = v
-    for _ in range(1 if test else 2):
-        residual = (abs(estimate)**2).sum(2)
-        inv = 1/(residual+.002*power.mean(1, keepdims=True)+EPS)
-        adj = past[:, :stop].conj().transpose(0, 2, 1)*inv[:, None, :stop]
-        cov = adj@past[:, :stop]
+    floor = .002*power.mean(1, keepdims=True)
+    residual = power
+    adj = np.empty_like(past[:, :stop])
+    for iteration in range(1 if test else 2):
+        inv = 1/(residual+floor+EPS)
+        np.conjugate(past[:, :stop], out=adj)
+        adj *= inv[:, :stop, None]
+        left = adj.transpose(0, 2, 1)
+        cov = left@past[:, :stop]
         strength = np.trace(cov, axis1=1, axis2=2).real*.02+1e-5
         cov += np.eye(cov.shape[-1], dtype='f')*strength[:, None, None]
         try:
-            coeff = np.linalg.solve(cov, adj@v[:, :stop])
+            coeff = np.linalg.solve(cov, left@v[:, :stop])
         except np.linalg.LinAlgError:
             return None
         prediction = past@coeff
-        estimate = v-prediction
+        if not test and iteration == 0:
+            residual = stereo_sum(abs(v-prediction)**2)
     if test:
         # No shared frames at the train/test boundary. A ringing note
         # alone should not qualify an entire passage as reverberant.
         held = slice(stop+12, None)
-        improvement = (power[:, held]-(abs(estimate[:, held])**2).sum(2))*inv[:, held]
+        residual = v[:, held]-prediction[:, held]
+        improvement = (power[:, held]-stereo_sum(abs(residual)**2))*inv[:, held]
         return float(np.mean(improvement.mean(1) > .03))
     return prediction
 
@@ -72,12 +85,16 @@ def suppress(x, report):
 
     def process(start):
         block = frames[start:start+step+overlap]
-        z = np.fft.rfft(block*WINDOW, axis=-1)
-        v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
-        power = (abs(v)**2).sum(2)
-        score = fit(v[4::4], power[4::4], test=True)
+        z = windowed_fft(block, WINDOW)
+        # The admission test uses only every fourth band. Do not transpose
+        # or compute the full power matrix until a prediction is needed.
+        probe = np.ascontiguousarray(z[:, :, 4:BINS:4].transpose(2, 0, 1))
+        score = fit(probe, stereo_sum(abs(probe)**2), test=True)
         if score is None or score < .25:
             return start, score, None
+        del probe
+        v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
+        power = stereo_sum(abs(v)**2)
         # Frequencies are independent in the predictor. Tile the large
         # lag and covariance buffers to keep parallel workers cache-local.
         pred = np.empty_like(v)
@@ -90,7 +107,7 @@ def suppress(x, report):
         # Bound both channels together. Complex prediction allows reflection
         # removal even where the reflection partially cancels direct sound.
         strength = min(.8, 1.6*(score-.2))
-        limit = np.minimum(1, np.sqrt((power+EPS)/((abs(pred)**2).sum(2)+EPS)))
+        limit = np.minimum(1, np.sqrt((power+EPS)/(stereo_sum(abs(pred)**2)+EPS)))
         loss = limit*strength
         # Local protection even for quiet attacks below another ringing string.
         prior = np.roll(power, 2, axis=1)
@@ -121,7 +138,7 @@ def suppress(x, report):
             return start, score, None
         z[:, :, :BINS] = removed.transpose(1, 2, 0)
         z[:, :, BINS:] = 0
-        removed = np.fft.irfft(z, axis=-1)*WINDOW/1.5
+        removed = inverse_fft(z)*WINDOW/1.5
         return start, score, removed
 
     starts = range(0, len(frames)-255, step)
@@ -131,9 +148,7 @@ def suppress(x, report):
             continue
         if result is x:
             result = x.copy()
-        for i, frame in enumerate(removed):
-            offset = (start+i)*HOP
-            result[offset:offset+N] -= frame.T
+        overlap_frames(result, removed.transpose(0, 2, 1), start*HOP, HOP)
         used += 1
     report['reflections'] = dict(scores=scores, filtered=used)
     return result

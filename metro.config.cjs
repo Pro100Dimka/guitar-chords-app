@@ -1,7 +1,14 @@
+const path = require("node:path");
 const { getDefaultConfig } = require("@react-native/metro-config");
 const { onlineSongMiddleware } = require("./scripts/metro-online-song.cjs");
 
 const defaultConfig = getDefaultConfig(__dirname);
+// Metro's Windows watcher matches slash-normalized paths as well as native paths.
+const buildDir = path
+  .join(__dirname, "build")
+  .split(path.sep)
+  .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("[/\\\\]");
 
 module.exports = {
   ...defaultConfig,
@@ -21,6 +28,11 @@ module.exports = {
     ...defaultConfig.resolver,
     blockList: [
       ...[defaultConfig.resolver.blockList].flat().filter(Boolean),
+      new RegExp("^" + buildDir + "(?:[/\\\\]|$)"),
+      /[/\\]\.local-signing(?:[/\\]|$)/,
+      /[/\\]node_modules[/\\]\.cache(?:[/\\]|$)/,
+      /[/\\]android[/\\]\.gradle(?:[/\\]|$)/,
+      /[/\\][^/\\]+\.avd(?:[/\\]|$)/,
       /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
     ],
     sourceExts: [...defaultConfig.resolver.sourceExts, "ts", "tsx"] // добавляем ts и tsx
