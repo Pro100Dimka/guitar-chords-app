@@ -2294,6 +2294,61 @@ test.each([
   }
 );
 
+test.each([
+  [96, 1, 0, 1.252],
+  [48, 2, 0, 1.72],
+  [24, 4, 0, 2.004],
+  [12, 8, 0, 2.154],
+  [6, 16, 0, 2.642],
+  [3, 32, 0, 2.148],
+  [1.5, 64, 0, 2.646],
+  [0.75, 128, 0, 2.122],
+  [36, 4, 1, 2.004],
+  [21, 8, 2, 2.154]
+] as const)("staff rest of %f ticks uses the correct glyph, position and dots", async (duration, denominator, dots, center) => {
+  const tab = { ...emptyTablature(), rests: [{ tick: 0, duration }] };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const rest = screen!.root.findByProps({ testID: "tab-rest-0" });
+  const glyph = rest.findByType(Path);
+  expect(glyph.props.d).toBe(notationSymbols.glyphs[`rest${denominator}` as keyof typeof notationSymbols.glyphs]);
+  expect(rest.findAllByType(Ellipse)).toHaveLength(dots);
+  const lines = screen!.root.findAllByType(Path)
+    .map(p => /^M0 ([\d.]+)H/.exec(p.props.d))
+    .filter(Boolean).map(match => Number(match![1]));
+  const [, y, size] = glyph.props.transform.match(/[-\d.]+/g).map(Number);
+  expect(y + 12 * size).toBeCloseTo(lines[0] + center * (lines[1] - lines[0]));
+});
+
+test.each([
+  [6, 6, 12, true],
+  [6, 3, 12, false],
+  [18, 6, 24, false]
+] as const)("a rest at %i of length %i bridges only a complete gap inside the pulse", async (tick, duration, next, bridge) => {
+  const tab = {
+    ...emptyTablature(),
+    rests: [{ tick, duration }],
+    notes: [
+      { string: 3, fret: 0, tick: tick - 6, duration: 6 },
+      { string: 5, fret: 3, tick: next, duration: 6 },
+      { string: 3, fret: 0, tick: next + 6, duration: 6 }
+    ]
+  };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const paths = screen!.root.findAllByType(Path);
+  const ids = paths.map((p) => p.props.testID);
+  expect(ids.includes(`tab-rhythm-beam-${tick - 6}-${next}-0`)).toBe(bridge);
+  expect(ids).not.toContain(`tab-rhythm-beam-${tick - 6}-${next}-1`);
+  expect(ids).toContain(`tab-rhythm-beam-${next}-${next + 6}-1`);
+  if (bridge) {
+    expect(ids).toContain("tab-rhythm-beamlet-0-1-1");
+    expect(paths.filter((p) => p.props.d === notationSymbols.glyphs.rest16)).toHaveLength(1);
+  }
+});
+
 test("six-eight rhythm beams stay within each dotted-quarter pulse", async () => {
   const tab = normalizeTablature({
     ...emptyTablature(),

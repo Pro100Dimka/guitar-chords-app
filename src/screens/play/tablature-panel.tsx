@@ -407,6 +407,27 @@ function notationPitchOffsets(steps: number[], up: boolean, scale: number) {
   return offsets;
 }
 
+// Bravura glyph bounds in staff spaces (width, height, center from top line).
+// Our SVG paths are centered in 24 units with a 20-unit longest side.
+const restMetrics = {
+  1: [1.128, 0.576, 1.252],
+  2: [1.128, 0.576, 1.72],
+  4: [1.076, 2.992, 2.004],
+  8: [0.988, 1.7, 2.154],
+  16: [1.28, 2.716, 2.642],
+  32: [1.452, 3.704, 2.148],
+  64: [1.692, 4.732, 2.646],
+  128: [1.94, 5.756, 2.122]
+} as const;
+
+function augmentationDots(parts: ReturnType<typeof durationParts>) {
+  return parts?.modifier === "doubleDotted"
+    ? 2
+    : parts?.modifier === "dotted"
+      ? 1
+      : 0;
+}
+
 const durationRailLayout = { top: 0, notationHeight: 32 };
 
 function tiedFromPrevious(tab: Tablature, note: TabNote) {
@@ -541,7 +562,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
     y1: number;
     y2: number;
   }[] = [];
-  const connected = (
+  const beamLevels = (
     left: (typeof items)[number],
     right: (typeof items)[number]
   ) => {
@@ -552,14 +573,31 @@ const RhythmNotation = React.memo(function RhythmNotation({
       notation && !mutedStroke && Math.max(left.flags, right.flags) === 1
         ? eighthGroupTicks
         : beatTicks;
-    return (
-      !left.continued &&
-      !right.continued &&
-      Math.min(left.flags, right.flags) > 0 &&
-      Math.abs(left.tick + left.duration - right.tick) <= 1 / 960 &&
-      Math.floor((left.tick - start) / groupTicks) ===
+    const levels = Math.min(left.flags, right.flags);
+    if (
+      left.continued ||
+      right.continued ||
+      !levels ||
+      Math.floor((left.tick - start) / groupTicks) !==
         Math.floor((right.tick - start) / groupTicks)
-    );
+    )
+      return 0;
+    const release = tabTickEnd(left.tick, left.duration);
+    if (Math.abs(release - right.tick) <= 1 / 960) return levels;
+    // Keep the primary beam over a written rest within a pulse. Secondary
+    // beams break at the silence so the subdivisions stay legible.
+    if (
+      !notation ||
+      release >= right.tick ||
+      Math.floor((left.tick - start) / beatTicks) !==
+        Math.floor((right.tick - start) / beatTicks)
+    )
+      return 0;
+    const rest = rests[tabEventOffset(rests, release)];
+    return rest?.tick === release &&
+      tabTickEnd(rest.tick, rest.duration) === right.tick
+      ? 1
+      : 0;
   };
   const voices = new Set(items.map((item) => item.voice));
   for (const voice of voices) {
@@ -575,7 +613,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
           rhythmOnly ||
           (voice === 1 &&
             (voices.size > 1 ||
-              ys.reduce((sum, y) => sum + y, 0) / ys.length >=
+              (Math.max(...ys) + Math.min(...ys)) / 2 >=
                 notation.top + 12 * scale));
         group.forEach((item) => {
           const heights = item.pitches.map((pitch) => pitch.y);
@@ -587,14 +625,16 @@ const RhythmNotation = React.memo(function RhythmNotation({
             : Math.max(...heights) + 21 * scale;
         });
         const ends = group.map((item) => item.stemY);
-        const y = up ? Math.min(...ends) : Math.max(...ends);
+        const y = up
+          ? Math.max(2 * scale, Math.min(...ends))
+          : Math.min(notation.notationHeight - 2 * scale, Math.max(...ends));
         group.forEach((item) => {
           item.stemY = y;
         });
       };
       for (const item of line) {
         const previous = group.at(-1);
-        if (previous && !connected(previous, item)) {
+        if (previous && !beamLevels(previous, item)) {
           align();
           group = [];
         }
@@ -605,8 +645,8 @@ const RhythmNotation = React.memo(function RhythmNotation({
     for (let index = 1; index < line.length; index++) {
       const left = line[index - 1],
         right = line[index];
-      if (!connected(left, right)) continue;
-      for (let level = 0; level < Math.min(left.flags, right.flags); level++)
+      const levels = beamLevels(left, right);
+      for (let level = 0; level < levels; level++)
         beams.push({
           from: left.tick,
           to: right.tick,
@@ -668,18 +708,45 @@ const RhythmNotation = React.memo(function RhythmNotation({
           />
         ))}
       {notation &&
-        rests.map((rest) => (
-          <Path
-            key={rest.tick}
-            d={
-              musicGlyphs[
-                `rest${durationParts(rest.duration)?.denominator ?? 4}`
-              ]
-            }
-            transform={`translate(${(columns.indexOf(Math.max(start, rest.tick)) + 0.5) * cellWidth - 7 * scale} ${notation.top + 3 * scale}) scale(${0.6 * scale})`}
-            fill={palette.glass.accent}
-          />
-        ))}
+        rests.map((rest) => {
+          const parts = durationParts(rest.duration);
+          const denominator = parts?.denominator ?? 4;
+          const [width, height, center] = restMetrics[denominator];
+          const dots = augmentationDots(parts);
+          const space = Math.min(
+            6 * scale,
+            cellWidth / (width + dots * 0.7 + 0.25),
+            notation.notationHeight / height
+          );
+          const x =
+            (columns.indexOf(Math.max(start, rest.tick)) + 0.5) * cellWidth -
+            dots * 0.35 * space;
+          const size = (Math.max(width, height) * space) / 20;
+          const halfHeight = (height * space) / 2;
+          const centerY = Math.min(
+            notation.notationHeight - halfHeight,
+            Math.max(halfHeight, notation.top + center * 6 * scale)
+          );
+          return (
+            <G key={rest.tick} testID={`tab-rest-${rest.tick}`}>
+              <Path
+                d={musicGlyphs[`rest${denominator}`]}
+                transform={`translate(${x - 12 * size} ${centerY - 12 * size}) scale(${size})`}
+                fill={palette.glass.accent}
+              />
+              {Array.from({ length: dots }, (_, index) => (
+                <Ellipse
+                  key={index}
+                  cx={x + (width / 2 + 0.45 + index * 0.7) * space}
+                  cy={notation.top + (denominator >= 32 ? 3 : 9) * scale}
+                  rx={0.21 * space}
+                  ry={0.21 * space}
+                  fill={palette.glass.accent}
+                />
+              ))}
+            </G>
+          );
+        })}
       {items.map((item, itemIndex) => {
         const chosen = isScorePositionSelected(
           item.tick,
@@ -708,15 +775,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
             duplet: 2,
             quintuplet: 5
           }[item.parts?.modifier ?? "plain"];
-        const dots =
-          {
-            plain: 0,
-            dotted: 1,
-            doubleDotted: 2,
-            triplet: 0,
-            duplet: 0,
-            quintuplet: 0
-          }[item.parts?.modifier ?? "plain"] ?? 0;
+        const dots = augmentationDots(item.parts);
         return (
           <G
             key={`${item.tick}:${item.voice}:${item.duration}`}
