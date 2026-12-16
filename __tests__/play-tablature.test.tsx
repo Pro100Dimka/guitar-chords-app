@@ -870,9 +870,12 @@ test("a complete fast sweep plays the real stroke and a partial sweep plays only
   });
   await act(async () => jest.advanceTimersByTimeAsync(116));
   expect(attacks.mock.calls.map(([key, index]) => [key, index])).toEqual([
-    ["live-mixed-brush:,,,57,60,64:up", 5]
+    ["440:64:string5", 5],
+    ["440:60:string4", 4],
+    ["440:57:string3", 3]
   ]);
 
+  await performanceAudio.prepareFingering("live-mixed-brush:,,,57,60,64:up", "cached");
   attacks.mockClear();
   await act(async () => {
     mockDown(event(5.4), manager);
@@ -1034,6 +1037,24 @@ test("a cold string uses finger contact to prepare silently before its actual re
   expect(attacks).toHaveBeenCalledTimes(1);
 });
 
+test("an uncached upstroke sounds its strings without waiting for a new mix", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(120));
+  const prepare = jest.mocked(performanceAudio.prepareFingering);
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  prepare.mockResolvedValueOnce(false);
+  await act(async () => {
+    mockDown(stringEvent(5.4), manager);
+    mockUp(stringEvent(2.65), manager);
+  });
+  expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+    "440:64:string5",
+    "440:60:string4",
+    "440:57:string3"
+  ]);
+});
+
 test("a partial sweep sounds when the finger reverses between strings without lifting", async () => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
@@ -1051,7 +1072,9 @@ test("a partial sweep sounds when the finger reverses between strings without li
   });
   await act(async () => jest.advanceTimersByTimeAsync(116));
   expect(attacks.mock.calls.map(([key, index]) => [key, index])).toEqual([
-    ["live-mixed-brush:,45,52,57,,:down", 1]
+    ["440:45:string1", 1],
+    ["440:52:string2", 2],
+    ["440:57:string3", 3]
   ]);
 });
 
@@ -1169,7 +1192,7 @@ test("returning to Play checks native stroke residency and restores an evicted d
   ]);
 });
 
-test("Auto Chords keeps a strum that crosses a measure boundary with the metronome on", async () => {
+test.each([20, 53])("Auto Chords sounds a pending brush on the chord at its last string (%i ms)", async (duration) => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
   await act(async () => jest.advanceTimersByTime(2));
@@ -1208,22 +1231,25 @@ test("Auto Chords keeps a strum that crosses a measure boundary with the metrono
     mockMove(event(2.35), manager);
   });
   expect(attacks).not.toHaveBeenCalled();
-  await act(async () => jest.advanceTimersByTime(53));
-  expect(button("C").props.accessibilityState.selected).toBe(true);
+  await act(async () => jest.advanceTimersByTime(duration));
+  const expected = duration < 25 ? "Am" : "C";
+  expect(button(expected).props.accessibilityState.selected).toBe(true);
   expect(mockUp).toBe(releaseOnSameGesture);
   expect(performanceAudio.prepareFingering).toHaveBeenCalledWith(
     "live-brush:Am:down",
     ""
   );
   await act(async () => mockUp(event(5.35), manager));
-  expect(preparations).toHaveBeenCalledWith(
-    "live-brush:Am:down",
-    "recorded-down",
-    expect.any(AbortSignal),
-    true
-  );
+  if (expected === "Am") {
+    expect(preparations).toHaveBeenCalledWith(
+      "live-brush:Am:down",
+      "recorded-down",
+      expect.any(AbortSignal),
+      true
+    );
+  }
   expect(attacks).toHaveBeenCalledTimes(1);
-  expect(attacks.mock.lastCall?.[0]).toBe("live-brush:Am:down");
+  expect(attacks.mock.lastCall?.[0]).toBe("live-brush:" + expected + ":down");
 });
 
 test("a fast swipe includes strings crossed in the final touch event", async () => {

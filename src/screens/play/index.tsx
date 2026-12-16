@@ -111,7 +111,10 @@ import {
   type PlayScaleMode
 } from "./chord-measures";
 
-type PlayedString = StringAttack & { frets: readonly (number | null)[] };
+type PlayedString = StringAttack & {
+  frets: readonly (number | null)[];
+  releaseFrets?: readonly (number | null)[];
+};
 type PreparedStroke = { key: string; wave: string; voicing: string };
 type StrokeSound = {
   direction: StrokeMotion["direction"];
@@ -946,8 +949,12 @@ export default function PlayGuitar() {
     const advance = () => {
       const elapsed = Math.max(0, (playClockNow() - origin) / beatMs);
       const position = measurePosition(progression, firstChord, elapsed, beats);
-      setSelected(position.index);
-      setSelectedPart(position.part);
+      // The worklet already has the next shape. Prioritize incoming string
+      // events over rendering the chord strip and diagram on the downbeat.
+      React.startTransition(() => {
+        setSelected(position.index);
+        setSelectedPart(position.part);
+      });
       const parts = progression[position.index].length;
       if (progression.length === 1 && parts === 1) return;
       const next =
@@ -1080,7 +1087,7 @@ export default function PlayGuitar() {
           if (cache.size > 6 && oldest !== undefined) cache.delete(oldest);
           pending.push(stroke);
         }
-        return { pending };
+        return pending.length ? { pending } : { pending, pitches };
       });
       // Prepare the current chord before the next one, even when the current
       // chord needs a synthetic brush and the next chord has a recording.
@@ -1287,16 +1294,11 @@ export default function PlayGuitar() {
           const key = liveBrushKey(voicing, stroke.direction);
           const resident = await (stroke.mixedReady ??
             performanceAudio.prepareFingering(key, ""));
-          if (signal?.aborted) return;
-          const wave =
-            guitarTake.current || !resident
-              ? await prepareLiveBrush(voicing, stroke.direction, signal)
-              : "";
-          if (
-            resident ||
-            (await performanceAudio.prepareFingering(key, wave, signal, true))
-          )
-            return { key, wave, voicing: fullVoicing.join(",") };
+          // Never synthesize a missing brush in the touch path. The next
+          // attack can arrive before it finishes. Fall back to the actual
+          // strings, which also supply the individual WAVs for a take.
+          if (signal?.aborted || !resident || guitarTake.current) return;
+          return { key, wave: "", voicing: fullVoicing.join(",") };
         };
         void prepare()
           .catch(() => undefined)
@@ -1424,6 +1426,31 @@ export default function PlayGuitar() {
       reversed?: number[]
     ) => {
       const finishStroke = (attacks: PlayedString[], sound: StrokeSound) => {
+        // A grouped brush hasn't sounded yet. Use the shape at the last
+        // crossed string, even when JS processes the gesture after the beat.
+        const frets = attacks[attacks.length - 1]?.releaseFrets;
+        if (
+          attacks.length >= 3 &&
+          frets &&
+          frets.some((fret, index) => fret !== attacks[0].frets[index])
+        ) {
+          attacks = attacks
+            .filter(({ index }) => frets[index] !== null)
+            .map((hit) => ({ ...hit, frets }));
+          if (!attacks.length) return;
+          const full = frets.every(
+            (fret, index) =>
+              fret === null || attacks.some((hit) => hit.index === index)
+          );
+          const voicing = guitarVoicing(frets).join(",");
+          const recording = full
+            ? recordedStrokes.current.get(`${voicing}:${sound.direction}`)
+            : undefined;
+          // Discard any residency promise for the old voicing. A partial
+          // stroke must not introduce strings the player didn't cross.
+          if (!full) return soundStrings(attacks);
+          sound = { direction: sound.direction, recording };
+        }
         soundStrings(
           attacks,
           attacks.length >= 3 && performanceAudio.preparedFingeringSupported
@@ -1720,7 +1747,11 @@ export default function PlayGuitar() {
             (position - end.index) * direction >= 0;
           if (earlyEnd) released.push(end);
           for (const attack of released)
-            hit.push({ ...attack, frets: previous.frets });
+            hit.push({
+              ...attack,
+              frets: previous.frets,
+              releaseFrets: atAttack(time, previous.frets)
+            });
           if (released.length && event.changedTouches.length === 1) {
             motion = {
               pointer: id,
@@ -1844,7 +1875,11 @@ export default function PlayGuitar() {
             }
             if (released.length) {
               for (const attack of released)
-                hit.push({ ...attack, frets: touch.frets });
+                hit.push({
+                  ...attack,
+                  frets: touch.frets,
+                  releaseFrets: atAttack(time, touch.frets)
+                });
               if (event.changedTouches.length === 1 && sweep) {
                 motion = {
                   pointer: id,

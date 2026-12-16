@@ -24,6 +24,7 @@ module.exports = {
       /[/\\]\.local-signing(?:[/\\]|$)/,
       /[/\\]node_modules[/\\]\.cache(?:[/\\]|$)/,
       /[/\\]android[/\\]\.gradle(?:[/\\]|$)/,
+      /[/\\][^/\\]+\.avd(?:[/\\]|$)/,
       /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
     ],
     sourceExts: [...defaultConfig.resolver.sourceExts, "ts", "tsx"] // добавляем ts и tsx
