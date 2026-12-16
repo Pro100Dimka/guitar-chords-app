@@ -1,8 +1,8 @@
 # iPhone song recognition
 
-The iOS app target includes in-app song identification in Debug and Release. In the library, tap **+**, then **Recognize**. FreeTune starts listening after microphone permission and looks up available song content after a match.
+The iOS app target includes in-app song identification in Debug and Release. In the library, tap **+**, then **Recognize**. FreeTune starts listening after microphone permission and starts chord analysis when a full recording is available.
 
-On iOS 18 and later, add **FreeTune → Recognize with microphone** in Control Center. The button opens FreeTune and starts the same microphone flow. Once a song is identified, FreeTune checks for a matching unprotected recording stored in the phone’s Music library and runs **Recognize chords** on the full recording. Music access is requested once. When no local recording is available, FreeTune looks up published chords. A Dev build with online audio analysis enabled on Metro can also pass the matched online recording to the same analyzer.
+On iOS 18 and later, add **FreeTune → Recognize with microphone** in Control Center. The button identifies the song and opens FreeTune with the result. Once a song is identified, FreeTune checks for a matching unprotected recording stored in the phone’s Music library and runs **Recognize chords** on the full recording. Music access is requested once. Only a Dev build with online audio explicitly enabled on Metro can also pass a matched online recording to the same analyzer. Without a full recording the song stays visible and analysis can be retried. Microphone recognition never imports a published chart or opens a file picker.
 
 On iOS 17 and later, `SHManagedSession` manages capture. A local `SHCustomCatalog` provides the captured query signature to the existing HTTPS recognizer. iOS 15.1 and 16 use `AVAudioEngine` with the shared fingerprint encoder. On-device analysis of a song selected from Music is available separately under **Recognize chords**.
 

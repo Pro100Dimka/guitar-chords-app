@@ -1,9 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   AppState,
-  DeviceEventEmitter,
   Linking,
   Platform,
   StyleSheet,
@@ -13,7 +11,11 @@ import { TextInput } from "../../components/fields/themed-text-input";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
 import { Action } from "../song/tools";
-import MicrophoneStream from "../tuner/MicrophoneStream";
+import {
+  ChordAnalysisProgress,
+  listenForAnalysisProgress,
+  type AnalysisPhase
+} from "./chord-analysis-progress";
 import type { FormValues } from "../create-song-chords";
 import {
   cancelLocalSong,
@@ -91,16 +93,7 @@ export default function LocalSongChords({
   const { t } = useTranslation();
   const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
   const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
-  const [phase, setPhase] = useState<
-    "selecting" | "analyzing" | "transcribing" | null
-  >(null);
-  const awakeOwner = `local-song-chords:${useId()}`;
-  const keepScreenOn = phase !== null;
-  useEffect(() => {
-    if (!keepScreenOn) return;
-    MicrophoneStream.setKeepAwake(true, awakeOwner);
-    return () => MicrophoneStream.setKeepAwake(false, awakeOwner);
-  }, [awakeOwner, keepScreenOn]);
+  const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [awaitingChoice, setAwaitingChoice] = useState(
     cloudAvailable && cloudConsent !== LYRICS_CONSENT_VERSION
   );
@@ -158,22 +151,9 @@ export default function LocalSongChords({
     pending.current = true;
     const request = ++generation.current;
     setPercent(null);
-    const progress =
-      !previewOnPC && (Platform.OS === "android" || Platform.OS === "ios")
-        ? DeviceEventEmitter.addListener(
-            "FreeTuneAnalysisProgress",
-            (value: unknown) => {
-              if (
-                request === generation.current &&
-                typeof value === "number" &&
-                Number.isInteger(value) &&
-                value >= 0 &&
-                value <= 100
-              )
-                setPercent((previous) => Math.max(previous ?? 0, value));
-            }
-          )
-        : undefined;
+    const progress = previewOnPC
+      ? undefined
+      : listenForAnalysisProgress(setPercent);
     setError("");
     try {
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
@@ -309,14 +289,6 @@ export default function LocalSongChords({
         ))}
       </>
     );
-  const measured =
-    phase === "analyzing" && !previewOnPC ? (percent ?? 0) : null;
-  const status =
-    phase === "selecting"
-      ? "LocalChordsPreparingAudio"
-      : phase === "transcribing"
-        ? "LocalChordsTranscribing"
-        : "LocalChordsFindingChords";
   return (
     <>
       {awaitingChoice && (
@@ -352,31 +324,12 @@ export default function LocalSongChords({
         </>
       )}
       {phase && (
-        <View style={s.progress} accessibilityLiveRegion="polite">
-          <View style={s.statusRow}>
-            <Text style={s.status}>{t(status)}</Text>
-            {measured !== null ? (
-              <Text style={s.percent}>{measured}%</Text>
-            ) : (
-              <ActivityIndicator color={palette.playPanel.accent} />
-            )}
-          </View>
-          {measured !== null && (
-            <View
-              accessibilityRole="progressbar"
-              accessibilityLabel={t(status)}
-              accessibilityValue={{ min: 0, max: 100, now: measured }}
-              style={s.stage}
-            >
-              <View style={[s.fill, { width: `${measured}%` }]} />
-            </View>
-          )}
-          <Action
-            glass
-            label={t("Cancel")}
-            onPress={() => void cancelLocalSong().catch(() => {})}
-          />
-        </View>
+        <ChordAnalysisProgress
+          phase={phase}
+          percent={percent}
+          previewOnPC={previewOnPC}
+          onCancel={() => void cancelLocalSong().catch(() => {})}
+        />
       )}
       {!!error && (
         <Text accessibilityRole="alert" style={s.detail}>
@@ -417,29 +370,6 @@ export default function LocalSongChords({
   );
 }
 const s = StyleSheet.create({
-  progress: { alignItems: "stretch", gap: 12 },
-  statusRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  status: {
-    flex: 1,
-    color: palette.glass.ink,
-    fontSize: 15,
-    fontWeight: "600"
-  },
-  percent: {
-    color: palette.finish.highlight,
-    fontVariant: ["tabular-nums"],
-    fontWeight: "600"
-  },
-  fill: {
-    height: "100%",
-    borderRadius: 3,
-    backgroundColor: palette.playPanel.accent
-  },
-  stage: {
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: palette.playPanel.divider
-  },
   detailsButton: {
     minHeight: 40,
     justifyContent: "center",

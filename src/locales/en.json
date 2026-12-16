@@ -584,14 +584,14 @@
     },
     "recognize": {
       "title": "Recognize",
-      "summary": "Identify the original recording, then search for available text and chords.",
+      "summary": "Identify the song and analyze chords from the full recording.",
       "steps": [
         "Tap + in the library and choose Recognize. Listening starts immediately.",
         "Allow microphone access on first use.",
-        "Wait for the recognition result.",
-        "When a song is found, its form opens with available details and chords. Review and save it."
+        "Wait for the song title and artist, then follow the analysis progress.",
+        "When analysis finishes, review the chords and save the song."
       ],
-      "tip": "Original recordings are easier to recognize. Lyrics and chords are not available for every song.",
+      "tip": "Analysis requires access to the full recording. On iPhone, download an unprotected copy to Music.",
       "keywords": "recognize microphone listening shazam identification"
     },
     "audioFile": {
@@ -1164,7 +1164,7 @@
   "AutofillPlaybackTimeout": "Audio capture did not start in time. Start again and confirm the system prompt.",
   "AutofillPlaybackNoAudio": "No audio was captured. Play music in the selected app. Some players prevent audio capture.",
   "AutofillPlaybackFailed": "Phone audio capture failed. Try again.",
-  "AddSongRetryChords": "Search for chords again",
+  "AddSongRetryChords": "Retry analysis",
   "TabScopeSelection": "Selection",
   "TabNoteRhythm": "Note & Rhythm",
   "TabPlayingTechniques": "Playing Techniques",

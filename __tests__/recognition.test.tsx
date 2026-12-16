@@ -27,6 +27,10 @@ import {
   lookupSongContent,
   lookupSongTempo
 } from "../src/components/song-autofill/lyrics";
+jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
+  setKeepAwake: jest.fn()
+}));
+import * as localChords from "../src/components/local-song-chords";
 import RecognizeSong from "../src/screens/recognize-song";
 
 jest.mock("../src/components/permissions", () => jest.fn());
@@ -144,32 +148,35 @@ test("a found control result opens the completed form without capturing again", 
   expect(
     NativeModules.SongRecognition.recognizePlayback
   ).not.toHaveBeenCalled();
-  expect(mockNavigation.replace).toHaveBeenCalledWith("createSong", {
-    draft: expect.objectContaining({ title: "Track", content: chart.content }),
-    notice: "AddSongChordsNotice"
-  });
+  expect(lookupSongContent).not.toHaveBeenCalled();
+  expect(JSON.stringify(screen!.toJSON())).toContain(
+    "LocalChordsOnlineUnavailable"
+  );
 });
 
-test("unified recognition opens the form without another tap or version choice", async () => {
-  mockMode = "auto";
-  mockAutoStart = true;
-  jest
-    .mocked(lookupSongContent)
-    .mockResolvedValue([
-      chart,
-      { ...chart, id: 2, content: "[C]Another version [G]of the song" }
-    ]);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  expect(
-    NativeModules.SongRecognition.recognizeMicrophone
-  ).toHaveBeenCalledTimes(1);
-  expect(mockNavigation.replace).toHaveBeenCalledWith("createSong", {
-    draft: expect.objectContaining({ title: "Track", content: chart.content }),
-    notice: "AddSongChordsNotice"
-  });
-});
+test.each(["mic", "auto"] as const)(
+  "no available recording in %s never imports online words, chords or rhythm",
+  async (mode) => {
+    mockMode = mode;
+    mockAutoStart = true;
+    jest
+      .mocked(lookupSongContent)
+      .mockResolvedValue([chart, { ...chart, id: 2 }]);
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    expect(
+      NativeModules.SongRecognition.recognizeMicrophone
+    ).toHaveBeenCalledTimes(1);
+    expect(lookupSongContent).not.toHaveBeenCalled();
+    expect(lookupSongTempo).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(JSON.stringify(screen!.toJSON())).toContain("Track");
+    expect(JSON.stringify(screen!.toJSON())).toContain(
+      "LocalChordsOnlineUnavailable"
+    );
+  }
+);
 
 test("an expired notification result can start a fresh recognition", async () => {
   mockMode = "result";
@@ -214,37 +221,26 @@ test.each([undefined, "invalid"])(
   }
 );
 
-test("a standalone letter in plain lyrics is not accepted as a chord chart", async () => {
-  jest.mocked(lookupSongContent).mockResolvedValue([
-    {
-      id: 1,
+test.each(["A\nOnly example words", "[Intro]\nAm G C F", "Only words"])(
+  "microphone metadata never substitutes text for audio %s",
+  async (lyrics) => {
+    NativeModules.SongRecognition.recognizeMicrophone.mockResolvedValue({
       title: "Track",
       artist: "Artist",
-      album: "",
-      duration: null,
-      source: "LRCLIB",
-      content: "A\nOnly example words"
-    }
-  ]);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await act(async () =>
-    screen!.root
-      .find(
-        (node) =>
-          node.props.accessibilityLabel === "AddSongStart" &&
-          typeof node.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongEditResult"
-    ).length
-  ).toBe(0);
-  expect(JSON.stringify(screen!.toJSON())).toContain("AddSongNoLyrics");
-});
+      source: "Shazam",
+      lyrics
+    });
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    await press("AddSongStart");
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(lookupSongContent).not.toHaveBeenCalled();
+    expect(JSON.stringify(screen!.toJSON())).toContain(
+      "LocalChordsOnlineUnavailable"
+    );
+  }
+);
 
 test("iOS recognition uses the native microphone and cancellation contract", async () => {
   jest.replaceProperty(Platform, "OS", "ios");
@@ -526,108 +522,22 @@ test("an invalid shortcut mode never starts microphone capture automatically", a
   ).not.toHaveBeenCalled();
 });
 
-test("retrying unavailable chord sources reuses the recognized song without recording again", async () => {
-  mockMode = "mic";
-  jest
-    .mocked(lookupSongContent)
-    .mockRejectedValueOnce(new Error("ChordSourcesUnavailable"))
-    .mockResolvedValueOnce([chart]);
+test("retrying the recording keeps the identified song without capturing again", async () => {
+  const match = jest
+    .spyOn(localChords, "recognizeMatchedLocalSong")
+    .mockResolvedValue(null);
   await act(async () => {
     screen = Renderer.create(<RecognizeSong />);
   });
   await press("AddSongStart");
-  expect(JSON.stringify(screen!.toJSON())).toContain(
-    "AddSongLyricsUnavailable"
-  );
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongEditResult"
-    )
-  ).toHaveLength(0);
   await press("AddSongRetryChords");
+  expect(match).toHaveBeenCalledTimes(2);
+  expect(match.mock.calls[1][0]).toEqual(match.mock.calls[0][0]);
   expect(
     NativeModules.SongRecognition.recognizeMicrophone
   ).toHaveBeenCalledTimes(1);
-  expect(lookupSongContent).toHaveBeenCalledTimes(2);
-  await press("AddSongEditResult");
-  expect(mockNavigate).toHaveBeenCalledWith("createSong", {
-    draft: expect.objectContaining({
-      title: "Track",
-      fk_band: expect.objectContaining({ name: "Artist" }),
-      content: chart.content
-    }),
-    notice: "AddSongChordsNotice"
-  });
+  expect(lookupSongContent).not.toHaveBeenCalled();
 });
-
-test("recognition rejects chord-only results as well as lyrics-only results", async () => {
-  jest
-    .mocked(lookupSongContent)
-    .mockResolvedValue([{ ...chart, content: "[Intro]\nAm G C F" }]);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await press("AddSongStart");
-  expect(JSON.stringify(screen!.toJSON())).toContain("AddSongNoLyrics");
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongEditResult"
-    )
-  ).toHaveLength(0);
-});
-
-test.each(["mic", "auto"])(
-  "recognition refuses plain lyrics without chords: %s",
-  async (mode) => {
-    mockMode = mode as typeof mockMode;
-    mockAutoStart = mode === "auto";
-    NativeModules.SongRecognition.recognizeFile.mockResolvedValue({
-      title: "Track",
-      artist: "Artist",
-      source: "Shazam",
-      lyrics: "Only words"
-    });
-    NativeModules.SongRecognition.recognizeMicrophone.mockResolvedValue({
-      title: "Track",
-      artist: "Artist",
-      source: "Shazam",
-      lyrics: "Only words"
-    });
-    jest.mocked(pick).mockResolvedValue([{ uri: "file:///song.wav" } as never]);
-    jest.mocked(lookupSongContent).mockResolvedValue([
-      {
-        id: 1,
-        title: "Track",
-        artist: "Artist",
-        album: "",
-        duration: null,
-        source: "LRCLIB",
-        content: "Only words",
-        hasChords: true
-      }
-    ]);
-    await act(async () => {
-      screen = Renderer.create(<RecognizeSong />);
-    });
-    if (mode === "mic")
-      await act(async () =>
-        screen!.root
-          .find(
-            (node) =>
-              node.props.accessibilityLabel === "AddSongStart" &&
-              typeof node.props.onPress === "function"
-          )
-          .props.onPress()
-      );
-    expect(mockNavigation.replace).not.toHaveBeenCalled();
-    expect(
-      screen!.root.findAll(
-        (node) => node.props.accessibilityLabel === "AddSongEditResult"
-      )
-    ).toHaveLength(0);
-    expect(JSON.stringify(screen!.toJSON())).toContain("AddSongNoLyrics");
-  }
-);
 
 test.each(["mic", "file"])(
   "abort cancels active native recognition and detaches its listener: %s",
@@ -822,186 +732,17 @@ test("an already cancelled operation never opens permission or file dialogs", as
   expect(checkMicPermission).not.toHaveBeenCalled();
   expect(pick).not.toHaveBeenCalled();
 });
-test("recognition selects lyrics from the known album instead of the first version", async () => {
-  jest.mocked(lookupSongTempo).mockResolvedValueOnce(188);
-  NativeModules.SongRecognition.recognizeMicrophone.mockResolvedValue({
-    title: "Track",
-    artist: "Artist",
-    album: "Studio",
-    source: "Shazam"
-  });
-  jest.mocked(lookupSongContent).mockResolvedValue([
-    {
-      id: 1,
-      title: "Track",
-      artist: "Artist",
-      album: "Live",
-      duration: 300,
-      content: "Am C\nLive words",
-      source: "Cifra Club",
-      hasChords: true
-    },
-    {
-      id: 2,
-      title: "Track",
-      artist: "Artist",
-      album: "Studio",
-      duration: 200,
-      content: "Em G\nStudio words",
-      source: "Cifra Club",
-      hasChords: true
-    }
-  ]);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await act(async () =>
-    screen!.root
-      .find(
-        (x) =>
-          x.props.accessibilityLabel === "AddSongStart" &&
-          typeof x.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  await act(async () =>
-    screen!.root
-      .find(
-        (x) =>
-          x.props.accessibilityLabel === "AddSongEditResult" &&
-          typeof x.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  expect(mockNavigation.replace).toHaveBeenLastCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({
-        content: "Em G\nStudio words",
-        tempo: 188
-      })
-    })
-  );
-});
-
-test("conflicting versions of one chart show their tempo before the user chooses", async () => {
+test("conflicting published versions never prompt during recognition", async () => {
   jest.mocked(lookupSongContent).mockResolvedValue([
     { ...chart, tempo: 96 },
-    { ...chart, tempo: 104 }
+    { ...chart, id: 2, tempo: 104 }
   ]);
   await act(async () => {
     screen = Renderer.create(<RecognizeSong />);
   });
   await press("AddSongStart");
-  const { Action } = require("../src/screens/song/tools");
-  const actions = screen!.root.findAllByType(Action);
-  const first = actions.find((node) =>
-    String(node.props.label).includes("96 BPM")
-  );
-  const second = actions.find((node) =>
-    String(node.props.label).includes("104 BPM")
-  );
-  expect(first).toBeDefined();
-  expect(second).toBeDefined();
-  await act(async () => second!.props.onPress());
-  await press("AddSongEditResult");
-  expect(mockNavigation.navigate).toHaveBeenLastCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({ tempo: 104, content: chart.content })
-    })
-  );
-});
-
-test("ambiguous lyric versions wait for an explicit choice", async () => {
-  jest.mocked(lookupSongContent).mockResolvedValue([
-    {
-      id: 1,
-      title: "Track",
-      artist: "Artist",
-      album: "Live",
-      duration: 300,
-      content: "Am C\nLive words",
-      source: "Cifra Club",
-      hasChords: true
-    },
-    {
-      id: 2,
-      title: "Track",
-      artist: "Artist",
-      album: "Studio",
-      duration: 200,
-      content: "Em G\nStudio words",
-      source: "Cifra Club",
-      hasChords: true
-    }
-  ]);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await act(async () => {
-    void screen!.root
-      .find(
-        (x) =>
-          x.props.accessibilityLabel === "AddSongStart" &&
-          typeof x.props.onPress === "function"
-      )
-      .props.onPress();
-  });
-  expect(mockNavigation.replace).not.toHaveBeenCalled();
-  const { Action } = require("../src/screens/song/tools");
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((x) => String(x.props.label).startsWith("Studio ·"))!
-      .props.onPress()
-  );
-  await act(async () =>
-    screen!.root
-      .find(
-        (x) =>
-          x.props.accessibilityLabel === "AddSongEditResult" &&
-          typeof x.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  expect(mockNavigation.replace).toHaveBeenLastCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({ content: "Em G\nStudio words" })
-    })
-  );
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => node.props.label === "ChooseLyricsVersion")!
-      .props.onPress()
-  );
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => String(node.props.label).startsWith("Live ·"))!
-      .props.onPress()
-  );
-  await act(async () =>
-    screen!.root
-      .find(
-        (node) =>
-          node.props.accessibilityLabel === "AddSongEditResult" &&
-          typeof node.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  expect(mockNavigation.navigate).toHaveBeenLastCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({ content: "Am C\nLive words" })
-    })
-  );
-  expect(
-    NativeModules.SongRecognition.recognizeMicrophone
-  ).toHaveBeenCalledTimes(1);
-  expect(lookupSongContent).toHaveBeenCalledTimes(1);
+  expect(lookupSongContent).not.toHaveBeenCalled();
+  expect(JSON.stringify(screen!.toJSON())).not.toContain("ChooseLyricsVersion");
 });
 
 test("identical text from another album cannot hide the known album match", () => {
@@ -1095,163 +836,47 @@ test.each([
   );
 });
 
-test("metadata stays unavailable until real chords have been checked", async () => {
-  const lyrics = deferred<Awaited<ReturnType<typeof lookupSongContent>>>();
-  jest.mocked(lookupSongContent).mockReturnValue(lyrics.promise);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await act(async () =>
-    screen!.root
-      .find(
-        (node) =>
-          node.props.accessibilityLabel === "AddSongStart" &&
-          typeof node.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  const card = () =>
-    screen!.root.find(
-      (node) =>
-        node.props.accessibilityLabel === "AddSongEditResult" &&
-        typeof node.props.onPress === "function"
-    );
-  expect(card().props.disabled).toBe(true);
-  await act(async () => card().props.onPress());
-  expect(mockNavigation.navigate).not.toHaveBeenCalled();
-  await act(async () =>
-    lyrics.resolve([
-      {
-        id: 1,
-        title: "Track",
-        artist: "Artist",
-        album: "",
-        duration: null,
-        content: "Am C\nExample words",
-        source: "Cifra Club",
-        hasChords: true
-      }
-    ])
-  );
-  expect(card().props.disabled).toBe(false);
-  await act(async () => card().props.onPress());
-  expect(mockNavigation.navigate).toHaveBeenCalledWith(
-    "createSong",
-    expect.objectContaining({
-      draft: expect.objectContaining({ content: "Am C\nExample words" })
-    })
-  );
-});
-
-test.each(["cancel", "unmount"])(
-  "a late asynchronous chord check cannot publish a candidate after %s",
-  async (leave) => {
-    const lyrics = require("../src/components/song-autofill/lyrics");
-    const checked = deferred<boolean>();
-    const verify = jest
-      .spyOn(lyrics, "hasSongChordsAsync")
-      .mockReturnValue(checked.promise);
-    jest.mocked(lookupSongContent).mockResolvedValue([
-      {
-        id: 1,
-        title: "Track",
-        artist: "Artist",
-        album: "",
-        duration: null,
-        content: "Am C\nExample words",
-        source: "Cifra Club",
-        hasChords: true
-      }
-    ]);
+test.each(["cancel", "unmount"] as const)(
+  "during analysis %s ignores late results",
+  async (action) => {
+    const pending =
+      deferred<
+        Awaited<ReturnType<typeof localChords.recognizeMatchedLocalSong>>
+      >();
+    const match = jest
+      .spyOn(localChords, "recognizeMatchedLocalSong")
+      .mockImplementationOnce((_, onPhase) => {
+        onPhase("analyzing");
+        return pending.promise;
+      });
+    mockMode = "auto";
+    mockAutoStart = true;
     await act(async () => {
       screen = Renderer.create(<RecognizeSong />);
     });
+    expect(JSON.stringify(screen!.toJSON())).not.toContain("AddSongEditResult");
+    if (action === "cancel") await press("Cancel");
+    else
+      await act(async () => {
+        screen!.unmount();
+        screen = undefined;
+      });
+    expect(match.mock.calls[0][2].aborted).toBe(true);
     await act(async () =>
-      screen!.root
-        .find(
-          (node) =>
-            node.props.accessibilityLabel === "AddSongStart" &&
-            typeof node.props.onPress === "function"
-        )
-        .props.onPress()
+      pending.resolve({
+        title: "Track",
+        artist: "Artist",
+        tempo: 92,
+        duration: 4,
+        segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }]
+      })
     );
-    expect(verify).toHaveBeenCalledTimes(1);
-    const signal = verify.mock.calls[0][1] as AbortSignal;
-    if (leave === "cancel") {
-      const { Action } = require("../src/screens/song/tools");
-      await act(async () =>
-        screen!.root
-          .findAllByType(Action)
-          .find((node) => node.props.label === "Cancel")!
-          .props.onPress()
-      );
-    } else {
-      await act(async () => screen!.unmount());
-      screen = undefined;
-    }
-    expect(signal.aborted).toBe(true);
-    await act(async () => checked.resolve(true));
-    expect(mockNavigation.navigate).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
     if (screen)
-      expect(JSON.stringify(screen.toJSON())).not.toContain(
-        "AddSongEditResult"
-      );
+      expect(JSON.stringify(screen.toJSON())).toContain("AddSongStart");
   }
 );
 
-test("cancelling an unchecked chart restores the microphone button and ignores late results", async () => {
-  const lyrics = deferred<Awaited<ReturnType<typeof lookupSongContent>>>();
-  jest.mocked(lookupSongContent).mockReturnValue(lyrics.promise);
-  await act(async () => {
-    screen = Renderer.create(<RecognizeSong />);
-  });
-  await act(async () =>
-    screen!.root
-      .find(
-        (node) =>
-          node.props.accessibilityLabel === "AddSongStart" &&
-          typeof node.props.onPress === "function"
-      )
-      .props.onPress()
-  );
-  const { Action } = require("../src/screens/song/tools");
-  await act(async () =>
-    screen!.root
-      .findAllByType(Action)
-      .find((node) => node.props.label === "Cancel")!
-      .props.onPress()
-  );
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongEditResult"
-    )
-  ).toHaveLength(0);
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongStart"
-    ).length
-  ).toBeGreaterThan(0);
-  await act(async () =>
-    lyrics.resolve([
-      {
-        id: 1,
-        title: "Track",
-        artist: "Artist",
-        album: "",
-        duration: null,
-        content: "Am C\nLate words",
-        source: "Cifra Club",
-        hasChords: true
-      }
-    ])
-  );
-  expect(mockNavigation.navigate).not.toHaveBeenCalled();
-  expect(
-    screen!.root.findAll(
-      (node) => node.props.accessibilityLabel === "AddSongEditResult"
-    )
-  ).toHaveLength(0);
-});
 test("granting microphone permission after Activity pause resumes recognition once active", async () => {
   const permission = deferred<boolean>();
   jest.mocked(checkMicPermission).mockReturnValue(permission.promise);
