@@ -113,7 +113,6 @@ import {
 
 type PlayedString = StringAttack & {
   frets: readonly (number | null)[];
-  releaseFrets?: readonly (number | null)[];
 };
 type PreparedStroke = { key: string; wave: string; voicing: string };
 type StrokeSound = {
@@ -991,6 +990,7 @@ export default function PlayGuitar() {
     shapeForChord,
     timedFrets
   ]);
+  const upcomingPitches = runChords ? nextStroke?.pitches : undefined;
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       warmingChord.value = false;
@@ -999,12 +999,18 @@ export default function PlayGuitar() {
     }
     const controller = new AbortController();
     const notes = currentPitches.current;
+    // Only the current and upcoming shape are guaranteed to stay resident.
+    const wanted = new Set<string>();
+    for (const shape of [notes, upcomingPitches]) {
+      shape?.forEach((midi, index) => {
+        if (midi !== null) wanted.add(`440:${midi}:string${index}`);
+      });
+    }
+    for (const key of prepared.current)
+      if (!wanted.has(key)) prepared.current.delete(key);
     warmingChord.value = true;
     notes.forEach((midi, index) => {
       if (previousPitches.current[index] !== midi) {
-        prepared.current.delete(
-          `440:${previousPitches.current[index]}:string${index}`
-        );
         // The next chord changes future attacks. Let the previous chord ring
         // across a timed change until the player strikes or mutes its strings.
         if (
@@ -1020,28 +1026,31 @@ export default function PlayGuitar() {
     previousPitches.current = notes;
     void (async () => {
       try {
-        for (let index = 0; index < notes.length; index++) {
-          if (controller.signal.aborted) break;
-          const midi = notes[index];
-          if (
-            midi === null ||
-            prepared.current.has(`440:${midi}:string${index}`)
-          )
-            continue;
-          try {
-            await warmGuitar(
-              [midi],
-              440,
-              controller.signal,
-              index,
-              undefined,
-              false,
-              !guitarTake.current
-            );
-            if (!controller.signal.aborted)
-              prepared.current.add(`440:${midi}:string${index}`);
-          } catch {
-            // A later touch can retry this string. Keep warming the other ones.
+        for (const shape of [notes, upcomingPitches]) {
+          if (!shape) continue;
+          for (let index = 0; index < shape.length; index++) {
+            if (controller.signal.aborted) break;
+            const midi = shape[index];
+            if (
+              midi === null ||
+              prepared.current.has(`440:${midi}:string${index}`)
+            )
+              continue;
+            try {
+              await warmGuitar(
+                [midi],
+                440,
+                controller.signal,
+                index,
+                undefined,
+                false,
+                !guitarTake.current
+              );
+              if (!controller.signal.aborted)
+                prepared.current.add(`440:${midi}:string${index}`);
+            } catch {
+              // A later touch can retry this string. Keep warming the other ones.
+            }
           }
         }
       } finally {
@@ -1049,12 +1058,21 @@ export default function PlayGuitar() {
       }
     })();
     return () => controller.abort();
-  }, [active, pitchKey, tabPlayback, tabWindowOpen, warmingChord]);
+  }, [
+    active,
+    pitchKey,
+    upcomingPitches,
+    tabPlayback,
+    tabWindowOpen,
+    warmingChord
+  ]);
   useEffect(() => {
     if (
       !active ||
       tabPlayback ||
       tabWindowOpen ||
+      runClick ||
+      runChords ||
       !performanceAudio.preparedFingeringSupported
     )
       return;
@@ -1136,6 +1154,8 @@ export default function PlayGuitar() {
     active,
     audioInterruption,
     nextStroke,
+    runClick,
+    runChords,
     pitchKey,
     pitches,
     recordedStrokeChord,
@@ -1426,31 +1446,6 @@ export default function PlayGuitar() {
       reversed?: number[]
     ) => {
       const finishStroke = (attacks: PlayedString[], sound: StrokeSound) => {
-        // A grouped brush hasn't sounded yet. Use the shape at the last
-        // crossed string, even when JS processes the gesture after the beat.
-        const frets = attacks[attacks.length - 1]?.releaseFrets;
-        if (
-          attacks.length >= 3 &&
-          frets &&
-          frets.some((fret, index) => fret !== attacks[0].frets[index])
-        ) {
-          attacks = attacks
-            .filter(({ index }) => frets[index] !== null)
-            .map((hit) => ({ ...hit, frets }));
-          if (!attacks.length) return;
-          const full = frets.every(
-            (fret, index) =>
-              fret === null || attacks.some((hit) => hit.index === index)
-          );
-          const voicing = guitarVoicing(frets).join(",");
-          const recording = full
-            ? recordedStrokes.current.get(`${voicing}:${sound.direction}`)
-            : undefined;
-          // Discard any residency promise for the old voicing. A partial
-          // stroke must not introduce strings the player didn't cross.
-          if (!full) return soundStrings(attacks);
-          sound = { direction: sound.direction, recording };
-        }
         soundStrings(
           attacks,
           attacks.length >= 3 && performanceAudio.preparedFingeringSupported
@@ -1495,6 +1490,12 @@ export default function PlayGuitar() {
         });
       }
       if (!hits.length) return;
+      // A timed sweep is already spaced by the player's finger. Sound each
+      // crossing immediately, without collecting a complete recorded stroke.
+      if (clock.current.beatMs > 0) {
+        soundStrings(hits);
+        return;
+      }
       const struckFrets = hits[0].frets;
       if (motion && performanceAudio.preparedFingeringSupported) {
         const voicing = guitarVoicing(struckFrets).join(",");
@@ -1706,7 +1707,12 @@ export default function PlayGuitar() {
             (position - lastSweep.edge) * lastSweep.direction <=
               -releaseDistance;
           if (turned || (!inside && lastSweep)) reversed.push(id);
-          if (!lastSweep || turned || time - lastSweep.time > 105)
+          if (
+            timedFrets.value ||
+            !lastSweep ||
+            turned ||
+            time - lastSweep.time > 105
+          )
             previous = { ...previous, frets: atAttack(time, previous.frets) };
           let released = inside
             ? sweepStrings(
@@ -1747,11 +1753,7 @@ export default function PlayGuitar() {
             (position - end.index) * direction >= 0;
           if (earlyEnd) released.push(end);
           for (const attack of released)
-            hit.push({
-              ...attack,
-              frets: previous.frets,
-              releaseFrets: atAttack(time, previous.frets)
-            });
+            hit.push({ ...attack, frets: previous.frets });
           if (released.length && event.changedTouches.length === 1) {
             motion = {
               pointer: id,
@@ -1819,7 +1821,11 @@ export default function PlayGuitar() {
         for (const { id, x, y } of event.changedTouches) {
           let touch = tracked[id];
           if (touch && inStringArea(y)) {
-            if (!touch.lastSweep || time - touch.lastSweep.time > 105)
+            if (
+              timedFrets.value ||
+              !touch.lastSweep ||
+              time - touch.lastSweep.time > 105
+            )
               touch = { ...touch, frets: atAttack(time, touch.frets) };
             const span = guitarStringSpan(frame, y);
             const spacing = span.width / 5;
@@ -1875,11 +1881,7 @@ export default function PlayGuitar() {
             }
             if (released.length) {
               for (const attack of released)
-                hit.push({
-                  ...attack,
-                  frets: touch.frets,
-                  releaseFrets: atAttack(time, touch.frets)
-                });
+                hit.push({ ...attack, frets: touch.frets });
               if (event.changedTouches.length === 1 && sweep) {
                 motion = {
                   pointer: id,

@@ -565,14 +565,21 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             }
         }
     }
-    private func playDrumGroove(_ audio: AVAudioPlayer, startedAt: TimeInterval) {
+    private func activateInstrumentSession() throws {
         let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            // Request a short hardware quantum before activation. Some routes
+            // enforce a longer one; a rejected preference must not mute play.
+            try? session.setPreferredIOBufferDuration(0.005)
+        }
+        try session.setActive(true)
+    }
+
+    private func playDrumGroove(_ audio: AVAudioPlayer, startedAt: TimeInterval) {
         do {
             if !stringSessionActive {
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                }
-                try session.setActive(true)
+                try activateInstrumentSession()
                 stringSessionActive = true
             }
             audio.numberOfLoops = -1
@@ -932,12 +939,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             audio = extra
         } else { return }
         if !stringSessionActive {
-            let session = AVAudioSession.sharedInstance()
             do {
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                }
-                try session.setActive(true)
+                try activateInstrumentSession()
                 stringSessionActive = true
             } catch { return }
         }
@@ -956,11 +959,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         var started = audio.play()
         if !started {
             do {
-                let session = AVAudioSession.sharedInstance()
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                }
-                try session.setActive(true)
+                try activateInstrumentSession()
                 started = audio.play()
             } catch { started = false }
             stringSessionActive = started
