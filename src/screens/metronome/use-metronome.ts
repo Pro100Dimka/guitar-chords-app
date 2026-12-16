@@ -11,6 +11,7 @@ import {
 import {
   playMetronomePulse,
   prepareMetronomeSounds,
+  preloadClick,
   prepareDrumLoop,
   stopMetronomeSounds,
   type MetronomeVoice
@@ -67,6 +68,11 @@ export function useMetronome(settings: MetronomeSettings) {
       clearDrumKitLights(drumLights);
     };
   }, [drumLights, drumsSelected, focused, running, voice]);
+
+  useEffect(() => {
+    if (foreground && focused && !running)
+      return preloadClick(settings, beats, beatMs);
+  }, [beatMs, beats, focused, foreground, running, settings]);
 
   useEffect(() => {
     if (focused) prepareMetronomeSounds(voice);

@@ -75,6 +75,7 @@ import {
 import { performanceAudio } from "../../components/performance-audio";
 import { sustainWave } from "../../components/guitar-sustain";
 import {
+  preloadClick,
   prepareDrumLoop,
   startFreePlayMetronome,
   stopMetronomeSounds,
@@ -891,6 +892,18 @@ export default function PlayGuitar() {
     meter: playMeter,
     sound: clickSettings.sound
   });
+  useEffect(() => {
+    if (active && !runClick && !tabOwnsAudio && !tabWindowOpen)
+      return preloadClick(clickSettings, beats, measureBeatMs);
+  }, [
+    active,
+    beats,
+    clickSettings,
+    measureBeatMs,
+    runClick,
+    tabOwnsAudio,
+    tabWindowOpen
+  ]);
   const drumGroove =
     clickSettings.sound === "drums" &&
     (clickSettings.volume > 0 || clickSettings.vibration)

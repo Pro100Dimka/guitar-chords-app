@@ -42,6 +42,7 @@ let grooveStart:
       lights: Map<number, number>[];
     }
   | undefined;
+let clickLoopKey: string | undefined;
 let nativeDrumsRunning = false;
 let guitarClickOwner: MetronomeVoice | undefined;
 let legacyLoop:
@@ -76,6 +77,7 @@ function stopNativeDrums() {
   if (!nativeDrumsRunning) return;
   performanceAudio.stopDrumGroove();
   nativeDrumsRunning = false;
+  clickLoopKey = undefined;
 }
 
 function stopLegacyLoop() {
@@ -95,12 +97,15 @@ function prepareWood(
   voice?: MetronomeVoice,
   clearAttack = false
 ) {
+  const { key, wave } = woodSample(kind, clearAttack);
+  prepareSample(key, wave, voice);
+  return key;
+}
+
+function woodSample(kind: number, clearAttack: boolean) {
   const key = clearAttack ? `${woodKeys[kind]}:guitar-click` : woodKeys[kind];
   const cached = sampleCache.get(key);
-  if (cached) {
-    prepareSample(key, cached, voice);
-    return key;
-  }
+  if (cached) return { key, wave: cached };
   const rate = performanceAudio.sampleRate || 44100;
   const frames = Math.round(rate * 0.032);
 
@@ -135,8 +140,7 @@ function prepareWood(
   }
   const wave = fromByteArray(bytes);
   sampleCache.set(key, wave);
-  prepareSample(key, wave, voice);
-  return key;
+  return { key, wave };
 }
 
 function electricClickForGuitar(wave: string) {
@@ -406,6 +410,113 @@ function playMetronomeSound(
   }
 }
 
+const electricSamples = new Map<string, Uint8Array>();
+function electricPcm(sample: "accent" | "beat") {
+  let bytes = electricSamples.get(sample);
+  if (!bytes) {
+    bytes = decodeAudioAsset(recordedElectric[sample]);
+    electricSamples.set(sample, bytes);
+  }
+  return bytes;
+}
+
+// Render one bar once. Native playback then owns every onset, including
+// subdivisions and custom accents, even while JS is processing a strum.
+function clickPulse(settings: MetronomeSettings, pulse: number, beats: number) {
+  const division = metronomeDivision(settings);
+  const beat = Math.floor(pulse / division) % beats;
+  const accents = metronomeAccentBeats(settings);
+  const accented = settings.accent && accents.some((n) => n === beat + 1);
+  const kind = pulse % division !== 0 ? 0 : accented ? 2 : 1;
+  const gain =
+    settings.accentBeats && settings.accent && accents.length && !accented
+      ? 0.72
+      : 1;
+  return { kind, gain };
+}
+
+let cachedClick: { key: string; wave: string } | undefined;
+
+function clickKey(settings: MetronomeSettings, beats: number, beatMs: number) {
+  return [
+    settings.sound,
+    beatMs,
+    beats,
+    metronomeDivision(settings),
+    settings.accent,
+    settings.accentBeats?.join(",") ?? "-"
+  ].join(":");
+}
+
+// Keep at most one bar. Wait for tempo scrolling to settle before encoding it.
+export function preloadClick(
+  settings: MetronomeSettings,
+  beats: number,
+  beatMs: number
+) {
+  if (!performanceAudio.drumGrooveLoopSupported || settings.sound === "drums")
+    return;
+  const key = clickKey(settings, beats, beatMs);
+  if (cachedClick?.key === key) return;
+  const timer = setTimeout(() => {
+    const wave = clickLoopWave(settings, 0, beats, beatMs);
+    if (wave) cachedClick = { key, wave };
+  }, 120);
+  return () => clearTimeout(timer);
+}
+
+function clickLoopWave(
+  settings: MetronomeSettings,
+  pulse: number,
+  beats: number,
+  beatMs: number
+) {
+  const division = metronomeDivision(settings);
+  const count = beats * division;
+  const samples = woodKeys.map((_, kind) => {
+    if (settings.sound === "electric") {
+      return electricPcm(kind === 2 ? "accent" : "beat");
+    }
+    return decodeAudioAsset(woodSample(kind, settings.sound === "click").wave);
+  });
+  const header = samples[0].slice(0, 44);
+  const format = new DataView(header.buffer);
+  const rate = format.getUint32(24, true);
+  const stride = format.getUint16(32, true);
+  const frame = (i: number) =>
+    Math.round((i * rate * beatMs) / (1000 * division));
+  const size = frame(count) * stride;
+  if (size + 44 > 6000000) return;
+  format.setUint32(4, size + 36, true);
+  format.setUint32(40, size, true);
+  const bytes = new Uint8Array(44 + size);
+  bytes.set(header);
+  const output = new DataView(bytes.buffer);
+  for (let i = 0; i < count; i++) {
+    const { kind, gain } = clickPulse(settings, pulse + i, beats);
+    const level =
+      gain * (settings.sound === "wood" ? [0.54, 0.76, 1][kind] : 1);
+    const source = samples[kind];
+    const input = new DataView(source.buffer, source.byteOffset, source.length);
+    const start = frame(i);
+    const available = frame(i + 1) - start;
+    const length = Math.min((source.length - 44) / stride, available);
+    const fade = Math.round(rate * 0.004);
+    for (let j = 0; j < length; j++) {
+      const scale = level * Math.min(1, (available - j - 1) / fade);
+      for (let ch = 0; ch < stride; ch += 2) {
+        const value = input.getInt16(44 + j * stride + ch, true);
+        output.setInt16(
+          44 + (start + j) * stride + ch,
+          Math.round(value * scale),
+          true
+        );
+      }
+    }
+  }
+  return fromByteArray(bytes);
+}
+
 export function playMetronomePulse(
   settings: MetronomeSettings,
   pulse: number,
@@ -423,6 +534,7 @@ export function playMetronomePulse(
   const first = pulse % (beats * division) === 0;
   const kind = main ? (settings.accent && first ? 2 : 1) : 0;
   if (settings.sound === "drums") {
+    if (clickLoopKey) stopNativeDrums();
     playDrumPulse(
       settings,
       pulse,
@@ -435,19 +547,38 @@ export function playMetronomePulse(
     );
     return;
   }
-  stopNativeDrums();
   stopLegacyLoop();
   grooveStart = undefined;
-  const customAccents = settings.accentBeats !== undefined;
-  const beat = Math.floor(pulse / division) % beats;
-  const accentBeats = metronomeAccentBeats(settings);
-  const accented =
-    settings.accent && accentBeats.some((number) => number === beat + 1);
+  const { kind: clickKind, gain } = clickPulse(settings, pulse, beats);
+  if (
+    performanceAudio.drumGrooveLoopSupported &&
+    (voice.standalone || freePlayRun?.voice === voice)
+  ) {
+    const key = clickKey(settings, beats, beatMs);
+    if (key !== clickLoopKey) {
+      stopNativeDrums();
+      const wave =
+        pulse % (beats * division) === 0 && cachedClick?.key === key
+          ? cachedClick.wave
+          : clickLoopWave(settings, pulse, beats, beatMs);
+      if (wave) {
+        performanceAudio.startDrumGroove(wave, settings.volume);
+        nativeDrumsRunning = true;
+        clickLoopKey = key;
+      }
+    }
+    if (clickLoopKey) {
+      performanceAudio.updateDrumGroove(
+        settings.volume,
+        settings.vibration && main ? (clickKind === 2 ? 0.82 : 0.48) : 0
+      );
+      return;
+    }
+  }
+  stopNativeDrums();
   playMetronomeSound(
-    customAccents ? (accented ? 2 : 1) : kind,
-    customAccents && settings.accent && accentBeats.length > 0 && !accented
-      ? settings.volume * 0.72
-      : settings.volume,
+    clickKind,
+    gain * settings.volume,
     settings.sound,
     settings.vibration && main,
     voice
@@ -496,7 +627,7 @@ export function startFreePlayMetronome(
         const late = elapsed - due * interval;
         if (due >= pulse && late <= Math.min(100, interval / 2))
           playMetronomePulse(settings, due, beats, voice, beatMs, late, meter);
-        scheduleFallback();
+        if (!clickLoopKey || settings.vibration) scheduleFallback();
       },
       Math.max(1, Math.ceil(delay(pulse)))
     );
@@ -506,6 +637,7 @@ export function startFreePlayMetronome(
   if (downbeat && audible)
     playMetronomePulse(settings, 0, beats, voice, beatMs, 0, meter);
   if (
+    !performanceAudio.drumGrooveLoopSupported &&
     performanceAudio.guitarClickSupported &&
     performanceAudio.hasMetronomeVoice &&
     settings.sound !== "drums" &&
@@ -551,7 +683,8 @@ export function startFreePlayMetronome(
           }
         });
     }
-  } else if (audible) scheduleFallback();
+  } else if (audible && (!clickLoopKey || settings.vibration))
+    scheduleFallback();
   return () => {
     if (freePlayRun === run) stopMetronomeSounds(voice);
   };
