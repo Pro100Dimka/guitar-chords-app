@@ -243,30 +243,46 @@ def pack_pcm24(pcm):
 
 
 def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True):
-    from contextlib import ExitStack
     lib = library()
     stride = lib.stems_stride()
-    state = lib.stems_new()
-    output = np.empty((6, N, 2), np.float32)
     if x.dtype != np.float32 or not x.flags.c_contiguous or x.shape != (len(x), 2):
         raise ValueError("Expected interleaved float32 stereo")
     from profiles import observe
     panorama = observe(x)
+
+    def chunks():
+        for start, y in blocks(x, stride):
+            yield start, x[start:start+N], y, start+N >= len(x)
+
+    written, active = render_stems(lib, folder, chunks(), keep_all)
+    if written != len(x):
+        raise ValueError("Incomplete audio")
+    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics)
+
+
+def render_stems(lib, folder, chunks, keep_all=False):
+    """Commit windows once, in order. The producer confirms the final window."""
+    from contextlib import ExitStack
+    stride = lib.stems_stride()
     with ExitStack() as stack:
+        state = lib.stems_new()
         stack.callback(lib.stems_free, state)
+        output = np.empty((6, N, 2), np.float32)
         writers = []
         for label in LABELS:
             w = stack.enter_context(wave.open(str(folder / (label + ".wav")), "wb"))
             w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
             writers.append(w)
         written = 0
-        for start, y in blocks(x, stride):
-            if start != written or y.shape != (1, 6, 2, N) or y.dtype != np.float32:
+        last = False
+        for start, mix, y, final in chunks:
+            valid = len(mix)
+            if (last or start != written or y.shape != (1, 6, 2, N) or y.dtype != np.float32
+                    or not 0 < valid <= N or (not final and valid != N)
+                    or mix.shape != (valid, 2) or mix.dtype != np.float32 or not mix.flags.c_contiguous):
                 raise ValueError("Bad stem block")
+            last = final
             y = np.ascontiguousarray(y)
-            valid = min(N, len(x)-start)
-            last = start + valid == len(x)
-            mix = x[start:start+valid]
             count = lib.stems_render(state, mix.ctypes.data, y.ctypes.data, valid, last, output.ctypes.data)
             if count != (valid if last else stride):
                 raise ValueError("Renderer length error")
@@ -274,7 +290,7 @@ def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagno
                 pcm = np.clip(np.rint(stem[:count]*8388608), -8388608, 8388607).astype("<i4")
                 w.writeframesraw(pack_pcm24(pcm))
             written += count
-        if written != len(x):
+        if not last:
             raise ValueError("Incomplete audio")
         active = lib.stems_active(state)
     for i, label in enumerate(LABELS):
@@ -283,7 +299,7 @@ def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagno
             (folder / (label + ".wav")).unlink()
     if not active and not keep_all:
         raise ValueError("Не обнаружено активных дорожек")
-    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics)
+    return written, active
 
 
 def read_stem(path):

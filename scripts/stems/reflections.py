@@ -1,6 +1,6 @@
 """Cross-validated weighted prediction of late stereo reflections."""
 import numpy as np
-from cleanup import ordered_blocks
+from cleanup import ordered_blocks, overlap_frames
 
 N = 2048
 HOP = 512
@@ -73,11 +73,15 @@ def suppress(x, report):
     def process(start):
         block = frames[start:start+step+overlap]
         z = np.fft.rfft(block*WINDOW, axis=-1)
-        v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
-        power = (abs(v)**2).sum(2)
-        score = fit(v[4::4], power[4::4], test=True)
+        # The admission test uses only every fourth band. Do not transpose
+        # or compute the full power matrix until a prediction is needed.
+        probe = np.ascontiguousarray(z[:, :, 4:BINS:4].transpose(2, 0, 1))
+        score = fit(probe, (abs(probe)**2).sum(2), test=True)
         if score is None or score < .25:
             return start, score, None
+        del probe
+        v = np.ascontiguousarray(z[:, :, :BINS].transpose(2, 0, 1))
+        power = (abs(v)**2).sum(2)
         # Frequencies are independent in the predictor. Tile the large
         # lag and covariance buffers to keep parallel workers cache-local.
         pred = np.empty_like(v)
@@ -131,9 +135,7 @@ def suppress(x, report):
             continue
         if result is x:
             result = x.copy()
-        for i, frame in enumerate(removed):
-            offset = (start+i)*HOP
-            result[offset:offset+N] -= frame.T
+        overlap_frames(result, removed.transpose(0, 2, 1), start*HOP, HOP)
         used += 1
     report['reflections'] = dict(scores=scores, filtered=used)
     return result

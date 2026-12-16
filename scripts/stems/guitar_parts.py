@@ -4,6 +4,7 @@ import wave
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
+from cleanup import ordered_blocks, overlap_frames
 
 SIZE = 4096
 HOP = 1024
@@ -32,8 +33,7 @@ def synthesize(z, weights):
     if not weights.any():
         return block
     frames = np.fft.irfft(z * weights[:, :, None], axis=1) * WINDOW[None, :, None]
-    for j, frame in enumerate(frames):
-        block[j*HOP:j*HOP+SIZE] += frame
+    overlap_frames(block, frames, 0, HOP, subtract=False)
     return block
 
 
@@ -42,8 +42,10 @@ def delayed_copy(x):
     # delay can span multiple STFT frames, defeating per-bin coherence.
     size = 65536
     covariance = np.zeros((size+1, 3), np.complex128)
-    for start in range(0, len(x), size):
-        l, r = np.fft.rfft(x[start:start+size].T, n=2*size)
+    def transform(start):
+        return np.fft.rfft(x[start:start+size].T, n=2*size)
+
+    for l, r in ordered_blocks(transform, range(0, len(x), size), workers=3):
         covariance[:, 0] += l * l.conj()
         covariance[:, 1] += r * r.conj()
         covariance[:, 2] += l * r.conj()

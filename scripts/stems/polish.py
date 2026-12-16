@@ -1,5 +1,5 @@
 """Stereo-linked transient and late-field suppression before guitar separation."""
-from cleanup import ordered_blocks
+from cleanup import ordered_blocks, overlap_frames
 import numpy as np
 from reflections import suppress
 
@@ -125,10 +125,7 @@ def polish(x, report):
 
     starts = range(-3*HOP, len(x), 96*HOP)
     for first, rejected in ordered_blocks(filter_block, starts):
-        for j, frame in enumerate(rejected):
-            start = first+j*HOP
-            left, right = max(0, start), min(len(x), start+SIZE)
-            result[left:right] -= frame[:, left-start:right-start].T
+        overlap_frames(result, rejected.transpose(0, 2, 1), first, HOP)
     # Local guard in every 12 ms interval, without a loudness threshold.
     # Blend back continuously where the candidate removes too much.
     end = len(x)//HOP*HOP

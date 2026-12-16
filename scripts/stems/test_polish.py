@@ -1,10 +1,35 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
 from polish import polish
-from cleanup import clean, spectral_copy, flux
+from cleanup import clean, spectral_copy, flux, overlap_frames
 
 rate = 44100
 rng = np.random.default_rng(34)
+
+
+def check_overlap():
+    random = np.random.default_rng(580)
+    for dtype in ('f', 'd'):
+        frames = random.normal(size=(11, 2, 32)).astype(dtype).transpose(0, 2, 1)
+        for offset in (-24, 0, 16):
+            for length in (1, 7, 8, 9, 79, 80, 87, 113, 144):
+                for subtract in (False, True):
+                    expected = random.normal(size=(length, 2)).astype('f')
+                    result = expected.copy()
+                    for i, frame in enumerate(frames):
+                        start = offset+i*8
+                        left, right = max(0, start), min(length, start+32)
+                        if left < right:
+                            part = frame[left-start:right-start]
+                            if subtract:
+                                expected[left:right] -= part
+                            else:
+                                expected[left:right] += part
+                    overlap_frames(result, frames, offset, 8, subtract=subtract)
+                    assert expected.tobytes() == result.tobytes()
+
+
+check_overlap()
 # Evaluation downmixes separated WAVs to one channel. Mono must have
 # exactly the same clock as stereo, including across internal blocks.
 probe = np.zeros((260*1024+13, 1), dtype="f")

@@ -58,7 +58,17 @@ def session(model):
     return ort.InferenceSession(str(model), opts, providers=['CPUExecutionProvider'])
 
 
-def generate(model, song, dest):
+def stereo_projection(mix, guitar):
+    """Least-squares real gain per channel and pair, preserving mixture phase."""
+    def pairs(z):
+        return z[:, :, :-1].reshape(2, FRAMES, BANDS, 4, 2)
+    original = pairs(mix)
+    dot = (pairs(spectrum(guitar))*original.conj()).real.sum(-1)
+    energy = (original.real**2+original.imag**2).sum(-1)
+    return np.clip(dot/(energy+EPS), 0., 1.).transpose(1, 2, 3, 0)
+
+
+def generate(model, song, dest, stereo=False):
     audio = decode(song)
     lib, net = library(), session(model)
     stride = lib.stems_stride()
@@ -68,13 +78,21 @@ def generate(model, song, dest):
             wave, spec = net.run(None, {'mix': buf})
             add_spectrum(wave, spec, pool, lib)
             del spec
-            x = features(spectrum(buf[0]))
+            z = spectrum(buf[0])
+            x = features(z)
             y = targets(wave[0])
             # Do not count padded tails or the overlapping context twice.
             centers = np.arange(FRAMES)*HOP + SIZE//2 - LEFT
             count = valid if i+valid == len(audio) else stride
             mask = (centers >= 0) & (centers < count)
-            np.savez(dest/f'{i:09}.npz', x=x[mask].astype('f2'), power=y[mask])
+            # Store amplitudes instead of powers so half precision can represent
+            # quiet targets. The loss still uses float32 power.
+            extra = {}
+            if stereo:
+                gains = stereo_projection(z, wave[0, 4])
+                extra['guitar'] = np.rint(gains[mask]*255).astype('u1')
+            np.savez(dest/f'{i:09}.npz', x=x[mask].astype('f2'), **extra,
+                     amplitude=np.sqrt(y[mask]).astype('f2'))
             print(i+valid, len(audio), flush=True)
     # A timed-out job never publishes a complete manifest.
     import json
@@ -88,5 +106,6 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     for key in ('model', 'song', 'dest'):
         cli.add_argument(key, type=Path)
+    cli.add_argument('--stereo', action='store_true')
     args = cli.parse_args()
-    generate(args.model, args.song, args.dest)
+    generate(args.model, args.song, args.dest, args.stereo)

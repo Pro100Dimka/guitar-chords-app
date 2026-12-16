@@ -67,6 +67,8 @@ yarn-error.log
 
 # testing
 /coverage
+# Local experimental checkpoints and comparison reports
+/.local-models/
 __pycache__/
 server/lyrics/.dev.vars*
 server/lyrics/.wrangler/

@@ -301,15 +301,19 @@ def _pitch_frames(lib, guitars, parallel):
         yield from pool.map(lambda audio: observe(lib, audio, True), guitars)
 
 
-def recognize(folder, rate, model, streaming=False):
+def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
     folder = Path(folder)
     lib = library()
     stride = lib.stems_stride()
     intervals = []
-    ready, prefix = _decode_prefix(folder, stride, model, lib, intervals, rate) if streaming else ([], None)
-    original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
-    mix = resample(original, rate, RATE, prefix=prefix)
-    del prefix
+    rendered = None
+    if streaming and early_renderer is not None:
+        original, mix, rendered = early_renderer(folder, rate, model, lib)
+    else:
+        ready, prefix = _decode_prefix(folder, stride, model, lib, intervals, rate) if streaming else ([], None)
+        original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
+        mix = resample(original, rate, RATE, prefix=prefix)
+        del prefix
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
     # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.
@@ -369,6 +373,10 @@ def recognize(folder, rate, model, streaming=False):
         finally:
             model.close()
         model.progress(f"HTDemucs inference_ms={_inference_ms(intervals)} windows={len(intervals)} workers={workers}")
+        start_rhythm()
+
+    def start_rhythm():
+        nonlocal beat_job
         if beat_job is None:
             beat_job = worker.submit(prepare_rhythm)
         # Android reuses the host session and tensors. Only the independent
@@ -401,6 +409,7 @@ def recognize(folder, rate, model, streaming=False):
             model.close()
 
     beat_job = None
+    backing = None
     with ThreadPoolExecutor(1) as worker:
         from cleanup import mobile_workers
         # Only parallelize independent FFT blocks once the separator is closed.
@@ -408,7 +417,23 @@ def recognize(folder, rate, model, streaming=False):
         width = model.cleanupWorkers() if sys.platform == "ios" or android else 1
         token = mobile_workers.set(width)
         try:
-            export(mix, folder, blocks, diagnostics=False, on_cleaned=lambda: model.completed(windows+2., total))
+            def cleaned():
+                nonlocal backing
+                model.completed(windows+2., total)
+                model.progress("Guitar cleanup complete")
+                # Drum and bass WAVs are immutable by now. Queue them behind
+                # beat inference while spatial splitting still owns the CPU.
+                if width > 1 and model.canContinueParallel():
+                    backing = worker.submit(rhythm_stems)
+
+            if rendered is None:
+                export(mix, folder, blocks, diagnostics=False, on_cleaned=cleaned)
+            else:
+                from profiles import observe as panorama
+                from separate import refine
+                model.completed(windows+1., total)
+                start_rhythm()
+                refine(lib, mix, panorama(mix), folder, rendered, on_cleaned=cleaned, diagnostics=False)
         finally:
             mobile_workers.reset(token)
         model.completed(windows+3., total)
@@ -421,7 +446,8 @@ def recognize(folder, rate, model, streaming=False):
         guitars = [mono(x) for x in stereo]
         # Reuse the beat worker after its model exits. Only one full-rate
         # stem is decoded at once, and constrained devices stay sequential.
-        backing = worker.submit(rhythm_stems) if width > 1 else None
+        if backing is None and width > 1:
+            backing = worker.submit(rhythm_stems)
         # Recheck pressure after loading the tracks. Reserve a worker for rhythm.
         parallel = len(guitars) > 1 and width >= 3 and model.canContinueParallel()
         frames = []
