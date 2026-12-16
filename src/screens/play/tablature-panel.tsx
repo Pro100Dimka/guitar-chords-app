@@ -24,6 +24,7 @@ import React, {
 } from "react";
 import {
   ActivityIndicator,
+  Animated,
   VirtualizedList,
   type GestureResponderEvent,
   type ViewToken,
@@ -1065,6 +1066,7 @@ function StaffPlayhead({
   initialTick,
   positionSource,
   columns,
+  onsets,
   smooth,
   onPosition,
   cellWidth,
@@ -1080,6 +1082,7 @@ function StaffPlayhead({
   initialTick: number;
   positionSource?: PositionSource;
   columns: number[];
+  onsets: number[];
   smooth: boolean;
   onPosition?: (x: number) => void;
   cellWidth: number;
@@ -1093,38 +1096,116 @@ function StaffPlayhead({
   onRelease: () => void;
 }) {
   const { t } = useTranslation();
-  const sounding = useContext(ActiveStaffColumn);
+  const readPlayback = smooth ? positionSource?.getPlaybackPosition : undefined;
   const tick = useTablaturePosition({
     tick: initialTick,
-    positionSource: smooth ? undefined : positionSource
+    positionSource: readPlayback ? undefined : positionSource
   });
-  const active = Math.max(0, columnAtTick(columns, tick));
-  const current = columns[active];
-  const next = columns[active + 1] ?? end;
-  const progress =
-    next > current
-      ? Math.max(0, Math.min(1, (tick - current) / (next - current)))
-      : 0;
-  // Moving cursors and highlighting use the very same onset. Empty grid
-  // divisions inside a sustained note must not advance either of them.
-  const x = smooth
-    ? (sounding + 0.5) * cellWidth
-    : (active + 0.5 + progress * (active === columns.length - 1 ? 0.5 : 1)) *
-      cellWidth;
+  // Anchor playback to real notes and rests. Editing still uses every grid cell.
+  const positionAt = useCallback(
+    (at: number) => {
+      const anchors = smooth ? onsets : columns;
+      const i = Math.max(0, columnAtTick(anchors, at));
+      const current = anchors[i];
+      const next = anchors[i + 1] ?? end;
+      const from = (smooth ? columnAtTick(columns, current) : i) + 0.5;
+      const to =
+        next === end
+          ? columns.length
+          : (smooth ? columnAtTick(columns, next) : i + 1) + 0.5;
+      const fraction =
+        next > current
+          ? Math.max(0, Math.min(1, (at - current) / (next - current)))
+          : 0;
+      return (from + (to - from) * fraction) * cellWidth;
+    },
+    [cellWidth, columns, end, onsets, smooth]
+  );
+  const x = positionAt(tick);
+  const [offset] = useState(() => new Animated.Value(x));
   useLayoutEffect(() => {
-    onPosition?.(x);
-  }, [onPosition, x]);
+    if (!readPlayback) {
+      onPosition?.(x);
+      return;
+    }
+    if (positionSource?.getPlaybackMotion) {
+      let clock: object | undefined;
+      let until = 0;
+      let animation: Animated.CompositeAnimation | undefined;
+      const update = () => {
+        const motion = positionSource.getPlaybackMotion?.(end);
+        const time = performance.now();
+        if (motion && motion.clock === clock && time < until) {
+          onPosition?.(positionAt(readPlayback()));
+          return;
+        }
+        animation?.stop();
+        animation = undefined;
+        clock = motion?.clock;
+        const from = positionAt(readPlayback());
+        offset.setValue(from);
+        onPosition?.(from);
+        if (!motion) return;
+        until = Math.min(motion.until, time + 4000);
+        const duration = until - time;
+        const to = positionAt(motion.tickAt(until));
+        if (duration <= 0 || to <= from) return;
+        // Animated samples the easing curve once before handing frames to native.
+        animation = Animated.timing(offset, {
+          toValue: to,
+          duration,
+          easing: (t) =>
+            (positionAt(motion.tickAt(time + t * duration)) - from) /
+            (to - from),
+          useNativeDriver: true,
+          isInteraction: false
+        });
+        animation.start();
+      };
+      update();
+      const unsubscribe = positionSource.subscribe(update);
+      return () => {
+        unsubscribe();
+        animation?.stop();
+      };
+    }
+    // Read the audio transport directly, including holds, loops and tempo changes.
+    // Only the overlay moves per frame. The score updates on note boundaries.
+    let frame: number;
+    let previous = NaN;
+    const update = () => {
+      const next = positionAt(readPlayback());
+      if (next !== previous) {
+        previous = next;
+        offset.setValue(next);
+        onPosition?.(next);
+      }
+      frame = requestAnimationFrame(update);
+    };
+    update();
+    return () => cancelAnimationFrame(frame);
+  }, [end, offset, onPosition, positionAt, positionSource, readPlayback, x]);
+  const movingStyle = readPlayback
+    ? { transform: [{ translateX: offset }] }
+    : undefined;
+  const left = readPlayback ? 0 : x;
   return (
     <>
-      <View
+      <Animated.View
         pointerEvents="none"
         testID={`tab-playhead-${bar}`}
-        style={[styles.playhead, { left: x - 1, top, height }]}
+        style={[styles.playhead, { left: left - 1, top, height }, movingStyle]}
       >
         <View style={styles.playheadCap} />
-      </View>
+      </Animated.View>
       {onGrab && (
-        <View style={[styles.playheadHandle, { left: x - 11, top: top - 14 }]}>
+        <Animated.View
+          style={[
+            styles.playheadHandle,
+            { left: left - 11, top: top - 14 },
+            movingStyle
+          ]}
+        >
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("TabMoveCursor")}
@@ -1132,13 +1213,15 @@ function StaffPlayhead({
               onTap
                 ? ({ nativeEvent }) =>
                     onTap(
-                      x - 11 + nativeEvent.locationX,
+                      positionAt(readPlayback?.() ?? tick) -
+                        11 +
+                        nativeEvent.locationX,
                       top - 14 + nativeEvent.locationY
                     )
                 : undefined
             }
             onLongPress={(event) =>
-              onGrab(smooth ? columns[sounding] : tick, event.nativeEvent.pageY)
+              onGrab(readPlayback?.() ?? tick, event.nativeEvent.pageY)
             }
             onTouchMove={(event) =>
               onMove(event.nativeEvent.pageX, event.nativeEvent.pageY)
@@ -1146,7 +1229,7 @@ function StaffPlayhead({
             onPressOut={onRelease}
             style={StyleSheet.absoluteFill}
           />
-        </View>
+        </Animated.View>
       )}
     </>
   );
@@ -1156,7 +1239,7 @@ const ActiveStaffColumn = createContext(-1);
 const MovingStaffCursor = createContext(false);
 
 function StaffCursorScope({
-  events,
+  onsets,
   playback,
   tick,
   positionSource,
@@ -1171,14 +1254,11 @@ function StaffCursorScope({
   start: number;
   end: number;
   children: React.ReactNode;
-  events: ReadonlySet<number>;
+  onsets: number[];
   playback: boolean;
 }) {
   const moving = useContext(MovingStaffCursor);
-  const onsets = useMemo(
-    () => [start, ...events].sort((a, b) => a - b),
-    [events, start]
-  );
+
   const active = useTablaturePosition({ tick, positionSource }, (at) => {
     if (at < start || at >= end) return -1;
     const position = moving || playback ? onsets[columnAtTick(onsets, at)] : at;
@@ -1401,7 +1481,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     () => staffNotes(tab.notes, start, staffEnd),
     [tab.notes, start, staffEnd]
   );
-  const { eventTimes, notes, rests } = useMemo(() => {
+  const { eventTimes, onsets, notes, rests } = useMemo(() => {
     const times = new Set<number>();
     const entries = new Map<
       string,
@@ -1442,6 +1522,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
     }
     return {
       eventTimes: times,
+      onsets: [start, ...Array.from(times).filter((t) => t > start)].sort(
+        (a, b) => a - b
+      ),
       notes: entries,
       rests: pauses
     };
@@ -2864,6 +2947,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
             initialTick={initialTick}
             positionSource={positionSource}
             columns={columns}
+            onsets={onsets}
             smooth={smoothPlayback}
             onPosition={onPlayheadPosition}
             cellWidth={cellWidth}
@@ -2941,7 +3025,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   );
   return (
     <StaffCursorScope
-      events={eventTimes}
+      onsets={onsets}
       playback={smoothPlayback}
       tick={initialTick}
       positionSource={positionSource}

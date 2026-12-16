@@ -2696,7 +2696,7 @@ test("clock updates within and between columns move the playhead without rebuild
   expect(rowStyle()).toBe(row);
 });
 
-test("playback stays centered on each attack across uneven durations and empty beats", async () => {
+test("playback glides between exact attack centers across uneven durations and empty beats", async () => {
   jest.useFakeTimers();
   let tick = 0;
   const moved = jest.fn();
@@ -2740,12 +2740,17 @@ test("playback stays centered on each attack across uneven durations and empty b
       return moved.mock.lastCall![0];
     };
     expect(start).toBeGreaterThan(0);
-    expect(await at(5.9)).toBeCloseTo(start);
+    expect(await at(3)).toBeCloseTo(2 * start);
+    expect(await at(5.9)).toBeCloseTo(start * (1 + 2 * 5.9 / 6));
     const second = await at(6);
     expect(second).toBeCloseTo(3 * start);
-    expect(await at(24)).toBeCloseTo(second);
-    expect(await at(53.99)).toBeCloseTo(second);
-    expect(await at(54)).toBeGreaterThan(second);
+    const between = await at(24);
+    const almost = await at(53.99);
+    const third = await at(54);
+    expect(third).toBeGreaterThan(second);
+    expect(between).toBeCloseTo(second + (third - second) * 18 / 48);
+    expect(almost).toBeCloseTo(third, 1);
+    expect(await at(80)).toBeGreaterThan(third);
     expect(await at(0)).toBeCloseTo(start);
   } finally {
     await act(async () => screen?.unmount());

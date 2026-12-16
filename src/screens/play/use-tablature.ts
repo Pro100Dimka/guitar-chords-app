@@ -255,6 +255,17 @@ export class TablatureTransport {
   getSnapshot = () => this.state;
   getControlsSnapshot = () => this.controls;
   getPosition = () => this.state.tick;
+  getPlaybackMotion = (end: number) => {
+    if (this.state.status !== "playing" || this.waitingForSamples) return;
+    const boundary = Math.min(end, this.nextScoreBoundary());
+    const until = this.timeAt(boundary);
+    return {
+      clock: this.clock,
+      until,
+      tickAt: (time: number) =>
+        Math.min(boundary, this.scoreTick(this.performedAt(time)))
+    };
+  };
   getPlaybackPosition = () =>
     this.state.status === "playing"
       ? Math.min(this.currentPosition(), this.nextScoreBoundary())
@@ -1790,6 +1801,11 @@ export interface PositionSource {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => number;
   getPlaybackPosition?: () => number;
+  getPlaybackMotion?: (
+    end: number
+  ) =>
+    | { clock: object; until: number; tickAt: (time: number) => number }
+    | undefined;
 }
 
 const noPositionSubscription = () => () => {};
@@ -1850,6 +1866,7 @@ export function useTablature(
       positionSource: {
         subscribe: transport.subscribe,
         getSnapshot: transport.getPosition,
+        getPlaybackMotion: transport.getPlaybackMotion,
         getPlaybackPosition: transport.getPlaybackPosition
       }
     })

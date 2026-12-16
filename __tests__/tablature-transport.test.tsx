@@ -903,6 +903,30 @@ test("seeking to an exact fractional onset preserves that position", () => {
   expect(transport.getSnapshot().tick).toBe(0.6);
 });
 
+test("cursor motion follows the sound clock across a tempo change and stops at the row edge", async () => {
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [{ string: 0, fret: 0, tick: 0, duration: 48 }]
+  });
+  expect(transport.getPlaybackMotion(24)).toBeUndefined();
+  await transport.play();
+  const first = transport.getPlaybackMotion(24)!;
+  expect(first.until - performance.now()).toBeCloseTo(500);
+  expect(first.tickAt(performance.now() + 250)).toBeCloseTo(12);
+  expect(first.tickAt(first.until + 10)).toBe(24);
+  await jest.advanceTimersByTimeAsync(250);
+  expect(transport.getPlaybackMotion(24)?.clock).toBe(first.clock);
+  transport.setSpeed(0.5);
+  const slower = transport.getPlaybackMotion(24)!;
+  expect(slower.clock).not.toBe(first.clock);
+  expect(slower.tickAt(performance.now())).toBeCloseTo(12);
+  expect(slower.until - performance.now()).toBeCloseTo(500);
+  await jest.advanceTimersByTimeAsync(125);
+  expect(slower.tickAt(performance.now())).toBeCloseTo(transport.getPlaybackPosition());
+  transport.pause();
+  expect(transport.getPlaybackMotion(24)).toBeUndefined();
+});
+
 test("the published playhead reaches a fractional attack before the next whole tick", async () => {
   transport.replaceTab({
     ...emptyTablature(200),
@@ -1245,6 +1269,7 @@ test("a slow sample holds the score cursor and resumes without toggling playback
   const controls = transport.getControlsSnapshot();
   await jest.advanceTimersByTimeAsync(1000);
   expect(transport.getPlaybackPosition()).toBe(24);
+  expect(transport.getPlaybackMotion(96)).toBeUndefined();
   expect(transport.getControlsSnapshot()).toBe(controls);
   expect(pending).toHaveLength(2);
   pending.forEach((resolve) => resolve());
