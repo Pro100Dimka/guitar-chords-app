@@ -12,9 +12,14 @@ struct RecognitionControls: WidgetBundle {
 struct RecognitionControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "com.freetune.recognition.playback") {
-      ControlWidgetButton(action: RecognizeSongIntent()) {
-        Label("Recognize with microphone", image: "PickStreaks")
+      ControlWidgetButton("Recognize with microphone", action: RecognizeSongIntent()) { isActive in
+        Image("PickStreaks")
+          .symbolEffect(.pulse, options: .repeating, isActive: isActive)
+        if isActive {
+          Text("Listening…")
+        }
       }
+      .tint(.yellow)
     }
     .displayName("Recognize with microphone")
     .description("Listen to a song and find its chords.")

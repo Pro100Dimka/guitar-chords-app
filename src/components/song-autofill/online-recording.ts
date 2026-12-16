@@ -38,13 +38,15 @@ export async function analyzeOnlineRecording(
       if (signal.aborted || response.status !== 200) return null;
       const type = response.getHeader("Content-Type") ?? "";
       const live = track.contentSource.name === "LiveMuz";
+      const ua = track.contentSource.name === "UA-Zvuk";
       if (
+        (ua && response.url !== track.url) ||
         (live && !/^https:\/\/(?:cdn\.)?livemuz\.com\//i.test(response.url)) ||
         (!/^audio\/(?:mpeg|mp3)(?:;|$)/i.test(type) &&
           !(live && /^(?:binary|application)\/octet-stream(?:;|$)/i.test(type)))
       )
         return null;
-      if (live) {
+      if (live || ua) {
         const header = await FileSystem.readFileChunk(path, 0, 3, "base64");
         if (header !== "SUQz" && !/^\/\/[opqrstuv]/.test(header)) return null;
       }

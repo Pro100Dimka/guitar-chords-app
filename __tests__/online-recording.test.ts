@@ -392,3 +392,48 @@ test("LiveMuz rejects an HTML response labeled as binary", async () => {
   expect(recognizeLocalSong).not.toHaveBeenCalled();
   expect(FileSystem.unlink).toHaveBeenCalledTimes(1);
 });
+
+const uaTrack = "/uploads/files/2025-05/123_artist-track.mp3";
+const uaPage = "https://ua-zvuk.net/ukrainian-artists/artist/page/2/";
+function uaCatalog(...rows: string[]) {
+  livePage();
+  for (const page of [`<a href="${uaPage}">2</a>`, rows.join("")]) {
+    jest.mocked(fetch).mockResolvedValueOnce({
+      ...response(null),
+      text: async () => page
+    } as Response);
+  }
+  jest.mocked(FileSystem.fetchManaged).mockReturnValue({
+    cancel: jest.fn(),
+    result: Promise.resolve({
+      status: 200,
+      url: "https://ua-zvuk.net" + uaTrack,
+      getHeader: () => "audio/mpeg"
+    })
+  } as unknown as ReturnType<typeof FileSystem.fetchManaged>);
+  jest.mocked(recognizeLocalSong).mockResolvedValue(result);
+}
+const uaRow = `<div data-track="${uaTrack}" data-title="Track" data-artist="Artist">
+  <a href="https://ua-zvuk.net/123-artist-track/">Track</a>
+  <div class="track-time">3:44</div></div>`;
+test("UA-Zvuk follows artist pagination after a LiveMuz miss and cleans up", async () => {
+  uaCatalog(uaRow);
+  expect((await analyze())?.contentSource).toMatchObject({
+    name: "UA-Zvuk",
+    url: "https://ua-zvuk.net/123-artist-track/"
+  });
+  expect(fetch).toHaveBeenLastCalledWith(uaPage, expect.anything());
+  expect(recognizeLocalSong).toHaveBeenCalledTimes(1);
+  expect(FileSystem.unlink).toHaveBeenCalledTimes(1);
+});
+test.each([
+  uaRow.replace("3:44", "0:30"),
+  uaRow.replace('data-artist="Artist"', 'data-artist="Other"'),
+  uaRow.replace('data-title="Track"', 'data-title="Track Live"'),
+  uaRow.replace(uaTrack, "https://example.com/audio.mp3"),
+  uaRow + uaRow.replace("123_artist", "124_artist")
+])("UA-Zvuk rejects wrong, ambiguous and unsafe matches %#", async (row) => {
+  uaCatalog(row);
+  expect(await analyze()).toBeNull();
+  expect(FileSystem.fetchManaged).not.toHaveBeenCalled();
+});

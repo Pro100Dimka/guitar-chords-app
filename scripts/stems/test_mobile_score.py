@@ -11,6 +11,29 @@ from mobile_score import beat_windows, mono, resample, tablature
 
 
 class IOSAdapterTest(unittest.TestCase):
+    def test_coreml_uses_one_worker_and_records_cpu_retry(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        # Simulate the native return codes without loading an iPhone runtime.
+        model = ios_score.Model.__new__(ios_score.Model)
+        model.host = 1
+        model.metrics = []
+        model.capacity = lambda mode: 2
+        model.open = lambda host: 2
+        model.run = Mock(side_effect=[1, 2, 0])
+        model.reserveSlot = lambda: True
+        model.buffers = [SimpleNamespace(ctypes=SimpleNamespace(data=i)) for i in range(3)]
+        model.start()
+        self.assertIn("provider=CoreML", model.metrics[0])
+        self.assertEqual(model.parallelWindows(), 1)
+        model.predict()
+        self.assertTrue(model.coreml)
+        model.predict()
+        self.assertFalse(model.coreml)
+        self.assertIn("retried on CPU", model.metrics[-1])
+        with self.assertRaisesRegex(RuntimeError, "inference failed"):
+            model.predict()
+
     def test_ios_reports_only_timing_lines(self):
         def recognize(folder, rate, model):
             model.progress('Not a timing line')

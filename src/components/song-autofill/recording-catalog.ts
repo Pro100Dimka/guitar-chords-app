@@ -1,5 +1,5 @@
 import type { RecognizedSong } from "./recognition";
-import { Parser } from "htmlparser2";
+import { DomUtils, Parser, parseDocument } from "htmlparser2";
 import { transliteration } from "./transliteration";
 
 const origin = "https://archive.org";
@@ -304,6 +304,75 @@ async function findLiveMuzRecording(song: RecognizedSong, signal: AbortSignal) {
   };
 }
 
+const uaOrigin = "https://ua-zvuk.net";
+
+async function findUaZvukRecording(song: RecognizedSong, signal: AbortSignal) {
+  const slug = liveSlug(song.artist.replace(/[.’']/g, ""));
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 180) return;
+  const artistUrl = uaOrigin + "/ukrainian-artists/" + slug + "/";
+  const matches = new Map<string, { duration: number; page: string }>();
+  let url = artistUrl;
+  for (let page = 1; page <= 4; page++) {
+    const html = await read(url, signal, "text");
+    if (typeof html !== "string" || html.length > 2_000_000) return;
+    const doc = parseDocument(html);
+    const rows = DomUtils.findAll(
+      ({ attribs }) =>
+        !!attribs["data-track"] &&
+        normalize(attribs["data-artist"]) === normalize(song.artist) &&
+        normalize(attribs["data-title"]) === normalize(song.title),
+      doc.children
+    );
+    for (const row of rows) {
+      const track = row.attribs["data-track"];
+      if (!/^\/uploads\/files\/\d{4}-\d{2}\/[\w-]{1,320}\.mp3$/.test(track))
+        continue;
+      const time = DomUtils.findOne(
+        (el) => el.attribs.class?.split(/\s+/).includes("track-time") ?? false,
+        row.children
+      );
+      const link = DomUtils.findOne(
+        (el) =>
+          el.name === "a" &&
+          /^https:\/\/ua-zvuk\.net\/\d+-[a-z0-9-]+\/$/.test(
+            el.attribs.href ?? ""
+          ),
+        row.children
+      );
+      if (!time || !link) continue;
+      const duration = seconds(DomUtils.textContent(time).trim());
+      if (
+        !sameDuration(duration, song.duration) ||
+        (song.duration === undefined && duration < 90)
+      )
+        continue;
+      matches.set(track, { duration, page: link.attribs.href });
+    }
+    if (matches.size > 1) return;
+    const next = artistUrl + "page/" + (page + 1) + "/";
+    if (
+      !DomUtils.findOne(
+        (el) => el.name === "a" && el.attribs.href === next,
+        doc.children
+      )
+    )
+      break;
+    url = next;
+  }
+  if (matches.size !== 1) return;
+  const [[track, match]] = matches;
+  return {
+    url: uaOrigin + track,
+    size: undefined,
+    duration: match.duration,
+    contentSource: {
+      name: "UA-Zvuk",
+      url: match.page,
+      credit: song.artist + " — " + song.title + " · UA-Zvuk"
+    }
+  };
+}
+
 export async function findOnlineRecording(
   song: RecognizedSong,
   signal: AbortSignal
@@ -325,5 +394,8 @@ export async function findOnlineRecording(
   if (audius) return audius;
   const live = await findLiveMuzRecording(song, signal).catch(() => undefined);
   if (signal.aborted) throw new Error("Cancelled");
-  return live;
+  if (live) return live;
+  const ua = await findUaZvukRecording(song, signal).catch(() => undefined);
+  if (signal.aborted) throw new Error("Cancelled");
+  return ua;
 }

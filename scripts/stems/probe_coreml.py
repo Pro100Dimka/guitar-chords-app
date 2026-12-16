@@ -1,6 +1,7 @@
 """Offline Core ML compatibility experiment for full HTDemucs. No app asset changes."""
 from pathlib import Path
 import hashlib
+import plistlib
 import tempfile
 
 from android_graph import fold_decoder_crops, fuse_spectrum_padding
@@ -70,8 +71,12 @@ def prepare(target):
     if sum(len(sub.graph.node) for _, sub in graphs) != len(model.graph.node):
         raise ValueError("The partition must account for each operation exactly once")
     target.mkdir(parents=True, exist_ok=False)
+    checksums = {}
     for name, sub in graphs:
-        onnx.save(sub, target / (name+".onnx"))
+        path = target / (name+".onnx")
+        onnx.save(sub, path)
+        checksums[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (target / "probe.plist").write_bytes(plistlib.dumps(checksums))
 
 
 if __name__ == "__main__":
