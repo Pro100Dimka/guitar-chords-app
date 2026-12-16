@@ -64,7 +64,7 @@ permissions:
 jobs:
   control-probe:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.control_probe && startsWith(github.ref, 'refs/heads/codex/') }}
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 12
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
