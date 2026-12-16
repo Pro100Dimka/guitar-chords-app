@@ -1041,6 +1041,44 @@ test("repeated and changed chords ring underneath the next pick attack", async (
   expect(stop.mock.calls).toEqual([[first]]);
 });
 
+test("a timed sweep never waits for a delayed brush or repeats its attack", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(2));
+  const toggle = screen!.root.findAll(
+    (node) =>
+      node.props.accessibilityLabel === "Metronome" &&
+      node.props.accessibilityState?.selected === false &&
+      typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => toggle.props.onPress());
+  const prepare = jest.mocked(performanceAudio.prepareFingering);
+  const previous = prepare.getMockImplementation();
+  let finish!: (ready: boolean) => void;
+  const delayed = new Promise<boolean>((resolve) => { finish = resolve; });
+  prepare.mockImplementation((key, wave, signal, urgent) =>
+    key === "live-brush:Am:down" && wave === ""
+      ? delayed
+      : (previous?.(key, wave, signal, urgent) ?? Promise.resolve(true))
+  );
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  const strings = () => attacks.mock.calls.map(([, i]) => i).filter(i => i !== 6);
+  try {
+    await act(async () => {
+      mockDown(stringEvent(0.5), manager);
+      mockMove(stringEvent(2.35), manager);
+      mockUp(stringEvent(5.35), manager);
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(20));
+    expect(strings()).toEqual([1, 2, 3, 4, 5]);
+    await act(async () => finish(true));
+    expect(strings()).toEqual([1, 2, 3, 4, 5]);
+  } finally {
+    prepare.mockReset();
+    if (previous) prepare.mockImplementation(previous);
+  }
+});
+
 test("a delayed recorded stroke cannot overtake the next audible stroke", async () => {
   performanceAudio.preparedFingeringSupported = true;
   await render();

@@ -126,6 +126,7 @@ type StrokeSound = {
   mixedReady?: Promise<boolean>;
 };
 const strokeOverlapMs = 48;
+const timedBrushWaitMs = 12;
 // Both native mixers use 0–5 for plucks and 6 for the metronome.
 // A sweep must survive the first plucks of the following gesture.
 const nextBrushVoice = (current?: number) => (current === 7 ? 8 : 7);
@@ -617,6 +618,7 @@ export default function PlayGuitar() {
     sound: StrokeSound;
   } | null>(null);
   const timedSweep = useRef<{
+    probe?: { key: string; ready: Promise<boolean> };
     motion: StrokeMotion;
     attacks: PlayedString[];
   } | null>(null);
@@ -1463,17 +1465,28 @@ export default function PlayGuitar() {
           if (signal?.aborted || !resident || guitarTake.current) return;
           return { key, wave: "", voicing: fullVoicing.join(",") };
         };
-        void prepare()
-          .catch(() => undefined)
-          .then((prepared) => {
-            if (!signal?.aborted)
-              soundStrings(
-                prepared ? complete : attacks,
-                undefined,
-                sequence,
-                prepared
-              );
-          });
+        // A late brush would replay the bass after the fingers have already
+        // crossed the treble strings. Finish with the remaining plucks once.
+        const timed = stroke.prefix !== undefined;
+        const started = playClockNow();
+        let finished = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (prepared?: PreparedStroke) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (signal?.aborted) return;
+          if (timed && playClockNow() - started > timedBrushWaitMs)
+            prepared = undefined;
+          soundStrings(
+            prepared ? complete : attacks,
+            undefined,
+            sequence,
+            prepared
+          );
+        };
+        if (timed) timer = setTimeout(finish, timedBrushWaitMs);
+        void prepare().then(finish, () => finish());
         return;
       }
       // A slow native preparation may resolve after the opposite stroke or a
@@ -1676,8 +1689,23 @@ export default function PlayGuitar() {
             expected.length >= 3 &&
             matchesStrokePrefix(combined, expected)
           ) {
+            const key =
+              sample?.key ??
+              liveBrushKey(guitarVoicing(struckFrets), motion.direction);
+            const probe =
+              continuing && prefix.probe?.key === key
+                ? prefix.probe
+                : {
+                    key,
+                    ready: performanceAudio
+                      .prepareFingering(key, "")
+                      .catch(() => false)
+                  };
             if (combined.length === expected.length) {
               soundStrings(hits, {
+                ...(sample
+                  ? { recordedReady: probe.ready }
+                  : { mixedReady: probe.ready }),
                 direction: motion.direction,
                 recording: sample,
                 prefix: earlier
@@ -1685,7 +1713,7 @@ export default function PlayGuitar() {
               return;
             }
             if (!lifted?.includes(motion.pointer))
-              timedSweep.current = { motion, attacks: combined };
+              timedSweep.current = { motion, attacks: combined, probe };
           }
           soundStrings(hits);
           return;
