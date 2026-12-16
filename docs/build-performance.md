@@ -118,6 +118,15 @@ Windows Hermes compiler. The original IPA supplies the native executable,
 frameworks, and native resources. Use the same separate bundle ID each time
 in Sideloadly to update the test copy and retain its test data.
 
+For the iPhone Control Center test, keep the plug-in (Dropping 0 of 1),
+disable automatic bundle ID and reuse `com.freetune.dev.controltest` with the
+display name `FreeTune Test`. This is a separate installation from FreeTune Dev.
+With Dev build 401, a single tap on the Test control started listening and
+opened the identified song after 14 seconds. The icon was still blank.
+The automatic Dev installation failed to create a control action during
+preview (VoiceShortcuts rejected the connection). Check both the preview
+and an actual tap after signing. A successful install alone does not test either.
+
 This shortcut accepts application JS, TypeScript and JSON changes. Refresh
 the unsigned CI artifact after changes to iOS or shared Rust sources,
 dependencies, Metro configuration, or source assets. A preview IPA is for
