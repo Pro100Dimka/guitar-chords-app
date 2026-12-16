@@ -121,12 +121,16 @@ type StrokeSound = {
   direction: StrokeMotion["direction"];
   // Strings already sounded and captured before a timed sweep was complete.
   prefix?: PlayedString[];
+  target?: PlayedString["frets"];
   recording?: PreparedStroke;
   recordedReady?: Promise<boolean>;
   mixedReady?: Promise<boolean>;
 };
 const strokeOverlapMs = 48;
 const timedBrushWaitMs = 12;
+// A full brush builds to its attack over tens of milliseconds. Allow a
+// little anticipation at a chord boundary without moving individual notes.
+const brushLeadMs = 35;
 // Both native mixers use 0–5 for plucks and 6 for the metronome.
 // A sweep must survive the first plucks of the following gesture.
 const nextBrushVoice = (current?: number) => (current === 7 ? 8 : 7);
@@ -1452,10 +1456,12 @@ export default function PlayGuitar() {
             complete.some(({ index }) => lastSounded.current[index] > sequence)
           )
             return;
-          const fullVoicing = guitarVoicing(attacks[0].frets);
-          const voicing = fullVoicing.map((midi, index) =>
-            complete.some((hit) => hit.index === index) ? midi : null
-          );
+          const fullVoicing = guitarVoicing(stroke.target ?? attacks[0].frets);
+          const voicing = stroke.target
+            ? fullVoicing
+            : fullVoicing.map((midi, index) =>
+                complete.some((hit) => hit.index === index) ? midi : null
+              );
           const key = liveBrushKey(voicing, stroke.direction);
           const resident = await (stroke.mixedReady ??
             performanceAudio.prepareFingering(key, ""));
@@ -1605,7 +1611,8 @@ export default function PlayGuitar() {
       hits: PlayedString[],
       motion?: StrokeMotion,
       lifted?: number[],
-      reversed?: number[]
+      reversed?: number[],
+      upcoming?: PlayedString["frets"]
     ) => {
       const finishStroke = (attacks: PlayedString[], sound: StrokeSound) => {
         soundStrings(
@@ -1658,7 +1665,8 @@ export default function PlayGuitar() {
       if (!hits.length) return;
       const struckFrets = hits[0].frets;
       if (motion && performanceAudio.preparedFingeringSupported) {
-        const voicing = guitarVoicing(struckFrets).join(",");
+        const struckShape = guitarVoicing(struckFrets);
+        const voicing = struckShape.join(",");
         const active = activeRecording.current;
         const sample =
           recordedStrokes.current.get(`${voicing}:${motion.direction}`) ??
@@ -1689,9 +1697,15 @@ export default function PlayGuitar() {
             expected.length >= 3 &&
             matchesStrokePrefix(combined, expected)
           ) {
-            const key =
-              sample?.key ??
-              liveBrushKey(guitarVoicing(struckFrets), motion.direction);
+            const target =
+              combined.length === expected.length ? upcoming : undefined;
+            const shape = target ? guitarVoicing(target) : struckShape;
+            const recording = target
+              ? recordedStrokes.current.get(
+                  `${shape.join(",")}:${motion.direction}`
+                )
+              : sample;
+            const key = recording?.key ?? liveBrushKey(shape, motion.direction);
             const probe =
               continuing && prefix.probe?.key === key
                 ? prefix.probe
@@ -1703,11 +1717,12 @@ export default function PlayGuitar() {
                   };
             if (combined.length === expected.length) {
               soundStrings(hits, {
-                ...(sample
+                target,
+                ...(recording
                   ? { recordedReady: probe.ready }
                   : { mixedReady: probe.ready }),
                 direction: motion.direction,
-                recording: sample,
+                recording,
                 prefix: earlier
               });
               return;
@@ -1820,7 +1835,13 @@ export default function PlayGuitar() {
       }
       pluckLevels.value = levels;
       plucks.value = counts;
-      runOnJS(playStrings)(hit, motion, lifted, reversed);
+      const timed = timedFrets.value;
+      const remaining = timed ? timed.changeAt - Date.now() : 0;
+      const upcoming =
+        motion && remaining > 0 && remaining <= brushLeadMs
+          ? timed?.next
+          : undefined;
+      runOnJS(playStrings)(hit, motion, lifted, reversed, upcoming);
     };
     const showBends = (tracked: typeof touches.value) => {
       "worklet";

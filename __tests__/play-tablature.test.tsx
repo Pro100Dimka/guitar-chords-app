@@ -1300,7 +1300,9 @@ test("returning to Play checks native stroke residency and restores an evicted d
 
 test.each([
   [100, 20, "Am", "Am"],
-  [25, 20, "Am", "Am"],
+  [56, 20, "Am", "Am"],
+  [55, 20, "Am", "C"],
+  [25, 20, "Am", "C"],
   [25, 53, "C", "C"]
 ] as const)("Auto Chords sounds the first strings immediately (%i ms before beat, %i ms sweep)", async (before, duration, displayed, sounding) => {
   performanceAudio.preparedFingeringSupported = true;
