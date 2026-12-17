@@ -31,7 +31,16 @@ def fit_attack(audio, t, pitches):
     # Estimate the contribution of each candidate after competing partials
     # have been explained. Fit positive changes separately from steady tone.
     levels = nnls(bank, new)[0]
-    growth = nnls(bank, np.maximum(new-old, 0))[0]
+    change = np.maximum(new-old, 0)
+    growth = nnls(bank, change)[0]
+    # A newly struck upper string can sit exactly on the third partial
+    # of a sustained bass. Bound inferred bass growth by the observed
+    # change at its own fundamental and octave.
+    for i, midi in enumerate(pitches):
+        index = 440*2**((midi-69)/12)*4096/RATE
+        support = max(float(change[round(index*k)-2:round(index*k)+3].max())*k**.7
+                      for k in (1, 2))
+        growth[i] = min(growth[i], support)
     scale = max(float(levels.max()), 1e-8)
     return {m: (float(a/scale), float(b/scale)) for m, a, b in zip(pitches, levels, growth)}
 
