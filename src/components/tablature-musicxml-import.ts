@@ -1,7 +1,7 @@
 import { DomUtils, parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
 import { songFieldLimits } from "../@interfaces";
-import { TAB_DRUMS } from "./tablature-drums";
+import { drumPosition, TAB_DRUMS } from "./tablature-drums";
 import {
   normalizeTablature,
   roundTabTick,
@@ -15,6 +15,7 @@ import {
   type TabRest
 } from "./tablature";
 import { readGrid } from "./score-grid";
+import { readTabSnapshot } from "./tablature-xml-snapshot";
 
 type Xml = Pick<Element, "children" | "attribs">;
 type Meter = { numerator: number; denominator: 2 | 4 | 8 };
@@ -117,9 +118,22 @@ function partMeasures(root: Element) {
   );
 }
 
+// Alternate General MIDI keys for instruments represented by the editor.
+const drumAliases = new Map([
+  [35, 36], // acoustic bass drum
+  [40, 38], // electric snare
+  [44, 42], // pedal hi-hat
+  [52, 49], // china
+  [55, 49], // splash
+  [57, 49], // crash 2
+  [53, 51], // ride bell
+  [59, 51] // ride 2
+]);
+
 function readPart(
   bars: Xml[],
   info: Element | undefined,
+  drumOffset: number,
   reference?: Measure[]
 ) {
   if (!bars.length || bars.length > TAB_MAX_BARS) return invalid();
@@ -164,7 +178,7 @@ function readPart(
   const midiDrums = new Map(
     children(info, "midi-instrument").map((entry) => [
       entry.attribs.id,
-      number(child(entry, "midi-unpitched")) - 1
+      number(child(entry, "midi-unpitched")) - drumOffset
     ])
   );
   const measures: Measure[] = [];
@@ -180,6 +194,7 @@ function readPart(
   let keySignature: Tablature["keySignature"];
   bars.forEach((bar, index) => {
     let cursor = 0,
+      chordTime = 0,
       attack = 0,
       end = 0;
     if (reference?.[index]) {
@@ -286,7 +301,18 @@ function readPart(
             (number(child(node, "duration")) * TAB_TICKS_PER_BEAT) / divisions;
           if (!(duration > 0 && duration <= 3072)) return invalid();
           if (kind !== "note") {
-            cursor += duration * (kind === "backup" ? -1 : 1);
+            // GP6 sometimes counts every simultaneous chord tone when
+            // rewinding to voice two. Only repair that exact overrun.
+            if (
+              kind === "backup" &&
+              duration > cursor &&
+              cursor > 0 &&
+              chordTime > 0 &&
+              Math.abs(duration - cursor - chordTime) < 1 / 1920
+            )
+              cursor = 0;
+            else cursor += duration * (kind === "backup" ? -1 : 1);
+            if (kind === "backup") chordTime = 0;
             if (cursor < -1 / 1920) return invalid();
             if (Math.abs(cursor) < 1 / 1920) cursor = 0;
             end = Math.max(end, cursor);
@@ -295,7 +321,7 @@ function readPart(
           if (!child(node, "chord")) {
             attack = cursor;
             cursor += duration;
-          }
+          } else chordTime += duration;
           const release = roundTabTick(attack + duration);
           end = Math.max(end, release);
           if (noteStaff(node) === staff)
@@ -350,10 +376,11 @@ function readPart(
         (drum) => drum.sample === instrumentNames.get(id ?? "")
       );
       midi = midiDrums.get(id ?? "") ?? NaN;
+      const key = drumAliases.get(midi) ?? midi;
       const lane =
-        named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === midi) : named;
+        named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === key) : named;
       if (lane < 0) return invalid();
-      position = { string: lane, fret: 0 };
+      position = drumPosition(lane);
     } else if (child(tech, "string") || child(tech, "fret")) {
       if (!inRange(string, 1, 6) || !inRange(fret, 0, 24)) return invalid();
       position = { string: 6 - string, fret };
@@ -440,8 +467,28 @@ function assignPositions(
       notes[end].note.tick === notes[first].note.tick
     )
       end++;
-    if (end - first > 6) return invalid();
-    const group = notes.slice(first, end);
+    const group: VoiceNote[] = [];
+    for (let i = first; i < end; i++) {
+      const entry = notes[i];
+      const { position, note, tiedFrom } = entry;
+      // GP6 may emit two stops on one string, only one of which
+      // continues the tie. Preserve that continuation in either order.
+      const duplicate =
+        position &&
+        tiedFrom &&
+        group.find(
+          (other) =>
+            other.tiedFrom &&
+            other.position?.string === position.string &&
+            other.position.fret === position.fret &&
+            other.note.duration === note.duration &&
+            other.note.voice === note.voice
+        );
+      if (duplicate) {
+        if (note.tie) duplicate.note.tie = true;
+      } else group.push(entry);
+      if (group.length > 6) return invalid();
+    }
     const choices = group.map(({ position, note: { tick }, midi, tiedFrom }) =>
       position
         ? [position]
@@ -539,6 +586,18 @@ export function importMusicXml(xml: string, fileName: string) {
   const roots = document.children.filter(DomUtils.isTag);
   if (roots.length !== 1) return invalid();
   const root = roots[0];
+  const title =
+    (
+      text(child(child(root, "work"), "work-title")) ||
+      text(child(root, "movement-title")) ||
+      fileName.replace(/\.[^.]+$/, "") ||
+      "MusicXML"
+    )
+      .trim()
+      .slice(0, songFieldLimits.title) || "MusicXML";
+  const snapshot = readTabSnapshot(xml);
+  if (snapshot && name(root) === "score-partwise")
+    return { title, tab: snapshot };
   const metadata = new Map(
     children(child(root, "part-list"), "score-part").map((part) => [
       part.attribs.id,
@@ -550,11 +609,18 @@ export function importMusicXml(xml: string, fileName: string) {
   const timeline = sources.reduce((longest, part) =>
     part.bars.length > longest.bars.length ? part : longest
   );
-  const first = readPart(timeline.bars, metadata.get(timeline.id));
+  // Guitar Pro 6 writes raw MIDI keys instead of MusicXML's one-based values.
+  const encoding = child(child(root, "identification"), "encoding");
+  const drumOffset = children(encoding, "software").some((entry) =>
+    /^Guitar Pro 6\b/i.test(text(entry))
+  )
+    ? 0
+    : 1;
+  const first = readPart(timeline.bars, metadata.get(timeline.id), drumOffset);
   const parts = sources.map((part) =>
     part === timeline
       ? first
-      : readPart(part.bars, metadata.get(part.id), first.measures)
+      : readPart(part.bars, metadata.get(part.id), drumOffset, first.measures)
   );
   const originalMeasures = first.measures;
   const { numerator: beatsPerBar, denominator: beatUnit } = originalMeasures[0];
@@ -668,13 +734,5 @@ export function importMusicXml(xml: string, fileName: string) {
     repeats: parts.find((part) => part.repeats.length)?.repeats
   });
   if (!tab) return invalid();
-  const title = (
-    text(child(child(root, "work"), "work-title")) ||
-    text(child(root, "movement-title")) ||
-    fileName.replace(/\.[^.]+$/, "") ||
-    "MusicXML"
-  )
-    .trim()
-    .slice(0, songFieldLimits.title);
-  return { title: title || "MusicXML", tab };
+  return { title, tab };
 }

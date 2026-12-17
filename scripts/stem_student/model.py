@@ -156,7 +156,7 @@ class Separator(nn.Module):
         features = torch.cat((energy.log()*.2, (lr[0]-lr[1])/energy,
                               2*re/energy, 2*im/energy), -1)
         logits = self.net(features.permute(2, 0, 1).unsqueeze(0))
-        if isinstance(self.net, StereoNet):
+        if isinstance(logits, tuple):
             masks = self.net.shares(*logits)[0].permute(0, 1, 3, 4, 2)
             channels = 2
         else:

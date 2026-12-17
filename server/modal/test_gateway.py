@@ -1,0 +1,177 @@
+"""Quota and job tests with no Modal account or GPU."""
+import gzip
+import base64
+import hashlib
+import unittest
+from unittest.mock import ANY, AsyncMock, Mock, patch
+
+from fastapi.testclient import TestClient
+from gateway import create_api, PER_INSTALL, TOTAL, PART
+
+
+class GatewayTest(unittest.TestCase):
+    def setUp(self):
+        self.store = {}
+        backend = Mock()
+
+        def put(key, value, skip_if_exists=False):
+            if skip_if_exists and key in self.store:
+                return False
+            self.store[key] = value
+            return True
+
+        backend.contains.aio = AsyncMock(side_effect=self.store.__contains__)
+        backend.put.aio = AsyncMock(side_effect=put)
+        backend.get.aio = AsyncMock(side_effect=self.store.get)
+        backend.pop.aio = AsyncMock(side_effect=self.store.pop)
+        self.worker = Mock()
+        self.call = Mock(object_id="test")
+        self.worker.spawn.aio = AsyncMock(return_value=self.call)
+        self.call.cancel.aio = AsyncMock()
+        self.call.get.aio = AsyncMock(side_effect=[TimeoutError(), "receipt"])
+        lookup = patch("gateway.modal.FunctionCall.from_id", return_value=self.call)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+        self.client = TestClient(create_api(self.worker, backend))
+
+    def submit(self, device=1, audio=b"ID3" + bytes(4096)):
+        return self.client.post("/v1", headers={"X-Install": f"{device:032x}"},
+                                files={"audio": ("audio", audio)})
+
+    def test_sleeping_phone_does_not_block_or_cancel_next_job(self):
+        auth = {"X-Job": self.submit().json()["job"]}
+        import time
+        with patch("gateway.time.time", return_value=time.time() + 300):
+            self.call.object_id = "second"
+            self.assertEqual(self.submit(2).status_code, 202)
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            self.call.cancel.aio.assert_not_awaited()
+            self.assertEqual(self.store["busy"][0], "second")
+
+    @patch("gateway.recording", new_callable=AsyncMock)
+    def test_catalog_cache_and_quotas(self, lookup):
+        source = {"name": "LiveMuz", "credit": "Artist", "url": "https://livemuz.com/song/test/"}
+        lookup.return_value = ({"duration": 319, "contentSource": source}, b"ID3" + bytes(4096))
+        song = {"artist": "Lumen", "title": "Гореть", "duration": 319}
+        def search(device, **changes):
+            return self.client.post("/v1/catalog", headers={"X-Install": f"{device:032x}"},
+                                    json={**song, **changes})
+        self.assertEqual(search(1, url="file:///private").status_code, 400)
+        self.assertEqual(self.client.post("/v1/catalog", json=song, headers={
+            "X-Install": "a"*32, "Cache-Control": "only-if-cached"}).status_code, 504)
+        lookup.assert_not_awaited()
+        ticket = search(1)
+        self.assertEqual(ticket.status_code, 202)
+        self.assertEqual(search(2).status_code, 503)
+        auth = {"X-Job": ticket.json()["job"]}
+        with patch("gateway.modal.Queue.from_name") as queue:
+            queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(
+                b'{"duration":319,"stemScore":{"notes":[{}]}}'))
+            queue.return_value.put.aio = AsyncMock()
+            self.assertEqual(self.client.get("/v1", headers=auth).status_code, 202)
+            first = self.client.get("/v1", headers=auth)
+            self.assertEqual(first.json()["contentSource"], source)
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+        other = search(2, album="Studio", duration=319.2)
+        self.assertEqual(other.headers["X-Score-Cache"], "audio-hit")
+        self.assertEqual(other.json(), first.json())
+        self.assertEqual(search(2, album="Studio", duration=319.2).headers["X-Score-Cache"], "hit")
+        self.assertEqual(self.submit(3).status_code, 202)
+        hit = search(2, artist="  LUMEN  ")
+        self.assertEqual(hit.headers["X-Score-Cache"], "hit")
+        self.assertEqual(hit.json(), first.json())
+        self.assertEqual(search(2, album="Live").status_code, 503)
+        self.assertEqual(search(2, duration=310).status_code, 503)
+        self.assertEqual(lookup.await_count, 2)
+        self.assertEqual(self.worker.spawn.aio.await_count, 2)
+
+    def test_busy_cancel_and_limits(self):
+        for i in range(TOTAL):
+            device = i // PER_INSTALL + 1
+            result = self.submit(device)
+            self.assertEqual(result.status_code, 202)
+            self.assertEqual(self.submit(device).status_code, 503)
+            auth = {"X-Job": result.json()["job"]}
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            self.assertEqual(self.client.get("/v1", headers=auth).status_code, 404)
+            if i == PER_INSTALL - 1:
+                self.assertEqual(self.submit(device).status_code, 429)
+        self.assertEqual(self.submit(99).status_code, 429)
+        self.assertEqual(self.worker.spawn.aio.await_count, TOTAL)
+        self.assertEqual(self.call.cancel.aio.await_count, TOTAL)
+
+    def test_testing_switch_ignores_both_limits_but_preserves_busy_and_usage(self):
+        from gateway import slots
+        for group in slots(f"{1:032x}"):
+            self.store[group[-1]] = True
+        before = self.store.copy()
+        self.store["testing_without_daily_limits"] = True
+        for _ in range(TOTAL + 1):
+            result = self.submit()
+            self.assertEqual(result.status_code, 202)
+            self.assertEqual(self.submit().status_code, 503)
+            auth = {"X-Job": result.json()["job"]}
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+        del self.store["testing_without_daily_limits"]
+        self.assertEqual(self.store, before)
+        self.assertEqual(self.submit().status_code, 429)
+
+    def test_invalid_input_does_not_spend_quota(self):
+        self.assertEqual(self.submit(audio=b"ID3").status_code, 422)
+        self.assertEqual(self.submit(audio=bytes(8192)).status_code, 415)
+        self.assertEqual(self.client.get("/v1").status_code, 400)
+        self.assertFalse(self.store)
+        self.worker.spawn.aio.assert_not_awaited()
+
+    def test_parts(self):
+        audio = b"ID3" + bytes(PART)
+        headers = {"X-Install": "a"*32, "X-Size": str(len(audio)),
+                   "X-SHA256": hashlib.sha256(audio).hexdigest()}
+        with self.client as c:
+            def begin():
+                return {"X-Install": headers["X-Install"],
+                        "X-Upload": c.get("/v1", headers=headers).json()["upload"]}
+
+            def put(n, data):
+                return c.put("/v1/part", headers={**h, "X-Index": str(n)}, content=data).status_code
+
+            h = begin()
+            self.assertEqual(put(1, b"bad"), 204)
+            self.assertEqual(put(0, audio[:PART]), 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 422)
+            h = begin()
+            self.assertEqual(c.delete("/v1/part", headers=h).status_code, 204)
+            self.assertEqual(put(1, b"bad"), 410)
+            h = begin()
+            self.assertEqual(put(2, b"x"), 413)
+            self.assertEqual(put(1, audio[PART:]), 204)
+            self.assertEqual(c.get("/v1/part", headers={**h, "X-Index": "1"}).status_code, 204)
+            self.assertEqual(c.get("/v1/part", headers={**h, "X-Index": "0"}).status_code, 404)
+            self.assertEqual(put(1, audio[PART:]), 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 409)
+            self.worker.spawn.aio.assert_not_awaited()
+            encoded = {**h, "X-Index": "0", "X-Part-Encoding": "base64"}
+            data = base64.b64encode(audio[:PART])
+            self.assertEqual(c.put("/v1/part", headers=encoded, content=b"!"*len(data)).status_code, 400)
+            self.assertEqual(c.put("/v1/part", headers=encoded, content=data).status_code, 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 202)
+            self.worker.spawn.aio.assert_awaited_once_with(audio, ANY)
+
+    def test_result_is_private_and_retrievable_until_ack(self):
+        auth = {"X-Job": self.submit().json()["job"]}
+        with patch("gateway.modal.Queue.from_name") as progress:
+            progress.return_value.get.aio = AsyncMock(return_value=70)
+            step = self.client.get("/v1", headers={**auth, "X-Wait":"20", "X-Progress":"1"})
+            self.assertEqual(step.status_code, 202)
+            self.assertEqual(step.headers["X-Progress"], "70")
+        self.assertEqual(self.client.get("/v1", headers={"X-Job":"0"*64}).status_code, 404)
+        self.assertEqual(self.client.get("/v1", headers={**auth,"X-Wait":"20"}).status_code, 202)
+        self.call.get.aio.assert_awaited_once_with(timeout=20)
+        with patch("gateway.modal.Queue.from_name") as queue:
+            queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(b'{"tempo":67}'))
+            queue.return_value.put.aio = AsyncMock()
+            self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
+            self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            self.call.cancel.aio.assert_not_awaited()
+        self.assertEqual(self.client.get("/v1", headers=auth).status_code, 404)

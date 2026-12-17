@@ -400,10 +400,16 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                 accessibilityState={{ selected: active, disabled }}
                 disabled={disabled}
                 onPress={() => drumInput.onHit(lane)}
-                style={[styles.key, active && styles.pitchSelected]}
+                style={[
+                  styles.key,
+                  lane >= 3 && styles.cymbalKey,
+                  active && styles.pitchSelected
+                ]}
               >
                 <Text
                   style={[styles.drumLabel, active && styles.pitchSelectedText]}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
                 >
                   {label}
                 </Text>
@@ -660,6 +666,7 @@ const styles = StyleSheet.create({
     backgroundColor: palette.playPanel.surface
   },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  cymbalKey: { width: "22%" },
   pitchPad: { gap: 4 },
   pitchRow: { flexDirection: "row", gap: 4 },
   pitchKey: {

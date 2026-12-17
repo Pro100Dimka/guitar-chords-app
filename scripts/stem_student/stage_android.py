@@ -46,7 +46,7 @@ def stage(checkpoint, original, dest):
     meta = json.loads((checkpoint/'manifest.json').read_text())
     if hashlib.sha256((original/'htdemucs.onnx').read_bytes()).hexdigest() != meta['teacher']:
         raise ValueError('Unexpected comparison model')
-    if meta['architecture'] not in ('ContextNet', 'StereoNet', 'SpatialNet', 'VocalNet'):
+    if meta['architecture'] not in ('ContextNet', 'StereoNet', 'SpatialNet', 'VocalNet', 'SparseRoFormer'):
         raise ValueError('Expected a streaming student checkpoint')
     dest.mkdir(parents=True, exist_ok=False)
     assets, python = dest/'assets', dest/'python'
@@ -54,7 +54,7 @@ def stage(checkpoint, original, dest):
     python.mkdir()
     shutil.copyfile(checkpoint/'student.onnx', assets/'htdemucs.onnx')
     shutil.copyfile(original/'beat.onnx', assets/'beat.onnx')
-    for name in ('score pulse fretboard notation phrases mobile_score profiles cleanup '
+    for name in ('score pulse fretboard notation phrases mobile_score drum_score profiles cleanup '
                  'polish reflections guitar_parts separate').split():
         shutil.copyfile(HERE.parent/'stems'/f'{name}.py', python/f'{name}.py')
     shutil.copyfile(HERE/'student_stream.py', python/'student_stream.py')

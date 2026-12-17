@@ -1,6 +1,6 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
-from polish import polish
+from polish import polish, rattle_loss
 from cleanup import clean, spectral_copy, flux, overlap_frames, inverse_fft, windowed_fft
 from reflections import ringing
 
@@ -96,6 +96,43 @@ assert np.array_equal(clean(dry, [("Ударные", ref)]), dry)
 tone = np.repeat(np.sin(2*np.pi*440*t)[:, None], 2, axis=1).astype("f")
 shared = .2*tone
 assert spectral_copy(shared, tone, {}) is shared
+assert spectral_copy(shared, tone, {}, vocal=True) is shared
+
+# A moving partial and a delayed stack of partials with varying gain.
+# Measure the error against the original, including the quiet plucks.
+phase = 2*np.pi*np.cumsum(265+45*np.sin(4*t)+5*np.sin(33*t))/rate
+moving = np.sin(phase)[:, None]*np.array([.2, .17])
+voice = sum(np.sin(k*phase)/np.sqrt(k) for k in range(1, 10))
+voice = (voice*(.06+.04*np.cos(7*t)))[:, None]*np.array([1., .85])
+for signal, lag, scale, limit in [
+        (moving, 9, .12, .95), (voice, -13, .12+.07*np.sin(6*t[:, None]), .65),
+        (voice, 0, -.12, .65), (voice, -23, -.12-.07*np.sin(6*t[:, None]), .65),
+        (voice, 25, .12+.07*np.sin(6*t[:, None]), .65)]:
+    reference = signal.astype('f')
+    leak = (np.roll(reference, lag, axis=0)*scale).astype('f')
+    fixed = spectral_copy(dry+leak, reference, {}, vocal=True)
+    assert np.linalg.norm(fixed-dry) < limit*np.linalg.norm(leak)
+    assert np.array_equal(spectral_copy(dry, reference, {}, vocal=True), dry)
+
+# Isolated friction between plucks should be attenuated more than
+# the broadband pick sound of a newly sustained note.
+friction = np.zeros_like(dry)
+random = np.random.default_rng(335)
+for j in range(11):
+    i = j*rate//2+17000
+    friction[i:i+500] = random.normal(0, .018, (500, 1))*np.hanning(500)[:, None]
+fixed = polish(dry+friction, {})
+assert np.linalg.norm(fixed-dry) < .7*np.linalg.norm(friction)
+onsets = np.roll(friction, rate//2-17000, axis=0)
+picked_noise = polish(dry+onsets, {})
+assert np.linalg.norm(picked_noise-dry) > np.linalg.norm(fixed-dry)
+for i in range(rate//2, len(t), rate//2):
+    section = slice(i, i+2205)
+    # The friction is common to both channels. Their difference isolates
+    # the pitched attack, including the quiet notes under the burst.
+    expected = dry[section, 0]-dry[section, 1]
+    actual = picked_noise[section, 0]-picked_noise[section, 1]
+    assert .97 < (actual @ expected)/(expected @ expected) < 1.03
 
 # A quiet pluck over a sustained, differently panned string.
 held = (.2*np.exp(-.15*t)*np.sin(2*np.pi*196*t))[:, None]*[1., .5]
@@ -107,6 +144,59 @@ for k in range(10):
     start = round(.47*k*rate)
     s = slice(start, start+2205)
     assert np.sum((out[s]-held[s])*picked[s]) > .94*np.sum(picked[s]**2)
+
+
+def check_rattle():
+    random = np.random.default_rng(1729)
+    a = np.arange(rate//2)/rate
+    guitar = np.zeros((16*len(a), 2), 'f')
+    ring, scrape, quiet = (np.zeros_like(guitar) for _ in range(3))
+    for j in range(16):
+        section = slice(j*len(a), (j+1)*len(a))
+        root = random.uniform(85, 170)
+        # A staggered three-string stroke with independently decaying partials.
+        for string, ratio in enumerate((1, 1.5, 2.5)):
+            u = np.maximum(a-.014*string, 0)
+            note = sum(np.sin(2*np.pi*root*ratio*k*u)/k for k in range(1, 13))
+            guitar[section] += (note*np.exp(-3*u))[:, None]*[.04, .016]
+        u = np.maximum(0, a-random.uniform(.15, .29))
+        metal = sum(np.sin(2*np.pi*f*u) for f in random.uniform(3300, 9900, 5))
+        ring[section] = (metal*np.exp(-50*u))[:, None]*.003
+        bins = np.fft.rfft(random.normal(size=len(a)))
+        frequencies = np.fft.rfftfreq(len(a), 1/rate)
+        bins[(frequencies < 3600) | (frequencies > 8200)] = 0
+        rub = np.fft.irfft(bins)*np.exp(-39*u)*(u > 0)
+        scrape[section] = rub[:, None]*.009
+        pitch = random.uniform(470, 830)
+        soft = sum(np.sin(2*np.pi*pitch*k*u)/k for k in range(1, 13))
+        quiet[section] = (soft*np.exp(-6*u))[:, None]*[.0004, .002]
+    for extra in (ring, scrape):
+        fixed = polish(guitar+extra, {})
+        error = np.linalg.norm(fixed-guitar)/np.linalg.norm(extra)
+        assert error < .7, error
+        # Common-mode interference cancels. Subtract the known held
+        # strings and measure each quiet pluck independently.
+        out = polish(guitar+extra+quiet, {})-guitar
+        expected = quiet[:, 1]-quiet[:, 0]
+        actual = out[:, 1]-out[:, 0]
+        for i in range(0, len(actual), len(a)):
+            s = slice(i, i+len(a))
+            projection = (actual[s] @ expected[s])/(expected[s] @ expected[s])
+            assert .97 < projection < 1.03, projection
+
+
+check_rattle()
+
+# Equal spacing supports a harmonic series even if the root is masked.
+# A single ringing partial and a continuous high tone must also survive.
+power = np.zeros((13, 1025), 'f')
+power[:, 7] = 10
+power[6, [173, 202, 231, 260]] = 1
+assert not rattle_loss(power).any()
+power[6, 145:] = 0
+power[6, 180] = 1
+power[:, [225, 320, 402]] = 1
+assert not rattle_loss(power).any()
 
 # Feed-forward and feedback delays need different inverse filters.
 direct = dry + .001*ref

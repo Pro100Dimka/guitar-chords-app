@@ -37,9 +37,76 @@ def declick(x):
     return (x if out is None else out), count
 
 
+def rattle_loss(power):
+    """Find groups of short, unrelated upper resonances between plucks."""
+    p = power[6:-6]
+    loss = np.zeros_like(p)
+    # Both sides must return to a low floor within ~70 ms. A sustained
+    # string or a continuous amp tone is not a mechanical transient.
+    floor = np.maximum(power[:-12], power[12:])
+    band = p[:, 145:480]
+    peaks = ((band > p[:, 144:479]) & (band >= p[:, 146:481]) &
+             (band > 3*(p[:, 143:478]+p[:, 147:482])) &
+             (band > .035*band.max(1, keepdims=True)) &
+             (band > 30*floor[:, 145:480]+EPS))
+    # Protect new lower partials, including quiet strings picked over a
+    # sustained chord. Compare each band with its own recent background.
+    lower = power[:, 3:100]
+    baseline = np.minimum(lower[3:-9], lower[:-12])
+    sustained = np.minimum(lower[9:-3], lower[12:])
+    narrow = np.ones_like(sustained, dtype=bool)
+    narrow[:, 1:] &= sustained[:, 1:] >= sustained[:, :-1]
+    narrow[:, :-1] &= sustained[:, :-1] >= sustained[:, 1:]
+    attack = (narrow & (sustained > 4*baseline+EPS) &
+              (sustained > .00001*sustained.sum(1, keepdims=True))).any(1)
+    bed = np.minimum(lower[:-12], lower[12:]).max(1) > .1*band.max(1)
+    # A diffuse scrape occupies many bins without a few partials
+    # dominating its energy. Spare narrow peaks and their neighbours.
+    eligible = ~attack & bed
+    background = floor[:, 145:480]
+    excess = np.maximum(0, band-12*background)
+    spread = excess.sum(1)**2 > 32*(excess**2).sum(1)+EPS
+    broad = np.flatnonzero(eligible & spread)
+    if len(broad):
+        b = band[broad]
+        tonal = b > 3*(p[broad, 143:478]+p[broad, 147:482])
+        protect = tonal.copy()
+        protect[:, 1:] |= tonal[:, :-1]
+        protect[:, :-1] |= tonal[:, 1:]
+        loss[broad, 145:480] = .55*excess[broad]/(b+EPS)*(~protect)
+    frames = np.flatnonzero((peaks.sum(1) >= 3) & eligible & ~spread)
+    if not len(frames):
+        return loss
+    i, f = np.nonzero(peaks[frames])
+    i = frames[i]
+    f += 145
+    # An upper partial supported by a lower tone at an integer frequency
+    # ratio belongs to the string. Round to the nearest FFT bin.
+    sub = np.rint(f[:, None]/np.arange(2, 9)).astype(int)
+    fundamental = p[i[:, None], sub]
+    aligned = ((fundamental > p[i[:, None], sub-1]) &
+               (fundamental >= p[i[:, None], sub+1]))
+    growing = fundamental > 2*power[i[:, None], sub]
+    free = ~(aligned & growing & (fundamental > .12*p[i, f, None])).any(1)
+    # Protect equally spaced upper harmonics even if the fundamental
+    # is masked. The outer two peaks can each round by half a bin.
+    regular = ((i[2:] == i[:-2]) & (abs(f[2:]+f[:-2]-2*f[1:-1]) <= 2))
+    groups = np.bincount(i[free], minlength=len(p))
+    groups[i[1:-1][regular]] = 0
+    keep = free & (groups[i] >= 3)
+    i, f = i[keep], f[keep]
+    for k in (-1, 0, 1):
+        j = f+k
+        loss[i, j] = .65*np.clip(1-20*floor[i, j]/(p[i, j]+EPS), 0, 1)
+    return loss
+
+
 def mask(z):
-    # Six past frames and three future frames are context only.
+    # The resonance detector needs six frames on each side. The other
+    # masks only use three future frames.
     power = (z.real**2+z.imag**2).sum(1)
+    rattle = rattle_loss(power)
+    power, z = power[:-3], z[:-3]
     p = power[6:-3]
     prev = power[4:-5]
     ahead = power[9:]
@@ -90,12 +157,27 @@ def mask(z):
     # Keep emerging partials protected below, while attenuating the
     # non-persistent upper burst rather than restoring it wholesale.
     noise[near] *= np.where(burst[near], .72, .35).astype('f')
+    # Require a short burst across many occupied bins. A new string
+    # continuing after the burst vetoes stronger processing even if
+    # the pick noise initially dominates it.
+    before = power[3:-6]
+    upper = p[:, 90:420]
+    transient = (upper > .02*upper.max(1, keepdims=True)) & (
+        upper > 8*(before[:, 90:420]+ahead[:, 90:420]))
+    future = ahead[:, 3:160]
+    prior = np.minimum(before[:, 3:160], power[:-9, 3:160])
+    emerging = (future > 4*prior) & (
+        future > .005*future.sum(1, keepdims=True))
+    isolated = (transient.sum(1) > 100) & ~emerging.any(1)
+    if isolated.any():
+        short = np.clip(1-4*(before[isolated]+ahead[isolated])/(p[isolated]+EPS), 0, 1)
+        noise[isolated] = np.maximum(noise[isolated], .8*short*high)
     loss = np.maximum(noise, late).astype('f')
     loss[rise] = 0
     # Smooth the shared mask over neighboring bins, preserving L/R phase.
     loss[:, 1:-1] = .25*loss[:, :-2]+.5*loss[:, 1:-1]+.25*loss[:, 2:]
     loss[rise] = 0
-    return loss
+    return np.maximum(loss, rattle), isolated, int(rattle.any(1).sum())
 
 
 def polish(x, report):
@@ -115,17 +197,25 @@ def polish(x, report):
     def filter_block(first):
         count = min(96, (len(x)-first+HOP-1)//HOP)
         lo = first-6*HOP
-        hi = first+(count+2)*HOP+SIZE
+        hi = first+(count+5)*HOP+SIZE
         block = np.pad(direct[max(0, lo):hi], ((max(0,-lo), max(0,hi-len(x))), (0,0)))
         frames = np.lib.stride_tricks.sliding_window_view(block, SIZE, axis=0)[::HOP]
         z = windowed_fft(frames, WINDOW)
-        loss = mask(z)
-        rejected = inverse_fft(z[6:-3]*loss[:, None])*WINDOW/1.5
-        return first, rejected
+        loss, isolated, rattles = mask(z)
+        rejected = inverse_fft(z[6:-6]*loss[:, None])*WINDOW/1.5
+        return first, rejected, isolated, rattles
 
     starts = range(-3*HOP, len(x), 96*HOP)
-    for first, rejected in ordered_blocks(filter_block, starts):
+    bursts = np.zeros((len(x)+HOP-1)//HOP, bool)
+    rattle_frames = 0
+    for first, rejected, isolated, rattles in ordered_blocks(filter_block, starts):
+        rattle_frames += rattles
         overlap_frames(result, rejected.transpose(0, 2, 1), first, HOP)
+        if direct is source:
+            centers = first//HOP+np.flatnonzero(isolated)+2
+            for offset in (-1, 0):
+                idx = centers+offset
+                bursts[idx[(idx >= 0) & (idx < len(bursts))]] = True
     # Local guard in every 12 ms interval, without a loudness threshold.
     # Blend back continuously where the candidate removes too much.
     end = len(x)//HOP*HOP
@@ -134,6 +224,7 @@ def polish(x, report):
         return np.r_[values, np.sum(y[end:]**2)] if end < len(y) else values
     change = energy(result-source)
     limit = .0225*energy(source)
+    limit[bursts] *= 9  # 45% RMS only at isolated burst centers
     amount = np.minimum(1, np.sqrt((limit+EPS)/(change+EPS)))
     # Existing clipped samples must not veto a whole recording. Revert
     # only the affected block, with a shared ramp on both channels.
@@ -149,7 +240,8 @@ def polish(x, report):
             s = slice(i*HOP, (i+1)*HOP)
             w = edges[i]+fade*(edges[i+1]-edges[i])
             result[s] = source[s]+w[:len(result[s]), None]*(result[s]-source[s])
-    report["mechanical"] = dict(clicks=clicks, protected_frames=protected)
+    report["mechanical"] = dict(clicks=clicks, protected_frames=protected,
+                                burst_frames=int(bursts.sum()), rattle_frames=rattle_frames)
     if direct is not source:
         # Attack protection relative to the *local* dry input of the room
         # filter. No absolute threshold: a soft pluck may follow a loud chord.

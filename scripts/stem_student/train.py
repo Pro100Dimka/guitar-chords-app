@@ -102,11 +102,19 @@ def train(args):
         raise ValueError('Expected at least one update')
     random.seed(args.seed)
     torch.manual_seed(args.seed)
-    if args.stereo and not args.initial:
+    sparse = getattr(args, 'sc_roformer', False)
+    if sparse and args.initial:
+        raise ValueError('SC-RoFormer needs its own weights')
+    if sparse:
+        args.stereo = True
+    if args.stereo and not args.initial and not sparse:
         raise ValueError('StereoNet requires ContextNet weights')
     songs, meta = dataset(args.songs, args.stereo)
     args.dest.mkdir(parents=True, exist_ok=False)
-    if args.initial:
+    if sparse:
+        from sc_roformer import SparseRoFormer
+        model = SparseRoFormer()
+    elif args.initial:
         prior = json.loads((args.initial/'manifest.json').read_text())
         if prior['teacher'] != meta['teacher']:
             raise ValueError('Teacher changed since initial training')
@@ -150,6 +158,7 @@ if __name__ == '__main__':
     parser.add_argument('songs', nargs='+', type=Path)
     parser.add_argument('--initial', type=Path, help='MaskNet checkpoint for ContextNet training')
     parser.add_argument('--stereo', action='store_true', help='Train StereoNet from ContextNet')
+    parser.add_argument('--sc-roformer', action='store_true', help='Train six-source sparse rotary model from scratch')
     parser.add_argument('--steps', type=int, default=1200)
     parser.add_argument('--seed', type=int, default=71)
     train(parser.parse_args())

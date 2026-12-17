@@ -9,12 +9,26 @@ struct RecognitionControls: WidgetBundle {
   var body: some Widget { RecognitionControl(); RecognitionActivity() }
 }
 
+private struct ListeningProvider: ControlValueProvider {
+  var previewValue: Bool { false }
+
+  func currentValue() async throws -> Bool {
+    if let active = ListeningIndicator.active { return active }
+    return Activity<RecognitionActivityAttributes>.activities.contains { activity in
+      activity.activityState == .active && activity.content.state.listening &&
+        (activity.content.staleDate ?? .distantPast) > Date()
+    }
+  }
+}
+
 struct RecognitionControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
-    StaticControlConfiguration(kind: "com.freetune.recognition.playback") {
-      ControlWidgetButton("Recognize with microphone", action: RecognizeSongIntent()) { isActive in
+    StaticControlConfiguration(kind: RecognitionActivityAttributes.controlKind,
+                               provider: ListeningProvider()) { listening in
+      ControlWidgetToggle("Recognize with microphone", isOn: listening,
+                          action: RecognizeSongIntent()) { isActive in
         Image("PickStreaks")
-          .symbolEffect(.pulse, options: .repeating, isActive: isActive)
+          .symbolEffect(.rotate, options: .repeat(.continuous), isActive: isActive)
         if isActive {
           Text("Listening…")
         }

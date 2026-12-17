@@ -9,7 +9,12 @@ import {
   replaceTablatureTrack,
   tablatureTrack
 } from "../../components/tablature-tracks";
-import { drumScoreKey, TAB_DRUMS } from "../../components/tablature-drums";
+import {
+  drumLane,
+  drumPosition,
+  drumScoreKey,
+  TAB_DRUMS
+} from "../../components/tablature-drums";
 import { prepareScoreDrum } from "../../components/yamaha-groove";
 import { performanceAudio } from "../../components/performance-audio";
 import React, {
@@ -2616,7 +2621,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         accessibilityLabel={`${continued ? `${t("TabContinuation")}, ` : ""}${
                           drums
                             ? t("TabDrumPosition", {
-                                drum: t(TAB_DRUMS[string].label),
+                                drum: t(
+                                  TAB_DRUMS[drumLane(string, note.fret)].label
+                                ),
                                 bar: barAt(tab, note.tick) + 1,
                                 beat: beatPosition(note.tick)
                               })
@@ -2765,11 +2772,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
                             }
                           ]}
                         >
-                          {drums || note.accent === "dead"
-                            ? "×"
-                            : continued || note.accent === "ghost"
-                              ? `(${note.fret})`
-                              : note.fret}
+                          {drums && drumLane(string, note.fret) === 6
+                            ? "R"
+                            : drums && string === 4
+                              ? "⊗"
+                              : drums || note.accent === "dead"
+                                ? "×"
+                                : continued || note.accent === "ghost"
+                                  ? `(${note.fret})`
+                                  : note.fret}
                         </Text>
                         {!plainPreview && !!symbol && (
                           <Text
@@ -3487,12 +3498,17 @@ export function TablaturePanel({
     const controller = new AbortController();
     drumPreview.current = controller;
     void Promise.all(
-      notes.map(({ string }) => prepareScoreDrum(string, controller.signal))
+      notes.map(({ string, fret }) =>
+        prepareScoreDrum(drumLane(string, fret), controller.signal)
+      )
     )
       .then(() => {
         if (controller.signal.aborted) return;
-        notes.forEach(({ string }) =>
-          performanceAudio.guitarString(drumScoreKey(string), string)
+        notes.forEach(({ string, fret }) =>
+          performanceAudio.guitarString(
+            drumScoreKey(drumLane(string, fret)),
+            string
+          )
         );
       })
       .catch(() => {});
@@ -3884,16 +3900,20 @@ export function TablaturePanel({
     setRestSelection(null);
     return true;
   };
-  const toggleDrumHit = (string: number) => {
+  const toggleDrumHit = (lane: number) => {
+    const { string, fret } = drumPosition(lane);
     const hit = chordAt(tab.notes, position).find(
       (note) => note.string === string
     );
-    if (hit) {
+    if (hit && drumLane(hit.string, hit.fret) === lane) {
       if (edit((finish) => deleteTabSelection(tab, [hit], undefined, finish)))
         setSelection({ tick: position, string });
       return;
     }
-    enterNote({ string, fret: 0, tick: position, duration }, null);
+    enterNote(
+      hit ? { ...hit, fret } : { string, fret, tick: position, duration },
+      hit ?? null
+    );
   };
   const primeNote = (note: TabNote | undefined) => {
     if (readOnly || !note) return;
@@ -5895,7 +5915,7 @@ export function TablaturePanel({
                         pads: TAB_DRUMS.map(({ label }, lane) => ({
                           label: t(label),
                           active: chordAt(tab.notes, position).some(
-                            (note) => note.string === lane
+                            (note) => drumLane(note.string, note.fret) === lane
                           )
                         })),
                         onHit: toggleDrumHit

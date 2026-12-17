@@ -77,6 +77,8 @@ interface Preferences {
   guitarTension: number;
   guitarSensitivity: number;
   lyricsCloudConsent: number;
+  modalAnalysis: "ask" | "device" | "cloud";
+  modalInstall: string;
   tunerReference: number;
   tunerSpectrum: boolean;
   playGuitarZoom: number;
@@ -115,6 +117,8 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   tunerSound: true,
   ...defaultGuitarFeel,
   lyricsCloudConsent: 0,
+  modalAnalysis: "ask",
+  modalInstall: "",
   tunerReference: 440,
   tunerSpectrum: false,
   playGuitarZoom: 1,
@@ -655,6 +659,15 @@ export async function loadPreferences() {
       1
     ),
     lyricsCloudConsent: data.lyricsCloudConsent === 1 ? 1 : 0,
+    modalAnalysis:
+      data.modalAnalysis === "cloud" || data.modalAnalysis === "device"
+        ? data.modalAnalysis
+        : "ask",
+    modalInstall:
+      typeof data.modalInstall === "string" &&
+      /^[a-f0-9]{32}$/.test(data.modalInstall)
+        ? data.modalInstall
+        : "",
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,
     metronome: normalizeMetronome(data.metronome),

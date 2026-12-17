@@ -8,6 +8,14 @@ import {
   types
 } from "@react-native-documents/picker";
 import { FileSystem } from "react-native-file-access";
+import { chooseModal, confirmLocalAnalysis } from "./modal-consent";
+import {
+  modalAnalysis,
+  waitForAnalysisForeground,
+  type PendingAnalysis,
+  type CloudPhase
+} from "./modal-analysis";
+import { usePreferences } from "./preferences";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
@@ -343,6 +351,30 @@ function withoutOpeningMusicCue(words: LyricWord[]): LyricWord[] {
     : words;
 }
 
+export async function recognizeCatalogSong(
+  identity: RecognizedRecording,
+  onPhase: Parameters<typeof recognizeLocalSong>[0],
+  signal: AbortSignal
+) {
+  if (usePreferences.getState().modalAnalysis === "ask")
+    await chooseModal(signal);
+  if (signal.aborted) throw new Error("Cancelled");
+  if (usePreferences.getState().modalAnalysis !== "cloud") return null;
+  try {
+    return await recognizeLocalSong(onPhase, false, {
+      catalog: identity,
+      signal
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "CatalogUnavailable")
+      throw error;
+    await waitForAnalysisForeground(signal);
+    if (signal.aborted || !(await confirmLocalAnalysis(signal)))
+      throw new Error("Cancelled");
+    return null;
+  }
+}
+
 export async function recognizeMatchedLocalSong(
   identity: RecognizedRecording,
   onPhase: Parameters<typeof recognizeLocalSong>[0],
@@ -355,10 +387,12 @@ export async function recognizeMatchedLocalSong(
   )
     return null;
   try {
-    return await recognizeLocalSong(onPhase, false, {
-      match: identity,
-      signal
-    });
+    return await recognizeLocalSong(
+      onPhase,
+      false,
+      { match: identity, signal },
+      false
+    );
   } catch (error) {
     if (
       signal.aborted ||
@@ -371,59 +405,125 @@ export async function recognizeMatchedLocalSong(
 }
 
 export async function recognizeLocalSong(
-  onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
+  onPhase: (
+    phase: "selecting" | "analyzing" | "transcribing" | CloudPhase
+  ) => void,
   uploadAudio = false,
-  input?: ({ song: SelectedSong } | { match: RecognizedRecording }) & {
+  input?: (
+    | { song: SelectedSong }
+    | { match: RecognizedRecording }
+    | { catalog: RecognizedRecording }
+  ) & {
     signal: AbortSignal;
-  }
+  },
+  tryCloud = uploadAudio || !!input,
+  resume?: PendingAnalysis
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
   if (input?.signal.aborted) throw new Error("Cancelled");
   const job = { cancelled: false, controller: new AbortController() };
   const match = input && "match" in input ? input.match : undefined;
+  const catalog = input && "catalog" in input ? input.catalog : undefined;
   const source =
-    (!input || match) && Platform.OS === "ios" ? picker() : undefined;
+    !resume && (!input || match) && Platform.OS === "ios"
+      ? picker()
+      : undefined;
   const engine = analyzer()!;
   active = job;
   const stopInput = () => void cancelLocalSong().catch(() => {});
   input?.signal.addEventListener("abort", stopInput, { once: true });
   let selected: SelectedSong | undefined;
+  let acknowledge: (() => Promise<void>) | undefined;
   let diagnostic: Awaited<ReturnType<typeof beginRecognitionDiagnostics>>;
   let completed = false;
   const temporaryClips: string[] = [];
   try {
-    if (match) {
+    const remoteIdentity = resume ?? catalog;
+    if (remoteIdentity) {
+      uploadAudio = false;
+      selected = {
+        title: remoteIdentity.title,
+        artist: remoteIdentity.artist,
+        uri: "",
+        token: ""
+      };
+    } else if (match) {
       selected = (await source?.matchSongForAnalysis?.(match)) ?? undefined;
     } else if (input && "song" in input) {
       selected = input.song;
     } else {
       onPhase("selecting");
       selected = await (source
-        ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
+        ? (source.pickSongForAnalysis?.(uploadAudio || tryCloud) ??
+          source.pickSong())
         : pickAndroidSong());
     }
     if (job.cancelled) throw new Error("Cancelled");
     if (
       !selected ||
       typeof selected.token !== "string" ||
-      !selected.token ||
-      typeof selected.uri !== "string" ||
-      (!selected.uri.startsWith("file://") &&
-        !(
-          Platform.OS === "android" && selected.uri.startsWith("content://")
-        )) ||
+      (!remoteIdentity &&
+        (!selected.token ||
+          typeof selected.uri !== "string" ||
+          (!selected.uri.startsWith("file://") &&
+            !(
+              Platform.OS === "android" && selected.uri.startsWith("content://")
+            )))) ||
       typeof selected.title !== "string" ||
       typeof selected.artist !== "string"
     )
       throw new Error("MusicSongUnavailable");
-    onPhase("analyzing");
+    if (!tryCloud || usePreferences.getState().modalAnalysis !== "cloud")
+      onPhase("analyzing");
     diagnostic = await beginRecognitionDiagnostics();
     const analysisUri =
       source && selected.analysisUri?.startsWith("file://")
         ? selected.analysisUri
         : selected.uri;
-    const analysis = engine.analyzeFile(analysisUri).then((nativeResult) => {
+    const analyze = async () => {
+      // Explicit device-only selection always wins, including on a retry.
+      if (tryCloud && usePreferences.getState().modalAnalysis !== "device") {
+        const remote = await modalAnalysis(
+          selected!.uri,
+          job.controller.signal,
+          onPhase,
+          (value) => {
+            decodeLocalChords(value);
+            return (
+              record(value) &&
+              !!value.stemScore &&
+              !!normalizeTablature(value.stemScore)
+            );
+          },
+          {
+            title: selected!.title,
+            artist: selected!.artist,
+            catalog,
+            resume,
+            deferAck: (ack) => {
+              acknowledge = ack;
+            }
+          }
+        );
+        if (job.cancelled) throw new Error("Cancelled");
+        if (remote) return remote;
+        await waitForAnalysisForeground(job.controller.signal);
+        if (job.cancelled) throw new Error("Cancelled");
+        if (catalog) throw new Error("CatalogUnavailable");
+        if (resume) throw new Error("AudioAnalysisFailed");
+        if (
+          usePreferences.getState().modalAnalysis === "cloud" &&
+          !(await confirmLocalAnalysis(job.controller.signal))
+        )
+          throw new Error("Cancelled");
+        if (job.cancelled) throw new Error("Cancelled");
+        onPhase("analyzing");
+      }
+      if (resume || catalog) throw new Error("Cancelled");
+      return engine.analyzeFile(analysisUri);
+    };
+    const analysis = analyze().then((nativeResult) => {
       if (typeof nativeResult === "string")
         diagnostic?.trace("native-wire", nativeResult);
       const raw: unknown =
@@ -634,9 +734,25 @@ export async function recognizeLocalSong(
       () => job.cancelled,
       diagnostic?.trace
     );
+    await waitForAnalysisForeground(job.controller.signal);
+    if (job.cancelled) throw new Error("Cancelled");
     completed = true;
     return {
       ...result,
+      ...(record(raw) &&
+      record(raw.contentSource) &&
+      typeof raw.contentSource.name === "string" &&
+      typeof raw.contentSource.url === "string" &&
+      raw.contentSource.url.startsWith("https://") &&
+      typeof raw.contentSource.credit === "string"
+        ? {
+            contentSource: {
+              name: raw.contentSource.name,
+              url: raw.contentSource.url,
+              credit: raw.contentSource.credit
+            }
+          }
+        : {}),
       tempo:
         record(raw) && raw.stemScore && tablature
           ? tablature.tempo
@@ -670,6 +786,7 @@ export async function recognizeLocalSong(
       if (typeof selected?.token === "string")
         source?.releaseSong(selected.token);
     } finally {
+      await acknowledge?.();
       if (active === job) active = undefined;
     }
   }

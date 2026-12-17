@@ -1,6 +1,7 @@
 import ActivityKit
 import AppIntents
 import Foundation
+import WidgetKit
 
 @MainActor
 enum RecognitionLaunch {
@@ -41,7 +42,42 @@ enum RecognitionLaunch {
 
 @available(iOS 18.0, *)
 struct RecognitionActivityAttributes: ActivityAttributes {
+  static let controlKind = "com.freetune.recognition.playback"
   struct ContentState: Codable, Hashable { var listening: Bool }
+}
+
+// WidgetKit asks the extension for its value in a separate process. Keep a
+// registration alive for the process lifetime so the state survives a reload.
+// Only a transient display deadline is shared, never audio or control commands.
+enum ListeningIndicator {
+  private static let token: Int32? = {
+    guard var id = Bundle.main.bundleIdentifier else { return nil }
+    #if RECOGNITION_CONTROL
+    guard id.hasSuffix(".RecognitionControl") else { return nil }
+    id.removeLast(".RecognitionControl".count)
+    #endif
+    var handle: Int32 = 0
+    guard notify_register_check(id + ".listening.v1", &handle) == 0 else { return nil }
+    return handle
+  }()
+
+  private static var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+  private static let lifetime: UInt64 = 40_000_000_000
+
+  #if RECOGNITION_CONTROL
+  static var active: Bool? {
+    var deadline: UInt64 = 0
+    guard let token, notify_get_state(token, &deadline) == 0, deadline != 0 else { return nil }
+    let time = now
+    return deadline > time && deadline - time <= lifetime
+  }
+  #else
+  static func publish(_ active: Bool) {
+    // Zero means no publisher. One explicitly signals stop even while the
+    // system is still dismissing the previous Live Activity.
+    if let token { _ = notify_set_state(token, active ? now + lifetime : 1) }
+  }
+  #endif
 }
 
 @available(iOS 18.0, *)
@@ -67,18 +103,43 @@ struct StopRecognitionIntent: LiveActivityIntent {
   @MainActor
   func perform() async throws -> some IntentResult {
     #if !RECOGNITION_CONTROL
-    RecognizeSongIntent.current?.stopControl()
+    await RecognizeSongIntent.stop()
     #endif
     return .result()
   }
 }
 
 @available(iOS 18.0, *)
-struct RecognizeSongIntent: AudioRecordingIntent, LiveActivityIntent {
+struct RecognizeSongIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIntent {
   static var title: LocalizedStringResource = "Recognize with microphone"
   static var openAppWhenRun: Bool { false }
+  @Parameter(title: "Listening…") var value: Bool
+
   #if !RECOGNITION_CONTROL
-  @MainActor static var current: SongRecognition?
+  @MainActor private static var current: SongRecognition?
+  @MainActor private static var activity: Activity<RecognitionActivityAttributes>?
+
+  @MainActor private static func refresh(listening: Bool) {
+    ListeningIndicator.publish(listening)
+    ControlCenter.shared.reloadControls(ofKind: RecognitionActivityAttributes.controlKind)
+  }
+
+  @MainActor static func stop() async {
+    let active = activity
+    activity = nil
+    current?.stopControl()
+    current = nil
+    refresh(listening: false)
+    await active?.end(nil, dismissalPolicy: .immediate)
+  }
+
+  // A stopped toggle completes successfully without launching the result screen.
+  private static func stopped() -> IntentResultContainer<Never, OpenRecognitionIntent, Never, Never> {
+    var result: IntentResultContainer<Never, OpenRecognitionIntent, Never, Never> =
+      .result(opensIntent: OpenRecognitionIntent())
+    result.opensIntent = nil
+    return result
+  }
   #endif
 
   @MainActor
@@ -87,18 +148,31 @@ struct RecognizeSongIntent: AudioRecordingIntent, LiveActivityIntent {
     // LiveActivityIntent is executed in the containing application.
     throw NSError(domain: "RecognitionUnavailable", code: 1)
     #else
-    guard Self.current == nil else { throw NSError(domain: "Busy", code: 1) }
+    // A second tap can arrive before WidgetKit has refreshed the first value.
+    if !value || Self.current != nil {
+      await Self.stop()
+      return Self.stopped()
+    }
     let recognizer = SongRecognition()
     Self.current = recognizer
-    defer { Self.current = nil }
-    guard await recognizer.requestControlPermission() else {
+    defer {
+      if Self.current === recognizer {
+        Self.current = nil
+        Self.refresh(listening: false)
+      }
+    }
+    let allowed = await recognizer.requestControlPermission()
+    guard Self.current === recognizer else { return Self.stopped() }
+    guard allowed else {
       throw NSError(domain: "MicrophonePermissionDenied", code: 1, userInfo: [
         NSLocalizedDescriptionKey: RecognitionNotice.text("Allow microphone access in Settings", "Разрешите доступ к микрофону в настройках", "Дозвольте доступ до мікрофона в налаштуваннях")
       ])
     }
     try Task.checkCancellation()
-    let activity = try Activity.request(attributes: RecognitionActivityAttributes(),
+    let live = try Activity.request(attributes: RecognitionActivityAttributes(),
       content: ActivityContent(state: .init(listening: true), staleDate: Date().addingTimeInterval(40)), pushType: nil)
+    Self.activity = live
+    Self.refresh(listening: true)
     let timeout = Task {
       try await Task.sleep(nanoseconds: 36_000_000_000)
       recognizer.stopControl()
@@ -110,10 +184,16 @@ struct RecognizeSongIntent: AudioRecordingIntent, LiveActivityIntent {
         try await recognizer.recognizeFromControl()
       }, onCancel: { recognizer.stopControl() })
     } catch {
-      await activity.end(nil, dismissalPolicy: .immediate)
+      guard Self.current === recognizer else { return Self.stopped() }
+      Self.activity = nil
+      await live.end(nil, dismissalPolicy: .immediate)
+      guard Self.current === recognizer else { return Self.stopped() }
       throw error
     }
-    await activity.end(nil, dismissalPolicy: .immediate)
+    guard Self.current === recognizer else { return Self.stopped() }
+    Self.activity = nil
+    await live.end(nil, dismissalPolicy: .immediate)
+    guard Self.current === recognizer else { return Self.stopped() }
     try Task.checkCancellation()
     guard let song = result, let title = song["title"] as? String, !title.isEmpty else {
       throw NSError(domain: "SongNotFound", code: 1, userInfo: [

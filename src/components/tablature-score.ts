@@ -1,7 +1,8 @@
 import { writtenTuplet } from "./note-values";
+import { withTabSnapshot } from "./tablature-xml-snapshot";
 import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
-import { TAB_DRUMS } from "./tablature-drums";
+import { drumLane, TAB_DRUMS } from "./tablature-drums";
 import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
@@ -459,20 +460,25 @@ function tablatureMusicXmlMeasures(
                     note.fermata && group.end === noteEnd && !chordIndex
                       ? "<fermata/>"
                       : "";
-                  const drum = drums ? TAB_DRUMS[note.string] : undefined;
+                  const lane = drumLane(note.string, note.fret);
+                  const drum = drums ? TAB_DRUMS[lane] : undefined;
                   const pitched = drum
                     ? `<unpitched><display-step>${drum.step}</display-step><display-octave>${drum.octave}</display-octave></unpitched>`
                     : `<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch>`;
                   const instrument = drum
-                    ? `<instrument id="${partId}-I${note.string + 1}"/>`
+                    ? `<instrument id="${partId}-I${lane + 1}"/>`
                     : compatibility
                       ? `<instrument id="${partId}-I1"/>`
                       : "";
                   const notehead = !drum
                     ? ""
-                    : note.string >= 3
-                      ? "<notehead>x</notehead>"
-                      : `<notehead${drum.sample === "snareSoft" ? ' parentheses="yes"' : ""}>normal</notehead>`;
+                    : drum.sample === "hatOpen"
+                      ? "<notehead>circle-x</notehead>"
+                      : drum.sample === "cymbal"
+                        ? '<notehead font-weight="bold">x</notehead>'
+                        : note.string >= 3
+                          ? "<notehead>x</notehead>"
+                          : `<notehead${drum.sample === "snareSoft" ? ' parentheses="yes"' : ""}>normal</notehead>`;
                   return `<note>${chordIndex ? "<chord/>" : ""}${pitched}<duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}${instrument}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${!drum && note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${notehead}${compatibility ? "<staff>1</staff>" : ""}${ties.length || ring || technical || fermata ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${compatibility ? "" : ring}${fermata}${technical}</notations>` : ""}</note>`;
                 })
                 .join("")
@@ -539,9 +545,10 @@ export function tablatureMusicXml(
           (drum, lane) =>
             `<score-instrument id="${id}-I${lane + 1}"><instrument-name>${drum.sample}</instrument-name></score-instrument>`
         ).join("") +
+        // GP6 reads raw GM keys. MusicXML uses 1-based numbers elsewhere.
         TAB_DRUMS.map(
           (drum, lane) =>
-            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${drum.midi + 1}</midi-unpitched></midi-instrument>`
+            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched></midi-instrument>`
         ).join("")
       : compatibility
         ? `<score-instrument id="${id}-I1"><instrument-name>Acoustic Guitar</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>26</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
@@ -573,10 +580,11 @@ export function tablatureMusicXml(
         (_, tag, value) => `<${tag}>${Number(value) / 48}</${tag}>`
       )
     : xml;
-  return scaled
+  const score = scaled
     .replace(
       '<score-partwise version="4.0">',
       '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 2.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="2.0">'
     )
     .replaceAll("><", ">\n<");
+  return asTab ? withTabSnapshot(score, tab) : score;
 }

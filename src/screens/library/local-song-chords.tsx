@@ -1,12 +1,6 @@
+import type { PendingAnalysis } from "../../components/modal-analysis";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Pressable,
-  AppState,
-  Linking,
-  Platform,
-  StyleSheet,
-  View
-} from "react-native";
+import { Pressable, Linking, Platform, StyleSheet, View } from "react-native";
 import { TextInput } from "../../components/fields/themed-text-input";
 import { useTranslation } from "react-i18next";
 import Text from "../../components/styled-text";
@@ -44,6 +38,7 @@ import notices from "../../../assets/offline-chords-notices.json";
 import { lyricsServiceURL } from "../../components/song-lyrics-service";
 import { LYRICS_CONSENT_VERSION } from "../../components/song-lyrics-service";
 import { usePreferences } from "../../components/preferences";
+import { modalCopy } from "../../components/modal-consent";
 
 const knownErrors = new Set([
   "MusicPermissionDenied",
@@ -83,23 +78,30 @@ function overlapsNotes(tab: Tablature, range: ChordRange) {
 
 export default function LocalSongChords({
   onEdit,
+  resume,
   previewOnPC = false,
   selectFragment = false
 }: {
   onEdit: (draft: Partial<FormValues>, notice?: LocalLyricsError) => void;
+  resume?: PendingAnalysis;
   previewOnPC?: boolean;
   selectFragment?: boolean;
 }) {
   const { t } = useTranslation();
   const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
+  const modal = usePreferences((state) => state.modalAnalysis);
+  const labels = modalCopy();
   const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
   const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [awaitingChoice, setAwaitingChoice] = useState(
-    cloudAvailable && cloudConsent !== LYRICS_CONSENT_VERSION
+    !resume &&
+      cloudAvailable &&
+      (cloudConsent !== LYRICS_CONSENT_VERSION || modal === "ask")
   );
   const uploadChoice = useRef(
     cloudAvailable && cloudConsent === LYRICS_CONSENT_VERSION
   );
+  const cloudChoice = useRef(modal === "cloud");
   const [error, setError] = useState("");
   const [result, setResult] = useState<LocalSongResult | null>(null);
   const [startText, setStartText] = useState("0:00");
@@ -142,15 +144,24 @@ export default function LocalSongChords({
   const [showCloudDetails, setShowCloudDetails] = useState(false);
   const generation = useRef(0);
   const [percent, setPercent] = useState<number | null>(null);
+  const [initialCloudPercent, setInitialCloudPercent] = useState(
+    resume?.percent
+  );
   const pending = useRef(false);
-  const selecting = useRef(false);
-  const start = async (uploadAudio = uploadChoice.current) => {
+  const mounts = useRef({ count: 0 });
+  const start = async (
+    uploadAudio = uploadChoice.current,
+    tryCloud = cloudChoice.current,
+    restore?: PendingAnalysis
+  ) => {
     if (pending.current) return;
     uploadChoice.current = uploadAudio;
+    cloudChoice.current = tryCloud;
     setAwaitingChoice(false);
     pending.current = true;
     const request = ++generation.current;
     setPercent(null);
+    setInitialCloudPercent(restore?.percent);
     const progress = previewOnPC
       ? undefined
       : listenForAnalysisProgress(setPercent);
@@ -158,10 +169,12 @@ export default function LocalSongChords({
     try {
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
         (nextPhase) => {
-          selecting.current = nextPhase === "selecting";
           if (request === generation.current) setPhase(nextPhase);
         },
-        uploadAudio
+        uploadAudio,
+        undefined,
+        tryCloud,
+        restore
       );
       if (request !== generation.current) return;
       if (
@@ -186,28 +199,26 @@ export default function LocalSongChords({
     } finally {
       progress?.remove();
       pending.current = false;
-      selecting.current = false;
       if (request === generation.current) setPhase(null);
     }
   };
-  const initialPicker = useRef({ awaitingChoice, start });
+  const initialPicker = useRef({ awaitingChoice, start, resume });
   useEffect(() => {
-    if (!initialPicker.current.awaitingChoice)
-      void initialPicker.current.start();
-    const listener = AppState.addEventListener("change", (state) => {
-      if (
-        state === "background" &&
-        pending.current &&
-        !(Platform.OS === "android" && selecting.current)
-      )
-        void cancelLocalSong().catch(() => {});
-    });
+    const session = mounts.current;
+    const mount = ++session.count;
+    const initial = initialPicker.current;
+    if (mount === 1 && !initial.awaitingChoice) {
+      if (initial.resume) void initial.start(false, true, initial.resume);
+      else void initial.start();
+    }
     return () => {
-      generation.current = -1;
-      listener.remove();
-      void cancelLocalSong().catch(() => {});
+      // Fast Refresh immediately reconnects effects on the same component.
+      void Promise.resolve().then(() => {
+        if (mount !== session.count) return;
+        generation.current = -1;
+        if (pending.current) void cancelLocalSong().catch(() => {});
+      });
     };
-    // One picker request per opening; translation updates must not reopen it.
   }, []);
 
   if (result)
@@ -293,7 +304,9 @@ export default function LocalSongChords({
     <>
       {awaitingChoice && (
         <>
-          <Text style={s.detail}>{t("LocalChordsCloudSummary")}</Text>
+          <Text style={s.detail}>
+            {modal === "device" ? t("LocalChordsCloudSummary") : labels.summary}
+          </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: showCloudDetails }}
@@ -303,23 +316,40 @@ export default function LocalSongChords({
             <Text style={s.detailsLabel}>{t("LocalChordsCloudDetails")}</Text>
           </Pressable>
           {showCloudDetails && (
-            <Text style={s.detail}>{t("LocalChordsCloudHint")}</Text>
+            <Text style={s.detail}>
+              {modal === "device"
+                ? t("LocalChordsCloudHint")
+                : labels.details + " " + labels.lyrics}
+            </Text>
           )}
           <Action
             glass
             primary
             label={t("LocalChordsCloudChoose")}
             onPress={() => {
-              usePreferences
-                .getState()
-                .update({ lyricsCloudConsent: LYRICS_CONSENT_VERSION });
-              void start(true);
+              usePreferences.getState().update({
+                lyricsCloudConsent: LYRICS_CONSENT_VERSION,
+                modalAnalysis: modal === "device" ? "device" : "cloud"
+              });
+              void start(true, modal !== "device");
             }}
           />
+          {modal !== "device" && (
+            <Action
+              glass
+              label={labels.tabs}
+              onPress={() => {
+                usePreferences
+                  .getState()
+                  .update({ modalAnalysis: "cloud", lyricsCloudConsent: 0 });
+                void start(false, true);
+              }}
+            />
+          )}
           <Action
             glass
             label={t("LocalChordsOnDeviceChoose")}
-            onPress={() => void start(false)}
+            onPress={() => void start(false, false)}
           />
         </>
       )}
@@ -327,6 +357,7 @@ export default function LocalSongChords({
         <ChordAnalysisProgress
           phase={phase}
           percent={percent}
+          initialCloudPercent={initialCloudPercent}
           previewOnPC={previewOnPC}
           onCancel={() => void cancelLocalSong().catch(() => {})}
         />

@@ -3868,6 +3868,17 @@ test("the drum keypad toggles independent hits on the same beat", async () => {
       { string: 3, fret: 0, tick: 0 }
     ]
   });
+  await press(screen!, "TabDrumRide");
+  expect(updates.at(-1)?.tracks?.[0].notes.at(-1)).toMatchObject({
+    string: 5,
+    fret: 1
+  });
+  await press(screen!, "TabDrumCymbal");
+  expect(updates.at(-1)?.tracks?.[0].notes.at(-1)).toMatchObject({
+    string: 5,
+    fret: 0
+  });
+  await press(screen!, "TabDrumCymbal");
   await press(screen!, "TabDrumKick");
   expect(updates.at(-1)?.tracks?.[0].notes).toEqual([
     { string: 3, fret: 0, tick: 0, duration: 24 }

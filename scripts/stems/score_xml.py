@@ -44,12 +44,18 @@ def attributes(measure, setup, grid):
         tag(details, "capo", setup["capo"])
 
 
-def write_note(measure, tick, duration, value, voice, event=None, chord=False):
+def write_note(measure, tick, duration, value, voice, event=None, chord=False, drum=None):
     note = tag(measure, "note")
     if chord:
         tag(note, "chord")
     ties = []
-    if event is None:
+    if drum:
+        instrument, position, velocity, sample = drum
+        note.set("dynamics", str(round(velocity*100/90, 2)))
+        unpitched = tag(note, "unpitched")
+        tag(unpitched, "display-step", position[0])
+        tag(unpitched, "display-octave", position[1])
+    elif event is None:
         tag(note, "rest")
     else:
         pitch(tag(note, "pitch"), event["midi"])
@@ -60,6 +66,8 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False):
     tag(note, "duration", duration)
     for kind in ties:
         tag(note, "tie", type=kind)
+    if drum:
+        tag(note, "instrument", id=instrument)
     tag(note, "voice", voice)
     tag(note, "type", TYPES[int(value.split("/")[-1].rstrip(".T"))])
     if value.endswith("."):
@@ -68,6 +76,10 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False):
         mod = tag(note, "time-modification")
         tag(mod, "actual-notes", 3)
         tag(mod, "normal-notes", 2)
+    if drum and position in ("G5", "F5"):
+        head = tag(note, "notehead", "circle-x" if sample == "hatOpen" else "x")
+        if sample == "cymbal":
+            head.set("font-weight", "bold")
     tag(note, "staff", 1)
     if event is not None:
         marks = tag(note, "notations")
@@ -111,7 +123,58 @@ def write_voice(measure, bar, events, voice):
                 write_note(measure, at, size, value, voice, event, k > 0)
 
 
-def musicxml(score, title="FreeTune"):
+def write_drums(root, parts, grid, hits, gp6):
+    from drum_score import KIT
+    name = f"P{len(parts)+1}"
+    part = tag(parts, "score-part", id=name)
+    tag(part, "part-name", "Ударные")
+    ids = [f"{name}-I{i+1}" for i in range(len(KIT))]
+    for inst, (sample, _, _) in zip(ids, KIT):
+        tag(tag(part, "score-instrument", id=inst), "instrument-name", sample)
+    for inst, (_, midi, _) in zip(ids, KIT):
+        channel = tag(part, "midi-instrument", id=inst)
+        tag(channel, "midi-channel", 10)
+        # GP6 reads the raw GM key. Standard MusicXML starts at 1.
+        tag(channel, "midi-unpitched", midi if gp6 else midi+1)
+    body = tag(root, "part", id=name)
+    index = 0
+    for j, bar in enumerate(grid["bars"]):
+        measure = tag(body, "measure", number=str(j+1))
+        if bar["pickup"]:
+            measure.set("implicit", "yes")
+        if not j:
+            attrs = tag(measure, "attributes")
+            tag(attrs, "divisions", PPQ)
+            time = tag(attrs, "time")
+            tag(time, "beats", grid["meter"][0])
+            tag(time, "beat-type", grid["meter"][1])
+            clef = tag(attrs, "clef")
+            tag(clef, "sign", "percussion")
+            tag(clef, "line", 2)
+        cursor = bar["tick"]
+        end = cursor+bar["ticks"]
+        while index < len(hits) and hits[index]["tick"] < end:
+            tick = hits[index]["tick"]
+            for at, size, value in chunks(cursor, tick):
+                write_note(measure, at, size, value, 1)
+            first = index
+            while index < len(hits) and hits[index]["tick"] == tick:
+                index += 1
+            limit = min(end, hits[index]["tick"]) if index < len(hits) else end
+            if any(h.get("chokeMs") for h in hits[first:index]):
+                direction = tag(measure, "direction", placement="above")
+                tag(tag(direction, "direction-type"), "words", "Choke")
+            _, size, value = next(chunks(tick, limit))
+            for k in range(first, index):
+                lane = hits[k]["lane"]
+                drum = ids[lane], KIT[lane][2], hits[k]["velocity"], KIT[lane][0]
+                write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
+            cursor = tick+size
+        for at, size, value in chunks(cursor, end):
+            write_note(measure, at, size, value, 1)
+
+
+def musicxml(score, title="FreeTune", *, gp6=True):
     grid = score["clock"]
     if not grid or score["ppq"] != PPQ:
         raise ValueError("MusicXML requires the FreeTune metrical clock")
@@ -150,5 +213,7 @@ def musicxml(score, title="FreeTune"):
                     tag(tag(measure, "backup"), "duration", bar["ticks"])
                 events = [track["notes"][idx] for idx in indices if voices[idx] == voice]
                 write_voice(measure, bar, events, voice)
+    if score.get("drums"):
+        write_drums(root, parts, grid, score["drums"], gp6)
     ET.indent(root)
     return HEADER+ET.tostring(root, encoding="utf-8")

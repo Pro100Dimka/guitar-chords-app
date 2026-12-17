@@ -9,12 +9,13 @@ import wave
 import numpy as np
 
 from fretboard import candidates, choose_positions, distinct_attacks, hand, RATE
-from phrases import review_phrases
+from phrases import cross_partials, review_phrases, review_picked_pairs
 from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
 
-def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, mobile=False):
+def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, mobile=False,
+                 event_review=None):
     duration = len(mix)/RATE
     features = evidence(beats, mix, drums, bass, guitars)
     active = np.flatnonzero(abs(mix) > .01*abs(mix).max())
@@ -27,6 +28,8 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
         stereo_parts = [None]*len(guitars)
     for x, frames, channels in zip(guitars, heads, stereo_parts, strict=True):
         events = candidates(x, frames, channels)
+        if event_review is not None:
+            events = event_review(len(tracks), frames, events)
         setup, alternatives, notes = choose_positions(events, frames)
         notes = distinct_attacks(notes, x, frames)
         attacks.extend(notes)
@@ -52,10 +55,13 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
     grid = final or initial
     for x, frames, track in zip(guitars, heads, tracks):
         notes = review_phrases(x, frames, track["notes"], grid)
-        track["notes"] = notes
+        track["notes"] = review_picked_pairs(x, notes, frames)
+    cross_partials(guitars, tracks)
+    for x, track in zip(guitars, tracks):
+        notes = track["notes"]
         articulation(x, notes, mobile=mobile)
         if grid:
-            track["bars"] = notate(notes, grid)
+            track["bars"] = notate(notes, grid, x)
     return dict(version=1, duration=duration, ppq=PPQ, initialClock=initial,
                 clock=grid, tracks=tracks)
 
@@ -173,6 +179,13 @@ def view(score, folder):
             events = [(p["at"], p) for p in row["notes"]]
             positions = sorted({t for t,_ in events}|{r[0] for r in row["rests"]}|{c[0] for c in row["chords"]})
             lines = ['Аккорд  ', 'Доля    ']+[f'{j} |     ' for j in range(1,7)]+['Пауза   ']
+            strokes = {}
+            for pos, part in events:
+                n = track["notes"][part["id"]]
+                if n["kind"] == "strum" and not part["tieIn"]:
+                    strokes.setdefault(pos, []).append(n)
+            if strokes:
+                lines.append('Бой     ')
             details = []
             for t in positions:
                 cells = [dict(row["chords"]).get(t,''), f'{1+t/grid["pulseTicks"]:.2f}']+['-']*6+[
@@ -184,6 +197,11 @@ def view(score, folder):
                     cells[n["string"]+1] = ('~' if p["tieIn"] else '')+str(n["fret"])+' '+p["value"]
                     if not p["tieIn"]:
                         details.append(n["pitch"]+' '+' '.join([n["kind"]]+n["techniques"]))
+                if strokes:
+                    stroke = strokes.get(t, [])
+                    directions = {n.get("direction") for n in stroke}
+                    arrow = '↓' if directions == {'down'} else '↑' if directions == {'up'} else '•'
+                    cells.append(arrow if stroke else '')
                 for j,c in enumerate(cells):
                     lines[j] += c.ljust(11,'-' if 2<=j<=7 else ' ')
             page.append('<pre>'+'\n'.join(lines)+'</pre><p>'+' · '.join(details)+'</p></section>')
@@ -193,13 +211,28 @@ def view(score, folder):
     (folder/"Табулатура.html").write_text(''.join(page),'utf8')
 
 
+def _json_scalar(value):
+    if isinstance(value, (np.integer, np.floating, np.bool_)):
+        return value.item()
+    raise TypeError(f"Unexpected score value: {type(value).__name__}")
+
+
 def save(score, target):
     validate(score)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        if target.suffix.lower() == ".xml":
+            if not score["clock"]:
+                raise ValueError("Не удалось определить ритм для экспорта MusicXML")
+            from score_xml import musicxml
+            path = Path(tmp)/"Партитура.xml"
+            path.write_bytes(musicxml(score))
+            path.rename(target)
+            return
         folder = Path(tmp)/'score'
         folder.mkdir()
         path = folder/'Партитура.json'
-        path.write_text(json.dumps(score, ensure_ascii=False, allow_nan=False),'utf8')
+        path.write_text(json.dumps(score, ensure_ascii=False, allow_nan=False,
+                                   default=_json_scalar), 'utf8')
         loaded = json.loads(path.read_text('utf8'))
         validate(loaded)
         if loaded["clock"]:
@@ -212,7 +245,8 @@ def save(score, target):
         folder.rename(target)
 
 
-def transcribe(song, folder, target):
+def transcribe(song, folder, target, *, decoder=decode_score):
+    import drum_score
     from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
     if not paths:
@@ -230,8 +264,10 @@ def transcribe(song, folder, target):
         if any(abs(len(x)-len(mix)) > 2 for x in guitars):
             raise ValueError("Длительность партий отличается от исходной записи")
         jobs = [pool.submit(observe, binary, "pitch", x) for x in guitars]
-        data = decode_score(mix, optional("Ударные.wav"), optional("Бас.wav"), guitars,
-                            beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
+        drums = optional("Ударные.wav")
+        data = decoder(mix, drums, optional("Бас.wav"), guitars,
+                       beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
+    drum_score.attach(data, drums, folder/"Ударные.wav")
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 

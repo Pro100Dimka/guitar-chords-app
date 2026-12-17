@@ -1,5 +1,5 @@
 import React from "react";
-import { DeviceEventEmitter } from "react-native";
+import { Alert, DeviceEventEmitter } from "react-native";
 import { pick } from "@react-native-documents/picker";
 import Renderer, { act } from "react-test-renderer";
 import { NativeModules, Platform, TextInput } from "react-native";
@@ -1895,7 +1895,7 @@ let screen: Renderer.ReactTestRenderer | undefined;
 beforeEach(() => {
   jest.clearAllMocks();
   jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue(null);
-  usePreferences.setState({ lyricsCloudConsent: 0 });
+  usePreferences.setState({ lyricsCloudConsent: 0, modalAnalysis: "ask" });
   jest
     .spyOn(usePreferences.getState(), "update")
     .mockImplementation((patch) => usePreferences.setState(patch));
@@ -2170,6 +2170,10 @@ test("recognition shows its current stage without the upload explanation", async
 });
 
 test("import waits for audio-upload consent instead of opening the picker", async () => {
+  // This fixture has no cloud transport. Explicitly accept local processing.
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => {
+    buttons?.[1].onPress?.();
+  });
   jest
     .spyOn(lyricsService, "lyricsServiceURL")
     .mockReturnValue("http://localhost/transcribe");

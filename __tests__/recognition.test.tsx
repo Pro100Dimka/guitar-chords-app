@@ -31,6 +31,7 @@ jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
   setKeepAwake: jest.fn()
 }));
 import * as localChords from "../src/components/local-song-chords";
+import { usePreferences } from "../src/components/preferences";
 jest.mock("../src/components/song-autofill/online-recording", () => ({
   analyzeOnlineRecording: jest.fn().mockResolvedValue(null)
 }));
@@ -653,6 +654,7 @@ test("aborting from the capture-ready callback never starts capture or leaks a r
 });
 const previousAppState = AppState.currentState;
 beforeEach(() => {
+  usePreferences.setState({ modalAnalysis: "device" });
   jest
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected unit-test network request"));

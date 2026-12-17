@@ -112,7 +112,8 @@ test("uses the phone analyzer on a complete matching file and retains its source
         artist: "Artist",
         title: "Track"
       })
-    })
+    }),
+    false
   );
   expect(FileSystem.unlink).toHaveBeenCalledWith(path);
 });

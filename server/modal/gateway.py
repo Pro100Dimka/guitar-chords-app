@@ -1,0 +1,330 @@
+"""Concurrent transfers with serialized admission to the GPU."""
+import asyncio
+import base64
+import binascii
+import gzip
+import hashlib
+import json
+import re
+import secrets
+import time
+from datetime import datetime, timezone
+
+import modal
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import Response, JSONResponse
+from starlette.requests import ClientDisconnect
+from catalog import identity, recording
+
+MAX_BYTES = 128 * 1024 * 1024
+TOTAL = 7
+PER_INSTALL = 2
+JOB_SECONDS = 1800
+BUSY_SECONDS = 180
+PART = 512 * 1024
+
+
+def slots(device):
+    day = datetime.now(timezone.utc).date().isoformat()
+    key = hashlib.sha256((day + device).encode()).hexdigest()
+    return ([(day, i) for i in range(TOTAL)],
+            [(day, key, i) for i in range(PER_INSTALL)])
+
+
+async def quota(store, device, reserve=False):
+    # Workspace-only switch. Never take this setting from a client.
+    if await store.get.aio("testing_without_daily_limits") is True:
+        return
+    groups = slots(device)
+    # One serialized gateway, plus atomic claims across rolling deployments.
+    for keys in groups:
+        if await store.contains.aio(keys[-1]):
+            raise HTTPException(429)
+    if reserve:
+        for keys in reversed(groups):
+            for key in keys:
+                if await store.put.aio(key, True, skip_if_exists=True):
+                    break
+            else:
+                raise HTTPException(429)
+
+
+def create_api(worker, store, engine="test"):
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    admission = asyncio.Lock()
+    searching = asyncio.Lock()
+
+    async def cached(digest):
+        hit = await store.get.aio(("score-v1", digest))
+        if hit and hit[0] > time.time():
+            return hit[1]
+
+    def score_response(request, data, cache_status=None):
+        headers = {"Cache-Control": "no-store"}
+        if cache_status:
+            headers["X-Score-Cache"] = cache_status
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+        else:
+            data = gzip.decompress(data)
+        return Response(data, media_type="application/json", headers=headers)
+
+    @api.post("/v1/catalog")
+    async def catalog(request: Request):
+        device = request.headers.get("x-install", "")
+        if not re.fullmatch("[a-f0-9]{32}", device):
+            raise HTTPException(400)
+        length = request.headers.get("content-length", "")
+        if not length.isdigit() or not 1 <= int(length) <= 4096:
+            raise HTTPException(413)
+        try:
+            song, digest = identity(await request.json(), engine)
+        except ValueError:
+            raise HTTPException(400)
+        hit = await cached(digest)
+        if hit:
+            return score_response(request, hit, "hit")
+        if request.headers.get("cache-control") == "only-if-cached":
+            raise HTTPException(504)
+        if searching.locked():
+            raise HTTPException(503)
+        # No network searches under the lock used for cancellation and polling.
+        async with searching:
+            await available(device)
+            meta, audio = await recording(song)
+            # Shazam can add an album or a more precise duration later. Only
+            # share across distinct identities if the actual MP3 is identical.
+            audio_key = ("audio-v1", engine, hashlib.sha256(audio).digest())
+            previous = await store.get.aio(audio_key)
+            if previous:
+                hit = await cached(previous)
+                if hit:
+                    score = json.loads(gzip.decompress(hit))
+                    if abs(score["duration"] - meta["duration"]) <= 2:
+                        return await publish(request, digest, meta, audio_key, score, "audio-hit")
+            async with admission:
+                await available(device)
+                return await submit(request, device, audio, (digest, meta, audio_key))
+
+    async def publish(request, digest, meta, audio_key, score, status):
+        if not score.get("stemScore") or abs(score["duration"] - meta["duration"]) > 2:
+            raise HTTPException(422)
+        score["contentSource"] = meta["contentSource"]
+        data = gzip.compress(json.dumps(score, separators=(",", ":")).encode(), compresslevel=1)
+        if len(data) < 1_000_000:
+            try:
+                await store.put.aio(("score-v1", digest), (time.time() + 7 * 86400, data))
+                await store.put.aio(audio_key, digest)
+            except Exception:
+                pass  # A cache outage must not discard a finished score.
+        return score_response(request, data, status)
+
+    async def available(device):
+        busy = await store.get.aio("busy")
+        if busy and busy[1] > time.time():
+            raise HTTPException(503)
+        await quota(store, device)
+    # One CPU container. Keep partial data only in RAM, never in the quota store.
+    uploads = {}
+
+    def remove(key):
+        item = uploads.pop(key, None)
+        if item:
+            item["expiry"].cancel()
+        return item
+
+    def refresh(key):
+        item = uploads[key]
+        if "expiry" in item:
+            item["expiry"].cancel()
+        item["expiry"] = asyncio.get_running_loop().call_later(120, remove, key)
+
+    @api.api_route("/v1/part", methods=["GET", "PUT", "DELETE"])
+    async def part(request: Request):
+        key = request.headers.get("x-upload")
+        item = uploads.get(key)
+        if not item:
+            raise HTTPException(410)
+        if request.method == "DELETE":
+            remove(key)
+            return Response(status_code=204)
+        index = request.headers.get("x-index", "")
+        if not re.fullmatch("[0-9]{1,3}", index):
+            raise HTTPException(400)
+        index = int(index)
+        if request.method == "GET":
+            return Response(status_code=204 if index in item["parts"] else 404,
+                            headers={"Cache-Control": "no-store"})
+        length = min(PART, item["size"] - index * PART)
+        encoded = request.headers.get("x-part-encoding") == "base64"
+        wire_size = 4 * ((length + 2) // 3) if encoded else length
+        if length <= 0 or request.headers.get("content-length") != str(wire_size):
+            raise HTTPException(413)
+        try:
+            data = await request.body()
+            if encoded:
+                data = base64.b64decode(data, validate=True)
+        except (ClientDisconnect, binascii.Error):
+            raise HTTPException(400)
+        if len(data) != length or uploads.get(key) is not item:
+            raise HTTPException(409)
+        item["parts"][index] = data
+        refresh(key)
+        return Response(status_code=204)
+
+    @api.api_route("/v1", methods=["POST", "GET", "DELETE"])
+    async def analyze(request: Request):
+        # Wait outside the lock so cancellation and other clients remain responsive.
+        token = request.headers.get("x-job", "")
+        if (request.method == "GET" and request.headers.get("x-wait") == "20"
+                and re.fullmatch("[a-f0-9]{64}", token)):
+            entry = await store.get.aio(("job", hashlib.sha256(token.encode()).digest()))
+            if entry and len(entry) == 2 and entry[1] > time.time():
+                try:
+                    if request.headers.get("x-progress") == "1":
+                        progress = modal.Queue.from_name("freetune-progress-v1", create_if_missing=True)
+                        amount = await progress.get.aio(
+                            partition=hashlib.sha256(token.encode()).hexdigest(), timeout=20)
+                        if isinstance(amount, int) and 0 < amount < 100:
+                            return Response(status_code=202, headers={
+                                "X-Progress": str(amount), "Cache-Control": "no-store"})
+                        if amount == 100:
+                            await modal.FunctionCall.from_id(entry[0]).get.aio(timeout=3)
+                    else:
+                        await modal.FunctionCall.from_id(entry[0]).get.aio(timeout=20)
+                except TimeoutError:
+                    return Response(status_code=202, headers={"Cache-Control": "no-store"})
+                except Exception:
+                    # Recheck the current job state under the lock.
+                    pass
+        async with admission:
+            return await handle(request)
+
+    async def handle(request):
+        token = request.headers.get("x-job")
+        if token:
+            if not re.fullmatch("[a-f0-9]{64}", token) or request.method == "POST":
+                raise HTTPException(400)
+            key = ("job", hashlib.sha256(token.encode()).digest())
+            entry = await store.get.aio(key)
+            if not entry or entry[1] < time.time():
+                raise HTTPException(404)
+            async def release():
+                await store.pop.aio(key, None)
+                await store.pop.aio(("catalog", key[1]), None)
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
+                    await store.pop.aio("busy", None)
+
+            scores = modal.Queue.from_name("freetune-scores-v1")
+            if len(entry) == 3:
+                result = entry[2]
+                if request.method == "DELETE":
+                    await scores.get.aio(partition=result, block=False)
+                    await release()
+                    return Response(status_code=204)
+            else:
+                call = modal.FunctionCall.from_id(entry[0])
+            if request.method == "DELETE":
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
+                    await call.cancel.aio(terminate_containers=True)
+                await release()
+                return Response(status_code=204)
+            try:
+                if len(entry) == 2:
+                    result = await call.get.aio(timeout=0)
+            except TimeoutError:
+                return Response(status_code=202)
+            except Exception as exc:
+                print("Job failed:", type(exc).__name__, flush=True)
+                await release()
+                raise HTTPException(502)
+            if not result:
+                await release()
+                raise HTTPException(422)
+            if len(entry) == 2:
+                await store.put.aio(key, (*entry, result))
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
+                    await store.pop.aio("busy", None)
+            data = await scores.get.aio(partition=result, block=False)
+            if not data:
+                raise HTTPException(410)
+            # A mobile client or proxy can replay a GET after the response was lost.
+            # Keep the compressed score available until acknowledgement or expiry.
+            await scores.put.aio(data, partition=result, block=False,
+                                 partition_ttl=max(1, int(entry[1] - time.time())))
+            catalog_job = await store.get.aio(("catalog", key[1]))
+            if catalog_job:
+                score = json.loads(gzip.decompress(data))
+                return await publish(request, *catalog_job, score, "miss")
+            return score_response(request, data)
+
+        device = request.headers.get("x-install", "")
+        if not re.fullmatch("[a-f0-9]{32}", device) or request.method == "DELETE":
+            raise HTTPException(400)
+        await available(device)
+        if request.method == "GET":
+            if "x-size" in request.headers:
+                size = request.headers["x-size"]
+                digest = request.headers.get("x-sha256", "")
+                if not re.fullmatch("[0-9]{1,9}", size) or not 4096 <= int(size) <= MAX_BYTES:
+                    raise HTTPException(413)
+                if not re.fullmatch("[a-f0-9]{64}", digest):
+                    raise HTTPException(400)
+                if len(uploads) >= 6 or sum(u["size"] for u in uploads.values()) + int(size) > 2 * MAX_BYTES:
+                    raise HTTPException(503)
+                key = secrets.token_hex(32)
+                uploads[key] = dict(size=int(size), digest=digest, device=device, parts={})
+                refresh(key)
+                return JSONResponse({"maxBytes": MAX_BYTES, "upload": key, "partBytes": PART},
+                                    headers={"Cache-Control": "no-store"})
+            return JSONResponse({"maxBytes": MAX_BYTES}, headers={"Cache-Control": "no-store"})
+        if "x-upload" in request.headers:
+            key = request.headers["x-upload"]
+            item = uploads.get(key)
+            if not item or item["device"] != device:
+                raise HTTPException(410)
+            count = (item["size"] + PART - 1) // PART
+            if len(item["parts"]) != count:
+                raise HTTPException(409)
+            remove(key)
+            audio = b"".join(item["parts"][i] for i in range(count))
+            item["parts"].clear()
+            if hashlib.sha256(audio).hexdigest() != item["digest"]:
+                raise HTTPException(422)
+        else:
+            length = request.headers.get("content-length")
+            if not length or not length.isdigit() or int(length) > MAX_BYTES + 4096:
+                raise HTTPException(413)
+            async with request.form(max_files=1, max_fields=0) as form:
+                file = form.get("audio")
+                if not file or not 4096 <= file.size <= MAX_BYTES:
+                    raise HTTPException(422)
+                audio = await file.read()
+        if not (audio.startswith((b"ID3", b"RIFF", b"fLaC", b"OggS", b"caff"))
+                or audio[4:8] in (b"ftyp", b"moov", b"mdat") or
+                (audio[0] == 255 and audio[1] >= 224)):
+            raise HTTPException(415)
+        return await submit(request, device, audio)
+
+    async def submit(request, device, audio, catalog_job=None):
+        if await request.is_disconnected():
+            raise HTTPException(400)
+        await quota(store, device, reserve=True)
+        token = secrets.token_hex(32)
+        key = ("job", hashlib.sha256(token.encode()).digest())
+        call = await worker.spawn.aio(audio, key[1].hex())
+        try:
+            entry = (call.object_id, time.time() + JOB_SECONDS)
+            if catalog_job:
+                await store.put.aio(("catalog", key[1]), catalog_job)
+            await store.put.aio(key, entry)
+            await store.put.aio("busy", (call.object_id, time.time() + BUSY_SECONDS))
+        except Exception:
+            await call.cancel.aio(terminate_containers=True)
+            raise
+        body = {"job": token}
+        if catalog_job:
+            body["hash"] = catalog_job[0]
+        return JSONResponse(body, status_code=202, headers={"Cache-Control": "no-store"})
+
+    return api

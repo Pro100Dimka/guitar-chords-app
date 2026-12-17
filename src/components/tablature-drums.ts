@@ -1,4 +1,4 @@
-/** Lane order in the score runs from the bottom of the staff to the top. */
+/** Stable instrument IDs. The last two instruments share the top editor row. */
 export const TAB_DRUMS = [
   {
     sample: "kick",
@@ -37,18 +37,32 @@ export const TAB_DRUMS = [
     label: "TabDrumOpenHat",
     short: "OH",
     midi: 46,
-    step: "A",
+    step: "G",
     octave: 5
   },
   {
     sample: "cymbal",
     label: "TabDrumCymbal",
-    short: "CY",
+    short: "C/R",
     midi: 49,
-    step: "B",
+    step: "G",
+    octave: 5
+  },
+  {
+    sample: "ride",
+    label: "TabDrumRide",
+    short: "RD",
+    midi: 51,
+    step: "F",
     octave: 5
   }
 ] as const;
+
+export const drumPosition = (lane: number) =>
+  lane === 6 ? { string: 5, fret: 1 } : { string: lane, fret: 0 };
+
+export const drumLane = (string: number, fret: number) =>
+  string === 5 && fret === 1 ? 6 : string;
 
 export const drumScoreKey = (lane: number) =>
   `score:drum:${TAB_DRUMS[lane].sample}`;

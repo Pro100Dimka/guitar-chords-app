@@ -15,6 +15,7 @@ import {
 import {
   prepareYamahaGrooveWave,
   yamahaGrooveWave,
+  yamahaHitWave,
   yamahaPattern
 } from "../src/components/yamaha-groove";
 import { metronomeBeatMs } from "../src/components/metronome-settings";
@@ -39,6 +40,16 @@ jest.mock("../src/components/performance-audio", () => ({
     stopGuitarString: jest.fn()
   }
 }));
+
+test("ride has a distinct stereo sample with a sustained tail", () => {
+  const ride = yamahaHitWave("ride");
+  expect(ride).not.toBe(yamahaHitWave("cymbal"));
+  const data = toByteArray(ride);
+  const wav = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  expect(wav.getUint16(22, true)).toBe(2);
+  expect(wav.getUint32(40, true)).toBe(data.length - 44);
+  expect(data.slice(44 + wav.getUint32(28, true) / 5).some(Boolean)).toBe(true);
+});
 
 test("Yamaha groove mixes one continuous loop and updates gain without restarting", () => {
   jest.useFakeTimers();
