@@ -6,8 +6,8 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml, playback_tempos
-from vocal_score import (RATE, attach, check_register, melody, quantize, refine,
-                         rhythmic_bounds, syllable_edges)
+from vocal_score import (RATE, articulated_runs, attach, check_register, melody,
+                         quantize, refine, rhythmic_bounds, syllable_edges)
 
 
 def score():
@@ -27,6 +27,27 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_repeat_requires_a_break_in_voicing(self):
+        probabilities = np.zeros((50, 3))
+        probabilities[:, 2] = .9
+        probabilities[20, 0] = .8
+        probabilities[14, 1] = .8
+        sustained = [(0, 90, 60)]
+        self.assertEqual(articulated_runs(sustained, probabilities), sustained)
+        probabilities[15:20, 2] = .1
+        self.assertEqual(articulated_runs(sustained, probabilities),
+                         [(0, 30, 60), (40, 90, 60)])
+
+    def test_low_phrase_needs_dominant_upper_fundamental(self):
+        path = np.full(600, 60)
+        path[160:440] = 48
+        scores = np.full((600, 49), .6)
+        phase = 2*np.pi*440*2**((48-69)/12)*np.arange(6*RATE)/RATE
+        for lower, expected in [(.03, 60), (.25, 48)]:
+            runs = [(250, 350, 48)]
+            check_register(np.sin(2*phase)+lower*np.sin(phase), path, scores, runs)
+            self.assertEqual(runs[0][2], expected)
+
     def test_octave_needs_spectral_and_register_evidence(self):
         for key in (45, 52, 57):
             t = np.arange(RATE)/RATE

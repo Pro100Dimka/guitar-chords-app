@@ -431,14 +431,21 @@ def check_register(audio, path, scores, runs):
     padded = np.pad(audio, 640)
     hz = np.fft.rfftfreq(4096, 1/RATE)
     window = np.hanning(1280)
+    sung = path[path > 0]
+    if not len(sung):
+        return
+    register = np.median(sung)
     for i, (a, b, key) in enumerate(runs):
         if key+12 > HIGH or b-a < 8:
             continue
         context = np.r_[path[max(0, a-80):a], path[b:b+80]]
         voiced = context[context > 0]
-        if len(voiced) < 20 or abs(np.median(voiced)-key-12) > 3:
+        local = len(voiced) >= 20 and abs(np.median(voiced)-key-12) <= 3
+        # A doubled vocal can fool the tracker for a whole phrase. Only
+        # consider the other register if it fits the rest of the song.
+        if not local and abs(register-key-12) > 3:
             continue
-        if np.median(scores[a:b, key+12-LOW]) < .5:
+        if np.median(scores[a:b, key+12-LOW]) < (.5 if local else .35):
             continue
         # Odd harmonics are absent from a tone an octave higher. Do not
         # promote a real low vowel solely because its second harmonic is loud.
@@ -452,8 +459,45 @@ def check_register(audio, path, scores, runs):
             partials.append(spectrum[:, abs(hz-f0*harmonic) < width].max(axis=1))
         odd = np.max(partials[::2], axis=0)
         even = np.max(partials[1::2], axis=0)
-        if np.mean(odd*1.6 < even) >= .65:
+        # Without local support, insist on the candidate fundamental
+        # itself dominating the lower voice, not just a higher overtone.
+        supported = odd*1.6 < even
+        if not local:
+            supported = (odd*3 < partials[1]) & (partials[0]*10 < partials[1])
+        if np.mean(supported) >= .65:
             runs[i] = (a, b, key+12)
+
+
+def articulated_runs(runs, probabilities):
+    """Recover vowel releases and repeated syllables hidden by continuous pitch."""
+    attacks = np.array(boundary_peaks(probabilities[:, 0], .35), dtype=int)
+    releases = np.array(boundary_peaks(probabilities[:, 1], .35), dtype=int)
+    activity = np.repeat(probabilities[:, 2], 2)
+    result = []
+    for a, b, key in runs:
+        start = a
+        # Require both a new attack and an actual break in voicing. A
+        # pitch bend or a dip in the level alone must not retrigger a note.
+        for attack in attacks[(attacks >= a+12) & (attacks <= b-10)]:
+            if attack-start < 12 or activity[attack:attack+10].mean() < .5:
+                continue
+            gap = activity[max(start+6, attack-14):attack]
+            if np.count_nonzero(gap < .35) < 4 or activity[start:attack].max() < .7:
+                continue
+            result.append((start, attack, key))
+            start = attack
+        result.append((start, b, key))
+
+    for i, (a, b, key) in enumerate(result):
+        # Offset peaks are centred just before the end of the vowel.
+        candidates = releases[(releases >= max(a+6, b-24)) & (releases <= b-7)]
+        for release in candidates[::-1]:
+            end = release+2
+            if (activity[release-6:release].mean() > .55
+                    and activity[end:b].mean() < .35):
+                result[i] = (a, end, key)
+                break
+    return result
 
 
 def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
@@ -515,6 +559,8 @@ def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
     runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks)
     if audio is not None:
         check_register(audio, path, scores, runs)
+    if probabilities is not None:
+        runs = articulated_runs(runs, probabilities)
     bounds = [(a*HOP/RATE, b*HOP/RATE) for a, b, _ in runs]
     quantized = rhythmic_bounds(bounds, seconds, ticks, probabilities)
     reference = max(.002, np.percentile(levels, 95))
