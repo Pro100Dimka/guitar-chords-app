@@ -1,10 +1,12 @@
 """Quota and job tests with no Modal account or GPU."""
 import gzip
+import base64
+import hashlib
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
-from gateway import create_api, PER_INSTALL, TOTAL
+from gateway import create_api, PER_INSTALL, TOTAL, PART
 
 
 class GatewayTest(unittest.TestCase):
@@ -58,11 +60,55 @@ class GatewayTest(unittest.TestCase):
         self.assertFalse(self.store)
         self.worker.spawn.aio.assert_not_awaited()
 
-    def test_result_is_private_and_single_use(self):
+    def test_parts(self):
+        audio = b"ID3" + bytes(PART)
+        headers = {"X-Install": "a"*32, "X-Size": str(len(audio)),
+                   "X-SHA256": hashlib.sha256(audio).hexdigest()}
+        with self.client as c:
+            def begin():
+                return {"X-Install": headers["X-Install"],
+                        "X-Upload": c.get("/v1", headers=headers).json()["upload"]}
+
+            def put(n, data):
+                return c.put("/v1/part", headers={**h, "X-Index": str(n)}, content=data).status_code
+
+            h = begin()
+            self.assertEqual(put(1, b"bad"), 204)
+            self.assertEqual(put(0, audio[:PART]), 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 422)
+            h = begin()
+            self.assertEqual(c.delete("/v1/part", headers=h).status_code, 204)
+            self.assertEqual(put(1, b"bad"), 410)
+            h = begin()
+            self.assertEqual(put(2, b"x"), 413)
+            self.assertEqual(put(1, audio[PART:]), 204)
+            self.assertEqual(c.get("/v1/part", headers={**h, "X-Index": "1"}).status_code, 204)
+            self.assertEqual(c.get("/v1/part", headers={**h, "X-Index": "0"}).status_code, 404)
+            self.assertEqual(put(1, audio[PART:]), 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 409)
+            self.worker.spawn.aio.assert_not_awaited()
+            encoded = {**h, "X-Index": "0", "X-Part-Encoding": "base64"}
+            data = base64.b64encode(audio[:PART])
+            self.assertEqual(c.put("/v1/part", headers=encoded, content=b"!"*len(data)).status_code, 400)
+            self.assertEqual(c.put("/v1/part", headers=encoded, content=data).status_code, 204)
+            self.assertEqual(c.post("/v1", headers=h).status_code, 202)
+            self.worker.spawn.aio.assert_awaited_once_with(audio, ANY)
+
+    def test_result_is_private_and_retrievable_until_ack(self):
         auth = {"X-Job": self.submit().json()["job"]}
+        with patch("gateway.modal.Queue.from_name") as progress:
+            progress.return_value.get.aio = AsyncMock(return_value=70)
+            step = self.client.get("/v1", headers={**auth, "X-Wait":"20", "X-Progress":"1"})
+            self.assertEqual(step.status_code, 202)
+            self.assertEqual(step.headers["X-Progress"], "70")
         self.assertEqual(self.client.get("/v1", headers={"X-Job":"0"*64}).status_code, 404)
-        self.assertEqual(self.client.get("/v1", headers=auth).status_code, 202)
+        self.assertEqual(self.client.get("/v1", headers={**auth,"X-Wait":"20"}).status_code, 202)
+        self.call.get.aio.assert_awaited_once_with(timeout=20)
         with patch("gateway.modal.Queue.from_name") as queue:
             queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(b'{"tempo":67}'))
+            queue.return_value.put.aio = AsyncMock()
             self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
+            self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            self.call.cancel.aio.assert_not_awaited()
         self.assertEqual(self.client.get("/v1", headers=auth).status_code, 404)

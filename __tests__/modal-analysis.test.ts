@@ -1,5 +1,10 @@
 import { FileSystem } from "react-native-file-access";
-import { Alert, NativeModules, Platform } from "react-native";
+import {
+  Alert,
+  DeviceEventEmitter,
+  NativeModules,
+  Platform
+} from "react-native";
 import {
   clearCloudResults,
   modalAnalysis
@@ -11,11 +16,16 @@ import {
 import { usePreferences } from "../src/components/preferences";
 
 jest.mock("react-native-file-access", () => ({
-  FileSystem: { stat: jest.fn(), hash: jest.fn() }
+  FileSystem: {
+    fetchManaged: jest.fn(),
+    readFileChunk: jest.fn(),
+    stat: jest.fn(),
+    hash: jest.fn()
+  }
 }));
 
 const originalFetch = global.fetch;
-const originalXHR = global.XMLHttpRequest;
+
 const send = jest.fn();
 const job = "1".repeat(64);
 const uri = "file:///song.mp3";
@@ -48,25 +58,29 @@ const score = {
 beforeEach(() => {
   jest.useFakeTimers();
   clearCloudResults();
-  send.mockReset();
+  send.mockReset().mockResolvedValue(response(204));
   request
     .mockReset()
-    .mockResolvedValueOnce(response(200, { maxBytes: 10000000 }));
-  global.fetch = request;
-  global.XMLHttpRequest = class {
-    upload = {};
-    open() {}
-    setRequestHeader() {}
-    status = 202;
-    responseText = JSON.stringify({ job });
-    onload = jest.fn();
-    onloadend = jest.fn();
-    send(body: FormData) {
-      send(body);
-      this.onload();
-      this.onloadend();
-    }
-  } as unknown as typeof XMLHttpRequest;
+    .mockResolvedValue(response(204))
+    .mockResolvedValueOnce(
+      response(200, {
+        maxBytes: 10000000,
+        upload: "e".repeat(64),
+        partBytes: 65536
+      })
+    );
+  (FileSystem.readFileChunk as jest.Mock).mockImplementation(
+    async (_uri, _offset, length) => Buffer.alloc(length).toString("base64")
+  );
+  (FileSystem.fetchManaged as jest.Mock).mockImplementation(
+    (_url, options) => ({ result: send(options), cancel: jest.fn() })
+  );
+  global.fetch = jest.fn((url, options) => {
+    if (options?.method === "PUT") return send(options);
+    if (options?.method === "POST")
+      return Promise.resolve(response(202, { job }));
+    return request(url, options);
+  }) as typeof fetch;
   usePreferences.setState({
     modalAnalysis: "cloud",
     modalInstall: "a".repeat(32)
@@ -86,11 +100,31 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
+  delete NativeModules.ModalUpload;
   global.fetch = originalFetch;
-  global.XMLHttpRequest = originalXHR;
+
   jest.restoreAllMocks();
   jest.useRealTimers();
   clearCloudResults();
+});
+
+test("Android sends binary parts using the platform transport", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  NativeModules.ModalUpload = {
+    send: jest.fn().mockResolvedValue(204),
+    cancel: jest.fn()
+  };
+  request.mockResolvedValueOnce(response(200, score));
+  const task = analyze(uri);
+  await jest.advanceTimersByTimeAsync(2200);
+  await task;
+  expect(NativeModules.ModalUpload.send).toHaveBeenCalledWith(
+    expect.any(String),
+    "e".repeat(64),
+    0,
+    expect.any(String)
+  );
+  expect(send).not.toHaveBeenCalled();
 });
 
 function analyze(source: string, phase = jest.fn()) {
@@ -103,8 +137,9 @@ test.each(["ios", "android"] as const)(
   "receives a mobile score and reuses it on %s",
   async (platform) => {
     jest.replaceProperty(Platform, "OS", platform);
+    const progress = jest.spyOn(DeviceEventEmitter, "emit");
     request
-      .mockResolvedValueOnce(response(202))
+      .mockResolvedValueOnce({ ...response(202), headers: { get: () => "70" } })
       .mockResolvedValueOnce(response(200, score));
     const source = platform === "ios" ? uri : "content://audio/23";
     const phase = jest.fn();
@@ -114,6 +149,11 @@ test.each(["ios", "android"] as const)(
     expect(phase).toHaveBeenCalledWith("cloud");
     expect((await analyze(source)).duration).toBe(4);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(
+      progress.mock.calls
+        .filter(([name]) => name === "FreeTuneCloudProgress")
+        .map(([, value]) => value)
+    ).toEqual([70, 100]);
     expect(local).not.toHaveBeenCalled();
   }
 );
@@ -163,4 +203,46 @@ test("no network on a local-only installation", async () => {
   usePreferences.setState({ modalAnalysis: "device" });
   await modalAnalysis(uri, new AbortController().signal, jest.fn(), () => true);
   expect(request).not.toHaveBeenCalled();
+});
+
+test("confirm an ambiguous native PUT and retry only a lost result", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  NativeModules.ModalUpload = {
+    send: jest.fn().mockResolvedValue(NaN),
+    cancel: jest.fn()
+  };
+  request
+    .mockResolvedValueOnce(response(204))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(response(200, score));
+  const task = analyze(uri);
+  await jest.advanceTimersByTimeAsync(4500);
+  expect((await task).duration).toBe(4);
+  expect(NativeModules.ModalUpload.send).toHaveBeenCalledTimes(1);
+  expect(
+    request.mock.calls.filter(([, opt]) => opt.headers["X-Wait"] === "20")
+  ).toHaveLength(2);
+  expect(request.mock.calls.at(-1)?.[1].method).toBe("DELETE");
+});
+
+test("progress counts only acknowledged parts, including after a retry", async () => {
+  (FileSystem.stat as jest.Mock).mockResolvedValue({ size: 131072 });
+  const progress = jest.spyOn(DeviceEventEmitter, "emit");
+  send.mockResolvedValueOnce(response(503));
+  request.mockResolvedValueOnce(response(200, score));
+  const phase = jest.fn();
+  const task = analyze(uri, phase);
+  await jest.advanceTimersByTimeAsync(2200);
+  await task;
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(
+    progress.mock.calls
+      .filter(([name]) => name === "FreeTuneUploadProgress")
+      .map(([, value]) => value)
+  ).toEqual([50, 100]);
+  expect(phase.mock.calls.map(([value]) => value)).toEqual([
+    "uploading",
+    "verifying",
+    "cloud"
+  ]);
 });

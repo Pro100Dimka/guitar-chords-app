@@ -44,19 +44,13 @@ def example(audio, labels, key):
     return y, notes
 
 
-def train(directory, weights, output, steps, seconds):
+def load_riley(weights):
     import torch
     from gtp.stage1.model.kong import Regress_onset_offset_frame_velocity_CRNN
-    from gtp.stage1.model.losses import regress_onset_offset_frame_velocity_bce
-    from gtp.stage1.data import TargetProcessor
 
     with weights.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != FL_SHA:
             raise ValueError('Unexpected Riley checkpoint')
-    if output.exists() or steps < 1 or seconds <= 0:
-        raise ValueError('Expected unused output and positive limits')
-    rng = random.Random(17)
-    torch.manual_seed(17)
     model = Regress_onset_offset_frame_velocity_CRNN(100, 88)
     # The SHA-pinned checkpoint also contains the NumPy sampler state.
     with torch.serialization.safe_globals([
@@ -66,8 +60,27 @@ def train(directory, weights, output, steps, seconds):
     ]):
         state = torch.load(weights, map_location='cpu', weights_only=True)
     model.load_state_dict(state['model'])
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model.to(device).train()
+    return model
+
+
+def train(directory, weights, output, steps, seconds, full=False):
+    import torch
+    from gtp.stage1.model.losses import regress_onset_offset_frame_velocity_bce
+    from gtp.stage1.data import TargetProcessor
+
+    if output.exists() or steps < 1 or seconds <= 0:
+        raise ValueError('Expected unused output and positive limits')
+    rng = random.Random(17)
+    torch.manual_seed(17)
+    model = load_riley(weights)
+    device = 'cuda' if full and torch.cuda.is_available() else 'cpu'
+    model.to(device).train(full)
+    batch_size = 4 if full else 1
+    if not full:
+        # Preserve batch-norm statistics and disable dropout for the small pilot.
+        for name, param in model.named_parameters():
+            param.requires_grad_(name.startswith(('reg_onset_gru.', 'reg_onset_fc.',
+                                                  'frame_gru.', 'frame_fc.')))
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-5)
     target = TargetProcessor()
     deadline = time.monotonic()+seconds
@@ -77,8 +90,8 @@ def train(directory, weights, output, steps, seconds):
         rng.shuffle(keys)
         for step in range(1, steps+1):
             xs, ys = [], []
-            for j in range(4):
-                key = keys[((step-1)*4+j) % len(keys)]
+            for j in range(batch_size):
+                key = keys[((step-1)*batch_size+j) % len(keys)]
                 y, notes = example(audio, labels, key)
                 i = rng.randrange(max(1, len(y)-160000+1))
                 xs.append(np.pad(y[i:i+160000], (0, max(0, 160000-len(y)))))
@@ -103,6 +116,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('directory', 'weights', 'output'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--steps', type=int, default=200)
-    parser.add_argument('--seconds', type=int, default=650)
+    parser.add_argument('--steps', type=int, default=25)
+    parser.add_argument('--seconds', type=int, default=175)
+    parser.add_argument('--full', action='store_true',
+                        help='Update the entire model with batches of four (requires more memory)')
     train(**vars(parser.parse_args()))

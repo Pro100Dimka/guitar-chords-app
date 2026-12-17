@@ -10,6 +10,7 @@ import numpy as np
 from chord_spectrum import review_grips
 from joint_guitar import joint_review
 from string_sweep import revise
+from stem_gtp import adapt_stem, pair_events
 import fretboard
 import score
 
@@ -43,7 +44,8 @@ def trace_score(data, strums, gaps, confirmation=None):
         events = review_grips(data['guitars'][index], frames, strums[index], gaps[index], events)
         take('spectrum', events)
         if confirmation is not None:
-            events = confirm_attacks(events, confirmation[index])
+            events = adapt_stem(events, frames, strums[index], gaps[index], confirmation[index])
+            take('adapted', events)
         return events
 
     distinct = score.distinct_attacks
@@ -84,26 +86,8 @@ def trace_score(data, strums, gaps, confirmation=None):
 
 def confirm_attacks(events, predictions):
     """Let an independent model protect one matching attack from the octave penalty."""
-    from collections import defaultdict
-    from scipy.optimize import linear_sum_assignment
-
-    candidates, onsets = defaultdict(list), defaultdict(list)
-    for i, note in enumerate(events):
-        candidates[note['midi']].append(i)
-    for t, pitch, *_ in predictions:
-        onsets[pitch].append(t)
-    reviewed = list(events)
-    for pitch, indices in candidates.items():
-        if pitch not in onsets:
-            continue
-        ts = np.array([events[i]['start'] for i in indices])
-        distance = abs(ts[:, None]-onsets[pitch])
-        rows, cols = linear_sum_assignment(np.where(distance <= .05, distance, 1e5))
-        for row, col in zip(rows, cols):
-            if distance[row, col] <= .05:
-                i = indices[row]
-                reviewed[i] = dict(events[i], innerOctave=True)
-    return reviewed
+    pairs = pair_events(events, predictions)
+    return [dict(n, innerOctave=True) if i in pairs else n for i, n in enumerate(events)]
 
 
 if __name__ == '__main__':

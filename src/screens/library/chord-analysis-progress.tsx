@@ -12,6 +12,7 @@ import palette from "../../theme/palette";
 import MicrophoneStream from "../tuner/MicrophoneStream";
 import { Action } from "../song/tools";
 
+import { modalCopy } from "../../components/modal-consent";
 import type { CloudPhase } from "../../components/modal-analysis";
 
 export type AnalysisPhase =
@@ -51,6 +52,18 @@ export function ChordAnalysisProgress({
   const { t } = useTranslation();
   const owner = useId();
   const [sent, setSent] = useState(0);
+  const [processed, setProcessed] = useState(0);
+  useEffect(() => {
+    if (phase !== "cloud") return;
+    setProcessed(0);
+    const progress = DeviceEventEmitter.addListener(
+      "FreeTuneCloudProgress",
+      (value: number) => {
+        setProcessed((previous) => Math.max(previous, value));
+      }
+    );
+    return () => progress.remove();
+  }, [phase]);
   useEffect(() => {
     if (phase !== "uploading") return;
     setSent(0);
@@ -70,9 +83,11 @@ export function ChordAnalysisProgress({
       ? sent < 100
         ? sent
         : null
-      : phase === "analyzing" && !previewOnPC
-        ? (percent ?? 0)
-        : null;
+      : phase === "cloud"
+        ? processed
+        : phase === "analyzing" && !previewOnPC
+          ? (percent ?? 0)
+          : null;
   const status =
     phase === "selecting"
       ? "LocalChordsPreparingAudio"
@@ -80,16 +95,16 @@ export function ChordAnalysisProgress({
         ? "LocalChordsTranscribing"
         : "LocalChordsFindingChords";
 
+  const caption =
+    phase === "uploading" || phase === "verifying"
+      ? modalCopy()[phase] + " · Modal"
+      : phase === "cloud"
+        ? t(status) + " · Modal"
+        : t(status);
   return (
     <View style={s.progress} accessibilityLiveRegion="polite">
       <View style={s.statusRow}>
-        <Text style={s.status}>
-          {phase === "uploading"
-            ? t("LocalChordsPreparingAudio") + " · Modal"
-            : phase === "cloud"
-              ? t(status) + " · Modal"
-              : t(status)}
-        </Text>
+        <Text style={s.status}>{caption}</Text>
         {measured !== null ? (
           <Text style={s.percent}>{measured}%</Text>
         ) : (
@@ -99,7 +114,7 @@ export function ChordAnalysisProgress({
       {measured !== null && (
         <View
           accessibilityRole="progressbar"
-          accessibilityLabel={t(status)}
+          accessibilityLabel={caption}
           accessibilityValue={{ min: 0, max: 100, now: measured }}
           style={s.stage}
         >

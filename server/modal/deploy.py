@@ -1,6 +1,7 @@
 """Deploy from a fixed Git revision. Run with the Modal SDK from the project root."""
 from pathlib import Path
 import hashlib
+import os
 import subprocess
 import tempfile
 
@@ -15,7 +16,9 @@ APP = modal.App("freetune-analysis")
 def gpu_image(snapshot):
     stems = snapshot / "scripts/stems"
     crate = "android/song-fingerprint/"
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
+                                        os.getenv("FREETUNE_ENGINE_REV", "HEAD") + "^{commit}"],
+                                       cwd=ROOT, text=True).strip()
     print("Engine revision", revision)
     sources = ["scripts/stems/" + name for name in (
         "separate.py core.rs guitars.rs fast_graph.py cleanup.py polish.py reflections.py "
@@ -56,25 +59,57 @@ def gpu_image(snapshot):
             .add_local_file(HERE/"runner.py", "/opt/ft/runner.py"))
 
 
-def process_song(audio: bytes):
+def process_song(audio: bytes, progress_key: str = ""):
     import gzip
     import os
     import site
     import subprocess
     import sys
     import tempfile
+    import threading
     from pathlib import Path
 
     env = os.environ.copy()
     libs = [str(f) for p in site.getsitepackages() for f in Path(p).glob("nvidia/*/lib")]
     env.update(LD_LIBRARY_PATH=":".join(libs + [env.get("LD_LIBRARY_PATH", "")]),
                RAYON_NUM_THREADS="8", OPENBLAS_NUM_THREADS="1")
+    def report(percent):
+        if progress_key:
+            try:
+                modal.Queue.from_name("freetune-progress-v1", create_if_missing=True).put(
+                    percent, partition=progress_key, partition_ttl=180, block=False)
+            except Exception:
+                pass  # Reporting must never fail the analysis.
+
     with tempfile.TemporaryDirectory() as d:
         Path(d, "input").write_bytes(audio)
         try:
-            subprocess.run([sys.executable, "/opt/ft/runner.py"], cwd=d, env=env,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           check=True, timeout=117)
+            with subprocess.Popen([sys.executable, "-u", "/opt/ft/runner.py"], cwd=d, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  encoding="utf-8", errors="replace") as child:
+                watchdog = threading.Timer(117, child.kill)
+                watchdog.start()
+                try:
+                    last = 0
+                    for event in child.stdout:
+                        event = event.strip()
+                        # Weight the actual separation windows and the subsequent
+                        # guitar/score milestones, never elapsed time.
+                        if event.endswith("%") and event[:-1].isdigit():
+                            value = min(70, int(event[:-1]) * 70 // 100)
+                        elif event.startswith("Гитарные партии:"):
+                            value = 80
+                        elif event.startswith("Ритм и гитарные партии"):
+                            value = 90
+                        else:
+                            continue
+                        if value >= last + 8:
+                            report(value)
+                            last = value
+                    if child.wait() != 0:
+                        return None
+                finally:
+                    watchdog.cancel()
             # Spawned calls have an 8 KiB inline limit. Pass only a receipt
             # through the call and expire unclaimed scores after three minutes.
             import secrets
@@ -85,6 +120,8 @@ def process_song(audio: bytes):
             return receipt
         except (subprocess.SubprocessError, OSError):
             return None
+        finally:
+            report(100)
 
 
 def deploy(snapshot):
@@ -96,7 +133,8 @@ def deploy(snapshot):
              .add_local_file(HERE/"gateway.py", "/root/gateway.py"))
 
     @APP.function(image=image, cpu=(0.125, 0.5), memory=(512, 1536), max_containers=1,
-                  scaledown_window=8, timeout=290, serialized=True)
+                  scaledown_window=45, timeout=290, serialized=True)
+    @modal.concurrent(max_inputs=8)
     @modal.asgi_app(label="freetune-analysis")
     def api():
         from gateway import create_api

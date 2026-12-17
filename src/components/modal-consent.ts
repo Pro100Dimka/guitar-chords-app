@@ -4,6 +4,8 @@ import { usePreferences } from "./preferences";
 
 const copy = {
   en: {
+    uploading: "Uploading song",
+    verifying: "Checking upload",
     title: "Cloud chord analysis",
     summary:
       "Modal (USA) can analyze full songs for chords and tabs, including songs found by microphone. Groq (USA) can transcribe selected songs.",
@@ -19,6 +21,8 @@ const copy = {
     reset: "Change cloud analysis"
   },
   ru: {
+    uploading: "Отправка песни",
+    verifying: "Проверка файла",
     title: "Облачный анализ аккордов",
     summary:
       "В Modal (США) отправляются полные песни для аккордов и табов, включая найденные с микрофона. В Groq (США) можно отправить выбранную песню для текста.",
@@ -34,6 +38,8 @@ const copy = {
     reset: "Изменить способ анализа"
   },
   ua: {
+    uploading: "Надсилання пісні",
+    verifying: "Перевірка файлу",
     title: "Хмарний аналіз акордів",
     summary:
       "До Modal (США) надсилаються повні пісні для акордів і табів, зокрема знайдені через мікрофон. До Groq (США) можна надіслати вибрану пісню для тексту.",

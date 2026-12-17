@@ -1,10 +1,17 @@
 import unittest
+import numpy as np
 
 from gtp_pilot import split
+from gtp_predict import deframe
 from trace_guitar_stages import confirm_attacks
 
 
 class PilotTests(unittest.TestCase):
+    def test_overlap_keeps_both_edges_without_repeating_frames(self):
+        windows = [np.arange(1001)+i*500 for i in range(3)]
+        np.testing.assert_array_equal(deframe(windows, 319999), np.arange(1999))
+        np.testing.assert_array_equal(deframe(windows[:1], 16000), np.arange(100))
+
     def test_split(self):
         names = [f'{i:02d}_{j}.jams' for i in range(6) for j in range(60)]
         train, test = split(names)

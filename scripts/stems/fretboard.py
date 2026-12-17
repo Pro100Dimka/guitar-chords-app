@@ -1987,13 +1987,14 @@ def solve(events, frames, setup):
                                    for n in batch))
             penalty = .26 if independent else .36
             confidence = event["strength"]
-            if harmonic and not (event.get("innerOctave") or event.get("independentPartials")):
+            if harmonic and not (event.get("innerOctave") or event.get("independentPartials")
+                                 or event.get("pitchSupport")):
                 confidence -= penalty
             if (event["gain"] < 1.1 and event["rise"] < .28 and
                     not event.get("recovered") and not event.get("partialAttack") and
                     not event.get("phaseReset") and not event.get("strokeRepeat")):
                 confidence -= .30
-            supported = event.get("independentPartials") or (
+            supported = event.get("pitchSupport") or event.get("independentPartials") or (
                 event["rise"] >= .35 and event["onset"] >= .6 and not harmonic)
             placements = [(-1, -1)]+event["positions"]
             for score, held, anchor, last, history, assigned, mask in beam:
