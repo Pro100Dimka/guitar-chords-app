@@ -1,3 +1,4 @@
+import { yamahaHitWave } from "../src/components/yamaha-groove";
 import { toByteArray } from "base64-js";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { sustainWave } from "../src/components/guitar-sustain";
@@ -510,4 +511,27 @@ test("a cold touch prepares before other strings and releases background work af
     prepared.mockReset().mockResolvedValue(true);
     jest.useRealTimers();
   }
+});
+
+test("mix levels scale actual PCM without changing sample duration or default cache", async () => {
+  const peak = (wave: string) => {
+    const bytes = toByteArray(wave);
+    const pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let max = 0;
+    for (let offset = 44; offset < bytes.length; offset += 2)
+      max = Math.max(max, Math.abs(pcm.getInt16(offset, true)));
+    return max;
+  };
+  const original = prepareGuitar([48], 440, 1);
+  await warmGuitar([48], 440, new AbortController().signal, 1, undefined, true, false, 50);
+  for (const [full, half] of [
+    [original, preparedGuitarWave("440:48:string1:v50")!],
+    [yamahaHitWave("kick"), yamahaHitWave("kick", 50)]
+  ]) {
+    expect(half.length).toBe(full.length);
+    expect(peak(full)).toBeGreaterThan(100);
+    expect(Math.abs(peak(half) * 2 - peak(full))).toBeLessThanOrEqual(2);
+  }
+  expect(peak(yamahaHitWave("kick", 0))).toBe(0);
+  expect(prepareGuitar([48], 440, 1)).toBe(original);
 });

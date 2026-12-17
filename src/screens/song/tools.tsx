@@ -1,3 +1,4 @@
+import { defaultTabPractice } from "../../components/tablature-practice";
 import {
   barAt,
   barStart,
@@ -943,6 +944,16 @@ export function SongTools({
   );
 }
 
+function useSongMix(
+  { setPractice }: ReturnType<typeof useTablature>,
+  value: SongPreferences
+) {
+  const trackVolumes = value.tabPractice?.trackVolumes;
+  useEffect(() => {
+    setPractice({ ...defaultTabPractice(), trackVolumes });
+  }, [setPractice, trackVolumes]);
+}
+
 function SongTablature({
   value,
   onChange,
@@ -955,6 +966,7 @@ function SongTablature({
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const transport = useTablature(true, () => {}, false);
+  useSongMix(transport, value);
   const previewScroll = useRef<ScrollView>(null);
   const previewOffset = useRef({ bar: -1, x: 0 });
   const { replaceTab, setPlaybackTempo, play } = transport;
@@ -1195,6 +1207,7 @@ export function SongPlayback({
     start: number;
   } | null>(null);
   const transport = useTablature(!!score, () => {}, false);
+  useSongMix(transport, value);
   const {
     replaceTab,
     setPlaybackTempo,

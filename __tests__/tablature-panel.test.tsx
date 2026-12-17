@@ -3886,6 +3886,54 @@ test("the drum keypad toggles independent hits on the same beat", async () => {
   expect(updates.at(-1)?.notes).toEqual([guitar]);
 });
 
+test.each([305, 306, 307, 390])("track menu fits width %i with long part names", async width => {
+  jest.mocked(useWindowDimensions).mockReturnValue({
+    width, height: 640, scale: 1, fontScale: 1
+  });
+  const first = emptyTablature();
+  const trackName = "Extended acoustic guitar part with a very long name";
+  const transport = mockTransport({
+    ...first, tracks: [{ ...first, trackName }, first, first, first]
+  });
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  await press(screen!, "TabChooseTrack");
+  const menu = screen!.root.findByProps({ accessibilityRole: "menu" });
+  expect(StyleSheet.flatten(menu.props.style).width).toBeLessThanOrEqual(width - 12);
+  expect(menu.findAll(node => node.props.children === trackName && node.props.numberOfLines === 1).length).toBeGreaterThan(0);
+  const sliders = menu.findAll(node => node.props.accessibilityRole === "adjustable" && typeof node.type === "string");
+  expect(sliders).toHaveLength(5);
+});
+
+test("track sliders adjust only their part without editing the score", async () => {
+  const first = emptyTablature();
+  const transport = mockTransport({ ...first, tracks: [first] });
+  transport.practice.trackVolumes = [35];
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  await press(screen!, "TabChooseTrack");
+  const slider = screen!.root.findByProps({
+    accessibilityLabel: "MetronomeVolume · guitar 2",
+    accessibilityRole: "adjustable"
+  });
+  expect(slider.props.accessibilityValue.now).toBe(100);
+  await act(async () => {
+    slider.props.onLayout({ nativeEvent: { layout: { width: 112 } } });
+    slider.props.onResponderGrant({ nativeEvent: { locationX: 56 } });
+    slider.props.onResponderMove({ nativeEvent: { locationX: 31 } });
+  });
+  expect(transport.setPractice).not.toHaveBeenCalled();
+  await act(async () => {
+    slider.props.onResponderRelease({ nativeEvent: { locationX: 31 } });
+  });
+  expect(transport.setPractice).toHaveBeenCalledWith({
+    ...transport.practice, trackVolumes: [35, 25]
+  });
+  expect(transport.setTab).not.toHaveBeenCalled();
+});
+
 test("undo closes the keypad when the selected track is removed", async () => {
   const first = emptyTablature();
   const base = mockTransport();

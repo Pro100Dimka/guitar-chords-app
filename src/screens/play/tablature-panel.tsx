@@ -98,6 +98,7 @@ import {
 } from "../../components/tablature-score";
 import { saveTablatureScore } from "../../components/tablature-score-file";
 import { ScoreLibrary } from "./score-library";
+import TrackVolume from "./track-volume";
 import palette from "../../theme/palette";
 import { noteNames } from "../tuner/tunings";
 import notationSymbols from "../../../assets/notation-symbols.json";
@@ -4956,7 +4957,7 @@ export function TablaturePanel({
           styles.trackMenu,
           {
             bottom: footerHeight + 4,
-            width: Math.min(252, (footerWidth || width) - 12)
+            width: Math.min(294, (footerWidth || width) - 12)
           }
         ]}
       >
@@ -5027,81 +5028,105 @@ export function TablaturePanel({
                       selected && styles.selectedTrackRow
                     ]}
                   >
-                    <Pressable
-                      accessibilityRole="menuitem"
-                      accessibilityLabel={trackLabel(index)}
-                      accessibilityState={{ selected }}
-                      onPress={() => selectTrack(index)}
-                      style={({ pressed }) => [
-                        styles.trackMenuChoice,
-                        pressed && styles.actionsMenuPressed
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name={trackIcon(index)}
-                        size={17}
-                        color={palette.glass.accent}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.actionsMenuLabel, styles.trackMenuLabel]}
+                    <View style={styles.trackHeader}>
+                      <Pressable
+                        accessibilityRole="menuitem"
+                        accessibilityLabel={trackLabel(index)}
+                        accessibilityState={{ selected }}
+                        onPress={() => selectTrack(index)}
+                        style={({ pressed }) => [
+                          styles.trackMenuChoice,
+                          pressed && styles.actionsMenuPressed
+                        ]}
                       >
-                        {trackLabel(index)}
-                      </Text>
-                      {selected && (
                         <MaterialCommunityIcons
-                          name="check"
+                          name={trackIcon(index)}
                           size={17}
                           color={palette.glass.accent}
                         />
-                      )}
-                    </Pressable>
-                    {(["muted", "solo"] as const).map((key) => {
-                      const active = !!(index === 0
-                        ? score[key]
-                        : tracks[index - 1]?.[key]);
-                      return (
-                        <Pressable
-                          key={key}
-                          accessibilityRole="button"
-                          accessibilityLabel={t(
-                            key === "muted" ? "TabMuteTrack" : "TabSoloTrack",
-                            {
-                              track: trackLabel(index)
-                            }
-                          )}
-                          accessibilityState={{ selected: active }}
-                          onPress={() => toggleTrackMix(index, key)}
-                          style={styles.trackAudioToggle}
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.actionsMenuLabel,
+                            styles.trackMenuLabel
+                          ]}
                         >
-                          <View
-                            style={[
-                              styles.trackAudioIcon,
-                              active && styles.trackAudioActive
-                            ]}
-                          >
-                            {key === "muted" ? (
-                              <MaterialCommunityIcons
-                                name={active ? "volume-off" : "volume-high"}
-                                size={17}
-                                color={
-                                  active ? palette.gold.ink : palette.glass.ink
-                                }
-                              />
-                            ) : (
-                              <Text
-                                style={[
-                                  styles.trackSoloLabel,
-                                  active && styles.selectedScoreModeLabel
-                                ]}
-                              >
-                                S
-                              </Text>
+                          {trackLabel(index)}
+                        </Text>
+                        {selected && (
+                          <MaterialCommunityIcons
+                            name="check"
+                            size={17}
+                            color={palette.glass.accent}
+                          />
+                        )}
+                      </Pressable>
+                      {(["muted", "solo"] as const).map((key) => {
+                        const active = !!(index === 0
+                          ? score[key]
+                          : tracks[index - 1]?.[key]);
+                        return (
+                          <Pressable
+                            key={key}
+                            accessibilityRole="button"
+                            accessibilityLabel={t(
+                              key === "muted" ? "TabMuteTrack" : "TabSoloTrack",
+                              {
+                                track: trackLabel(index)
+                              }
                             )}
-                          </View>
-                        </Pressable>
-                      );
-                    })}
+                            accessibilityState={{ selected: active }}
+                            onPress={() => toggleTrackMix(index, key)}
+                            style={styles.trackAudioToggle}
+                          >
+                            <View
+                              style={[
+                                styles.trackAudioIcon,
+                                active && styles.trackAudioActive
+                              ]}
+                            >
+                              {key === "muted" ? (
+                                <MaterialCommunityIcons
+                                  name={active ? "volume-off" : "volume-high"}
+                                  size={17}
+                                  color={
+                                    active
+                                      ? palette.gold.ink
+                                      : palette.glass.ink
+                                  }
+                                />
+                              ) : (
+                                <Text
+                                  style={[
+                                    styles.trackSoloLabel,
+                                    active && styles.selectedScoreModeLabel
+                                  ]}
+                                >
+                                  S
+                                </Text>
+                              )}
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <TrackVolume
+                      label={t("MetronomeVolume") + " · " + trackLabel(index)}
+                      volume={
+                        scoreTransport.practice.trackVolumes?.[index] ?? 100
+                      }
+                      onChange={(volume) => {
+                        const { practice } = scoreTransport;
+                        const trackVolumes = [...(practice.trackVolumes ?? [])];
+                        while (trackVolumes.length <= index)
+                          trackVolumes.push(100);
+                        trackVolumes[index] = volume;
+                        scoreTransport.setPractice({
+                          ...practice,
+                          trackVolumes
+                        });
+                      }}
+                    />
                   </View>
                 );
               }}
@@ -6347,9 +6372,8 @@ const styles = StyleSheet.create({
   },
   trackMenuLabel: { flex: 1, minWidth: 0 },
   trackMenu: { right: 6 },
+  trackHeader: { flexDirection: "row", alignItems: "center" },
   trackMenuRow: {
-    flexDirection: "row",
-    alignItems: "center",
     borderRadius: 10,
     paddingRight: 4,
     marginBottom: 3
@@ -6358,7 +6382,7 @@ const styles = StyleSheet.create({
   trackMenuChoice: {
     flex: 1,
     minWidth: 0,
-    minHeight: 44,
+    minHeight: 40,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -6367,7 +6391,7 @@ const styles = StyleSheet.create({
   },
   trackAudioToggle: {
     width: 40,
-    minHeight: 44,
+    minHeight: 40,
     alignItems: "center",
     justifyContent: "center"
   },

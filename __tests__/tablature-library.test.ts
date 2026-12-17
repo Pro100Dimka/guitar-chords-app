@@ -82,6 +82,7 @@ test("practice preferences commit with a saved tab and survive later score-only 
   const practice = {
     ...defaultTabPractice(),
     metronome: true,
+    trackVolumes: [42, 100, 0],
     countInBars: 1 as const
   };
   const id = await saveTablature({

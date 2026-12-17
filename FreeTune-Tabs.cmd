@@ -11,6 +11,7 @@ if not defined FREETUNE_CHORD_REGISTER set "FREETUNE_CHORD_REGISTER=1"
 if not defined FREETUNE_OUTER_VOICES set "FREETUNE_OUTER_VOICES=1"
 if not defined FREETUNE_MUTED_STROKES set "FREETUNE_MUTED_STROKES=1"
 if not defined FREETUNE_CHORD_RELEASE set "FREETUNE_CHORD_RELEASE=1"
+if not defined FREETUNE_HELD_VOICING set "FREETUNE_HELD_VOICING=1"
 if not defined FREETUNE_TORCH_PYTHON if exist "%~dp0.venv\Scripts\python.exe" set "FREETUNE_TORCH_PYTHON=%~dp0.venv\Scripts\python.exe"
 if not defined FREETUNE_TORCH_PYTHON if exist "%~dp0..\karaoke_new_version\python\.venv\Scripts\python.exe" set "FREETUNE_TORCH_PYTHON=%~dp0..\karaoke_new_version\python\.venv\Scripts\python.exe"
 "%~dp0scripts\stems\Separate.cmd" --ensemble --compact --fresh %*

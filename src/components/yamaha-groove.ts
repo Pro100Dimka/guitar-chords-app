@@ -199,9 +199,9 @@ function ridePcm() {
 type ScoreInstrument = Instrument | "ride";
 const hitWaves = new Map<ScoreInstrument, string>();
 
-export function yamahaHitWave(instrument: ScoreInstrument) {
+export function yamahaHitWave(instrument: ScoreInstrument, volume = 100) {
   const cached = hitWaves.get(instrument);
-  if (cached) return cached;
+  if (cached && volume === 100) return cached;
   const pcm =
     instrument === "ride" ? ridePcm() : decodeAudioAsset(hits[instrument]);
   const bytes = new Uint8Array(44 + pcm.length);
@@ -219,21 +219,28 @@ export function yamahaHitWave(instrument: ScoreInstrument) {
   wav.setUint16(34, 16, true);
   wav.setUint32(40, pcm.length, true);
   bytes.set(pcm, 44);
+  if (volume !== 100)
+    for (let i = 44; i < bytes.length; i += 2)
+      wav.setInt16(i, Math.round((wav.getInt16(i, true) * volume) / 100), true);
   const wave = fromByteArray(bytes);
-  hitWaves.set(instrument, wave);
+  if (volume === 100) hitWaves.set(instrument, wave);
   return wave;
 }
 
-export async function prepareScoreDrum(lane: number, signal?: AbortSignal) {
+export async function prepareScoreDrum(
+  lane: number,
+  signal?: AbortSignal,
+  volume = 100
+) {
   if (signal?.aborted) return;
-  const key = drumScoreKey(lane);
+  const key = drumScoreKey(lane, volume);
   if (
     performanceAudio.preparedFingeringSupported &&
     (await performanceAudio.prepareFingering(key, "", signal))
   )
     return;
   if (signal?.aborted) return;
-  const wave = yamahaHitWave(TAB_DRUMS[lane].sample);
+  const wave = yamahaHitWave(TAB_DRUMS[lane].sample, volume);
   if (!performanceAudio.preparedFingeringSupported) {
     performanceAudio.prepareGuitar(key, wave);
     return;

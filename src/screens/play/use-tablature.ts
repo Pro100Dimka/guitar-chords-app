@@ -8,6 +8,7 @@ import {
 import {
   isDrumScoreSlot,
   physicalScoreString,
+  scorePartIndex,
   replaceTablatureTrack,
   scorePlaybackTab,
   tablatureHasEvents,
@@ -161,6 +162,7 @@ export class TablatureTransport {
   private notesByKey = new Map<string, number[]>();
   private preparedWindow:
     | {
+        volumes?: number[];
         cursor: number;
         start: number;
         end: number;
@@ -209,16 +211,29 @@ export class TablatureTransport {
     return this.playbackDocument;
   }
   private keyFor(note: TabNote) {
+    const volume =
+      this.state.practice.trackVolumes?.[scorePartIndex(note.string)] ?? 100;
     if (isDrumScoreSlot(this.state.tab, note.string))
       return drumScoreKey(
-        drumLane(physicalScoreString(note.string), note.fret)
+        drumLane(physicalScoreString(note.string), note.fret),
+        volume
       );
     if (note.string < 6)
-      return guitarNoteKey(note, this.state.practiceBpm, this.score.tuning);
+      return guitarNoteKey(
+        note,
+        this.state.practiceBpm,
+        this.score.tuning,
+        volume
+      );
     const string = physicalScoreString(note.string);
     const tuning = [...TAB_TUNING] as number[];
     tuning[string] = this.score.tuning![note.string];
-    return guitarNoteKey({ ...note, string }, this.state.practiceBpm, tuning);
+    return guitarNoteKey(
+      { ...note, string },
+      this.state.practiceBpm,
+      tuning,
+      volume
+    );
   }
   private noteEnd(note: TabNote) {
     const score = this.state.tab;
@@ -980,12 +995,15 @@ export class TablatureTransport {
     note: TabNote,
     bpm: number,
     signal: AbortSignal,
-    immediate = false
+    immediate = false,
+    volumes = this.state.practice.trackVolumes
   ) {
+    const volume = volumes?.[scorePartIndex(note.string)] ?? 100;
     if (isDrumScoreSlot(this.state.tab, note.string))
       return prepareScoreDrum(
         drumLane(physicalScoreString(note.string), note.fret),
-        signal
+        signal,
+        volume
       );
     return warmGuitar(
       [(this.score.tuning ?? TAB_TUNING)[note.string] + note.fret],
@@ -994,7 +1012,8 @@ export class TablatureTransport {
       physicalScoreString(note.string),
       tabNoteExpression(note, bpm),
       immediate,
-      true
+      true,
+      volume
     );
   }
   private cancelPlayPress() {
@@ -1047,6 +1066,7 @@ export class TablatureTransport {
     if (this.warming) return this.warming;
     const bounds = this.bounds();
     const requested = {
+      volumes: this.state.practice.trackVolumes,
       cursor: this.cursor,
       start: bounds.start,
       end: bounds.end,
@@ -1056,6 +1076,7 @@ export class TablatureTransport {
     const previous = this.preparedWindow;
     if (
       previous &&
+      previous.volumes === requested.volumes &&
       previous.cursor === requested.cursor &&
       previous.start === requested.start &&
       previous.end === requested.end &&
@@ -1084,7 +1105,13 @@ export class TablatureTransport {
       for (const [key, note] of entries) {
         if (signal.aborted || generation !== this.generation) return;
         if (this.ready.has(key)) continue;
-        await this.warmNote(note, requested.bpm, signal, startup);
+        await this.warmNote(
+          note,
+          requested.bpm,
+          signal,
+          startup,
+          requested.volumes ?? []
+        );
         if (signal.aborted || generation !== this.generation) return;
         this.ready.add(key);
       }
@@ -1094,7 +1121,13 @@ export class TablatureTransport {
         for (const [key, note] of desired) {
           if (signal.aborted || generation !== this.generation) return;
           if (this.ready.has(key))
-            await this.warmNote(note, requested.bpm, signal);
+            await this.warmNote(
+              note,
+              requested.bpm,
+              signal,
+              false,
+              requested.volumes ?? []
+            );
         }
       }
       // Overlap one native decode/bridge round trip with the next voice.

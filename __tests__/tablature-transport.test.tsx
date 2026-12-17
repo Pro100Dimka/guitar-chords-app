@@ -57,6 +57,25 @@ const timerClock = () =>
 let transport: TablatureTransport;
 let onNotes: jest.Mock;
 
+test("track levels follow score slots without shifting attacks or changing notes", async () => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = true;
+  const part = score([{ fret: 0, tick: 0, duration: 3, string: 0 }]);
+  transport.replaceTab({
+    ...part,
+    tracks: [{ ...part, instrument: "drums" }, part]
+  });
+  const original = transport.getSnapshot().tab;
+  transport.setPractice({ ...defaultTabPractice(), trackVolumes: [50, 0, 75] });
+  await transport.play();
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  expect(events.map(event => event.key)).toEqual([
+    "440:40:string0:v50", "score:drum:kick:v0", "440:40:string0:v75"
+  ]);
+  expect(new Set(events.map(event => event.atMs)).size).toBe(1);
+  expect(transport.getSnapshot().tab).toBe(original);
+});
+
 test("drum hits are prepared and scheduled on their own lanes alongside guitar", async () => {
   performanceAudio.multiTrackScoreSupported = true;
   performanceAudio.scoreSchedulingSupported = true;
@@ -1062,7 +1081,8 @@ test("playback uses the recorded string sample and emits simultaneous notes toge
     0,
     undefined,
     true,
-    true
+    true,
+    100
   );
   expect(performanceAudio.guitarString).toHaveBeenCalledWith(
     "440:43:string0",
@@ -1770,7 +1790,8 @@ test("a range and its loop restore a note attacked before the range starts", asy
     0,
     undefined,
     true,
-    true
+    true,
+    100
   );
   expect(jest.mocked(performanceAudio.guitarString).mock.calls).toEqual([
     ["440:43:string0", 0]

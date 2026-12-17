@@ -47,9 +47,11 @@ export const scoreStringSlot = (part: number, string: number) =>
 export const physicalScoreString = (slot: number) =>
   slot < 6 ? slot : (slot - 1) % 6;
 
+export const scorePartIndex = (slot: number) =>
+  slot < 6 ? 0 : Math.floor((slot - 1) / 6);
+
 export function isDrumScoreSlot(score: Tablature, slot: number) {
-  const part =
-    slot < 6 ? score : score.tracks?.[Math.floor((slot - 1) / 6) - 1];
+  const part = slot < 6 ? score : score.tracks?.[scorePartIndex(slot) - 1];
   return part?.instrument === "drums";
 }
 
