@@ -104,6 +104,13 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
     rhythm = os.environ.get("FREETUNE_RHYTHM_TRACK")
+    def review_ranges(index):
+        if os.environ.get("FREETUNE_PHRASE_RANGES") == "1" and score.get("clock"):
+            from phrase_ranges import review
+
+            edits, added = review(score, index, guitars[index])
+            print(f"Проверка повторов, изменений {edits}, восстановлено нот на пропущенных ударах {added}", flush=True)
+
     if rhythm:
         from rhythm_edition import arrange_rhythm
         if not rhythm.isdecimal() or not 1 <= int(rhythm) <= len(guitars):
@@ -116,8 +123,9 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             tuning = score["tracks"][index]["setup"]["tuning"]
             offsets = {a - b for a, b in zip(tuning, STANDARD, strict=True)}
             if not score["clock"] or drums is None or bass is None or len(offsets) != 1:
-                print("Бой не применён. Нужны сетка, бас, ударные и одинаковый сдвиг строя "
-                      "всех струн. Сохраняю исходные табы.", flush=True)
+                print("Аккордное сопровождение пропущено. Нужны сетка, бас, ударные и одинаковый сдвиг строя "
+                      "всех струн.", flush=True)
+                review_ranges(index)
                 return score
             drive = predictions[index], strums[index]
         score, strokes = arrange_rhythm(
@@ -136,6 +144,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
 
             marked = review(score, index, guitars[index], drums)
             print(f"Возможные приглушённые удары, гитара {rhythm}, всего {len(marked)}", flush=True)
+        review_ranges(index)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

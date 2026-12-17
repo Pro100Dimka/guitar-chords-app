@@ -6,8 +6,9 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml, playback_tempos
-from vocal_score import (RATE, articulated_runs, attach, check_register, melody,
-                         quantize, refine, rhythmic_bounds, syllable_edges)
+from vocal_score import (RATE, articulated_runs, attach, check_register,
+                         guitar_register, melody, quantize, refine,
+                         rhythmic_bounds, syllable_edges)
 
 
 def score():
@@ -27,6 +28,33 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_register_changes_only_after_a_long_rest(self):
+        events = [dict(tick=t, ticks=240, midi=k) for t, k in
+                  [(0, 50), (240, 66), (540, 52), (1800, 69), (2040, 72)]]
+        guitar_register(events)
+        self.assertEqual([n["midi"] for n in events], [62, 78, 64, 69, 72])
+
+    def test_register_protects_high_notes_and_weights_sustains(self):
+        events = [dict(tick=0, ticks=960, midi=50), dict(tick=960, ticks=60, midi=74)]
+        guitar_register(events)
+        self.assertEqual(events[0]["midi"], 50)
+        events[1]["midi"] = 72
+        guitar_register(events)
+        self.assertEqual([n["midi"] for n in events], [62, 84])
+
+    def test_slow_measured_attack_survives_xml_without_tuplets(self):
+        probabilities = np.zeros((51, 3))
+        probabilities[22, 0] = .95
+        pairs = rhythmic_bounds([(0., .45), (.45, 1.)], [0., 1.],
+                                np.array([0, 480]), probabilities)
+        self.assertEqual(pairs.tolist(), [[0, 210], [210, 480]])
+        data = score()
+        data["vocals"] = [dict(tick=210, ticks=270, midi=69, velocity=85)]
+        root = ET.fromstring(musicxml(data))
+        self.assertFalse(root.findall(".//time-modification"))
+        self.assertEqual(sum(int(n.findtext("duration")) for n in root.findall(".//note")
+                             if n.find("pitch") is not None), 270)
+
     def test_repeat_requires_a_break_in_voicing(self):
         probabilities = np.zeros((50, 3))
         probabilities[:, 2] = .9

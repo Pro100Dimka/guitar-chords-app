@@ -121,11 +121,11 @@ def assign_voices(notes):
 def vocal_chunks(start, end):
     # A binary interval like 660 ticks must not become a 640-tick triplet
     # followed by a 20-tick triplet in an unrelated subdivision.
-    if (end-start) % (PPQ//8):
+    if (end-start) % (PPQ//16):
         yield from chunks(start, end)
         return
     while start < end:
-        size = max(n for n in VALUES if n <= end-start and n % (PPQ//8) == 0)
+        size = max(n for n in VALUES if n <= end-start and n % (PPQ//16) == 0)
         yield start, size, VALUES[size]
         start += size
 

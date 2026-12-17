@@ -505,6 +505,7 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
     if not bounds:
         return []
     times, indices = np.unique(np.asarray(bounds).ravel(), return_inverse=True)
+    attacks = np.zeros(len(times), dtype=bool)
     if probabilities is not None:
         # Align the start of the vowel and the previous release together.
         # Keep the original edge when there is no confident nearby attack.
@@ -519,6 +520,7 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
                 right = original[i+1]-.055
                 if left <= target <= right and (not i or target-times[i-1] >= .055):
                     times[i] = target
+                    attacks[i] = True
     raw = np.interp(times, seconds, ticks)
     step = PPQ//8
     fine = np.rint(raw/step)*step
@@ -549,6 +551,15 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
             snapped[j] += step
     if np.any(np.diff(snapped) < 0):
         snapped = fine
+    # On slower beats a 32nd can displace a consonant by over 50 ms.
+    # Refine only measured attacks, preserving shared edges and short rests.
+    for i in np.flatnonzero(attacks):
+        closer = round(raw[i]*2/step)*step/2
+        error = abs(np.interp(snapped[i], ticks, seconds)-times[i])
+        gain = error-abs(np.interp(closer, ticks, seconds)-times[i])
+        left = snapped[i-1]+step if i else 0
+        if gain > .015 and error > .025 and left <= closer <= snapped[i+1]-step:
+            snapped[i] = closer
     return snapped[indices].reshape(-1, 2).astype(int)
 
 
@@ -580,9 +591,30 @@ def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
     return result
 
 
+def guitar_register(events):
+    """Place the melody above the rhythm guitar without folding individual notes."""
+    start = 0
+    for i, note in enumerate(events, 1):
+        if i < len(events) and events[i]["tick"]-note["tick"]-note["ticks"] < 2*PPQ:
+            continue
+        phrase = events[start:i]
+        start = i
+        # Aim for G4 (first string, third fret), leaving room for high phrases.
+        # Weight sustained notes more heavily than short slides.
+        if max(n["midi"] for n in phrase)+12 > 84:
+            continue
+        def cost(shift):
+            return sum(n["ticks"]*abs(n["midi"]+shift-67) for n in phrase)
+        if cost(12) < cost(0):
+            for n in phrase:
+                n["midi"] += 12
+
+
 def attach(score, audio, *, hybrid=False):
     if audio is None or not score["clock"] or abs(len(audio)-RATE*score["duration"]) > 2:
         return
     events = notes(audio, score["clock"], hybrid=hybrid)
     if events:
+        if score.get("tracks"):
+            guitar_register(events)
         score["vocals"] = events
