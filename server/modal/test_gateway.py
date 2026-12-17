@@ -63,6 +63,22 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.worker.spawn.aio.await_count, TOTAL)
         self.assertEqual(self.call.cancel.aio.await_count, TOTAL)
 
+    def test_testing_switch_ignores_both_limits_but_preserves_busy_and_usage(self):
+        from gateway import slots
+        for group in slots(f"{1:032x}"):
+            self.store[group[-1]] = True
+        before = self.store.copy()
+        self.store["testing_without_daily_limits"] = True
+        for _ in range(TOTAL + 1):
+            result = self.submit()
+            self.assertEqual(result.status_code, 202)
+            self.assertEqual(self.submit().status_code, 503)
+            auth = {"X-Job": result.json()["job"]}
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+        del self.store["testing_without_daily_limits"]
+        self.assertEqual(self.store, before)
+        self.assertEqual(self.submit().status_code, 429)
+
     def test_invalid_input_does_not_spend_quota(self):
         self.assertEqual(self.submit(audio=b"ID3").status_code, 422)
         self.assertEqual(self.submit(audio=bytes(8192)).status_code, 415)

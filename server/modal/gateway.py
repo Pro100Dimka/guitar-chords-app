@@ -30,6 +30,9 @@ def slots(device):
 
 
 async def quota(store, device, reserve=False):
+    # Workspace-only switch. Never take this setting from a client.
+    if await store.get.aio("testing_without_daily_limits") is True:
+        return
     groups = slots(device)
     # One serialized gateway, plus atomic claims across rolling deployments.
     for keys in groups:
