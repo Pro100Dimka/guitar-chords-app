@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
-from drum_score import cymbal_voices, recover_metal
+from drum_score import cymbal_voices, recover_metal, recurring_strokes, soft_subdivisions
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -19,6 +19,39 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_quiet_upbeats_do_not_require_a_kick(self):
+        hits = align([(i*.5+.25, 3, .12) for i in range(4)], clock(1))
+        self.assertEqual([h["tick"] for h in hits], [240, 720, 1200, 1680])
+        self.assertFalse(align([(.25, 3, .12)], clock(1)))
+
+    def test_low_pass_eighths_keep_rests_and_dynamics_at_different_tempos(self):
+        for bpm in (80, 125, 157):
+            grid = clock(3)
+            for i, bar in enumerate(grid["bars"]):
+                bar["beats"] = [(4*i+j)*60/bpm for j in range(5)]
+            bands = np.zeros((5, 2000))
+            high = np.zeros(1000)
+            expected = [n for n in range(2, 19) if n != 9]
+            for n in expected:
+                j = round(6000*n/bpm)
+                bands[-1, j:j+5] = .004 if n % 2 else .018
+            metal = {}
+            soft_subdivisions(metal, grid, high, bands)
+            self.assertEqual(sorted(metal), [240*n for n in expected])
+            self.assertLess(metal[720]["velocity"], metal[960]["velocity"])
+            bands[-1] = .02
+            empty = {}
+            soft_subdivisions(empty, grid, high, bands)
+            self.assertFalse(empty)
+
+    def test_patterns_cannot_insert_a_note_without_a_local_transient(self):
+        anchors = {1920*i+t for i in range(3) for t in (0, 480, 960)}
+        bars = clock()["bars"]
+        weak = {240, 2160}
+        self.assertFalse(recurring_strokes(bars, anchors, weak))
+        self.assertEqual(recurring_strokes(bars, anchors | {4080}, weak), weak)
+        self.assertFalse(recurring_strokes(bars, anchors | {4080}, {240}))
+
     def test_gap_needs_both_a_rhythm_and_a_real_attack(self):
         high = np.zeros(400)
         bands = np.zeros((5, 800))

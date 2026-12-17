@@ -46,6 +46,12 @@ class PickingTests(unittest.TestCase):
                     self.assertEqual(notes[1]['tick'], 240)
 
     def test_cross_bar_position(self):
+        self.check_run([])
+
+    def test_muted_note_does_not_freeze_the_whole_run(self):
+        self.check_run(['palmMute?'])
+
+    def check_run(self, techniques):
         notes = [
             {
                 'start': i * 0.2,
@@ -62,8 +68,11 @@ class PickingTests(unittest.TestCase):
                 [(5, 3), (4, 2), (3, 0), (2, 1)] * 3 + [(6, 8), (5, 7), (4, 5), (3, 5)] * 3
             )
         ]
+        notes[0]['techniques'] = techniques
         expected = [n['midi'] for n in notes]
         stabilize({'notes': notes, 'setup': {'tuning': STANDARD, 'capo': 0}}, [0, 2880])
+        if techniques:
+            self.assertEqual((notes[0]['string'], notes[0]['fret']), (5, 3))
         frets = [n['fret'] for n in notes if n['fret']]
         self.assertLessEqual(max(frets) - min(frets), 3)
         self.assertEqual([STANDARD[6 - n['string']] + n['fret'] for n in notes], expected)

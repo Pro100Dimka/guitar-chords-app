@@ -83,38 +83,113 @@ def ranges(notes, tuning, capo, bars):
     return bands
 
 
+def effort(notes, path):
+    """Compare the whole run. An open string doesn't reset the fretting hand."""
+    grips = defaultdict(list)
+    last = {}
+    low, high = 1, 24
+    shifts = distance = changes = 0
+    for note, (s, f) in zip(notes, path):
+        if f:
+            grips[note['tick']].append(f)
+        m = note['midi']
+        prior = last.get(m)
+        if prior and note['start'] - prior[1] < 1.8 and prior[0] != s:
+            changes += 1
+        last[m] = s, note['start']
+    for frets in grips.values():
+        a, b = max(1, max(frets) - 3), min(frets)
+        if a > b:
+            shifts += 1
+            distance += a - b
+            a = b
+        if low > b or high < a:
+            shifts += 1
+            distance += max(low - b, a - high)
+            low, high = a, b
+        else:
+            low, high = max(low, a), min(high, b)
+    return shifts, distance, changes
+
+
+def alternatives(trial, tuning, capo, bars):
+    zone = ranges(trial, tuning, capo, bars)
+    if zone:
+        yield plan(trial, tuning, capo, bands=zone, strict=True)
+    # Try a common position, then permit an excursion at an outlier
+    # instead of abandoning the entire run when one chord cannot fit.
+    pitches = {n['midi'] for n in trial}
+    options = []
+    for low in range(1, 22 - capo):
+        reachable = {p + capo + f for p in tuning for f in range(low, low + 4)}
+        opened = {p + capo for p in tuning}
+        missing = pitches - reachable - opened
+        count = sum(n['midi'] in missing for n in trial)
+        options.append((count, low, opened - reachable))
+    for count, low, required in sorted(options)[:3]:
+        bounds = dict.fromkeys(range(len(trial)), (low, low + 3, required))
+        yield plan(trial, tuning, capo, bands=bounds, strict=False)
+
+
+def outside_links(notes, proposals):
+    last = {}
+    moved = {}
+    for n in notes:
+        s = n['string']
+        new = proposals.get(id(n), (s, 0))[0]
+        if (
+            id(n) not in proposals
+            and set(n['techniques']) - {'letRing', 'palmMute?', 'deadNote?'}
+            and last.get(s) != moved.get(s)
+        ):
+            return False
+        last[s] = id(n)
+        moved[new] = id(n)
+    return True
+
+
 def stabilize(track, bars):
     tuning = tuple(track['setup']['tuning'])
     capo = track['setup']['capo']
     notes = track['notes']
     for phrase in runs(notes, bars):
-        if len(phrase) < 8 or any(
-            set(n['techniques']) - {'letRing', 'hammerOn?', 'pullOff?'} for n in phrase
-        ):
+        if len(phrase) < 8:
             continue
-
         trial = []
         for n in phrase:
             v = dict(n)
-            # Search on notated sustains. Check real releases separately in realize().
             v['end'] = n['start']
             v['techniques'] = [k for k in n['techniques'] if k not in ('hammerOn?', 'pullOff?')]
             trial.append(v)
-        zone = ranges(trial, tuning, capo, bars)
-        if not zone:
-            continue
-        path = plan(trial, tuning, capo, bands=zone, strict=True)
-        if not path:
-            continue
-        if not preserve_links(phrase, path, tuning, capo):
-            continue
-        proposals = {id(n): slot for n, slot in zip(phrase, path)}
-        copy = [dict(n) for n in notes]
-        for old, n in zip(notes, copy):
-            if id(old) in proposals:
-                n['string'], n['fret'] = proposals[id(old)]
-        if realize(copy):
+        original = [(n['string'], n['fret']) for n in phrase]
+        best = (*effort(phrase, original), 0)
+        winner = None
+        for path in alternatives(trial, tuning, capo, bars):
+            if not path or not preserve_links(phrase, path, tuning, capo):
+                continue
+            value = effort(phrase, path)
+            if value > best[:3]:
+                continue
+            # Do not move a technique off its original string or break a link
+            # whose other endpoint is outside this phrase.
+            if any(
+                set(n['techniques']) - {'letRing', 'hammerOn?', 'pullOff?'} and slot != old
+                for n, slot, old in zip(phrase, path, original)
+            ):
+                continue
+            proposals = {id(n): slot for n, slot in zip(phrase, path)}
+            copy = [dict(n) for n in notes]
             for old, n in zip(notes, copy):
+                if id(old) in proposals:
+                    n['string'], n['fret'] = proposals[id(old)]
+            if outside_links(notes, proposals) and realize(copy):
+                loss = sum(old['end'] - n['end'] for old, n in zip(notes, copy))
+                if (*value, loss) >= best:
+                    continue
+                best = (*value, loss)
+                winner = copy
+        if winner is not None:
+            for old, n in zip(notes, winner):
                 old.update(n)
 
 

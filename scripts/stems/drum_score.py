@@ -314,14 +314,14 @@ def review_cymbals(attacks, high, bands=None, clock=None):
 
 def repeated_hat(tick, unit, best):
     """Quiet offbeats can repeat within a bar without a loud reference hit."""
-    if tick % unit != unit//2:
+    if tick % unit not in ((240, 480) if unit == 720 else (unit//2,)):
         return False
     neighbors = 0
     for offset in (-3, -2, -1, 1, 2, 3):
         other = tick + offset*unit
-        if (other, 3) in best and (other-unit//2, 0) in best:
+        if (other, 3) in best:
             neighbors += 1
-    return neighbors >= 2 and (tick-unit//2, 0) in best
+    return neighbors >= 2
 
 
 def align(attacks, clock):
@@ -392,6 +392,109 @@ def durations(hits, unit, end):
             next_tick = hits[i+1]["tick"]
         hits[i]["ticks"] = min(120, next_tick-tick, unit-tick%unit)
     return hits
+
+
+def recurring_strokes(bars, anchors, weak):
+    """Require the same accent pattern in two other bars for marginal attacks."""
+    patterns = []
+    for bar in bars:
+        start = bar["tick"]
+        slots = range(start, start+bar["ticks"], 120)
+        accents = {t-start for t in slots if t in anchors}
+        strokes = {t-start for t in slots if t in weak}
+        patterns.append((accents, strokes))
+    votes = set()
+    for i, (accents, strokes) in enumerate(patterns):
+        if len(accents) < 3 or not strokes:
+            continue
+        matches = [(a, s) for n, (a, s) in enumerate(patterns)
+                   if i != n and bars[i]["ticks"] == bars[n]["ticks"]
+                   and len(a & accents)*3 >= 2*max(len(a), len(accents))]
+        for offset in strokes:
+            if (any(offset in a for a, _ in matches)
+                    and sum(offset in a or offset in s for a, s in matches) >= 2):
+                votes.add(bars[i]["tick"]+offset)
+    return votes
+
+
+def soft_subdivisions(metal, clock, high, bands):
+    """Follow quieter subdivisions even when the stem loses its upper octave."""
+    times = [t for bar in clock["bars"] for t in bar["beats"][:-1]]
+    times.append(clock["bars"][-1]["beats"][-1])
+    unit = clock["pulseTicks"]
+    low, _, mid, noise, top = bands
+    # Use the local attack, not a fixed fraction of the loudest crash.
+    candidates = {}
+    weak = {}
+    clean = set()
+    for tick in range(0, (len(times)-1)*unit, 120):
+        pulse, frac = divmod(tick, unit)
+        at = times[pulse]+(times[pulse+1]-times[pulse])*frac/unit
+        i = round(at*200)
+        radius = min(10, round((times[pulse+1]-times[pulse])*100*120/unit))
+        if radius < 2 or i < 24 or i+24 >= min(len(top), 2*len(high)):
+            continue
+        start, end = i-radius, i+radius+1
+        # A ringing snare can be louder than the next closed hat. Measure
+        # against the local dip, rather than choosing the loudest frame.
+        baseline = np.minimum(top[start-7:end-7], top[start-4:end-4])
+        j = start+int(np.argmax(top[start:end]-.9*baseline))
+        h = top[j]
+        prior = min(top[j-12:j-5].mean(), top[j-6:j-3].mean(), top[j-4:j-1].mean())
+        rise = h-prior
+        if rise < max(.0009, .27*h) or top[j-2:j+3].mean() < .45*h:
+            continue
+        region = slice(j-3, j+5)
+        wires = noise[region].max()
+        mids = mid[region].max()
+        sub = low[region].max()
+        k = j//2
+        bright = high[k-2:k+5].max()-high[k-7:k-3].mean()
+        # Low-pass sections can retain only the 4–8 kHz stick transient.
+        # Look for an isolated metallic tick or a bright layer over a drum.
+        filtered = high[k-4:k+6].max() < .075
+        if not filtered and h < .14*sub and mids > h and bright < .25:
+            # A bright beater alternating with a dry kick isn't a hat line.
+            continue
+        if (not filtered and bright > max(.025, .12*high[k-7:k-3].mean()) and rise > .008
+                and h > max(1.1*wires, .8*mids, .10*sub)):
+            weak[tick] = (j, rise, bright)
+        if filtered:
+            if h < max(.28*wires, .22*mids, .023*sub) or rise < .33*h:
+                continue
+        elif (bright < max(.08, .65*high[k-7:k-3].mean())
+              or h < max(.43*wires, .23*mids, .065*sub)):
+            continue
+        if tick % 240 and (filtered or bright < .15):
+            continue
+        if (h > .48*wires and h > .75*mids
+                and (sub < (23 if filtered else 6)*h or bright > .12)):
+            clean.add(tick)
+        candidates[tick] = (j, rise, bright)
+
+    # Only actual attacks can support a pattern. Do not feed inferred hits
+    # into the votes, or extend a pattern across a rest.
+    known = set(metal)
+    recurring = recurring_strokes(clock["bars"], known | candidates.keys(), weak.keys())
+    for tick in recurring:
+        candidates[tick] = weak[tick]
+    evidence = known | candidates.keys()
+    for tick, (j, rise, bright) in candidates.items():
+        if tick in known or any(tick+k in known for k in (-80, -40, 40, 80)):
+            continue
+        if tick % 240 and not any(
+                tick+k in known or tick+k in clean for k in (-480, -240, 240, 480)):
+            continue
+        for step in ((120,) if tick % 240 else (240, 120)):
+            neighbors = {tick+k*step for k in (-4, -3, -2, -1, 1, 2, 3, 4)}
+            support = neighbors & evidence
+            if len(support) < 4 or not ({tick-step, tick+step} & support):
+                continue
+            if tick not in recurring and len((neighbors | {tick}) & clean) < 2:
+                continue
+            velocity = min(58, round(18+116*np.sqrt(rise)+18*max(0., bright)))
+            metal[tick] = dict(tick=tick, start=(j-2)/200, lane=3, velocity=velocity)
+            break
 
 
 def recover_metal(metal, clock, high, bands):
@@ -501,6 +604,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
     if bands is not None and audio is not None:
         recover_metal(metal, clock, high, bands)
         cymbal_voices(metal, high, audio)
+        soft_subdivisions(metal, clock, high, bands)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]
