@@ -184,6 +184,13 @@ def deploy(snapshot, catalog_folder):
         worker = modal.Function.from_name("freetune-analysis", "process_song")
         return create_api(worker, quota, version)
 
+    @APP.function(image=image, cpu=0.125, memory=512, timeout=120,
+                  schedule=modal.Cron("15 3 * * *"), serialized=True)
+    async def retain_quota():
+        from gateway import retain_month
+        store = modal.Dict.from_name("freetune-analysis-quota-v1")
+        await retain_month(store)
+
     with modal.enable_output():
         APP.deploy()
     print("Endpoint", api.get_web_url())

@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import modal
 from fastapi import FastAPI, Request, HTTPException
@@ -28,41 +28,65 @@ def today():
     return datetime.now(timezone.utc).date()
 
 
-def slots(device):
-    day = today().isoformat()
-    key = hashlib.sha256((day + device).encode()).hexdigest()
-    return ([(day, i) for i in range(TOTAL)],
-            [(day, key, i) for i in range(PER_INSTALL)])
+async def first_free(store, prefix, limit):
+    # Atomic claims always fill a contiguous prefix, even across deployments.
+    low, high = 0, limit
+    while low < high:
+        mid = (low + high) // 2
+        if await store.contains.aio((*prefix, mid)):
+            low = mid + 1
+        else:
+            high = mid
+    return low
 
 
-async def quota(store, device, reserve=False):
-    # Workspace-only switch. Never take this setting from a client.
+async def quota(store, device, reserve=False, register=False):
     if await store.get.aio("testing_without_daily_limits") is True:
         return
-    shared, personal = slots(device)
-    # Spend yesterday's unused slots first. They expire after today, and
-    # the installation limit never rolls over. Keep existing slot keys.
-    if reserve:
-        day = shared[0][0]
-        start = await store.get.aio("rollover_start")
-        if start is None:
-            await store.put.aio("rollover_start", day, skip_if_exists=True)
-        elif day > start:
-            previous = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
-            if not await store.contains.aio((previous, TOTAL - 1)):
-                shared = [(previous, i) for i in range(TOTAL)] + shared
-    groups = shared, personal
-    # One serialized gateway, plus atomic claims across rolling deployments.
-    for keys in groups:
-        if await store.contains.aio(keys[-1]):
+    now = today()
+    day = now.isoformat()
+    # Modal Starter billing cycles are UTC calendar months.
+    month = day[:7]
+    account = hashlib.sha256((month + device).encode()).hexdigest()
+    # Register on first use. Only a month-scoped hash identifies the installation.
+    start_key = (month, "first", account)
+    # Preserve existing daily claims on migration. Later cycles start
+    # with the billing period and extend the same slot ranges each day.
+    migration = await store.get.aio((month, "start"))
+    start = migration or 1
+    origin = now.replace(day=start).isoformat()
+    shared = (origin,)
+    personal = (origin, hashlib.sha256((origin + device).encode()).hexdigest())
+    first = await store.get.aio(start_key)
+    if first is None:
+        first = start if migration and await store.contains.aio((*personal, 0)) else now.day
+        if reserve or register:
+            if not await store.put.aio(start_key, first, skip_if_exists=True):
+                first = await store.get.aio(start_key)
+    groups = [(shared, (now.day - start + 1) * TOTAL),
+              (personal, (now.day - first + 1) * PER_INSTALL)]
+    for prefix, limit in groups:
+        if await store.contains.aio((*prefix, limit - 1)):
             raise HTTPException(429)
     if reserve:
-        for keys in reversed(groups):
-            for key in keys:
-                if await store.put.aio(key, True, skip_if_exists=True):
+        for prefix, limit in reversed(groups):
+            index = await first_free(store, prefix, limit)
+            for i in range(index, limit):
+                if await store.put.aio((*prefix, i), True, skip_if_exists=True):
                     break
             else:
                 raise HTTPException(429)
+
+
+async def retain_month(store):
+    # Modal Dict entries expire after seven inactive days. Refresh only
+    # current-month counters, never cached scores, jobs or old months.
+    month = today().isoformat()[:7]
+    keys = [key async for key in store.keys.aio()
+            if isinstance(key, tuple) and key and isinstance(key[0], str)
+            and key[0].startswith(month)]
+    for i in range(0, len(keys), 16):
+        await asyncio.gather(*(store.get.aio(key) for key in keys[i:i + 16]))
 
 
 def create_api(worker, store, engine="test"):
@@ -135,11 +159,11 @@ def create_api(worker, store, engine="test"):
                 pass  # A cache outage must not discard a finished score.
         return score_response(request, data, status)
 
-    async def available(device):
+    async def available(device, register=False):
         busy = await store.get.aio("busy")
         if busy and busy[1] > time.time():
             raise HTTPException(503)
-        await quota(store, device)
+        await quota(store, device, register=register)
     # One CPU container. Keep partial data only in RAM, never in the quota store.
     uploads = {}
 
@@ -277,7 +301,7 @@ def create_api(worker, store, engine="test"):
         device = request.headers.get("x-install", "")
         if not re.fullmatch("[a-f0-9]{32}", device) or request.method == "DELETE":
             raise HTTPException(400)
-        await available(device)
+        await available(device, register=request.method == "GET")
         if request.method == "GET":
             if "x-size" in request.headers:
                 size = request.headers["x-size"]

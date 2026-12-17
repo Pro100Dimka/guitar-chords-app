@@ -12,6 +12,10 @@ from gateway import create_api, PER_INSTALL, TOTAL, PART
 class GatewayTest(unittest.TestCase):
     def setUp(self):
         self.store = {}
+        from datetime import date
+        clock = patch("gateway.today", return_value=date(2026, 12, 1))
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
         backend = Mock()
 
         def put(key, value, skip_if_exists=False):
@@ -100,10 +104,8 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.worker.spawn.aio.await_count, TOTAL)
         self.assertEqual(self.call.cancel.aio.await_count, TOTAL)
 
-    @patch("gateway.today")
-    def test_rollover_spends_oldest_first_and_resets_only_personal_limit(self, today):
-        from datetime import date, timedelta
-        today.return_value = date(2026, 12, 31)
+    def test_rollover_both_limits_and_billing_reset(self):
+        from datetime import date
         def use(device):
             result = self.submit(device)
             self.assertEqual(result.status_code, 202)
@@ -111,25 +113,47 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
 
         self.assertEqual((TOTAL, PER_INSTALL), (15, 3))
-        for i in range(7):
-            use(i // 3)
-        today.return_value += timedelta(days=1)
-        for i in range(23):
-            use(i // 3)
-            if i == 2:
-                self.assertEqual(self.submit(0).status_code, 429)
-            if i == 7:
-                self.assertNotIn((today.return_value.isoformat(), 0), self.store)
+        for device in range(5):
+            response = self.client.get("/v1", headers={"X-Install": f"{device:032x}"})
+            self.assertEqual(response.status_code, 200)
+        self.clock.return_value = date(2026, 12, 6)
+        for device in range(5):
+            for _ in range(18):
+                use(device)
+            self.assertEqual(self.submit(device).status_code, 429)
         self.assertEqual(self.submit(99).status_code, 429)
-        today.return_value += timedelta(days=3)
-        for i in range(30):
-            use(i // 3)
+        self.clock.return_value = date(2026, 12, 31)
+        for _ in range(3):
+            use(77)
+        self.assertEqual(self.submit(77).status_code, 429)
+        self.clock.return_value = date(2027, 1, 1)
+        for device in range(5):
+            for _ in range(3):
+                use(device)
+            self.assertEqual(self.submit(device).status_code, 429)
         self.assertEqual(self.submit(99).status_code, 429)
 
+    def test_migration_keeps_old_slots_and_partial_balance(self):
+        from datetime import date
+        self.clock.return_value = date(2026, 12, 17)
+        self.store[("2026-12", "start")] = 17
+        day = "2026-12-17"
+        key = hashlib.sha256((day + f"{1:032x}").encode()).hexdigest()
+        for i in range(7):
+            self.store[day, i] = True
+        for i in range(2):
+            self.store[day, key, i] = True
+        result = self.submit()
+        self.assertEqual(result.status_code, 202)
+        self.assertIn((day, 7), self.store)
+        self.client.delete("/v1", headers={"X-Job": result.json()["job"]})
+        self.assertEqual(self.submit().status_code, 429)
+        self.clock.return_value = date(2026, 12, 18)
+        self.assertEqual(self.submit().status_code, 202)
+        self.assertIn((day, 8), self.store)
+
     def test_testing_switch_ignores_both_limits_but_preserves_busy_and_usage(self):
-        from gateway import slots
-        for group in slots(f"{1:032x}"):
-            self.store[group[-1]] = True
+        self.store[("2026-12-01", TOTAL - 1)] = True
         before = self.store.copy()
         self.store["testing_without_daily_limits"] = True
         for _ in range(TOTAL + 1):
