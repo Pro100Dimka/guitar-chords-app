@@ -586,6 +586,125 @@ def cymbal_voices(metal, high, audio):
                 break
 
 
+def phrase_cymbals(metal, drums, clock, bands):
+    """Stabilize the pulse and accents of repeated bars, keeping fills local."""
+    bars = clock["bars"]
+    unit = clock["pulseTicks"]
+    # Take one snapshot so corrections cannot propagate into the next section.
+    patterns = [{} for _ in bars]
+    backing = [set() for _ in bars]
+    starts = np.array([bar["tick"] for bar in bars])
+    for hit in [*drums, *metal.values()]:
+        i = int(starts.searchsorted(hit["tick"], side="right"))-1
+        offset = hit["tick"]-bars[i]["tick"]
+        if hit["lane"] < 3:
+            backing[i].add(offset)
+        else:
+            patterns[i][offset] = hit
+
+    def similar(a, b, fraction):
+        return len(a & b) >= fraction*max(len(a), len(b))
+
+    for i, bar in enumerate(bars):
+        size = bar["ticks"]
+        notes = patterns[i]
+        beats = bar["beats"]
+        if (bar.get("pickup") or size < 3*unit or size != unit*(len(beats)-1)
+                or len(notes) < 3 or any(t % 120 for t in notes)):
+            continue
+        # Sliding phrases include the other side of a bar line, without
+        # assuming the intro or pickup starts a four-bar cycle.
+        nearby = [j for j in range(max(0, i-8), min(i+9, len(bars)))
+                  if bars[j]["ticks"] == size and len(patterns[j]) >= 3
+                  and not bars[j].get("pickup")]
+        group = []
+        for step in (240, unit):
+            pulse = set(range(0, size, step))
+            def regular(j):
+                row = patterns[j]
+                return (len(row.keys() & pulse) >= .75*len(pulse)
+                        and len(row.keys()-pulse) <= (1 if step == 240 else 4))
+            if not regular(i):
+                continue
+            group = [j for j in nearby if regular(j) and abs(i-j) <= 3
+                     and similar(backing[i], backing[j], .65)]
+            consecutive = any({n, n+1, n+2}.issubset(group) for n in (i-2, i-1, i))
+            stable = sum(len(patterns[j].keys()-pulse) <= 1 for j in group)
+            ride = step == unit and all(
+                sum(h["lane"] == 6 for h in patterns[j].values()) >= 2 for j in group)
+            if consecutive and (stable >= 2 or ride):
+                break
+        else:
+            # Syncopation must recur at the same offsets over similar drums.
+            # Use the same representative bar for adjacent variations.
+            # Comparing each bar only with itself as the reference causes
+            # borderline offbeats to alternate between present and absent.
+            def matches(j, n):
+                return (similar(backing[j], backing[n], .8)
+                        and similar(patterns[j].keys(), patterns[n].keys(), .55))
+
+            clusters = [[n for n in nearby if matches(j, n)]
+                        for j in nearby if matches(i, j)]
+            group = max(clusters, key=len, default=[])
+            if len(group) < 3:
+                continue
+            pulse = {t for j in group for t in patterns[j]
+                     if sum(t in patterns[n] for n in group) >= .62*len(group)}
+            if len(pulse) < 3 or not similar(notes.keys(), pulse, .55):
+                continue
+            step = None
+
+        others = [patterns[j] for j in group if j != i]
+        if len(backing[i]) >= np.median([len(backing[j]) for j in group if j != i])+2:
+            continue
+        open_run = step == 240 and sum(h["lane"] == 4 for h in notes.values()) >= 3
+        ride_run = step == unit and sum(h["lane"] == 6 for h in notes.values()) >= len(pulse)/2
+        # Protect a fill or break where the backing itself changes.
+        for t in sorted(notes.keys() | pulse):
+            tick = bar["tick"]+t
+            hit = notes.get(t)
+            beat, offset = divmod(t, unit)
+            local = {v for v in backing[i] if v//unit == beat}
+            if not local and not any(v//unit == beat for v in notes):
+                continue
+            if len(local) >= 3 and all(len([v for v in backing[j] if v//unit == beat])
+                                       < len(local) for j in group if j != i):
+                continue
+            refs = [row[t] for row in others if t in row]
+            if hit and (hit["lane"] == 5 or (hit["lane"] == 4 and open_run)):
+                continue
+            if t not in pulse:
+                if hit and len(refs)+1 < .62*len(group) and hit["velocity"] < 65:
+                    del metal[tick]
+                continue
+            if not refs:
+                continue
+            voices = [h["lane"] for h in refs if h["lane"] != 5]
+            if not voices:
+                continue
+            lane = max(sorted(set(voices)), key=voices.count)
+            if ride_run:
+                lane = 6
+            velocity = int(np.median([h["velocity"] for h in refs]))
+            if not hit:
+                at = beats[beat]+(beats[beat+1]-beats[beat])*offset/unit
+                frame = round(at*200)
+                if frame < 10 or frame+12 >= bands.shape[1]:
+                    continue
+                # Never bridge a silent break or extend a phrase into a fill.
+                if bands[-1, frame-10:frame+12].max() < .00065:
+                    continue
+                if not step and len(refs) < 2:
+                    continue
+                metal[tick] = dict(tick=tick, lane=lane, start=at,
+                                   velocity=max(20, round(.78*velocity)))
+            elif len(refs) >= 2 or (lane == 6 and step == unit):
+                majority = voices.count(lane) > len(voices)/2
+                if ride_run or (majority and (hit["velocity"] < 80 or voices.count(lane) >= 4)):
+                    hit = dict(hit, lane=lane)
+                metal[tick] = dict(hit, velocity=round(.55*hit["velocity"]+.45*velocity))
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     original = align(attacks, clock)
     if high is None:
@@ -605,6 +724,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         recover_metal(metal, clock, high, bands)
         cymbal_voices(metal, high, audio)
         soft_subdivisions(metal, clock, high, bands)
+        phrase_cymbals(metal, hits, clock, bands)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]

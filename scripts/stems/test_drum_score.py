@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
-from drum_score import cymbal_voices, recover_metal, recurring_strokes, soft_subdivisions
+from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -19,6 +19,43 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_phrase_restores_eighths_preserving_silence_and_fill(self):
+        grid = clock(5)
+        bands = np.zeros((5, 2000))
+        metal = {t: dict(tick=t, lane=3, velocity=48) for t in range(0, 4*1920, 240)}
+        for tick in (720, 1920+720, 3840+720):
+            del metal[tick]
+        bands[-1, 150] = bands[-1, 550] = .001
+        metal[1920+120] = dict(tick=2040, lane=3, velocity=25)
+        metal[3840+120] = dict(tick=3960, lane=5, velocity=96)
+        fill = {t: dict(tick=t, lane=4, velocity=58) for t in range(7680, 9600, 120)}
+        metal.update(fill)
+        drums = [dict(tick=t, lane=1) for t in fill]
+        phrase_cymbals(metal, drums, grid, bands)
+        self.assertIn(720, metal)
+        self.assertIn(2640, metal)
+        self.assertNotIn(4560, metal)
+        self.assertNotIn(2040, metal)
+        self.assertEqual(metal[3960]["lane"], 5)
+        self.assertEqual({t: metal[t] for t in fill}, fill)
+
+    def test_quarter_ride_does_not_spread_into_a_syncopated_phrase(self):
+        grid = clock(8)
+        metal = {t: dict(tick=t, lane=6, velocity=65) for t in range(0, 7680, 480)}
+        metal[2160] = dict(tick=2160, lane=3, velocity=32)
+        offsets = {0, 360, 480, 720, 840, 1080, 1200, 1440}
+        for i in range(4, 8):
+            for t in offsets:
+                tick = i*1920+t
+                metal[tick] = dict(tick=tick, lane=3, velocity=50)
+        del metal[5*1920+840]
+        bands = np.zeros((5, 3200))
+        bands[-1, 2175] = .01
+        phrase_cymbals(metal, [], grid, bands)
+        self.assertEqual({t for t in metal if t < 7680}, set(range(0, 7680, 480)))
+        for i in range(4, 8):
+            self.assertEqual({t % 1920 for t in metal if t//1920 == i}, offsets)
+
     def test_quiet_upbeats_do_not_require_a_kick(self):
         hits = align([(i*.5+.25, 3, .12) for i in range(4)], clock(1))
         self.assertEqual([h["tick"] for h in hits], [240, 720, 1200, 1680])

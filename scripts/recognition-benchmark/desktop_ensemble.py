@@ -92,6 +92,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
                 print(f"Перебор {t:.2f} с, коррекция октавы MIDI {old} → {new}", flush=True)
             arrange(track, bar_ticks)
             stabilize(track, bar_ticks)
+        from split_overtones import review_overtones
+        review_overtones(score, guitars)
         validate(score)
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
