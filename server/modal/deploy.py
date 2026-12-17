@@ -116,7 +116,7 @@ def process_song(audio: bytes, progress_key: str = ""):
             receipt = secrets.token_hex(24)
             scores = modal.Queue.from_name("freetune-scores-v1", create_if_missing=True)
             scores.put(gzip.compress(Path(d, "result.json").read_bytes()),
-                       partition=receipt, partition_ttl=180, block=False)
+                       partition=receipt, partition_ttl=1800, block=False)
             return receipt
         except (subprocess.SubprocessError, OSError):
             return None

@@ -441,6 +441,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--all", action="store_true", help="Сохранить и тихие каналы")
     parser.add_argument("--fresh", action="store_true", help="Повторить вычисления")
+    parser.add_argument("--ensemble", action="store_true", help="Распознавать ноты с GTP, GAPS и Klangio")
     parser.add_argument("--stems-only", action="store_true", help="Только разделить аудио")
     parser.add_argument("--from-stems", type=Path, help="Построить табы по готовым дорожкам")
     args = parser.parse_args()
@@ -452,7 +453,14 @@ def main():
         args.song = Path(path)
     source = args.song.resolve(strict=True)
     t = time.monotonic()
-    from score import transcribe
+    if args.ensemble:
+        def transcribe(song, folder, target):
+            interpreter = os.environ.get("FREETUNE_TORCH_PYTHON")
+            command = [interpreter] if interpreter else ["py", "-3.14"]
+            worker = ROOT.parent / "recognition-benchmark" / "desktop_ensemble.py"
+            subprocess.run([*command, "-B", worker, song, folder, target], check=True)
+    else:
+        from score import transcribe
     if args.from_stems:
         if args.stems_only or not args.from_stems.is_dir():
             parser.error("Для --from-stems укажите папку с партиями гитар")
@@ -464,6 +472,9 @@ def main():
         print(target, round(time.monotonic()-t, 1), "с")
         return
     key = cache_key(source, args.all, not args.stems_only)
+    if args.ensemble and not args.stems_only:
+        key = "ensemble-" + key
+        args.fresh = True
     dest = args.output or source.with_name(source.stem + " — дорожки")
     if dest.exists() and args.output:
         parser.error("Папка уже существует, выбери новую")

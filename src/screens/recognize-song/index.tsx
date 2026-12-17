@@ -92,6 +92,7 @@ export default function RecognizeSong() {
   const draftReady = useRef(false);
   const generation = useRef(0);
   const running = useRef(false);
+  const identifiedSong = useRef(false);
   const awaitingMicStart = useRef(false);
   const controller = useRef<AbortController | null>(null);
   const pulse = useRef(new Animated.Value(0)).current;
@@ -159,6 +160,7 @@ export default function RecognizeSong() {
       if (
         state === "background" &&
         running.current &&
+        !identifiedSong.current &&
         !awaitingMicStart.current
       ) {
         stop();
@@ -169,6 +171,7 @@ export default function RecognizeSong() {
   const start = useCallback(
     async (identified?: RecognizedSong) => {
       if (running.current) return;
+      identifiedSong.current = false;
       running.current = true;
       const request = ++generation.current;
       const abort = new AbortController();
@@ -207,6 +210,7 @@ export default function RecognizeSong() {
           setMessage(t("AutofillNoAudioMatch"));
           return;
         }
+        identifiedSong.current = true;
         setFound(result);
         const progress = listenForAnalysisProgress((value) => {
           if (request === generation.current) setPercent(value);
@@ -365,7 +369,9 @@ export default function RecognizeSong() {
       return () => {
         activeFocus = false;
         focused.current = false;
-        void stop();
+        void Promise.resolve().then(() => {
+          if (!focused.current) void stop();
+        });
       };
     }, [start, stop])
   );

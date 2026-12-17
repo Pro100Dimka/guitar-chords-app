@@ -1,5 +1,10 @@
-import { DeviceEventEmitter, NativeModules, Platform } from "react-native";
-import { FileSystem } from "react-native-file-access";
+import {
+  AppState,
+  DeviceEventEmitter,
+  NativeModules,
+  Platform
+} from "react-native";
+import { Dirs, FileSystem } from "react-native-file-access";
 import { usePreferences } from "./preferences";
 import { chooseModal } from "./modal-consent";
 
@@ -11,8 +16,78 @@ export type CloudPhase = "uploading" | "verifying" | "cloud";
 const cache = new Map<string, string>();
 let partRequest = 0;
 
+const retention = 30 * 60 * 1000;
+export type PendingAnalysis = {
+  job: string;
+  hash: string;
+  expires: number;
+  title: string;
+  artist: string;
+  percent: number;
+};
+const checkpoint = () =>
+  Dirs?.CacheDir && Dirs.CacheDir + "/freetune-analysis-v1.json";
+
+async function remember(task?: PendingAnalysis) {
+  try {
+    const path = checkpoint();
+    if (!path) return;
+    if (task) await FileSystem.writeFile(path, JSON.stringify(task));
+    else await FileSystem.unlink(path);
+  } catch {
+    // A full or evicted cache must not prevent live analysis.
+  }
+}
+
+export async function pendingAnalysis(): Promise<PendingAnalysis | undefined> {
+  const path = checkpoint();
+  if (!path) return;
+  try {
+    const task = JSON.parse(await FileSystem.readFile(path));
+    if (
+      usePreferences.getState().modalAnalysis === "cloud" &&
+      typeof task?.job === "string" &&
+      /^[a-f0-9]{64}$/.test(task.job) &&
+      typeof task.hash === "string" &&
+      /^[a-f0-9]{64}$/i.test(task.hash) &&
+      typeof task.title === "string" &&
+      typeof task.artist === "string" &&
+      Number.isInteger(task.percent) &&
+      task.percent >= 0 &&
+      task.percent < 100 &&
+      Number.isFinite(task.expires) &&
+      task.expires > Date.now() &&
+      task.expires <= Date.now() + retention
+    )
+      return task;
+  } catch {
+    return;
+  }
+  await remember();
+}
+
+export function waitForAnalysisForeground(signal: AbortSignal) {
+  if (
+    signal.aborted ||
+    !["background", "inactive"].includes(AppState.currentState)
+  )
+    return;
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      sub.remove();
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") finish();
+    });
+    signal.addEventListener("abort", finish);
+  });
+}
+
 export function clearCloudResults() {
   cache.clear();
+  void remember();
 }
 
 function installId() {
@@ -126,6 +201,7 @@ async function sendParts(
           clearTimeout(timer);
           signal.removeEventListener("abort", abort);
         }
+        await waitForAnalysisForeground(signal);
         if (attempt >= 1) throw new Error("UploadFailed");
       }
       if (signal.aborted) return;
@@ -147,84 +223,112 @@ export async function modalAnalysis(
   uri: string,
   signal: AbortSignal,
   phase: (next: CloudPhase) => void,
-  validate: (value: unknown) => boolean
+  validate: (value: unknown) => boolean,
+  context?: {
+    title: string;
+    artist: string;
+    resume?: PendingAnalysis;
+    deferAck: (ack: () => Promise<void>) => void;
+  }
 ): Promise<unknown | undefined> {
   if (signal.aborted || usePreferences.getState().modalAnalysis === "device")
     return;
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel);
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let received = false;
   let job: string | undefined;
   let transfer: string | undefined;
   const request = (
     options: { method?: string; headers: Record<string, string> },
     ms: number
   ) => {
-    const timer = setTimeout(cancel, ms);
+    const attempt = new AbortController();
+    const abort = () => attempt.abort();
+    controller.signal.addEventListener("abort", abort);
+    const timer = setTimeout(abort, ms);
     return fetch(endpoint, {
       ...options,
       credentials: "omit",
-      signal: controller.signal
-    }).finally(() => clearTimeout(timer));
+      signal: attempt.signal
+    }).finally(() => {
+      clearTimeout(timer);
+      controller.signal.removeEventListener("abort", abort);
+    });
   };
   try {
-    const { size } = await FileSystem.stat(uri);
-    if (!Number.isFinite(size) || size < 4096 || size > 128 * 1024 * 1024)
-      return;
-    if (controller.signal.aborted) return;
-    if (usePreferences.getState().modalAnalysis === "ask")
-      await chooseModal(signal);
-    if (
-      controller.signal.aborted ||
-      usePreferences.getState().modalAnalysis !== "cloud"
-    )
-      return;
-    const hash = await FileSystem.hash(uri, "SHA-256");
-    if (!/^[0-9a-f]{64}$/i.test(hash) || controller.signal.aborted) return;
-    const hit = cache.get(hash);
-    if (hit) return JSON.parse(hit);
-    const headers = { "X-Install": installId() };
-    phase("uploading");
-    const check = await request(
-      {
-        headers: {
-          ...headers,
-          "X-Size": String(size),
-          "X-SHA256": hash.toLowerCase()
-        }
-      },
-      20000
-    );
-    if (!check.ok) return;
-    const { upload, partBytes, maxBytes } = await check.json();
-    if (typeof upload !== "string" || !/^[a-f0-9]{64}$/.test(upload)) return;
-    transfer = upload;
-    if (
-      !Number.isInteger(partBytes) ||
-      partBytes < 65536 ||
-      partBytes > 1048576 ||
-      size > maxBytes ||
-      controller.signal.aborted
-    )
-      return;
-    await sendParts(uri, size, partBytes, upload, controller.signal);
-    if (controller.signal.aborted) return;
-    phase("verifying");
-    const start = await request(
-      { method: "POST", headers: { ...headers, "X-Upload": upload } },
-      30000
-    );
-    if (start.status !== 202) return;
-    const ticket = (await start.json()).job;
-    transfer = undefined;
-    if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket)) return;
+    let task = context?.resume;
+    if (!task) {
+      const { size } = await FileSystem.stat(uri);
+      if (!Number.isFinite(size) || size < 4096 || size > 128 * 1024 * 1024)
+        return;
+      if (controller.signal.aborted) return;
+      if (usePreferences.getState().modalAnalysis === "ask")
+        await chooseModal(signal);
+      if (
+        controller.signal.aborted ||
+        usePreferences.getState().modalAnalysis !== "cloud"
+      )
+        return;
+      const hash = await FileSystem.hash(uri, "SHA-256");
+      if (!/^[0-9a-f]{64}$/i.test(hash) || controller.signal.aborted) return;
+      const hit = cache.get(hash);
+      if (hit) return JSON.parse(hit);
+      const headers = { "X-Install": installId() };
+      phase("uploading");
+      const check = await request(
+        {
+          headers: {
+            ...headers,
+            "X-Size": String(size),
+            "X-SHA256": hash.toLowerCase()
+          }
+        },
+        20000
+      );
+      if (!check.ok) return;
+      const { upload, partBytes, maxBytes } = await check.json();
+      if (typeof upload !== "string" || !/^[a-f0-9]{64}$/.test(upload)) return;
+      transfer = upload;
+      if (
+        !Number.isInteger(partBytes) ||
+        partBytes < 65536 ||
+        partBytes > 1048576 ||
+        size > maxBytes ||
+        controller.signal.aborted
+      )
+        return;
+      await sendParts(uri, size, partBytes, upload, controller.signal);
+      if (controller.signal.aborted) return;
+      phase("verifying");
+      const start = await request(
+        { method: "POST", headers: { ...headers, "X-Upload": upload } },
+        30000
+      );
+      if (start.status !== 202) return;
+      const ticket = (await start.json()).job;
+      transfer = undefined;
+      if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket)) return;
+      task = {
+        job: ticket,
+        hash,
+        expires: Date.now() + retention,
+        title: context?.title ?? "",
+        artist: context?.artist ?? "",
+        percent: 0
+      };
+    }
+    const { job: ticket, hash } = task;
     job = ticket;
-    timeout = setTimeout(cancel, 145000);
+    await remember(task);
     phase("cloud");
     await waitForPoll(controller.signal);
+    if (task.percent)
+      DeviceEventEmitter.emit("FreeTuneCloudProgress", task.percent);
     let failures = 0;
     while (!controller.signal.aborted) {
+      await waitForAnalysisForeground(controller.signal);
+      if (controller.signal.aborted || Date.now() >= task.expires) return;
       let value: unknown;
       try {
         const started = Date.now();
@@ -234,8 +338,16 @@ export async function modalAnalysis(
         );
         if (poll.status === 202) {
           const percent = Number(poll.headers?.get("X-Progress"));
-          if (Number.isInteger(percent) && percent > 0 && percent < 100)
+          failures = 0;
+          if (
+            Number.isInteger(percent) &&
+            percent > task.percent &&
+            percent < 100
+          ) {
+            task.percent = percent;
             DeviceEventEmitter.emit("FreeTuneCloudProgress", percent);
+            await remember(task);
+          }
           if (Date.now() - started < 1000) await waitForPoll(controller.signal);
           continue;
         }
@@ -243,11 +355,14 @@ export async function modalAnalysis(
         if (poll.status !== 200) return;
         value = await poll.json();
       } catch {
+        await waitForAnalysisForeground(controller.signal);
         if (controller.signal.aborted || ++failures > 2) return;
         await waitForPoll(controller.signal);
         continue;
       }
+      await waitForAnalysisForeground(controller.signal);
       if (controller.signal.aborted || !validate(value)) return;
+      received = true;
       DeviceEventEmitter.emit("FreeTuneCloudProgress", 100);
       if (cache.size >= 2) cache.delete(cache.keys().next().value!);
       cache.set(hash, JSON.stringify(value));
@@ -256,10 +371,11 @@ export async function modalAnalysis(
   } catch {
     // The caller owns cancellation and the offline fallback.
   } finally {
-    clearTimeout(timeout);
     signal.removeEventListener("abort", cancel);
     controller.abort();
-    if (job || transfer) {
+    const release = async () => {
+      if (job) await remember();
+      if (!job && !transfer) return;
       const stop = new AbortController();
       const timer = setTimeout(() => stop.abort(), 8000);
       void fetch(transfer ? endpoint + "/part" : endpoint, {
@@ -270,6 +386,8 @@ export async function modalAnalysis(
       })
         .catch(() => {})
         .finally(() => clearTimeout(timer));
-    }
+    };
+    if (received && context) context.deferAck(release);
+    else await release();
   }
 }

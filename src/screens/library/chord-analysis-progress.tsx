@@ -41,21 +41,23 @@ export function listenForAnalysisProgress(
 export function ChordAnalysisProgress({
   phase,
   percent,
+  initialCloudPercent = 0,
   previewOnPC = false,
   onCancel
 }: {
   phase: AnalysisPhase;
   percent: number | null;
+  initialCloudPercent?: number;
   previewOnPC?: boolean;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const owner = useId();
   const [sent, setSent] = useState(0);
-  const [processed, setProcessed] = useState(0);
+  const [processed, setProcessed] = useState(initialCloudPercent);
   useEffect(() => {
     if (phase !== "cloud") return;
-    setProcessed(0);
+    setProcessed(initialCloudPercent);
     const progress = DeviceEventEmitter.addListener(
       "FreeTuneCloudProgress",
       (value: number) => {
@@ -63,7 +65,7 @@ export function ChordAnalysisProgress({
       }
     );
     return () => progress.remove();
-  }, [phase]);
+  }, [phase, initialCloudPercent]);
   useEffect(() => {
     if (phase !== "uploading") return;
     setSent(0);

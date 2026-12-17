@@ -38,6 +38,16 @@ class GatewayTest(unittest.TestCase):
         return self.client.post("/v1", headers={"X-Install": f"{device:032x}"},
                                 files={"audio": ("audio", audio)})
 
+    def test_sleeping_phone_does_not_block_or_cancel_next_job(self):
+        auth = {"X-Job": self.submit().json()["job"]}
+        import time
+        with patch("gateway.time.time", return_value=time.time() + 300):
+            self.call.object_id = "second"
+            self.assertEqual(self.submit(2).status_code, 202)
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            self.call.cancel.aio.assert_not_awaited()
+            self.assertEqual(self.store["busy"][0], "second")
+
     def test_busy_cancel_and_limits(self):
         for i in range(TOTAL):
             device = i // PER_INSTALL + 1

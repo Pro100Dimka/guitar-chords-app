@@ -8,12 +8,16 @@ from score import validate
 from stem_gtp import pair_events
 
 
-def review_track(track, gaps, predictions, strokes, duration):
+def review_track(track, gaps, predictions, strokes, duration, candidates):
     notes = track['notes']
     if not notes or not predictions:
         return notes
+    if gaps.ndim != 2 or gaps.shape[1] != 88 or strokes.shape != (len(gaps), 3):
+        raise ValueError('Expected corresponding 100 Hz activations')
     pairs = pair_events(notes, predictions)
     used = set(pairs.values())
+    detected = set(pair_events([dict(start=r[0], midi=r[1]) for r in candidates],
+                               predictions).values())
     times = np.array([n['start'] for n in notes])
     grouped = defaultdict(list)
     for i, n in enumerate(notes):
@@ -25,7 +29,10 @@ def review_track(track, gaps, predictions, strokes, duration):
 
     supported = np.array([probability(t, n['midi']) >= .5 for t, n in zip(times, notes)])
     confirmed = np.array([i in pairs for i in range(len(notes))])
+    ordered = sorted(range(len(predictions)), key=lambda k: predictions[k][0])
+    starts = np.array([predictions[k][0] for k in ordered])
     output = []
+    additions = []
     setup = track['setup']
     for tick, indices in grouped.items():
         t = float(np.median(times[indices]))
@@ -40,12 +47,16 @@ def review_track(track, gaps, predictions, strokes, duration):
         group = []
         for i in indices:
             n = notes[i]
-            if not (confirmed[i] or supported[i] or n.get('phaseReset')):
+            if (not (confirmed[i] or supported[i] or n.get('phaseReset'))
+                    and all(k in n for k in ('rise', 'gain', 'onset'))):
                 if n['rise'] < .25 or n['gain'] < 2 or n['onset'] < .7:
                     continue
             group.append(n)
-        output.extend(group)
+        # Keep isolated picks and never delete the entire rhythmic event.
         if not group:
+            group = [notes[i] for i in indices]
+        output.extend(group)
+        if len(group) < 2:
             continue
         j = round(t*100)
         if strokes[max(0,j-5):j+6,:2].max(initial=0) < .3:
@@ -57,13 +68,16 @@ def review_track(track, gaps, predictions, strokes, duration):
         for n in peers:
             positions[n['midi']].append((n['string'], n['fret']))
         options = []
-        for k, (start, m, end) in enumerate(predictions):
+        lo, hi = starts.searchsorted([t-.05, t+.05])
+        for k in ordered[lo:hi]:
+            start, m, end = predictions[k]
             if k in used or abs(start-t) > .05 or end-start < .05 or m not in positions:
                 continue
             if any(n['midi'] == m and abs(n['start']-start) < .1 for n in notes[local]):
                 continue
             prob = probability(start, m)
-            if prob >= .5:
+            repeated = any(n['midi'] == m and abs(n['start']-start) < .65 for n in peers)
+            if prob >= .5 and (k in detected or repeated):
                 options.append((prob, k))
         for prob, k in sorted(options, reverse=True):
             start, m, end = predictions[k]
@@ -73,13 +87,14 @@ def review_track(track, gaps, predictions, strokes, duration):
             for string, fret in sorted(set(slots), key=lambda s:-slots.count(s)):
                 if slots.count((string, fret)) < 2 or any(n['string'] == string for n in group):
                     continue
-                if any(n['string'] == string and
-                       (n['start'] < start < n['end'] or n['tick'] < tick < n['tick']+n['ticks'])
-                       for n in notes):
+                occupied = [n for n in notes if n['string'] == string]
+                occupied.extend(n for n in additions if n['string'] == string)
+                if any(n['tick'] == tick or (n['tick'] < tick and
+                       (n['end'] > start or n['tick']+n['ticks'] > tick)) for n in occupied):
                     continue
                 ticks = min(n['ticks'] for n in group)
                 stop = min(end, duration)
-                for n in notes:
+                for n in sorted(occupied, key=lambda n:n['tick']):
                     if n['string'] == string and n['tick'] > tick:
                         stop = min(stop, n['start'])
                         ticks = min(ticks, n['tick']-tick)
@@ -90,7 +105,7 @@ def review_track(track, gaps, predictions, strokes, duration):
                                 strength=prob, string=string, fret=fret, techniques=[],
                                 tick=tick, ticks=ticks, physicalSeconds=stop-start,
                                 kind='strum', recovered=True)
-                trial = sorted([*notes, *[n for n in output if n.get('consensus')], addition],
+                trial = sorted([*notes, *additions, addition],
                                key=lambda n:n['start'])
                 try:
                     validate(dict(clock=None, duration=duration,
@@ -98,6 +113,7 @@ def review_track(track, gaps, predictions, strokes, duration):
                 except ValueError:
                     continue
                 addition['consensus'] = True
+                additions.append(addition)
                 used.add(k)
                 group.append(addition)
                 output.append(addition)
@@ -105,12 +121,13 @@ def review_track(track, gaps, predictions, strokes, duration):
     return sorted(output, key=lambda n:n['start'])
 
 
-def revise_consensus(score, gaps, predictions, strokes):
+def revise_consensus(score, gaps, predictions, strokes, candidates):
     validate(score)
     if not score['clock']:
         return score
-    for track, g, events, s in zip(score['tracks'], gaps, predictions, strokes, strict=True):
-        track['notes'] = review_track(track, g, events, s, score['duration'])
+    for track, g, events, s, pre in zip(score['tracks'], gaps, predictions, strokes,
+                                       candidates, strict=True):
+        track['notes'] = review_track(track, g, events, s, score['duration'], pre)
         track['bars'] = written_bars(track['notes'], score['clock']['bars'])
     validate(score)
     return score

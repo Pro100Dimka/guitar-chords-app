@@ -37,6 +37,13 @@ jest.mock("../src/router", () => () => {
   );
   return null;
 });
+jest.mock("../src/screens/library/local-song-chords", () => () => null);
+jest.mock("../src/screens/song/tools", () => ({
+  Sheet: ({ children }: React.PropsWithChildren) => children
+}));
+jest.mock("../src/components/modal-analysis", () => ({
+  pendingAnalysis: jest.fn(async () => undefined)
+}));
 jest.mock("../src/components/support", () => () => null);
 jest.mock("../src/components/database", () => ({ initDatabase: jest.fn() }));
 jest.mock("../src/components/preferences", () => ({

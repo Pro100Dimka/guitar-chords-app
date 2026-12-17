@@ -8,6 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from chord_spectrum import review_grips
+from consensus_review import revise_consensus
 from joint_guitar import joint_review
 from string_sweep import revise
 from stem_gtp import adapt_stem, pair_events
@@ -81,6 +82,11 @@ def trace_score(data, strums, gaps, confirmation=None):
     revise(decoded, data, strums, gaps)
     for track, row in enumerate(decoded['tracks']):
         take('sweep', row['notes'])
+    if confirmation is not None:
+        revise_consensus(decoded, gaps, confirmation, strums,
+                         [snapshots['adapted'][i] for i in range(len(decoded['tracks']))])
+        for track, row in enumerate(decoded['tracks']):
+            take('consensus', row['notes'])
     return snapshots, decoded
 
 

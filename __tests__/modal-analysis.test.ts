@@ -1,5 +1,6 @@
 import { FileSystem } from "react-native-file-access";
 import {
+  AppState,
   Alert,
   DeviceEventEmitter,
   NativeModules,
@@ -7,6 +8,7 @@ import {
 } from "react-native";
 import {
   clearCloudResults,
+  pendingAnalysis,
   modalAnalysis
 } from "../src/components/modal-analysis";
 import {
@@ -16,7 +18,11 @@ import {
 import { usePreferences } from "../src/components/preferences";
 
 jest.mock("react-native-file-access", () => ({
+  Dirs: { CacheDir: "/cache" },
   FileSystem: {
+    readFile: jest.fn(),
+    writeFile: jest.fn(),
+    unlink: jest.fn(),
     fetchManaged: jest.fn(),
     readFileChunk: jest.fn(),
     stat: jest.fn(),
@@ -245,4 +251,100 @@ test("progress counts only acknowledged parts, including after a retry", async (
     "verifying",
     "cloud"
   ]);
+});
+
+test.each(["ios", "android"] as const)(
+  "resumes the same job after reload without selecting or uploading on %s",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const saved = {
+      job,
+      hash: "b".repeat(64),
+      title: "Track",
+      artist: "Band",
+      percent: 70,
+      expires: Date.now() + 600000
+    };
+    (FileSystem.readFile as jest.Mock).mockResolvedValue(JSON.stringify(saved));
+    const progress = jest.spyOn(DeviceEventEmitter, "emit");
+    const pending = await pendingAnalysis();
+    expect(pending).toEqual(saved);
+    request
+      .mockReset()
+      .mockResolvedValueOnce(response(200, score))
+      .mockResolvedValue(response(204));
+    const task = recognizeLocalSong(jest.fn(), false, undefined, true, pending);
+    await jest.advanceTimersByTimeAsync(2100);
+    expect((await task).tablature?.notes[0].fret).toBe(2);
+    expect(progress).toHaveBeenCalledWith("FreeTuneCloudProgress", 70);
+    expect(send).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    expect(NativeModules.LocalMusicPicker.pickSong).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0][1].headers["X-Job"]).toBe(job);
+    expect(request.mock.calls[1][1].method).toBe("DELETE");
+    expect(FileSystem.unlink).toHaveBeenCalledWith(
+      "/cache/freetune-analysis-v1.json"
+    );
+  }
+);
+test("a locked phone stops polling without deleting the accepted job", async () => {
+  const previous = AppState.currentState;
+  let wake!: (state: "active") => void;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((_, listener) => {
+    wake = listener;
+    return { remove: jest.fn() };
+  });
+  try {
+    request.mockResolvedValueOnce(response(200, score));
+    const task = analyze(uri);
+    await jest.advanceTimersByTimeAsync(100);
+    AppState.currentState = "background";
+    await jest.advanceTimersByTimeAsync(300000);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.parse((FileSystem.writeFile as jest.Mock).mock.calls.at(-1)[1])
+    ).toMatchObject({ job, title: "Track" });
+    AppState.currentState = "active";
+    wake("active");
+    await jest.advanceTimersByTimeAsync(10);
+    expect((await task).duration).toBe(4);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    AppState.currentState = previous;
+  }
+});
+test("expired checkpoints cannot restart analysis", async () => {
+  (FileSystem.readFile as jest.Mock).mockResolvedValue(
+    JSON.stringify({
+      job,
+      hash: job,
+      title: "Track",
+      artist: "",
+      percent: 70,
+      expires: Date.now() - 1
+    })
+  );
+  expect(await pendingAnalysis()).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("cancel while suspended releases the job without waiting for unlock", async () => {
+  const previous = AppState.currentState;
+  try {
+    const task = analyze(uri);
+    const cancelled = expect(task).rejects.toThrow("Cancelled");
+    await jest.advanceTimersByTimeAsync(100);
+    AppState.currentState = "background";
+    await jest.advanceTimersByTimeAsync(3000);
+    await cancelLocalSong();
+    await cancelled;
+    expect(request.mock.calls.at(-1)[1]).toMatchObject({
+      method: "DELETE",
+      headers: { "X-Job": job }
+    });
+    expect(local).not.toHaveBeenCalled();
+  } finally {
+    AppState.currentState = previous;
+  }
 });

@@ -17,7 +17,8 @@ from starlette.requests import ClientDisconnect
 MAX_BYTES = 128 * 1024 * 1024
 TOTAL = 7
 PER_INSTALL = 2
-JOB_SECONDS = 180
+JOB_SECONDS = 1800
+BUSY_SECONDS = 180
 PART = 512 * 1024
 
 
@@ -133,7 +134,7 @@ def create_api(worker, store):
                 raise HTTPException(404)
             async def release():
                 await store.pop.aio(key, None)
-                if await store.get.aio("busy") == entry:
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
                     await store.pop.aio("busy", None)
 
             scores = modal.Queue.from_name("freetune-scores-v1")
@@ -146,7 +147,8 @@ def create_api(worker, store):
             else:
                 call = modal.FunctionCall.from_id(entry[0])
             if request.method == "DELETE":
-                await call.cancel.aio(terminate_containers=True)
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
+                    await call.cancel.aio(terminate_containers=True)
                 await release()
                 return Response(status_code=204)
             try:
@@ -163,7 +165,7 @@ def create_api(worker, store):
                 raise HTTPException(422)
             if len(entry) == 2:
                 await store.put.aio(key, (*entry, result))
-                if await store.get.aio("busy") == entry:
+                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
                     await store.pop.aio("busy", None)
             data = await scores.get.aio(partition=result, block=False)
             if not data:
@@ -236,7 +238,7 @@ def create_api(worker, store):
         try:
             entry = (call.object_id, time.time() + JOB_SECONDS)
             await store.put.aio(key, entry)
-            await store.put.aio("busy", entry)
+            await store.put.aio("busy", (call.object_id, time.time() + BUSY_SECONDS))
         except Exception:
             await call.cancel.aio(terminate_containers=True)
             raise

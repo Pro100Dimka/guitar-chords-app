@@ -1,0 +1,77 @@
+"""Local PC transcription worker. Run via Separate.cmd --ensemble."""
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import zipfile
+
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stems"))
+
+import gaps_onsets
+import strum_detector
+from chord_spectrum import review_grips
+from consensus_review import revise_consensus
+from gtp_pilot import load_riley
+from gtp_predict import predict
+from joint_guitar import joint_review
+from score import decode_score, transcribe
+from stem_gtp import adapt_stem
+from string_sweep import revise
+
+
+CACHE = Path.home()/".cache"/"freetune-stems"/"pc-ensemble-v1"
+REV = "1004eabb386670aa2336d9375019b0b0b502ac7a"
+ARCHIVE_SHA = "4da093d7ff66bbf13de1f87e0001dd02eb802fb4207be753876efe3ab3c6c9e3"
+
+
+def prepare_gtp(directory):
+    # Use the pinned upstream model and postprocessor. The small frontend
+    # uses torch.stft and the mel matrix already in the verified checkpoint.
+    with (CACHE/REV).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != ARCHIVE_SHA:
+            raise ValueError("Unexpected GTP archive")
+        with zipfile.ZipFile(stream) as archive:
+            for name in ("gtp/log.py", "gtp/stage1/model/kong.py", "gtp/stage1/postprocess.py"):
+                source = archive.read(f"gtp-{REV}/src/{name}").decode()
+                source = source.replace("from torchlibrosa.stft import", "from gtp_frontend import")
+                path = directory/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf8")
+    sys.path.insert(0, str(directory))
+
+
+def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print("Распознавание гитар по аудио", device, flush=True)
+    model = load_riley(CACHE/"guitar-fl.pth").to(device).eval()
+    onset = gaps_onsets.detector(CACHE/"guitar-gaps-paper-version-12200_iterations.pth")
+    strokes = strum_detector.detector(CACHE/"strum.ckpt")
+    gaps, strums, predictions, candidates = [], [], [], []
+    for index, audio in enumerate(guitars, 1):
+        print(f"Партия {index}/{len(guitars)} — GTP", flush=True)
+        predictions.append(predict(model, audio, device, float("inf")))
+        print(f"Партия {index}/{len(guitars)} — GAPS", flush=True)
+        gaps.append(onset(audio))
+        print(f"Партия {index}/{len(guitars)} — Klangio", flush=True)
+        strums.append(strokes(audio))
+
+    def review(index, frames, events):
+        events = joint_review(frames, events, strums[index], gaps[index])
+        events = review_grips(guitars[index], frames, strums[index], gaps[index], events)
+        events = adapt_stem(events, frames, strums[index], gaps[index], predictions[index])
+        candidates.append([(n["start"], n["midi"]) for n in events])
+        return events
+
+    print("Проверка аппликатур и ударов", flush=True)
+    score = decode_score(mix, drums, bass, guitars, beats, heads,
+                         stereo_parts=stereo_parts, event_review=review)
+    revise(score, dict(guitars=guitars, heads=heads), strums, gaps)
+    return revise_consensus(score, gaps, predictions, strums, candidates)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        prepare_gtp(Path(tmp))
+        transcribe(*map(Path, sys.argv[1:]), decoder=decode)

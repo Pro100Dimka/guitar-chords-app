@@ -237,7 +237,7 @@ def save(score, target):
         folder.rename(target)
 
 
-def transcribe(song, folder, target):
+def transcribe(song, folder, target, *, decoder=decode_score):
     from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
     if not paths:
@@ -255,8 +255,8 @@ def transcribe(song, folder, target):
         if any(abs(len(x)-len(mix)) > 2 for x in guitars):
             raise ValueError("Длительность партий отличается от исходной записи")
         jobs = [pool.submit(observe, binary, "pitch", x) for x in guitars]
-        data = decode_score(mix, optional("Ударные.wav"), optional("Бас.wav"), guitars,
-                            beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
+        data = decoder(mix, optional("Ударные.wav"), optional("Бас.wav"), guitars,
+                       beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 

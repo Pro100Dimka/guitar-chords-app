@@ -20,7 +20,13 @@ import {
   useSafeAreaInsets
 } from "react-native-safe-area-context";
 import { SystemBars } from "react-native-edge-to-edge";
-import Router from "./router";
+import Router, { type RootStackParamList } from "./router";
+import {
+  pendingAnalysis,
+  type PendingAnalysis
+} from "./components/modal-analysis";
+import LocalSongChords from "./screens/library/local-song-chords";
+import { Sheet } from "./screens/song/tools";
 import {
   pageBackground,
   pageBackgroundImageStyle
@@ -144,6 +150,9 @@ const App: FC = () => {
   const [waitForTuner, setWaitForTuner] = useState(false);
   const [tunerReady, setTunerReady] = useState(false);
   const markTunerReady = useCallback(() => setTunerReady(true), []);
+  const [resume, setResume] = useState<PendingAnalysis>();
+  const [recovered, setRecovered] =
+    useState<RootStackParamList["createSong"]>();
   const [navigationReady, setNavigationReady] = useState(false);
   const [launching, setLaunching] = useState(true);
   const [launchExpired, setLaunchExpired] = useState(false);
@@ -290,10 +299,35 @@ const App: FC = () => {
                     navigation.current?.getCurrentRoute()?.name === "tuner"
                   );
                   setNavigationReady(true);
+                  void pendingAnalysis().then(setResume);
                 }}
                 fallback={<View style={styles.flex} />}
                 linking={linking}
               />
+            )}
+            {!launching && (resume || recovered) && (
+              <Sheet
+                visible={!!resume}
+                compact
+                title={t("LocalChordsTitle")}
+                onClose={() => setResume(undefined)}
+                onDismiss={() => {
+                  if (recovered) navigation.navigate("createSong", recovered);
+                  setRecovered(undefined);
+                }}
+              >
+                {resume && (
+                  <LocalSongChords
+                    resume={resume}
+                    onEdit={(draft, notice) => {
+                      setResume(undefined);
+                      if (Platform.OS === "ios")
+                        setRecovered({ draft, notice });
+                      else navigation.navigate("createSong", { draft, notice });
+                    }}
+                  />
+                )}
+              </Sheet>
             )}
             {ready && saveError && (
               <Pressable onPress={flushPreferences} style={styles.saveError}>
