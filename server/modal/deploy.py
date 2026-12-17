@@ -37,7 +37,8 @@ def gpu_image(snapshot):
     sources += subprocess.check_output(["git", "ls-tree", "-r", "--name-only", revision,
                                         crate + "src", "scripts/stems/drum_score.py"], cwd=ROOT, text=True).splitlines()
     for name in ("weak_attacks", "joint_strums", "phrase_hand", "string_contact",
-                 "strum_phrases", "return_strokes", "grip_synthesis", "drive_strums"):
+                 "strum_phrases", "return_strokes", "grip_synthesis", "drive_strums",
+                 "stereo_roles"):
         path = f"scripts/recognition-benchmark/{name}.py"
         if subprocess.check_output(["git", "ls-tree", revision, path], cwd=ROOT):
             sources.append(path)

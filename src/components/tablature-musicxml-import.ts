@@ -118,9 +118,22 @@ function partMeasures(root: Element) {
   );
 }
 
+// Alternate General MIDI keys for instruments represented by the editor.
+const drumAliases = new Map([
+  [35, 36], // acoustic bass drum
+  [40, 38], // electric snare
+  [44, 42], // pedal hi-hat
+  [52, 49], // china
+  [55, 49], // splash
+  [57, 49], // crash 2
+  [53, 51], // ride bell
+  [59, 51] // ride 2
+]);
+
 function readPart(
   bars: Xml[],
   info: Element | undefined,
+  drumOffset: number,
   reference?: Measure[]
 ) {
   if (!bars.length || bars.length > TAB_MAX_BARS) return invalid();
@@ -165,7 +178,7 @@ function readPart(
   const midiDrums = new Map(
     children(info, "midi-instrument").map((entry) => [
       entry.attribs.id,
-      number(child(entry, "midi-unpitched")) - 1
+      number(child(entry, "midi-unpitched")) - drumOffset
     ])
   );
   const measures: Measure[] = [];
@@ -363,8 +376,9 @@ function readPart(
         (drum) => drum.sample === instrumentNames.get(id ?? "")
       );
       midi = midiDrums.get(id ?? "") ?? NaN;
+      const key = drumAliases.get(midi) ?? midi;
       const lane =
-        named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === midi) : named;
+        named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === key) : named;
       if (lane < 0) return invalid();
       position = drumPosition(lane);
     } else if (child(tech, "string") || child(tech, "fret")) {
@@ -595,11 +609,18 @@ export function importMusicXml(xml: string, fileName: string) {
   const timeline = sources.reduce((longest, part) =>
     part.bars.length > longest.bars.length ? part : longest
   );
-  const first = readPart(timeline.bars, metadata.get(timeline.id));
+  // Guitar Pro 6 writes raw MIDI keys instead of MusicXML's one-based values.
+  const encoding = child(child(root, "identification"), "encoding");
+  const drumOffset = children(encoding, "software").some((entry) =>
+    /^Guitar Pro 6\b/i.test(text(entry))
+  )
+    ? 0
+    : 1;
+  const first = readPart(timeline.bars, metadata.get(timeline.id), drumOffset);
   const parts = sources.map((part) =>
     part === timeline
       ? first
-      : readPart(part.bars, metadata.get(part.id), first.measures)
+      : readPart(part.bars, metadata.get(part.id), drumOffset, first.measures)
   );
   const originalMeasures = first.measures;
   const { numerator: beatsPerBar, denominator: beatUnit } = originalMeasures[0];

@@ -120,6 +120,12 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
                 return score
             drive = predictions[index], strums[index]
         score, strokes = arrange_rhythm(score, index, guitars, bass, drums, drive=drive)
+        if drive is not None and len(guitars) == 1 and stereo_parts is not None:
+            from stereo_roles import separate_roles
+
+            moved = separate_roles(score, stereo_parts[index], predictions[index], gaps[index])
+            if moved:
+                print(f"Отдельная мелодия в стерео, атак {len(moved)}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

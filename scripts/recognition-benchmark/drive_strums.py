@@ -107,6 +107,34 @@ def drive_hits(x, times, owners, active, predictions, strokes):
     return np.flatnonzero(keep & eligible[owners]).tolist(), eligible
 
 
+def repeated_fifths(times, predictions):
+    """Short low-register dyads repeated across adjacent attacks."""
+    edges = (np.asarray(times[1:]) + times[:-1]) / 2
+    votes = [set() for t in times]
+    tight = [set() for t in times]
+    for at, m, *_ in predictions:
+        i = np.searchsorted(edges, at)
+        if abs(at - times[i]) < 0.07:
+            votes[i].add(int(m))
+        if abs(at - times[i]) < 0.03:
+            tight[i].add(int(m))
+    roots = []
+    for row in votes:
+        low = min(row, default=100)
+        roots.append(
+            low
+            if low <= 52 and low + 7 in row and not {low + 3, low + 4, low + 15, low + 16} & row
+            else None
+        )
+    repeats = {}
+    for i, r in enumerate(roots):
+        if r is None:
+            continue
+        if roots[max(0, i - 3) : i + 4].count(r) >= 3:
+            repeats[i] = (r, {r, r + 7} <= tight[i])
+    return repeats
+
+
 def sounding_strings(x, t, shape, tuning, capo, predictions, weak):
     """Select a struck portion of the grip instead of filling all strings."""
     ids = np.flatnonzero(np.array(shape) >= 0)

@@ -363,9 +363,36 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
         rms = np.array(rms)
         active &= rms > max(0.00001, 0.3 * np.percentile(rms, 90))
     if drive is not None:
-        from drive_strums import drive_hits, sounding_strings
+        from drive_strums import (
+            drive_hits,
+            repeated_fifths,
+            sounding_strings,
+            transient_curve,
+        )
 
         strikes, active = drive_hits(x, times, owners, active, *drive)
+        fifths = repeated_fifths(times, drive[0])
+        selected = set(strikes)
+        flux = transient_curve(x)
+        for slot, (low, tight) in fifths.items():
+            if not tight or not active[owners[slot]] or slot in selected:
+                continue
+            if not {slot - 1, slot + 1} <= selected or low % 12 != harmony[slot // 2][0]:
+                continue
+            if any(fifths.get(j, (None,))[0] != low for j in (slot - 1, slot + 1)):
+                continue
+            if owners[slot - 1] != owners[slot + 1] or not 0 <= times[slot] < result['duration']:
+                continue
+            k = round(times[slot] * 200) - 3
+            # Require a distinct local maximum, not the tail of either neighbour.
+            if (
+                k >= 12
+                and k + 12 < len(flux)
+                and flux[k - 6 : k + 7].max()
+                > max(flux[k - 12 : k - 6].max(), flux[k + 7 : k + 13].max())
+            ):
+                strikes.append(slot)
+        strikes.sort()
         predictions = sorted(drive[0], key=lambda row: row[0])
         starts_gtp = np.array([row[0] for row in predictions])
     else:
@@ -390,9 +417,19 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
         shape = grips[(root - transpose) % 12, minor]
         if drive is not None:
             lo, hi = np.searchsorted(starts_gtp, [t - 0.055, t + 0.055])
-            shape = sounding_strings(
-                x, t, shape, setup['tuning'], setup['capo'], predictions[lo:hi], weak
-            )
+            low = next(STANDARD[j] + transpose + f for j, f in enumerate(shape) if f >= 0)
+            if (
+                i in fifths
+                and fifths[i][0] == low
+                and low % 12 == root
+                and any(fifths.get(j, (None,))[0] == low for j in (i - 1, i + 1))
+            ):
+                first = next(j for j, f in enumerate(shape) if f >= 0)
+                shape = tuple(f if j in (first, first + 1) else -1 for j, f in enumerate(shape))
+            else:
+                shape = sounding_strings(
+                    x, t, shape, setup['tuning'], setup['capo'], predictions[lo:hi], weak
+                )
         for s, f in enumerate(shape):
             if f < 0:
                 continue

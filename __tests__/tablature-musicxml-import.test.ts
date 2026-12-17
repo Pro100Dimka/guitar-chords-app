@@ -77,6 +77,48 @@ test("GP6 reads raw drum keys without splitting the snare into a hand clap track
   expect(importMusicXml(raw, "drums.xml").tab.notes.at(-1)?.fret).toBe(1);
 });
 
+test.each([
+  ["Guitar Pro 6", 0],
+  ["Standard exporter", 1]
+] as const)("reads drum keys in a second part from %s", (software, offset) => {
+  const keys = [35, 42, 38, 46, 49, 51, 57, 59];
+  const instruments = keys
+    .map(
+      (key, i) =>
+        `<midi-instrument id="D${i}"><midi-unpitched>${key + offset}</midi-unpitched></midi-instrument>`
+    )
+    .join("");
+  const hits = keys
+    .map(
+      (_, i) =>
+        `<note><unpitched><display-step>G</display-step><display-octave>5</display-octave></unpitched><duration>1</duration><instrument id="D${i}"/></note>`
+    )
+    .join("");
+  const xml = `<score-partwise>
+    <identification><encoding><software>${software}</software></encoding></identification>
+    <part-list><score-part id="G"><part-name>Guitar</part-name></score-part>
+      <score-part id="D"><part-name>Drumkit</part-name>${instruments}</score-part></part-list>
+    <part id="G"><measure><attributes><divisions>2</divisions></attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>8</duration></note>
+    </measure></part>
+    <part id="D"><measure><attributes><divisions>2</divisions></attributes>${hits}</measure></part>
+  </score-partwise>`;
+  const { tab } = importMusicXml(xml, "band.xml");
+  expect(tab.notes).toHaveLength(1);
+  const drums = tab.tracks?.[0];
+  expect(drums?.instrument).toBe("drums");
+  expect(drums?.notes.map((n) => [n.string, n.fret])).toEqual([
+    [0, 0],
+    [3, 0],
+    [1, 0],
+    [4, 0],
+    [5, 0],
+    [5, 1],
+    [5, 0],
+    [5, 1]
+  ]);
+});
+
 test("edited scores and damaged snapshots fall back to the portable notes", () => {
   const xml = tablatureMusicXml(guitar, "Riff", true, true);
   const edited = xml.replace("<fret>3</fret>", "<fret>5</fret>");
