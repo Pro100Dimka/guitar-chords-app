@@ -45,6 +45,10 @@ def attributes(measure, setup, grid):
 
 
 def write_note(measure, tick, duration, value, voice, event=None, chord=False, drum=None):
+    techniques = event.get("techniques", ()) if event is not None and not drum else ()
+    if "palmMute" in techniques and not chord and tick == event["tick"]:
+        direction = tag(measure, "direction", placement="above")
+        tag(tag(direction, "direction-type"), "words", "P.M.")
     note = tag(measure, "note")
     if chord:
         tag(note, "chord")
@@ -55,6 +59,10 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
         unpitched = tag(note, "unpitched")
         tag(unpitched, "display-step", position[0])
         tag(unpitched, "display-octave", position[1])
+    elif "deadNote" in techniques and "midi" not in event:
+        unpitched = tag(note, "unpitched")
+        tag(unpitched, "display-step", "B")
+        tag(unpitched, "display-octave", 4)
     elif event is None:
         tag(note, "rest")
     else:
@@ -76,6 +84,8 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
         mod = tag(note, "time-modification")
         tag(mod, "actual-notes", 3)
         tag(mod, "normal-notes", 2)
+    if "deadNote" in techniques:
+        tag(note, "notehead", "x")
     if drum and position in ("G5", "F5"):
         head = tag(note, "notehead", "circle-x" if sample == "hatOpen" else "x")
         if sample == "cymbal":
@@ -129,6 +139,12 @@ def write_voice(measure, bar, events, voice, split=chunks):
     times = sorted(edges)
     for a, b in zip(times, times[1:]):
         active = [e for e in events if e["tick"] <= a < e["tick"]+e["ticks"]]
+        # A sustaining string may precede a new muted stroke in this voice.
+        if len(active) > 1 and active[0]["tick"] < a:
+            for j, e in enumerate(active):
+                if e["tick"] == a and "palmMute" in e.get("techniques", ()):
+                    active.insert(0, active.pop(j))
+                    break
         for at, size, value in split(a, b):
             if not active:
                 write_note(measure, at, size, value, voice)
@@ -223,6 +239,21 @@ def write_drums(root, parts, grid, hits, gp6):
             write_note(measure, at, size, value, 1)
 
 
+def playback_tempos(bars):
+    """Keep integer BPM exports aligned to measured barlines after rounding."""
+    elapsed = 0.
+    origin = bars[0]["beats"][0]
+    for bar in bars:
+        target = bar["beats"][-1]-origin
+        quarters = bar["ticks"]/PPQ
+        remaining = target-elapsed
+        bpm = bar["bpm"]
+        if remaining > 0 and abs(60*quarters/remaining-bpm) <= 2:
+            bpm = max(1, round(60*quarters/remaining))
+        elapsed += 60*quarters/bpm
+        yield bpm
+
+
 def musicxml(score, title="FreeTune", *, gp6=True):
     grid = score["clock"]
     if not grid or score["ppq"] != PPQ:
@@ -230,6 +261,7 @@ def musicxml(score, title="FreeTune", *, gp6=True):
     root = ET.Element("score-partwise", version="2.0")
     tag(root, "movement-title", title)
     parts = tag(root, "part-list")
+    tempos = list(playback_tempos(grid["bars"])) if score["tracks"] else []
     for i, track in enumerate(score["tracks"], 1):
         name = f"P{i}"
         part = tag(parts, "score-part", id=name)
@@ -245,8 +277,8 @@ def musicxml(score, title="FreeTune", *, gp6=True):
                 measure.set("implicit", "yes")
             if not j:
                 attributes(measure, track["setup"], grid)
-            if i == 1 and tempo != bar["bpm"]:
-                tempo = bar["bpm"]
+            if i == 1 and tempo != tempos[j]:
+                tempo = tempos[j]
                 direction = tag(measure, "direction")
                 metronome = tag(tag(direction, "direction-type"), "metronome")
                 tag(metronome, "beat-unit", "quarter")
@@ -258,6 +290,22 @@ def musicxml(score, title="FreeTune", *, gp6=True):
                     tag(tag(measure, "backup"), "duration", bar["ticks"])
                 events = [track["notes"][idx] for idx in indices if voices[idx] == voice]
                 write_voice(measure, bar, events, voice)
+            # An isolated scratch carries rhythm, with no reliable pitch or string.
+            scratches = [
+                {"tick": tick, "ticks": grid["pulseTicks"]//4, "techniques": ["deadNote"]}
+                for tick in track.get("deadStrokes", ())
+                if bar["tick"] <= tick < bar["tick"] + bar["ticks"]
+            ]
+            if scratches:
+                free = {2, 3, 4} - {voices[idx] for idx in indices}
+                if free:
+                    tag(tag(measure, "backup"), "duration", bar["ticks"])
+                    write_voice(measure, bar, scratches, min(free))
+                else:
+                    for hit in scratches:
+                        mark = tag(measure, "direction", placement="above")
+                        tag(tag(mark, "direction-type"), "words", "×")
+                        tag(mark, "offset", hit["tick"]-bar["tick"]-bar["ticks"])
     if score.get("drums"):
         write_drums(root, parts, grid, score["drums"], gp6)
     if score.get("vocals"):

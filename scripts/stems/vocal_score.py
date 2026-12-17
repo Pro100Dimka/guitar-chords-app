@@ -423,7 +423,37 @@ def notes(audio, clock, *, hybrid=False):
         probabilities = job.result() if job else None
     edges = (refine(path, levels, scores, probabilities) if probabilities is not None
              else syllable_edges(path, levels))
-    return quantize(clock, path, levels, scores, edges, probabilities)
+    return quantize(clock, path, levels, scores, edges, probabilities, audio)
+
+
+def check_register(audio, path, scores, runs):
+    """Test apparent downward octave jumps against odd and even partials."""
+    padded = np.pad(audio, 640)
+    hz = np.fft.rfftfreq(4096, 1/RATE)
+    window = np.hanning(1280)
+    for i, (a, b, key) in enumerate(runs):
+        if key+12 > HIGH or b-a < 8:
+            continue
+        context = np.r_[path[max(0, a-80):a], path[b:b+80]]
+        voiced = context[context > 0]
+        if len(voiced) < 20 or abs(np.median(voiced)-key-12) > 3:
+            continue
+        if np.median(scores[a:b, key+12-LOW]) < .5:
+            continue
+        # Odd harmonics are absent from a tone an octave higher. Do not
+        # promote a real low vowel solely because its second harmonic is loud.
+        centers = np.arange(a+2, b-1, max(3, (b-a)//64))*HOP
+        frames = padded[centers[:, None]+np.arange(len(window))]
+        spectrum = np.abs(np.fft.rfft(frames*window, 4096))
+        f0 = 440*2**((key-69)/12)
+        partials = []
+        for harmonic in range(1, 9):
+            width = min(.28*f0, max(12, .042*f0*harmonic))
+            partials.append(spectrum[:, abs(hz-f0*harmonic) < width].max(axis=1))
+        odd = np.max(partials[::2], axis=0)
+        even = np.max(partials[1::2], axis=0)
+        if np.mean(odd*1.6 < even) >= .65:
+            runs[i] = (a, b, key+12)
 
 
 def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
@@ -453,20 +483,38 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
     # in seconds and relative to the beat. Never erase a short note or rest.
     extra = (np.abs(np.interp(regular, ticks, seconds)-times)
              -np.abs(np.interp(fine, ticks, seconds)-times))
-    snapped = np.where((extra <= .038) & (np.abs(raw-regular) <= .8*step), regular, fine)
-    collision = (np.diff(snapped) <= 0) & (np.diff(fine) > 0)
+    error = np.abs(np.interp(regular, ticks, seconds)-times)
+    snapped = np.where((extra <= .038) & (error <= .045)
+                       & (np.abs(raw-regular) <= .8*step), regular, fine)
+    collision = np.diff(snapped) <= 0
     restore = np.r_[collision, False] | np.r_[False, collision]
     snapped[restore] = fine[restore]
+    # A real fast note can still fall wholly inside a single rounding bin.
+    # Borrow a subdivision from the longer neighbour, keeping shared edges.
+    for i, j in indices.reshape(-1, 2):
+        if snapped[j] != snapped[i]:
+            continue
+        if raw[j]-raw[i] < .8*step:
+            continue
+        left = snapped[i-1] if i else 0
+        right = snapped[j+1] if j+1 < len(times) else ticks[-1]
+        if snapped[i]-left >= 2*step and (right-snapped[j] < 2*step
+                                         or raw[i]+raw[j] <= 2*snapped[i]):
+            snapped[i] -= step
+        elif right-snapped[j] >= 2*step:
+            snapped[j] += step
     if np.any(np.diff(snapped) < 0):
         snapped = fine
     return snapped[indices].reshape(-1, 2).astype(int)
 
 
-def quantize(clock, path, levels, scores, edges, probabilities):
+def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
     runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks)
+    if audio is not None:
+        check_register(audio, path, scores, runs)
     bounds = [(a*HOP/RATE, b*HOP/RATE) for a, b, _ in runs]
     quantized = rhythmic_bounds(bounds, seconds, ticks, probabilities)
     reference = max(.002, np.percentile(levels, 95))

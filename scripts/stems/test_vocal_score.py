@@ -5,8 +5,9 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from score_midi import midi
-from score_xml import musicxml
-from vocal_score import RATE, attach, melody, quantize, refine, rhythmic_bounds, syllable_edges
+from score_xml import musicxml, playback_tempos
+from vocal_score import (RATE, attach, check_register, melody, quantize, refine,
+                         rhythmic_bounds, syllable_edges)
 
 
 def score():
@@ -26,6 +27,27 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_octave_needs_spectral_and_register_evidence(self):
+        for key in (45, 52, 57):
+            t = np.arange(RATE)/RATE
+            phase = 2*np.pi*440*2**((key-69)/12)*t
+            scores = np.ones((100, 49))*.7
+            path = np.full(100, key+12)
+            path[30:70] = key
+            for audio, expected in [(np.sin(2*phase), key+12),
+                                    (np.sin(2*phase)+.85*np.sin(3*phase), key)]:
+                runs = [(30, 70, key)]
+                check_register(audio, path, scores, runs)
+                self.assertEqual(runs[0][2], expected)
+
+    def test_export_does_not_accumulate_bpm_rounding_errors(self):
+        for beats, tempo in [(3, 64.4), (4, 96.6), (6, 121.25)]:
+            seconds = 60*beats/tempo
+            bars = [dict(ticks=480*beats, bpm=round(tempo),
+                         beats=[.32+i*seconds, .32+(i+1)*seconds]) for i in range(100)]
+            elapsed = np.cumsum([60*beats/bpm for bpm in playback_tempos(bars)])
+            self.assertLess(max(abs(elapsed-np.arange(1,101)*seconds)), .03)
+
     def test_shared_edge_follows_vowel_without_splitting_a_note(self):
         probabilities = np.zeros((51, 3))
         probabilities[25, 0] = .9

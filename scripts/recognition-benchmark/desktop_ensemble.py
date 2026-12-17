@@ -131,6 +131,11 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                                    companions=companions, wide=wide)
             if moved:
                 print(f"Отдельная мелодия в стерео, атак {len(moved)}", flush=True)
+        if drive is not None and os.environ.get("FREETUNE_MUTED_STROKES") == "1":
+            from muted_strokes import review
+
+            marked = review(score, index, guitars[index], drums)
+            print(f"Возможные приглушённые удары, гитара {rhythm}, всего {len(marked)}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 
