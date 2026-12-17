@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import numpy as np
+from fretboard import STANDARD
 from score import decode_score, PPQ
 from separate import export, library, add_spectrum, read_stem, N, RATE
 
@@ -64,6 +65,21 @@ def tablature(score):
                           beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
                           audioOffset=grid[0]['beats'][0], notes=hits,
                           instrument='drums', trackName='Ударные'))
+    if score.get('vocals'):
+        # FreeTune plays the vocal melody with its existing guitar samples.
+        # Preserve the selected octave, including low notes in mixed phrases.
+        tuning = list(STANDARD)
+        tuning[0] = min(tuning[0], min(n['midi'] for n in score['vocals']))
+        melody = []
+        for n in score['vocals']:
+            string = max(i for i, pitch in enumerate(tuning) if pitch <= n['midi'])
+            melody.append(dict(string=string, fret=n['midi']-tuning[string],
+                               tick=n['tick']*scale, duration=n['ticks']*scale,
+                               velocity=n['velocity']))
+        parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],
+                          beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
+                          audioOffset=grid[0]['beats'][0], notes=melody,
+                          tuning=tuning, trackName='Вокал'))
     if len(parts)>1:
         parts[0]['tracks'] = parts[1:]
     return parts[0]

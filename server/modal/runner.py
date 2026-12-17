@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from functools import partial
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts/stems"))
@@ -44,6 +45,14 @@ DESKTOP_DEFAULTS = {
     "FREETUNE_GRIP_SYNTHESIS": "1",
     "FREETUNE_POSITION_EDITION": "1",
     "FREETUNE_EXPERIMENTAL_LEAD": "all",
+    "FREETUNE_RHYTHM_TRACK": "1",
+    "FREETUNE_DRIVE_STRUMS": "1",
+    "FREETUNE_PHRASE_VOICING": "1",
+    "FREETUNE_PHRASE_RANGES": "1",
+    "FREETUNE_CHORD_REGISTER": "1",
+    "FREETUNE_OUTER_VOICES": "1",
+    "FREETUNE_MUTED_STROKES": "1",
+    "FREETUNE_CHORD_RELEASE": "1",
 }
 
 
@@ -51,13 +60,21 @@ def ensemble_score(check=False):
     for name, value in DESKTOP_DEFAULTS.items():
         os.environ.setdefault(name, value)
     import desktop_ensemble as ensemble
+    from stem_support import companion_audio
     ensemble.CACHE = ROOT / "cache/pc-ensemble-v1"
     with tempfile.TemporaryDirectory() as tmp:
         ensemble.prepare_gtp(Path(tmp))
         if check:
+            import vocal_score, vocal_boundaries
+            import hashlib
+            with vocal_boundaries.WEIGHTS.open("rb") as weights:
+                if hashlib.file_digest(weights, "sha256").hexdigest() != vocal_boundaries.SHA256:
+                    raise ValueError("Unexpected vocal model")
             # Fail during image build if a lazily loaded analysis stage is missing.
             import drum_score, grip_synthesis, playing_position, picking_run
             import split_overtones, lead_sustain, guitar_conflicts, rhythm_edition
+            import chord_register, chord_release, outer_voices, phrase_ranges
+            import drive_strums, muted_strokes, stereo_roles, stroke_voicing
             import numpy as np
             audio = np.zeros(32000, dtype=np.float32)
             model = ensemble.load_riley(ensemble.CACHE/"guitar-fl.pth").eval()
@@ -71,8 +88,11 @@ def ensemble_score(check=False):
             raise RuntimeError("CUDA unavailable for ensemble")
         # This process handles one song. Replace only the desktop file exporter.
         scoring.save = export_mobile
-        scoring.transcribe(Path("song.wav"), Path("out"), Path("result.json"),
-                           decoder=ensemble.decode)
+        song, folder = Path("song.wav"), Path("out")
+        scoring.transcribe(song, folder, Path("result.json"),
+                           include_vocals=True, hybrid_vocals=True,
+                           decoder=partial(ensemble.decode,
+                                           companions=partial(companion_audio, song, folder)))
 
 
 def run():

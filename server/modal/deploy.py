@@ -23,7 +23,8 @@ def gpu_image(snapshot):
     sources = ["scripts/stems/" + name for name in (
         "separate.py core.rs guitars.rs fast_graph.py cleanup.py polish.py reflections.py "
         "guitar_parts.py profiles.py score.py score_midi.py score_xml.py features.rs "
-        "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py ios_score.py"
+        "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py ios_score.py "
+        "vocal_score.py vocal_boundaries.py"
     ).split()]
     sources += ["scripts/recognition-benchmark/" + name + ".py" for name in (
         "desktop_ensemble chord_spectrum consensus_review gaps_onsets gtp_pilot gtp_predict "
@@ -38,7 +39,9 @@ def gpu_image(snapshot):
                                         crate + "src", "scripts/stems/drum_score.py"], cwd=ROOT, text=True).splitlines()
     for name in ("weak_attacks", "joint_strums", "phrase_hand", "string_contact",
                  "strum_phrases", "return_strokes", "grip_synthesis", "drive_strums",
-                 "stereo_roles"):
+                 "stereo_roles", "stem_support", "stroke_voicing", "phrase_ranges",
+                 "chord_register", "outer_voices", "muted_strokes", "stroke_attacks",
+                 "chord_release", "held_voicing"):
         path = f"scripts/recognition-benchmark/{name}.py"
         if subprocess.check_output(["git", "ls-tree", revision, path], cwd=ROOT):
             sources.append(path)
@@ -74,6 +77,7 @@ def gpu_image(snapshot):
                           "/usr/local/bin/stem_features")
             .add_local_dir(ensemble, "/opt/ft/cache/pc-ensemble-v1",
                            ignore=lambda path: path.name not in weights, copy=True)
+            .add_local_file(ROOT/".local-models/phoneme.pt", "/opt/ft/.local-models/phoneme.pt", copy=True)
             .add_local_file(HERE/"runner.py", "/opt/ft/runner.py", copy=True)
             .run_commands("cd /opt/ft && OMP_NUM_THREADS=2 python runner.py --check")
             .add_local_file(CACHE/"six.onnx", "/opt/ft/cache/six.onnx")

@@ -104,6 +104,13 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
     rhythm = os.environ.get("FREETUNE_RHYTHM_TRACK")
+    def review_held(index):
+        if os.environ.get("FREETUNE_HELD_VOICING") == "1":
+            from held_voicing import review as review_contacts
+
+            edits = review_contacts(score, index, guitars[index])
+            print(f"Удержание аппликатуры, уточнено ударов {edits}", flush=True)
+
     def review_ranges(index):
         if os.environ.get("FREETUNE_PHRASE_RANGES") == "1" and score.get("clock"):
             from phrase_ranges import review
@@ -134,6 +141,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                 print("Аккордное сопровождение пропущено. Нужны сетка, бас, ударные и одинаковый сдвиг строя "
                       "всех струн.", flush=True)
                 review_ranges(index)
+                review_held(index)
                 return score
             drive = predictions[index], strums[index]
         score, strokes = arrange_rhythm(
@@ -153,6 +161,11 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             marked = review(score, index, guitars[index], drums)
             print(f"Возможные приглушённые удары, гитара {rhythm}, всего {len(marked)}", flush=True)
         review_ranges(index)
+        if os.environ.get("FREETUNE_CHORD_RELEASE") == "1":
+            from chord_release import review as review_release
+
+            review_release(score, index, guitars[index])
+        review_held(index)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

@@ -34,6 +34,9 @@ class ExportTest(unittest.TestCase):
 
         score = dict(duration=24, clock=grid, ppq=PPQ, tracks=[part(57, 3), part(45, 5)])
         score["drums"] = [dict(lane=6, tick=0, ticks=PPQ // 2, start=0, velocity=80)]
+        keys = [36, 40, 53, 62, 67, 84]
+        score["vocals"] = [dict(midi=k, tick=i*150, ticks=90, velocity=87)
+                           for i, k in enumerate(keys)]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"result.json"
             export_mobile(score, path)
@@ -45,3 +48,11 @@ class ExportTest(unittest.TestCase):
             drums = data["stemScore"]["tracks"][1]
             self.assertEqual(drums["instrument"], "drums")
             self.assertEqual(drums["notes"][0]["velocity"], 80)
+            vocals = data["stemScore"]["tracks"][2]
+            self.assertEqual(vocals["trackName"], "Вокал")
+            self.assertEqual(vocals["grid"], drums["grid"])
+            self.assertEqual([vocals["tuning"][n["string"]]+n["fret"]
+                              for n in vocals["notes"]], keys)
+            for i, n in enumerate(vocals["notes"]):
+                self.assertEqual((n["tick"], n["duration"], n["velocity"]), (i*7.5, 4.5, 87))
+                self.assertTrue(0 <= n["fret"] <= 24)

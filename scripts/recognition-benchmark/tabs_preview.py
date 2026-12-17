@@ -18,6 +18,13 @@ RATE = 32000
 
 
 def performances(root):
+    # FreeTune writes the conductor's tempo changes only in the first part.
+    tempos = {}
+    for part in root.findall('part'):
+        for index, bar in enumerate(part.findall('measure')):
+            sound = bar.find('.//sound[@tempo]')
+            if sound is not None:
+                tempos.setdefault(index, float(sound.get('tempo')))
     for desc, track in zip(
         root.findall('./part-list/score-part'), root.findall('part'), strict=True
     ):
@@ -28,13 +35,11 @@ def performances(root):
         bpm = 120
         offset = 0
         div = 1
-        for measure in track.findall('measure'):
+        for index, measure in enumerate(track.findall('measure')):
             cursor = 0
             end = 0
             muted = set()
-            current = measure.find('.//sound[@tempo]')
-            if current is not None:
-                bpm = float(current.get('tempo'))
+            bpm = tempos.get(index, bpm)
             div = int(measure.findtext('attributes/divisions', div))
             scale = 60 / bpm / div
             for n in measure:
