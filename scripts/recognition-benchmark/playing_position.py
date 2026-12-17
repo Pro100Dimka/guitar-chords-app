@@ -187,6 +187,26 @@ def plan(notes, tuning, capo, *, scored=False, hints=None, bands=None, strict=Fa
                         -1 if 'tapping?' in n['techniques'] else f,
                     )
                 else:
+                    # A rolled chord can release a previous fret part-way
+                    # through this tick. Check the grip before that release.
+                    if len(ids) > 1 and any(s in active and active[s][0] > now for s in strings):
+                        partial = dict(active)
+                        for i, (s, f) in sorted(
+                            zip(ids, choice), key=lambda row: (notes[row[0]]['start'], row[0])
+                        ):
+                            t = notes[i]['start']
+                            partial[s] = held[s]
+                            if not hand(
+                                tuple(
+                                    partial[k][2] if k in partial and partial[k][0] > t else -1
+                                    for k in range(6, 0, -1)
+                                )
+                            ):
+                                break
+                        else:
+                            partial = None
+                        if partial is not None:
+                            continue
                     shape = tuple(held[s][2] if s in held else -1 for s in range(6, 0, -1))
                     grip = hand(shape)
                     if not grip:

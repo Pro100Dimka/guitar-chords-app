@@ -1,10 +1,10 @@
 """Local PC transcription worker. Run via Separate.cmd --ensemble."""
 import hashlib
 import os
-from pathlib import Path
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 import torch
 
@@ -21,7 +21,6 @@ from score import decode_score, transcribe
 from stem_gtp import adapt_stem
 from string_sweep import revise
 from weak_attacks import recover
-
 
 CACHE = Path.home()/".cache"/"freetune-stems"/"pc-ensemble-v1"
 REV = "1004eabb386670aa2336d9375019b0b0b502ac7a"
@@ -74,7 +73,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     print("Проверка аппликатур и ударов", flush=True)
     score = decode_score(mix, drums, bass, guitars, beats, heads,
                          stereo_parts=stereo_parts, event_review=review)
-    revise(score, dict(guitars=guitars, heads=heads), strums, gaps)
+    revise(score, {"guitars": guitars, "heads": heads}, strums, gaps)
     score = revise_consensus(score, gaps, predictions, strums, candidates,
                              guitars=guitars, heads=heads, chords=chords)
     if os.environ.get("FREETUNE_GRIP_SYNTHESIS") == "1":
@@ -82,8 +81,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         print("Проверка аппликатур обратным синтезом", flush=True)
         score = review_score(score, guitars, heads, strums, gaps, chords, predictions)
     if score["clock"] and os.environ.get("FREETUNE_POSITION_EDITION") == "1":
-        from playing_position import arrange
         from picking_run import correct_octaves, stabilize
+        from playing_position import arrange
         from score import validate
         bar_ticks = [bar["tick"] for bar in score["clock"]["bars"]]
         for track, events, onset_scores in zip(score["tracks"], predictions, gaps, strict=True):
@@ -108,7 +107,19 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         from rhythm_edition import arrange_rhythm
         if not rhythm.isdecimal() or not 1 <= int(rhythm) <= len(guitars):
             raise ValueError(f"Выбери гитару от 1 до {len(guitars)}")
-        score, strokes = arrange_rhythm(score, int(rhythm)-1, guitars, bass, drums)
+        index = int(rhythm) - 1
+        drive = None
+        if os.environ.get("FREETUNE_DRIVE_STRUMS") == "1":
+            from fretboard import STANDARD
+
+            tuning = score["tracks"][index]["setup"]["tuning"]
+            offsets = {a - b for a, b in zip(tuning, STANDARD, strict=True)}
+            if not score["clock"] or drums is None or bass is None or len(offsets) != 1:
+                print("Бой не применён. Нужны сетка, бас, ударные и одинаковый сдвиг строя "
+                      "всех струн. Сохраняю исходные табы.", flush=True)
+                return score
+            drive = predictions[index], strums[index]
+        score, strokes = arrange_rhythm(score, index, guitars, bass, drums, drive=drive)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

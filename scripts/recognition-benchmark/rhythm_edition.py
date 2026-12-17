@@ -328,15 +328,17 @@ def anticipate(harmony, strikes, times, x, owners):
     return labels
 
 
-def arrange_rhythm(score, index, guitars, bass, drums):
+def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
     """Make an explicit accompaniment edition, not a literal transcription."""
     result = copy.deepcopy(score)
     tr = result['tracks'][index]
     setup = tr['setup']
     if not result['clock'] or bass is None or drums is None:
         raise ValueError('Rhythm arrangement requires a beat grid, drums and bass')
-    if tuple(setup['tuning']) != tuple(STANDARD) or setup['capo']:
+    offsets = {a - b for a, b in zip(setup['tuning'], STANDARD, strict=True)}
+    if len(offsets) != 1 or (drive is None and (offsets != {0} or setup['capo'])):
         raise ValueError('This arrangement requires standard tuning without capo')
+    transpose = offsets.pop() + setup['capo']
     bars = result['clock']['bars']
     stride = result['clock']['pulseTicks']
     ticks = []
@@ -352,16 +354,27 @@ def arrange_rhythm(score, index, guitars, bass, drums):
     harmony = decode_harmony(times[::2], x, bass, np.sum(guitars, axis=0))
     active = np.ones(len(bars), bool)
     for stem in (drums, bass, x):
-        rms = np.array(
-            [np.std(stem[round(b['beats'][0] * RATE) : round(b['beats'][-1] * RATE)]) for b in bars]
-        )
+        rms = []
+        for bar in bars:
+            start = max(0, round(bar['beats'][0] * RATE))
+            stop = max(0, round(bar['beats'][-1] * RATE))
+            block = stem[start:stop]
+            rms.append(np.std(block) if len(block) else 0.0)
+        rms = np.array(rms)
         active &= rms > max(0.00001, 0.3 * np.percentile(rms, 90))
-    flux = spectral_flux(x)
-    strikes = hits(x, times, tr['notes'], flux=flux)
-    counts = np.bincount([owners[i] for i in strikes], minlength=len(bars))
-    active &= counts >= 4
-    strikes = recurring(strikes, owners, harmony, active)
-    strikes = phrase_hits(strikes, times, owners, active, flux, guitars, drums)
+    if drive is not None:
+        from drive_strums import drive_hits, sounding_strings
+
+        strikes, active = drive_hits(x, times, owners, active, *drive)
+        predictions = sorted(drive[0], key=lambda row: row[0])
+        starts_gtp = np.array([row[0] for row in predictions])
+    else:
+        flux = spectral_flux(x)
+        strikes = hits(x, times, tr['notes'], flux=flux)
+        counts = np.bincount([owners[i] for i in strikes], minlength=len(bars))
+        active &= counts >= 4
+        strikes = recurring(strikes, owners, harmony, active)
+        strikes = phrase_hits(strikes, times, owners, active, flux, guitars, drums)
     old = tr['notes']
     starts = [bar['tick'] for bar in bars]
     notes = [n for n in old if not active[np.searchsorted(starts, n['tick'], side='right') - 1]]
@@ -374,17 +387,23 @@ def arrange_rhythm(score, index, guitars, bass, drums):
         root, minor, weak = labels[i]
         t = times[i]
         log.append((owners[i] + 1, round(t, 3), NAMES[root] + ('m' if minor else ''), weak))
-        for s, f in enumerate(grips[root, minor]):
+        shape = grips[(root - transpose) % 12, minor]
+        if drive is not None:
+            lo, hi = np.searchsorted(starts_gtp, [t - 0.055, t + 0.055])
+            shape = sounding_strings(
+                x, t, shape, setup['tuning'], setup['capo'], predictions[lo:hi], weak
+            )
+        for s, f in enumerate(shape):
             if f < 0:
                 continue
             notes.append(
                 {
                     'start': t,
                     'end': min(t + 0.4, result['duration']),
-                    'midi': STANDARD[s] + f,
+                    'midi': STANDARD[s] + transpose + f,
                     'string': 6 - s,
                     'fret': f,
-                    'kind': 'simultaneous',
+                    'kind': 'single' if shape.count(-1) == 5 else 'simultaneous',
                     'tick': ticks[i],
                     'ticks': stride,
                     'techniques': [],

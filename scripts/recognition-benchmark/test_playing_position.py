@@ -23,6 +23,17 @@ def track(tuning, entries):
 
 
 class PositionTests(unittest.TestCase):
+    def test_roll_must_be_playable_before_last_string_is_released(self):
+        from playing_position import plan
+
+        notes = track(STANDARD, [(0, 4, 2), (1, 5, 10), (1, 4, 9)])['notes']
+        for n in notes:
+            n['techniques'] = ['slide']
+        notes[0]['end'] = notes[2]['start'] = .27
+        self.assertIsNone(plan(notes, STANDARD, 0))
+        notes[0]['end'] = .20
+        self.assertIsNotNone(plan(notes, STANDARD, 0))
+
     def test_open_string_does_not_erase_a_position_change(self):
         part = track(STANDARD, [(0, 1, 3), (1, 4, 0), (2, 3, 0), (3, 2, 6)])
         arrange(part, [0])
