@@ -6,7 +6,7 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml
-from vocal_score import RATE, attach
+from vocal_score import RATE, attach, melody, syllable_edges
 
 
 def score():
@@ -84,3 +84,31 @@ class VocalTests(unittest.TestCase):
         sing(self.audio, 1., 2., 61)
         attach(self.data, self.audio)
         self.assertEqual([n["midi"] for n in self.data["vocals"]], [61])
+
+    def test_no_notes_on_noise_between_vowels(self):
+        for key in (48, 60, 72):
+            data = score()
+            sing(self.audio, 0, .5, key)
+            sing(self.audio, 1., 1.5, key)
+            self.audio[RATE//2:RATE] = np.random.default_rng(42).normal(0, .24, RATE//2)
+            attach(data, self.audio)
+            self.assertEqual([n["midi"] for n in data["vocals"]], [key, key])
+
+    def test_noisy_chorus_and_short_vowel_with_context(self):
+        for key in (12, 24, 36):
+            scores = np.zeros((120, 49))
+            scores[:30, key] = .92
+            scores[45:67, key+2] = .36
+            scores[78:86, key-2] = .61
+            scores[96:, key] = .91
+            path = melody(np.ones(120), scores)
+            self.assertEqual(path[55], 36+key+2)
+            self.assertEqual(path[82], 36+key-2)
+            self.assertFalse(path[67:76].any())
+
+    def test_consonant_splits_repeated_pitch_but_not_vibrato(self):
+        levels = np.ones(60)
+        levels[15] = .12
+        levels[30] = .75
+        levels[45] = .14
+        self.assertEqual(list(syllable_edges(np.full(60, 62), levels)), [0, 15, 45, 60])

@@ -24,12 +24,17 @@ def harmonic_filters():
 
 def harmonics(x, filters):
     spectrum = np.abs(np.fft.rfft(x*np.hanning(WINDOW), 2048)[:, :512]).astype("f")
+    # Flat broadband noise has no reliable pitch, even if a few bins happen
+    # to line up with a harmonic series during a loud consonant.
+    power = spectrum[:, 10:]**2+1e-12
+    flatness = np.exp(np.log(power).mean(axis=1))/power.mean(axis=1)
     spectrum /= np.maximum(spectrum.max(axis=1, keepdims=True), 1e-6)
     peaks = np.maximum(0, spectrum @ filters).reshape(len(x), -1, 6)
     peaks = np.minimum(1, peaks/2.3)
     # Give the second and third partials a vote even for a missing fundamental.
-    return (.31*peaks[:, :, 0]+.32*peaks[:, :, 1]+.30*peaks[:, :, 2]
-            +.12*peaks[:, :, 3:].sum(axis=2))
+    support = (.31*peaks[:, :, 0]+.32*peaks[:, :, 1]+.30*peaks[:, :, 2]
+               +.12*peaks[:, :, 3:].sum(axis=2))
+    return support*np.clip((.5-flatness[:, None])/.2, 0, 1)
 
 
 def evidence(audio):
@@ -132,7 +137,95 @@ def melody(levels, scores):
             gain = scores[a:b, path[a]-LOW]-support
             if np.median(support) > .54 and np.median(gain) < (.16 if b-a <= 55 else .09):
                 path[a:b] = alternate
+    recover_syllables(path, levels, scores, floor)
     return path
+
+
+def recover_syllables(path, levels, scores, floor):
+    """Look for short vowels and less periodic unison shouts inside gaps."""
+    original = path.copy()
+    active = (original == 0) & (levels > 2*floor)
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False]))
+    for first, last in edges.reshape(-1, 2):
+        if last-first < 6:
+            continue
+        context = original[max(0, first-90):last+90]
+        voiced = context[context > 0]
+        if len(voiced) < 8:
+            continue
+        distance = np.abs(np.arange(LOW, HIGH+1)-np.median(voiced))
+        nearby = original[max(0, first-20):last+20]
+        if nearby.any():
+            distance = np.maximum(distance, np.abs(np.arange(LOW, HIGH+1)
+                                                   -np.median(nearby[nearby > 0]))-2)
+        evidence = scores[first:last]
+        # Pool slight differences of intonation between voices. Keep the
+        # exact pitch dominant so a slide doesn't become a new harmony.
+        pooled = evidence.copy()
+        np.maximum(pooled[:, 1:], .72*evidence[:, :-1], out=pooled[:, 1:])
+        np.maximum(pooled[:, :-1], .72*evidence[:, 1:], out=pooled[:, :-1])
+        sums = np.pad(np.cumsum(pooled, axis=0), ((1, 0), (0, 0)))
+        frames = np.arange(len(evidence))
+        left, right = np.maximum(0, frames-3), np.minimum(len(evidence), frames+4)
+        strength = (sums[right]-sums[left])/(right-left)[:, None]
+        strength -= np.clip(distance-4, 0, 10)*.027
+        best = strength.argmax(axis=1)
+        valid = strength[frames, best] >= .44
+        # Repeated noisy peaks alone are insufficient. For shouts require
+        # a sustained, loud core and a pitch that stands out over other bins.
+        loud = levels[first:last] >= 5.5*floor
+        bounds = np.flatnonzero(np.diff(np.r_[False, loud, False]))
+        for a, b in bounds.reshape(-1, 2):
+            if b-a < 13 or valid[a:b].mean() > .3:
+                continue
+            window = min(18, b-a)
+            averages = (sums[a+window:b+1]-sums[a:b-window+1])/window
+            averages -= np.clip(distance-4, 0, 10)*.027
+            offset, key = np.unravel_index(averages.argmax(), averages.shape)
+            core = pooled[a+offset:a+offset+window, key]
+            if (averages[offset, key] < .315 or np.mean(core > .25) < .65 or
+                    averages[offset, key]-np.median(averages[offset]) < .14):
+                continue
+            start, stop = a+offset, a+offset+window
+            while start > a and strength[start-1, key] > .28:
+                start -= 1
+            while stop < b and strength[stop, key] > .28:
+                stop += 1
+            path[first+start:first+stop] = key+LOW
+        bounds = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+        for a, b in bounds.reshape(-1, 2):
+            if b-a < 4:
+                continue
+            key = strength[a:b].mean(axis=0).argmax()
+            if a and pooled[a-1, key] >= .45:
+                a -= 1
+            if b < len(pooled) and pooled[b, key] >= .45:
+                b += 1
+            if b-a >= 6 and np.median(pooled[a:b, key]) >= .45:
+                path[first+a:first+b] = key+LOW
+        # Don't introduce an octave jump to fill an uncertain gap.
+        anchors = []
+        before = original[max(0, first-15):first]
+        after = original[last:last+15]
+        if before.any():
+            anchors.append(before[before > 0][-1])
+        if after.any():
+            anchors.append(after[after > 0][0])
+        fill = path[first:last]
+        for anchor in anchors:
+            fill[np.abs(fill-anchor) >= 10] = 0
+
+
+def syllable_edges(path, levels):
+    # A consonant can interrupt one vowel without changing its pitch.
+    cuts = np.diff(path) != 0
+    for i in np.flatnonzero((levels[1:-1] < levels[:-2]) & (levels[1:-1] <= levels[2:]))+1:
+        if not path[i] or i < 7 or i+7 > len(path) or cuts[i-7:i+6].any():
+            continue
+        peak = min(levels[i-7:i].max(), levels[i+1:i+7].max())
+        if levels[i] < .32*peak:
+            cuts[i-1] = True
+    return np.r_[0, np.flatnonzero(cuts)+1, len(path)]
 
 
 def notes(audio, clock):
@@ -142,13 +235,13 @@ def notes(audio, clock):
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
     step = PPQ//8
-    edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
+    edges = syllable_edges(path, levels)
     quantized = np.rint(np.interp(edges*HOP/RATE, seconds, ticks)/step).astype(int)*step
     reference = max(.002, np.percentile(levels, 95))
     result = []
     for i, (a, b) in enumerate(zip(edges, edges[1:])):
         start, end = map(int, quantized[i:i+2])
-        if not path[a] or b-a < 7 or end <= start:
+        if not path[a] or b-a < 6 or end <= start:
             continue
         level = min(1., np.mean(levels[a:b])/reference)
         # Reject a faint sustained bleed underneath the attack of a loud phrase.
