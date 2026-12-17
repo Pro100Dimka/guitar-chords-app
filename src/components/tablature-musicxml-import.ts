@@ -181,6 +181,7 @@ function readPart(
   let keySignature: Tablature["keySignature"];
   bars.forEach((bar, index) => {
     let cursor = 0,
+      chordTime = 0,
       attack = 0,
       end = 0;
     if (reference?.[index]) {
@@ -287,7 +288,18 @@ function readPart(
             (number(child(node, "duration")) * TAB_TICKS_PER_BEAT) / divisions;
           if (!(duration > 0 && duration <= 3072)) return invalid();
           if (kind !== "note") {
-            cursor += duration * (kind === "backup" ? -1 : 1);
+            // GP6 sometimes counts every simultaneous chord tone when
+            // rewinding to voice two. Only repair that exact overrun.
+            if (
+              kind === "backup" &&
+              duration > cursor &&
+              cursor > 0 &&
+              chordTime > 0 &&
+              Math.abs(duration - cursor - chordTime) < 1 / 1920
+            )
+              cursor = 0;
+            else cursor += duration * (kind === "backup" ? -1 : 1);
+            if (kind === "backup") chordTime = 0;
             if (cursor < -1 / 1920) return invalid();
             if (Math.abs(cursor) < 1 / 1920) cursor = 0;
             end = Math.max(end, cursor);
@@ -296,7 +308,7 @@ function readPart(
           if (!child(node, "chord")) {
             attack = cursor;
             cursor += duration;
-          }
+          } else chordTime += duration;
           const release = roundTabTick(attack + duration);
           end = Math.max(end, release);
           if (noteStaff(node) === staff)
@@ -441,8 +453,28 @@ function assignPositions(
       notes[end].note.tick === notes[first].note.tick
     )
       end++;
-    if (end - first > 6) return invalid();
-    const group = notes.slice(first, end);
+    const group: VoiceNote[] = [];
+    for (let i = first; i < end; i++) {
+      const entry = notes[i];
+      const { position, note, tiedFrom } = entry;
+      // GP6 may emit two stops on one string, only one of which
+      // continues the tie. Preserve that continuation in either order.
+      const duplicate =
+        position &&
+        tiedFrom &&
+        group.find(
+          (other) =>
+            other.tiedFrom &&
+            other.position?.string === position.string &&
+            other.position.fret === position.fret &&
+            other.note.duration === note.duration &&
+            other.note.voice === note.voice
+        );
+      if (duplicate) {
+        if (note.tie) duplicate.note.tie = true;
+      } else group.push(entry);
+      if (group.length > 6) return invalid();
+    }
     const choices = group.map(({ position, note: { tick }, midi, tiedFrom }) =>
       position
         ? [position]

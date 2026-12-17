@@ -113,7 +113,152 @@ def modulated(voice, source, pitch, t):
     return raw[0] > 0.04 and raw[1] > 0.12 and raw[2] < 1.25 and raw[3] < 2
 
 
-def merge_sustains(track, bars, voice, source, predictions, gaps):
+def impulse(audio, t):
+    # A pluck can be short enough to vanish in an FFT frame. Whiten the
+    # high register with a local linear predictor and look for a short burst of energy.
+    k = round(t * RATE)
+    x = np.asarray(audio[k - 1600 : k + 1600], dtype=np.float64)
+    d = np.diff(x)
+    rows = np.lib.stride_tricks.sliding_window_view(d, 13)
+    context = np.concatenate((rows[:800], rows[-800:]))
+    gram = context.T @ context
+    coef = np.linalg.solve(gram[:-1, :-1] + np.eye(12) * (1e-5 * gram[0, 0] + 1e-12), gram[:-1, -1])
+    error = rows[:, -1] - np.sum(rows[:, :-1] * coef, axis=1)
+    energy = np.sqrt(np.mean(error[:3160].reshape(-1, 40) ** 2, axis=1))
+    # Compare against the lead-in, not just the whole window: the
+    # decay of a preceding strike must not veto a continuous note.
+    lead = np.lib.stride_tricks.sliding_window_view(energy, 10)[15:44]
+    scale = np.maximum(np.median(lead, axis=1), np.median(energy))
+    return np.max(energy[25:54] / (scale + 1e-7))
+
+
+def resets(coeff):
+    # Remove the rotation caused by pitch modulation. A new pick often
+    # changes the phase relation between a string and its upper partials.
+    ref = coeff[:, 0]
+    phase = np.angle(coeff[:, 1:]) - np.angle(ref[:, None]) * np.arange(2, coeff.shape[1] + 1)
+    weights = abs(coeff)
+    reliable = weights.mean(0) > 0.16 * weights.mean(0).max()
+    if not reliable[0]:
+        return np.zeros(coeff.shape[1] - 1, bool)
+    floor = weights.min(0) / np.maximum(1e-9, weights.max(0))
+    stable = (floor > 0.20) & reliable
+    if not stable[0]:
+        return np.zeros(coeff.shape[1] - 1, bool)
+    # Only a persistent switch between two stable phase offsets is a reset.
+    offsets = np.exp(1j * phase)
+    before = offsets[:6].mean(0)
+    after = offsets[-6:].mean(0)
+    coherent = (abs(before) > 0.94) & (abs(after) > 0.94)
+    deviation = abs(np.angle(before * after.conj()))
+    return (deviation > 1.15) & coherent & stable[1:]
+
+
+def evidence(audio, pitch, t):
+    # Instantaneous phase and amplitude at the first few harmonics.
+    k = round(t * RATE)
+    f = 440 * 2 ** ((pitch - 69) / 12)
+    h = round(np.clip(4 * RATE / f, 200, 560))
+    step = RATE // 200
+    half = h + step * 18
+    if k < half or k + half > len(audio):
+        return None
+    block = audio[k - half : k + half]
+    frames = np.lib.stride_tricks.sliding_window_view(block, 2 * h)[::step] * np.hanning(2 * h)
+    ratios = np.arange(1, 6)
+    coeff = frames @ np.exp(-2j * np.pi * f / RATE * np.outer(np.arange(2 * h), ratios))
+    mag = abs(coeff)
+    delta = np.angle(coeff[1:] * coeff[:-1].conj() * np.exp(-2j * np.pi * f * step / RATE * ratios))
+    # Circular difference avoids wrap-around at the Nyquist limit of the phase tracker.
+    jump = abs(np.angle(np.exp(1j * np.diff(delta, axis=0))))
+    strength = mag.mean(0)
+    level = strength / (np.median(np.max(abs(np.fft.rfft(frames)), axis=1)) + 1e-9)
+    continuity = mag[5:-5].min(0) / (mag.max(0) + 1e-9)
+    return level, continuity, jump[5:-5].max(0), mag, coeff[6:-6]
+
+
+def pick_noise(audio, t):
+    # Non-harmonic pick noise increases the quiet bins across the high
+    # register. A wah sweep mainly changes the loud bins.
+    k = round(t * RATE)
+    frames = np.lib.stride_tricks.sliding_window_view(audio[k - 1600 : k + 1600], 192)[::40]
+    high = np.abs(np.fft.rfft(frames * np.hanning(192)))[:, 24:]
+    floor = np.percentile(high, 25, axis=1)
+    if floor.max() < 0.001 * high.max():
+        return 0.0
+    background = np.lib.stride_tricks.sliding_window_view(floor, 10)[13:-24]
+    scale = np.maximum(np.median(floor), np.median(background, axis=1))
+    return np.max(floor[23:-23] / (scale + 1.0e-8))
+
+
+def cycle_error(audio, pitch, t):
+    # Predict the waveform from the preceding period. Allow local detuning
+    # and a change in amplitude without treating either as a new attack.
+    period = RATE / (440 * 2 ** ((pitch - 69) / 12))
+    width = round(period)
+    centres = round(t * RATE) + np.arange(-16, 17) * (RATE // 200)
+    samples = centres[:, None] + np.arange(width) - width // 2
+    delays = period * np.linspace(0.94, 1.06, 9)
+    shifted = samples[:, None, :] - delays[None, :, None]
+    lo = np.floor(shifted).astype(int)
+    frac = shifted - lo
+    previous = audio[lo] * (1 - frac) + audio[lo + 1] * frac
+    now = audio[samples].astype(float)
+    previous -= previous.mean(-1, keepdims=True)
+    now -= now.mean(-1, keepdims=True)
+    corr = (previous * now[:, None, :]).sum(-1)
+    corr /= np.linalg.norm(previous, axis=-1) * np.linalg.norm(now, axis=-1)[:, None] + 1e-10
+    return np.sqrt(np.maximum(0, 1 - corr.max(1)))
+
+
+def attack_evidence(voice, source, pitch, t):
+    """Return (protect attack, sustained partials) for the experimental mode."""
+    stem = evidence(voice, pitch, t)
+    mix = evidence(source, pitch, t)
+    if stem is None or mix is None:
+        return True, False
+    peak = impulse(voice, t)
+    level, floor, jump, mag, phase = stem
+    raw_level, raw_floor, raw_jump, _, raw_phase = mix
+    if pick_noise(voice, t) > 2.4:
+        return True, False
+    curve = cycle_error(voice, pitch, t)
+    baseline = np.median(curve)
+    peak_error = curve[9:24].max()
+    # A moving filter on a very periodic tone can amplify a small
+    # prediction residual. Keep the separate broadband pick veto above.
+    if peak_error > 0.09 and (peak > 2.5 or (peak > 1.8 and impulse(source, t) > 1.7)):
+        return True, False
+    interrupted = peak_error > max(0.15, 2.6 * baseline)
+    smooth = peak_error < 0.20 and peak_error < 1.8 * baseline + 0.02
+    if interrupted:
+        return True, False
+    reset = (resets(phase) & resets(raw_phase)).any()
+    if not smooth and reset:
+        return True, False
+    growth = (mag[5:] - mag[:-5]) / (mag.max(0) + 1.0e-9)
+    # Under a moving filter compare gains with the lead-in. A slow rise
+    # in upper partials alone is not an excitation of the fundamental.
+    rise = ((growth > 0.46) & (level > 0.1)).sum(1) >= 2
+    if not smooth and rise.any() and (peak_error > 0.5 or (growth[rise, 0] > 0.20).any() or reset):
+        return True, False
+    stable = (level > 0.1) & (floor > 0.19) & (jump < 0.68)
+    confirmed = stable & (raw_level > 0.035) & (raw_floor > 0.16) & (raw_jump < 0.85)
+    # A single overtone may belong to another instrument.
+    sustained = stable.sum() >= 2 and confirmed.any() and (stable[0] or confirmed.sum() >= 2)
+    if not sustained and not reset and (confirmed & (level > 0.25)).any():
+        # A lone partial may also be ringing under the new note. Check the
+        # observed phase against the mix and require a stable waveform.
+        coherence = abs(np.mean(np.exp(1j * np.angle(phase * raw_phase.conj())), axis=0))
+        sustained = (
+            peak_error < 0.65
+            and peak_error < 1.7 * baseline + 0.02
+            and (confirmed & (level > 0.25) & (coherence > 0.92)).any()
+        )
+    return False, bool(sustained)
+
+
+def merge_sustains(track, bars, voice, source, predictions, gaps, *, experimental=False):
     """Follow each pitch across intervening notes without crossing a pluck on its string."""
     notes = track['notes']
     counts = Counter(n['tick'] for n in notes)
@@ -168,6 +313,9 @@ def merge_sustains(track, bars, voice, source, predictions, gaps):
         k = round(t * 100)
         window = gaps[max(0, k - 7) : k + 8, pitch - 21]
         vote = any(m == pitch and abs(start - t) < 0.08 for start, m, _ in predictions)
+        protect, sustained = (
+            attack_evidence(voice, source, pitch, t) if experimental else (False, False)
+        )
         classic = (
             joined
             and prev is kept[-1]
@@ -175,7 +323,8 @@ def merge_sustains(track, bars, voice, source, predictions, gaps):
             and prev['kind'] == n['kind'] == 'single'
         )
         if (
-            not len(window)
+            protect
+            or not len(window)
             or window.max() >= 0.5
             or not (
                 (
@@ -184,6 +333,7 @@ def merge_sustains(track, bars, voice, source, predictions, gaps):
                     and continuous(voice, source, pitch, t)
                 )
                 or modulated(voice, source, pitch, t)
+                or (window.max() < 0.35 and sustained)
             )
         ):
             kept.append(n)

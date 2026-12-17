@@ -95,8 +95,11 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         from split_overtones import review_overtones
         review_overtones(score, guitars)
         from lead_sustain import merge_sustains
-        for track, guitar, events, onsets in zip(score["tracks"], guitars, predictions, gaps, strict=True):
-            merge_sustains(track, score["clock"]["bars"], guitar, mix, events, onsets)
+        lead = os.environ.get("FREETUNE_EXPERIMENTAL_LEAD")
+        parts = zip(score["tracks"], guitars, predictions, gaps, strict=True)
+        for index, (track, guitar, events, onsets) in enumerate(parts, 1):
+            merge_sustains(track, score["clock"]["bars"], guitar, mix, events, onsets,
+                           experimental=lead in ("all", str(index)))
         validate(score)
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)

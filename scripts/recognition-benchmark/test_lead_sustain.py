@@ -117,3 +117,49 @@ class TestSustain(unittest.TestCase):
                 removed = merge_sustains(tr, [], x, x, [(0.5, 67, 0.75)], gaps)
             self.assertEqual(bool(removed), mode in ('smooth', 'covered'), mode)
             self.assertIn(middle, tr['notes'])
+
+    def test_experimental_preserves_quiet_picks_and_ignores_timbre_changes(self):
+        from lead_sustain import attack_evidence
+
+        t = np.arange(16000) / 16000
+        for m in (44, 55, 62, 71, 78):
+            f = 440 * 2 ** ((m - 69) / 12)
+            phase = 2 * np.pi * f * t
+            ringing = np.sin(phase) + 0.5 * np.sin(2 * phase + 0.5 * np.sin(12 * t))
+            mix = ringing + 0.15 * np.sin(2 * np.pi * 118 * t)
+            self.assertEqual(attack_evidence(ringing, mix, m, 0.5), (False, True))
+            click = (
+                0.07 * np.random.default_rng(55).normal(size=len(t)) * np.exp(-abs(t - 0.5) * 430)
+            )
+            self.assertTrue(attack_evidence(ringing + click, mix + click, m, 0.5)[0])
+            self.assertEqual(attack_evidence(ringing, mix, m, 0.01), (True, False))
+            self.assertFalse(attack_evidence(ringing, np.zeros_like(mix), m, 0.5)[1])
+
+    def test_relative_phase_is_independent_of_pitch_motion(self):
+        from lead_sustain import resets
+
+        phase = np.sin(np.linspace(0, 6, 24))
+        z = np.exp(1j * np.outer(phase, np.arange(1, 6)))
+        self.assertFalse(resets(z).any())
+        z[12:, 1] *= np.exp(2j)
+        self.assertTrue(resets(z)[0])
+
+    def test_waveform_continuity_during_sweeps_and_repicks(self):
+        from lead_sustain import attack_evidence, cycle_error
+
+        t = np.arange(16000) / 16000
+        for m in (47, 59, 70, 78):
+            fundamental = 440 * 2 ** ((m - 69) / 12)
+            phase = 2 * np.pi * fundamental * t + 0.6 * np.sin(26 * t)
+            held = np.tanh(np.sin(phase) + (0.5 + 0.45 * np.sin(28 * t)) * np.sin(phase * 2))
+            mix = held + 0.1 * np.sin(2 * np.pi * 91 * t)
+            self.assertLess(np.median(cycle_error(held, m, 0.5)), 0.15)
+            self.assertFalse(attack_evidence(held, mix, m, 0.5)[0])
+            pluck = held.copy()
+            pluck[t >= 0.5] = np.sin(phase[t >= 0.5] + 2.0)
+            self.assertTrue(attack_evidence(pluck, pluck, m, 0.5)[0])
+            # A sustained fundamental alone is insufficient to erase a pick.
+            click = (
+                np.random.default_rng(782).normal(size=len(t)) * 0.04 * np.exp(-abs(t - 0.5) * 360)
+            )
+            self.assertTrue(attack_evidence(held + click, mix + click, m, 0.5)[0])

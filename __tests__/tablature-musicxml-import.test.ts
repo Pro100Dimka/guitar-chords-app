@@ -158,6 +158,52 @@ test.each([12, 24])(
   }
 );
 
+test("GP6 rewind counts simultaneous notes but voice two still starts at zero", () => {
+  const note = (string: number, chord = "") =>
+    `<note>${chord}<duration>4</duration><voice>1</voice><notations><technical><string>${string}</string><fret>3</fret></technical></notations></note>`;
+  const xml = `<score-partwise><part id="P0"><measure number="1">
+    <attributes><divisions>4</divisions></attributes>
+    ${note(1)}${note(2, "<chord/>")}<note><rest/><duration>12</duration></note>
+    <backup><duration>20</duration></backup>
+    <note><rest/><duration>6</duration><voice>2</voice></note>
+    ${note(5).replace("<voice>1", "<voice>2")}
+  </measure></part></score-partwise>`;
+  const read = (value: string) => importMusicXml(value, "gp.xml").tab;
+  expect(read(xml)).toEqual(read(xml.replace(">20<", ">16<")));
+  expect(read(xml).notes).toContainEqual(
+    expect.objectContaining({ voice: 2, tick: 36, string: 1, fret: 3 })
+  );
+  expect(() => read(xml.replace(">20<", ">21<"))).toThrow("TabXmlInvalid");
+});
+
+test.each([true, false])(
+  "GP6 duplicate tie stops preserve the chain (continuation first: %s)",
+  (first) => {
+    const note = (ties: string, chord = "") =>
+      `<note>${chord}<duration>1</duration>${ties}<notations><technical><string>5</string><fret>3</fret></technical></notations></note>`;
+    const start = '<tie type="start"/>';
+    const stop = '<tie type="stop"/>';
+    const xml = `<score-partwise><part id="P0"><measure number="1">
+    ${note(start)}${note(first ? stop + start : stop)}
+    ${note(first ? stop : stop + start, "<chord/>")}${note(stop)}
+  </measure></part></score-partwise>`;
+    const { tab } = importMusicXml(xml, "gp.xml");
+    expect(tab.notes.map((n) => [n.tick, !!n.tie])).toEqual([
+      [0, true],
+      [24, true],
+      [48, false]
+    ]);
+    expect(() =>
+      importMusicXml(
+        xml.replace(/<chord\/>.*?<fret>3/, (s) =>
+          s.replace("<fret>3", "<fret>4")
+        ),
+        "gp.xml"
+      )
+    ).toThrow("TabXmlInvalid");
+  }
+);
+
 test("rejects XML that is not a score", () => {
   expect(() => importMusicXml("<settings/>", "settings.xml")).toThrow(
     "TabXmlInvalid"
