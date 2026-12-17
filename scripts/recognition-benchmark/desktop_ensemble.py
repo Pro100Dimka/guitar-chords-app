@@ -48,7 +48,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     print("Распознавание гитар по аудио", device, flush=True)
     model = load_riley(CACHE/"guitar-fl.pth").to(device).eval()
     onset = gaps_onsets.detector(CACHE/"guitar-gaps-paper-version-12200_iterations.pth", device)
-    strokes = strum_detector.detector(CACHE/"strum.ckpt", device)
+    strokes = strum_detector.detector(CACHE/"strum.ckpt", device, chords=True)
+    chords = []
     gaps, strums, predictions, candidates = [], [], [], []
     for index, audio in enumerate(guitars, 1):
         print(f"Партия {index}/{len(guitars)} — GTP", flush=True)
@@ -56,7 +57,9 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         print(f"Партия {index}/{len(guitars)} — GAPS", flush=True)
         gaps.append(onset(audio))
         print(f"Партия {index}/{len(guitars)} — Klangio", flush=True)
-        strums.append(strokes(audio))
+        joint = strokes(audio)
+        strums.append(joint[:, :3])
+        chords.append(joint[:, 3:])
 
     def review(index, frames, events):
         events = joint_review(frames, events, strums[index], gaps[index])
@@ -72,7 +75,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
                          stereo_parts=stereo_parts, event_review=review)
     revise(score, dict(guitars=guitars, heads=heads), strums, gaps)
     return revise_consensus(score, gaps, predictions, strums, candidates,
-                            guitars=guitars, heads=heads)
+                            guitars=guitars, heads=heads, chords=chords)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ import fretboard
 import score
 
 
-def trace_score(data, strums, gaps, confirmation=None):
+def trace_score(data, strums, gaps, confirmation=None, *, chords=None):
     snapshots = {}
     track = 0
 
@@ -88,7 +88,7 @@ def trace_score(data, strums, gaps, confirmation=None):
     if confirmation is not None:
         revise_consensus(decoded, gaps, confirmation, strums,
                          [snapshots['adapted'][i] for i in range(len(decoded['tracks']))],
-                         guitars=data['guitars'], heads=data['heads'])
+                         guitars=data['guitars'], heads=data['heads'], chords=chords)
         for track, row in enumerate(decoded['tracks']):
             take('consensus', row['notes'])
     return snapshots, decoded

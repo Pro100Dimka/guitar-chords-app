@@ -728,6 +728,7 @@ export default function PlayGuitar() {
   const linkedMetronome = useRef(false);
   const clock = useRef({
     origin: 0,
+    click: false,
     beatMs: 0,
     beats: 4,
     beatUnit: 4,
@@ -1026,6 +1027,7 @@ export default function PlayGuitar() {
   ]);
   useEffect(() => {
     const transport = clock.current;
+    transport.click = runClick;
     if (!runClick && !runChords) {
       transport.beatMs = 0;
       transport.playing = false;
@@ -1700,6 +1702,29 @@ export default function PlayGuitar() {
             : undefined
         );
       };
+      // Only a completed brush can anticipate a chord change. Partial sweeps
+      // and picked notes retain the strings the player actually touched.
+      const finishBrush = (attacks: PlayedString[], sound: StrokeSound) => {
+        const first = attacks[0].frets;
+        const target = upcoming ?? attacks[attacks.length - 1].frets;
+        if (
+          clock.current.playing &&
+          first.every(
+            (fret, i) => fret === null || attacks.some((a) => a.index === i)
+          ) &&
+          target.some((fret, i) => fret !== first[i])
+        ) {
+          const voicing = guitarVoicing(target).join(",");
+          const recording = recordedStrokes.current.get(
+            `${voicing}:${sound.direction}`
+          );
+          finishStroke(attacks, {
+            direction: sound.direction,
+            target,
+            recording
+          });
+        } else finishStroke(attacks, sound);
+      };
       // Timed attacks must not wait for a possible future crossing. Keep just
       // enough history to replace a complete sweep with the same brush as free play.
       const prefix = timedSweep.current;
@@ -1724,7 +1749,7 @@ export default function PlayGuitar() {
           if (combined.length === previous.expected.length) {
             clearTimeout(previous.timer);
             pendingStroke.current = null;
-            finishStroke(combined, previous.sound);
+            finishBrush(combined, previous.sound);
           } else if (lifted?.includes(previous.motion.pointer)) {
             clearTimeout(previous.timer);
             pendingStroke.current = null;
@@ -1757,7 +1782,9 @@ export default function PlayGuitar() {
           fret === null ? [] : [index]
         );
         if (motion.direction === "up") expected.reverse();
-        if (clock.current.beatMs > 0) {
+        // Auto Chords alone uses the same single brush as free play. Only a
+        // running metronome needs the first string before the gesture ends.
+        if (clock.current.click) {
           const continuing =
             prefix &&
             prefix.motion.pointer === motion.pointer &&
@@ -1824,15 +1851,12 @@ export default function PlayGuitar() {
           matchesStrokePrefix(hits, remaining)
         ) {
           if (hits.length === remaining.length) {
-            finishStroke(hits, sound);
+            finishBrush(hits, sound);
             return;
           }
           const stringsLeft = remaining.length - hits.length;
           const expectedMs = motion.millisecondsPerString * stringsLeft;
-          const window = Math.max(
-            stringsLeft === 1 ? 36 : 60,
-            Math.min(104, expectedMs + 24)
-          );
+          const window = Math.max(60, Math.min(104, expectedMs + 24));
           if (
             !lifted?.includes(motion.pointer) &&
             motion.millisecondsPerString <= 38 &&
@@ -1901,7 +1925,18 @@ export default function PlayGuitar() {
         time - last.time <= 105 &&
         (position - touch.position) * last.direction > 0;
       const startPosition = continuing ? last.startPosition : touch.position;
-      const startTime = continuing ? last.startTime : touch.time;
+      // A finger can rest beyond the strings before reversing. When the
+      // first returning frame already spans multiple strings, exclude the
+      // dwell from the new sweep's velocity.
+      const returning =
+        last &&
+        (position - touch.position) * last.direction < 0 &&
+        Math.abs(position - touch.position) >= 1.5;
+      const startTime = continuing
+        ? last.startTime
+        : returning
+          ? Math.max(touch.time, time - 32)
+          : touch.time;
       const interval =
         Math.max(time - startTime, 8) / Math.abs(position - startPosition);
       return { startPosition, startTime, interval };

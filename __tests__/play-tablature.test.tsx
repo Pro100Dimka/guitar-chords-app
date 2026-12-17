@@ -968,6 +968,78 @@ function stringEvent(position: number) {
   };
 }
 
+test.each([60, 80, 157])(
+  "a split brush follows AutoChords without a click at %i BPM",
+  async (bpm) => {
+    performanceAudio.preparedFingeringSupported = true;
+    const initialSettings = usePreferences.getState().metronome;
+    usePreferences.setState({ metronome: { ...initialSettings, bpm } });
+    try {
+      await render();
+      await act(async () =>
+        screen!.root
+          .findAll(
+            (node) =>
+              node.props.accessibilityLabel === "AutoChords" &&
+              typeof node.props.onPress === "function"
+          )[0]
+          .props.onPress()
+      );
+      await act(async () =>
+        jest.advanceTimersByTimeAsync(Math.ceil(240000 / bpm) - 20)
+      );
+      const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+      await act(async () => {
+        mockDown(stringEvent(0.5), manager);
+        mockMove(stringEvent(2.35), manager);
+      });
+      await act(async () => jest.advanceTimersByTimeAsync(40));
+      await act(async () => mockUp(stringEvent(5.35), manager));
+      expect(attacks.mock.calls.map(([key]) => key)).toEqual([
+        "live-brush:C:down"
+      ]);
+    } finally {
+      await act(async () =>
+        usePreferences.setState({ metronome: initialSettings })
+      );
+    }
+  }
+);
+
+test.each([false, true])(
+  "continuous brushes keep one attack per direction with AutoChords %s",
+  async (auto) => {
+    performanceAudio.preparedFingeringSupported = true;
+    await render();
+    if (auto)
+      await act(async () =>
+        screen!.root
+          .findAll(
+            (node) =>
+              node.props.accessibilityLabel === "AutoChords" &&
+              typeof node.props.onPress === "function"
+          )[0]
+          .props.onPress()
+      );
+    await act(async () => jest.advanceTimersByTimeAsync(10));
+    const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+    await act(async () => mockDown(stringEvent(0.5), manager));
+    for (let i = 0; i < 6; i++) {
+      for (const position of [2.35, 4.4, 5.45]) {
+        await act(async () => {
+          jest.advanceTimersByTime(22);
+          mockMove(stringEvent(i % 2 ? 6 - position : position), manager);
+        });
+      }
+      await act(async () => jest.advanceTimersByTimeAsync(118));
+    }
+    await act(async () => mockUp(stringEvent(0.55), manager));
+    expect(attacks.mock.calls.map(([key]) => key)).toEqual(
+      Array(3).fill(["live-brush:Am:down", "live-brush:Am:up"]).flat()
+    );
+  }
+);
+
 test.each([
   ["down", "move"], ["up", "move"], ["down", "lift"], ["up", "lift"]
 ])("auto play keeps a fast %s brush when the finger slows on the last string (%s)", async (direction, end) => {
