@@ -58,8 +58,14 @@ final class SongRecognition: NSObject, RCTBridgeModule {
     DispatchQueue.main.async { resolve(RecognitionLaunch.take(id)) }
   }
 
+  private var controlStopped = false
+
   func stopControl() {
-    control.async { self.active?.cancel() }
+    control.async {
+      self.controlStopped = true
+      self.active?.cancel()
+      self.managedTask?.cancel()
+    }
   }
 
   func requestControlPermission() async -> Bool {
@@ -71,6 +77,10 @@ final class SongRecognition: NSObject, RCTBridgeModule {
   func recognizeFromControl() async throws -> [String: Any]? {
     try await withCheckedThrowingContinuation { continuation in
       control.async {
+        guard !self.controlStopped else {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
         self.startMicrophone({ value in continuation.resume(returning: value as? [String: Any]) }, rejecter: { code, message, error in
           continuation.resume(throwing: error ?? NSError(domain: code ?? "RecognitionFailed", code: 1, userInfo: [NSLocalizedDescriptionKey: message ?? "Recognition failed"]))
         }, allowsBackground: true)

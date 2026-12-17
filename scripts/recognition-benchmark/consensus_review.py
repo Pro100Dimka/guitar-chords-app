@@ -121,13 +121,16 @@ def review_track(track, gaps, predictions, strokes, duration, candidates):
     return sorted(output, key=lambda n:n['start'])
 
 
-def revise_consensus(score, gaps, predictions, strokes, candidates):
+def revise_consensus(score, gaps, predictions, strokes, candidates, *, guitars=None, heads=None):
     validate(score)
     if not score['clock']:
         return score
-    for track, g, events, s, pre in zip(score['tracks'], gaps, predictions, strokes,
-                                       candidates, strict=True):
+    for i, (track, g, events, s, pre) in enumerate(zip(
+            score['tracks'], gaps, predictions, strokes, candidates, strict=True)):
         track['notes'] = review_track(track, g, events, s, score['duration'], pre)
+        if guitars is not None and heads is not None:
+            from string_sweep import restore_strings
+            restore_strings(track, guitars[i], heads[i], g, s, score['duration'])
         track['bars'] = written_bars(track['notes'], score['clock']['bars'])
     validate(score)
     return score

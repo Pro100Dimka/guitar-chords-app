@@ -12,6 +12,7 @@ from consensus_review import revise_consensus
 from joint_guitar import joint_review
 from string_sweep import revise
 from stem_gtp import adapt_stem, pair_events
+from weak_attacks import recover
 import fretboard
 import score
 
@@ -46,6 +47,8 @@ def trace_score(data, strums, gaps, confirmation=None):
         take('spectrum', events)
         if confirmation is not None:
             events = adapt_stem(events, frames, strums[index], gaps[index], confirmation[index])
+            events = recover(data['guitars'][index], data['mix'], frames, events,
+                             confirmation[index], strums[index], gaps[index])
             take('adapted', events)
         return events
 
@@ -84,7 +87,8 @@ def trace_score(data, strums, gaps, confirmation=None):
         take('sweep', row['notes'])
     if confirmation is not None:
         revise_consensus(decoded, gaps, confirmation, strums,
-                         [snapshots['adapted'][i] for i in range(len(decoded['tracks']))])
+                         [snapshots['adapted'][i] for i in range(len(decoded['tracks']))],
+                         guitars=data['guitars'], heads=data['heads'])
         for track, row in enumerate(decoded['tracks']):
             take('consensus', row['notes'])
     return snapshots, decoded

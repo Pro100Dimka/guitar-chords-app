@@ -9,8 +9,9 @@ import xml.etree.ElementTree as ET
 
 def prepare(folder: Path, tool: Path):
     source = (folder / "RecognitionControl.swift").read_text(encoding="utf-8")
-    button = source.partition("ControlWidgetButton(")[2].partition(".displayName(")[0]
-    if (source.count(": ControlWidget {") != 1 or source.count("ControlWidgetButton(") != 1
+    button = source.partition("ControlWidgetToggle(")[2].partition(".displayName(")[0]
+    if (source.count(": ControlWidget {") != 1 or source.count("ControlWidgetToggle(") != 1
+            or "ControlWidgetButton(" in source or "isOn: listening" not in button
             or 'Image("PickStreaks")' not in button or 'action: RecognizeSongIntent()' not in button
             or "isActive: isActive" not in button):
         raise ValueError("Expected one recognition control using PickStreaks")

@@ -19,6 +19,7 @@ from joint_guitar import joint_review
 from score import decode_score, transcribe
 from stem_gtp import adapt_stem
 from string_sweep import revise
+from weak_attacks import recover
 
 
 CACHE = Path.home()/".cache"/"freetune-stems"/"pc-ensemble-v1"
@@ -61,6 +62,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         events = joint_review(frames, events, strums[index], gaps[index])
         events = review_grips(guitars[index], frames, strums[index], gaps[index], events)
         events = adapt_stem(events, frames, strums[index], gaps[index], predictions[index])
+        events = recover(guitars[index], mix, frames, events, predictions[index],
+                         strums[index], gaps[index])
         candidates.append([(n["start"], n["midi"]) for n in events])
         return events
 
@@ -68,7 +71,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     score = decode_score(mix, drums, bass, guitars, beats, heads,
                          stereo_parts=stereo_parts, event_review=review)
     revise(score, dict(guitars=guitars, heads=heads), strums, gaps)
-    return revise_consensus(score, gaps, predictions, strums, candidates)
+    return revise_consensus(score, gaps, predictions, strums, candidates,
+                            guitars=guitars, heads=heads)
 
 
 if __name__ == "__main__":

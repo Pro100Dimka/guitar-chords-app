@@ -205,6 +205,89 @@ def apply_run(groups, a, b, proposal, setup, duration):
     return True
 
 
+def triad_subset(pitches):
+    classes = {m % 12 for m in pitches}
+    return any(classes <= {root, (root+third) % 12, (root+7) % 12}
+               for root in classes for third in (3, 4))
+
+
+def insert_string(groups, i, note, setup, duration):
+    group = groups[i]
+    ordered = sorted([*group, note], key=lambda n: n['midi'])
+    pitches = tuple(n['midi'] for n in ordered)
+    choices = positions(pitches, tuple(setup['tuning']), setup['capo'])
+
+    def cost(pair):
+        shape, value = pair
+        return value + sum(shape[6-n['string']] != n['fret'] for n in group)
+
+    for shape, _ in sorted(choices, key=cost):
+        slots = [(6-s, f) for s, f in enumerate(shape) if f >= 0]
+        trial = [dict(n, string=s, fret=f) for n, (s, f) in zip(ordered, slots)]
+        # Do not shorten an existing note to accommodate a new fingering.
+        if any(r['string'] == n['string'] and (n['end'] > r['start'] or
+               n['tick']+n['ticks'] > r['tick']) for n in trial if not n.get('spectralGrip')
+               for later in groups[i+1:] for r in later):
+            continue
+        if apply_run(groups, i, i+1, {i: trial}, setup, duration):
+            return True
+    return False
+
+
+def restore_strings(track, audio, frames, gaps, strums, duration):
+    by_tick = defaultdict(list)
+    for n in track['notes']:
+        by_tick[n['tick']].append(n)
+    groups = [by_tick[k] for k in sorted(by_tick)]
+    times = np.array([np.median([n['start'] for n in g]) for g in groups])
+    # Freeze observations: a recovered string must not seed further additions.
+    shapes = [{n['midi'] for n in g} for g in groups]
+    for i, group in enumerate(groups):
+        if not 2 <= len(group) < 6:
+            continue
+        t = times[i]
+        j = round(t*100)
+        window = slice(max(0, j-5), j+6)
+        if strums[window, :2].max(initial=0) < .3:
+            continue
+        lo, hi = times.searchsorted([t-1.5, t+1.5])
+        peers = [k for k in range(lo, hi) if k != i and len(shapes[k]) >= 2
+                 and shapes[k] & shapes[i]]
+        if len(peers) < 2:
+            continue
+        # Only supplement an observed grip. Never invent its bass or
+        # force a complex chord into a major/minor shape.
+        pool = {m for k in peers if len(shapes[k] & shapes[i]) >= 2
+                for m in shapes[k]} - shapes[i]
+        prob = gaps[window].max(axis=0)
+        options = sorted(m for m in pool if min(shapes[i]) < m <= 88 and prob[m-21] >= .05)
+        if not options:
+            continue
+        fit = fit_attack(audio, t, sorted(shapes[i]) + options)
+        left, right = frames[:, 0].searchsorted([t-.045, t+.045])
+        if right <= left:
+            continue
+        for m in sorted(options, key=lambda m: -prob[m-21]):
+            level, growth = fit.get(m, (0., 0.))
+            if level < .08 or growth < .05 or not triad_subset(shapes[i] | {m}):
+                continue
+            if any(m in shapes[k] and abs(times[k]-t) < .12
+                   for k in range(lo, hi)):
+                continue
+            k = int(left + frames[left:right, m+68].argmax())
+            ridge = frames[k:k+7, m-20]
+            if frames[k, m+68] < .3 or np.count_nonzero(ridge > .15) < 3:
+                continue
+            note = dict(start=float(frames[k, 0]), midi=m, frame=k, level=float(ridge.max()),
+                        techniques=[], strength=float(prob[m-21]), kind='strum',
+                        tick=group[0]['tick'], ticks=min(n['ticks'] for n in group),
+                        recovered=True, spectralGrip=True)
+            note['end'] = note['ridgeEnd'] = min(duration, release(frames, note))
+            if insert_string(groups, i, note, track['setup'], duration):
+                break
+    track['notes'] = sorted((n for g in groups for n in g), key=lambda n: n['start'])
+
+
 def revise(score, data, strums, predictions):
     validate(score)
     if not score['clock']:

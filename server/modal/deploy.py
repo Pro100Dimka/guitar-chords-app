@@ -27,7 +27,8 @@ def gpu_image(snapshot):
     ).split()]
     sources += ["scripts/recognition-benchmark/" + name + ".py" for name in (
         "desktop_ensemble chord_spectrum consensus_review gaps_onsets gtp_pilot gtp_predict "
-        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion"
+        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion "
+        "weak_attacks"
     ).split()]
     sources += [crate + name for name in (
         "Cargo.lock Cargo.toml models/beat-this/small0.nnef.tar models/basic-pitch/nmp.nnef.tar "
