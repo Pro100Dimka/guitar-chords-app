@@ -1,5 +1,6 @@
 """Run the existing desktop pipeline, adapting only its environment and output."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -39,12 +40,24 @@ def export_mobile(score, target):
                                  default=scoring._json_scalar, separators=(",", ":")))
 
 
+DESKTOP_DEFAULTS = {
+    "FREETUNE_GRIP_SYNTHESIS": "1",
+    "FREETUNE_POSITION_EDITION": "1",
+    "FREETUNE_EXPERIMENTAL_LEAD": "all",
+}
+
+
 def ensemble_score(check=False):
+    for name, value in DESKTOP_DEFAULTS.items():
+        os.environ.setdefault(name, value)
     import desktop_ensemble as ensemble
     ensemble.CACHE = ROOT / "cache/pc-ensemble-v1"
     with tempfile.TemporaryDirectory() as tmp:
         ensemble.prepare_gtp(Path(tmp))
         if check:
+            # Fail during image build if a lazily loaded analysis stage is missing.
+            import drum_score, grip_synthesis, playing_position, picking_run
+            import split_overtones, lead_sustain, guitar_conflicts, rhythm_edition
             import numpy as np
             audio = np.zeros(32000, dtype=np.float32)
             model = ensemble.load_riley(ensemble.CACHE/"guitar-fl.pth").eval()

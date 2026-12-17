@@ -23,11 +23,12 @@ def gpu_image(snapshot):
     sources = ["scripts/stems/" + name for name in (
         "separate.py core.rs guitars.rs fast_graph.py cleanup.py polish.py reflections.py "
         "guitar_parts.py profiles.py score.py score_midi.py score_xml.py features.rs "
-        "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py"
+        "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py ios_score.py"
     ).split()]
     sources += ["scripts/recognition-benchmark/" + name + ".py" for name in (
         "desktop_ensemble chord_spectrum consensus_review gaps_onsets gtp_pilot gtp_predict "
-        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion"
+        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion "
+        "playing_position picking_run split_overtones lead_sustain guitar_conflicts rhythm_edition"
     ).split()]
     sources += [crate + name for name in (
         "Cargo.lock Cargo.toml models/beat-this/small0.nnef.tar models/basic-pitch/nmp.nnef.tar "

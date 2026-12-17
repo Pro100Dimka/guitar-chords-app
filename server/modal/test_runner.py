@@ -12,10 +12,16 @@ from test_score import pulse, note
 from fretboard import STANDARD
 from pulse import PPQ
 from notation import articulation, notate
-from runner import export_mobile
+from runner import DESKTOP_DEFAULTS, export_mobile
 
 
 class ExportTest(unittest.TestCase):
+    def test_default_options_match_desktop(self):
+        cmd = (Path(__file__).resolve().parents[2] / "FreeTune-Tabs.cmd").read_text()
+        options = dict(line.split('"')[1].split("=", 1) for line in cmd.splitlines()
+                       if line.startswith("if not defined FREETUNE_") and " if exist " not in line)
+        self.assertEqual(options, DESKTOP_DEFAULTS)
+
     def test_only_mobile_result_with_all_parts(self):
         grid = pulse(4)
 
