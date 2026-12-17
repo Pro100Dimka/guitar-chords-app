@@ -442,6 +442,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="Сохранить и тихие каналы")
     parser.add_argument("--fresh", action="store_true", help="Повторить вычисления")
     parser.add_argument("--ensemble", action="store_true", help="Распознавать ноты с GTP, GAPS и Klangio")
+    parser.add_argument("--compact", action="store_true", help="Сохранить только дорожки WAV и Партитура.xml")
     parser.add_argument("--stems-only", action="store_true", help="Только разделить аудио")
     parser.add_argument("--from-stems", type=Path, help="Построить табы по готовым дорожкам")
     args = parser.parse_args()
@@ -461,18 +462,23 @@ def main():
             subprocess.run([*command, "-B", worker, song, folder, target], check=True)
     else:
         from score import transcribe
+    score_name = "Партитура.xml" if args.compact else "Партитура"
     if args.from_stems:
         if args.stems_only or not args.from_stems.is_dir():
             parser.error("Для --from-stems укажите папку с партиями гитар")
-        target = args.output or args.from_stems / "Партитура"
+        target = args.output or args.from_stems / score_name
+        if args.compact and target.suffix.lower() != ".xml":
+            target = target / score_name
         if target.exists():
             parser.error("Укажите новую папку партитуры через --output")
         target.parent.mkdir(exist_ok=True, parents=True)
         transcribe(source, args.from_stems, target)
         print(target, round(time.monotonic()-t, 1), "с")
         return
-    key = cache_key(source, args.all, not args.stems_only)
-    if args.ensemble and not args.stems_only:
+    key = None if args.compact else cache_key(source, args.all, not args.stems_only)
+    if args.compact:
+        args.fresh = True
+    elif args.ensemble and not args.stems_only:
         key = "ensemble-" + key
         args.fresh = True
     dest = args.output or source.with_name(source.stem + " — дорожки")
@@ -491,19 +497,27 @@ def main():
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ready = Path(tmp) / "tracks"
         ready.mkdir()
-        export(decode(source), ready, keep_all=args.all)
+        export(decode(source), ready, keep_all=args.all, diagnostics=not args.compact)
+        if args.compact:
+            # Keep the original guitar bus inside the temporary workspace.
+            result = Path(tmp) / "result"
+            result.mkdir()
+            for stem in ready.glob("*.wav"):
+                stem.rename(result / stem.name)
+            ready = result
         if not args.stems_only and any(ready.glob("Гитар*.wav")):
             print("Ритм и гитарные партии…", flush=True)
             try:
-                transcribe(source, ready, ready / "Партитура")
+                transcribe(source, ready, ready / score_name)
             except Exception as error:
                 # Keep the completed separation on a missing toolchain or
                 # failed model, but never cache an incomplete score as valid.
                 ready.rename(dest)
                 raise RuntimeError(f"Дорожки сохранены в {dest}. Ошибка партитуры: {error}") from error
-        files = {str(p.relative_to(ready)): digest(p) for p in ready.rglob("*") if p.is_file()}
-        (ready / "Анализ" / "Результат.json").write_text(
-            json.dumps(dict(key=key, files=files), ensure_ascii=False), encoding="utf8")
+        if not args.compact:
+            files = {str(p.relative_to(ready)): digest(p) for p in ready.rglob("*") if p.is_file()}
+            (ready / "Анализ" / "Результат.json").write_text(
+                json.dumps(dict(key=key, files=files), ensure_ascii=False), encoding="utf8")
         ready.rename(dest)
     print(dest, round(time.monotonic()-t, 1), "с")
     if os.name == "nt" and not args.output:

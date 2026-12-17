@@ -220,6 +220,14 @@ def _json_scalar(value):
 def save(score, target):
     validate(score)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        if target.suffix.lower() == ".xml":
+            if not score["clock"]:
+                raise ValueError("Не удалось определить ритм для экспорта MusicXML")
+            from score_xml import musicxml
+            path = Path(tmp)/"Партитура.xml"
+            path.write_bytes(musicxml(score))
+            path.rename(target)
+            return
         folder = Path(tmp)/'score'
         folder.mkdir()
         path = folder/'Партитура.json'

@@ -25,6 +25,10 @@ def gpu_image(snapshot):
         "guitar_parts.py profiles.py score.py score_midi.py score_xml.py features.rs "
         "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py"
     ).split()]
+    sources += ["scripts/recognition-benchmark/" + name + ".py" for name in (
+        "desktop_ensemble chord_spectrum consensus_review gaps_onsets gtp_pilot gtp_predict "
+        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion"
+    ).split()]
     sources += [crate + name for name in (
         "Cargo.lock Cargo.toml models/beat-this/small0.nnef.tar models/basic-pitch/nmp.nnef.tar "
         "models/spatial-masks.txt models/lateral-voice.txt models/source-masks.txt"
@@ -44,8 +48,15 @@ def gpu_image(snapshot):
         dense = CACHE / f"{model}-{local}-dense.onnx"
     if not dense.is_file():
         raise FileNotFoundError(dense)
+    ensemble = CACHE / "pc-ensemble-v1"
+    weights = ("1004eabb386670aa2336d9375019b0b0b502ac7a", "guitar-fl.pth",
+               "guitar-gaps-paper-version-12200_iterations.pth", "strum.ckpt")
+    for name in weights:
+        if not (ensemble/name).is_file():
+            raise FileNotFoundError(ensemble/name)
     return (modal.Image.from_registry("rust:1-bookworm", add_python="3.13").apt_install("ffmpeg")
             .pip_install("numpy==2.5.3", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "nvidia-cublas>=13,<14")
+            .pip_install("torch==2.11.0", "scipy==1.18.1")
             .add_local_dir(snapshot, "/opt/ft", copy=True)
             .run_commands("cd /opt/ft && mkdir -p cache/graph-tools/onnx && "
                           "rustc --edition=2021 --crate-type cdylib -O scripts/stems/core.rs "
@@ -54,9 +65,12 @@ def gpu_image(snapshot):
                           "--manifest-path android/song-fingerprint/Cargo.toml --example stem_features "
                           "--features offline-chords -j 3 && cp /tmp/ftbuild/release/examples/stem_features "
                           "/usr/local/bin/stem_features")
+            .add_local_dir(ensemble, "/opt/ft/cache/pc-ensemble-v1",
+                           ignore=lambda path: path.name not in weights, copy=True)
+            .add_local_file(HERE/"runner.py", "/opt/ft/runner.py", copy=True)
+            .run_commands("cd /opt/ft && OMP_NUM_THREADS=2 python runner.py --check")
             .add_local_file(CACHE/"six.onnx", "/opt/ft/cache/six.onnx")
-            .add_local_file(dense, f"/opt/ft/cache/{model}-{graph}-dense.onnx")
-            .add_local_file(HERE/"runner.py", "/opt/ft/runner.py"))
+            .add_local_file(dense, f"/opt/ft/cache/{model}-{graph}-dense.onnx"))
 
 
 def process_song(audio: bytes, progress_key: str = ""):
@@ -72,7 +86,7 @@ def process_song(audio: bytes, progress_key: str = ""):
     env = os.environ.copy()
     libs = [str(f) for p in site.getsitepackages() for f in Path(p).glob("nvidia/*/lib")]
     env.update(LD_LIBRARY_PATH=":".join(libs + [env.get("LD_LIBRARY_PATH", "")]),
-               RAYON_NUM_THREADS="8", OPENBLAS_NUM_THREADS="1")
+               OMP_NUM_THREADS="4", RAYON_NUM_THREADS="8", OPENBLAS_NUM_THREADS="1")
     def report(percent):
         if progress_key:
             try:
@@ -100,7 +114,11 @@ def process_song(audio: bytes, progress_key: str = ""):
                         elif event.startswith("Гитарные партии:"):
                             value = 80
                         elif event.startswith("Ритм и гитарные партии"):
-                            value = 90
+                            value = 84
+                        elif event.startswith("Распознавание гитар по аудио"):
+                            value = 89
+                        elif event.startswith("Проверка аппликатур"):
+                            value = 97
                         else:
                             continue
                         if value >= last + 8:
@@ -111,7 +129,7 @@ def process_song(audio: bytes, progress_key: str = ""):
                 finally:
                     watchdog.cancel()
             # Spawned calls have an 8 KiB inline limit. Pass only a receipt
-            # through the call and expire unclaimed scores after three minutes.
+            # through the call and expire unclaimed scores after thirty minutes.
             import secrets
             receipt = secrets.token_hex(24)
             scores = modal.Queue.from_name("freetune-scores-v1", create_if_missing=True)

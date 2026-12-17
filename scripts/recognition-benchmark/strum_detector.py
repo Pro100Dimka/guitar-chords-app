@@ -17,17 +17,19 @@ import torch.nn.functional as F
 SHA256 = '80297850d7d2150093d5ae2bcb090466566ad24fa835a5c1e67f16ca38a3ea44'
 
 
-def detector(checkpoint):
+def detector(checkpoint, device='cpu'):
     with checkpoint.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != SHA256:
             raise ValueError('Unexpected strumming checkpoint')
     state = torch.load(checkpoint, map_location='cpu', weights_only=True)['state_dict']
+    state = {k: v.to(device) for k, v in state.items()
+             if k.startswith(('model.reg_strums_model.', 'model.bn0.', 'model.logmel_extractor.'))}
     net = {k.removeprefix('model.reg_strums_model.'): v for k, v in state.items()
            if k.startswith('model.reg_strums_model.')}
     recurrent = torch.nn.GRU(768, 256, 2, batch_first=True, bidirectional=True)
     recurrent.load_state_dict({k[4:]: v for k, v in net.items() if k.startswith('gru.')})
-    recurrent.eval()
-    window = torch.hann_window(2048)
+    recurrent.to(device).eval()
+    window = torch.hann_window(2048, device=device)
 
     def norm(x, prefix, weights=net):
         # The source passes 0.01 positionally to BatchNorm2d (eps), but
@@ -41,7 +43,7 @@ def detector(checkpoint):
         if samples.ndim != 1 or not samples.size:
             raise ValueError('Expected a nonempty mono track')
         length = 160000
-        audio = torch.as_tensor(samples, dtype=torch.float32)
+        audio = torch.as_tensor(samples, dtype=torch.float32, device=device)
         audio = F.pad(audio, (0, -len(audio) % length))
         windows = audio.unfold(0, length, length//2)
         segments = []
@@ -63,7 +65,7 @@ def detector(checkpoint):
             scores = F.linear(x, net['fc.weight'], net['fc.bias']).sigmoid()
             # Keep central predictions across overlapping 10 s windows.
             segments.append(scores[0, 250 if i else 0:750 if i+1 < len(windows) else 1000])
-        return torch.cat(segments)[:(len(samples)+159)//160].numpy()
+        return torch.cat(segments)[:(len(samples)+159)//160].cpu().numpy()
 
     return predict
 

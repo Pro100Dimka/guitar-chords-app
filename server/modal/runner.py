@@ -3,8 +3,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
-sys.path.insert(0, "/opt/ft/scripts/stems")
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "scripts/stems"))
+sys.path.insert(0, str(ROOT / "scripts/recognition-benchmark"))
+import score as scoring
 import observations
 import separate
 from mobile_score import tablature
@@ -27,6 +31,35 @@ def mobile_result(score):
             segments.append(dict(start=start, end=end, chord=label["name"], confidence=0))
     return dict(engine="chroma-v2", duration=score["duration"], segments=segments,
                 tempo=tab["tempo"], stemScore=tab)
+
+
+def export_mobile(score, target):
+    scoring.validate(score)
+    target.write_text(json.dumps(mobile_result(score), allow_nan=False,
+                                 default=scoring._json_scalar, separators=(",", ":")))
+
+
+def ensemble_score(check=False):
+    import desktop_ensemble as ensemble
+    ensemble.CACHE = ROOT / "cache/pc-ensemble-v1"
+    with tempfile.TemporaryDirectory() as tmp:
+        ensemble.prepare_gtp(Path(tmp))
+        if check:
+            import numpy as np
+            audio = np.zeros(32000, dtype=np.float32)
+            model = ensemble.load_riley(ensemble.CACHE/"guitar-fl.pth").eval()
+            ensemble.predict(model, audio, "cpu", float("inf"))
+            ensemble.gaps_onsets.detector(
+                ensemble.CACHE/"guitar-gaps-paper-version-12200_iterations.pth")(audio)
+            ensemble.strum_detector.detector(ensemble.CACHE/"strum.ckpt")(audio)
+            print("GTP, GAPS and Klangio verified")
+            return
+        if not ensemble.torch.cuda.is_available():
+            raise RuntimeError("CUDA unavailable for ensemble")
+        # This process handles one song. Replace only the desktop file exporter.
+        scoring.save = export_mobile
+        scoring.transcribe(Path("song.wav"), Path("out"), Path("result.json"),
+                           decoder=ensemble.decode)
 
 
 def run():
@@ -58,12 +91,14 @@ def run():
         return network
 
     separate.session = cuda
-    sys.argv = ["separate", "song.wav", "--fresh", "--output", "out"]
+    sys.argv = ["separate", "song.wav", "--fresh", "--compact", "--stems-only", "--output", "out"]
     separate.main()
-    score = json.loads(Path("out/Партитура/Партитура.json").read_text())
-    Path("result.json").write_text(json.dumps(mobile_result(score), allow_nan=False,
-                                             separators=(",", ":")))
+    print("Ритм и гитарные партии…", flush=True)
+    ensemble_score()
 
 
 if __name__ == "__main__":
-    run()
+    if sys.argv[1:] == ["--check"]:
+        ensemble_score(check=True)
+    else:
+        run()

@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 
 
-def detector(path):
+def detector(path, device='cpu'):
     with path.open('rb') as f:
         if hashlib.file_digest(f, 'sha256').hexdigest() != '94a7c936ec9fde83686d29007dc256274384e832739cadece39e92cee3b69a7e':
             raise ValueError('Unexpected GAPS weights')
@@ -21,12 +21,13 @@ def detector(path):
         np.ndarray, np.dtype, np.dtypes.Float32DType, np.dtypes.Float64DType, np.dtypes.Int64DType
     ]):
         w = torch.load(path, map_location='cpu', weights_only=True)['model']
-    window = torch.hann_window(2048)
+    w = {k: v.to(device) for k, v in w.items()}
+    window = torch.hann_window(2048, device=device)
 
     def gru(prefix, size, depth):
         m = torch.nn.GRU(size, 256, depth, batch_first=True, bidirectional=True)
         m.load_state_dict({k[len(prefix):]: v for k, v in w.items() if k.startswith(prefix)})
-        return m.eval()
+        return m.to(device).eval()
 
     branches = {key: gru(key+'gru.', 768, 2) for key in ('reg_onset_model.', 'velocity_model.')}
     combine = gru('reg_onset_gru.', 176, 1)
@@ -49,7 +50,7 @@ def detector(path):
 
     @torch.inference_mode()
     def predict(audio):
-        x = torch.as_tensor(audio, dtype=torch.float32)
+        x = torch.as_tensor(audio, dtype=torch.float32, device=device)
         blocks = F.pad(x, (0, max(0, 160000-len(x)) + (-max(0,len(x)-160000)) % 144000))
         windows = blocks.unfold(0, 160000, 144000)
         parts = []
@@ -64,7 +65,7 @@ def detector(path):
             joined, _ = combine(torch.cat((onset, onset.sqrt()*velocity), dim=2))
             score = F.linear(joined, w['reg_onset_fc.weight'], w['reg_onset_fc.bias']).sigmoid()
             parts.append(score[0, 50 if i else 0:950 if i+1 < len(windows) else 1000])
-        return torch.cat(parts)[:(len(audio)+159)//160].numpy()
+        return torch.cat(parts)[:(len(audio)+159)//160].cpu().numpy()
     return predict
 
 

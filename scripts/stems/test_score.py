@@ -877,6 +877,10 @@ class TestScore(unittest.TestCase):
             self.assertEqual(saved["tracks"][0]["notes"][0]["frame"], 123)
             self.assertTrue((path/"Партитура.mid").read_bytes().startswith(b"MThd"))
             self.assertTrue((path/"Партия 1.wav").exists())
+            compact = Path(tmp)/"Партитура.xml"
+            save(score, compact)
+            self.assertEqual(set(Path(tmp).iterdir()), {path, compact})
+            self.assertEqual(compact.read_bytes(), (path/"Партитура.xml").read_bytes())
             xml = ET.parse(path/"Партитура.xml")
             self.assertEqual(len(xml.findall(".//staff-tuning")), 6)
             self.assertTrue(xml.findall(".//time-modification"))

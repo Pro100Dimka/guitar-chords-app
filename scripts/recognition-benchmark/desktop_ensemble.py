@@ -46,8 +46,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print("Распознавание гитар по аудио", device, flush=True)
     model = load_riley(CACHE/"guitar-fl.pth").to(device).eval()
-    onset = gaps_onsets.detector(CACHE/"guitar-gaps-paper-version-12200_iterations.pth")
-    strokes = strum_detector.detector(CACHE/"strum.ckpt")
+    onset = gaps_onsets.detector(CACHE/"guitar-gaps-paper-version-12200_iterations.pth", device)
+    strokes = strum_detector.detector(CACHE/"strum.ckpt", device)
     gaps, strums, predictions, candidates = [], [], [], []
     for index, audio in enumerate(guitars, 1):
         print(f"Партия {index}/{len(guitars)} — GTP", flush=True)
