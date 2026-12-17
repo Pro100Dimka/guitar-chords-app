@@ -28,6 +28,26 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_late_pitch_lock_needs_continuous_vowel_after_rest(self):
+        p = np.zeros((51, 3))
+        p[15, 0] = .8
+        p[16:23, 2] = .9
+        def start():
+            return rhythmic_bounds([(.44, .9)], [0., 1.], np.array([0, 960]), p)[0, 0]
+        self.assertEqual(start(), 300)
+        p[17:22, 2] = .1
+        self.assertEqual(start(), 420)
+
+    def test_weak_consonant_does_not_steal_vowel_onset(self):
+        p = np.zeros((51, 3))
+        p[19, 0] = .4
+        p[23, 0] = .85
+        p[:, 2] = .9
+        bounds = rhythmic_bounds([(0., .4), (.4, 1.)], [0., 1.],
+                                 np.array([0, 960]), p)
+        self.assertEqual(bounds[0, 1], 450)
+        self.assertEqual(bounds[0, 1], bounds[1, 0])
+
     def test_register_changes_only_after_a_long_rest(self):
         events = [dict(tick=t, ticks=240, midi=k) for t, k in
                   [(0, 50), (240, 66), (540, 52), (1800, 69), (2040, 72)]]

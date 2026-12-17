@@ -109,6 +109,10 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             from phrase_ranges import review
 
             edits, added = review(score, index, guitars[index])
+            if os.environ.get("FREETUNE_CHORD_REGISTER") == "1":
+                from chord_register import extend
+
+                edits += extend(score, index, guitars[index])
             print(f"Проверка повторов, изменений {edits}, восстановлено нот на пропущенных ударах {added}", flush=True)
 
     if rhythm:

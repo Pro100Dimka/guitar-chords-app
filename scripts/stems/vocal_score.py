@@ -510,12 +510,32 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
         # Align the start of the vowel and the previous release together.
         # Keep the original edge when there is no confident nearby attack.
         original = times.copy()
-        for i in indices[::2]:
+        peaks = np.asarray(boundary_peaks(probabilities[:, 0], .3), dtype=int)//2
+        for j, i in enumerate(indices[::2]):
             frame = round(original[i]*50)
-            lo = max(0, frame-4)
-            confidence = probabilities[lo:frame+5, 0]
-            if confidence.size and confidence.max() >= .55:
-                target = (lo+confidence.argmax())/50
+            # After a rest pitch tracking may lock on well into a vowel.
+            # Do not extend this search across a connected pitch change.
+            after_rest = not j or indices[2*j-1] != i
+            radius = 8 if after_rest else 4
+            nearby = peaks[(peaks >= frame-radius) & (peaks <= frame+5)]
+            if nearby.size:
+                # A consonant can have its own weak peak before the vowel.
+                # Prefer the better supported attack in the immediate window.
+                strength = probabilities[nearby, 0]
+                peak = nearby[np.argmax(strength-.02*abs(nearby-frame))]
+                confidence = probabilities[peak, 0]
+                if confidence < .55 and abs(frame-peak) > 3:
+                    continue
+                if confidence < .55 or abs(frame-peak) > 4:
+                    # Require sustained voicing to trust a weaker attack.
+                    core = probabilities[peak+1:max(peak+5, frame+1), 2]
+                    if core.size < 3 or core.mean() < .65:
+                        continue
+                target = peak/50
+                if confidence < .55:
+                    # A legato pitch change and a weak syllable can overlap.
+                    # Keep the measured pitch transition as a second anchor.
+                    target = .5*(target+original[i])
                 left = original[i-1]+.055 if i else 0
                 right = original[i+1]-.055
                 if left <= target <= right and (not i or target-times[i-1] >= .055):
@@ -557,8 +577,8 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
         closer = round(raw[i]*2/step)*step/2
         error = abs(np.interp(snapped[i], ticks, seconds)-times[i])
         gain = error-abs(np.interp(closer, ticks, seconds)-times[i])
-        left = snapped[i-1]+step if i else 0
-        if gain > .015 and error > .025 and left <= closer <= snapped[i+1]-step:
+        left = snapped[i-1]+step/2 if i else 0
+        if gain > .01 and error > .02 and left <= closer <= snapped[i+1]-step/2:
             snapped[i] = closer
     return snapped[indices].reshape(-1, 2).astype(int)
 
