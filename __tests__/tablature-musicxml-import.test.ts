@@ -65,6 +65,7 @@ test("GP6 reads raw drum keys without splitting the snare into a hand clap track
     Array.from(xml.matchAll(/<midi-unpitched>(\d+)/g), (m) => Number(m[1]));
   const gp6 = tablatureMusicXml(drums, "Drums", true, true);
   expect(keys(gp6)).toEqual([36, 38, 38, 42, 46, 49, 51]);
+  expect(gp6.match(/<volume>100<\/volume>/g)).toHaveLength(7);
   expect(gp6).toContain("<notehead>circle-x</notehead>");
   expect(gp6).toContain('<notehead font-weight="bold">x</notehead>');
   expect(keys(tablatureMusicXml(drums, "Drums"))).toEqual([

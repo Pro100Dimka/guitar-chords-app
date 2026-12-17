@@ -136,15 +136,19 @@ def write_voice(measure, bar, events, voice, split=chunks):
                 write_note(measure, at, size, value, voice, event, k > 0)
 
 
+def guitar_sound(part, inst, channel):
+    tag(tag(part, "score-instrument", id=inst), "instrument-name", "Acoustic Guitar")
+    midi = tag(part, "midi-instrument", id=inst)
+    tag(midi, "midi-channel", channel)
+    tag(midi, "midi-program", 26)
+    tag(midi, "volume", 85)
+
+
 def write_vocals(root, parts, grid, notes):
     name = f"P{len(parts)+1}"
     part = tag(parts, "score-part", id=name)
     tag(part, "part-name", "Вокал")
-    inst = name+"-I1"
-    tag(tag(part, "score-instrument", id=inst), "instrument-name", "Voice Oohs")
-    channel = tag(part, "midi-instrument", id=inst)
-    tag(channel, "midi-channel", 16)
-    tag(channel, "midi-program", 54)
+    guitar_sound(part, name+"-I1", 16)
     body = tag(root, "part", id=name)
     # Choose the staff requiring fewer ledger lines, without transposition.
     def cost(low, high):
@@ -191,6 +195,7 @@ def write_drums(root, parts, grid, hits, gp6):
         tag(channel, "midi-channel", 10)
         # GP6 reads the raw GM key. Standard MusicXML starts at 1.
         tag(channel, "midi-unpitched", midi if gp6 else midi+1)
+        tag(channel, "volume", 100)
     body = tag(root, "part", id=name)
     index = 0
     for j, bar in enumerate(grid["bars"]):
@@ -230,11 +235,7 @@ def musicxml(score, title="FreeTune", *, gp6=True):
         part = tag(parts, "score-part", id=name)
         tag(part, "part-name", f"Гитара {i}")
         tag(part, "part-abbreviation", f"Gtr {i}")
-        inst = name+"-I1"
-        tag(tag(part, "score-instrument", id=inst), "instrument-name", "Acoustic Guitar")
-        midi = tag(part, "midi-instrument", id=inst)
-        tag(midi, "midi-channel", i if i < 10 else i+1)
-        tag(midi, "midi-program", 26)
+        guitar_sound(part, name+"-I1", i if i < 10 else i+1)
         body = tag(root, "part", id=name)
         voices = assign_voices(track["notes"])
         tempo = None

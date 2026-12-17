@@ -548,7 +548,7 @@ export function tablatureMusicXml(
         // GP6 reads raw GM keys. MusicXML uses 1-based numbers elsewhere.
         TAB_DRUMS.map(
           (drum, lane) =>
-            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched></midi-instrument>`
+            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched><volume>100</volume></midi-instrument>`
         ).join("")
       : compatibility
         ? `<score-instrument id="${id}-I1"><instrument-name>Acoustic Guitar</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>26</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`

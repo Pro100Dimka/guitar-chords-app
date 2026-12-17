@@ -93,6 +93,11 @@ class VocalTests(unittest.TestCase):
         attach(self.data, self.audio)
         root = ET.fromstring(musicxml(self.data))
         drums, voice = root.findall("part")
+        kit, melody = root.findall("part-list/score-part")
+        self.assertEqual({item.text for item in kit.findall("midi-instrument/volume")}, {"100"})
+        self.assertEqual(melody.findtext("score-instrument/instrument-name"), "Acoustic Guitar")
+        self.assertEqual(melody.findtext("midi-instrument/midi-program"), "26")
+        self.assertEqual(melody.findtext("midi-instrument/volume"), "85")
         self.assertNotEqual(drums.get("id"), voice.get("id"))
         self.assertEqual(voice.findtext(".//clef/sign"), "G")
         self.assertIsNone(voice.find(".//technical"))
@@ -101,6 +106,8 @@ class VocalTests(unittest.TestCase):
         self.assertEqual([e.get("type") for e in voice.findall(".//tie")],
                          ["start", "stop", "start", "stop"])
         data = midi(self.data)
+        self.assertLess(data.index(bytes([0xb9, 7, 127])), data.index(bytes([0x99, 36, 80])))
+        self.assertIn(bytes([0xcf, 25]), data)
         self.assertEqual(data.count(b"\x9f\x45"), 1)
         self.assertEqual(data.count(b"\x8f\x45"), 1)
 

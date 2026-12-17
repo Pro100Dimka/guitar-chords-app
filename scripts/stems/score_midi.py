@@ -50,14 +50,15 @@ def midi(score):
         parts.append(track(events,end))
     if score.get("drums"):
         from drum_score import KIT
-        events = [(0,-2,b"\xff\x03\x05Drums")]
+        # Set channel volume before the first hit, preserving relative velocities.
+        events = [(0,-2,b"\xff\x03\x05Drums"), (0,-1,bytes([0xb9,7,127]))]
         for hit in score["drums"]:
             pitch = KIT[hit["lane"]][1]
             events.append((hit["tick"],1,bytes([0x99,pitch,hit["velocity"]])))
             events.append((hit["tick"]+hit["ticks"],0,bytes([0x89,pitch,0])))
         parts.append(track(events,end))
     if score.get("vocals"):
-        events = [(0,-2,b"\xff\x03\x06Vocals"), (0,-1,bytes([0xcf,53]))]
+        events = [(0,-2,b"\xff\x03\x06Vocals"), (0,-1,bytes([0xcf,25]))]
         for n in score["vocals"]:
             events.append((n["tick"],1,bytes([0x9f,n["midi"],n["velocity"]])))
             events.append((n["tick"]+n["ticks"],0,bytes([0x8f,n["midi"],0])))
