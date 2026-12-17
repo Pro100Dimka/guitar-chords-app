@@ -1,4 +1,5 @@
 //freetune-Bridging-Header.h
+#include <notify.h>
 #if __has_include(<React/RCTBridgeModule.h>)
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>

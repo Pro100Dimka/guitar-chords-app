@@ -134,10 +134,15 @@ def revise_consensus(score, gaps, predictions, strokes, candidates, *,
             restore_strings(track, guitars[i], heads[i], g, s, score['duration'])
             if chords is not None:
                 from joint_strums import revise_grips
+                from phrase_hand import revoice_picks
                 from string_contact import contacts
+                from strum_phrases import review_repeats
                 revise_grips(track, heads[i], g, s, chords[i], score['duration'])
                 contacts(track, heads[i], g, s, chords[i], score['duration'],
                          score['clock']['pulseTicks'], events)
+                review_repeats(track, score['clock'], score['duration'], guitars[i],
+                               heads[i], events, s, g)
+                revoice_picks(track)
         track['bars'] = written_bars(track['notes'], score['clock']['bars'])
     validate(score)
     return score

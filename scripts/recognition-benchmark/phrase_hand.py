@@ -1,5 +1,6 @@
 """Fretboard priors from repeated, transposable chord shapes."""
 
+import itertools
 from collections import defaultdict
 
 from fretboard import hand
@@ -79,7 +80,35 @@ def phrase_shapes(batches, setup):
     return result
 
 
-def revoice(track, strokes):
+def picking_ticks(batches):
+    """Find returning single-note figures, including descending arpeggios."""
+    picked = set()
+    for i in range(len(batches) - 3):
+        window = batches[i : i + 4]
+        if any(len(g) != 1 for g in window):
+            continue
+        notes = [g[0] for g in window]
+        if any(b['start'] - a['start'] > 0.6 for a, b in itertools.pairwise(notes)):
+            continue
+        pitches = [n['midi'] for n in notes]
+        if max(pitches) - min(pitches) < 5:
+            continue
+        rises = [b > a for a, b in itertools.pairwise(pitches) if b != a]
+        if (
+            any(rises)
+            and not all(rises)
+            and (len(set(pitches)) < 4 or any('letRing' in n['techniques'] for n in notes))
+        ):
+            picked.update(n['tick'] for n in notes)
+    return picked
+
+
+def revoice_picks(track):
+    """Revisit only arpeggios after the strum and pitch decisions are final."""
+    return revoice(track, None, picks=True)
+
+
+def revoice(track, strokes, *, picks=False):
     groups = defaultdict(list)
     for n in track['notes']:
         groups[n['tick']].append(n)
@@ -97,10 +126,12 @@ def revoice(track, strokes):
         if s in previous and set(previous[s]['techniques']) - {'letRing'}:
             locked.add(n['tick'])
         previous[s] = n
-    hints = phrase_shapes(batches, setup)
-    # Single picks help locate the hand, but alone cannot establish whether
-    # the same pitch was played on an open or stopped string.
+    eligible = picking_ticks(batches) if picks else set()
     for i, g in enumerate(batches):
+        if picks:
+            if g[0]['tick'] not in eligible:
+                locked.add(g[0]['tick'])
+            continue
         t = g[0]['start']
         near = batches[max(0, i - 5) : i + 6]
         j = round(t * 100)
@@ -114,6 +145,7 @@ def revoice(track, strokes):
             locked.add(g[0]['tick'])
     if all(g[0]['tick'] in locked for g in batches):
         return set()
+    hints = phrase_shapes(batches, setup)
     start = 0
     tail = 0.0
     written = 0

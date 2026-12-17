@@ -1,6 +1,10 @@
 import { importMusicXml } from "../src/components/tablature-musicxml-import";
 import { tablatureMusicXml } from "../src/components/tablature-score";
-import { TAB_TUNING, type Tablature } from "../src/components/tablature";
+import {
+  normalizeTablature,
+  TAB_TUNING,
+  type Tablature
+} from "../src/components/tablature";
 
 const guitar: Tablature = {
   version: 3,
@@ -18,6 +22,40 @@ const guitar: Tablature = {
   ],
   repeats: [{ startBar: 0, endBar: 1, passes: 3 }]
 };
+
+test("GP6 output restores the original sweep, long note and explicit rests in FreeTune", () => {
+  const original = normalizeTablature({
+    ...guitar,
+    trackName: "Гитара 🎸",
+    notes: [
+      ...Array.from({ length: 6 }, (_, string) => ({
+        tick: string * 3,
+        duration: 24,
+        fret: 2,
+        string
+      })),
+      { tick: 90, duration: 24, fret: 3, string: 1 }
+    ],
+    rests: [{ tick: 48, duration: 12 }],
+    tracks: [{ ...guitar, repeats: undefined }]
+  })!;
+  const xml = tablatureMusicXml(original, "Бой", true, true);
+  expect(xml).toContain('<tie type="stop"/>');
+  expect(importMusicXml(xml, "song.xml")).toEqual({
+    title: "Бой",
+    tab: original
+  });
+});
+
+test("edited scores and damaged snapshots fall back to the portable notes", () => {
+  const xml = tablatureMusicXml(guitar, "Riff", true, true);
+  const edited = xml.replace("<fret>3</fret>", "<fret>5</fret>");
+  expect(importMusicXml(edited, "song.xml").tab.notes[0].fret).toBe(5);
+  const damaged = xml.replace("FreeTune-tab-v1:", "FreeTune-tab-v1:bad:");
+  expect(importMusicXml(damaged, "song.xml").tab).toEqual(
+    importMusicXml(xml.split("<!--FreeTune")[0], "song.xml").tab
+  );
+});
 
 test("opens exported TAB XML with its exact strings, frets, duration, capo, repeats and drum track", () => {
   const drums: Omit<Tablature, "tracks"> = {

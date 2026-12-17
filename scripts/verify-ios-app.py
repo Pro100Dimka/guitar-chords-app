@@ -13,7 +13,8 @@ control = app / 'PlugIns' / 'RecognitionControl.appex'
 control_info = plistlib.loads((control / 'Info.plist').read_bytes())
 assert control_info['CFBundleIdentifier'] == info['CFBundleIdentifier'] + '.RecognitionControl'
 assert control_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
-assert (control / control_info['CFBundleExecutable']).stat().st_size > 0
+control_binary = (control / control_info['CFBundleExecutable']).read_bytes()
+assert b'_notify_get_state' in control_binary, 'Control cannot read the listening indicator'
 for target in (app, control):
     assert b'PickStreaks' in (target / 'Assets.car').read_bytes(), f'Missing pick symbol in {target.name}'
     actions = (target / 'Metadata.appintents' / 'extract.actionsdata').read_bytes()
@@ -25,6 +26,7 @@ assert not info.get('CFBundleURLTypes')
 assert info.get('NSSupportsLiveActivities') is True
 assert info.get('UIBackgroundModes') == ['audio']
 binary = (app / info['CFBundleExecutable']).read_bytes()
+assert b'_notify_set_state' in binary, 'App cannot publish the listening indicator'
 assert b'SongRecognition' in binary
 assert b'recognizeMicrophone:rejecter:' in binary
 assert b'consumeResult:resolver:rejecter:' in binary

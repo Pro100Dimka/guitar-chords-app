@@ -15,6 +15,7 @@ import {
   type TabRest
 } from "./tablature";
 import { readGrid } from "./score-grid";
+import { readTabSnapshot } from "./tablature-xml-snapshot";
 
 type Xml = Pick<Element, "children" | "attribs">;
 type Meter = { numerator: number; denominator: 2 | 4 | 8 };
@@ -539,6 +540,18 @@ export function importMusicXml(xml: string, fileName: string) {
   const roots = document.children.filter(DomUtils.isTag);
   if (roots.length !== 1) return invalid();
   const root = roots[0];
+  const title =
+    (
+      text(child(child(root, "work"), "work-title")) ||
+      text(child(root, "movement-title")) ||
+      fileName.replace(/\.[^.]+$/, "") ||
+      "MusicXML"
+    )
+      .trim()
+      .slice(0, songFieldLimits.title) || "MusicXML";
+  const snapshot = readTabSnapshot(xml);
+  if (snapshot && name(root) === "score-partwise")
+    return { title, tab: snapshot };
   const metadata = new Map(
     children(child(root, "part-list"), "score-part").map((part) => [
       part.attribs.id,
@@ -668,13 +681,5 @@ export function importMusicXml(xml: string, fileName: string) {
     repeats: parts.find((part) => part.repeats.length)?.repeats
   });
   if (!tab) return invalid();
-  const title = (
-    text(child(child(root, "work"), "work-title")) ||
-    text(child(root, "movement-title")) ||
-    fileName.replace(/\.[^.]+$/, "") ||
-    "MusicXML"
-  )
-    .trim()
-    .slice(0, songFieldLimits.title);
-  return { title: title || "MusicXML", tab };
+  return { title, tab };
 }

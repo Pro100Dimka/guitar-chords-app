@@ -1,4 +1,5 @@
 import { writtenTuplet } from "./note-values";
+import { withTabSnapshot } from "./tablature-xml-snapshot";
 import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import { TAB_DRUMS } from "./tablature-drums";
@@ -573,10 +574,11 @@ export function tablatureMusicXml(
         (_, tag, value) => `<${tag}>${Number(value) / 48}</${tag}>`
       )
     : xml;
-  return scaled
+  const score = scaled
     .replace(
       '<score-partwise version="4.0">',
       '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 2.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="2.0">'
     )
     .replaceAll("><", ">\n<");
+  return asTab ? withTabSnapshot(score, tab) : score;
 }

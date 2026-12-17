@@ -13,7 +13,8 @@ private struct ListeningProvider: ControlValueProvider {
   var previewValue: Bool { false }
 
   func currentValue() async throws -> Bool {
-    Activity<RecognitionActivityAttributes>.activities.contains { activity in
+    if let active = ListeningIndicator.active { return active }
+    return Activity<RecognitionActivityAttributes>.activities.contains { activity in
       activity.activityState == .active && activity.content.state.listening &&
         (activity.content.staleDate ?? .distantPast) > Date()
     }
@@ -27,7 +28,7 @@ struct RecognitionControl: ControlWidget {
       ControlWidgetToggle("Recognize with microphone", isOn: listening,
                           action: RecognizeSongIntent()) { isActive in
         Image("PickStreaks")
-          .symbolEffect(.rotate, options: .repeating, isActive: isActive)
+          .symbolEffect(.rotate, options: .repeat(.continuous), isActive: isActive)
         if isActive {
           Text("Listening…")
         }

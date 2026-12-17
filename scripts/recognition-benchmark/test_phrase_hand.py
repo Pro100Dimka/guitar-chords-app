@@ -2,11 +2,44 @@ import unittest
 from copy import deepcopy
 
 import numpy as np
-from phrase_hand import revoice
+from phrase_hand import revoice, revoice_picks
 from score import validate
 
 
 class PhraseHandTests(unittest.TestCase):
+    def test_picking_pass_preserves_tails_and_locked_strums(self):
+        tuning = self.track['setup']['tuning']
+        notes = []
+        for i, (s, f) in enumerate(
+            [(5, 0), (4, 2), (3, 2), (4, 2), (5, 2), (4, 4), (3, 4), (4, 4)]
+        ):
+            notes.append(
+                {
+                    'start': i * 0.2,
+                    'end': i * 0.2 + 0.32,
+                    'tick': i * 120,
+                    'ticks': 120,
+                    'string': s,
+                    'fret': f,
+                    'midi': tuning[6 - s] + f,
+                    'techniques': ['letRing'],
+                }
+            )
+        chord = [dict(n, tick=1440, start=2.0, end=2.2) for n in self.track['notes'][:3]]
+        self.track['notes'] = notes + chord
+        before = deepcopy(self.track['notes'])
+        self.assertTrue(revoice_picks(self.track))
+        self.assertEqual(chord, before[-3:])
+        for old, new in zip(before, self.track['notes']):
+            for key in ('midi', 'tick', 'ticks', 'start', 'end', 'techniques'):
+                self.assertEqual(old[key], new[key])
+        validate({'tracks': [self.track], 'clock': None, 'duration': 3.0})
+
+    def test_picking_pass_leaves_strums_alone(self):
+        before = deepcopy(self.track)
+        self.assertFalse(revoice_picks(self.track))
+        self.assertEqual(before, self.track)
+
     def setUp(self):
         tuning = [40, 45, 50, 55, 59, 64]
         self.strokes = np.zeros((400, 3))

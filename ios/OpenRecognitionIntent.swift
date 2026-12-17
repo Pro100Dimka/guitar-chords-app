@@ -46,6 +46,40 @@ struct RecognitionActivityAttributes: ActivityAttributes {
   struct ContentState: Codable, Hashable { var listening: Bool }
 }
 
+// WidgetKit asks the extension for its value in a separate process. Keep a
+// registration alive for the process lifetime so the state survives a reload.
+// Only a transient display deadline is shared, never audio or control commands.
+enum ListeningIndicator {
+  private static let token: Int32? = {
+    guard var id = Bundle.main.bundleIdentifier else { return nil }
+    #if RECOGNITION_CONTROL
+    guard id.hasSuffix(".RecognitionControl") else { return nil }
+    id.removeLast(".RecognitionControl".count)
+    #endif
+    var handle: Int32 = 0
+    guard notify_register_check(id + ".listening.v1", &handle) == 0 else { return nil }
+    return handle
+  }()
+
+  private static var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+  private static let lifetime: UInt64 = 40_000_000_000
+
+  #if RECOGNITION_CONTROL
+  static var active: Bool? {
+    var deadline: UInt64 = 0
+    guard let token, notify_get_state(token, &deadline) == 0, deadline != 0 else { return nil }
+    let time = now
+    return deadline > time && deadline - time <= lifetime
+  }
+  #else
+  static func publish(_ active: Bool) {
+    // Zero means no publisher. One explicitly signals stop even while the
+    // system is still dismissing the previous Live Activity.
+    if let token { _ = notify_set_state(token, active ? now + lifetime : 1) }
+  }
+  #endif
+}
+
 @available(iOS 18.0, *)
 struct OpenRecognitionIntent: LiveActivityIntent {
   static var title: LocalizedStringResource = "Song found"
@@ -85,7 +119,8 @@ struct RecognizeSongIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIn
   @MainActor private static var current: SongRecognition?
   @MainActor private static var activity: Activity<RecognitionActivityAttributes>?
 
-  @MainActor private static func refresh() {
+  @MainActor private static func refresh(listening: Bool) {
+    ListeningIndicator.publish(listening)
     ControlCenter.shared.reloadControls(ofKind: RecognitionActivityAttributes.controlKind)
   }
 
@@ -94,8 +129,8 @@ struct RecognizeSongIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIn
     activity = nil
     current?.stopControl()
     current = nil
+    refresh(listening: false)
     await active?.end(nil, dismissalPolicy: .immediate)
-    refresh()
   }
 
   // A stopped toggle completes successfully without launching the result screen.
@@ -121,8 +156,10 @@ struct RecognizeSongIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIn
     let recognizer = SongRecognition()
     Self.current = recognizer
     defer {
-      if Self.current === recognizer { Self.current = nil }
-      Self.refresh()
+      if Self.current === recognizer {
+        Self.current = nil
+        Self.refresh(listening: false)
+      }
     }
     let allowed = await recognizer.requestControlPermission()
     guard Self.current === recognizer else { return Self.stopped() }
@@ -135,7 +172,7 @@ struct RecognizeSongIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIn
     let live = try Activity.request(attributes: RecognitionActivityAttributes(),
       content: ActivityContent(state: .init(listening: true), staleDate: Date().addingTimeInterval(40)), pushType: nil)
     Self.activity = live
-    Self.refresh()
+    Self.refresh(listening: true)
     let timeout = Task {
       try await Task.sleep(nanoseconds: 36_000_000_000)
       recognizer.stopControl()
