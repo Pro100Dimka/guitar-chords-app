@@ -1006,37 +1006,75 @@ test.each([60, 80, 157])(
   }
 );
 
-test.each([false, true])(
-  "continuous brushes keep one attack per direction with AutoChords %s",
-  async (auto) => {
+test.each([
+  [false, "off", 80],
+  [true, "off", 80],
+  [false, "click", 80],
+  [true, "click", 80],
+  [false, "drums", 80],
+  [true, "drums", 80],
+  [true, "click", 157],
+  [true, "drums", 157]
+] as const)(
+  "continuous brushes keep one attack per direction with AutoChords %s and %s at %i BPM",
+  async (auto, sound, bpm) => {
     performanceAudio.preparedFingeringSupported = true;
-    await render();
-    if (auto)
-      await act(async () =>
-        screen!.root
-          .findAll(
-            (node) =>
-              node.props.accessibilityLabel === "AutoChords" &&
-              typeof node.props.onPress === "function"
-          )[0]
-          .props.onPress()
-      );
-    await act(async () => jest.advanceTimersByTimeAsync(10));
-    const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
-    await act(async () => mockDown(stringEvent(0.5), manager));
-    for (let i = 0; i < 6; i++) {
-      for (const position of [2.35, 4.4, 5.45]) {
-        await act(async () => {
-          jest.advanceTimersByTime(22);
-          mockMove(stringEvent(i % 2 ? 6 - position : position), manager);
-        });
+    const initial = usePreferences.getState().metronome;
+    if (sound !== "off")
+      usePreferences.setState({ metronome: { ...initial, sound, bpm } });
+    try {
+      await render();
+      if (sound !== "off")
+        await act(async () =>
+          screen!.root
+            .findAll(
+              (node) =>
+                node.props.accessibilityLabel === "Metronome" &&
+                node.props.accessibilityState?.selected === false &&
+                typeof node.props.onPress === "function"
+            )[0]
+            .props.onPress()
+        );
+      if (auto)
+        await act(async () =>
+          screen!.root
+            .findAll(
+              (node) =>
+                node.props.accessibilityLabel === "AutoChords" &&
+                typeof node.props.onPress === "function"
+            )[0]
+            .props.onPress()
+        );
+      await act(async () => jest.advanceTimersByTimeAsync(10));
+      const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+      await act(async () => mockDown(stringEvent(0.5), manager));
+      const expected: string[] = [];
+      const bar = 240000 / bpm;
+      let elapsed = 10;
+      for (let i = 0; i < (bpm === 157 ? 10 : 16); i++) {
+        const positions =
+          i % 4 < 2 ? [1.4, 2.45, 3.6, 4.6, 5.4] : [2.35, 4.4, 5.4];
+        for (const position of positions) {
+          elapsed += 21;
+          await act(async () => {
+            jest.advanceTimersByTime(21);
+            mockMove(stringEvent(i % 2 ? 6 - position : position), manager);
+          });
+        }
+        const chord = auto && elapsed + 35 >= bar ? "C" : "Am";
+        expected.push(`live-brush:${chord}:${i % 2 ? "up" : "down"}`);
+        elapsed += 118;
+        await act(async () => jest.advanceTimersByTimeAsync(118));
       }
-      await act(async () => jest.advanceTimersByTimeAsync(118));
+      await act(async () => mockUp(stringEvent(0.55), manager));
+      expect(
+        attacks.mock.calls
+          .filter(([key, index]) => index !== 6 && !key.startsWith("ring:"))
+          .map(([key]) => key)
+      ).toEqual(expected);
+    } finally {
+      await act(async () => usePreferences.setState({ metronome: initial }));
     }
-    await act(async () => mockUp(stringEvent(0.55), manager));
-    expect(attacks.mock.calls.map(([key]) => key)).toEqual(
-      Array(3).fill(["live-brush:Am:down", "live-brush:Am:up"]).flat()
-    );
   }
 );
 
@@ -1064,7 +1102,7 @@ test.each([
 });
 
 test.each(["click", "drums"] as const)(
-  "a timed stroke starts immediately and completes as one brush with %s",
+  "a timed stroke plays once without extra leading plucks with %s",
   async (sound) => {
     performanceAudio.preparedFingeringSupported = true;
     await act(async () =>
@@ -1084,14 +1122,12 @@ test.each(["click", "drums"] as const)(
     const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
     const strokes = () =>
       attacks.mock.calls.filter(([, index]) => index !== 6).map(([key]) => key);
-    const bass = ["440:45:string1", "440:52:string2"];
-    const down = [...bass, "live-brush:Am:down"];
-    const rising = [...down, "440:64:string5", "440:60:string4"];
+    const down = ["live-brush:Am:down"];
     await act(async () => {
       mockDown(stringEvent(0.5), manager);
       mockMove(stringEvent(2.35), manager);
     });
-    expect(strokes()).toEqual(bass);
+    expect(strokes()).toEqual([]);
     await act(async () => mockMove(stringEvent(5.03), manager));
     expect(strokes()).toEqual(down);
     await act(async () => {
@@ -1100,11 +1136,11 @@ test.each(["click", "drums"] as const)(
       mockDown(stringEvent(5.4), manager);
       mockMove(stringEvent(3.65), manager);
     });
-    expect(strokes()).toEqual(rising);
+    expect(strokes()).toEqual(down);
     await act(async () => mockMove(stringEvent(0.97), manager));
-    expect(strokes()).toEqual([...rising, "live-brush:Am:up"]);
+    expect(strokes()).toEqual([...down, "live-brush:Am:up"]);
     await act(async () => mockUp(stringEvent(0.55), manager));
-    expect(strokes()).toHaveLength(6);
+    expect(strokes()).toHaveLength(2);
   }
 );
 
@@ -1468,7 +1504,7 @@ test.each([
   [55, 20, "Am", "C"],
   [25, 20, "Am", "C"],
   [25, 53, "C", "C"]
-] as const)("Auto Chords sounds the first strings immediately (%i ms before beat, %i ms sweep)", async (before, duration, displayed, sounding) => {
+] as const)("Auto Chords resolves a single brush across the beat (%i ms before beat, %i ms sweep)", async (before, duration, displayed, sounding) => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
   await act(async () => jest.advanceTimersByTime(2));
@@ -1497,14 +1533,12 @@ test.each([
     mockDown(event(0.5), manager);
     mockMove(event(2.35), manager);
   });
-  const first = "440:45:string1";
-  expect(attacks.mock.calls.map(([key]) => key)).toEqual([first, "440:52:string2"]);
+  expect(attacks).not.toHaveBeenCalled();
   await act(async () => jest.advanceTimersByTime(duration));
   expect(button(displayed).props.accessibilityState.selected).toBe(true);
   expect(mockUp).toBe(releaseOnSameGesture);
   await act(async () => mockUp(event(5.35), manager));
   expect(attacks.mock.calls.map(([key]) => key)).toEqual([
-    first, "440:52:string2",
     `live-brush:${sounding}:down`
   ]);
 });
@@ -3422,8 +3456,7 @@ test("manual down/up strokes and a fingerpicked Am pattern leave the free-play m
       await act(async () => jest.advanceTimersByTime(375));
     }
     expect(attacks.mock.calls.map(([key]) => key)).toEqual([
-      "440:45:string1", "440:52:string2", "live-brush:Am:down",
-      "440:64:string5", "440:60:string4", "440:57:string3", "live-brush:Am:up"
+      "live-brush:Am:down", "live-brush:Am:up"
     ]);
     attacks.mockClear();
     for (const index of [1, 3, 4, 5, 4, 3, 2, 3]) {

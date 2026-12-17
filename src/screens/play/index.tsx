@@ -173,8 +173,6 @@ function ChordLabel({
 type PreparedStroke = { key: string; wave: string; voicing: string };
 type StrokeSound = {
   direction: StrokeMotion["direction"];
-  // Strings already sounded and captured before a timed sweep was complete.
-  prefix?: PlayedString[];
   target?: PlayedString["frets"];
   recording?: PreparedStroke;
   recordedReady?: Promise<boolean>;
@@ -689,11 +687,6 @@ export default function PlayGuitar() {
     attacks: PlayedString[];
     timer: ReturnType<typeof setTimeout>;
     sound: StrokeSound;
-  } | null>(null);
-  const timedSweep = useRef<{
-    probe?: { key: string; ready: Promise<boolean> };
-    motion: StrokeMotion;
-    attacks: PlayedString[];
   } | null>(null);
   const currentPitches = useRef(pitches);
   const previousPitches = useRef(pitches);
@@ -1390,7 +1383,6 @@ export default function PlayGuitar() {
     const voices = ringing.current;
     return () => {
       voices.clear();
-      timedSweep.current = null;
       if (pendingStroke.current) {
         clearTimeout(pendingStroke.current.timer);
         pendingStroke.current = null;
@@ -1507,9 +1499,6 @@ export default function PlayGuitar() {
         );
       }
       if (stroke && preparingAttack === undefined) {
-        const complete = stroke.prefix
-          ? stroke.prefix.concat(attacks)
-          : attacks;
         const signal = strokePlayback.current?.signal;
         const prepare = async () => {
           const recording = stroke.recording;
@@ -1533,14 +1522,14 @@ export default function PlayGuitar() {
           }
           if (
             signal?.aborted ||
-            complete.some(({ index }) => lastSounded.current[index] > sequence)
+            attacks.some(({ index }) => lastSounded.current[index] > sequence)
           )
             return;
           const fullVoicing = guitarVoicing(stroke.target ?? attacks[0].frets);
           const voicing = stroke.target
             ? fullVoicing
             : fullVoicing.map((midi, index) =>
-                complete.some((hit) => hit.index === index) ? midi : null
+                attacks.some((hit) => hit.index === index) ? midi : null
               );
           const key = liveBrushKey(voicing, stroke.direction);
           const resident = await (stroke.mixedReady ??
@@ -1551,10 +1540,8 @@ export default function PlayGuitar() {
           if (signal?.aborted || !resident || guitarTake.current) return;
           return { key, wave: "", voicing: fullVoicing.join(",") };
         };
-        // A late brush would replay the bass after the fingers have already
-        // crossed the treble strings. Finish with the remaining plucks once.
-        const timed = stroke.prefix !== undefined;
-        const started = playClockNow();
+        // The native lookup starts at first contact. Under a click, bound
+        // any remaining wait after the last string, then play the notes once.
         let finished = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const finish = (prepared?: PreparedStroke) => {
@@ -1562,16 +1549,9 @@ export default function PlayGuitar() {
           finished = true;
           clearTimeout(timer);
           if (signal?.aborted) return;
-          if (timed && playClockNow() - started > timedBrushWaitMs)
-            prepared = undefined;
-          soundStrings(
-            prepared ? complete : attacks,
-            undefined,
-            sequence,
-            prepared
-          );
+          soundStrings(attacks, undefined, sequence, prepared);
         };
-        if (timed) timer = setTimeout(finish, timedBrushWaitMs);
+        if (clock.current.click) timer = setTimeout(finish, timedBrushWaitMs);
         void prepare().then(finish, () => finish());
         return;
       }
@@ -1725,10 +1705,17 @@ export default function PlayGuitar() {
           });
         } else finishStroke(attacks, sound);
       };
-      // Timed attacks must not wait for a possible future crossing. Keep just
-      // enough history to replace a complete sweep with the same brush as free play.
-      const prefix = timedSweep.current;
-      timedSweep.current = null;
+      const expire = () => {
+        const timer = setTimeout(() => {
+          const pending = pendingStroke.current;
+          if (pending?.timer !== timer) return;
+          pendingStroke.current = null;
+          finishStroke(pending.attacks, {
+            direction: pending.motion.direction
+          });
+        }, 60);
+        return timer;
+      };
       const previous = pendingStroke.current;
       if (
         !hits.length &&
@@ -1755,6 +1742,9 @@ export default function PlayGuitar() {
             pendingStroke.current = null;
             finishStroke(combined, { direction: previous.motion.direction });
           } else {
+            // Measure inactivity, not total travel across five or six strings.
+            clearTimeout(previous.timer);
+            previous.timer = expire();
             previous.attacks = combined;
           }
           return;
@@ -1782,62 +1772,6 @@ export default function PlayGuitar() {
           fret === null ? [] : [index]
         );
         if (motion.direction === "up") expected.reverse();
-        // Auto Chords alone uses the same single brush as free play. Only a
-        // running metronome needs the first string before the gesture ends.
-        if (clock.current.click) {
-          const continuing =
-            prefix &&
-            prefix.motion.pointer === motion.pointer &&
-            prefix.motion.started === motion.started &&
-            prefix.motion.direction === motion.direction &&
-            !reversed?.includes(motion.pointer);
-          // Use the final crossing's chord even if the bass string became
-          // muted at the bar line. Do not replay prefix notes on a cache miss.
-          const earlier = continuing
-            ? prefix.attacks.filter(({ index }) => struckFrets[index] !== null)
-            : [];
-          const combined = earlier.concat(hits);
-          if (
-            motion.millisecondsPerString <= 38 &&
-            expected.length >= 3 &&
-            matchesStrokePrefix(combined, expected)
-          ) {
-            const target =
-              combined.length === expected.length ? upcoming : undefined;
-            const shape = target ? guitarVoicing(target) : struckShape;
-            const recording = target
-              ? recordedStrokes.current.get(
-                  `${shape.join(",")}:${motion.direction}`
-                )
-              : sample;
-            const key = recording?.key ?? liveBrushKey(shape, motion.direction);
-            const probe =
-              continuing && prefix.probe?.key === key
-                ? prefix.probe
-                : {
-                    key,
-                    ready: performanceAudio
-                      .prepareFingering(key, "")
-                      .catch(() => false)
-                  };
-            if (combined.length === expected.length) {
-              soundStrings(hits, {
-                target,
-                ...(recording
-                  ? { recordedReady: probe.ready }
-                  : { mixedReady: probe.ready }),
-                direction: motion.direction,
-                recording,
-                prefix: earlier
-              });
-              return;
-            }
-            if (!lifted?.includes(motion.pointer))
-              timedSweep.current = { motion, attacks: combined, probe };
-          }
-          soundStrings(hits);
-          return;
-        }
         const first = expected.indexOf(hits[0].index);
         const remaining = expected.slice(first);
         const sound = {
@@ -1854,27 +1788,15 @@ export default function PlayGuitar() {
             finishBrush(hits, sound);
             return;
           }
-          const stringsLeft = remaining.length - hits.length;
-          const expectedMs = motion.millisecondsPerString * stringsLeft;
-          const window = Math.max(60, Math.min(104, expectedMs + 24));
           if (
             !lifted?.includes(motion.pointer) &&
-            motion.millisecondsPerString <= 38 &&
-            expectedMs <= window + 16
+            motion.millisecondsPerString <= 38
           ) {
-            const timer = setTimeout(() => {
-              const pending = pendingStroke.current;
-              if (pending?.timer !== timer) return;
-              pendingStroke.current = null;
-              finishStroke(pending.attacks, {
-                direction: pending.motion.direction
-              });
-            }, window);
             pendingStroke.current = {
               motion,
               expected: remaining,
               attacks: hits,
-              timer,
+              timer: expire(),
               // Start the native lookup before the last string in either kind of sweep.
               sound: sound.recording
                 ? {
@@ -1925,17 +1847,18 @@ export default function PlayGuitar() {
         time - last.time <= 105 &&
         (position - touch.position) * last.direction > 0;
       const startPosition = continuing ? last.startPosition : touch.position;
-      // A finger can rest beyond the strings before reversing. When the
-      // first returning frame already spans multiple strings, exclude the
-      // dwell from the new sweep's velocity.
+      // A pause at the outer string belongs to neither stroke. Use the
+      // previous sweep's pace for the first returning frame only.
+      const distance = Math.abs(position - touch.position);
       const returning =
         last &&
         (position - touch.position) * last.direction < 0 &&
-        Math.abs(position - touch.position) >= 1.5;
+        last.interval <= 38 &&
+        distance >= releaseDistance;
       const startTime = continuing
         ? last.startTime
         : returning
-          ? Math.max(touch.time, time - 32)
+          ? Math.max(touch.time, time - Math.max(8, distance * last.interval))
           : touch.time;
       const interval =
         Math.max(time - startTime, 8) / Math.abs(position - startPosition);
