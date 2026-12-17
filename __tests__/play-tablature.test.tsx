@@ -526,6 +526,25 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
   }
 });
 
+test("auto chords leave Em even with missed frames and a backward wall clock correction", async () => {
+  await render();
+  const press = (label: string) => act(async () => {
+    screen!.root.findAll((node) =>
+      node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+    )[0].props.onPress();
+  });
+  await press("Em");
+  await press("AutoChords");
+  const highlight = screen!.root.findAllByType(ReorderableChord)[0].props.highlight;
+  jest.setSystemTime(Date.now() - 60_000);
+  await act(async () => jest.advanceTimersByTime(3100));
+  expect(highlight.value.index).toBe(0);
+  mockChordFrame();
+  expect(highlight.value.index).toBe(0);
+  await press("Pause");
+  expect(highlight.value.index).toBe(0);
+});
+
 test.each([73, 123, 157, 201])("the strip and strings follow the same clock with JS timers stalled at %i BPM", async (bpm) => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
@@ -537,8 +556,8 @@ test.each([73, 123, 157, 201])("the strip and strings follow the same clock with
     node.props.accessibilityLabel === "AutoChords" && typeof node.props.onPress === "function"
   )[0];
   await act(async () => auto.props.onPress());
-  const start = Date.now();
-  const now = jest.spyOn(Date, "now");
+  const start = performance.now();
+  const now = jest.spyOn(performance, "now");
   const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
   try {
     for (const [bar, pitch] of [[2, 50], [3, 52], [8, 52], [9, 52]] as const) {
@@ -948,6 +967,29 @@ function stringEvent(position: number) {
     changedTouches: [{ id: 1, x: span.left + (span.width / 5) * position, y }]
   };
 }
+
+test.each([
+  ["down", "move"], ["up", "move"], ["down", "lift"], ["up", "lift"]
+])("auto play keeps a fast %s brush when the finger slows on the last string (%s)", async (direction, end) => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  const auto = screen!.root.findAll((node) =>
+    node.props.accessibilityLabel === "AutoChords" && typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => auto.props.onPress());
+  await act(async () => jest.advanceTimersByTimeAsync(5));
+  const event = (x: number) => stringEvent(direction === "down" ? x : 6 - x);
+  await act(async () => {
+    mockDown(event(0.5), manager);
+    jest.advanceTimersByTime(50);
+    mockMove(event(4.65), manager);
+    jest.advanceTimersByTime(38);
+    if (end === "move") mockMove(event(5.35), manager);
+    mockUp(event(5.35), manager);
+  });
+  const keys = jest.mocked(performanceAudio.dynamicGuitarString).mock.calls.map(([key]) => key);
+  expect(keys.filter((key) => key.startsWith("live-brush:"))).toEqual([`live-brush:Am:${direction}`]);
+});
 
 test.each(["click", "drums"] as const)(
   "a timed stroke starts immediately and completes as one brush with %s",

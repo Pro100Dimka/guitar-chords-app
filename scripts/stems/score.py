@@ -14,7 +14,8 @@ from pulse import evidence, clock, PPQ
 from notation import articulation, notate, NAMES
 
 
-def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, mobile=False):
+def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, mobile=False,
+                 event_review=None):
     duration = len(mix)/RATE
     features = evidence(beats, mix, drums, bass, guitars)
     active = np.flatnonzero(abs(mix) > .01*abs(mix).max())
@@ -27,6 +28,8 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
         stereo_parts = [None]*len(guitars)
     for x, frames, channels in zip(guitars, heads, stereo_parts, strict=True):
         events = candidates(x, frames, channels)
+        if event_review is not None:
+            events = event_review(len(tracks), frames, events)
         setup, alternatives, notes = choose_positions(events, frames)
         notes = distinct_attacks(notes, x, frames)
         attacks.extend(notes)
@@ -58,7 +61,7 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
         notes = track["notes"]
         articulation(x, notes, mobile=mobile)
         if grid:
-            track["bars"] = notate(notes, grid)
+            track["bars"] = notate(notes, grid, x)
     return dict(version=1, duration=duration, ppq=PPQ, initialClock=initial,
                 clock=grid, tracks=tracks)
 

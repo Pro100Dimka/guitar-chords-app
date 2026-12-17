@@ -248,10 +248,12 @@ const chordPartMinWidth = 54;
 const transportPanelHeight = 116;
 const fingeringMaxHeight = 102;
 
-const playClockNow = () =>
-  (
+const playClockNow = () => {
+  "worklet";
+  return (
     globalThis as typeof globalThis & { performance: { now(): number } }
   ).performance.now();
+};
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
@@ -550,6 +552,8 @@ export default function PlayGuitar() {
         frets: readonly (number | null)[];
         lastSweep?: {
           attack: StringAttack;
+          startPosition: number;
+          startTime: number;
           edge: number;
           direction: 1 | -1;
           time: number;
@@ -586,7 +590,7 @@ export default function PlayGuitar() {
       "worklet";
       const clock = timedFrets.value;
       if (!clock) return;
-      const next = chordAt(clock, Date.now());
+      const next = chordAt(clock, playClockNow());
       if (
         next.index !== highlight.value.index ||
         next.part !== highlight.value.part
@@ -1081,7 +1085,7 @@ export default function PlayGuitar() {
           parts.map((name) => shapeForChord(name)?.frets ?? open)
         ),
         firstChord,
-        origin: Date.now() - (playClockNow() - origin),
+        origin,
         beatMs,
         beats
       };
@@ -1090,6 +1094,8 @@ export default function PlayGuitar() {
     const advance = () => {
       const elapsed = Math.max(0, (playClockNow() - origin) / beatMs);
       const position = measurePosition(progression, firstChord, elapsed, beats);
+      // Keep the strip moving even when frame callbacks are suspended.
+      highlight.value = position;
       // The chord display and ringing strings share this selection. A deferred
       // transition can stay pending while the player keeps strumming.
       setSelected(position.index);
@@ -1115,6 +1121,7 @@ export default function PlayGuitar() {
     beatUnit,
     progression,
     shapeForChord,
+    highlight,
     timedFrets
   ]);
   const upcomingPitches = runChords ? nextStroke?.pitches : undefined;
@@ -1880,6 +1887,25 @@ export default function PlayGuitar() {
     [soundStrings]
   );
   const gesture = useMemo(() => {
+    // A small final move near a string can make a fast brush look like a
+    // pluck. Measure the continuous sweep, restarting after a pause or turn.
+    const sweepTiming = (
+      touch: (typeof touches.value)[number],
+      position: number,
+      time: number
+    ) => {
+      "worklet";
+      const last = touch.lastSweep;
+      const continuing =
+        last &&
+        time - last.time <= 105 &&
+        (position - touch.position) * last.direction > 0;
+      const startPosition = continuing ? last.startPosition : touch.position;
+      const startTime = continuing ? last.startTime : touch.time;
+      const interval =
+        Math.max(time - startTime, 8) / Math.abs(position - startPosition);
+      return { startPosition, startTime, interval };
+    };
     const atAttack = (time: number, fallback: readonly (number | null)[]) => {
       "worklet";
       const timed = timedFrets.value;
@@ -1909,7 +1935,7 @@ export default function PlayGuitar() {
       plucks.value = counts;
       const target =
         motion && timedFrets.value
-          ? atAttack(Date.now() + brushLeadMs, hit[0].frets)
+          ? atAttack(playClockNow() + brushLeadMs, hit[0].frets)
           : undefined;
       const upcoming = target === hit[0].frets ? undefined : target;
       runOnJS(playStrings)(hit, motion, lifted, reversed, upcoming);
@@ -1955,7 +1981,7 @@ export default function PlayGuitar() {
           manager.activate();
         }
         const tracked = { ...touches.value };
-        const time = Date.now();
+        const time = playClockNow();
         const frets = atAttack(time, touchFrets.value);
         for (const { id, x, y } of event.changedTouches) {
           const span = guitarStringSpan(frame, y);
@@ -1989,7 +2015,7 @@ export default function PlayGuitar() {
         const hit: PlayedString[] = [];
         const reversed: number[] = [];
         let motion: StrokeMotion | undefined;
-        const time = Date.now();
+        const time = playClockNow();
         for (const { id, x, y } of event.changedTouches) {
           let previous = tracked[id];
           if (!previous) continue;
@@ -1998,7 +2024,6 @@ export default function PlayGuitar() {
           const position = (x - span.left) / spacing;
           const change = position - previous.position;
           const direction = change >= 0 ? 1 : -1;
-          const interval = Math.max(time - previous.time, 8) / Math.abs(change);
           const inside = inStringArea(y);
           const lastSweep = previous.lastSweep;
           const turned =
@@ -2006,6 +2031,11 @@ export default function PlayGuitar() {
             (position - lastSweep.edge) * lastSweep.direction <=
               -releaseDistance;
           if (turned || (!inside && lastSweep)) reversed.push(id);
+          const { startPosition, startTime, interval } = sweepTiming(
+            previous,
+            position,
+            time
+          );
           if (
             timedFrets.value ||
             !lastSweep ||
@@ -2091,6 +2121,8 @@ export default function PlayGuitar() {
               : released.length
                 ? {
                     attack: released[released.length - 1],
+                    startPosition,
+                    startTime,
                     direction,
                     edge: position,
                     time,
@@ -2119,7 +2151,7 @@ export default function PlayGuitar() {
         let bendsChanged = false;
         const hit: PlayedString[] = [];
         let motion: StrokeMotion | undefined;
-        const time = Date.now();
+        const time = playClockNow();
         for (const { id, x, y } of event.changedTouches) {
           let touch = tracked[id];
           if (touch && inStringArea(y)) {
@@ -2128,7 +2160,7 @@ export default function PlayGuitar() {
             const position = (x - span.left) / spacing;
             const change = position - touch.position;
             const direction = change >= 0 ? 1 : -1;
-            const interval = Math.max(time - touch.time, 8) / Math.abs(change);
+            const { interval } = sweepTiming(touch, position, time);
             if (
               timedFrets.value ||
               !touch.lastSweep ||
@@ -3046,7 +3078,7 @@ export default function PlayGuitar() {
                       // before the matching React update has committed.
                       const timed = timedFrets.value;
                       if (timed) {
-                        const position = chordAt(timed, Date.now());
+                        const position = chordAt(timed, playClockNow());
                         setSelected(position.index);
                         setSelectedPart(position.part);
                       }

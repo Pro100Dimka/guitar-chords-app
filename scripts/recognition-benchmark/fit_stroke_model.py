@@ -1,7 +1,7 @@
 """Offline calibration only. Each input NPZ (heads, guitars) needs a sibling JAMS.
 
 Pass only training recordings. Keep backing tracks disjoint from evaluation.
-Print coefficients for fretboard.STROKE_WEIGHTS without updating the engine.
+Print coefficients without updating the engine.
 """
 import argparse
 import json
@@ -13,16 +13,22 @@ from scipy.optimize import linear_sum_assignment, minimize
 from scipy.special import expit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stems"))
-from fretboard import stroke_features, stroke_spectrum
+from fretboard import attack_context, joint_features, repeat_features, stroke_features, stroke_spectrum
 
 
-def examples(path):
+def examples(path, *, context=False, repeat=False, joint=False):
     with np.load(path) as features:
         frames, = features["heads"]
         audio, = features["guitars"]
     rows, pitches, x = stroke_features(frames)
     times = frames[rows, 0]
     x = np.column_stack((x, stroke_spectrum(audio, times, pitches)))
+    if context or repeat or joint:
+        x = np.column_stack((x, attack_context(audio, times, pitches)))
+    if repeat or joint:
+        x = np.column_stack((x, repeat_features(audio, times, pitches)))
+    if joint:
+        x = np.column_stack((x, joint_features(frames, rows, pitches, x)))
     labels = np.zeros(len(rows))
     jams = json.loads(path.with_suffix(".jams").read_text(encoding="utf8"))
     notes = sorted((note["time"], round(note["value"]))
@@ -39,8 +45,9 @@ def examples(path):
     return x, labels
 
 
-def fit(paths):
-    features, labels = zip(*(examples(path) for path in paths))
+def fit(paths, *, context=False, repeat=False, joint=False):
+    features, labels = zip(*(examples(path, context=context, repeat=repeat, joint=joint)
+                             for path in paths))
     x = np.concatenate(features)
     y = np.concatenate(labels)
     center, scale = x.mean(axis=0), x.std(axis=0)+1e-5
@@ -61,4 +68,8 @@ def fit(paths):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recordings", type=Path, nargs="+")
-    print(np.round(fit(parser.parse_args().recordings), 5).tolist())
+    parser.add_argument("--context", action="store_true", help="Fit ATTACK_WEIGHTS with phase and flux")
+    parser.add_argument("--repeat", action="store_true", help="Fit REPEAT_WEIGHTS with sustain prediction")
+    parser.add_argument("--joint", action="store_true", help="Fit JOINT_WEIGHTS with surrounding strings")
+    args = parser.parse_args()
+    print(np.round(fit(args.recordings, context=args.context, repeat=args.repeat, joint=args.joint), 5).tolist())

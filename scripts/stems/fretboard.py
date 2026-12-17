@@ -85,7 +85,8 @@ def candidates(audio, frames, stereo=None):
     picks = repeated_grips(audio, frames, stroke_evidence(audio, frames, picks))
     picks = ringing_strokes(audio, frames, repeat_strokes(audio, frames, picks))
     picks = rescore_strokes(audio, frames, picks)
-    return reject_locked_partials(audio, quiet_picks(audio, frames, picks), stereo)
+    picks = recover_picking_gaps(audio, frames, quiet_picks(audio, frames, picks))
+    return reject_locked_partials(audio, review_onsets(audio, frames, picks), stereo)
 
 
 # Logistic model fitted on separate GuitarSet accompaniment recordings.
@@ -133,6 +134,398 @@ def stroke_spectrum(audio, times, pitches):
     return result
 
 
+# Logistic calibration on disjoint GuitarSet accompaniments. Ordered as
+# intercept, stroke_features, stroke_spectrum, then attack_context.
+ATTACK_WEIGHTS = np.array([
+    -3.56506, -4.27433, 4.42653, 0.49405, -1.84569, -0.03837,
+    -3.4549, -9.39356, 2.33052, 1.75178, -1.40719, -0.79254,
+    -2.50715, 6.04487, 12.82787, -5.21578, 0.35746, -0.05494,
+    -0.26223, -0.93543, -2.77209, 6.81091, -0.31665, -1.1307,
+    2.16422, -2.29797, -0.24051, -0.41205, -0.68767, 0.74021,
+    -0.4723, 0.83338, 4.39976, -13.14855, 0.43988, 1.94166,
+    -0.71648, -1.88916, 8.01883, 5.14368, 2.97669, -0.0474,
+    -0.08646, 0.083, -2.6363, 3.83849, -0.28335, 0.04775,
+    -0.21492, 0.84919, -1.16715, 1.41835, -0.63433, -0.27403,
+    -0.23517, -0.08789, 0.48774, 0.18809, 0.10936])
+
+
+# Fitted with fit_stroke_model.py --repeat. ATTACK_WEIGHTS feature
+# order followed by repeat_features. Used only for chord repetitions.
+REPEAT_WEIGHTS = np.array([
+    -3.55513, -4.17075, 3.97961, 0.91569, -1.65173, 1.0864,
+    -3.69064, -9.76281, 2.12551, 1.8297, -0.9599, -0.09464,
+    -2.41971, 6.55251, 12.35112, -4.98868, 0.13395, 0.23228,
+    -0.30683, -0.83256, -2.54833, 5.77352, -0.15243, -1.24369,
+    1.80939, -1.62811, -0.40728, -0.73922, -0.41819, -0.39899,
+    -0.4969, 1.45578, 5.0905, -8.42579, 0.00988, 1.05717,
+    1.3695, -1.58368, 7.76464, 3.24426, 4.27139, -0.05725,
+    -0.13135, -0.01845, -2.12817, 3.03215, -0.51771, 0.13651,
+    0.19072, 0.69432, -1.07488, 1.09517, -0.55148, -0.05347,
+    0.24447, 0.04713, 0.26695, 0.09381, 0.0378, 2.40392,
+    -0.78984, 2.00023, -2.18363, -0.17806, 0.09685, -0.64226,
+    -0.46339, -0.27047, 0.30076, 0.36013, 0.79885, 0.12719,
+    -1.40598, 1.52825, 0.62421, 0.18452, -11.69216, -88.64641,
+    -7.21656])
+
+
+# Fitted with fit_stroke_model.py --joint. Repeat feature order, followed
+# by synchronized onset evidence from other pitches in the same sweep.
+JOINT_WEIGHTS = np.array([
+    -4.16051, -4.11461, 1.95784, 1.03879, -0.48324, 0.53342,
+    -3.87223, -8.69487, 2.32009, 2.72597, -0.96717, 0.21624,
+    -1.9909, 5.82141, 11.642, -5.85412, 1.18375, -1.34318,
+    -0.52987, 1.28739, 0.28874, 6.9993, 2.06386, -1.41139,
+    1.33393, -1.55952, -0.63698, -0.57262, -0.42505, -0.46697,
+    -0.28754, 1.51216, 4.09437, -5.8468, -0.0432, 1.31084,
+    0.78108, -1.01237, 2.11915, 7.74289, 3.68835, -0.04956,
+    -0.08591, -0.06019, -1.50385, 2.5796, -0.39674, 0.29125,
+    0.35924, 0.7547, -0.99423, 0.83676, -0.596, -0.08316,
+    0.38083, -0.09549, 0.36808, 0.08722, -0.04045, 1.57879,
+    -1.48514, 1.91507, -2.5566, 0.44, -0.06692, -0.71646,
+    -0.54634, -0.52372, 0.01621, 0.2593, 0.59383, 0.25611,
+    -1.42832, 1.90463, 1.15266, 0.1929, -24.06612, -66.07758,
+    2.60091, 5.3979, -0.20938, 0.07123, 0.06564, -0.99262,
+    -1.43573, 1.578, 0.03177, -0.24949, 0.73783, 0.33306,
+    -0.14521, -2.41001, -0.08742, -0.50552, 0.27691, -0.61671,
+    0.37088, -2.56861, -5.39595, 0.05817, -1.68117, 4.04625,
+    -0.43609, 0.13268, -0.63761])
+
+
+def joint_features(frames, rows, pitches, evidence):
+    """Evidence shared by strings of a gesture, without assuming a chord shape."""
+    if not len(rows):
+        return np.empty((0, 26))
+    times = frames[rows, 0]
+    scores = evidence[:, :58] @ ATTACK_WEIGHTS[1:]+ATTACK_WEIGHTS[0]
+    confidence = 1/(1+np.exp(-np.clip(scores, -20, 20)))
+    peaks = frames[:, 89:]
+    # Compare onset curves over the sweep. A pair of harmonically related
+    # peaks is a possible duplicate, not two independent votes.
+    first = np.searchsorted(times, times-.05)
+    stop = np.searchsorted(times, times+.05)
+    result = np.empty((len(times), 26))
+    for i in range(0, len(times), 256):
+        part = slice(i, i+256)
+        cols = np.arange((stop[part]-first[part]).max())
+        ids = first[part, None]+cols
+        valid = ids < stop[part, None]
+        ids = np.minimum(ids, len(times)-1)
+        interval = pitches[ids]-pitches[part, None]
+        other = valid & (abs(interval) > 1)
+        harmonic = np.isin(abs(interval), (12, 19, 24, 28, 31))
+        free = other & ~harmonic
+        offset = times[ids]-times[part, None]
+        prob = confidence[ids]*free
+        vote = prob*(1-abs(offset)/.08)
+        # Require a common rise, not just two high activations from ringing.
+        onset = evidence[ids, 0]
+        rise = np.maximum(0., onset-evidence[ids, 10])
+        level = evidence[ids, 1]
+        delta = rise*level*free
+        shared = (delta*evidence[ids, 36]).sum(axis=1)
+        own = confidence[part]
+        best = vote.max(axis=1)
+        total = vote.sum(axis=1)
+        below = (confidence[ids]*other*harmonic*(interval < 0)).max(axis=1)
+        above = (confidence[ids]*other*harmonic*(interval > 0)).max(axis=1)
+        leading = (vote*(offset < 0)).sum(axis=1)
+        trailing = (vote*(offset > 0)).sum(axis=1)
+        # Measure synchronous changes in the model's full pitch field.
+        r = rows[part]
+        on = peaks[r]
+        growth = np.maximum(0., on-peaks[np.maximum(0, r-3)])
+        growth[np.arange(len(r)), pitches[part]-21] = 0
+        energy = growth*frames[np.minimum(r+2, len(frames)-1), 1:89]
+        previous = np.maximum(0, r-8)
+        later = np.minimum(len(frames)-1, r+8)
+        support = frames[r, pitches[part]-20]
+        held = frames[previous, pitches[part]-20]
+        after = frames[later, pitches[part]-20]
+        result[part] = np.column_stack((
+            best, total, leading, trailing, below, above, delta.max(axis=1),
+            delta.sum(axis=1), shared, (prob*delta).sum(axis=1),
+            (vote*(abs(offset) < .018)).sum(axis=1), (free*level).sum(axis=1),
+            (vote*evidence[ids, 1]).max(axis=1), energy.max(axis=1), energy.sum(axis=1),
+            own*total, own*below, own*above, held*best, after*best, support*total,
+            evidence[part, 0]*best, evidence[part, 1]*best,
+            evidence[part, 34]*total, evidence[part, 35]*total,
+            (prob*evidence[ids, 28]).max(axis=1)))
+    return result
+
+
+def repeated_candidates(groups, times, pitches):
+    """Look for a prior strike of the same string pitch within a chord run."""
+    prior = defaultdict(list)
+    chord_times = []
+    for batch in groups:
+        if len(batch) < 2:
+            continue
+        chord_times.append(batch[0]["start"])
+        for note in batch:
+            prior[note["midi"]].append(note["start"])
+    result = np.zeros(len(times), dtype=bool)
+    if len(chord_times) < 3:
+        return result
+    count = np.searchsorted(chord_times, times+1.)-np.searchsorted(chord_times, times-1.)
+    for pitch, starts in prior.items():
+        idx = np.flatnonzero((pitches == pitch) & (count >= 3))
+        t = times[idx]
+        result[idx] = np.searchsorted(starts, t-.085) > np.searchsorted(starts, t-.8)
+    return result
+
+
+def review_onsets(audio, frames, events):
+    """Score attacks independently of the selected fingering or beat grid."""
+    if len(events) < 8:
+        return events
+    rows, pitches, features = stroke_features(frames)
+    if not len(rows):
+        return events
+    times = frames[rows, 0]
+    spectrum = stroke_spectrum(audio, times, pitches)
+    context = attack_context(audio, times, pitches)
+    evidence = np.column_stack((features, spectrum, context))
+    logits = evidence @ ATTACK_WEIGHTS[1:]+ATTACK_WEIGHTS[0]
+    indices = {(int(j), int(m)): k for k, (j, m) in enumerate(zip(rows, pitches))}
+    groups = group(events, .065)
+    centers = np.array([g[0]["start"] for g in groups])
+    repeated = repeated_candidates(groups, times, pitches)
+    fresh = np.zeros(len(rows), dtype=bool)
+    ringing = np.zeros(len(rows), dtype=bool)
+    stable = np.zeros(len(rows), dtype=bool)
+    chord_times = np.array([batch[0]["start"] for batch in groups if len(batch) >= 2])
+    nearby = np.searchsorted(chord_times, times+1.)-np.searchsorted(chord_times, times-1.)
+    in_run = nearby >= 3
+    joint = np.zeros(len(rows), dtype=bool)
+    individual = logits.copy()
+    if in_run.any():
+        # Retain weak simultaneous candidates until all strings have voted.
+        # Estimate phase and pitch history once for this chord neighbourhood.
+        change = repeat_features(audio, times[in_run], pitches[in_run])
+        together = joint_features(frames, rows, pitches, evidence)[in_run]
+        inputs = np.column_stack((evidence[in_run], change, together))
+        revised = inputs @ JOINT_WEIGHTS[1:]+JOINT_WEIGHTS[0]
+        # A loud neighbouring string can mask a weak one or make a held
+        # pitch look new. Demand growth when a strong tone is already there.
+        rising = features[in_run, 1]-features[in_run, 2] > .15
+        distinct = (change[:, 6] < .3) | rising | (change[:, 5] < .12)
+        coherent = (together[:, 0] > .2) & (together[:, 6] > .08)
+        joint[in_run] = coherent & distinct & (change[:, 4] > .12) & (revised > -.45)
+        # Keep isolated re-plucks on the single-pitch model when there is
+        # no independent attack nearby.
+        individual[repeated] = (inputs[repeated[in_run], :len(REPEAT_WEIGHTS)-1]
+                                @ REPEAT_WEIGHTS[1:]+REPEAT_WEIGHTS[0])
+        logits[in_run] = np.where(coherent, revised, individual[in_run])
+        history = change[repeated[in_run]]
+        stable[repeated] = (history[:, 6] > .25) & (history[:, 5] < .25)
+        fresh[repeated] = (history[:, 0] > .065) & (history[:, 4] > .18)
+        ringing[repeated] = (history[:, 3] < .1) & (history[:, 4] < .25)
+    active = defaultdict(list)
+    keep = []
+    for i, batch in enumerate(groups):
+        for n in batch:
+            pitch = n["midi"]
+            k = indices.get((n["frame"], pitch))
+            active[pitch].append(n["start"])
+            if k is not None and not (n.get("phaseReset") or n.get("independentPartials")):
+                # The upper octave accounts for every even harmonic of a
+                # proposed bass. Require evidence outside that shared set
+                # if the bass was already sounding and barely rose.
+                if (in_run[k] and n["rise"] < .2 and logits[k] < 0 and
+                        any(o["midi"] == pitch+12 and o["strength"] > n["strength"]+.15
+                            for o in batch)):
+                    growth = partials(audio, pitch, n["start"])
+                    if (growth[::2].max() < .25*growth[1] and
+                            not phase_reset(audio, pitch, n["start"])):
+                        continue
+                # A neighbour may support timing but cannot by itself
+                # establish the pitch of a string already ringing.
+                strength = min(logits[k], individual[k]) if len(batch) > 1 else logits[k]
+                weak = strength < (-2. if len(batch) == 1 else -1.4) and n["level"] < .65
+                quiet = context[k, 0] < .15 and context[k, 1] < .15
+                if ringing[k] and quiet and logits[k] < -.55 and n["onset"] < .68:
+                    # The next string in an even picking run can be soft
+                    # enough to resemble the ringing chord behind it.
+                    gaps = np.diff(centers[max(0, i-4):i+5])
+                    step = np.median(gaps)
+                    regular = (len(batch) == 1 and .1 < step < .5 and
+                               np.count_nonzero(abs(gaps-step) < .2*step) >= .65*len(gaps))
+                    if not regular:
+                        continue
+                if weak and (quiet or (len(batch) > 1 and strength < -2)):
+                    # A quiet string can still have a coherent new attack.
+                    # Preserve clear onset peaks and independent partials
+                    # even if the mix masks the broadband transient.
+                    shape = {other["midi"] for other in batch}
+                    growth = independent_growth(audio, pitch, n["start"], shape)
+                    pos = round(n["start"]*RATE)
+                    block = audio[pos:pos+len(PICK_WINDOW)]
+                    if len(block) == len(PICK_WINDOW) and n["onset"] < .7:
+                        scale = abs(np.fft.rfft(block*PICK_WINDOW)).max()
+                        if np.count_nonzero(growth > .12*scale) < 2:
+                            continue
+            keep.append(n)
+
+    # Anchor new candidates to observed spectral peaks, never a predicted beat.
+    # Test the strongest pitch first so satellites cannot suppress the source.
+    extra = []
+    for k in np.argsort(-logits):
+        if logits[k] < -.45:
+            break
+        if logits[k] < .15 and not (joint[k] or (fresh[k] and logits[k] >= -.35)):
+            continue
+        pitch, j, t = int(pitches[k]), int(rows[k]), float(times[k])
+        if any(abs(time-t) < .095 for time in active[pitch]):
+            continue
+        i = int(centers.searchsorted(t))
+        if not i or i == len(groups):
+            continue
+        adjacent = groups[max(0, i-4):i+4]
+        simultaneous = {n["midi"] for g in adjacent for n in g if abs(n["start"]-t) < .075}
+        # Neighbour votes can locate a missed sweep. Once the gesture is
+        # known, every additional string still needs evidence of its own.
+        if simultaneous and individual[k] < .5:
+            continue
+        supported = ((stable[k] and logits[k] >= .5 or joint[k] and logits[k] >= .1) and
+                     any(abs(n["start"]-t) < .045 for g in adjacent for n in g))
+        if any(abs(pitch-m) == 1 for m in simultaneous):
+            continue
+        if (any(abs(pitch-m) in (12, 19, 24) for m in simultaneous) and
+                not (supported and logits[k] >= 2 and fresh[k])):
+            continue
+        if not any(pitch == n["midi"] for g in adjacent for n in g) and logits[k] < 1.6:
+            continue
+        if simultaneous and not supported and (logits[k] < 1. or len(simultaneous) < 2):
+            continue
+        if not supported and context[k, 1] < (.1 if fresh[k] or joint[k] else .13):
+            continue
+        if not renewed_string(audio, pitch, t, simultaneous):
+            continue
+        onset, level, prior = map(float, features[k, :3])
+        extra.append(dict(start=t, frame=j, midi=pitch, gain=1., recovered=True,
+                          strength=.5*level+.4*onset+.08, rise=level-prior,
+                          onset=onset, level=level))
+        active[pitch].append(t)
+    return sorted(keep+extra, key=lambda n: n["start"])
+
+
+def onset_curve(audio):
+    """Positive complex spectral change in short frames, sampled every 4 ms."""
+    hop = 64
+    width = 512
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(audio, width//2), width)[::hop]
+    taper = np.hanning(width)
+    result = np.zeros((len(windows), 3))
+    for start in range(2, len(windows), 512):
+        z = np.fft.rfft(windows[start-2:start+512]*taper)[:, 2:194]
+        mag = abs(z)
+        # Predict stationary partials including their phase drift.
+        delta = z[1:-1]*z[:-2].conj()
+        predicted = z[1:-1]*delta/np.maximum(abs(delta), 1e-25)
+        growing = mag[2:] > mag[1:-1]
+        err = abs(z[2:]-predicted)*growing
+        flux = np.maximum(0, mag[2:]-mag[:-2])
+        scale = mag[2:].sum(1)+mag[:-2].sum(1)+1e-15
+        result[start:start+512] = np.column_stack((
+            err.sum(1)/scale, flux.sum(1)/scale,
+            flux[:, 22:].sum(1)/(mag[2:, 22:].sum(1)+mag[:-2, 22:].sum(1)+1e-15)))
+    return result
+
+
+def repeat_features(audio, times, pitches):
+    """Contrast a new excitation with predictable sustain at the same pitch."""
+    width, hop = 768, 192
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(audio, width//2), width)[::hop]
+    taper = np.hanning(width)
+    result = np.empty((len(times), 20))
+    # Batch nearby hypotheses so strings within a stroke share FFTs.
+    for i in range(0, len(times), 128):
+        part = slice(i, i+128)
+        centers = np.rint(times[part]*RATE/hop).astype(int)
+        slots, inverse = np.unique(np.clip(centers[:, None]+np.arange(-7, 8),
+                                           0, len(windows)-1), return_inverse=True)
+        z = np.fft.rfft(windows[slots]*taper)
+        mag = abs(z)
+        idx = inverse.reshape(len(centers), 15)
+        f = 440*2**((pitches[part]-69)/12)
+        bins = np.rint(f[:, None]*np.arange(1, 7)*width/RATE).astype(int)
+        tones = z[idx[:, :, None], bins[:, None, :]]
+        level = abs(tones)
+        scale = mag.max(axis=1)[idx].max(axis=1)[:, None]+1e-10
+        # A decaying partial remains predictable even when detuned. Fit
+        # its complex gain from three preceding frames, without allowing
+        # unstable extrapolation from a spectral valley.
+        history = np.lib.stride_tricks.sliding_window_view(tones, 5, axis=1)
+        past = history[..., :3]
+        gain = (history[..., 1:4]*past.conj()).sum(axis=-1)/(
+            (abs(past)**2).sum(axis=-1)+(.01*scale[:, None])**2)
+        estimate = history[..., 3]*gain/np.maximum(1., abs(gain))
+        residual = abs(history[..., 4]-estimate)/scale[:, None]
+        rising = level[:, 4:] >= level[:, 3:-1]
+        # Subtract background fluctuations. Ordinary beating or vibrato
+        # should not get the same support as a localized phase break.
+        peak = (residual*rising)[:, 2:7].max(axis=1)
+        base = np.median(residual[:, :3], axis=1)
+        new = np.maximum(0., peak-base)
+        before = level[:, :5].mean(axis=1)/scale
+        after = level[:, 9:].mean(axis=1)/scale
+        growth = after-before
+        # Compare weak spectral components against their local background.
+        # Strong sustained fundamentals are deliberately excluded.
+        weak = np.partition(mag[:, 3:240], 180, axis=1)[:, :180]
+        spread = np.linalg.norm(weak, axis=1)**2/(np.linalg.norm(weak**2, axis=1)+1e-15)
+        noise = spread[idx]
+        bright = weak.mean(axis=1)[idx]/scale
+        result[part] = np.column_stack((
+            new[:, :3], new.max(axis=1), new.sum(axis=1),
+            base.sum(axis=1), before[:, :2], after[:, :2],
+            growth[:, :2], growth.max(axis=1), growth.sum(axis=1),
+            (before*new).sum(axis=1), (after*new).sum(axis=1),
+            noise[:, 5:10].max(axis=1)-noise[:, :5].mean(axis=1),
+            bright[:, 5:10].max(axis=1), bright[:, :5].mean(axis=1),
+            bright[:, 10:].mean(axis=1)))
+    return result
+
+
+def attack_context(audio, times, pitches):
+    """Local attack contrast and phase discontinuity at string harmonics."""
+    curve = onset_curve(audio)
+    result = np.zeros((len(times), 24))
+    width = 640
+    taper = np.hanning(width)
+    for i in range(0, len(times), 96):
+        part = slice(i, i+96)
+        pos = np.rint(times[part]*RATE).astype(int)
+        j = np.clip(pos[:, None]//64+np.arange(-22, 23), 0, len(curve)-1)
+        change = curve[j]
+        peak = change[:, 16:30].max(axis=1)
+        floor = np.median(change, axis=1)
+        contrast = np.minimum(6., peak/(floor+.005))
+        outer = np.maximum(change[:, :14].max(axis=1), change[:, 32:].max(axis=1))
+        # Consecutive windows at each partial. A stationary detuned tone
+        # advances by the same phase step on both sides of the onset.
+        indices = pos[:, None]+np.arange(-2*width, 2*width)
+        values = audio[np.clip(indices, 0, len(audio)-1)]*((indices >= 0) & (indices < len(audio)))
+        z = np.fft.rfft(values.reshape(-1, 4, width)*taper, axis=-1)
+        hz = 440*2**((pitches[part]-69)/12)
+        bins = np.rint(hz[:, None]*np.arange(1, 6)*width/RATE).astype(int)
+        tones = np.take_along_axis(z, bins[:, None, :], axis=2)
+        steps = tones[:, 1:]*tones[:, :-1].conj()
+        jump = abs(np.angle(steps[:, 1:2]*steps[:, ::2].conj())).min(axis=1)
+        mag = abs(tones)
+        scale = abs(z[:, 1:3]).max(axis=(1, 2))[:, None]+1e-9
+        reset = jump*np.minimum(mag[:, 1], mag[:, 2])/scale
+        growth = (mag[:, 2]-mag[:, 1])/scale
+        gain = (mag[:, 2]-mag[:, 1])/(mag[:, 2]+mag[:, 1]+.015*scale)
+        result[part] = np.column_stack((
+            peak, floor, contrast, peak-outer, reset[:, :3],
+            reset.max(axis=1), reset.sum(axis=1), growth[:, :3],
+            growth.max(axis=1), gain[:, :3]))
+    return result
+
+
 def stroke_features(frames):
     """Pitch-relative evidence for a new pluck, independent of tuning and tempo."""
     attacks = frames[:, 89:]
@@ -168,6 +561,173 @@ def stroke_features(frames):
     return rows, keys+21, features
 
 
+def recover_picking_gaps(audio, frames, events):
+    """Test missing subdivisions before assigning strings and sustain."""
+    groups = group(sorted(events, key=lambda n: n["start"]), .065)
+    times = np.array([g[0]["start"] for g in groups])
+    probes = []
+    for i in range(1, len(groups)-2):
+        gap = times[i+1]-times[i]
+        if gap < .2 or gap > 1.2:
+            continue
+        left, right = max(0, i-6), i+8
+        nearby = groups[left:right]
+        if len(nearby) < 6 or sum(len(g) == 1 for g in nearby) < .8*len(nearby):
+            continue
+        intervals = np.diff(times[left:right])
+        step = np.median(intervals)
+        if not .1 <= step <= .5:
+            continue
+        count = round(gap/step)
+        if (count not in (2, 3) or abs(gap/step-count) > .3 or
+                np.count_nonzero(abs(intervals-step) < .2*step) < .65*len(intervals)):
+            continue
+        pitches = {n["midi"] for g in nearby for n in g}
+        for k in range(1, count):
+            adjacent = {n["midi"] for g in groups[i:i+2] for n in g}
+            probes.append((times[i]+gap*k/count, min(.055, .28*step), pitches, adjacent))
+    if not probes:
+        return events
+    rows, pitches, features = stroke_features(frames)
+    ts = frames[rows, 0]
+    extra = []
+    for center, radius, nearby, adjacent in probes:
+        lo, hi = np.searchsorted(ts, [center-radius, center+radius])
+        if hi <= lo or not stroke_transient(audio, center):
+            continue
+        spectrum = stroke_spectrum(audio, ts[lo:hi], pitches[lo:hi])
+        logits = np.column_stack((features[lo:hi], spectrum)) @ STROKE_WEIGHTS[1:]+STROKE_WEIGHTS[0]
+        best = int(logits.argmax())
+        pitch = int(pitches[lo+best])
+        j = int(rows[lo+best])
+        start = float(ts[lo+best])
+        if (pitch not in nearby or logits[best] < .4 or
+                (pitch in adjacent and not phase_reset(audio, pitch, start)) or
+                np.count_nonzero(logits > logits[best]-.6) > 1 or
+                not renewed_string(audio, pitch, start, nearby)):
+            continue
+        onset, level, prior = map(float, features[lo+best, :3])
+        extra.append(dict(start=start, frame=j, midi=pitch, gain=1., recovered=True,
+                          strength=.5*level+.4*onset+.08, rise=level-prior,
+                          onset=onset, level=level))
+    return sorted(events+extra, key=lambda n: n["start"])
+
+
+def stroke_pattern(times, sizes, probes):
+    """Align a local rhythm to nearby repetitions, leaving the queried hit out.
+
+    Each match votes once, even when several strings sound. Compare the
+    rests as well as the attacks so dense fills cannot match a sparse bar.
+    The offsets are continuous seconds, allowing pickups and swing.
+    """
+    votes = {}
+    for t in probes:
+        lo, hi = np.searchsorted(times, [t-7, t+7])
+        local = times[lo:hi]-t
+        distance = abs(local)
+        context = local[(distance > .075) & (distance < 1.4)]
+        if len(context) < 5 or np.count_nonzero(
+                (distance < 1.4) & (sizes[lo:hi] >= 2)) < 3:
+            continue
+        offsets = (local[:, None]-context).ravel()
+        offsets = offsets[(abs(offsets) >= .55) & (abs(offsets) <= 5.5)]
+        if not len(offsets):
+            continue
+        # Cluster alignments suggested by at least four surrounding hits.
+        offsets.sort()
+        ends = np.searchsorted(offsets, offsets+.065)
+        count = ends-np.arange(len(offsets))
+        starts = np.flatnonzero(count >= max(4, .65*len(context)))
+        selected = []
+        for k in starts[np.argsort(-count[starts])]:
+            shift = float(np.median(offsets[k:ends[k]]))
+            if any(abs(shift-other) < .09 for other in selected):
+                continue
+            other = local-shift
+            near = other[(abs(other) > .075) & (abs(other) < 1.4)]
+            if len(near) < 4:
+                continue
+            error = abs(near[:, None]-context)
+            matched = min(np.sum(error.min(0) < .042), np.sum(error.min(1) < .042))
+            if matched >= max(4, .72*max(len(context), len(near))):
+                selected.append(shift)
+            if len(selected) == 6:
+                break
+        if len(selected) >= 2:
+            present = abs(local[:, None]-selected).min(0) < .045
+            votes[t] = float(present.mean())
+    return votes
+
+
+def decode_pattern(audio, frames, events, logits):
+    """Reconsider individual strings and absent hits in repeated chord runs."""
+    batches = group(events, .065)
+    times = np.array([float(np.mean([n["start"] for n in g])) for g in batches])
+    sizes = np.array([len(g) for g in batches])
+    if np.count_nonzero(sizes >= 2) < 4:
+        return events
+    # Propose gaps only at acoustic peaks, never by tiling a template.
+    gaps = set()
+    for (j, pitch), score in logits.items():
+        if score < -.8:
+            continue
+        t = float(frames[j, 0])
+        i = int(times.searchsorted(t))
+        if 0 < i < len(times) and min(t-times[i-1], times[i]-t) > .085:
+            gaps.add(t)
+    votes = stroke_pattern(times, sizes, [*times, *gaps])
+    output = []
+    used = defaultdict(list)
+    for t, batch in zip(times, batches):
+        for n in batch:
+            score = logits.get((n["frame"], n["midi"]))
+            if t in votes and score is not None and not n.get("phaseReset"):
+                if (len(batch) == 1 and votes[t] == 0 and score < -.3
+                        and (score < -1 or not stroke_transient(audio, t))):
+                    continue
+                if (len(batch) > 1 and score < -1 and n["level"] < .6
+                        and not n.get("independentPartials")):
+                    continue
+            output.append(n)
+            used[n["midi"]].append(n["start"])
+    restored = []
+    for t, support in votes.items():
+        if support < .5:
+            continue
+        i = int(times.searchsorted(t))
+        batch = batches[i] if t not in gaps else []
+        active = {n["midi"] for n in batch}
+        nearby = batches[max(0,i-4):i+5]
+        if not batch and (any(abs(t-s) < .08 for s in restored) or not stroke_transient(audio, t)):
+            continue
+        pitches = sorted({n["midi"] for g in nearby for n in g})
+        for j in range(*np.searchsorted(frames[:, 0], [t-.04, t+.04])):
+            for pitch in pitches:
+                score = logits.get((j, pitch), -100)
+                if score < (-.45 if batch else -.8) or any(abs(pitch-m) in (0,1,12,19,24) for m in active):
+                    continue
+                start = float(frames[j, 0])
+                if any(abs(start-s) < .09 for s in used[pitch]):
+                    continue
+                peers = sum(any(n["midi"] == pitch for n in g) for g in nearby)
+                if score < .3 and not (batch and peers >= 2) and not phase_reset(audio, pitch, start):
+                    continue
+                if not renewed_string(audio, pitch, start, active):
+                    continue
+                ridge = frames[:, pitch-20]
+                level = float(ridge[j:j+7].max())
+                onset = float(frames[j, pitch+68])
+                before = float(ridge[max(0,j-8):j].min())
+                output.append(dict(start=start, frame=j, midi=pitch, gain=1.,
+                                   strength=.5*level+.4*onset+.08, rise=level-before,
+                                   onset=onset, level=level, recovered=True, strokeRepeat=True))
+                if not batch and not active:
+                    restored.append(t)
+                active.add(pitch)
+                used[pitch].append(start)
+    return sorted(output, key=lambda n: n["start"])
+
+
 def rescore_strokes(audio, frames, events):
     """Revisit weak and masked notes only inside established chord runs."""
     if len(events) < 6:
@@ -190,6 +750,8 @@ def rescore_strokes(audio, frames, events):
     for i in runs:
         batch = batches[i]
         mask[max(0, batch[0]["frame"]-2):batch[-1]["frame"]+4] = True
+        if i and times[i]-times[i-1] < .8:
+            mask[batches[i-1][-1]["frame"]:batch[0]["frame"]] = True
     relevant = mask[rows]
     rows, pitches, features = rows[relevant], pitches[relevant], features[relevant]
     features = np.column_stack((features, stroke_spectrum(audio, frames[rows, 0], pitches)))
@@ -244,7 +806,7 @@ def rescore_strokes(audio, frames, events):
             extra.append(dict(start=start, frame=j, midi=pitch, gain=1.,
                               strength=.5*level+.4*onset+.08, rise=level-before,
                               onset=onset, level=level, recovered=True, strokeRepeat=True))
-    return sorted(keep+extra, key=lambda n: n["start"])
+    return decode_pattern(audio, frames, sorted(keep+extra, key=lambda n: n["start"]), logits)
 
 
 def quiet_picks(audio, frames, confirmed):

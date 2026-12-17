@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from fretboard import hand, solve, STANDARD, candidates, choose_positions
+from fretboard import decode_pattern, stroke_pattern
 from notation import articulation, notate
 from pulse import clock, PPQ
 from score import save, validate
@@ -27,6 +28,123 @@ def note(t, end, midi, string):
 
 
 class TestScore(unittest.TestCase):
+    def test_joint_onset_excludes_octave_and_late_string(self):
+        from fretboard import joint_features
+        frames = np.zeros((40, 177))
+        frames[:, 0] = np.arange(40)*.01
+        rows = np.array([10, 11, 13, 23])
+        pitches = np.array([40, 52, 47, 55])
+        evidence = np.zeros((4, 58))
+        evidence[:, :2] = .7
+        scores = joint_features(frames, rows, pitches, evidence)
+        self.assertGreater(scores[0, 0], 0)
+        self.assertAlmostEqual(scores[0, 0], scores[0, 1])
+        self.assertGreater(scores[0, 5], 0)
+        self.assertEqual(scores[3, 1], 0)
+        self.assertEqual(scores[0, 2], 0)
+        self.assertGreater(scores[0, 3], 0)
+        self.assertTrue(np.isfinite(scores).all())
+
+    def test_repeat_requires_matching_pitch_in_an_earlier_chord(self):
+        from fretboard import repeated_candidates
+        groups = [[dict(start=t, midi=p) for p in pitches] for t, pitches in
+                  ((.2, (47, 52)), (.5, (52, 59)), (.7, (47, 59)), (1., (55, 59)))]
+        mask = repeated_candidates(groups, np.array([.2, .25, .5, .7, .8, 1., 1.9]),
+                                   np.array([47, 47, 52, 55, 59, 55, 59]))
+        np.testing.assert_array_equal(mask, [False, False, True, False, True, False, False])
+        self.assertFalse(repeated_candidates([g[:1] for g in groups], np.array([.6]),
+                                             np.array([47])).any())
+
+    def test_weak_repluck_above_decaying_detuned_string(self):
+        from fretboard import repeat_features
+        t = np.arange(16000)/16000
+        ringing = np.sin(2*np.pi*222*t)*np.exp(-t*.8)
+        pluck = .2*np.cos(2*np.pi*222*t)*(t >= .5)
+        other = .15*np.sin(2*np.pi*330*t)*(t >= .5)
+
+        def change(x):
+            return repeat_features(x, np.array([.5]), np.array([57]))[0, 0]
+
+        renewed = change(ringing+pluck)
+        self.assertGreater(renewed, .05)
+        for x in (ringing, ringing+other, ringing*(1+.2*np.sin(2*np.pi*5*t))):
+            self.assertLess(change(x), .3*renewed)
+        self.assertAlmostEqual(change((ringing+pluck)*.01), renewed, places=6)
+
+    def test_sustain_prediction_batch_boundaries(self):
+        from fretboard import repeat_features
+        times = np.linspace(0, 1, 131)
+        tones = np.full(len(times), 52)
+        audio = np.sin(2*np.pi*165*np.arange(16000)/16000)
+        features = repeat_features(audio, times, tones)
+        self.assertTrue(np.isfinite(features).all())
+        np.testing.assert_allclose(features[125:], repeat_features(audio, times[125:], tones[125:]))
+        self.assertFalse(repeat_features(np.zeros(16000), times, tones).any())
+
+    def test_complex_onset_distinguishes_repluck_from_steady_tone(self):
+        from fretboard import onset_curve
+        t = np.arange(16000)/16000
+        steady = np.sin(2*np.pi*223*t)
+        reset = steady.copy()
+        reset[8000:] *= -1
+        a, b = [onset_curve(x)[117:134, 0].max() for x in (steady, reset)]
+        self.assertGreater(b, 3*a)
+        np.testing.assert_allclose(onset_curve(.002*reset), onset_curve(reset),
+                                   rtol=.001, atol=.0001)
+
+    def test_attack_context_edges_and_silence(self):
+        from fretboard import attack_context
+        features = attack_context(np.zeros(16000), np.array([0., .5, 1.]),
+                                  np.array([34, 60, 88]))
+        self.assertEqual(features.shape, (3, 24))
+        self.assertTrue(np.all(features == 0))
+
+    def test_repeated_strums_join_roll_but_keep_real_repick(self):
+        grid = pulse(3)
+        notes = []
+        for bar in range(5):
+            for beat in (.25, .5, .75, 1.):
+                t = .2+bar*1.5+beat
+                notes.extend([note(t-.045, t+.12, 40, 6),
+                              note(t-.034, t+.12, 47, 5)])
+                notes.append(note(t+.05 if bar == 2 else t-.024,
+                                  t+.12, 52, 4))
+        # A second pick on the same string cannot be part of a roll.
+        notes.append(note(3.7+.055, 3.82, 40, 6))
+        notes.sort(key=lambda n: n["start"])
+        notate(notes, grid)
+        rolled = [n for n in notes if 3.4 <= n["start"] <= 3.51]
+        self.assertEqual(len(rolled), 3)
+        self.assertEqual(len({n["tick"] for n in rolled}), 1)
+        picked = [n for n in notes if 3.65 <= n["start"] < 3.8 and n["string"] == 6]
+        self.assertEqual(len({n["tick"] for n in picked}), 2)
+
+    def test_regular_picking_cannot_fill_silent_gap(self):
+        from fretboard import recover_picking_gaps
+        events = [dict(start=.18*i, midi=45+i%3) for i in range(1, 15) if i != 7]
+        frames = np.zeros((300, 177))
+        frames[:, 0] = np.arange(300)*.01
+        frames[126, 46+68] = .9
+        frames[126:135, 46-20] = .9
+        self.assertEqual(recover_picking_gaps(np.zeros(48000), frames, events), events)
+
+    def test_syncopated_cycle_distinguishes_hole_and_rest(self):
+        times = np.array([2*i+s for i in range(6) for s in (0, .375, .75, 1, 1.5, 1.75)
+                          if not (i == 2 and s == .75)])
+        sizes = np.full(len(times), 3)
+        votes = stroke_pattern(times, sizes, [4.5, 4.75])
+        self.assertEqual(votes, {4.5: 0., 4.75: 1.})
+        self.assertFalse(stroke_pattern(times, np.ones(len(times)), [4.75]))
+
+    def test_rhythm_alone_cannot_generate_a_stroke(self):
+        frames = np.zeros((1200, 177))
+        frames[:, 0] = np.arange(len(frames))*.01
+        events = [dict(start=t, frame=round(t*100), midi=m)
+                  for t in np.arange(.25, 11., .25) if t != 5.
+                  for m in (40, 47, 52)]
+        self.assertEqual(decode_pattern(np.zeros(12*16000), frames, events,
+                                        {(500, 47): 2.}), events)
+
     def test_anchor_tracks_partial_strokes_without_holding_the_sound(self):
         from fretboard import grip_anchors
 

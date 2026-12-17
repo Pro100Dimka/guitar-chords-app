@@ -227,7 +227,47 @@ def stroke_length(attacks, j, tick):
     return gap
 
 
-def notate(notes, grid):
+def bar_consensus(by_bar, ticks):
+    """Find repeated strumming rhythms without comparing chord pitches."""
+    profiles = {}
+    for i, batch in by_bar.items():
+        strong = [v-ticks[i] for v, g in batch if len(g) >= 2]
+        if len(strong) >= 3 and len(strong) >= .25*len(batch):
+            profiles[i] = np.array(strong)
+    peers = {}
+    for i, profile in profiles.items():
+        matches = []
+        for j in range(max(0, i-8), i+9):
+            if (j == i or j not in profiles or
+                    ticks[j+1]-ticks[j] != ticks[i+1]-ticks[i]):
+                continue
+            distances = abs(profile[:, None]-profiles[j])
+            # Count distinct matches in both directions, tolerating a roll.
+            overlap = min(np.sum(distances.min(axis=0) < 50),
+                          np.sum(distances.min(axis=1) < 50))
+            if overlap >= max(3, .65*min(len(profile), len(profiles[j]))):
+                matches.append(j)
+        if (len(matches) >= 3 and
+                sum(len(profiles[j]) >= 4 for j in matches) >= 3):
+            peers[i] = [np.array([v-ticks[j] for v, _ in by_bar[j]]) for j in matches]
+    return peers
+
+
+def weak_tail(audio, note):
+    """Require a weak change in the spectrum as well as a weak pitch onset."""
+    if (note["onset"] >= .7 or note["strength"] >= .72 or note.get("phaseReset")
+            or note.get("independentPartials") or stroke_transient(audio, note["start"])):
+        return False
+    center = round(note["start"]*RATE)
+    if center < 2400 or center+2400 > len(audio):
+        return False
+    windows = np.lib.stride_tricks.sliding_window_view(audio[center-2400:center+2400], 512)[::64]
+    spectrum = abs(np.fft.rfft(windows*np.hanning(512)))
+    flux = np.maximum(0, spectrum[3:]-spectrum[:-3]).sum(axis=1)
+    return flux[12:-12].max() < .36*spectrum.sum(axis=1).mean()
+
+
+def notate(notes, grid, audio=None):
     bars = grid["bars"]
     times = [b["beats"][0] for b in bars]+[bars[-1]["beats"][-1]]
     ticks = [b["tick"] for b in bars]+[bars[-1]["tick"]+bars[-1]["ticks"]]
@@ -240,24 +280,89 @@ def notate(notes, grid):
     for attack in playing_groups(notes):
         t = np.mean([e["start"] for e in attack])
         by_bar[max(0,bisect.bisect_right(times,t)-1)].append((tick(t), attack))
+    peers = bar_consensus(by_bar, ticks)
     attacks = []
+    removed = set()
     for i, batch in by_bar.items():
+        patterns = peers.get(i, [])
+        if patterns:
+            # A rolled chord can itself bias the subdivision search toward
+            # double time. Resolve supported sweeps before scoring the grid.
+            merged = []
+            for raw, attack in batch:
+                if merged:
+                    last, previous = merged[-1]
+                    center = (raw+last)/2-ticks[i]
+                    if (attack[-1]["start"]-previous[0]["start"] <= .105
+                            and len(previous)+len(attack) >= 3
+                            and {n["string"] for n in previous}.isdisjoint(n["string"] for n in attack)
+                            and sum(abs(p-center).min() < 45 for p in patterns) > len(patterns)/2
+                            and not any(np.count_nonzero(abs(p-center) < 75) > 1 for p in patterns)):
+                        joined = previous+attack
+                        merged[-1] = (tick(np.mean([n["start"] for n in joined])), joined)
+                        continue
+                merged.append((raw, attack))
+            batch = merged
+        if patterns and audio is not None:
+            for j, (raw, group) in enumerate(batch):
+                if not j or len(group) != 1:
+                    continue
+                note = group[0]
+                if any(abs(p-(raw-ticks[i])).min() < 60 for p in patterns):
+                    continue
+                # Only reject isolated remnants of the current grip.
+                if (any(n["midi"] == note["midi"] for v, g in batch[max(0,j-3):j]
+                        if len(g) > 1 and abs(v-raw) < PPQ for n in g)
+                        and weak_tail(audio, note)):
+                    removed.add(id(note))
+            batch = [(v, g) for v, g in batch if id(g[0]) not in removed]
         # Select subdivision by the error over the whole phrase. Prefer the
         # simplest adequate pulse and penalize merging distinct re-plucks.
         # Strummed strings can span multiple onset frames. Weight attacks
         # together when inferring the subdivision in dense passages.
         dense = sum(len(g) > 1 for _,g in batch) >= .35*len(batch) and len(batch) >= 5
 
-        def cost(step):
+        def cost(step, use_peers=False):
             positions = [round(v/step)*step for v, _ in batch]
             loss = sum(min(80, abs(p-v)) for p,(v,_) in zip(positions,batch))
             # A single rolled chord must not switch the entire bar to
             # triplets. Charge collisions on the same scale as timing error.
             collisions = len(batch)-len(set(positions))
+            if use_peers:
+                # Nearby equivalent bars vote on the subdivision. A genuine
+                # change in feel can still win through the local error term.
+                errors = [np.minimum(80, abs(p-np.rint(p/step)*step)).mean() for p in patterns]
+                loss += len(batch)*(np.median(errors)+7*math.log2(240/step))
             if dense:
                 return (loss+35*collisions)/len(batch)+10*math.log2(240/step)
             return (loss+80*collisions)/len(batch)+6*math.log2(240/step)
-        step = min((240,160,120,80,60), key=cost)
+        choices = (240,160,120,80,60)
+        step = min(choices, key=cost)
+        if patterns:
+            candidate = min(choices, key=lambda s: cost(s, True))
+            if candidate != step:
+                # Demand better physical alignment or a clear gain in
+                # recurring chord positions. Ignore isolated ghost strings
+                # when counting votes on a change of subdivision.
+                def agreement(s):
+                    aligned = repeated = 0
+                    for v, g in batch:
+                        quantized = round(v/s)*s
+                        drift = abs(np.interp(quantized, beat_ticks, beats)-
+                                    np.interp(v, beat_ticks, beats))
+                        if drift <= .05:
+                            aligned += 1
+                        if len(g) > 1 and drift <= .1:
+                            support = sum(abs(p-(quantized-ticks[i])).min() < 35
+                                          for p in patterns)
+                            if support >= .6*len(patterns):
+                                repeated += 1
+                    return aligned, repeated
+                fit, votes = agreement(candidate)
+                old_fit, old_votes = agreement(step)
+                if (fit > old_fit and votes >= old_votes or
+                        votes >= old_votes+2 and fit >= old_fit-(votes-old_votes)):
+                    step = candidate
         for index, (raw, attack) in enumerate(batch):
             pos = max(0, min(ticks[-1]-60, round(raw/step)*step))
             if attacks and pos <= attacks[-1][0]:
@@ -281,6 +386,8 @@ def notate(notes, grid):
             if pos >= ticks[-1]:
                 raise ValueError("Attacks exceed the estimated clock")
             attacks.append((pos, attack))
+    if removed:
+        notes[:] = [n for n in notes if id(n) not in removed]
     # Estimate the written picking step from a whole local run. A missing
     # pick need not double the preceding duration, and a stray simultaneous
     # pitch should not turn every other pluck into a sustained chord.
