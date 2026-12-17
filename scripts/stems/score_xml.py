@@ -121,7 +121,7 @@ def write_voice(measure, bar, events, voice):
                 write_note(measure, at, size, value, voice, event, k > 0)
 
 
-def write_drums(root, parts, grid, hits):
+def write_drums(root, parts, grid, hits, gp6):
     from drum_score import KIT
     name = f"P{len(parts)+1}"
     part = tag(parts, "score-part", id=name)
@@ -132,7 +132,8 @@ def write_drums(root, parts, grid, hits):
     for inst, (_, midi, _) in zip(ids, KIT):
         channel = tag(part, "midi-instrument", id=inst)
         tag(channel, "midi-channel", 10)
-        tag(channel, "midi-unpitched", midi+1)
+        # GP6 reads the raw GM key. Standard MusicXML starts at 1.
+        tag(channel, "midi-unpitched", midi if gp6 else midi+1)
     body = tag(root, "part", id=name)
     index = 0
     for j, bar in enumerate(grid["bars"]):
@@ -168,7 +169,7 @@ def write_drums(root, parts, grid, hits):
             write_note(measure, at, size, value, 1)
 
 
-def musicxml(score, title="FreeTune"):
+def musicxml(score, title="FreeTune", *, gp6=True):
     grid = score["clock"]
     if not grid or score["ppq"] != PPQ:
         raise ValueError("MusicXML requires the FreeTune metrical clock")
@@ -208,6 +209,6 @@ def musicxml(score, title="FreeTune"):
                 events = [track["notes"][idx] for idx in indices if voices[idx] == voice]
                 write_voice(measure, bar, events, voice)
     if score.get("drums"):
-        write_drums(root, parts, grid, score["drums"])
+        write_drums(root, parts, grid, score["drums"], gp6)
     ET.indent(root)
     return HEADER+ET.tostring(root, encoding="utf-8")

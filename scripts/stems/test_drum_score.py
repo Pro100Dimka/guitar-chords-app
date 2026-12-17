@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from drum_score import RATE, align, attach, detect
+from drum_score import RATE, align, attach, detect, score_hits
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -56,6 +56,17 @@ class Drums(unittest.TestCase):
         sparse = align(sorted(events[:-1]), clock(1))
         self.assertFalse(any(h["lane"] for h in sparse))
 
+    def test_upper_band_recovers_masked_cymbal_without_moving_drums(self):
+        attacks = [(0., 0, 1.), (.5, 1, 1.), (.5, 4, .8), (1., 0, 1.)]
+        high = np.zeros(200)
+        high[25:75] = .25
+        high[105:120] = .9
+        hits = score_hits(attacks, clock(1), high)
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits if h["lane"] < 3],
+                         [(0, 0), (480, 1), (960, 0)])
+        self.assertIn(960, [h["tick"] for h in hits if h["lane"] >= 3])
+        self.assertNotIn(480, [h["tick"] for h in hits if h["lane"] >= 3])
+
     def test_no_phantom_part(self):
         score = dict(clock=clock(), duration=6)
         for audio in (None, np.zeros(6*RATE), np.ones(20),
@@ -91,6 +102,11 @@ class Drums(unittest.TestCase):
         original = deepcopy(score)
         score["drums"] = align([(0, 0, 1), (0, 3, .8), (.5, 1, .75)], score["clock"])
         doc = ET.fromstring(musicxml(score))
+        self.assertEqual([int(e.text) for e in doc.iter("midi-unpitched")],
+                         [36, 38, 38, 42, 46, 49])
+        standard = ET.fromstring(musicxml(score, gp6=False))
+        self.assertEqual([int(e.text) for e in standard.iter("midi-unpitched")],
+                         [37, 39, 39, 43, 47, 50])
         parts = doc.findall("part")
         self.assertEqual(len(parts), 2)
         self.assertEqual(ET.tostring(parts[0]).strip(),

@@ -1,5 +1,6 @@
 """Percussion from the separator's existing 16 kHz stem and final beat clock."""
 from collections import defaultdict
+import wave
 
 import numpy as np
 
@@ -133,6 +134,87 @@ def detect(audio):
     return sorted(attacks)
 
 
+def upper_band(path):
+    """10 ms energy above the 16 kHz rhythm signal's Nyquist frequency."""
+    if path is None or not path.is_file():
+        return None
+    window = np.hanning(441).astype("f")
+    energy = []
+    with wave.open(str(path), "rb") as stream:
+        if (stream.getframerate(), stream.getsampwidth(), stream.getnchannels()) != (44100, 3, 2):
+            return None
+        while data := stream.readframes(441*256):
+            count = len(data)//(441*6)
+            if not count:
+                break
+            pcm = np.ndarray((count, 441, 2), "<i4", b"\0"+data, strides=(2646, 6, 3))
+            mono = (pcm >> 8).mean(axis=2, dtype="f")*2**-23
+            high = np.fft.rfft(mono*window, axis=1)[:, 86:165]
+            energy.extend(np.linalg.norm(high, axis=1))
+    if len(energy) < 30:
+        return None
+    level = np.convolve(energy, [.25, .5, .25], mode="same")
+    ref = np.percentile(level, 99.5)
+    return level/ref if ref > .04 else None
+
+
+def review_cymbals(attacks, high):
+    """Look for fresh metal over the previous wash, including masked strokes."""
+    if high is None:
+        return attacks
+    reviewed = [hit for hit in attacks if hit[1] < 3]
+    drums = np.array([at for at, _, strength in reviewed if strength >= .2])
+
+    def nearest_drum(at):
+        j = int(drums.searchsorted(at))
+        return min(drums[max(0, j-1):j+1], key=lambda t: abs(t-at), default=-1.)
+    candidates = []
+    for at, lane, strength in attacks:
+        if lane < 3:
+            continue
+        i = round(at*100)
+        if i+3 >= len(high):
+            continue
+        base = high[max(0, i-8):max(0, i-1)]
+        rise = high[i:i+8].max()-(base.mean() if len(base) else 0.)
+        # A continuous cymbal tail under a new snare is not a new attack.
+        if rise < .09 and abs(nearest_drum(at)-at) < .035:
+            continue
+        candidates.append((at, lane, strength))
+    # A broad crash may swell for several frames after the stick strikes.
+    # Keep its onset anchored to the nearby drum, not to the loudest frame.
+    for i, strength in peaks(high, 13, .38):
+        if i+8 >= len(high) or high[i] < .19 or strength < .32:
+            continue
+        onset = i
+        while onset > max(0, i-6) and high[onset-1] >= .8*high[i]:
+            onset -= 1
+        at = onset/100
+        nearest = nearest_drum(at)
+        prior = high[max(0, i-12):max(0, i-4)]
+        base = prior.mean() if len(prior) else 0.
+        if -.015 <= at-nearest <= .085:
+            at = float(nearest)
+        elif base > .12 or strength < .55:
+            continue
+        if high[i]-base < .16:
+            continue
+        tail = high[i+4:i+11].mean()
+        if tail < .15*high[i]:
+            continue
+        voice = 4 if tail > .37*high[i] else 3
+        if tail > .5 and base < .12 and high[i+10:i+22].size and high[i+10:i+22].mean() > .35:
+            voice = 5
+        candidates.append((at, voice, min(.75, .55*strength)))
+    occupied = np.zeros(len(high)+1, bool)
+    for at, lane, strength in sorted(candidates, key=lambda item: -item[2]):
+        i = round(at*100)
+        if not occupied[i]:
+            reviewed.append((at, lane, strength))
+            occupied[max(0, i-10):i+11] = True
+    return sorted(reviewed)
+
+
 def repeated_hat(tick, unit, best):
     """Quiet offbeats can repeat within a bar without a loud reference hit."""
     if tick % unit != unit//2:
@@ -202,6 +284,10 @@ def align(attacks, clock):
         if lane == 1 and velocity < 60:
             lane = 2
         hits.append(dict(tick=tick, lane=lane, velocity=velocity, start=at))
+    return durations(hits, unit, end)
+
+
+def durations(hits, unit, end):
     next_tick = end
     for i in range(len(hits)-1, -1, -1):
         tick = hits[i]["tick"]
@@ -211,9 +297,31 @@ def align(attacks, clock):
     return hits
 
 
-def attach(score, audio):
+def score_hits(attacks, clock, high):
+    original = align(attacks, clock)
+    if high is None:
+        return original
+    # The extra evidence is for metal only. A new offbeat must not change
+    # the subdivision or pattern votes used for the kick and snare.
+    hits = [hit for hit in original if hit["lane"] < 3]
+    ticks = {hit["start"]: hit["tick"] for hit in hits}
+    metal = {}
+    for hit in align(review_cymbals(attacks, high), clock):
+        if hit["lane"] < 3:
+            continue
+        tick = ticks.get(hit["start"], hit["tick"])
+        if tick not in metal or hit["velocity"] > metal[tick]["velocity"]:
+            metal[tick] = dict(hit, tick=tick)
+    hits.extend(metal.values())
+    hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
+    last = clock["bars"][-1]
+    return durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])
+
+
+def attach(score, audio, stem=None):
     if audio is None or not score["clock"] or abs(len(audio)-RATE*score["duration"]) > 2:
         return
-    hits = align(detect(audio), score["clock"])
+    attacks = detect(audio)
+    hits = score_hits(attacks, score["clock"], upper_band(stem)) if attacks else []
     if hits:
         score["drums"] = hits

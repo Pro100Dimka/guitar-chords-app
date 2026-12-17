@@ -488,7 +488,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
     score = decode_score(rhythm, drums, bass,
                          guitars, beats, frames, stereo_parts=stereo, mobile=True)
     import drum_score
-    drum_score.attach(score, drums)
+    drum_score.attach(score, drums, folder/"Ударные.wav")
     tab = tablature(score)
     if not tab:
         raise ValueError("No score")

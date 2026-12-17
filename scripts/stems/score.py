@@ -267,7 +267,7 @@ def transcribe(song, folder, target, *, decoder=decode_score):
         drums = optional("Ударные.wav")
         data = decoder(mix, drums, optional("Бас.wav"), guitars,
                        beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
-    drum_score.attach(data, drums)
+    drum_score.attach(data, drums, folder/"Ударные.wav")
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 

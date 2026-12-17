@@ -166,7 +166,7 @@ def alternative(notes, midi, setup, options):
     from fretboard import STANDARD
 
     for alt in [{'tuning': [38, *STANDARD[1:]], 'capo': 0}, *options]:
-        if tuple(alt['tuning']) == tuple(setup['tuning']) and alt['capo']==setup['capo']:
+        if tuple(alt['tuning']) == tuple(setup['tuning']) and alt['capo'] == setup['capo']:
             continue
         if fingering(notes, midi, alt)[1]:
             return list(alt['tuning']), alt['capo']
@@ -239,7 +239,7 @@ def review(track, audio, stereo, candidates, predictions, gaps):
                 else:
                     category = 'sustain'
             elif layout == 'blocked' and strong:
-                tuning = alternative(group,m,track['setup'],track.get('alternatives',()))
+                tuning = alternative(group, m, track['setup'], track.get('alternatives', ()))
                 category = 'tuning' if tuning else 'unresolved'
             elif layout == 'blocked' and (gt or g >= 0.35):
                 category = 'weak'
@@ -292,16 +292,30 @@ def analyse(score, guitars, stereo_parts, candidates, predictions, gaps):
 
 
 def report(score, *inputs):
-    reports,pairs = analyse(score,*inputs)
-    labels = {'partial':'возможный обертон','revoice':'проверить аппликатуру',
-              'tuning':'проверить строй','voices':'возможны две партии',
-              'unresolved':'аккорд не помещается','sustain':'проверить затухание'}
-    for index, rows in enumerate(reports,1):
-        for r in sorted(rows,key=lambda r:r['start']):
-            if r['kind'] not in labels:continue
-            bar = next((b['number'] for b in score['clock']['bars']
-                        if b['tick']<=r['tick']<b['tick']+b['ticks']), '?')
+    reports, pairs = analyse(score, *inputs)
+    labels = {
+        'partial': 'возможный обертон',
+        'revoice': 'проверить аппликатуру',
+        'tuning': 'проверить строй',
+        'voices': 'возможны две партии',
+        'unresolved': 'аккорд не помещается',
+        'sustain': 'проверить затухание',
+    }
+    for index, rows in enumerate(reports, 1):
+        for r in sorted(rows, key=lambda r: r['start']):
+            if r['kind'] not in labels:
+                continue
+            bar = next(
+                (
+                    b['number']
+                    for b in score['clock']['bars']
+                    if b['tick'] <= r['tick'] < b['tick'] + b['ticks']
+                ),
+                '?',
+            )
             status = 'в табах' if r['present'] else 'кандидат'
-            print(f"Гитара {index}, такт {bar}, {r['start']:.2f} с, MIDI {r['midi']} ({status}) — {labels[r['kind']]}")
-    for (i,j),windows in pairs.items():
-        print(f"Гитары {i+1} и {j+1} — окон с разными рисунками атак {len(windows)}")
+            print(
+                f'Гитара {index}, такт {bar}, {r["start"]:.2f} с, MIDI {r["midi"]} ({status}) — {labels[r["kind"]]}'
+            )
+    for (i, j), windows in pairs.items():
+        print(f'Гитары {i + 1} и {j + 1} — окон с разными рисунками атак {len(windows)}')

@@ -23,6 +23,22 @@ def track(tuning, entries):
 
 
 class PositionTests(unittest.TestCase):
+    def test_repeated_figures_keep_their_strings(self):
+        part = track(STANDARD, [(0, 4, 5), (1, 3, 5), (2, 2, 5), (6, 3, 0), (7, 2, 1), (8, 1, 0)])
+        arrange(part)
+        strings = [n['string'] for n in part['notes']]
+        self.assertEqual(strings[:3], strings[3:])
+
+    def test_playable_standard_can_lose_to_a_more_compact_tuning(self):
+        figure = [(6, 1), (5, 3), (4, 3), (3, 2), (2, 1)]
+        part = track(STANDARD, [(i, s, f) for i, (s, f) in enumerate(figure * 6)])
+        original = [(n['midi'], n['tick'], n['ticks']) for n in part['notes']]
+        arrange(part)
+        self.assertNotEqual(tuple(part['setup']['tuning']), STANDARD)
+        self.assertEqual(original, [(n['midi'], n['tick'], n['ticks']) for n in part['notes']])
+        for n in part['notes']:
+            self.assertEqual(n['midi'], part['setup']['tuning'][6 - n['string']] + n['fret'])
+
     def test_standard_first(self):
         part = track([x - 2 for x in STANDARD], [(0, 6, 2), (1, 5, 2), (2, 4, 2)])
         arrange(part)
