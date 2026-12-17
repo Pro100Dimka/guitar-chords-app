@@ -161,6 +161,9 @@ def write_drums(root, parts, grid, hits, gp6):
             while index < len(hits) and hits[index]["tick"] == tick:
                 index += 1
             limit = min(end, hits[index]["tick"]) if index < len(hits) else end
+            if any(h.get("chokeMs") for h in hits[first:index]):
+                direction = tag(measure, "direction", placement="above")
+                tag(tag(direction, "direction-type"), "words", "Choke")
             _, size, value = next(chunks(tick, limit))
             for k in range(first, index):
                 lane = hits[k]["lane"]

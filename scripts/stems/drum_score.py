@@ -705,6 +705,170 @@ def phrase_cymbals(metal, drums, clock, bands):
                 metal[tick] = dict(hit, velocity=round(.55*hit["velocity"]+.45*velocity))
 
 
+def review_groove(metal, drums, clock, high, bands):
+    """Compare sustained timekeeping, short responses and drum rolls separately."""
+    unit = clock["pulseTicks"]
+    times = [t for bar in clock["bars"] for t in bar["beats"][:-1]]
+    times.append(clock["bars"][-1]["beats"][-1])
+    backing = {h["tick"] for h in drums}
+    bar_ticks = max(b["ticks"] for b in clock["bars"])
+    original = dict(metal)
+    steps = {}
+    for tick in range(0, unit*(len(times)-1), 120):
+        pulse, fraction = divmod(tick, unit)
+        at = times[pulse]+(times[pulse+1]-times[pulse])*fraction/unit
+        i = round(at*100)
+        if i < 10 or i+22 >= min(len(high), bands.shape[1]//2):
+            continue
+        steps[tick] = i
+    sustained = set()
+    responses = {}
+    dry = set()
+    muted = {}
+    for tick, i in steps.items():
+        low, body, mid, wire, top = bands[:, 2*i-9:2*i+18].max(axis=1)
+        peak = high[i-4:i+8].max()
+        tail = high[i+6:i+15].mean()
+        floor = high[i-9:i-3].mean()
+        if tick % unit == 0:
+            if peak > .27 and tail > .21 and top > .035:
+                sustained.add(tick)
+            if (peak < .025 and body > .12 and body > 1.5*low and
+                    wire < .12*body and mid > .025 and tick not in backing):
+                muted[tick] = i
+        if tick % unit == unit//2 and tick not in backing:
+            # Weak offbeats after a kick can peak 60–90 ms late.
+            prior = bands[-1, 2*i-17:2*i-9].mean()
+            if (top > max(.0014, 1.1*prior, .14*mid, .17*wire)
+                    and low < .14 and body < .075 and floor < .2):
+                responses[tick] = min(46, round(17+145*np.sqrt(top)))
+        if ((tick in original or (tick % 240 == 0 and wire > .045))
+                and low < .08 and body < .075 and mid > .055
+                and mid > 1.45*top and tail < .18 and floor < .05):
+            dry.add(tick)
+
+    for tick, i in steps.items():
+        hit = original.get(tick)
+        base = tick-tick%unit
+        regular = (sum(base+k*unit in sustained for k in range(-3, 4)) >= 4
+                   and sum(base+k*120 in backing for k in range(-6, 7)) <= 7)
+        if tick in sustained and regular:
+            series = [original[tick+k*unit] for k in (-3, -2, -1, 1, 2, 3)
+                      if tick+k*unit in sustained and tick+k*unit in original]
+            if (len(series) >= 2 and any(tick+n*unit in sustained for n in (-1, 1))
+                    and not hit and tick in backing and not any(
+                        tick+delta in original for delta in (-80, -60, -40, 40, 60, 80))):
+                lane = 6 if any(h["lane"] == 6 for h in series) else 4
+                metal[tick] = dict(tick=tick, start=i/100, lane=lane,
+                                   velocity=round(.8*np.median([h["velocity"] for h in series])))
+        if tick in responses and not hit:
+            run = [tick+k*unit for k in range(-3, 4)]
+            if (sum(t in responses for t in run) >= 3
+                    and sum(t-unit//2 in backing for t in run) >= 4
+                    and (sum(t in backing for t in run) <= 1
+                         or all(tick-k*unit in responses for k in (1, 2, 3)))
+                    and sum(t-unit//2 in sustained for t in run) < 2):
+                metal[tick] = dict(tick=tick, start=i/100, lane=3, velocity=responses[tick])
+        # A band-limited roll may leave only its low drum body. Keep that
+        # pulse on muted percussion rather than inventing an open hat.
+        if tick in muted and sum(tick+k*unit in muted for k in (-2, -1, 1, 2)) >= 2:
+            drums.append(dict(tick=tick, start=i/100, lane=2, velocity=38))
+        if tick in dry and sum(tick+k*240 in dry for k in (-2, -1, 1, 2)) >= 2:
+            metal.pop(tick, None)
+            if tick not in backing:
+                drums.append(dict(tick=tick, start=i/100, lane=2, velocity=48))
+            continue
+        if not hit or hit["lane"] == 5:
+            continue
+        if tick in backing and hit["lane"] in (3, 4):
+            # A roll can keep a real accent while leaking snare transients
+            # into every intervening subdivision. Soften those doubles.
+            run = [tick+k*120 for k in range(-4, 5)]
+            if (sum(t in backing for t in run) >= 7
+                    and sum(t in original for t in run) >= 6
+                    and tick % unit):
+                metal[tick] = dict(hit, velocity=max(16, round(hit["velocity"]*.55)))
+        if tick in backing and high[i-5:i+8].max() < .04:
+            # Filtered stick noise needs a running subdivision, not just a
+            # few consecutive kick clicks at the start of a quiet section.
+            if sum(tick+k*240 in original for k in range(-5, 6)) < 5:
+                del metal[tick]
+                continue
+        if tick % unit:
+            dense = sum(tick+k*120 in backing for k in range(-3, 4)) >= 6
+            baseline = high[i-8:i-3].mean()
+            rise = high[i-3:i+6].max()-baseline
+            if (hit["lane"] == 6 and min(tick-base, base+unit-tick) <= 120
+                    and (base if tick-base <= 120 else base+unit) in metal
+                    and rise < .16 and not all(tick+k*240 in original for k in (-1, 1))):
+                del metal[tick]
+                continue
+            if sum(tick+k*bar_ticks in original for k in (-3, -2, -1, 1, 2, 3)) >= 2:
+                continue
+            if (regular and base in sustained and base+unit in sustained and rise < .2
+                    and hit["velocity"] < 72 and not all(
+                        tick+n*unit in original for n in (-1, 1))):
+                del metal[tick]
+            elif dense and tick in backing and (rise < .15 or high[i+6:i+11].mean() < .10):
+                del metal[tick]
+
+
+def cymbal_edges(metal, clock, high):
+    """Locate unvoiced swells and abrupt damping in the original stem."""
+    unit = clock["pulseTicks"]
+    times = [t for bar in clock["bars"] for t in bar["beats"][:-1]]
+    times.append(clock["bars"][-1]["beats"][-1])
+    for pulse, at in enumerate(times[:-1]):
+        i = round(at*100)
+        tick = pulse*unit
+        if i < 14 or i+36 >= len(high):
+            continue
+        if (high[i-14:i-4].max() < .08 and high[i:i+12].max() > .25
+                and high[i+10:i+35].mean() > .21):
+            if not any(tick+k in metal for k in range(-240, 241, 20)):
+                metal[tick] = dict(tick=tick, start=at, lane=5, velocity=67)
+    ticks = sorted(metal)
+    for n, tick in enumerate(ticks):
+        hit = metal[tick]
+        if hit["lane"] not in (5, 6):
+            continue
+        i = round(hit["start"]*100)
+        if (i+85 >= len(high) or high[i:i+15].max() < .55
+                or (n+1 < len(ticks) and metal[ticks[n+1]]["start"] < hit["start"]+.6)):
+            continue
+        for j in range(i+16, i+60):
+            if (high[j-20:j-12].mean() > .28 and high[j:j+24].max() < .04):
+                hit["chokeMs"] = (j-i-6)*10
+                break
+
+
+def separate_strokes(metal, drums, high, unit):
+    """Resolve late peaks around restored pulses and the end of a drum roll."""
+    backing = {h["tick"] for h in drums}
+    for tick in sorted(metal):
+        hit = metal[tick]
+        i = round(hit["start"]*100)
+        if i < 9 or i+12 >= len(high) or hit["lane"] == 5:
+            continue
+        rise = high[i-3:i+6].max()-high[i-8:i-3].mean()
+        if hit["lane"] == 3:
+            if (tick % 240 and all(metal.get(tick+k, {}).get("lane") == 6
+                                   for k in (-120, 120))):
+                del metal[tick]
+            elif (metal.get(tick-120, {}).get("lane") == 5 and rise < .05):
+                del metal[tick]
+            elif (high[i+6:i+11].mean() < .035 and rise < .18
+                  and sum(tick+k*120 in backing for k in range(-4, 5)) >= 6):
+                del metal[tick]
+        elif hit["lane"] == 6 and tick % unit in (120, unit-120):
+            near = tick-120 if tick % unit == 120 else tick+120
+            other = metal.get(near)
+            if (other and other["lane"] == 6 and (tick not in backing or rise < .07)
+                    and near in backing and abs(hit["start"]-other["start"]) < .15
+                    and not all(tick+k*240 in metal for k in (-1, 1))):
+                del metal[tick]
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     original = align(attacks, clock)
     if high is None:
@@ -725,6 +889,9 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         cymbal_voices(metal, high, audio)
         soft_subdivisions(metal, clock, high, bands)
         phrase_cymbals(metal, hits, clock, bands)
+        review_groove(metal, hits, clock, high, bands)
+        separate_strokes(metal, hits, high, clock["pulseTicks"])
+        cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]

@@ -94,9 +94,19 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
             stabilize(track, bar_ticks)
         from split_overtones import review_overtones
         review_overtones(score, guitars)
+        from lead_sustain import merge_sustains
+        for track, guitar, events, onsets in zip(score["tracks"], guitars, predictions, gaps, strict=True):
+            merge_sustains(track, score["clock"]["bars"], guitar, mix, events, onsets)
         validate(score)
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
+    rhythm = os.environ.get("FREETUNE_RHYTHM_TRACK")
+    if rhythm:
+        from rhythm_edition import arrange_rhythm
+        if not rhythm.isdecimal() or not 1 <= int(rhythm) <= len(guitars):
+            raise ValueError(f"Выбери гитару от 1 до {len(guitars)}")
+        score, strokes = arrange_rhythm(score, int(rhythm)-1, guitars, bass, drums)
+        print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 
 

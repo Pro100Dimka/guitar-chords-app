@@ -7,6 +7,7 @@ import numpy as np
 
 from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
+from drum_score import cymbal_edges, review_groove, separate_strokes
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -19,6 +20,31 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_damp_only_abrupt_end_without_another_stroke(self):
+        for lane in (5, 6):
+            high = np.zeros(400)
+            high[50:90] = .8
+            metal = {480: dict(start=.5, lane=lane)}
+            cymbal_edges(metal, clock(2), high)
+            self.assertEqual(metal[480]["chokeMs"], 340)
+            high[90:180] = np.linspace(.6, 0, 90)
+            metal = {480: dict(start=.5, lane=lane)}
+            cymbal_edges(metal, clock(2), high)
+            self.assertNotIn("chokeMs", metal[480])
+
+    def test_responses_require_a_real_burst_between_kicks(self):
+        bands = np.zeros((5, 800))
+        drums = [dict(tick=t, lane=0) for t in range(0, 3840, 480)]
+        bands[-1, [150, 250, 450, 550]] = .005
+        metal = {}
+        review_groove(metal, drums, clock(2), np.zeros(400), bands)
+        self.assertEqual(sorted(metal), [720, 1200, 2160, 2640])
+
+    def test_do_not_double_a_late_ride(self):
+        metal = {480: dict(start=.5, lane=6), 600: dict(start=.62, lane=6)}
+        separate_strokes(metal, [dict(tick=480)], np.ones(200), 480)
+        self.assertEqual(list(metal), [480])
+
     def test_phrase_restores_eighths_preserving_silence_and_fill(self):
         grid = clock(5)
         bands = np.zeros((5, 2000))
@@ -253,6 +279,8 @@ class Drums(unittest.TestCase):
         self.assertEqual(drums["grid"], tab["grid"])
         self.assertEqual([h["tick"] for h in drums["notes"]], [0, 0, 24])
         self.assertEqual(score["tracks"], original["tracks"])
+        score["drums"][1].update(lane=5, chokeMs=340)
+        self.assertEqual(ET.fromstring(musicxml(score)).findtext(".//words"), "Choke")
 
 
 if __name__ == "__main__":
