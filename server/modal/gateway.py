@@ -162,7 +162,12 @@ def create_api(worker, store, engine="test"):
     async def available(device, register=False):
         busy = await store.get.aio("busy")
         if busy and busy[1] > time.time():
-            raise HTTPException(503)
+            # A suspended client may never poll a completed job. Its result
+            # stays private and retrievable until acknowledgement or expiry.
+            try:
+                await modal.FunctionCall.from_id(busy[0]).get.aio(timeout=0)
+            except Exception:
+                raise HTTPException(503)
         await quota(store, device, register=register)
     # One CPU container. Keep partial data only in RAM, never in the quota store.
     uploads = {}
@@ -313,11 +318,13 @@ def create_api(worker, store, engine="test"):
                 if len(uploads) >= 6 or sum(u["size"] for u in uploads.values()) + int(size) > 2 * MAX_BYTES:
                     raise HTTPException(503)
                 key = secrets.token_hex(32)
-                uploads[key] = dict(size=int(size), digest=digest, device=device, parts={})
+                ticket = secrets.token_hex(32)
+                uploads[key] = dict(size=int(size), digest=digest, device=device, parts={}, job=ticket)
                 refresh(key)
-                return JSONResponse({"maxBytes": MAX_BYTES, "upload": key, "partBytes": PART},
+                return JSONResponse({"maxBytes": MAX_BYTES, "upload": key, "partBytes": PART, "job": ticket},
                                     headers={"Cache-Control": "no-store"})
             return JSONResponse({"maxBytes": MAX_BYTES}, headers={"Cache-Control": "no-store"})
+        ticket = None
         if "x-upload" in request.headers:
             key = request.headers["x-upload"]
             item = uploads.get(key)
@@ -327,6 +334,7 @@ def create_api(worker, store, engine="test"):
             if len(item["parts"]) != count:
                 raise HTTPException(409)
             remove(key)
+            ticket = item["job"]
             audio = b"".join(item["parts"][i] for i in range(count))
             item["parts"].clear()
             if hashlib.sha256(audio).hexdigest() != item["digest"]:
@@ -344,13 +352,13 @@ def create_api(worker, store, engine="test"):
                 or audio[4:8] in (b"ftyp", b"moov", b"mdat") or
                 (audio[0] == 255 and audio[1] >= 224)):
             raise HTTPException(415)
-        return await submit(request, device, audio)
+        return await submit(request, device, audio, ticket=ticket)
 
-    async def submit(request, device, audio, catalog_job=None):
+    async def submit(request, device, audio, catalog_job=None, ticket=None):
         if await request.is_disconnected():
             raise HTTPException(400)
         await quota(store, device, reserve=True)
-        token = secrets.token_hex(32)
+        token = ticket or secrets.token_hex(32)
         key = ("job", hashlib.sha256(token.encode()).digest())
         call = await worker.spawn.aio(audio, key[1].hex())
         try:

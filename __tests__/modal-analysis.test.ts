@@ -357,6 +357,46 @@ test.each(["ios", "android"] as const)(
     );
   }
 );
+test("a lock during submission recovers the pre-issued job without a second upload", async () => {
+  const previous = AppState.currentState;
+  let wake!: (state: "active") => void;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((_, listener) => {
+    wake = listener;
+    return { remove: jest.fn() };
+  });
+  request.mockReset()
+    .mockResolvedValueOnce(response(200, {
+      maxBytes: 10000000, upload: "e".repeat(64), partBytes: 65536, job
+    }))
+    .mockResolvedValueOnce(response(200, score))
+    .mockResolvedValue(response(204));
+  const original = global.fetch;
+  let saved;
+  global.fetch = jest.fn((url, options) => {
+    if (options?.method === "POST") {
+      saved = JSON.parse((FileSystem.writeFile as jest.Mock).mock.calls.at(-1)[1]);
+      AppState.currentState = "background";
+      return Promise.reject(new Error("Network request failed"));
+    }
+    return original(url, options);
+  }) as typeof fetch;
+  try {
+    const task = analyze(uri);
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(saved).toMatchObject({ job, title: "Track" });
+    expect(request).toHaveBeenCalledTimes(1);
+    AppState.currentState = "active";
+    wake("active");
+    await jest.advanceTimersByTimeAsync(2200);
+    expect((await task).duration).toBe(4);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[1][1].headers["X-Job"]).toBe(job);
+  } finally {
+    global.fetch = original;
+    AppState.currentState = previous;
+  }
+});
+
 test("a locked phone stops polling without deleting the accepted job", async () => {
   const previous = AppState.currentState;
   let wake!: (state: "active") => void;

@@ -32,7 +32,7 @@ class GatewayTest(unittest.TestCase):
         self.call = Mock(object_id="test")
         self.worker.spawn.aio = AsyncMock(return_value=self.call)
         self.call.cancel.aio = AsyncMock()
-        self.call.get.aio = AsyncMock(side_effect=[TimeoutError(), "receipt"])
+        self.call.get.aio = AsyncMock(side_effect=TimeoutError())
         lookup = patch("gateway.modal.FunctionCall.from_id", return_value=self.call)
         lookup.start()
         self.addCleanup(lookup.stop)
@@ -44,8 +44,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_sleeping_phone_does_not_block_or_cancel_next_job(self):
         auth = {"X-Job": self.submit().json()["job"]}
-        import time
-        with patch("gateway.time.time", return_value=time.time() + 300):
+        with patch.object(self.call.get, "aio", AsyncMock(return_value="receipt")):
             self.call.object_id = "second"
             self.assertEqual(self.submit(2).status_code, 202)
             self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
@@ -67,6 +66,7 @@ class GatewayTest(unittest.TestCase):
         ticket = search(1)
         self.assertEqual(ticket.status_code, 202)
         self.assertEqual(search(2).status_code, 503)
+        self.call.get.aio.side_effect = [TimeoutError(), "receipt", TimeoutError()]
         auth = {"X-Job": ticket.json()["job"]}
         with patch("gateway.modal.Queue.from_name") as queue:
             queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(
@@ -178,9 +178,12 @@ class GatewayTest(unittest.TestCase):
         headers = {"X-Install": "a"*32, "X-Size": str(len(audio)),
                    "X-SHA256": hashlib.sha256(audio).hexdigest()}
         with self.client as c:
+            tickets = {}
             def begin():
+                data = c.get("/v1", headers=headers).json()
+                tickets[data["upload"]] = data["job"]
                 return {"X-Install": headers["X-Install"],
-                        "X-Upload": c.get("/v1", headers=headers).json()["upload"]}
+                        "X-Upload": data["upload"]}
 
             def put(n, data):
                 return c.put("/v1/part", headers={**h, "X-Index": str(n)}, content=data).status_code
@@ -204,10 +207,13 @@ class GatewayTest(unittest.TestCase):
             data = base64.b64encode(audio[:PART])
             self.assertEqual(c.put("/v1/part", headers=encoded, content=b"!"*len(data)).status_code, 400)
             self.assertEqual(c.put("/v1/part", headers=encoded, content=data).status_code, 204)
-            self.assertEqual(c.post("/v1", headers=h).status_code, 202)
+            start = c.post("/v1", headers=h)
+            self.assertEqual(start.status_code, 202)
+            self.assertEqual(start.json()["job"], tickets[h["X-Upload"]])
             self.worker.spawn.aio.assert_awaited_once_with(audio, ANY)
 
     def test_result_is_private_and_retrievable_until_ack(self):
+        self.call.get.aio.side_effect = [TimeoutError(), "receipt"]
         auth = {"X-Job": self.submit().json()["job"]}
         with patch("gateway.modal.Queue.from_name") as progress:
             progress.return_value.get.aio = AsyncMock(return_value=70)

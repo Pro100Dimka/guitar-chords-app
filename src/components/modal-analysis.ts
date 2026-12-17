@@ -337,7 +337,7 @@ export async function modalAnalysis(
         20000
       );
       if (!check.ok) return;
-      const { upload, partBytes, maxBytes } = await check.json();
+      const { upload, partBytes, maxBytes, job: reserved } = await check.json();
       if (typeof upload !== "string" || !/^[a-f0-9]{64}$/.test(upload)) return;
       transfer = upload;
       if (
@@ -351,22 +351,38 @@ export async function modalAnalysis(
       await sendParts(uri, size, partBytes, upload, controller.signal);
       if (controller.signal.aborted) return;
       phase("verifying");
-      const start = await request(
-        { method: "POST", headers: { ...headers, "X-Upload": upload } },
-        30000
-      );
-      if (start.status !== 202) return;
-      const ticket = (await start.json()).job;
-      transfer = undefined;
-      if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket)) return;
-      task = {
+      const pending = (ticket: string): PendingAnalysis => ({
         job: ticket,
         hash,
         expires: Date.now() + retention,
         title: context?.title ?? "",
         artist: context?.artist ?? "",
         percent: 0
-      };
+      });
+      // iOS may suspend the app after the server accepts the POST but
+      // before fetch delivers its response. Persist the private ticket first.
+      if (typeof reserved === "string" && /^[0-9a-f]{64}$/.test(reserved)) {
+        job = reserved;
+        task = pending(reserved);
+        await remember(task);
+        if (controller.signal.aborted) return;
+      }
+      try {
+        const start = await request(
+          { method: "POST", headers: { ...headers, "X-Upload": upload } },
+          30000
+        );
+        if (start.status >= 500) throw new Error("ServerUnavailable");
+        if (start.status !== 202) return;
+        const ticket = (await start.json()).job;
+        if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket))
+          return;
+        task = pending(ticket);
+      } catch {
+        if (!task || controller.signal.aborted) return;
+        // Poll the pre-issued ticket without submitting the song twice.
+      }
+      transfer = undefined;
     }
     const { job: ticket, hash } = task;
     job = ticket;
@@ -401,7 +417,8 @@ export async function modalAnalysis(
           if (Date.now() - started < 1000) await waitForPoll(controller.signal);
           continue;
         }
-        if (poll.status >= 500) throw new Error("ServerUnavailable");
+        if (poll.status >= 500 || poll.status === 404)
+          throw new Error("ServerUnavailable");
         if (poll.status !== 200) return;
         value = await poll.json();
       } catch {
