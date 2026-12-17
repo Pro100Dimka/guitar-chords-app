@@ -27,7 +27,7 @@ class SynthesisTests(unittest.TestCase):
         for t in (0.0, 0.5, 1.0):
             self.assertEqual(contrast(np.zeros(RATE), t, [55, 64], 59), 0.0)
 
-    def recover(self, mode):
+    def recover(self, mode, *, isolated=False, predictions=(), interval=0.5):
         t = np.arange(2 * RATE) / RATE - 1
         audio = np.zeros_like(t)
         for m in (55, 59, 64):
@@ -43,8 +43,16 @@ class SynthesisTests(unittest.TestCase):
                 )
         track = {
             'notes': [
-                dict(n, tick=i * 480, ticks=240, start=s, end=s + 0.2, techniques=[])
-                for i, s in enumerate((0.5, 1.0, 1.5))
+                dict(
+                    n,
+                    tick=i * 480,
+                    ticks=240,
+                    start=s,
+                    end=s + min(0.2, interval - 0.01),
+                    techniques=[],
+                )
+                for i, s in enumerate((0.5, 1.0, 1.0 + interval))
+                if not isolated or i == 1
                 for n in (self.partial if i == 1 else self.full)
             ],
             'setup': self.setup,
@@ -55,10 +63,30 @@ class SynthesisTests(unittest.TestCase):
         frames[100:112, 59 - 20] = 0.6
         strokes, gaps, chords = (np.zeros((200, n)) for n in (3, 88, 24))
         strokes[100, 0] = gaps[100, 59 - 21] = chords[100, 16] = 0.9
-        review(track, audio, frames, strokes, gaps, chords, 2.0)
+        if isolated:
+            gaps[100, 60 - 21] = 0.8
+        review(track, audio, frames, strokes, gaps, chords, 2.0, predictions)
         return sorted(n['midi'] for n in track['notes'] if n['tick'] == 480)
 
     def test_only_restore_attacked_string(self):
         self.assertEqual(self.recover('picked'), [55, 59, 64])
         self.assertEqual(self.recover('muted'), [55, 64])
         self.assertEqual(self.recover('ring'), [55, 64])
+
+    def test_isolated_grip_requires_agreement(self):
+        onset = [(1.0, 59, 1.2)]
+        self.assertEqual(self.recover('picked', isolated=True), [55, 64])
+        self.assertEqual(self.recover('picked', isolated=True, predictions=onset), [55, 59, 64])
+        for mode in ('muted', 'ring'):
+            self.assertEqual(self.recover(mode, isolated=True, predictions=onset), [55, 64])
+
+    def test_competing_unexplained_onsets(self):
+        conflict = [(1.0, 59, 1.2), (1.0, 60, 1.2)]
+        self.assertEqual(self.recover('picked', isolated=True, predictions=conflict), [55, 64])
+
+    def test_fast_strokes_use_only_audio_before_next_strum(self):
+        onset = [(1.0, 59, 1.2)]
+        self.assertEqual(self.recover('picked', interval=0.13, predictions=onset), [55, 59, 64])
+        self.assertEqual(self.recover('picked', interval=0.08, predictions=onset), [55, 64])
+        for mode in ('muted', 'ring'):
+            self.assertEqual(self.recover(mode, interval=0.13, predictions=onset), [55, 64])

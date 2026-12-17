@@ -1,0 +1,97 @@
+"""Independent drum stem tests. No separator, network, or guitar model needed."""
+from copy import deepcopy
+import unittest
+from xml.etree import ElementTree as ET
+
+import numpy as np
+
+from drum_score import RATE, align, attach, detect
+from mobile_score import tablature
+from score_midi import midi
+from score_xml import musicxml
+
+
+def clock(count=3):
+    bars = [dict(tick=i*1920, ticks=1920, pickup=False, bpm=120,
+                 beats=[2*i+j*.5 for j in range(5)]) for i in range(count)]
+    return dict(bars=bars, bpm=120, meter=[4, 4], pulseTicks=480)
+
+
+class Drums(unittest.TestCase):
+    def test_separate_attacks_simultaneous_hits_and_dynamics(self):
+        t = np.arange(RATE//2)/RATE
+        noise = np.random.default_rng(8).normal(size=len(t))
+        kick = np.sin(2*np.pi*(60*t+3*(1-np.exp(-52*t))))*np.exp(-17*t)
+        snare = (.5*np.sin(2*np.pi*195*t)+.18*noise)*np.exp(-22*t)
+        metal = np.diff(noise, n=3, prepend=[0]*3)*.03
+        hat = metal*np.exp(-85*t)
+        opened = metal*np.exp(-10*t)
+        crash = 2*metal*np.exp(-4*t)
+        audio = np.concatenate([kick, snare, hat, opened, crash, 0*t, kick+hat,
+                                snare+hat, kick+snare, kick+snare+hat, .3*snare]).astype("f")
+        score = dict(clock=clock(), duration=len(audio)/RATE)
+        attach(score, audio)
+        hits = score["drums"]
+        expected = [[0], [1], [3], [4], [5], [], [0, 3], [1, 3], [0, 1], [0, 1, 3], [2]]
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits],
+                         [(i*480, lane) for i, lanes in enumerate(expected) for lane in lanes])
+        self.assertLess(hits[-1]["velocity"], hits[1]["velocity"])
+        for h in hits:
+            self.assertLess(abs(h["start"]-h["tick"]/960), .02)
+
+    def test_no_phantom_part(self):
+        score = dict(clock=clock(), duration=6)
+        for audio in (None, np.zeros(6*RATE), np.ones(20),
+                      np.random.default_rng(8).normal(size=6*RATE)*.01,
+                      .03*np.sin(2*np.pi*110*np.arange(6*RATE)/RATE)):
+            attach(score, audio)
+            self.assertNotIn("drums", score)
+        attach(dict(clock=None), np.ones(80000))
+
+    def test_patterns_require_evidence_and_keep_unique_fill(self):
+        events = [(t, 0, .8) for t in (0, 2, 4, 6)]
+        events += [(.5, 1, 1), (2.5, 1, .1), (4.5, 1, .9), (7.25, 1, .7), (7.75, 3, .1)]
+        hits = align(sorted(events), clock(4))
+        self.assertEqual([h["tick"] for h in hits if h["lane"]], [480, 2400, 4320, 6960])
+
+    def test_triplets_variable_tempo_and_compound_pickup(self):
+        grid = clock(1)
+        grid["bars"][0]["beats"] = [0, .6, 1., 1.5, 2.1]
+        hits = align([(at, 0, 1) for at in [0., .2, .4, .8, 1.125, 1.95]], grid)
+        self.assertEqual([h["tick"] for h in hits], [0, 160, 320, 720, 1080, 1800])
+        grid = dict(pulseTicks=720, meter=[6, 8], bars=[
+            dict(tick=0, ticks=720, beats=[-.1, .5], pickup=True),
+            dict(tick=720, ticks=1440, beats=[.5, 1.4, 2.], pickup=False)])
+        hits = align([(at, 3, 1) for at in [.1, .5, .8, 1.4, 1.9]], grid)
+        self.assertEqual([h["tick"] for h in hits], [240, 720, 960, 1440, 2040])
+
+    def test_exports_keep_guitars_and_full_bars(self):
+        guitar = dict(setup=dict(tuning=[40, 45, 50, 55, 59, 64], capo=0),
+                      notes=[dict(tick=0, ticks=480, midi=64, string=1, fret=0, start=0.,
+                                  end=.5, strength=.8, kind="single", techniques=[])],
+                      bars=[dict(notes=[dict(id=0)], chords=[]), dict(notes=[], chords=[])])
+        score = dict(clock=clock(2), tracks=[guitar], ppq=480, duration=4)
+        original = deepcopy(score)
+        score["drums"] = align([(0, 0, 1), (0, 3, .8), (.5, 1, .75)], score["clock"])
+        doc = ET.fromstring(musicxml(score))
+        parts = doc.findall("part")
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(ET.tostring(parts[0]).strip(),
+                         ET.tostring(ET.fromstring(musicxml(original)).find("part")).strip())
+        for bar in parts[-1]:
+            self.assertEqual(sum(int(n.findtext("duration")) for n in bar.findall("note")
+                                 if n.find("chord") is None), 1920)
+        self.assertEqual(len(parts[-1].findall(".//unpitched")), 3)
+        self.assertEqual(len(parts[-1].findall(".//chord")), 1)
+        self.assertIn(bytes([0x99, 36, 112]), midi(score))
+        tab = tablature(score)
+        drums, = tab.pop("tracks")
+        self.assertEqual(tab, tablature(original))
+        self.assertEqual(drums["instrument"], "drums")
+        self.assertEqual(drums["grid"], tab["grid"])
+        self.assertEqual([h["tick"] for h in drums["notes"]], [0, 0, 24])
+        self.assertEqual(score["tracks"], original["tracks"])
+
+
+if __name__ == "__main__":
+    unittest.main()

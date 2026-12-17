@@ -414,7 +414,7 @@ def cache_key(source, keep_all, score=True):
     if score:
         native = "../../android/song-fingerprint/"
         code += ("score.py", "score_midi.py", "score_xml.py", "features.rs", "observations.py", "pulse.py", "notation.py",
-                 "fretboard.py", "phrases.py", native+"src/chord_notes.rs", native+"src/beat_model.rs",
+                 "fretboard.py", "phrases.py", "drum_score.py", native+"src/chord_notes.rs", native+"src/beat_model.rs",
                  native+"models/beat-this/small0.nnef.tar", native+"models/basic-pitch/nmp.nnef.tar")
     key = [digest(source), SHA, keep_all, score, ACCELERATE, FAST_CPU, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]

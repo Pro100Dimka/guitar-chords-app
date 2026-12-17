@@ -34,7 +34,7 @@ def gpu_image(snapshot):
         "models/spatial-masks.txt models/lateral-voice.txt models/source-masks.txt"
     ).split()]
     sources += subprocess.check_output(["git", "ls-tree", "-r", "--name-only", revision,
-                                        crate + "src"], cwd=ROOT, text=True).splitlines()
+                                        crate + "src", "scripts/stems/drum_score.py"], cwd=ROOT, text=True).splitlines()
     for name in ("weak_attacks", "joint_strums", "phrase_hand", "string_contact",
                  "strum_phrases", "return_strokes", "grip_synthesis"):
         path = f"scripts/recognition-benchmark/{name}.py"

@@ -55,6 +55,14 @@ def tablature(score):
                           tuning=[v+setup['capo'] for v in setup['tuning']], capo=setup['capo']))
     if not parts:
         return None
+    if score.get('drums'):
+        hits = [dict(string=h['lane'], fret=0, tick=h['tick']*scale,
+                     duration=h['ticks']*scale, attackSeconds=h['start'],
+                     velocity=h['velocity']) for h in score['drums']]
+        parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],
+                          beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
+                          audioOffset=grid[0]['beats'][0], notes=hits,
+                          instrument='drums', trackName='Ударные'))
     if len(parts)>1:
         parts[0]['tracks'] = parts[1:]
     return parts[0]
@@ -479,6 +487,8 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
     model.progress("Decoding score")
     score = decode_score(rhythm, drums, bass,
                          guitars, beats, frames, stereo_parts=stereo, mobile=True)
+    import drum_score
+    drum_score.attach(score, drums)
     tab = tablature(score)
     if not tab:
         raise ValueError("No score")

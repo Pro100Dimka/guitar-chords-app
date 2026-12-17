@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent
 SRC = ROOT.parent / "scripts" / "stems"
 CACHE = Path.home() / ".cache" / "freetune-stems" / "apple"
 MODULES = ("ios_score mobile_score score separate cleanup guitar_parts profiles "
-           "polish reflections pulse notation phrases fretboard").split()
+           "polish reflections pulse notation phrases fretboard drum_score").split()
 WHEELS = {
     "arm64_iphoneos": "d451e3281b8e2709bb85c6857c83b3c1797f930971b6bbff7f57469d3958e16e",
     "arm64_iphonesimulator": "154285250704dd82f8a5b53633eebe381f6eb56d232780291ac180e12a7ea0b1",

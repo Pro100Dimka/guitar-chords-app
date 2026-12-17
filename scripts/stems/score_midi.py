@@ -48,4 +48,12 @@ def midi(score):
             events.append((n["tick"],1,bytes([144+channel,pitch,velocity])))
             events.append((n["tick"]+n["ticks"],0,bytes([128+channel,pitch,0])))
         parts.append(track(events,end))
+    if score.get("drums"):
+        from drum_score import KIT
+        events = [(0,-2,b"\xff\x03\x05Drums")]
+        for hit in score["drums"]:
+            pitch = KIT[hit["lane"]][1]
+            events.append((hit["tick"],1,bytes([0x99,pitch,hit["velocity"]])))
+            events.append((hit["tick"]+hit["ticks"],0,bytes([0x89,pitch,0])))
+        parts.append(track(events,end))
     return b"MThd"+pack(">IHHH",6,1,len(parts),score["ppq"])+b"".join(parts)

@@ -12,7 +12,7 @@ chaquopy {
     sourceSets {
         main {
             srcDir("../../scripts/stems")
-            include("score.py", "pulse.py", "fretboard.py", "notation.py", "phrases.py", "mobile_score.py")
+            include("score.py", "pulse.py", "fretboard.py", "notation.py", "phrases.py", "mobile_score.py", "drum_score.py")
             include("profiles.py", "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "separate.py")
         }
     }
