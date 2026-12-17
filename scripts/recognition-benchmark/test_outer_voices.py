@@ -6,6 +6,13 @@ from outer_voices import repeated_picks, ringing, spectra
 
 
 class OuterVoices(unittest.TestCase):
+    def test_separate_strum_ranges(self):
+        from outer_voices import connected
+
+        self.assertFalse(connected([{41, 48}, {55, 60}, {41, 48}]))
+        self.assertTrue(connected([{41, 48}, {55, 60}, {48, 55}]))
+        self.assertFalse(connected([set()]))
+
     def test_spectrum_transposition(self):
         for midi in [47, 58, 69]:
             t = np.arange(RATE) / RATE

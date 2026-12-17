@@ -904,5 +904,10 @@ def attach(score, audio, stem=None):
     bands = envelopes(audio)
     attacks = detect(audio, bands)
     hits = score_hits(attacks, score["clock"], upper_band(stem), bands, audio) if attacks else []
-    if hits:
+    if not hits:
+        return
+    # Count occupied measures once, including scattered hits and short pickups.
+    starts = [bar["tick"] for bar in score["clock"]["bars"]]
+    measures = np.searchsorted(starts, [hit["tick"] for hit in hits], side="right")
+    if len(np.unique(measures)) > 8:
         score["drums"] = hits

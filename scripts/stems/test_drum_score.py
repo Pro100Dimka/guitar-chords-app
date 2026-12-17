@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
+from drum_score import RATE, align, attach, detect, envelopes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import cymbal_edges, review_groove, separate_strokes
 from mobile_score import tablature
@@ -184,15 +184,31 @@ class Drums(unittest.TestCase):
         crash = 2*metal*np.exp(-4*t)
         audio = np.concatenate([kick, snare, hat, opened, crash, 0*t, kick+hat,
                                 snare+hat, kick+snare, kick+snare+hat, .3*snare]).astype("f")
-        score = dict(clock=clock(), duration=len(audio)/RATE)
-        attach(score, audio)
-        hits = score["drums"]
+        bands = envelopes(audio)
+        hits = score_hits(detect(audio, bands), clock(), None, bands, audio)
         expected = [[0], [1], [3], [4], [5], [], [0, 3], [1, 3], [0, 1], [0, 1, 3], [2]]
         self.assertEqual([(h["tick"], h["lane"]) for h in hits],
                          [(i*480, lane) for i, lanes in enumerate(expected) for lane in lanes])
         self.assertLess(hits[-1]["velocity"], hits[1]["velocity"])
         for h in hits:
             self.assertLess(abs(h["start"]-h["tick"]/960), .02)
+
+    def test_drum_track_requires_nine_occupied_measures(self):
+        t = np.arange(RATE//2)/RATE
+        kick = np.sin(2*np.pi*(60*t+3*(1-np.exp(-52*t))))*np.exp(-17*t)
+        for count in (1, 8, 9):
+            with self.subTest(count=count):
+                audio = np.zeros(36*RATE, dtype="f")
+                for bar in range(0, 2*count, 2):
+                    start = bar*2*RATE
+                    audio[start:start+RATE] = np.tile(kick, 2)
+                score = dict(clock=clock(18), duration=36)
+                attach(score, audio)
+                if count <= 8:
+                    self.assertNotIn("drums", score)
+                else:
+                    self.assertEqual([h["tick"] for h in score["drums"]],
+                                     [i*3840+t for i in range(count) for t in (0, 480)])
 
     def test_kick_click_is_not_a_hat_or_snare(self):
         t = np.arange(RATE//2)/RATE

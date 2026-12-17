@@ -105,6 +105,11 @@ def open_grips(gs, sal, tune, bars, audio):
             continue
         shape = max(candidates)[1]
         mids = {m for s, f, m in shape}
+        # Alternating bass and treble strokes do not establish a full strum.
+        # Require overlapping strokes connecting the two pitch ranges.
+        ranges = [{n['midi'] for n in gs[k]} & mids for k in ids]
+        if not connected(ranges):
+            continue
         for j in ids:
             g = gs[j]
             found = {n['midi'] for n in g}
@@ -116,6 +121,22 @@ def open_grips(gs, sal, tune, bars, audio):
             if len(found) >= 2 and found.issubset(mids):
                 proposed[j] = shape
     return proposed
+
+
+def connected(ranges):
+    remaining = set().union(*ranges)
+    if not remaining:
+        return False
+    seen = {remaining.pop()}
+    while remaining:
+        previous = len(seen)
+        for notes in ranges:
+            if notes & seen:
+                seen.update(notes)
+        if len(seen) == previous:
+            return False
+        remaining -= seen
+    return True
 
 
 def apply_grips(score, index, gs, proposed):
