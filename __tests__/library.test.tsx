@@ -220,6 +220,7 @@ test.each([
         await act(async () => options[1].props.onPress());
         expect(mockNavigate).toHaveBeenLastCalledWith("recognizeSong", {
           mode: "auto",
+          fromLibrary: true,
           autoStart: true,
           requestId: expect.any(String)
         });

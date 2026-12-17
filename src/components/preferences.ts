@@ -79,6 +79,7 @@ interface Preferences {
   lyricsCloudConsent: number;
   modalAnalysis: "ask" | "device" | "cloud";
   modalInstall: string;
+  controlCenterTipSeen: boolean;
   tunerReference: number;
   tunerSpectrum: boolean;
   playGuitarZoom: number;
@@ -119,6 +120,7 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   lyricsCloudConsent: 0,
   modalAnalysis: "ask",
   modalInstall: "",
+  controlCenterTipSeen: false,
   tunerReference: 440,
   tunerSpectrum: false,
   playGuitarZoom: 1,
@@ -668,6 +670,7 @@ export async function loadPreferences() {
       /^[a-f0-9]{32}$/.test(data.modalInstall)
         ? data.modalInstall
         : "",
+    controlCenterTipSeen: data.controlCenterTipSeen === true,
     tunerReference: Math.round(number(data.tunerReference, 440, 400, 480)),
     tunerSpectrum: data.tunerSpectrum === true,
     metronome: normalizeMetronome(data.metronome),

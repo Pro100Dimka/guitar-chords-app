@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Text from "../../components/styled-text";
+import { usePreferences } from "../../components/preferences";
 import palette from "../../theme/palette";
 import type { NavigationProp, RootStackParamList } from "../../router";
 import type { FormValues } from "../create-song-chords";
@@ -61,6 +62,19 @@ export default function RecognizeSong() {
     params?.autoStart === true &&
     ["auto", "mic", "playback", "result"].includes(params.mode);
   const launchRequest = `${mode}:${params?.requestId ?? "initial"}`;
+  const supportsControl =
+    Platform.OS === "ios" && parseInt(String(Platform.Version), 10) >= 18;
+  const [tipRequest, setTipRequest] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const showTip = supportsControl && tipRequest === launchRequest;
+  useEffect(() => {
+    if (!supportsControl || (!params?.fromLibrary && mode !== "result")) return;
+    const prefs = usePreferences.getState();
+    if (prefs.controlCenterTipSeen) return;
+    // A result delivered by the system control means it's already in use.
+    if (mode !== "result") setTipRequest(launchRequest);
+    prefs.update({ controlCenterTipSeen: true });
+  }, [launchRequest, mode, params?.fromLibrary, supportsControl]);
   const handledLaunch = useRef<string | undefined>(undefined);
   const launch = useRef({
     autoStart,
@@ -495,15 +509,17 @@ export default function RecognizeSong() {
                   }}
                 />
               ) : (
-                <Text style={styles.hint}>
-                  {t(
-                    Platform.OS === "ios"
-                      ? Number.parseInt(String(Platform.Version), 10) >= 18
-                        ? "AddSongControlCenterHint"
-                        : "AddSongPlaybackIOSHint"
-                      : "AddSongQuickTileHint"
-                  )}
-                </Text>
+                !(supportsControl && params?.fromLibrary) && (
+                  <Text style={styles.hint}>
+                    {t(
+                      Platform.OS === "ios"
+                        ? supportsControl
+                          ? "AddSongControlCenterHint"
+                          : "AddSongPlaybackIOSHint"
+                        : "AddSongQuickTileHint"
+                    )}
+                  </Text>
+                )
               )}
               {!!tileMessage && <Text style={styles.hint}>{tileMessage}</Text>}
             </>
@@ -582,11 +598,90 @@ export default function RecognizeSong() {
           />
         </>
       )}
+      {showTip && (
+        <View style={styles.tip}>
+          <View style={styles.tipRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              accessibilityLabel={t("AddSongControlCenter")}
+              style={styles.tipButton}
+              onPress={() => setExpanded(!expanded)}
+            >
+              <Image
+                accessible={false}
+                source={require("../../../assets/images/splash-pick.webp")}
+                style={styles.tipPick}
+                resizeMode="contain"
+              />
+              <Text style={styles.tipText}>{t("AddSongControlCenter")}</Text>
+              <MaterialCommunityIcons
+                name={expanded ? "chevron-up" : "chevron-down"}
+                color={palette.glass.accent}
+                size={20}
+              />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Close")}
+              style={styles.tipClose}
+              onPress={() => setTipRequest(undefined)}
+            >
+              <MaterialCommunityIcons
+                name="close"
+                color={palette.glass.muted}
+                size={20}
+              />
+            </Pressable>
+          </View>
+          {expanded && (
+            <Text style={styles.tipSteps}>
+              {t("AddSongControlCenterSteps")}
+            </Text>
+          )}
+        </View>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  tip: {
+    width: "100%",
+    maxWidth: 420,
+    borderRadius: 16,
+    backgroundColor: palette.glass.cell
+  },
+  tipRow: { flexDirection: "row", alignItems: "center" },
+  tipButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 48,
+    paddingVertical: 10,
+    paddingLeft: 12
+  },
+  tipPick: { width: 28, height: 28 },
+  tipText: {
+    flex: 1,
+    color: palette.glass.accent,
+    fontSize: 15,
+    fontWeight: "600"
+  },
+  tipClose: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  tipSteps: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    color: palette.glass.ink,
+    fontSize: 14,
+    lineHeight: 22
+  },
   content: {
     flexGrow: 1,
     alignItems: "center",

@@ -31,6 +31,7 @@ export type RootStackParamList = {
     | undefined;
   recognizeSong: {
     mode: "auto" | "mic" | "playback" | "result";
+    fromLibrary?: boolean;
     autoStart?: boolean;
     requestId?: string;
   };

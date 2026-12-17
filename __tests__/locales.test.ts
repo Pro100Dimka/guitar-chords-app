@@ -43,6 +43,8 @@ test("optional locale dictionaries retain keys and interpolation arguments", () 
     // New strings with a defined English fallback can ship before every translation.
     for (const key of [
       "GuitarHaptics",
+      "AddSongControlCenter",
+      "AddSongControlCenterSteps",
       "GuitarFeel",
       "GuitarHapticStrength",
       "GuitarTension",

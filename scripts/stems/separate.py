@@ -435,6 +435,27 @@ def previous(folder, key):
         return False
 
 
+def compact_tracks(ready, result, weights=None):
+    """Try an optional second pass only when the spatial splitter kept one guitar."""
+    guitar = ready / "Гитары.wav"
+    split = False
+    if weights and list(ready.glob("Гитар*.wav")) == [guitar]:
+        interpreter = os.environ.get("FREETUNE_TORCH_PYTHON")
+        command = [interpreter] if interpreter else ["py", "-3.14"]
+        worker = ROOT.parent / "recognition-benchmark" / "mono_roles.py"
+        proposal = ready.parent / "proposal"
+        subprocess.run([*command, "-B", worker, guitar, weights, proposal], check=True)
+        split = all((proposal / f"Гитара {i}.wav").is_file() for i in (1, 2))
+    result.mkdir()
+    if split:
+        for i in (1, 2):
+            name = f"Гитара {i}.wav"
+            (proposal / name).rename(result / name)
+    for stem in ready.glob("*.wav"):
+        if not split or stem != guitar:
+            stem.rename(result / stem.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Разделить песню на дорожки")
     parser.add_argument("song", type=Path, nargs="?")
@@ -445,7 +466,12 @@ def main():
     parser.add_argument("--compact", action="store_true", help="Сохранить только дорожки WAV и Партитура.xml")
     parser.add_argument("--stems-only", action="store_true", help="Только разделить аудио")
     parser.add_argument("--from-stems", type=Path, help="Построить табы по готовым дорожкам")
+    parser.add_argument("--same-pan-weights", type=Path,
+                        help="Экспериментальное разделение гитар по характеру игры (веса lead)")
     args = parser.parse_args()
+    if args.same_pan_weights:
+        if not args.compact or args.from_stems or not args.same_pan_weights.is_file():
+            parser.error("--same-pan-weights требует файл весов и --compact без --from-stems")
     if not args.song:
         from tkinter.filedialog import askopenfilename
         path = askopenfilename(title="Выбери песню")
@@ -505,9 +531,7 @@ def main():
         if args.compact:
             # Keep the original guitar bus inside the temporary workspace.
             result = Path(tmp) / "result"
-            result.mkdir()
-            for stem in ready.glob("*.wav"):
-                stem.rename(result / stem.name)
+            compact_tracks(ready, result, args.same_pan_weights)
             ready = result
         if not args.stems_only and any(ready.glob("Гитар*.wav")):
             print("Ритм и гитарные партии…", flush=True)

@@ -347,6 +347,7 @@ const Library: React.FC = () => {
                       onPress: () =>
                         navigation.navigate("recognizeSong", {
                           mode: "auto",
+                          fromLibrary: true,
                           autoStart: true,
                           requestId: String(Date.now())
                         })

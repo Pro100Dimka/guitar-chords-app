@@ -1156,6 +1156,8 @@
   "AutofillListeningPlayback": "Waiting for phone audio…",
   "AddSongPlaybackAndroidHint": "Allow audio capture in the system dialog, then return to your music app. After up to 20 seconds, open FreeTune for the result. Some players do not allow audio capture.",
   "AddSongPlaybackIOSHint": "Tap Recognize. Listening starts immediately.",
+  "AddSongControlCenter": "Add to Control Center",
+  "AddSongControlCenterSteps": "1. Swipe down from the top-right corner. On an iPhone with a Home button, swipe up from the bottom edge.\n2. Tap + → Add a Control.\n3. Find FreeTune and tap the guitar pick.\n\nTap the pick to start listening. Tap again to stop.",
   "AddSongControlCenterHint": "In Control Center, tap + → Add a Control → FreeTune. FreeTune opens when a song is found.",
   "AddSongQuickTile": "Add to Quick Settings",
   "AddSongQuickTileAdded": "FreeTune is available in Quick Settings.",
