@@ -1,7 +1,7 @@
 """Uncompressed MusicXML for guitar editors, including Guitar Pro 6."""
 import xml.etree.ElementTree as ET
 
-from notation import chunks, NAMES
+from notation import chunks, NAMES, VALUES
 from pulse import PPQ
 
 TYPES = {1: "whole", 2: "half", 4: "quarter", 8: "eighth", 16: "16th",
@@ -108,7 +108,19 @@ def assign_voices(notes):
     return voices
 
 
-def write_voice(measure, bar, events, voice):
+def vocal_chunks(start, end):
+    # A binary interval like 660 ticks must not become a 640-tick triplet
+    # followed by a 20-tick triplet in an unrelated subdivision.
+    if (end-start) % (PPQ//8):
+        yield from chunks(start, end)
+        return
+    while start < end:
+        size = max(n for n in VALUES if n <= end-start and n % (PPQ//8) == 0)
+        yield start, size, VALUES[size]
+        start += size
+
+
+def write_voice(measure, bar, events, voice, split=chunks):
     # Split only at starts, releases and barlines. Tie continuing strings.
     start, end = bar["tick"], bar["tick"]+bar["ticks"]
     edges = {start, end}
@@ -117,7 +129,7 @@ def write_voice(measure, bar, events, voice):
     times = sorted(edges)
     for a, b in zip(times, times[1:]):
         active = [e for e in events if e["tick"] <= a < e["tick"]+e["ticks"]]
-        for at, size, value in chunks(a, b):
+        for at, size, value in split(a, b):
             if not active:
                 write_note(measure, at, size, value, voice)
             for k, event in enumerate(active):
@@ -134,14 +146,18 @@ def write_vocals(root, parts, grid, notes):
     tag(channel, "midi-channel", 16)
     tag(channel, "midi-program", 54)
     body = tag(root, "part", id=name)
+    # Choose the staff requiring fewer ledger lines, without transposition.
+    def cost(low, high):
+        return sum(n["ticks"]*max(low-n["midi"], n["midi"]-high, 0) for n in notes)
+    sign = "F" if cost(41, 59) < cost(62, 79) else "G"
     index = 0
     for j, bar in enumerate(grid["bars"]):
-        measure = staff_measure(body, j, bar, grid, "G")
+        measure = staff_measure(body, j, bar, grid, sign)
         start = index
         end = bar["tick"]+bar["ticks"]
         while index < len(notes) and notes[index]["tick"] < end:
             index += 1
-        write_voice(measure, bar, notes[start:index], 1)
+        write_voice(measure, bar, notes[start:index], 1, vocal_chunks)
         if index and notes[index-1]["tick"]+notes[index-1]["ticks"] > end:
             index -= 1
 
@@ -158,7 +174,7 @@ def staff_measure(body, j, bar, grid, sign):
         tag(time, "beat-type", grid["meter"][1])
         clef = tag(attrs, "clef")
         tag(clef, "sign", sign)
-        tag(clef, "line", 2)
+        tag(clef, "line", 4 if sign == "F" else 2)
     return measure
 
 

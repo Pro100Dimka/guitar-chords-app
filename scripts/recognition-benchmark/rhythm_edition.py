@@ -328,7 +328,7 @@ def anticipate(harmony, strikes, times, x, owners):
     return labels
 
 
-def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
+def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None, phrase_voicing=False):
     """Make an explicit accompaniment edition, not a literal transcription."""
     result = copy.deepcopy(score)
     tr = result['tracks'][index]
@@ -406,8 +406,22 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
     starts = [bar['tick'] for bar in bars]
     notes = [n for n in old if not active[np.searchsorted(starts, n['tick'], side='right') - 1]]
     harmony = repeated_changes(harmony, owners, active)
+    reviewed = {}
+    if drive is not None and phrase_voicing:
+        from drive_strums import evidence
+        from stroke_voicing import phrase_shapes, pitch_votes, review_pulse
+
+        votes = pitch_votes(times, drive[0])
+        strength, _ = evidence(x, times, drive[0])
+        confidence = [
+            drive[1][max(0, round(t * 100) - 4):max(0, round(t * 100) + 5), :2].max(initial=0)
+            for t in times
+        ]
+        strikes = review_pulse(strikes, owners, votes, strength, confidence)
     labels = anticipate(harmony, strikes, times, x, owners)
     grips = shapes()
+    if drive is not None and phrase_voicing:
+        reviewed = phrase_shapes(strikes, times, labels, grips, transpose, votes, STANDARD)
     log = []
     for i in strikes:
         i = int(i)
@@ -418,7 +432,9 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
         if drive is not None:
             lo, hi = np.searchsorted(starts_gtp, [t - 0.055, t + 0.055])
             low = next(STANDARD[j] + transpose + f for j, f in enumerate(shape) if f >= 0)
-            if (
+            if i in reviewed:
+                shape = reviewed[i]
+            elif (
                 i in fifths
                 and fifths[i][0] == low
                 and low % 12 == root

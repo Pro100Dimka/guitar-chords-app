@@ -369,6 +369,16 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
         target = min(neighbours, key=lambda n: (abs(n[2]-key), n[0]-n[1]))
         strength = scores[a:b, key-LOW].mean()
         onset = onsets[max(0, a-4):a+5].max()
+        # A scoop often starts at a very clear pitch, then settles onto the
+        # vowel within a single attack. Preserve separately articulated steps.
+        if right < len(runs) and runs[right][0] == b and runs[right][1]-b >= 2*(b-a):
+            landing = runs[right][2]
+            separate = onsets[max(a+5, b-4):b+5].max(initial=0) > .4
+            if (probabilities is not None and onset > .5 and not separate
+                    and 0 < abs(landing-key) <= 3 and b-a <= .8*sizes[a]):
+                runs[right][0] = a
+                runs[i][2] = 0
+                continue
         # A short glide into a longer vowel often shares its onset peak.
         glide = abs(target[2]-key) <= 2 and target[1]-target[0] > 2*(b-a)
         if b-a >= 9 and not glide and (strength > .81 or (onset > .55 and strength > .55)):
@@ -382,7 +392,27 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
         if len(neighbours) == 2 and neighbours[0][2] == neighbours[1][2]:
             neighbours[0][1] = neighbours[1][1]
             neighbours[1][2] = 0
-    return [(a, b, key) for a, b, key in runs if key]
+    phrases = []
+    for a, b, key in runs:
+        if not key:
+            continue
+        if probabilities is not None and phrases:
+            start, end, prev = phrases[-1]
+            if (a > end and b-a < .6*sizes[a] and prev != key
+                    and onsets[a-5:b].max(initial=0) < .12
+                    and probabilities[a//2, 2] > probabilities[(b-1)//2, 2]+.4
+                    and scores[a:b, key-LOW].mean() < .6):
+                continue
+            # A falling release may cross several semitones before the next
+            # consonant. Don't retrigger it when there is no new onset.
+            if (end == a and prev-key >= 3 and b-a <= 2*sizes[a]
+                    and onsets[max(0, a-5):a+6].max() < .15
+                    and (scores[a:b, key-LOW] > .65).mean() < .45
+                    and levels[a:b].mean() < .7*levels[start:end].mean()):
+                phrases[-1] = (start, b, prev)
+                continue
+        phrases.append((a, b, key))
+    return phrases
 
 
 def notes(audio, clock, *, hybrid=False):
@@ -396,14 +426,49 @@ def notes(audio, clock, *, hybrid=False):
     return quantize(clock, path, levels, scores, edges, probabilities)
 
 
+def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
+    """Snap shared edges once. Prefer regular subdivisions within timing tolerance."""
+    if not bounds:
+        return []
+    times, indices = np.unique(np.asarray(bounds).ravel(), return_inverse=True)
+    if probabilities is not None:
+        # Align the start of the vowel and the previous release together.
+        # Keep the original edge when there is no confident nearby attack.
+        original = times.copy()
+        for i in indices[::2]:
+            frame = round(original[i]*50)
+            lo = max(0, frame-4)
+            confidence = probabilities[lo:frame+5, 0]
+            if confidence.size and confidence.max() >= .55:
+                target = (lo+confidence.argmax())/50
+                left = original[i-1]+.055 if i else 0
+                right = original[i+1]-.055
+                if left <= target <= right and (not i or target-times[i-1] >= .055):
+                    times[i] = target
+    raw = np.interp(times, seconds, ticks)
+    step = PPQ//8
+    fine = np.rint(raw/step)*step
+    regular = np.rint(raw/(2*step))*2*step
+    # Only prefer the coarser grid when the extra error is small both
+    # in seconds and relative to the beat. Never erase a short note or rest.
+    extra = (np.abs(np.interp(regular, ticks, seconds)-times)
+             -np.abs(np.interp(fine, ticks, seconds)-times))
+    snapped = np.where((extra <= .038) & (np.abs(raw-regular) <= .8*step), regular, fine)
+    collision = (np.diff(snapped) <= 0) & (np.diff(fine) > 0)
+    restore = np.r_[collision, False] | np.r_[False, collision]
+    snapped[restore] = fine[restore]
+    if np.any(np.diff(snapped) < 0):
+        snapped = fine
+    return snapped[indices].reshape(-1, 2).astype(int)
+
+
 def quantize(clock, path, levels, scores, edges, probabilities):
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
     runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks)
-    step = PPQ//8
     bounds = [(a*HOP/RATE, b*HOP/RATE) for a, b, _ in runs]
-    quantized = np.rint(np.interp(bounds, seconds, ticks)/step).astype(int)*step
+    quantized = rhythmic_bounds(bounds, seconds, ticks, probabilities)
     reference = max(.002, np.percentile(levels, 95))
     result = []
     for (a, b, key), pair in zip(runs, quantized):

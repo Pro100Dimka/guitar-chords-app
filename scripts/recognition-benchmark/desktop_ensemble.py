@@ -120,7 +120,10 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                       "всех струн. Сохраняю исходные табы.", flush=True)
                 return score
             drive = predictions[index], strums[index]
-        score, strokes = arrange_rhythm(score, index, guitars, bass, drums, drive=drive)
+        score, strokes = arrange_rhythm(
+            score, index, guitars, bass, drums, drive=drive,
+            phrase_voicing=os.environ.get("FREETUNE_PHRASE_VOICING") == "1",
+        )
         if drive is not None and len(guitars) == 1 and stereo_parts is not None:
             from stereo_roles import separate_roles
 

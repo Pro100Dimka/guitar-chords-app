@@ -6,7 +6,7 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml
-from vocal_score import RATE, attach, melody, quantize, refine, syllable_edges
+from vocal_score import RATE, attach, melody, quantize, refine, rhythmic_bounds, syllable_edges
 
 
 def score():
@@ -26,6 +26,25 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_shared_edge_follows_vowel_without_splitting_a_note(self):
+        probabilities = np.zeros((51, 3))
+        probabilities[25, 0] = .9
+        bounds = rhythmic_bounds([(0., .43), (.43, 1.)], [0., .5, 1.],
+                                 np.array([0, 480, 960]), probabilities)
+        self.assertEqual(bounds.tolist(), [[0, 480], [480, 960]])
+
+    def test_low_voice_uses_bass_clef_without_pitch_shift_or_spurious_tuplets(self):
+        data = score()
+        data["vocals"] = [dict(tick=1140, ticks=660, midi=45, velocity=85)]
+        root = ET.fromstring(musicxml(data))
+        self.assertEqual(root.findtext(".//clef/sign"), "F")
+        self.assertEqual(root.findtext(".//clef/line"), "4")
+        self.assertIsNone(root.find(".//time-modification"))
+        self.assertEqual(root.findtext(".//pitch/octave"), "2")
+        self.assertEqual(root.findtext(".//pitch/step"), "A")
+        self.assertEqual(sum(int(n.findtext("duration")) for n in root.findall(".//note")
+                             if n.find("pitch") is not None), 660)
+
     def setUp(self):
         self.data = score()
         self.audio = np.zeros(round(5.5*RATE), dtype="f")
