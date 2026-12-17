@@ -611,6 +611,91 @@ def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
     return result
 
 
+def vowel_offset(audio, start, end, key):
+    """Measure fractional semitones near an existing note, ignoring unvoiced frames."""
+    period = RATE/(440*2**((key-69)/12))
+    lags = np.arange(int(.9*period)-1, int(1.1*period)+2)
+    half = WINDOW//2
+    centers = np.arange(start+2, end-2, max(1, (end-start+127)//128))*HOP
+    centers = centers[(centers >= half) & (centers+half <= len(audio))]
+    if len(centers) < 6:
+        return None
+    frames = audio[centers[:, None]+np.arange(-half, half)]
+    frames = frames-frames.mean(axis=1, keepdims=True)
+    ac = np.fft.irfft(abs(np.fft.rfft(frames, 2048))**2)[:, lags]
+    energy = np.cumsum(frames**2, axis=1)
+    norm = energy[:, -1-lags]+energy[:, -1:]-energy[:, lags-1]
+    corr = 2*ac/np.maximum(norm, 1e-9)
+    i, j = np.arange(len(frames)), corr.argmax(axis=1)
+    valid = (j > 0) & (j < len(lags)-1) & (corr[i, j] > .65)
+    if valid.mean() < .5:
+        return None
+    i, j = i[valid], j[valid]
+    a, b, c = corr[i, j-1], corr[i, j], corr[i, j+1]
+    offset = .5*(a-c)/(a+c-2*b)
+    return 12*np.log2(period/(lags[j]+offset))
+
+
+def repeated_pitches(events, index):
+    """Vote only from separate phrases with matching neighbours and rhythm."""
+    note = events[index]
+    for j, other in enumerate(events):
+        if abs(other["tick"]-note["tick"]) < 4*PPQ or abs(other["midi"]-note["midi"]) > 2:
+            continue
+        matches = 0
+        for offset in (-2, -1, 1, 2):
+            if min(index, j)+offset < 0 or max(index, j)+offset >= len(events):
+                continue
+            left, right = events[index+offset], events[j+offset]
+            error = (left["tick"]-note["tick"])-(right["tick"]-other["tick"])
+            if left["midi"] == right["midi"] and abs(error) <= PPQ//4:
+                matches += 1
+        if matches >= 3:
+            yield other["midi"]
+
+
+def refine_intonation(events, audio, clock, tracks):
+    """Repair isolated semitone errors only when the sung pitch supports it."""
+    pitches = [n["midi"] % 12 for track in tracks for n in track["notes"]]
+    if len(pitches) < 32 or len(set(pitches)) < 6:
+        return
+    counts = np.bincount(pitches, minlength=12)
+    scales = np.array([np.roll([1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1], i)
+                       for i in range(12)])
+    fits = scales @ counts
+    if fits.max() < .95*len(pitches) or np.count_nonzero(fits == fits.max()) != 1:
+        return
+    scale = scales[fits.argmax()]
+    bars = clock["bars"]
+    seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
+    ticks = np.arange(len(seconds))*clock["pulseTicks"]
+    changes = []
+    for i, n in enumerate(events):
+        key = n["midi"]
+        if scale[key % 12]:
+            continue
+        bounds = np.interp([n["tick"], n["tick"]+n["ticks"]], ticks, seconds)
+        start, end = np.rint(bounds*RATE/HOP).astype(int)
+        offsets = vowel_offset(audio, start, end, key)
+        if offsets is None:
+            continue
+        delta = np.median(offsets)
+        candidate = key+round(delta)
+        if not (.55 <= abs(delta) <= 1.25 and LOW <= candidate <= HIGH
+                and scale[candidate % 12] and counts[candidate % 12] >= 3):
+            continue
+        peers = list(repeated_pitches(events, i))
+        if peers:
+            if peers.count(candidate)*2 <= len(peers):
+                continue
+        elif np.mean(abs(offsets-round(delta)) < .5) < .8:
+            continue
+        changes.append((n, candidate))
+    # Keep the evidence independent of the order in which phrases appear.
+    for n, candidate in changes:
+        n["midi"] = candidate
+
+
 def guitar_register(events):
     """Place the melody above the rhythm guitar without folding individual notes."""
     start = 0
@@ -636,5 +721,6 @@ def attach(score, audio, *, hybrid=False):
     events = notes(audio, score["clock"], hybrid=hybrid)
     if events:
         if score.get("tracks"):
+            refine_intonation(events, audio, score["clock"], score["tracks"])
             guitar_register(events)
         score["vocals"] = events

@@ -8,7 +8,7 @@ from score_midi import midi
 from score_xml import musicxml, playback_tempos
 from vocal_score import (RATE, articulated_runs, attach, check_register,
                          guitar_register, melody, quantize, refine,
-                         rhythmic_bounds, syllable_edges)
+                         refine_intonation, rhythmic_bounds, syllable_edges)
 
 
 def score():
@@ -28,6 +28,29 @@ def sing(audio, start, end, key, vibrato=0):
 
 
 class VocalTests(unittest.TestCase):
+    def test_intonation_follows_sung_pitch_across_keys(self):
+        for root in (48, 53, 62):
+            backing = [{"notes": [{"midi": root+k} for k in (0, 2, 4, 5, 7, 9, 11)]*6}]
+            for sung, expected in [(2, 2), (3, 3), (4, 4)]:
+                audio = np.zeros(RATE)
+                sing(audio, 0., .5, root+sung)
+                events = [dict(tick=0, ticks=480, midi=root+3)]
+                refine_intonation(events, audio, score()["clock"], backing)
+                self.assertEqual(events, [dict(tick=0, ticks=480, midi=root+expected)])
+
+    def test_intonation_preserves_chromatic_backing_and_repeated_alteration(self):
+        backing = [{"notes": [{"midi": k} for k in (60, 62, 64, 65, 67, 69, 71)]*6}]
+        audio = np.zeros(round(5.5*RATE))
+        sing(audio, .5, .75, 62)
+        events = [dict(tick=i*240, ticks=240, midi=k)
+                  for i, k in enumerate([60, 62, 63, 65, 67]*2)]
+        events[5:] = [dict(n, tick=n["tick"]+960) for n in events[5:]]
+        refine_intonation(events, audio, score()["clock"], backing)
+        self.assertEqual(events[2]["midi"], 63)
+        chromatic = [{"notes": [{"midi": k} for k in range(48, 84)]}]
+        refine_intonation(events[:5], audio, score()["clock"], chromatic)
+        self.assertEqual(events[2]["midi"], 63)
+
     def test_late_pitch_lock_needs_continuous_vowel_after_rest(self):
         p = np.zeros((51, 3))
         p[15, 0] = .8

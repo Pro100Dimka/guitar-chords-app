@@ -113,6 +113,10 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                 from chord_register import extend
 
                 edits += extend(score, index, guitars[index])
+            if os.environ.get("FREETUNE_OUTER_VOICES") == "1":
+                from outer_voices import review as review_voices
+
+                edits += review_voices(score, index, guitars[index])
             print(f"Проверка повторов, изменений {edits}, восстановлено нот на пропущенных ударах {added}", flush=True)
 
     if rhythm:
