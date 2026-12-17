@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import modal
 from fastapi import FastAPI, Request, HTTPException
@@ -17,15 +17,19 @@ from starlette.requests import ClientDisconnect
 from catalog import identity, recording
 
 MAX_BYTES = 128 * 1024 * 1024
-TOTAL = 7
-PER_INSTALL = 2
+TOTAL = 15
+PER_INSTALL = 3
 JOB_SECONDS = 1800
 BUSY_SECONDS = 180
 PART = 512 * 1024
 
 
+def today():
+    return datetime.now(timezone.utc).date()
+
+
 def slots(device):
-    day = datetime.now(timezone.utc).date().isoformat()
+    day = today().isoformat()
     key = hashlib.sha256((day + device).encode()).hexdigest()
     return ([(day, i) for i in range(TOTAL)],
             [(day, key, i) for i in range(PER_INSTALL)])
@@ -35,7 +39,19 @@ async def quota(store, device, reserve=False):
     # Workspace-only switch. Never take this setting from a client.
     if await store.get.aio("testing_without_daily_limits") is True:
         return
-    groups = slots(device)
+    shared, personal = slots(device)
+    # Spend yesterday's unused slots first. They expire after today, and
+    # the installation limit never rolls over. Keep existing slot keys.
+    if reserve:
+        day = shared[0][0]
+        start = await store.get.aio("rollover_start")
+        if start is None:
+            await store.put.aio("rollover_start", day, skip_if_exists=True)
+        elif day > start:
+            previous = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
+            if not await store.contains.aio((previous, TOTAL - 1)):
+                shared = [(previous, i) for i in range(TOTAL)] + shared
+    groups = shared, personal
     # One serialized gateway, plus atomic claims across rolling deployments.
     for keys in groups:
         if await store.contains.aio(keys[-1]):

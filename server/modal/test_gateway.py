@@ -100,6 +100,32 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.worker.spawn.aio.await_count, TOTAL)
         self.assertEqual(self.call.cancel.aio.await_count, TOTAL)
 
+    @patch("gateway.today")
+    def test_rollover_spends_oldest_first_and_resets_only_personal_limit(self, today):
+        from datetime import date, timedelta
+        today.return_value = date(2026, 12, 31)
+        def use(device):
+            result = self.submit(device)
+            self.assertEqual(result.status_code, 202)
+            auth = {"X-Job": result.json()["job"]}
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+
+        self.assertEqual((TOTAL, PER_INSTALL), (15, 3))
+        for i in range(7):
+            use(i // 3)
+        today.return_value += timedelta(days=1)
+        for i in range(23):
+            use(i // 3)
+            if i == 2:
+                self.assertEqual(self.submit(0).status_code, 429)
+            if i == 7:
+                self.assertNotIn((today.return_value.isoformat(), 0), self.store)
+        self.assertEqual(self.submit(99).status_code, 429)
+        today.return_value += timedelta(days=3)
+        for i in range(30):
+            use(i // 3)
+        self.assertEqual(self.submit(99).status_code, 429)
+
     def test_testing_switch_ignores_both_limits_but_preserves_busy_and_usage(self):
         from gateway import slots
         for group in slots(f"{1:032x}"):
