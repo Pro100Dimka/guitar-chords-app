@@ -9,6 +9,29 @@ WINDOW = 800
 LOW, HIGH = 36, 84  # C2 to C6
 
 
+def harmonic_filters():
+    # Compare energy around each harmonic with the surrounding spectrum.
+    # A subharmonic explains the same peaks but leaves empty low harmonics.
+    fundamental = 440*2**((np.arange(LOW, HIGH+1)-69)/12)
+    bins = np.arange(512)*RATE/2048
+    partials = fundamental[:, None]*np.arange(1, 7)
+    width = np.hypot(13, partials*.026)
+    delta = (bins-partials[:, :, None])/width[:, :, None]
+    filters = np.exp(-.5*delta**2)-.32*np.exp(-.5*(delta/2.9)**2)
+    filters /= np.maximum(.6, filters.max(axis=2, keepdims=True))
+    return filters.reshape(-1, len(bins)).T.astype("f")
+
+
+def harmonics(x, filters):
+    spectrum = np.abs(np.fft.rfft(x*np.hanning(WINDOW), 2048)[:, :512]).astype("f")
+    spectrum /= np.maximum(spectrum.max(axis=1, keepdims=True), 1e-6)
+    peaks = np.maximum(0, spectrum @ filters).reshape(len(x), -1, 6)
+    peaks = np.minimum(1, peaks/2.3)
+    # Give the second and third partials a vote even for a missing fundamental.
+    return (.31*peaks[:, :, 0]+.32*peaks[:, :, 1]+.30*peaks[:, :, 2]
+            +.12*peaks[:, :, 3:].sum(axis=2))
+
+
 def evidence(audio):
     frames = np.lib.stride_tricks.sliding_window_view(
         np.pad(audio, WINDOW//2), WINDOW)[::HOP]
@@ -16,6 +39,7 @@ def evidence(audio):
     scores = np.zeros((len(frames), HIGH-LOW+1), dtype="f")
     # Normalized autocorrelation, using only the overlapping samples at each lag.
     lags = np.arange(247)
+    filters = harmonic_filters()
     for start in range(0, len(frames), 512):
         x = frames[start:start+512]
         x = x-x.mean(axis=1, keepdims=True)
@@ -43,13 +67,16 @@ def evidence(audio):
             valid = (LOW <= key) & (key <= HIGH)
             value = quality-.38*(pitch-key)**2
             np.maximum.at(scores, (start+i[valid], key[valid]-LOW), value[valid])
+        batch = scores[start:start+len(x)]
+        spectral = harmonics(x, filters)
+        batch[:] = np.maximum(.81*batch+.32*spectral, .74*spectral)
     return levels, scores
 
 
 def melody(levels, scores):
     # Global path through semitone bins and silence. Switching cost discourages
     # short excursions during vibrato without simply rounding every frame.
-    floor = max(.002, .035*np.percentile(levels, 95))
+    floor = max(.002, .10*np.percentile(levels, 95))
     # Estimate the local register from clear vowels. A weak fundamental can
     # make twice the actual pitch win on a neighbouring syllable.
     clear = (scores.max(axis=1) > .88) & (levels >= floor)
@@ -61,41 +88,49 @@ def melody(levels, scores):
     total = local.sum(axis=1)
     center = (local.cumsum(axis=1) >= total[:, None]/2).argmax(axis=1)
     distance = np.abs(np.arange(scores.shape[1])-center[:, None])
-    weights = np.maximum(scores-.49, -.38)
-    weights -= .17*((total[:, None] > 25) & (distance >= 9) & (scores < .94))
+    weights = np.maximum(scores-.46, -.38)
+    uncertain = (total[:, None] > 25) & (scores < .96)
+    weights -= uncertain*np.clip((distance-6)*.036, 0, .26)
     weights[levels < floor] = -.5
     weights = np.column_stack((weights, np.zeros(len(weights))))
     silence = weights.shape[1]-1
     state = np.zeros(silence+1)
     back = np.empty(weights.shape, dtype=np.int16)
     keys = np.arange(silence+1)
+    transitions = 1.55+np.minimum(2.8, .20*np.maximum(0, np.abs(keys[:, None]-keys)-4))
+    transitions[silence, :] = transitions[:, silence] = 1.3
+    np.fill_diagonal(transitions, 0)
     for i, row in enumerate(weights):
-        best = state.argmax()
-        cost = state[best]-1.2
-        back[i] = np.where(state >= cost, keys, best)
-        state = np.maximum(state, cost)+row
+        options = state-transitions
+        back[i] = options.argmax(axis=1)
+        state = options[keys, back[i]]+row
     path = np.empty(len(weights), dtype=int)
     k = state.argmax()
     for i in reversed(range(len(path))):
         path[i] = 0 if k == silence else k+LOW
         k = back[i, k]
-    # Only revisit a short excursion if both neighbours agree on the register
-    # and the alternative period has support in the same audio frames.
+    # A loud second harmonic can displace the last syllable by an octave.
+    # Require evidence for the alternative and a much smaller melodic step.
     edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
     for a, b in zip(edges, edges[1:]):
-        if not path[a] or b-a > 20:
+        if not path[a] or b-a > 100:
             continue
         before = path[max(0, a-35):a]
         after = path[b:b+35]
-        if not before.any() or not after.any():
+        neighbours = []
+        if before.any():
+            neighbours.append(before[before > 0][-1])
+        if after.any():
+            neighbours.append(after[after > 0][0])
+        if not neighbours or max(neighbours)-min(neighbours) > 5:
             continue
-        left, right = before[before > 0][-1], after[after > 0][0]
-        if abs(left-right) > 5 or min(abs(path[a]-left), abs(path[a]-right)) < 9:
+        if min(abs(path[a]-n) for n in neighbours) < 9:
             continue
-        alternate = path[a]+(12 if path[a] < left else -12)
-        if LOW <= alternate <= HIGH and abs(alternate-(left+right)/2) <= 6:
+        alternate = path[a]+(12 if path[a] < neighbours[0] else -12)
+        if LOW <= alternate <= HIGH and abs(alternate-np.mean(neighbours)) <= 5:
             support = scores[a:b, alternate-LOW]
-            if np.median(support) > .54:
+            gain = scores[a:b, path[a]-LOW]-support
+            if np.median(support) > .54 and np.median(gain) < (.16 if b-a <= 55 else .09):
                 path[a:b] = alternate
     return path
 
@@ -106,7 +141,7 @@ def notes(audio, clock):
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
-    step = PPQ//4
+    step = PPQ//8
     edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
     quantized = np.rint(np.interp(edges*HOP/RATE, seconds, ticks)/step).astype(int)*step
     reference = max(.002, np.percentile(levels, 95))
@@ -116,6 +151,11 @@ def notes(audio, clock):
         if not path[a] or b-a < 7 or end <= start:
             continue
         level = min(1., np.mean(levels[a:b])/reference)
+        # Reject a faint sustained bleed underneath the attack of a loud phrase.
+        if level < .2 and levels[b:b+18].max(initial=0) > 3*level*reference:
+            previous = scores[max(0, a-20):a, path[a]-LOW]
+            if np.count_nonzero(previous > .6) >= 10:
+                continue
         result.append(dict(tick=start, ticks=end-start, midi=int(path[a]),
                            velocity=round(45+60*np.sqrt(level))))
     return result

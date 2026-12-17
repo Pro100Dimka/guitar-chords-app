@@ -64,3 +64,23 @@ class VocalTests(unittest.TestCase):
         data = midi(self.data)
         self.assertEqual(data.count(b"\x9f\x45"), 1)
         self.assertEqual(data.count(b"\x8f\x45"), 1)
+
+    def test_sung_octave_is_preserved(self):
+        sing(self.audio, 0, .5, 60)
+        sing(self.audio, .5, 1., 72)
+        sing(self.audio, 1., 1.5, 60)
+        attach(self.data, self.audio)
+        self.assertEqual([n["midi"] for n in self.data["vocals"]], [60, 72, 60])
+
+    def test_second_and_third_harmonic_without_fundamental(self):
+        t = np.arange(RATE)/RATE
+        self.audio[:RATE] = .3*np.sin(2*np.pi*440*t)+.23*np.sin(2*np.pi*660*t)
+        attach(self.data, self.audio)
+        self.assertEqual([n["midi"] for n in self.data["vocals"]], [57])
+
+    def test_quiet_bleed_before_entry(self):
+        sing(self.audio, 0, 1., 68)
+        self.audio[:RATE] *= np.linspace(.01, .19, RATE)
+        sing(self.audio, 1., 2., 61)
+        attach(self.data, self.audio)
+        self.assertEqual([n["midi"] for n in self.data["vocals"]], [61])
