@@ -316,6 +316,75 @@ def boundaries(audio):
         return None
 
 
+def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
+    """Join pitch tracker fragments before rounding their edges to the score."""
+    onsets = np.zeros(len(path))
+    if probabilities is not None:
+        onsets[::2] = probabilities[:len(onsets[::2]), 0]
+    # Use a fraction of the local quarter note, bounded in real time. A
+    # thirty-second in a slow ballad can be a complete sung syllable.
+    quarters = np.diff(seconds)*RATE/HOP*PPQ/np.diff(ticks)
+    minimum = np.clip(np.interp(edges*HOP/RATE, seconds[:-1], quarters)*.29, 12, 19)
+    sizes = dict(zip(edges, minimum))
+    quiet = .06*np.percentile(levels, 95)
+    runs = []
+    for a, b in zip(edges, edges[1:]):
+        if not path[a] or b-a < 6:
+            continue
+        key = int(path[a])
+        if runs:
+            start, end, previous = runs[-1]
+            gap = a-end
+            if gap <= min(14, sizes[a]):
+                peak = min(levels[max(start, end-10):end].max(), levels[a:min(a+10, b)].max())
+                valley = levels[max(start, end-3):a+3].min()
+                onset = onsets[max(0, a-4):a+5].max()
+                attack = valley < .32*peak or (valley < .72*peak and onset > .55)
+                silence = np.count_nonzero(levels[end:a] <= quiet)
+                if previous == key and not attack and silence < 5:
+                    runs[-1][1] = b
+                    continue
+                if silence < 5:
+                    runs[-1][1] = a
+        runs.append([a, b, key])
+
+    # Absorb the least stable excursions first. Never join across a rest.
+    for i in sorted(range(len(runs)), key=lambda j: runs[j][1]-runs[j][0]):
+        a, b, key = runs[i]
+        if not key or b-a >= sizes[a]:
+            continue
+        left = i-1
+        while left >= 0 and not runs[left][2]:
+            left -= 1
+        right = i+1
+        while right < len(runs) and not runs[right][2]:
+            right += 1
+        neighbours = []
+        if left >= 0 and runs[left][1] == a:
+            neighbours.append(runs[left])
+        if right < len(runs) and runs[right][0] == b:
+            neighbours.append(runs[right])
+        if not neighbours:
+            continue
+        target = min(neighbours, key=lambda n: (abs(n[2]-key), n[0]-n[1]))
+        strength = scores[a:b, key-LOW].mean()
+        onset = onsets[max(0, a-4):a+5].max()
+        # A short glide into a longer vowel often shares its onset peak.
+        glide = abs(target[2]-key) <= 2 and target[1]-target[0] > 2*(b-a)
+        if b-a >= 9 and not glide and (strength > .81 or (onset > .55 and strength > .55)):
+            continue
+        if glide and b-a >= 12 and onset > .65 and strength > .7:
+            continue
+        if b-a >= 11 and abs(target[2]-key) > 2 and strength > .55:
+            continue
+        target[0], target[1] = min(a, target[0]), max(b, target[1])
+        runs[i][2] = 0
+        if len(neighbours) == 2 and neighbours[0][2] == neighbours[1][2]:
+            neighbours[0][1] = neighbours[1][1]
+            neighbours[1][2] = 0
+    return [(a, b, key) for a, b, key in runs if key]
+
+
 def notes(audio, clock, *, hybrid=False):
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(boundaries, audio) if hybrid else None
@@ -324,24 +393,30 @@ def notes(audio, clock, *, hybrid=False):
         probabilities = job.result() if job else None
     edges = (refine(path, levels, scores, probabilities) if probabilities is not None
              else syllable_edges(path, levels))
+    return quantize(clock, path, levels, scores, edges, probabilities)
+
+
+def quantize(clock, path, levels, scores, edges, probabilities):
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
+    runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks)
     step = PPQ//8
-    quantized = np.rint(np.interp(edges*HOP/RATE, seconds, ticks)/step).astype(int)*step
+    bounds = [(a*HOP/RATE, b*HOP/RATE) for a, b, _ in runs]
+    quantized = np.rint(np.interp(bounds, seconds, ticks)/step).astype(int)*step
     reference = max(.002, np.percentile(levels, 95))
     result = []
-    for i, (a, b) in enumerate(zip(edges, edges[1:])):
-        start, end = map(int, quantized[i:i+2])
-        if not path[a] or b-a < 6 or end <= start:
+    for (a, b, key), pair in zip(runs, quantized):
+        start, end = map(int, pair)
+        if b-a < 6 or end <= start:
             continue
         level = min(1., np.mean(levels[a:b])/reference)
         # Reject a faint sustained bleed underneath the attack of a loud phrase.
         if level < .2 and levels[b:b+18].max(initial=0) > 3*level*reference:
-            previous = scores[max(0, a-20):a, path[a]-LOW]
+            previous = scores[max(0, a-20):a, key-LOW]
             if np.count_nonzero(previous > .6) >= 10:
                 continue
-        result.append(dict(tick=start, ticks=end-start, midi=int(path[a]),
+        result.append(dict(tick=start, ticks=end-start, midi=key,
                            velocity=round(45+60*np.sqrt(level))))
     return result
 

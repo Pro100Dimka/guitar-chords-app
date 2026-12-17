@@ -6,7 +6,7 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml
-from vocal_score import RATE, attach, melody, refine, syllable_edges
+from vocal_score import RATE, attach, melody, quantize, refine, syllable_edges
 
 
 def score():
@@ -29,6 +29,26 @@ class VocalTests(unittest.TestCase):
     def setUp(self):
         self.data = score()
         self.audio = np.zeros(round(5.5*RATE), dtype="f")
+
+    def test_glide_and_duplicate_boundary_do_not_restrike_vowel(self):
+        path = np.full(100, 60)
+        path[:8] = 59
+        path[36:44] = 61
+        path[70:74] = 0
+        edges = np.array([0, 8, 36, 44, 55, 70, 74, 100])
+        notes = quantize(self.data["clock"], path, np.ones(100), np.zeros((100, 49)),
+                         edges, None)
+        self.assertEqual([(n["midi"], n["ticks"]) for n in notes], [(60, 960)])
+
+    def test_clear_fast_steps_and_breath_are_preserved(self):
+        path = np.repeat([60, 62, 64, 62, 0, 62], [12, 13, 12, 13, 12, 13])
+        scores = np.zeros((75, 49))
+        scores[np.arange(75), path-36] = .95
+        levels = (path > 0).astype(float)
+        notes = quantize(self.data["clock"], path, levels, scores,
+                         np.array([0, 12, 25, 37, 50, 62, 75]), None)
+        self.assertEqual([n["midi"] for n in notes], [60, 62, 64, 62, 62])
+        self.assertEqual([n["tick"] for n in notes], [0, 120, 240, 360, 600])
 
     def test_no_extra_part(self):
         for audio in (None, self.audio, self.audio[:-500],
