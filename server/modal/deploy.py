@@ -1,0 +1,114 @@
+"""Deploy from a fixed Git revision. Run with the Modal SDK from the project root."""
+from pathlib import Path
+import hashlib
+import subprocess
+import tempfile
+
+import modal
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+CACHE = Path.home() / ".cache/freetune-stems"
+APP = modal.App("freetune-analysis")
+
+
+def gpu_image(snapshot):
+    stems = snapshot / "scripts/stems"
+    crate = "android/song-fingerprint/"
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    print("Engine revision", revision)
+    sources = ["scripts/stems/" + name for name in (
+        "separate.py core.rs guitars.rs fast_graph.py cleanup.py polish.py reflections.py "
+        "guitar_parts.py profiles.py score.py score_midi.py score_xml.py features.rs "
+        "observations.py pulse.py notation.py fretboard.py phrases.py mobile_score.py"
+    ).split()]
+    sources += [crate + name for name in (
+        "Cargo.lock Cargo.toml models/beat-this/small0.nnef.tar models/basic-pitch/nmp.nnef.tar "
+        "models/spatial-masks.txt models/lateral-voice.txt models/source-masks.txt"
+    ).split()]
+    sources += subprocess.check_output(["git", "ls-tree", "-r", "--name-only", revision,
+                                        crate + "src"], cwd=ROOT, text=True).splitlines()
+    for path in sources:
+        target = snapshot / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "show", revision + ":" + path], cwd=ROOT))
+    lib = hashlib.sha256((stems/"core.rs").read_bytes() + (stems/"guitars.rs").read_bytes()).hexdigest()[:16]
+    graph = hashlib.sha256((stems/"fast_graph.py").read_bytes()).hexdigest()[:16]
+    model = "7ce55792e2231c93"
+    dense = CACHE / f"{model}-{graph}-dense.onnx"
+    if not dense.is_file() and (ROOT/"scripts/stems/fast_graph.py").read_bytes().replace(b"\r\n", b"\n") == (stems/"fast_graph.py").read_bytes():
+        local = hashlib.sha256((ROOT/"scripts/stems/fast_graph.py").read_bytes()).hexdigest()[:16]
+        dense = CACHE / f"{model}-{local}-dense.onnx"
+    if not dense.is_file():
+        raise FileNotFoundError(dense)
+    return (modal.Image.from_registry("rust:1-bookworm", add_python="3.13").apt_install("ffmpeg")
+            .pip_install("numpy==2.5.3", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "nvidia-cublas>=13,<14")
+            .add_local_dir(snapshot, "/opt/ft", copy=True)
+            .run_commands("cd /opt/ft && mkdir -p cache/graph-tools/onnx && "
+                          "rustc --edition=2021 --crate-type cdylib -O scripts/stems/core.rs "
+                          f"-o cache/renderer-{lib}.so && CARGO_PROFILE_RELEASE_LTO=false "
+                          "CARGO_TARGET_DIR=/tmp/ftbuild cargo build -q --locked --release "
+                          "--manifest-path android/song-fingerprint/Cargo.toml --example stem_features "
+                          "--features offline-chords -j 3 && cp /tmp/ftbuild/release/examples/stem_features "
+                          "/usr/local/bin/stem_features")
+            .add_local_file(CACHE/"six.onnx", "/opt/ft/cache/six.onnx")
+            .add_local_file(dense, f"/opt/ft/cache/{model}-{graph}-dense.onnx")
+            .add_local_file(HERE/"runner.py", "/opt/ft/runner.py"))
+
+
+def process_song(audio: bytes):
+    import gzip
+    import os
+    import site
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    env = os.environ.copy()
+    libs = [str(f) for p in site.getsitepackages() for f in Path(p).glob("nvidia/*/lib")]
+    env.update(LD_LIBRARY_PATH=":".join(libs + [env.get("LD_LIBRARY_PATH", "")]),
+               RAYON_NUM_THREADS="8", OPENBLAS_NUM_THREADS="1")
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "input").write_bytes(audio)
+        try:
+            subprocess.run([sys.executable, "/opt/ft/runner.py"], cwd=d, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=117)
+            # Spawned calls have an 8 KiB inline limit. Pass only a receipt
+            # through the call and expire unclaimed scores after three minutes.
+            import secrets
+            receipt = secrets.token_hex(24)
+            scores = modal.Queue.from_name("freetune-scores-v1", create_if_missing=True)
+            scores.put(gzip.compress(Path(d, "result.json").read_bytes()),
+                       partition=receipt, partition_ttl=180, block=False)
+            return receipt
+        except (subprocess.SubprocessError, OSError):
+            return None
+
+
+def deploy(snapshot):
+    APP.function(image=gpu_image(snapshot), gpu="A100-40GB", cpu=(8, 8),
+                          memory=(8192, 8192), max_containers=1, retries=0, timeout=120,
+                          scaledown_window=2, block_network=True, serialized=True)(process_song)
+    image = (modal.Image.debian_slim(python_version="3.13")
+             .pip_install("fastapi[standard]>=0.120,<1", "python-multipart>=0.0.20")
+             .add_local_file(HERE/"gateway.py", "/root/gateway.py"))
+
+    @APP.function(image=image, cpu=(0.125, 0.5), memory=(512, 1536), max_containers=1,
+                  scaledown_window=8, timeout=290, serialized=True)
+    @modal.asgi_app(label="freetune-analysis")
+    def api():
+        from gateway import create_api
+        quota = modal.Dict.from_name("freetune-analysis-quota-v1", create_if_missing=True)
+        worker = modal.Function.from_name("freetune-analysis", "process_song")
+        return create_api(worker, quota)
+
+    with modal.enable_output():
+        APP.deploy()
+    print("Endpoint", api.get_web_url())
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=ROOT/"build") as folder:
+        deploy(Path(folder))

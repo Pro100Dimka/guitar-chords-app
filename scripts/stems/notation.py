@@ -275,7 +275,6 @@ def notate(notes, grid, audio=None):
     beat_ticks = np.arange(len(beats), dtype=float)*grid["pulseTicks"]
     def tick(time):
         return float(np.interp(time, beats, beat_ticks))
-    rows = [dict(notes=[], rests=[], chords=[]) for _ in bars]
     by_bar = defaultdict(list)
     for attack in playing_groups(notes):
         t = np.mean([e["start"] for e in attack])
@@ -445,6 +444,13 @@ def notate(notes, grid, audio=None):
                 length = min(hard, common_length)
                 n["kind"] = "strum"
             n.update(tick=pos, ticks=length, physicalSeconds=n["end"]-n["start"])
+    return written_bars(notes, bars)
+
+
+def written_bars(notes, bars):
+    """Rebuild ties, rests and chord labels without requantizing attacks."""
+    ticks = [b["tick"] for b in bars]+[bars[-1]["tick"]+bars[-1]["ticks"]]
+    rows = [dict(notes=[], rests=[], chords=[]) for _ in bars]
     for index, n in enumerate(notes):
         n["id"] = index
         n["pitch"] = NAMES[n["midi"]%12]+str(n["midi"]//12-1)

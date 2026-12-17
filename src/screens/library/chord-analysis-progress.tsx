@@ -1,4 +1,4 @@
-import React, { useEffect, useId } from "react";
+import React, { useEffect, useId, useState } from "react";
 import {
   ActivityIndicator,
   DeviceEventEmitter,
@@ -12,7 +12,13 @@ import palette from "../../theme/palette";
 import MicrophoneStream from "../tuner/MicrophoneStream";
 import { Action } from "../song/tools";
 
-export type AnalysisPhase = "selecting" | "analyzing" | "transcribing";
+import type { CloudPhase } from "../../components/modal-analysis";
+
+export type AnalysisPhase =
+  | "selecting"
+  | "analyzing"
+  | "transcribing"
+  | CloudPhase;
 export function listenForAnalysisProgress(
   update: React.Dispatch<React.SetStateAction<number | null>>
 ) {
@@ -44,13 +50,29 @@ export function ChordAnalysisProgress({
 }) {
   const { t } = useTranslation();
   const owner = useId();
+  const [sent, setSent] = useState(0);
+  useEffect(() => {
+    if (phase !== "uploading") return;
+    setSent(0);
+    const progress = DeviceEventEmitter.addListener(
+      "FreeTuneUploadProgress",
+      setSent
+    );
+    return () => progress.remove();
+  }, [phase]);
   useEffect(() => {
     const key = "local-song-chords:" + owner;
     MicrophoneStream.setKeepAwake(true, key);
     return () => MicrophoneStream.setKeepAwake(false, key);
   }, [owner]);
   const measured =
-    phase === "analyzing" && !previewOnPC ? (percent ?? 0) : null;
+    phase === "uploading"
+      ? sent < 100
+        ? sent
+        : null
+      : phase === "analyzing" && !previewOnPC
+        ? (percent ?? 0)
+        : null;
   const status =
     phase === "selecting"
       ? "LocalChordsPreparingAudio"
@@ -61,7 +83,13 @@ export function ChordAnalysisProgress({
   return (
     <View style={s.progress} accessibilityLiveRegion="polite">
       <View style={s.statusRow}>
-        <Text style={s.status}>{t(status)}</Text>
+        <Text style={s.status}>
+          {phase === "uploading"
+            ? t("LocalChordsPreparingAudio") + " · Modal"
+            : phase === "cloud"
+              ? t(status) + " · Modal"
+              : t(status)}
+        </Text>
         {measured !== null ? (
           <Text style={s.percent}>{measured}%</Text>
         ) : (

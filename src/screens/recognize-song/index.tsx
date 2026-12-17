@@ -262,10 +262,16 @@ export default function RecognizeSong() {
               draft: next,
               notice: "AddSongChordsNotice"
             });
-        } catch {
+        } catch (error) {
           if (request !== generation.current) return;
           setRetrySong(result);
-          setMessage(t("LocalChordsOnlineUnavailable"));
+          setMessage(
+            t(
+              error instanceof Error && error.message === "Cancelled"
+                ? "AutofillSearchCancelled"
+                : "LocalChordsOnlineUnavailable"
+            )
+          );
         } finally {
           progress?.remove();
         }

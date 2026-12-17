@@ -21,6 +21,8 @@ import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
 import { usePreferences } from "../components/preferences";
+import { chooseModal, modalCopy } from "../components/modal-consent";
+import { clearCloudResults } from "../components/modal-analysis";
 import {
   exportLibrary,
   fileCanceled,
@@ -36,6 +38,7 @@ const Settings: React.FC = () => {
   const { width, fontScale } = useWindowDimensions();
   const stackValues = width / fontScale < 250;
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
+  const modal = usePreferences((state) => state.modalAnalysis);
   const guitarHaptics = usePreferences((state) => state.guitarHaptics);
   const guitarHapticStrength = usePreferences(
     (state) => state.guitarHapticStrength
@@ -547,6 +550,7 @@ const Settings: React.FC = () => {
             style={styles.privacyIcon}
           />
           <View style={styles.privacyPaper}>
+            <Text style={styles.privacyText}>{modalCopy().details}</Text>
             {t("PrivacyText")
               .split("\n\n")
               .map((paragraph, index) => (
@@ -555,13 +559,24 @@ const Settings: React.FC = () => {
                 </Text>
               ))}
           </View>
-          {lyricsConsent !== 0 && (
+          <Action
+            glass
+            label={modalCopy().reset}
+            onPress={() => {
+              clearCloudResults();
+              void chooseModal();
+            }}
+          />
+          {(lyricsConsent !== 0 || modal === "cloud") && (
             <Action
               glass
               label={t("LyricsRevokeConsent")}
-              onPress={() =>
-                usePreferences.getState().update({ lyricsCloudConsent: 0 })
-              }
+              onPress={() => {
+                clearCloudResults();
+                usePreferences
+                  .getState()
+                  .update({ lyricsCloudConsent: 0, modalAnalysis: "device" });
+              }}
             />
           )}
         </Sheet>

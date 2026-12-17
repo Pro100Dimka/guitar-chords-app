@@ -8,6 +8,9 @@ import {
   types
 } from "@react-native-documents/picker";
 import { FileSystem } from "react-native-file-access";
+import { confirmLocalAnalysis } from "./modal-consent";
+import { modalAnalysis, type CloudPhase } from "./modal-analysis";
+import { usePreferences } from "./preferences";
 import type { FormValues } from "../screens/create-song-chords";
 import initialValues from "../screens/create-song-chords/formik/initial-values";
 import { songFieldLimits } from "../@interfaces";
@@ -371,11 +374,14 @@ export async function recognizeMatchedLocalSong(
 }
 
 export async function recognizeLocalSong(
-  onPhase: (phase: "selecting" | "analyzing" | "transcribing") => void,
+  onPhase: (
+    phase: "selecting" | "analyzing" | "transcribing" | CloudPhase
+  ) => void,
   uploadAudio = false,
   input?: ({ song: SelectedSong } | { match: RecognizedRecording }) & {
     signal: AbortSignal;
-  }
+  },
+  tryCloud = uploadAudio || !!input
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
   if (active || cancelling) throw new Error("Busy");
@@ -400,7 +406,8 @@ export async function recognizeLocalSong(
     } else {
       onPhase("selecting");
       selected = await (source
-        ? (source.pickSongForAnalysis?.(uploadAudio) ?? source.pickSong())
+        ? (source.pickSongForAnalysis?.(uploadAudio || tryCloud) ??
+          source.pickSong())
         : pickAndroidSong());
     }
     if (job.cancelled) throw new Error("Cancelled");
@@ -417,13 +424,42 @@ export async function recognizeLocalSong(
       typeof selected.artist !== "string"
     )
       throw new Error("MusicSongUnavailable");
-    onPhase("analyzing");
+    if (!tryCloud || usePreferences.getState().modalAnalysis !== "cloud")
+      onPhase("analyzing");
     diagnostic = await beginRecognitionDiagnostics();
     const analysisUri =
       source && selected.analysisUri?.startsWith("file://")
         ? selected.analysisUri
         : selected.uri;
-    const analysis = engine.analyzeFile(analysisUri).then((nativeResult) => {
+    const analyze = async () => {
+      // Explicit device-only selection always wins, including on a retry.
+      if (tryCloud && usePreferences.getState().modalAnalysis !== "device") {
+        const remote = await modalAnalysis(
+          selected!.uri,
+          job.controller.signal,
+          onPhase,
+          (value) => {
+            decodeLocalChords(value);
+            return (
+              record(value) &&
+              !!value.stemScore &&
+              !!normalizeTablature(value.stemScore)
+            );
+          }
+        );
+        if (job.cancelled) throw new Error("Cancelled");
+        if (remote) return remote;
+        if (
+          usePreferences.getState().modalAnalysis === "cloud" &&
+          !(await confirmLocalAnalysis(job.controller.signal))
+        )
+          throw new Error("Cancelled");
+        if (job.cancelled) throw new Error("Cancelled");
+        onPhase("analyzing");
+      }
+      return engine.analyzeFile(analysisUri);
+    };
+    const analysis = analyze().then((nativeResult) => {
       if (typeof nativeResult === "string")
         diagnostic?.trace("native-wire", nativeResult);
       const raw: unknown =
