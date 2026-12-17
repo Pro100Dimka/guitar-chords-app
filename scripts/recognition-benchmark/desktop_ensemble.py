@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import zipfile
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -43,7 +44,7 @@ def prepare_gtp(directory):
     sys.path.insert(0, str(directory))
 
 
-def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
+def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=None, wide=None):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print("Распознавание гитар по аудио", device, flush=True)
     model = load_riley(CACHE/"guitar-fl.pth").to(device).eval()
@@ -123,7 +124,8 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         if drive is not None and len(guitars) == 1 and stereo_parts is not None:
             from stereo_roles import separate_roles
 
-            moved = separate_roles(score, stereo_parts[index], predictions[index], gaps[index])
+            moved = separate_roles(score, stereo_parts[index], predictions[index], gaps[index],
+                                   companions=companions, wide=wide)
             if moved:
                 print(f"Отдельная мелодия в стерео, атак {len(moved)}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
@@ -133,4 +135,9 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         prepare_gtp(Path(tmp))
-        transcribe(*map(Path, sys.argv[1:]), decoder=decode)
+        from stem_support import companion_audio, wide_audio
+
+        song, folder, target = map(Path, sys.argv[1:4])
+        wide = partial(wide_audio, Path(sys.argv[4]), folder) if len(sys.argv) == 5 else None
+        transcribe(song, folder, target, decoder=partial(
+            decode, companions=partial(companion_audio, song, folder), wide=wide))

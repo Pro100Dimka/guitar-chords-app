@@ -446,6 +446,11 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None):
                     'techniques': [],
                     'strength': 0.75,
                     'arranged': True,
+                    **(
+                        {'rhythmGrip': grips[(root - transpose) % 12, minor]}
+                        if drive is not None
+                        else {}
+                    ),
                 }
             )
     notes.sort(key=lambda n: (n['tick'], n['start']))

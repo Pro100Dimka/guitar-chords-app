@@ -454,12 +454,13 @@ def main():
         args.song = Path(path)
     source = args.song.resolve(strict=True)
     t = time.monotonic()
+    raw_args = []
     if args.ensemble:
         def transcribe(song, folder, target):
             interpreter = os.environ.get("FREETUNE_TORCH_PYTHON")
             command = [interpreter] if interpreter else ["py", "-3.14"]
             worker = ROOT.parent / "recognition-benchmark" / "desktop_ensemble.py"
-            subprocess.run([*command, "-B", worker, song, folder, target], check=True)
+            subprocess.run([*command, "-B", worker, song, folder, target, *raw_args], check=True)
     else:
         from score import transcribe
     score_name = "Партитура.xml" if args.compact else "Партитура"
@@ -498,6 +499,9 @@ def main():
         ready = Path(tmp) / "tracks"
         ready.mkdir()
         export(decode(source), ready, keep_all=args.all, diagnostics=not args.compact)
+        raw = ready / "Общая дорожка" / "Гитары.wav"
+        if os.environ.get("FREETUNE_WIDE_LEAD") == "1" and raw.is_file():
+            raw_args.append(raw)
         if args.compact:
             # Keep the original guitar bus inside the temporary workspace.
             result = Path(tmp) / "result"
