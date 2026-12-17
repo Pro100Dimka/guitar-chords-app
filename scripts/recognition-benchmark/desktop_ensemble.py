@@ -80,7 +80,15 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     if os.environ.get("FREETUNE_GRIP_SYNTHESIS") == "1":
         from grip_synthesis import review_score
         print("Проверка аппликатур обратным синтезом", flush=True)
-        return review_score(score, guitars, heads, strums, gaps, chords, predictions)
+        score = review_score(score, guitars, heads, strums, gaps, chords, predictions)
+    if score["clock"] and os.environ.get("FREETUNE_POSITION_EDITION") == "1":
+        from playing_position import arrange
+        from score import validate
+        for track in score["tracks"]:
+            arrange(track)
+        validate(score)
+        from guitar_conflicts import report
+        report(score, guitars, stereo_parts, candidates, predictions, gaps)
     return score
 
 

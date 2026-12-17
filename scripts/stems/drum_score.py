@@ -24,19 +24,49 @@ def envelopes(audio):
     return bands.T
 
 
-def peaks(signal, spacing):
+def peaks(signal, spacing, contrast=.42):
     """Positive attack against the preceding 30 ms, ignoring ringing tails."""
     prior = np.pad(signal, (7, 0))
     base = (prior[:-7]+prior[1:-6]+prior[2:-5])/3
     rise = signal-base
     ref = max(.001, np.percentile(rise, 99.5), .18*rise.max())
-    candidates = np.flatnonzero((rise > .06*ref) & (rise > .42*signal)
+    candidates = np.flatnonzero((rise > .06*ref) & (rise > contrast*signal)
                                 & (rise >= np.r_[0, rise[:-1]]) & (rise > np.r_[rise[1:], 0]))
     blocked = np.zeros(len(signal), bool)
     for i in candidates[np.argsort(-rise[candidates])]:
         if not blocked[i]:
             blocked[max(0, i-spacing+1):i+spacing] = True
             yield int(i), float(rise[i]/ref)
+
+
+def metal_hit(top, i, strength, k, s, n, h, ring):
+    """Separate sustained metal from the short click of a simultaneous drum."""
+    # Compare the tail to both the attack and the preceding wash. A fresh
+    # crash can build after the transient, a beater click dies within 40 ms.
+    before = top[max(0, i-16):max(0, i-5)]
+    after = top[i+9:i+26]
+    prior = float(np.median(before)) if len(before) else 0.
+    tail = float(np.median(after)) if len(after) else 0.
+    residual = max(0., tail-.65*prior)
+    if h < max(.0004, .58*n, .07*s):
+        return None
+    if s > 1.4*n and ring > .25*n and h < 1.45*n and k < s:
+        # Allow a wash behind a snare if it outlasts the snares' own wires.
+        if tail < .35*h or residual < .22*h or h < .7*n:
+            return None
+        strength *= .5
+    if k > s and h < .35*k and h < 2.5*n:
+        # A strong kick often has more top-end attack than a real hat.
+        # Only credit energy still audible above the existing decay.
+        if residual < .035*k:
+            return None
+        strength *= min(1., (residual/(.115*k))**1.6)
+    if tail > .32*h and residual > .16*h:
+        long = top[i+33:i+56]
+        if strength > .7 and len(long) and np.median(long) > .25*h:
+            return 5, strength
+        return 4, strength
+    return 3, strength
 
 
 def detect(audio):
@@ -46,15 +76,19 @@ def detect(audio):
         return []
     low, body, mid, noise, top = bands
     attacks = []
-    for lane, band in ((0, low), (1, np.sqrt(body*noise)), (3, top)):
-        for i, strength in peaks(band, 13 if lane == 0 else 10):
+    for lane, band in ((0, low), (1, np.sqrt(body*noise)), (2, body), (3, top)):
+        for i, strength in peaks(band, 13 if lane == 0 else 10, .27 if lane == 0 else .42):
             a = max(0, i-4)
             b = i+5
             k, s, m, n, h = (v[a:b].max() for v in (low, body, mid, noise, top))
             decay = slice(i+5, i+14)
             sustain = low[decay].mean() if i+5 < len(low) else 0
             ring = body[decay].mean() if i+5 < len(body) else 0
+            voice = lane
             if lane == 0:
+                if i >= 7 and low[i-7:i-4].mean() > .58*low[i]:
+                    if max(s, n) < .18*k or s < 2*body[i-7:i-4].mean():
+                        continue
                 if k < max(.001, .55*m) or max(s, m, n) < .035*k:
                     continue
                 if k < .85*s and sustain < max(.45*k, 1.2*ring):
@@ -64,27 +98,51 @@ def detect(audio):
                     continue
                 # A kick's beater also produces a short broadband click.
                 # Require residual snare energy after a dominant low attack.
-                if k > s and ring < .21*k:
+                if sustain > .45*k and ring < .08*k and m < .3*k:
                     continue
-            elif h < max(.0004, .58*n, .07*m):
-                continue
-            elif s > 1.4*n and ring > .25*n and h < 1.45*n and k < s:
-                # Broadband snare wires alone are not another hi-hat.
-                continue
+                if k > s and ring < .21*k:
+                    # A layered snare may have very little fundamental left
+                    # but a distinct midrange crack above the low drum.
+                    if m < max(.31*k, .72*s) or n < .13*k:
+                        continue
+                    strength *= .75
+                if i >= 9:
+                    wire_rise = n-noise[i-9:i-2].mean()
+                    if wire_rise < .15*n and ring > .35*s:
+                        continue
+                    if wire_rise < .12*s and ring > .35*s:
+                        strength *= .58
+            elif lane == 2:
+                # Muted strokes have a resonant body and hardly any wires.
+                # Require a clean attack, not a second hit in a ringing drum.
+                if (s < max(.002, 1.25*k, 4*n) or m < .04*s or ring > .45*s
+                        or (i >= 8 and body[i-8:i-3].mean() > .18*s)):
+                    continue
+                strength = min(.4, strength)
+            else:
+                metal = metal_hit(top, i, strength, k, s, n, h, ring)
+                if not metal:
+                    continue
+                voice, strength = metal
             # Backtrack from the peak to the leading edge, including sample zero.
             j = i
             while j > max(0, i-6) and band[j-1] > .32*band[i]:
                 j -= 1
             at = max(0., (j+1)*HOP/RATE if j else 0.)
-            voice = lane
-            if lane == 3:
-                tail = top[i+14:i+26]
-                if len(tail) and np.median(tail) > .32*top[i]:
-                    long = top[i+33:i+56]
-                    voice = 5 if (strength > .7 and len(long) and
-                                  np.median(long) > .25*top[i]) else 4
             attacks.append((at, voice, strength))
     return sorted(attacks)
+
+
+def repeated_hat(tick, unit, best):
+    """Quiet offbeats can repeat within a bar without a loud reference hit."""
+    if tick % unit != unit//2:
+        return False
+    neighbors = 0
+    for offset in (-3, -2, -1, 1, 2, 3):
+        other = tick + offset*unit
+        if (other, 3) in best and (other-unit//2, 0) in best:
+            neighbors += 1
+    return neighbors >= 2 and (tick-unit//2, 0) in best
 
 
 def align(attacks, clock):
@@ -115,7 +173,7 @@ def align(attacks, clock):
                  min((4, 3, 6, 8), key=lambda n: error(n)+{4: 0, 3: .018, 6: .03, 8: .04}[n]))
         for phase, at, lane, strength in events:
             tick = pulse*unit+round(phase*steps)*(unit//steps)
-            key = (tick, min(3, lane))
+            key = (tick, 1 if lane == 2 else min(3, lane))
             if tick < end and (key not in best or strength > best[key][2]):
                 best[key] = at, lane, strength
 
@@ -138,7 +196,7 @@ def align(attacks, clock):
                 if (position in other and bars[bar]["ticks"] == bars[j]["ticks"]
                         and pattern and len(pattern & other)*2 >= len(pattern)):
                     matches += 1
-            if matches < 2:
+            if matches < 2 and not (family == 3 and repeated_hat(tick, unit, best)):
                 continue
         velocity = min(127, round(112*strength**.55))
         if lane == 1 and velocity < 60:

@@ -39,6 +39,23 @@ class Drums(unittest.TestCase):
         for h in hits:
             self.assertLess(abs(h["start"]-h["tick"]/960), .02)
 
+    def test_kick_click_is_not_a_hat_or_snare(self):
+        t = np.arange(RATE//2)/RATE
+        noise = np.random.default_rng(8).normal(size=len(t))
+        kick = np.sin(2*np.pi*(60*t+3*(1-np.exp(-52*t))))*np.exp(-17*t)
+        click = .25*noise*np.exp(-230*t)
+        self.assertEqual([lane for _, lane, _ in detect(np.tile(kick+click, 5))], [0]*5)
+        muted = .2*np.sin(2*np.pi*215*t)*np.exp(-60*t)+.02*noise*np.exp(-200*t)
+        self.assertEqual([lane for _, lane, _ in detect(np.tile(muted, 5))], [2]*5)
+
+    def test_quiet_offbeat_hats_need_repeated_attacks(self):
+        events = [(i*.5, 0, .95) for i in range(4)]
+        events += [(.25, 3, .12), (.75, 3, .09), (1.75, 3, .1)]
+        hits = align(sorted(events), clock(1))
+        self.assertEqual([h["tick"] for h in hits if h["lane"]], [240, 720, 1680])
+        sparse = align(sorted(events[:-1]), clock(1))
+        self.assertFalse(any(h["lane"] for h in sparse))
+
     def test_no_phantom_part(self):
         score = dict(clock=clock(), duration=6)
         for audio in (None, np.zeros(6*RATE), np.ones(20),
