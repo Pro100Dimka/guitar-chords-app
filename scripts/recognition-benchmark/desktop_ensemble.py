@@ -139,5 +139,5 @@ if __name__ == "__main__":
 
         song, folder, target = map(Path, sys.argv[1:4])
         wide = partial(wide_audio, Path(sys.argv[4]), folder) if len(sys.argv) == 5 else None
-        transcribe(song, folder, target, include_vocals=True, decoder=partial(
+        transcribe(song, folder, target, include_vocals=True, hybrid_vocals=True, decoder=partial(
             decode, companions=partial(companion_audio, song, folder), wide=wide))

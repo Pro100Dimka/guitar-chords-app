@@ -1,4 +1,6 @@
 """Monophonic singing melody from the existing mono 16 kHz vocal stem."""
+from concurrent.futures import ThreadPoolExecutor
+import warnings
 import numpy as np
 
 from pulse import PPQ
@@ -228,14 +230,104 @@ def syllable_edges(path, levels):
     return np.r_[0, np.flatnonzero(cuts)+1, len(path)]
 
 
-def notes(audio, clock):
-    levels, scores = evidence(audio)
-    path = melody(levels, scores)
+def boundary_peaks(values, threshold):
+    runs = np.flatnonzero(np.diff(np.r_[False, values > threshold, False]))
+    return [2*(a+int(values[a:b].argmax())) for a, b in runs.reshape(-1, 2)]
+
+
+def refine(path, levels, scores, probabilities):
+    """Use phoneme timing to repair dropouts, retaining measured pitch changes."""
+    activity = np.repeat(probabilities[:, 2], 2)[:len(path)]
+    starts = boundary_peaks(probabilities[:, 0], .25)
+    stops = np.array(boundary_peaks(probabilities[:, 1], .3))
+    reference = max(.002, np.percentile(levels, 95))
+    cuts = []
+    original = path.copy()
+    for start, limit in zip(starts, starts[1:]+[len(path)]):
+        if limit-start < 6:
+            continue
+        releases = stops[(stops >= start+5) & (stops < limit)]
+        end = limit
+        if len(releases):
+            end = min(limit, releases[probabilities[releases//2, 1].argmax()]+2)
+        while end > start and activity[end-1] < .32:
+            end -= 1
+        if end-start < 6 or activity[start:end].mean() < .52:
+            continue
+        segment = path[start:end]
+        evidence = scores[start:end]
+        # Use the core of the vowel rather than a consonant or release glide.
+        weights = (.2+np.hanning(len(segment)))*activity[start:end]
+        support = np.average(evidence, weights=weights, axis=0)
+        votes = np.bincount(segment, weights=weights, minlength=HIGH+1)[LOW:]
+        ranking = support+.25*votes/weights.sum()
+        region = original[max(0, start-45):end+45]
+        nearby_notes = region[region > 0]
+        if not len(nearby_notes):
+            continue
+        distance = np.abs(np.arange(LOW, HIGH+1)-np.median(nearby_notes))
+        key = int((ranking-.04*np.maximum(0, distance-4)).argmax())
+        anchored = (segment == key+LOW).any()
+        plausible = distance[key] <= 7
+        if (anchored or plausible) and support[key] >= .36 and np.mean(levels[start:end]) > .17*reference:
+            # Only bridge weak frames near a verified vowel. Keep distinct
+            # sustained notes, even if sung together on a single syllable.
+            core = (evidence[:, key] > .38) & (levels[start:end] > .12*reference)
+            nearby = np.convolve(core, np.ones(5), mode="same") > 0
+            audible = levels[start:end] > .1*reference
+            segment[(segment == 0) & nearby & audible & (activity[start:end] > .45)] = key+LOW
+        if probabilities[start//2, 0] > .45:
+            cuts.append(start)
+
+    # Don't let a proposed extension add a register jump next to a measured note.
+    filled = (original == 0) & (path != 0)
+    for a, b in np.flatnonzero(np.diff(np.r_[False, filled, False])).reshape(-1, 2):
+        around = original[max(0, a-20):b+20]
+        if np.any((around > 0) & (np.abs(around-path[a]) >= 10)):
+            path[a:b] = 0
+
+    # Reject isolated short bursts with neither singing nor stable periodicity.
+    edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
+    for a, b in zip(edges, edges[1:]):
+        if path[a] and b-a <= 25 and activity[a:b].mean() < .16 and levels[a:b].mean() < .25*reference:
+            if scores[a:b, path[a]-LOW].mean() < .6:
+                path[a:b] = 0
+    edges = set(syllable_edges(path, levels))
+    for start in cuts:
+        if start >= 6 and start+6 <= len(path) and path[start] and all(
+                i not in edges for i in range(start-5, start+6)):
+            edges.add(start)
+    return np.array(sorted(edges))
+
+
+def boundaries(audio):
+    # The desktop ensemble already loads CUDA PyTorch. Keep CPU-only exports
+    # independent of it, including when the optional checkpoint is absent.
+    import torch
+    if not torch.cuda.is_available():
+        return None
+    from vocal_boundaries import WEIGHTS, predict
+    if not WEIGHTS.is_file():
+        return None
+    try:
+        return predict(audio)
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        warnings.warn(f"Using acoustic vocal timing: {error}", RuntimeWarning)
+        return None
+
+
+def notes(audio, clock, *, hybrid=False):
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(boundaries, audio) if hybrid else None
+        levels, scores = evidence(audio)
+        path = melody(levels, scores)
+        probabilities = job.result() if job else None
+    edges = (refine(path, levels, scores, probabilities) if probabilities is not None
+             else syllable_edges(path, levels))
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
     step = PPQ//8
-    edges = syllable_edges(path, levels)
     quantized = np.rint(np.interp(edges*HOP/RATE, seconds, ticks)/step).astype(int)*step
     reference = max(.002, np.percentile(levels, 95))
     result = []
@@ -254,9 +346,9 @@ def notes(audio, clock):
     return result
 
 
-def attach(score, audio):
+def attach(score, audio, *, hybrid=False):
     if audio is None or not score["clock"] or abs(len(audio)-RATE*score["duration"]) > 2:
         return
-    events = notes(audio, score["clock"])
+    events = notes(audio, score["clock"], hybrid=hybrid)
     if events:
         score["vocals"] = events

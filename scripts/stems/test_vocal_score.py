@@ -6,7 +6,7 @@ import numpy as np
 
 from score_midi import midi
 from score_xml import musicxml
-from vocal_score import RATE, attach, melody, syllable_edges
+from vocal_score import RATE, attach, melody, refine, syllable_edges
 
 
 def score():
@@ -112,3 +112,32 @@ class VocalTests(unittest.TestCase):
         levels[30] = .75
         levels[45] = .14
         self.assertEqual(list(syllable_edges(np.full(60, 62), levels)), [0, 15, 45, 60])
+
+    def test_network_rearticulates_and_bridges_supported_pitch(self):
+        path = np.full(100, 60)
+        path[35:46] = 0
+        path[76:] = 64
+        scores = np.zeros((100, 49))
+        scores[:76, 24] = .8
+        scores[76:, 28] = .8
+        predictions = np.zeros((51, 3))
+        predictions[:, 2] = .9
+        predictions[[0, 25], 0] = .8
+        edges = refine(path, np.ones(100), scores, predictions)
+        self.assertEqual(list(edges), [0, 50, 76, 100])
+        self.assertTrue((path[:76] == 60).all())
+        self.assertTrue((path[76:] == 64).all())
+
+    def test_neural_activity_alone_cannot_create_notes(self):
+        path = np.zeros(101, dtype=int)
+        path[:22] = 60
+        scores = np.zeros((101, 49))
+        scores[:22, 24] = .9
+        predictions = np.zeros((51, 3))
+        predictions[:, 2] = 1
+        predictions[[0, 12, 48], 0] = .9
+        refine(path, np.ones(101), scores, predictions)
+        # The measured vowel may extend by the two-frame smoothing radius.
+        # No new syllable is supported at either subsequent onset.
+        self.assertFalse(path[24:].any())
+        self.assertEqual(np.count_nonzero(np.diff(path)), 1)
