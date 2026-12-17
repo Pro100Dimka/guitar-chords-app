@@ -81,13 +81,14 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
         if sample == "cymbal":
             head.set("font-weight", "bold")
     tag(note, "staff", 1)
-    if event is not None:
+    if event is not None and (ties or "string" in event):
         marks = tag(note, "notations")
         for kind in ties:
             tag(marks, "tied", type=kind)
-        tech = tag(marks, "technical")
-        tag(tech, "string", event["string"])
-        tag(tech, "fret", event["fret"])
+        if "string" in event:
+            tech = tag(marks, "technical")
+            tag(tech, "string", event["string"])
+            tag(tech, "fret", event["fret"])
 
 
 def assign_voices(notes):
@@ -123,6 +124,44 @@ def write_voice(measure, bar, events, voice):
                 write_note(measure, at, size, value, voice, event, k > 0)
 
 
+def write_vocals(root, parts, grid, notes):
+    name = f"P{len(parts)+1}"
+    part = tag(parts, "score-part", id=name)
+    tag(part, "part-name", "Вокал")
+    inst = name+"-I1"
+    tag(tag(part, "score-instrument", id=inst), "instrument-name", "Voice Oohs")
+    channel = tag(part, "midi-instrument", id=inst)
+    tag(channel, "midi-channel", 16)
+    tag(channel, "midi-program", 54)
+    body = tag(root, "part", id=name)
+    index = 0
+    for j, bar in enumerate(grid["bars"]):
+        measure = staff_measure(body, j, bar, grid, "G")
+        start = index
+        end = bar["tick"]+bar["ticks"]
+        while index < len(notes) and notes[index]["tick"] < end:
+            index += 1
+        write_voice(measure, bar, notes[start:index], 1)
+        if index and notes[index-1]["tick"]+notes[index-1]["ticks"] > end:
+            index -= 1
+
+
+def staff_measure(body, j, bar, grid, sign):
+    measure = tag(body, "measure", number=str(j+1))
+    if bar["pickup"]:
+        measure.set("implicit", "yes")
+    if not j:
+        attrs = tag(measure, "attributes")
+        tag(attrs, "divisions", PPQ)
+        time = tag(attrs, "time")
+        tag(time, "beats", grid["meter"][0])
+        tag(time, "beat-type", grid["meter"][1])
+        clef = tag(attrs, "clef")
+        tag(clef, "sign", sign)
+        tag(clef, "line", 2)
+    return measure
+
+
 def write_drums(root, parts, grid, hits, gp6):
     from drum_score import KIT
     name = f"P{len(parts)+1}"
@@ -139,18 +178,7 @@ def write_drums(root, parts, grid, hits, gp6):
     body = tag(root, "part", id=name)
     index = 0
     for j, bar in enumerate(grid["bars"]):
-        measure = tag(body, "measure", number=str(j+1))
-        if bar["pickup"]:
-            measure.set("implicit", "yes")
-        if not j:
-            attrs = tag(measure, "attributes")
-            tag(attrs, "divisions", PPQ)
-            time = tag(attrs, "time")
-            tag(time, "beats", grid["meter"][0])
-            tag(time, "beat-type", grid["meter"][1])
-            clef = tag(attrs, "clef")
-            tag(clef, "sign", "percussion")
-            tag(clef, "line", 2)
+        measure = staff_measure(body, j, bar, grid, "percussion")
         cursor = bar["tick"]
         end = cursor+bar["ticks"]
         while index < len(hits) and hits[index]["tick"] < end:
@@ -215,5 +243,7 @@ def musicxml(score, title="FreeTune", *, gp6=True):
                 write_voice(measure, bar, events, voice)
     if score.get("drums"):
         write_drums(root, parts, grid, score["drums"], gp6)
+    if score.get("vocals"):
+        write_vocals(root, parts, grid, score["vocals"])
     ET.indent(root)
     return HEADER+ET.tostring(root, encoding="utf-8")

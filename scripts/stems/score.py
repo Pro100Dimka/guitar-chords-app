@@ -245,7 +245,7 @@ def save(score, target):
         folder.rename(target)
 
 
-def transcribe(song, folder, target, *, decoder=decode_score):
+def transcribe(song, folder, target, *, decoder=decode_score, include_vocals=False):
     import drum_score
     from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
@@ -268,6 +268,9 @@ def transcribe(song, folder, target, *, decoder=decode_score):
         data = decoder(mix, drums, optional("Бас.wav"), guitars,
                        beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
     drum_score.attach(data, drums, folder/"Ударные.wav")
+    if include_vocals:
+        import vocal_score
+        vocal_score.attach(data, optional("Вокал.wav"))
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 
@@ -277,4 +280,4 @@ if __name__ == "__main__":
     parser.add_argument("song", type=Path)
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    transcribe(args.song, args.folder, args.folder/"Партитура")
+    transcribe(args.song, args.folder, args.folder/"Партитура", include_vocals=True)

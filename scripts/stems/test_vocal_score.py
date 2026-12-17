@@ -1,0 +1,66 @@
+"""Synthetic isolated voices, without running the guitar or stem models."""
+import unittest
+from xml.etree import ElementTree as ET
+
+import numpy as np
+
+from score_midi import midi
+from score_xml import musicxml
+from vocal_score import RATE, attach
+
+
+def score():
+    bars = [dict(tick=0, ticks=480, pickup=True, beats=[0., .5], bpm=120),
+            dict(tick=480, ticks=1920, pickup=False, beats=[.5, 1., 1.5, 2., 2.5], bpm=120),
+            dict(tick=2400, ticks=1920, pickup=False, beats=[2.5, 3.25, 4., 4.75, 5.5], bpm=80)]
+    return dict(duration=5.5, ppq=480, tracks=[],
+                clock=dict(bars=bars, meter=[4, 4], pulseTicks=480))
+
+
+def sing(audio, start, end, key, vibrato=0):
+    section = audio[round(start*RATE):round(end*RATE)]
+    t = np.arange(len(section))/RATE
+    hz = 440*2**((key-69+vibrato*np.sin(2*np.pi*5*t))/12)
+    phase = np.cumsum(hz)*2*np.pi/RATE
+    section[:] = .3*np.sin(phase)+.15*np.sin(2*phase)
+
+
+class VocalTests(unittest.TestCase):
+    def setUp(self):
+        self.data = score()
+        self.audio = np.zeros(round(5.5*RATE), dtype="f")
+
+    def test_no_extra_part(self):
+        for audio in (None, self.audio, self.audio[:-500],
+                      np.random.default_rng(7).normal(0, .12, len(self.audio))):
+            attach(self.data, audio)
+            self.assertNotIn("vocals", self.data)
+        self.data["clock"] = None
+        attach(self.data, self.audio)
+        self.assertNotIn("vocals", self.data)
+
+    def test_vibrato_repeated_syllables_and_tempo(self):
+        sing(self.audio, 0, 1., 55, .45)
+        sing(self.audio, 1.5, 2., 55)
+        sing(self.audio, 2., 2.5, 60)
+        sing(self.audio, 3.25, 4.75, 72)
+        attach(self.data, self.audio)
+        self.assertEqual([(n["tick"], n["ticks"], n["midi"]) for n in self.data["vocals"]],
+                         [(0, 960, 55), (1440, 480, 55), (1920, 480, 60), (2880, 960, 72)])
+
+    def test_tied_voice_with_drums(self):
+        self.data["drums"] = [dict(tick=0, ticks=120, lane=0, velocity=80)]
+        sing(self.audio, 0., 4., 69)
+        attach(self.data, self.audio)
+        root = ET.fromstring(musicxml(self.data))
+        drums, voice = root.findall("part")
+        self.assertNotEqual(drums.get("id"), voice.get("id"))
+        self.assertEqual(voice.findtext(".//clef/sign"), "G")
+        self.assertIsNone(voice.find(".//technical"))
+        self.assertEqual([sum(int(n.text) for n in m.findall("note/duration"))
+                          for m in voice.findall("measure")], [480, 1920, 1920])
+        self.assertEqual([e.get("type") for e in voice.findall(".//tie")],
+                         ["start", "stop", "start", "stop"])
+        data = midi(self.data)
+        self.assertEqual(data.count(b"\x9f\x45"), 1)
+        self.assertEqual(data.count(b"\x8f\x45"), 1)
