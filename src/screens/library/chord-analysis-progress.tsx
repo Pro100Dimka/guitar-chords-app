@@ -98,7 +98,7 @@ export function ChordAnalysisProgress({
         : "LocalChordsFindingChords";
 
   const caption =
-    phase === "uploading" || phase === "verifying"
+    phase === "uploading" || phase === "verifying" || phase === "searching"
       ? modalCopy()[phase] + " · Modal"
       : phase === "cloud"
         ? t(status) + " · Modal"

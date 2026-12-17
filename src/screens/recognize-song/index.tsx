@@ -45,6 +45,7 @@ import {
 import initialValues from "../create-song-chords/formik/initial-values";
 import {
   localChordDraft,
+  recognizeCatalogSong,
   recognizeMatchedLocalSong
 } from "../../components/local-song-chords";
 import { analyzeOnlineRecording } from "../../components/song-autofill/online-recording";
@@ -216,11 +217,15 @@ export default function RecognizeSong() {
           if (request === generation.current) setPercent(value);
         });
         try {
-          const local = await recognizeMatchedLocalSong(
+          const cloud = await recognizeCatalogSong(
             result,
             setPhase,
             abort.signal
           );
+          if (request !== generation.current) return;
+          const local =
+            cloud ??
+            (await recognizeMatchedLocalSong(result, setPhase, abort.signal));
           if (request !== generation.current) return;
           const analysisTask =
             local ?? analyzeOnlineRecording(result, setPhase, abort.signal);

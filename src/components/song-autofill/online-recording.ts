@@ -65,15 +65,20 @@ export async function analyzeOnlineRecording(
       signal.aborted
     )
       return null;
-    const analysis = await recognizeLocalSong(onPhase, false, {
-      song: {
-        title: song.title,
-        artist: song.artist,
-        uri: "file://" + path,
-        token: path
+    const analysis = await recognizeLocalSong(
+      onPhase,
+      false,
+      {
+        song: {
+          title: song.title,
+          artist: song.artist,
+          uri: "file://" + path,
+          token: path
+        },
+        signal
       },
-      signal
-    });
+      false
+    );
     if (Math.abs(analysis.duration - track.duration) > 2) return null;
     return { ...analysis, contentSource: track.contentSource };
   } finally {

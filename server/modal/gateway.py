@@ -4,6 +4,7 @@ import base64
 import binascii
 import gzip
 import hashlib
+import json
 import re
 import secrets
 import time
@@ -13,6 +14,7 @@ import modal
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import Response, JSONResponse
 from starlette.requests import ClientDisconnect
+from catalog import identity, recording
 
 MAX_BYTES = 128 * 1024 * 1024
 TOTAL = 7
@@ -47,9 +49,81 @@ async def quota(store, device, reserve=False):
                 raise HTTPException(429)
 
 
-def create_api(worker, store):
+def create_api(worker, store, engine="test"):
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     admission = asyncio.Lock()
+    searching = asyncio.Lock()
+
+    async def cached(digest):
+        hit = await store.get.aio(("score-v1", digest))
+        if hit and hit[0] > time.time():
+            return hit[1]
+
+    def score_response(request, data, cache_status=None):
+        headers = {"Cache-Control": "no-store"}
+        if cache_status:
+            headers["X-Score-Cache"] = cache_status
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+        else:
+            data = gzip.decompress(data)
+        return Response(data, media_type="application/json", headers=headers)
+
+    @api.post("/v1/catalog")
+    async def catalog(request: Request):
+        device = request.headers.get("x-install", "")
+        if not re.fullmatch("[a-f0-9]{32}", device):
+            raise HTTPException(400)
+        length = request.headers.get("content-length", "")
+        if not length.isdigit() or not 1 <= int(length) <= 4096:
+            raise HTTPException(413)
+        try:
+            song, digest = identity(await request.json(), engine)
+        except ValueError:
+            raise HTTPException(400)
+        hit = await cached(digest)
+        if hit:
+            return score_response(request, hit, "hit")
+        if request.headers.get("cache-control") == "only-if-cached":
+            raise HTTPException(504)
+        if searching.locked():
+            raise HTTPException(503)
+        # No network searches under the lock used for cancellation and polling.
+        async with searching:
+            await available(device)
+            meta, audio = await recording(song)
+            # Shazam can add an album or a more precise duration later. Only
+            # share across distinct identities if the actual MP3 is identical.
+            audio_key = ("audio-v1", engine, hashlib.sha256(audio).digest())
+            previous = await store.get.aio(audio_key)
+            if previous:
+                hit = await cached(previous)
+                if hit:
+                    score = json.loads(gzip.decompress(hit))
+                    if abs(score["duration"] - meta["duration"]) <= 2:
+                        return await publish(request, digest, meta, audio_key, score, "audio-hit")
+            async with admission:
+                await available(device)
+                return await submit(request, device, audio, (digest, meta, audio_key))
+
+    async def publish(request, digest, meta, audio_key, score, status):
+        if not score.get("stemScore") or abs(score["duration"] - meta["duration"]) > 2:
+            raise HTTPException(422)
+        score["contentSource"] = meta["contentSource"]
+        data = gzip.compress(json.dumps(score, separators=(",", ":")).encode(), compresslevel=1)
+        if len(data) < 1_000_000:
+            try:
+                await store.put.aio(("score-v1", digest), (time.time() + 7 * 86400, data))
+                await store.put.aio(audio_key, digest)
+            except Exception:
+                pass  # A cache outage must not discard a finished score.
+        return score_response(request, data, status)
+
+    async def available(device):
+        busy = await store.get.aio("busy")
+        if busy and busy[1] > time.time():
+            raise HTTPException(503)
+        await quota(store, device)
     # One CPU container. Keep partial data only in RAM, never in the quota store.
     uploads = {}
 
@@ -137,6 +211,7 @@ def create_api(worker, store):
                 raise HTTPException(404)
             async def release():
                 await store.pop.aio(key, None)
+                await store.pop.aio(("catalog", key[1]), None)
                 if (await store.get.aio("busy") or (None,))[0] == entry[0]:
                     await store.pop.aio("busy", None)
 
@@ -177,19 +252,16 @@ def create_api(worker, store):
             # Keep the compressed score available until acknowledgement or expiry.
             await scores.put.aio(data, partition=result, block=False,
                                  partition_ttl=max(1, int(entry[1] - time.time())))
-            if "gzip" in request.headers.get("accept-encoding", ""):
-                return Response(data, media_type="application/json",
-                                headers={"Cache-Control": "no-store", "Content-Encoding": "gzip"})
-            return Response(gzip.decompress(data), media_type="application/json",
-                            headers={"Cache-Control": "no-store"})
+            catalog_job = await store.get.aio(("catalog", key[1]))
+            if catalog_job:
+                score = json.loads(gzip.decompress(data))
+                return await publish(request, *catalog_job, score, "miss")
+            return score_response(request, data)
 
         device = request.headers.get("x-install", "")
         if not re.fullmatch("[a-f0-9]{32}", device) or request.method == "DELETE":
             raise HTTPException(400)
-        busy = await store.get.aio("busy")
-        if busy and busy[1] > time.time():
-            raise HTTPException(503)
-        await quota(store, device)
+        await available(device)
         if request.method == "GET":
             if "x-size" in request.headers:
                 size = request.headers["x-size"]
@@ -232,6 +304,9 @@ def create_api(worker, store):
                 or audio[4:8] in (b"ftyp", b"moov", b"mdat") or
                 (audio[0] == 255 and audio[1] >= 224)):
             raise HTTPException(415)
+        return await submit(request, device, audio)
+
+    async def submit(request, device, audio, catalog_job=None):
         if await request.is_disconnected():
             raise HTTPException(400)
         await quota(store, device, reserve=True)
@@ -240,11 +315,16 @@ def create_api(worker, store):
         call = await worker.spawn.aio(audio, key[1].hex())
         try:
             entry = (call.object_id, time.time() + JOB_SECONDS)
+            if catalog_job:
+                await store.put.aio(("catalog", key[1]), catalog_job)
             await store.put.aio(key, entry)
             await store.put.aio("busy", (call.object_id, time.time() + BUSY_SECONDS))
         except Exception:
             await call.cancel.aio(terminate_containers=True)
             raise
-        return JSONResponse({"job": token}, status_code=202, headers={"Cache-Control": "no-store"})
+        body = {"job": token}
+        if catalog_job:
+            body["hash"] = catalog_job[0]
+        return JSONResponse(body, status_code=202, headers={"Cache-Control": "no-store"})
 
     return api

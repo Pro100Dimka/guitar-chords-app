@@ -8,7 +8,7 @@ import {
   types
 } from "@react-native-documents/picker";
 import { FileSystem } from "react-native-file-access";
-import { confirmLocalAnalysis } from "./modal-consent";
+import { chooseModal, confirmLocalAnalysis } from "./modal-consent";
 import {
   modalAnalysis,
   waitForAnalysisForeground,
@@ -351,6 +351,30 @@ function withoutOpeningMusicCue(words: LyricWord[]): LyricWord[] {
     : words;
 }
 
+export async function recognizeCatalogSong(
+  identity: RecognizedRecording,
+  onPhase: Parameters<typeof recognizeLocalSong>[0],
+  signal: AbortSignal
+) {
+  if (usePreferences.getState().modalAnalysis === "ask")
+    await chooseModal(signal);
+  if (signal.aborted) throw new Error("Cancelled");
+  if (usePreferences.getState().modalAnalysis !== "cloud") return null;
+  try {
+    return await recognizeLocalSong(onPhase, false, {
+      catalog: identity,
+      signal
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "CatalogUnavailable")
+      throw error;
+    await waitForAnalysisForeground(signal);
+    if (signal.aborted || !(await confirmLocalAnalysis(signal)))
+      throw new Error("Cancelled");
+    return null;
+  }
+}
+
 export async function recognizeMatchedLocalSong(
   identity: RecognizedRecording,
   onPhase: Parameters<typeof recognizeLocalSong>[0],
@@ -363,10 +387,12 @@ export async function recognizeMatchedLocalSong(
   )
     return null;
   try {
-    return await recognizeLocalSong(onPhase, false, {
-      match: identity,
-      signal
-    });
+    return await recognizeLocalSong(
+      onPhase,
+      false,
+      { match: identity, signal },
+      false
+    );
   } catch (error) {
     if (
       signal.aborted ||
@@ -383,7 +409,11 @@ export async function recognizeLocalSong(
     phase: "selecting" | "analyzing" | "transcribing" | CloudPhase
   ) => void,
   uploadAudio = false,
-  input?: ({ song: SelectedSong } | { match: RecognizedRecording }) & {
+  input?: (
+    | { song: SelectedSong }
+    | { match: RecognizedRecording }
+    | { catalog: RecognizedRecording }
+  ) & {
     signal: AbortSignal;
   },
   tryCloud = uploadAudio || !!input,
@@ -394,6 +424,7 @@ export async function recognizeLocalSong(
   if (input?.signal.aborted) throw new Error("Cancelled");
   const job = { cancelled: false, controller: new AbortController() };
   const match = input && "match" in input ? input.match : undefined;
+  const catalog = input && "catalog" in input ? input.catalog : undefined;
   const source =
     !resume && (!input || match) && Platform.OS === "ios"
       ? picker()
@@ -408,11 +439,12 @@ export async function recognizeLocalSong(
   let completed = false;
   const temporaryClips: string[] = [];
   try {
-    if (resume) {
+    const remoteIdentity = resume ?? catalog;
+    if (remoteIdentity) {
       uploadAudio = false;
       selected = {
-        title: resume.title,
-        artist: resume.artist,
+        title: remoteIdentity.title,
+        artist: remoteIdentity.artist,
         uri: "",
         token: ""
       };
@@ -431,7 +463,7 @@ export async function recognizeLocalSong(
     if (
       !selected ||
       typeof selected.token !== "string" ||
-      (!resume &&
+      (!remoteIdentity &&
         (!selected.token ||
           typeof selected.uri !== "string" ||
           (!selected.uri.startsWith("file://") &&
@@ -467,6 +499,7 @@ export async function recognizeLocalSong(
           {
             title: selected!.title,
             artist: selected!.artist,
+            catalog,
             resume,
             deferAck: (ack) => {
               acknowledge = ack;
@@ -477,6 +510,7 @@ export async function recognizeLocalSong(
         if (remote) return remote;
         await waitForAnalysisForeground(job.controller.signal);
         if (job.cancelled) throw new Error("Cancelled");
+        if (catalog) throw new Error("CatalogUnavailable");
         if (resume) throw new Error("AudioAnalysisFailed");
         if (
           usePreferences.getState().modalAnalysis === "cloud" &&
@@ -486,7 +520,7 @@ export async function recognizeLocalSong(
         if (job.cancelled) throw new Error("Cancelled");
         onPhase("analyzing");
       }
-      if (resume) throw new Error("Cancelled");
+      if (resume || catalog) throw new Error("Cancelled");
       return engine.analyzeFile(analysisUri);
     };
     const analysis = analyze().then((nativeResult) => {
@@ -705,6 +739,20 @@ export async function recognizeLocalSong(
     completed = true;
     return {
       ...result,
+      ...(record(raw) &&
+      record(raw.contentSource) &&
+      typeof raw.contentSource.name === "string" &&
+      typeof raw.contentSource.url === "string" &&
+      raw.contentSource.url.startsWith("https://") &&
+      typeof raw.contentSource.credit === "string"
+        ? {
+            contentSource: {
+              name: raw.contentSource.name,
+              url: raw.contentSource.url,
+              credit: raw.contentSource.credit
+            }
+          }
+        : {}),
       tempo:
         record(raw) && raw.stemScore && tablature
           ? tablature.tempo

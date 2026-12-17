@@ -12,7 +12,7 @@ import { toByteArray } from "base64-js";
 
 const endpoint =
   "https://pro100dimka-and--freetune-analysis.us-east.modal.run/v1";
-export type CloudPhase = "uploading" | "verifying" | "cloud";
+export type CloudPhase = "uploading" | "verifying" | "cloud" | "searching";
 const cache = new Map<string, string>();
 let partRequest = 0;
 
@@ -228,6 +228,7 @@ export async function modalAnalysis(
     title: string;
     artist: string;
     resume?: PendingAnalysis;
+    catalog?: { album?: string; duration?: number };
     deferAck: (ack: () => Promise<void>) => void;
   }
 ): Promise<unknown | undefined> {
@@ -240,14 +241,19 @@ export async function modalAnalysis(
   let job: string | undefined;
   let transfer: string | undefined;
   const request = (
-    options: { method?: string; headers: Record<string, string> },
-    ms: number
+    options: {
+      method?: string;
+      headers: Record<string, string>;
+      body?: string;
+    },
+    ms: number,
+    path = ""
   ) => {
     const attempt = new AbortController();
     const abort = () => attempt.abort();
     controller.signal.addEventListener("abort", abort);
     const timer = setTimeout(abort, ms);
-    return fetch(endpoint, {
+    return fetch(endpoint + path, {
       ...options,
       credentials: "omit",
       signal: attempt.signal
@@ -258,6 +264,50 @@ export async function modalAnalysis(
   };
   try {
     let task = context?.resume;
+    if (!task && context?.catalog) {
+      if (usePreferences.getState().modalAnalysis !== "cloud") return;
+      phase("searching");
+      const start = await request(
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Install": installId()
+          },
+          body: JSON.stringify({
+            artist: context.artist,
+            title: context.title,
+            album: context.catalog.album,
+            duration: context.catalog.duration
+          })
+        },
+        55000,
+        "/catalog"
+      );
+      if (start.status === 200) {
+        const cached: unknown = await start.json();
+        return !controller.signal.aborted && validate(cached)
+          ? cached
+          : undefined;
+      }
+      if (start.status !== 202) return;
+      const { job: ticket, hash } = await start.json();
+      if (
+        typeof ticket !== "string" ||
+        !/^[a-f0-9]{64}$/.test(ticket) ||
+        typeof hash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(hash)
+      )
+        return;
+      task = {
+        job: ticket,
+        hash,
+        expires: Date.now() + retention,
+        title: context.title,
+        artist: context.artist,
+        percent: 0
+      };
+    }
     if (!task) {
       const { size } = await FileSystem.stat(uri);
       if (!Number.isFinite(size) || size < 4096 || size > 128 * 1024 * 1024)

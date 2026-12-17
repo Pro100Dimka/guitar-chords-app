@@ -187,7 +187,10 @@ function sameDuration(duration: number, expected?: number) {
   );
 }
 
-async function findAudiusRecording(song: RecognizedSong, signal: AbortSignal) {
+export async function findAudiusRecording(
+  song: RecognizedSong,
+  signal: AbortSignal
+) {
   const base = "https://api.audius.co/v1/tracks/";
   const query = encodeURIComponent(
     song.artist.trim() + " " + song.title.trim()
@@ -255,7 +258,10 @@ function liveSlug(value: string) {
     .replace(/ +/g, "-");
 }
 
-async function findLiveMuzRecording(song: RecognizedSong, signal: AbortSignal) {
+export async function findLiveMuzRecording(
+  song: RecognizedSong,
+  signal: AbortSignal
+) {
   const slug = liveSlug(song.artist) + "-" + liveSlug(song.title);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(slug) || slug.length > 320) return;
   const page = await read(liveOrigin + "/song/" + slug + "/", signal, "text");
@@ -306,7 +312,10 @@ async function findLiveMuzRecording(song: RecognizedSong, signal: AbortSignal) {
 
 const uaOrigin = "https://ua-zvuk.net";
 
-async function findUaZvukRecording(song: RecognizedSong, signal: AbortSignal) {
+export async function findUaZvukRecording(
+  song: RecognizedSong,
+  signal: AbortSignal
+) {
   const slug = liveSlug(song.artist.replace(/[.’']/g, ""));
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 180) return;
   const artistUrl = uaOrigin + "/ukrainian-artists/" + slug + "/";

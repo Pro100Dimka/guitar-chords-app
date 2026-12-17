@@ -27,8 +27,7 @@ def gpu_image(snapshot):
     ).split()]
     sources += ["scripts/recognition-benchmark/" + name + ".py" for name in (
         "desktop_ensemble chord_spectrum consensus_review gaps_onsets gtp_pilot gtp_predict "
-        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion "
-        "weak_attacks joint_strums phrase_hand string_contact"
+        "gtp_expand gtp_frontend gtp_ringing joint_guitar stem_gtp string_sweep strum_detector strum_fusion"
     ).split()]
     sources += [crate + name for name in (
         "Cargo.lock Cargo.toml models/beat-this/small0.nnef.tar models/basic-pitch/nmp.nnef.tar "
@@ -36,6 +35,11 @@ def gpu_image(snapshot):
     ).split()]
     sources += subprocess.check_output(["git", "ls-tree", "-r", "--name-only", revision,
                                         crate + "src"], cwd=ROOT, text=True).splitlines()
+    for name in ("weak_attacks", "joint_strums", "phrase_hand", "string_contact",
+                 "strum_phrases", "return_strokes", "grip_synthesis"):
+        path = f"scripts/recognition-benchmark/{name}.py"
+        if subprocess.check_output(["git", "ls-tree", revision, path], cwd=ROOT):
+            sources.append(path)
     for path in sources:
         target = snapshot / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -143,13 +147,26 @@ def process_song(audio: bytes, progress_key: str = ""):
             report(100)
 
 
-def deploy(snapshot):
+def gateway_image(folder):
+    subprocess.run(["node", str(HERE/"compile-catalog.cjs"), str(folder)], check=True, cwd=ROOT)
+    return (modal.Image.from_registry("node:22-bookworm-slim", add_python="3.13")
+            .run_commands("cd /root && npm install --no-audit --no-fund --ignore-scripts htmlparser2@10.0.0")
+            .pip_install("fastapi[standard]>=0.120,<1", "python-multipart>=0.0.20", "mutagen==1.47.0")
+            .add_local_dir(folder, "/root")
+            .add_local_file(HERE/"catalog.py", "/root/catalog.py")
+            .add_local_file(HERE/"gateway.py", "/root/gateway.py"))
+
+
+def deploy(snapshot, catalog_folder):
     APP.function(image=gpu_image(snapshot), gpu="A100-40GB", cpu=(8, 8),
                           memory=(8192, 8192), max_containers=1, retries=0, timeout=120,
                           scaledown_window=2, block_network=True, serialized=True)(process_song)
-    image = (modal.Image.debian_slim(python_version="3.13")
-             .pip_install("fastapi[standard]>=0.120,<1", "python-multipart>=0.0.20")
-             .add_local_file(HERE/"gateway.py", "/root/gateway.py"))
+    image = gateway_image(catalog_folder)
+    engine = hashlib.sha256((HERE/"runner.py").read_bytes())
+    for source in sorted(snapshot.rglob("*")):
+        if source.is_file():
+            engine.update(source.read_bytes())
+    version = engine.hexdigest()
 
     @APP.function(image=image, cpu=(0.125, 0.5), memory=(512, 1536), max_containers=1,
                   scaledown_window=45, timeout=290, serialized=True)
@@ -159,7 +176,7 @@ def deploy(snapshot):
         from gateway import create_api
         quota = modal.Dict.from_name("freetune-analysis-quota-v1", create_if_missing=True)
         worker = modal.Function.from_name("freetune-analysis", "process_song")
-        return create_api(worker, quota)
+        return create_api(worker, quota, version)
 
     with modal.enable_output():
         APP.deploy()
@@ -167,5 +184,6 @@ def deploy(snapshot):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=ROOT/"build") as folder:
-        deploy(Path(folder))
+    with (tempfile.TemporaryDirectory(dir=ROOT/"build") as folder,
+          tempfile.TemporaryDirectory(dir=ROOT/"build") as catalog_folder):
+        deploy(Path(folder), Path(catalog_folder))

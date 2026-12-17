@@ -248,7 +248,11 @@ beforeEach(() => {
   mockParams = { mode: "mic" };
   AppState.currentState = "active";
   writes = [];
-  usePreferences.setState({ songs: {}, saveError: false });
+  usePreferences.setState({
+    songs: {},
+    saveError: false,
+    modalAnalysis: "device"
+  });
   jest
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected unit-test network request"));

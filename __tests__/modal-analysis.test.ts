@@ -12,6 +12,7 @@ import {
   modalAnalysis
 } from "../src/components/modal-analysis";
 import {
+  recognizeCatalogSong,
   recognizeLocalSong,
   cancelLocalSong
 } from "../src/components/local-song-chords";
@@ -112,6 +113,74 @@ afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
   clearCloudResults();
+});
+
+test.each(["ios", "android"] as const)(
+  "catalog on %s accepts a cached result without sending audio",
+  async (os) => {
+    jest.replaceProperty(Platform, "OS", os);
+    const contentSource = {
+      name: "LiveMuz",
+      url: "https://livemuz.com/song/test/",
+      credit: "Test"
+    };
+    jest
+      .mocked(global.fetch)
+      .mockResolvedValueOnce(
+        response(200, { ...score, contentSource }) as Response
+      );
+    const identity = {
+      artist: "Artist",
+      title: "Track",
+      album: "Album",
+      duration: 180,
+      cover: "private"
+    };
+    const result = await recognizeCatalogSong(
+      identity,
+      jest.fn(),
+      new AbortController().signal
+    );
+    expect(result?.contentSource).toEqual(contentSource);
+    expect(result?.tablature?.notes).toHaveLength(1);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/v1\/catalog$/),
+      expect.objectContaining({
+        body: JSON.stringify({
+          artist: "Artist",
+          title: "Track",
+          album: "Album",
+          duration: 180
+        })
+      })
+    );
+    expect(local).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  }
+);
+
+test("catalog job uses normal cloud progress and acknowledgement", async () => {
+  jest
+    .mocked(global.fetch)
+    .mockResolvedValueOnce(
+      response(202, { job, hash: "b".repeat(64) }) as Response
+    );
+  request.mockReset().mockResolvedValue(response(200, score));
+  const phase = jest.fn();
+  const task = recognizeCatalogSong(
+    { artist: "Artist", title: "Track" },
+    phase,
+    new AbortController().signal
+  );
+  await jest.advanceTimersByTimeAsync(2200);
+  expect((await task)?.segments[0].chord).toBe("Am");
+  expect(phase.mock.calls.flat()).toEqual(["searching", "cloud"]);
+  expect(global.fetch).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ method: "DELETE" })
+  );
+  expect(local).not.toHaveBeenCalled();
 });
 
 test("Android sends binary parts using the platform transport", async () => {

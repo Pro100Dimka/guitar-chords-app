@@ -4,13 +4,14 @@ import { usePreferences } from "./preferences";
 
 const copy = {
   en: {
+    searching: "Finding recording",
     uploading: "Uploading song",
     verifying: "Checking upload",
     title: "Cloud chord analysis",
     summary:
-      "Modal (USA) can analyze full songs for chords and tabs, including songs found by microphone. Groq (USA) can transcribe selected songs.",
+      "Modal (USA) analyzes selected files or looks up songs by artist and title. Groq (USA) can transcribe selected files.",
     details:
-      "Modal (USA) receives the full song and an anonymous installation ID to limit requests, including songs found by microphone. If the service is busy or the daily limit is reached, you can choose to analyze on your device. Change your choice in Settings → Privacy.",
+      "Modal receives the selected audio file or, after microphone identification, the artist, title, album and duration. A random installation ID is used for limits. Catalog results without audio are shared for up to 7 days. You can choose on-device analysis in Settings → Privacy.",
     lyrics:
       "For lyrics, the selected audio goes through Cloudflare to Groq. FreeTune also searches by song title and artist.",
     failed: "Could not analyze the song in the cloud",
@@ -21,13 +22,14 @@ const copy = {
     reset: "Change cloud analysis"
   },
   ru: {
+    searching: "Поиск записи",
     uploading: "Отправка песни",
     verifying: "Проверка файла",
     title: "Облачный анализ аккордов",
     summary:
-      "В Modal (США) отправляются полные песни для аккордов и табов, включая найденные с микрофона. В Groq (США) можно отправить выбранную песню для текста.",
+      "Modal (США) анализирует выбранные файлы или ищет песни по исполнителю и названию. В Groq (США) можно отправить выбранную песню для текста.",
     details:
-      "В Modal (США) передаются полная песня и случайный код установки для учёта лимита. Это касается и песен, найденных с микрофона. Если сервис занят или дневной лимит исчерпан, можно выбрать анализ на телефоне. Изменить выбор можно в Настройках → Конфиденциальность.",
+      "Modal получает выбранный файл, а при распознавании с микрофона — исполнителя, название, альбом и длительность. Для учёта лимита передаётся случайный код установки. Результаты из каталога без аудио доступны другим пользователям до 7 дней. Анализ на телефоне можно выбрать в Настройках → Конфиденциальность.",
     lyrics:
       "Для текста выбранная запись передаётся через Cloudflare в Groq. FreeTune также ищет текст по названию и исполнителю.",
     failed: "Не удалось распознать песню в облаке",
@@ -38,13 +40,14 @@ const copy = {
     reset: "Изменить способ анализа"
   },
   ua: {
+    searching: "Пошук запису",
     uploading: "Надсилання пісні",
     verifying: "Перевірка файлу",
     title: "Хмарний аналіз акордів",
     summary:
-      "До Modal (США) надсилаються повні пісні для акордів і табів, зокрема знайдені через мікрофон. До Groq (США) можна надіслати вибрану пісню для тексту.",
+      "Modal (США) аналізує вибрані файли або шукає пісні за виконавцем і назвою. У Groq (США) можна надіслати вибрану пісню для тексту.",
     details:
-      "У Modal (США) передаються повна пісня та випадковий код встановлення для обліку ліміту. Це стосується й пісень, знайдених через мікрофон. Якщо сервіс зайнятий або денний ліміт вичерпано, можна вибрати аналіз на телефоні. Змінити вибір можна в Налаштуваннях → Конфіденційність.",
+      "Modal отримує вибраний файл, а під час розпізнавання з мікрофона — виконавця, назву, альбом і тривалість. Для обліку ліміту передається випадковий код встановлення. Результати з каталогу без аудіо доступні іншим користувачам до 7 днів. Аналіз на телефоні можна вибрати в Налаштуваннях → Конфіденційність.",
     lyrics:
       "Для тексту вибраний запис передається через Cloudflare до Groq. FreeTune також шукає текст за назвою та виконавцем.",
     failed: "Не вдалося розпізнати пісню в хмарі",

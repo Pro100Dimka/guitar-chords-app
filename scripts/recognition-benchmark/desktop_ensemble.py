@@ -1,5 +1,6 @@
 """Local PC transcription worker. Run via Separate.cmd --ensemble."""
 import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -74,8 +75,13 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     score = decode_score(mix, drums, bass, guitars, beats, heads,
                          stereo_parts=stereo_parts, event_review=review)
     revise(score, dict(guitars=guitars, heads=heads), strums, gaps)
-    return revise_consensus(score, gaps, predictions, strums, candidates,
-                            guitars=guitars, heads=heads, chords=chords)
+    score = revise_consensus(score, gaps, predictions, strums, candidates,
+                             guitars=guitars, heads=heads, chords=chords)
+    if os.environ.get("FREETUNE_GRIP_SYNTHESIS") == "1":
+        from grip_synthesis import review_score
+        print("Проверка аппликатур обратным синтезом", flush=True)
+        return review_score(score, guitars, heads, strums, gaps, chords)
+    return score
 
 
 if __name__ == "__main__":

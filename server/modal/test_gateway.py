@@ -48,6 +48,43 @@ class GatewayTest(unittest.TestCase):
             self.call.cancel.aio.assert_not_awaited()
             self.assertEqual(self.store["busy"][0], "second")
 
+    @patch("gateway.recording", new_callable=AsyncMock)
+    def test_catalog_cache_and_quotas(self, lookup):
+        source = {"name": "LiveMuz", "credit": "Artist", "url": "https://livemuz.com/song/test/"}
+        lookup.return_value = ({"duration": 319, "contentSource": source}, b"ID3" + bytes(4096))
+        song = {"artist": "Lumen", "title": "Гореть", "duration": 319}
+        def search(device, **changes):
+            return self.client.post("/v1/catalog", headers={"X-Install": f"{device:032x}"},
+                                    json={**song, **changes})
+        self.assertEqual(search(1, url="file:///private").status_code, 400)
+        self.assertEqual(self.client.post("/v1/catalog", json=song, headers={
+            "X-Install": "a"*32, "Cache-Control": "only-if-cached"}).status_code, 504)
+        lookup.assert_not_awaited()
+        ticket = search(1)
+        self.assertEqual(ticket.status_code, 202)
+        self.assertEqual(search(2).status_code, 503)
+        auth = {"X-Job": ticket.json()["job"]}
+        with patch("gateway.modal.Queue.from_name") as queue:
+            queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(
+                b'{"duration":319,"stemScore":{"notes":[{}]}}'))
+            queue.return_value.put.aio = AsyncMock()
+            self.assertEqual(self.client.get("/v1", headers=auth).status_code, 202)
+            first = self.client.get("/v1", headers=auth)
+            self.assertEqual(first.json()["contentSource"], source)
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+        other = search(2, album="Studio", duration=319.2)
+        self.assertEqual(other.headers["X-Score-Cache"], "audio-hit")
+        self.assertEqual(other.json(), first.json())
+        self.assertEqual(search(2, album="Studio", duration=319.2).headers["X-Score-Cache"], "hit")
+        self.assertEqual(self.submit(3).status_code, 202)
+        hit = search(2, artist="  LUMEN  ")
+        self.assertEqual(hit.headers["X-Score-Cache"], "hit")
+        self.assertEqual(hit.json(), first.json())
+        self.assertEqual(search(2, album="Live").status_code, 503)
+        self.assertEqual(search(2, duration=310).status_code, 503)
+        self.assertEqual(lookup.await_count, 2)
+        self.assertEqual(self.worker.spawn.aio.await_count, 2)
+
     def test_busy_cancel_and_limits(self):
         for i in range(TOTAL):
             device = i // PER_INSTALL + 1
