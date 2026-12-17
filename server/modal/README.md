@@ -36,6 +36,13 @@
 с Modal SDK (проверено с 1.7.1) и действующей авторизацией MODAL_CONFIG_PATH
 в защищённой .local-signing проекта. Нужны готовые six.onnx и dense.onnx
 с соответствующим хешем из кэша FreeTune-Tabs (~/.cache/freetune-stems).
+Из подкаталога pc-ensemble-v1 берутся только архив GTP с ревизией
+1004eabb386670aa2336d9375019b0b0b502ac7a и три модели guitar-fl.pth,
+guitar-gaps-paper-version-12200_iterations.pth, strum.ckpt. Сборка образа
+проверяет контрольные суммы и запускает каждую модель на тестовом сигнале.
+При обработке используется тот же desktop_ensemble.decode, что в FreeTune-Tabs.cmd.
+Временные WAV удаляются вместе с рабочей папкой. Вместо файлов для ПК
+сервер передаёт один ответ с аккордами и табулатурой всех партий.
 Скрипт берёт исходники анализатора из FREETUNE_ENGINE_REV (по умолчанию HEAD)
 по списку, а файлы сервиса
 из рабочей папки. После изменений анализатора требуется новый деплой.
@@ -44,3 +51,7 @@
 Проверка без GPU с установленными FastAPI и httpx
 
     python -B -m unittest discover -s server/modal -p test_gateway.py
+
+Проверка формата результата в окружении с NumPy
+
+    python -B -m unittest discover -s server/modal -p test_runner.py
