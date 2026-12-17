@@ -166,12 +166,44 @@ function stereoHit(instrument: Instrument) {
   return result;
 }
 
-const hitWaves = new Map<Instrument, string>();
+// Build a score-only ride from the recorded cymbal wash and a short stick
+// strike. Keep the Yamaha metronome kit and its loop mixer unchanged.
+function ridePcm() {
+  const wash = stereoHit("cymbal");
+  const stick = stereoHit("hat");
+  const pcm = new Uint8Array(wash.length * 2);
+  const view = new DataView(pcm.buffer);
+  for (let i = 0; i < wash.length; i += 2) {
+    const t = i / (2 * rate);
+    const phase = 2 * Math.PI * t;
+    const ping =
+      380 *
+      Math.exp(-17 * t) *
+      (Math.sin(phase * 2263) +
+        0.68 * Math.sin(phase * 3491) +
+        0.4 * Math.sin(phase * 5147));
+    const decay = 0.82 * Math.exp(-1.1 * t);
+    const attack = 0.75 * Math.exp(-38 * t);
+    for (let c = i; c < i + 2; c++) {
+      const sample = wash[c] * decay + (stick[c] ?? 0) * attack + ping;
+      view.setInt16(
+        c * 2,
+        Math.max(-32768, Math.min(32767, Math.round(sample))),
+        true
+      );
+    }
+  }
+  return pcm;
+}
 
-export function yamahaHitWave(instrument: Instrument) {
+type ScoreInstrument = Instrument | "ride";
+const hitWaves = new Map<ScoreInstrument, string>();
+
+export function yamahaHitWave(instrument: ScoreInstrument) {
   const cached = hitWaves.get(instrument);
   if (cached) return cached;
-  const pcm = decodeAudioAsset(hits[instrument]);
+  const pcm =
+    instrument === "ride" ? ridePcm() : decodeAudioAsset(hits[instrument]);
   const bytes = new Uint8Array(44 + pcm.length);
   const wav = new DataView(bytes.buffer);
   bytes.set([82, 73, 70, 70], 0); // RIFF

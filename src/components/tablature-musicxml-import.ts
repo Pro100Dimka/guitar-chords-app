@@ -1,7 +1,7 @@
 import { DomUtils, parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
 import { songFieldLimits } from "../@interfaces";
-import { TAB_DRUMS } from "./tablature-drums";
+import { drumPosition, TAB_DRUMS } from "./tablature-drums";
 import {
   normalizeTablature,
   roundTabTick,
@@ -354,7 +354,7 @@ function readPart(
       const lane =
         named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === midi) : named;
       if (lane < 0) return invalid();
-      position = { string: lane, fret: 0 };
+      position = drumPosition(lane);
     } else if (child(tech, "string") || child(tech, "fret")) {
       if (!inRange(string, 1, 6) || !inRange(fret, 0, 24)) return invalid();
       position = { string: 6 - string, fret };

@@ -91,6 +91,7 @@ const scoreDefaults = {
   TabDrumHat: en.TabDrumHat,
   TabDrumOpenHat: en.TabDrumOpenHat,
   TabDrumCymbal: en.TabDrumCymbal,
+  TabDrumRide: en.TabDrumRide,
   TabDrumPosition: en.TabDrumPosition,
   TabMuteTrack: en.TabMuteTrack,
   TabSoloTrack: en.TabSoloTrack,

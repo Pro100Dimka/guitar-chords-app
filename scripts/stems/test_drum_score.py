@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
+from drum_score import cymbal_voices, recover_metal
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -18,6 +19,32 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_gap_needs_both_a_rhythm_and_a_real_attack(self):
+        high = np.zeros(400)
+        bands = np.zeros((5, 800))
+        for step in (120, 160, 240, 480):
+            metal = {480+k*step: {} for k in (-2, -1, 1, 2) if 480+k*step >= 0}
+            recover_metal(metal, clock(2), high, bands)
+            self.assertNotIn(480, metal)
+            high[51] = .4
+            bands[-1, 102] = .02
+            recover_metal(metal, clock(2), high, bands)
+            self.assertEqual(480 in metal, step != 480)
+            high[51] = bands[-1, 102] = 0
+
+    def test_regular_ring_is_distinct_from_single_crash_and_short_hat(self):
+        audio = np.sin(np.arange(3*RATE)*(2*np.pi*3100/RATE))
+        high = np.full(300, .35)
+        metal = {480*i: dict(start=i*.5, lane=4) for i in range(6)}
+        cymbal_voices(metal, high, audio)
+        self.assertEqual([h["lane"] for h in metal.values()], [6]*6)
+        high[:] = 0
+        high[50:74] = .85
+        high[100:104] = .8
+        metal = {480: dict(start=.5, lane=4), 960: dict(start=1., lane=4)}
+        cymbal_voices(metal, high, audio)
+        self.assertEqual([h["lane"] for h in metal.values()], [5, 3])
+
     def test_short_metal_runs_keep_gaps_at_different_tempos(self):
         for bpm in (80, 120, 157):
             grid = clock(1)
@@ -135,10 +162,10 @@ class Drums(unittest.TestCase):
         score["drums"] = align([(0, 0, 1), (0, 3, .8), (.5, 1, .75)], score["clock"])
         doc = ET.fromstring(musicxml(score))
         self.assertEqual([int(e.text) for e in doc.iter("midi-unpitched")],
-                         [36, 38, 38, 42, 46, 49])
+                         [36, 38, 38, 42, 46, 49, 51])
         standard = ET.fromstring(musicxml(score, gp6=False))
         self.assertEqual([int(e.text) for e in standard.iter("midi-unpitched")],
-                         [37, 39, 39, 43, 47, 50])
+                         [37, 39, 39, 43, 47, 50, 52])
         parts = doc.findall("part")
         self.assertEqual(len(parts), 2)
         self.assertEqual(ET.tostring(parts[0]).strip(),

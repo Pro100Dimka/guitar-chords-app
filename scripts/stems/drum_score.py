@@ -4,9 +4,10 @@ import wave
 
 import numpy as np
 
-# Same bottom-to-top lanes as src/components/tablature-drums.ts.
+# Kit IDs match src/components/tablature-drums.ts, independent of staff positions.
 KIT = (("kick", 36, "F4"), ("snare", 38, "C5"), ("snareSoft", 38, "D5"),
-       ("hat", 42, "G5"), ("hatOpen", 46, "A5"), ("cymbal", 49, "B5"))
+       ("hat", 42, "G5"), ("hatOpen", 46, "G5"), ("cymbal", 49, "G5"),
+       ("ride", 51, "F5"))
 RATE = 16000
 HOP = 80
 
@@ -393,7 +394,96 @@ def durations(hits, unit, end):
     return hits
 
 
-def score_hits(attacks, clock, high, bands=None):
+def recover_metal(metal, clock, high, bands):
+    """Review isolated gaps in repeated subdivisions using only cymbal evidence."""
+    times = [t for bar in clock["bars"] for t in bar["beats"][:-1]]
+    times.append(clock["bars"][-1]["beats"][-1])
+    unit = clock["pulseTicks"]
+    ticks = sorted(metal)
+    for a, b in zip(ticks, ticks[1:]):
+        step = (b-a)//2
+        if step not in (120, 160, 240, 360, 480, 720) or b-a != 2*step:
+            continue
+        if a-step not in metal or b+step not in metal:
+            continue
+        tick = a+step
+        pulse, offset = divmod(tick, unit)
+        seconds = times[pulse]+(times[pulse+1]-times[pulse])*offset/unit
+        i = round(seconds*100)
+        if i < 9 or i+8 >= len(high) or 2*i+10 >= bands.shape[1]:
+            continue
+        j = i-3+int(high[i-3:i+5].argmax())
+        rise = high[j]-high[j-6:j-2].mean()
+        top = bands[-1]
+        burst = top[2*i-6:2*i+10].max()
+        if (rise < .09 or high[j] < .15 or burst < .001
+                or burst < 1.35*top[2*i-16:2*i-6].mean()):
+            continue
+        metal[tick] = dict(tick=tick, start=(j-1)/100, lane=3,
+                           velocity=min(78, round(38+85*rise)))
+
+
+def cymbal_voices(metal, high, audio):
+    """Measure each ring up to the next attack, then check its local rhythm."""
+    ticks = sorted(metal)
+    window = np.hanning(1024).astype("f")
+    ringing = {}
+    for idx, tick in enumerate(ticks):
+        hit = metal[tick]
+        at = hit["start"]
+        until = metal[ticks[idx+1]]["start"] if idx+1 < len(ticks) else at+.3
+        i = round(at*100)
+        end = min(round(until*100)-2, i+24, len(high))
+        if end-i < 9:
+            continue
+        peak = high[i:i+6].max()
+        if peak < .09:
+            continue
+        tail = high[i+6:end].mean()
+        floor = high[max(0, i-9):i].mean() if i else 0.
+        if tail < .29*peak and tail < .16:
+            hit["lane"] = 3
+            continue
+        if tail < .13:
+            if tail < .5*peak:
+                hit["lane"] = 3
+            continue
+        # A ride tends to leave stable narrow partials. Average spectra
+        # after the stick transient to reduce kick/snare contamination.
+        data = audio[(i+2)*160:end*160]
+        if len(data) < len(window):
+            continue
+        frames = np.lib.stride_tricks.sliding_window_view(data, len(window))[::320]
+        spectrum = np.abs(np.fft.rfft(frames*window))[:, 120:480].mean(axis=0)
+        prominence = spectrum.max()/max(1e-6, spectrum.mean())
+        ringing[tick] = (prominence, tail)
+        if tail > .43 and tail > 2.4*floor and high[i:end].max() > .6:
+            hit["lane"] = 5
+        elif hit["lane"] == 5 or tail > max(.52*peak, 1.5*floor, .20):
+            hit["lane"] = 4
+    for tick, (prominence, tail) in ringing.items():
+        if tail < .18:
+            continue
+        for step in (120, 160, 240, 360, 480, 720):
+            neighbors = [ringing[tick+k*step] for k in (-2, -1, 1, 2)
+                         if tick+k*step in ringing]
+            if len(neighbors) < 2:
+                continue
+            tones = [p for p, level in neighbors if level >= .18]
+            if len(tones) < 2:
+                continue
+            # Retain a distinct accent, but don't mistake a regular series
+            # of sustained strokes for separate crash accents.
+            if metal[tick]["lane"] == 5 and (tick-step not in ringing
+                    or tail > 1.45*np.median([level for _, level in neighbors])):
+                continue
+            if (prominence >= 3.3 and max(tones) >= 3.3
+                    or sum(p >= 3.3 for p in tones) >= 2 and prominence >= 2.4):
+                metal[tick]["lane"] = 6
+                break
+
+
+def score_hits(attacks, clock, high, bands=None, audio=None):
     original = align(attacks, clock)
     if high is None:
         return original
@@ -408,6 +498,9 @@ def score_hits(attacks, clock, high, bands=None):
         tick = ticks.get(hit["start"], hit["tick"])
         if tick not in metal or hit["velocity"] > metal[tick]["velocity"]:
             metal[tick] = dict(hit, tick=tick)
+    if bands is not None and audio is not None:
+        recover_metal(metal, clock, high, bands)
+        cymbal_voices(metal, high, audio)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]
@@ -419,6 +512,6 @@ def attach(score, audio, stem=None):
         return
     bands = envelopes(audio)
     attacks = detect(audio, bands)
-    hits = score_hits(attacks, score["clock"], upper_band(stem), bands) if attacks else []
+    hits = score_hits(attacks, score["clock"], upper_band(stem), bands, audio) if attacks else []
     if hits:
         score["drums"] = hits

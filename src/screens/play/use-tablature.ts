@@ -13,7 +13,7 @@ import {
   tablatureHasEvents,
   tablatureTrack
 } from "../../components/tablature-tracks";
-import { drumScoreKey } from "../../components/tablature-drums";
+import { drumLane, drumScoreKey } from "../../components/tablature-drums";
 import { prepareScoreDrum } from "../../components/yamaha-groove";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
@@ -210,7 +210,9 @@ export class TablatureTransport {
   }
   private keyFor(note: TabNote) {
     if (isDrumScoreSlot(this.state.tab, note.string))
-      return drumScoreKey(physicalScoreString(note.string));
+      return drumScoreKey(
+        drumLane(physicalScoreString(note.string), note.fret)
+      );
     if (note.string < 6)
       return guitarNoteKey(note, this.state.practiceBpm, this.score.tuning);
     const string = physicalScoreString(note.string);
@@ -981,7 +983,10 @@ export class TablatureTransport {
     immediate = false
   ) {
     if (isDrumScoreSlot(this.state.tab, note.string))
-      return prepareScoreDrum(physicalScoreString(note.string), signal);
+      return prepareScoreDrum(
+        drumLane(physicalScoreString(note.string), note.fret),
+        signal
+      );
     return warmGuitar(
       [(this.score.tuning ?? TAB_TUNING)[note.string] + note.fret],
       440,

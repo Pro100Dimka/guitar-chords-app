@@ -54,24 +54,27 @@ test("GP6 reads raw drum keys without splitting the snare into a hand clap track
     beatsPerBar: 4,
     beatUnit: 4,
     instrument: "drums",
-    notes: Array.from({ length: 6 }, (_, string) => ({
+    notes: Array.from({ length: 7 }, (_, string) => ({
       tick: 12 * string,
       duration: 12,
-      string,
-      fret: 0
+      string: Math.min(5, string),
+      fret: string === 6 ? 1 : 0
     }))
   };
   const keys = (xml: string) =>
     Array.from(xml.matchAll(/<midi-unpitched>(\d+)/g), (m) => Number(m[1]));
   const gp6 = tablatureMusicXml(drums, "Drums", true, true);
-  expect(keys(gp6)).toEqual([36, 38, 38, 42, 46, 49]);
+  expect(keys(gp6)).toEqual([36, 38, 38, 42, 46, 49, 51]);
+  expect(gp6).toContain("<notehead>circle-x</notehead>");
+  expect(gp6).toContain('<notehead font-weight="bold">x</notehead>');
   expect(keys(tablatureMusicXml(drums, "Drums"))).toEqual([
-    37, 39, 39, 43, 47, 50
+    37, 39, 39, 43, 47, 50, 52
   ]);
   const raw = gp6.split("<!--FreeTune")[0];
   expect(
     importMusicXml(raw, "drums.xml").tab.notes.map((n) => n.string)
-  ).toEqual([0, 1, 2, 3, 4, 5]);
+  ).toEqual([0, 1, 2, 3, 4, 5, 5]);
+  expect(importMusicXml(raw, "drums.xml").tab.notes.at(-1)?.fret).toBe(1);
 });
 
 test("edited scores and damaged snapshots fall back to the portable notes", () => {

@@ -56,7 +56,8 @@ def tablature(score):
     if not parts:
         return None
     if score.get('drums'):
-        hits = [dict(string=h['lane'], fret=0, tick=h['tick']*scale,
+        # FreeTune's six-row editor uses the top row for crash and ride.
+        hits = [dict(string=min(h['lane'], 5), fret=int(h['lane'] == 6), tick=h['tick']*scale,
                      duration=h['ticks']*scale, attackSeconds=h['start'],
                      velocity=h['velocity']) for h in score['drums']]
         parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],

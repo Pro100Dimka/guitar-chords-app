@@ -124,7 +124,7 @@ def phrase_bands(notes, tuning, capo, bar_ticks, compact):
     return result
 
 
-def plan(notes, tuning, capo, *, scored=False, hints=None, bands=None):
+def plan(notes, tuning, capo, *, scored=False, hints=None, bands=None, strict=False):
     groups = defaultdict(list)
     locked = set()
     last = {}
@@ -164,6 +164,8 @@ def plan(notes, tuning, capo, *, scored=False, hints=None, bands=None):
             outside = 0.0
             if zone:
                 low_f, high_f, required = zone
+                if strict and any(f and not low_f <= f <= high_f for _, f in choice):
+                    continue
                 for i, (s, f) in zip(ids, choice):
                     if (
                         f

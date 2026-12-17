@@ -50,7 +50,7 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
         tag(note, "chord")
     ties = []
     if drum:
-        instrument, position, velocity = drum
+        instrument, position, velocity, sample = drum
         note.set("dynamics", str(round(velocity*100/90, 2)))
         unpitched = tag(note, "unpitched")
         tag(unpitched, "display-step", position[0])
@@ -76,8 +76,10 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
         mod = tag(note, "time-modification")
         tag(mod, "actual-notes", 3)
         tag(mod, "normal-notes", 2)
-    if drum and position in ("G5", "A5", "B5"):
-        tag(note, "notehead", "x")
+    if drum and position in ("G5", "F5"):
+        head = tag(note, "notehead", "circle-x" if sample == "hatOpen" else "x")
+        if sample == "cymbal":
+            head.set("font-weight", "bold")
     tag(note, "staff", 1)
     if event is not None:
         marks = tag(note, "notations")
@@ -162,7 +164,7 @@ def write_drums(root, parts, grid, hits, gp6):
             _, size, value = next(chunks(tick, limit))
             for k in range(first, index):
                 lane = hits[k]["lane"]
-                drum = ids[lane], KIT[lane][2], hits[k]["velocity"]
+                drum = ids[lane], KIT[lane][2], hits[k]["velocity"], KIT[lane][0]
                 write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
             cursor = tick+size
         for at, size, value in chunks(cursor, end):

@@ -83,10 +83,15 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
         score = review_score(score, guitars, heads, strums, gaps, chords, predictions)
     if score["clock"] and os.environ.get("FREETUNE_POSITION_EDITION") == "1":
         from playing_position import arrange
+        from picking_run import correct_octaves, stabilize
         from score import validate
         bar_ticks = [bar["tick"] for bar in score["clock"]["bars"]]
-        for track in score["tracks"]:
+        for track, events, onset_scores in zip(score["tracks"], predictions, gaps, strict=True):
+            changes = correct_octaves(track, events, onset_scores, score["clock"]["bars"])
+            for t, old, new in changes:
+                print(f"Перебор {t:.2f} с, коррекция октавы MIDI {old} → {new}", flush=True)
             arrange(track, bar_ticks)
+            stabilize(track, bar_ticks)
         validate(score)
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
