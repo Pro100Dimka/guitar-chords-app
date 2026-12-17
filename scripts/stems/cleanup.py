@@ -175,7 +175,43 @@ def local_copy(x, ref, local):
     return x
 
 
-def spectral_copy(x, ref, row, bass=False):
+def delayed_transfer(cross, rp, gp, size, band):
+    """Accept a short delay only when separate peaks agree across time."""
+    modulus = abs(cross)
+    power = np.sqrt(gp*rp+1e-12)
+    magnitude = modulus/(rp+1e-12)
+    likely = ((magnitude > .012) & (magnitude < .38) & (modulus > .93*power)
+              & (rp > .0005*rp.max(1, keepdims=True)))
+    peaks = likely[:, 1:-1] & (rp[:, 1:-1] > rp[:, :-2]) & (rp[:, 1:-1] >= rp[:, 2:])
+    frames = np.flatnonzero(peaks.sum(1) >= 3)
+    if len(frames) < 5:
+        return None
+    # Phase-only correlation prevents one loud frequency from setting
+    # the lag. A different phase per bin could fit unrelated guitar notes.
+    i, j = np.nonzero(peaks[frames])
+    j += 1
+    values = cross[frames[i], j]
+    weights = values/(abs(values)+1e-12)
+    phasors = np.zeros(size//2+1, 'complex64')
+    np.add.at(phasors, j+band.start, weights)
+    corr = np.fft.irfft(phasors)*(.5*size/len(j))
+    lags = np.arange(-64, 65)
+    # Signed correlation also detects inverted residuals from source
+    # subtraction. Require the same polarity and delay across peaks.
+    lag = int(lags[abs(corr[lags]).argmax()])
+    if abs(corr[lag]) < .85 or abs(corr[lag]) < corr[0]+.05:
+        return None
+    rotation = np.exp(-2j*np.pi*lag*np.arange(band.start, band.stop)/size).astype('complex64')
+    if corr[lag] < 0:
+        rotation *= -1
+    aligned = (cross*rotation.conj()).real
+    valid = likely & (aligned > .91*power)
+    agree = peaks & valid[:, 1:-1]
+    valid &= (agree.sum(1) >= 3)[:, None]
+    return valid, rotation, aligned
+
+
+def spectral_copy(x, ref, row, bass=False, vocal=False):
     """Suppress short, frequency-dependent copies confirmed in both channels."""
     # Resolve neighboring low partials without subtracting the entire
     # guitar low end. Keep shorter windows for percussion and vocals.
@@ -222,6 +258,39 @@ def spectral_copy(x, ref, row, bass=False):
         span = peaks.shape[1]-1-peaks.argmax(1)-peaks[:, ::-1].argmax(1)
         rich = peaks.any(1) & (span >= (4 if bass else 6))
         supported &= rich[:, None]
+        if not bass:
+            imaginary = smooth((r.real*g.imag-r.imag*g.real).sum(1))
+            cross = dot+1j*imaginary
+            transfer = delayed_transfer(cross, rp, gp, size, band)
+            if transfer is not None:
+                valid, rotation, aligned = transfer
+                valid &= aligned > dot
+                gain = gain.astype('complex64')
+                gain[valid] = (rotation*aligned/(rp+1e-12))[valid]
+                coherence[valid] = aligned[valid]/np.sqrt(gp[valid]*rp[valid]+1e-12)
+                supported |= valid
+            if vocal:
+                # A moving vocal partial may bleed without its neighbours.
+                # Require the same complex stereo ratio over five frames
+                # while the reference energy changes markedly. Reject
+                # steady shared pitches and low-level spectral sidelobes.
+                modulus = abs(cross)
+                similarity = modulus/np.sqrt(gp*rp+1e-12)
+                match = ((similarity > .94) & (modulus > .012*rp) &
+                         (modulus < .32*rp) & (rp > .005*rp.max(1, keepdims=True)))
+                positions = start+np.arange(count)*hop
+                match[(positions < 2*hop) | (positions+size+2*hop > len(x))] = False
+                frame, freq = np.nonzero(match & ~supported)
+                if len(frame):
+                    levels = np.stack([np.sum(abs(r[frame+i, :, freq])**2, axis=1)
+                                       for i in range(5)])
+                    moving = ((levels.max(0) > 4*levels.min(0)) &
+                              (levels[2] > .15*levels.max(0)))
+                    frame, freq = frame[moving], freq[moving]
+                    gain = gain.astype('complex64', copy=False)
+                    gain[frame, freq] = cross[frame, freq]/(rp[frame, freq]+1e-12)
+                    coherence[frame, freq] = similarity[frame, freq]
+                    supported[frame, freq] = True
         n = np.count_nonzero(supported)
         if not n:
             return 0, ()
@@ -350,7 +419,8 @@ def clean(x, references, mix=None, report=None):
             if label != "Прочие звуки":
                 candidate = local_copy(x, ref, local)
                 row["local_removed"] = candidate is not x
-                x = candidate if candidate is not x else spectral_copy(x, ref, row, bass=label == "Бас")
+                x = candidate if candidate is not x else spectral_copy(
+                    x, ref, row, bass=label == "Бас", vocal=label == "Вокал")
             continue
         y = x - np.float32(gain)*ref
         if abs(_probe_leakage(_probes(y), probes)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):

@@ -24,7 +24,12 @@ import { TextInput } from "../../components/fields/themed-text-input";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { Canvas } from "@shopify/react-native-skia";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { useSharedValue } from "react-native-reanimated";
+import Animated, {
+  useAnimatedStyle,
+  useFrameCallback,
+  useSharedValue,
+  type SharedValue
+} from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
@@ -116,6 +121,55 @@ import {
 type PlayedString = StringAttack & {
   frets: readonly (number | null)[];
 };
+type ChordClock = {
+  measures: PlayedString["frets"][][];
+  firstChord: number;
+  origin: number;
+  beatMs: number;
+  beats: number;
+};
+function chordAt(clock: ChordClock, time: number) {
+  "worklet";
+  const { measures, firstChord, origin, beatMs, beats } = clock;
+  return measurePosition(
+    measures,
+    firstChord,
+    Math.max(0, (time - origin) / beatMs),
+    beats
+  );
+}
+
+function ChordLabel({
+  position,
+  index,
+  part,
+  split,
+  name
+}: {
+  position: SharedValue<{ index: number; part: number }>;
+  index: number;
+  part: number;
+  split: boolean;
+  name: string;
+}) {
+  const ink = useAnimatedStyle(() => {
+    const selected = position.value.index === index;
+    return {
+      color: selected ? palette.gold.ink : palette.finish.highlight,
+      textDecorationLine:
+        selected && split && position.value.part === part ? "underline" : "none"
+    } as const;
+  });
+  return (
+    <Animated.Text
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      style={[styles.chipText, ink]}
+    >
+      {name}
+    </Animated.Text>
+  );
+}
 type PreparedStroke = { key: string; wave: string; voicing: string };
 type StrokeSound = {
   direction: StrokeMotion["direction"];
@@ -525,11 +579,22 @@ export default function PlayGuitar() {
     [activeShape]
   );
   const touchFrets = useSharedValue<readonly (number | null)[]>(frets);
-  const timedFrets = useSharedValue<{
-    current: readonly (number | null)[];
-    next: readonly (number | null)[];
-    changeAt: number;
-  } | null>(null);
+  const timedFrets = useSharedValue<ChordClock | null>(null);
+  const highlight = useSharedValue({ index: selected, part: selectedPart });
+  const highlightClock = useFrameCallback(
+    useCallback(() => {
+      "worklet";
+      const clock = timedFrets.value;
+      if (!clock) return;
+      const next = chordAt(clock, Date.now());
+      if (
+        next.index !== highlight.value.index ||
+        next.part !== highlight.value.part
+      )
+        highlight.value = next;
+    }, [highlight, timedFrets]),
+    false
+  );
   useLayoutEffect(() => {
     touchFrets.value = frets;
   }, [frets, touchFrets]);
@@ -892,6 +957,13 @@ export default function PlayGuitar() {
   }, [active, plucks]);
   const runClick = active && metronome && !tabOwnsAudio;
   const runChords = active && playing && !!progression.length && !tabOwnsAudio;
+  useLayoutEffect(() => {
+    if (!runChords) highlight.value = { index: selected, part: selectedPart };
+  }, [runChords, selected, selectedPart, highlight]);
+  useEffect(() => {
+    highlightClock.setActive(runChords);
+    return () => highlightClock.setActive(false);
+  }, [highlightClock, runChords]);
   const playMeter = `${beats}/${beatUnit}` as const;
   const measureBeatMs = metronomeBeatMs({
     bpm: tempo,
@@ -1000,33 +1072,32 @@ export default function PlayGuitar() {
   useEffect(() => {
     if (!runChords) return;
     const { origin, beatMs, firstChord } = clock.current;
+    // Keep the entire progression on the gesture thread. Even if JS misses
+    // multiple boundaries, each crossing uses the shape at its own timestamp.
+    if (progression.length > 1 || progression[0].length > 1) {
+      const open = [0, 0, 0, 0, 0, 0];
+      timedFrets.value = {
+        measures: progression.map((parts) =>
+          parts.map((name) => shapeForChord(name)?.frets ?? open)
+        ),
+        firstChord,
+        origin: Date.now() - (playClockNow() - origin),
+        beatMs,
+        beats
+      };
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const advance = () => {
       const elapsed = Math.max(0, (playClockNow() - origin) / beatMs);
       const position = measurePosition(progression, firstChord, elapsed, beats);
-      // The worklet already has the next shape. Prioritize incoming string
-      // events over rendering the chord strip and diagram on the downbeat.
-      React.startTransition(() => {
-        setSelected(position.index);
-        setSelectedPart(position.part);
-      });
+      // The chord display and ringing strings share this selection. A deferred
+      // transition can stay pending while the player keeps strumming.
+      setSelected(position.index);
+      setSelectedPart(position.part);
       const parts = progression[position.index].length;
       if (progression.length === 1 && parts === 1) return;
       const next =
         (Math.floor(elapsed / beats) + (position.part + 1) / parts) * beats;
-      // Publish the next shape before the beat. A touch can cross the bar
-      // while React is still rendering the new selection on the JS thread.
-      const following =
-        progression[position.index][position.part + 1] ??
-        progression[(position.index + 1) % progression.length][0];
-      const open = [0, 0, 0, 0, 0, 0];
-      timedFrets.value = {
-        current:
-          shapeForChord(progression[position.index][position.part])?.frets ??
-          open,
-        next: shapeForChord(following)?.frets ?? open,
-        changeAt: Date.now() + (origin + next * beatMs - playClockNow())
-      };
       timer = setTimeout(
         advance,
         Math.max(1, Math.ceil(origin + next * beatMs - playClockNow()))
@@ -1813,7 +1884,8 @@ export default function PlayGuitar() {
       "worklet";
       const timed = timedFrets.value;
       if (!timed) return fallback;
-      return time >= timed.changeAt ? timed.next : timed.current;
+      const { index, part } = chordAt(timed, time);
+      return timed.measures[index][part];
     };
     const publish = (
       hit: PlayedString[],
@@ -1835,12 +1907,11 @@ export default function PlayGuitar() {
       }
       pluckLevels.value = levels;
       plucks.value = counts;
-      const timed = timedFrets.value;
-      const remaining = timed ? timed.changeAt - Date.now() : 0;
-      const upcoming =
-        motion && remaining > 0 && remaining <= brushLeadMs
-          ? timed?.next
+      const target =
+        motion && timedFrets.value
+          ? atAttack(Date.now() + brushLeadMs, hit[0].frets)
           : undefined;
+      const upcoming = target === hit[0].frets ? undefined : target;
       runOnJS(playStrings)(hit, motion, lifted, reversed, upcoming);
     };
     const showBends = (tracked: typeof touches.value) => {
@@ -2483,6 +2554,7 @@ export default function PlayGuitar() {
   const chordCards = progression.map((measure, index) => (
     <ReorderableChord
       key={index}
+      highlight={highlight}
       index={index}
       onStart={beginChordDrag}
       dragX={scrollChords ? dragX : undefined}
@@ -2509,8 +2581,7 @@ export default function PlayGuitar() {
       }}
       style={[
         styles.chip,
-        chordRowWidth !== undefined && { maxWidth: chordRowWidth },
-        selected === index && styles.selected
+        chordRowWidth !== undefined && { maxWidth: chordRowWidth }
       ]}
     >
       <View style={styles.measureParts}>
@@ -2570,20 +2641,13 @@ export default function PlayGuitar() {
               }}
               style={styles.chipSelect}
             >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={[
-                  styles.chipText,
-                  selected === index && styles.selectedInk,
-                  selected === index &&
-                    selectedPart === part &&
-                    measure.length > 1 &&
-                    styles.activePart
-                ]}
-              >
-                {name}
-              </Text>
+              <ChordLabel
+                position={highlight}
+                index={index}
+                part={part}
+                split={measure.length > 1}
+                name={name}
+              />
             </Pressable>
             {
               <Pressable
@@ -2978,6 +3042,14 @@ export default function PlayGuitar() {
                   onPress={() => {
                     if (!tabRecording) tablature.pause();
                     if (playing) {
+                      // A tap can arrive after the UI crossed a boundary but
+                      // before the matching React update has committed.
+                      const timed = timedFrets.value;
+                      if (timed) {
+                        const position = chordAt(timed, Date.now());
+                        setSelected(position.index);
+                        setSelectedPart(position.part);
+                      }
                       linkedMetronome.current = metronome;
                       setMetronome(false);
                     } else setMetronome(linkedMetronome.current);
@@ -3525,7 +3597,6 @@ const styles = StyleSheet.create({
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: palette.playPanel.divider
   },
-  activePart: { textDecorationLine: "underline" },
   chipSelect: {
     alignSelf: "stretch",
     flex: 1,
@@ -3547,7 +3618,6 @@ const styles = StyleSheet.create({
     backgroundColor: palette.playPanel.accent,
     borderColor: palette.playPanel.highlight
   },
-  selectedInk: { color: palette.gold.ink },
   chipText: {
     color: palette.finish.highlight,
     fontSize: 22,

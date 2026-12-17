@@ -94,11 +94,12 @@ export function fitMeasuresToScale(measures: string[][], chords: string[]) {
 
 /** Every card occupies one measure, independently of its number of chords. */
 export function measurePosition(
-  measures: string[][],
+  measures: readonly (readonly unknown[])[],
   start: number,
   beat: number,
   beats: number
 ) {
+  "worklet";
   const index = (start + Math.floor(beat / beats)) % measures.length;
   const part = Math.min(
     measures[index].length - 1,

@@ -7,10 +7,12 @@ import Animated, {
   type SharedValue
 } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
+import palette from "../../theme/palette";
 
 /** The native pan waits for a hold, leaving ordinary taps and scrolling alone. */
 export default function ReorderableChord({
   index,
+  highlight,
   style,
   children,
   onLayout,
@@ -21,6 +23,7 @@ export default function ReorderableChord({
   scrollDelta
 }: {
   index: number;
+  highlight?: SharedValue<{ index: number; part: number }>;
   style: StyleProp<ViewStyle>;
   children: React.ReactNode;
   onLayout: (event: LayoutChangeEvent) => void;
@@ -69,6 +72,10 @@ export default function ReorderableChord({
     [index, onStart, dragX, onDrop, onFinish, active, origin, translation]
   );
   const animated = useAnimatedStyle(() => ({
+    backgroundColor:
+      highlight?.value.index === index
+        ? palette.playPanel.accent
+        : palette.colors.blackOpacity,
     zIndex: active.value ? 10 : 0,
     elevation: active.value ? 8 : 0,
     transform: [

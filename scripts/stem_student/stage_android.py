@@ -46,7 +46,7 @@ def stage(checkpoint, original, dest):
     meta = json.loads((checkpoint/'manifest.json').read_text())
     if hashlib.sha256((original/'htdemucs.onnx').read_bytes()).hexdigest() != meta['teacher']:
         raise ValueError('Unexpected comparison model')
-    if meta['architecture'] not in ('ContextNet', 'StereoNet', 'SpatialNet', 'VocalNet'):
+    if meta['architecture'] not in ('ContextNet', 'StereoNet', 'SpatialNet', 'VocalNet', 'SparseRoFormer'):
         raise ValueError('Expected a streaming student checkpoint')
     dest.mkdir(parents=True, exist_ok=False)
     assets, python = dest/'assets', dest/'python'

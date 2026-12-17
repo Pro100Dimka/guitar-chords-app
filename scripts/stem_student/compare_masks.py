@@ -6,6 +6,7 @@ from pathlib import Path
 import torch
 
 from model import ContextNet, MaskNet, SpatialNet, StereoNet, VocalNet
+from sc_roformer import SparseRoFormer
 from train import dataset
 
 
@@ -15,7 +16,7 @@ def evaluate(checkpoint, root):
     info = json.loads((root/'manifest.json').read_text())
     if info['pcm'] in meta['training'] or info['teacher'] != meta['teacher']:
         raise ValueError('Expected independent recording and same teacher')
-    net = {'MaskNet': MaskNet, 'ContextNet': ContextNet,
+    net = {'MaskNet': MaskNet, 'ContextNet': ContextNet, 'SparseRoFormer': SparseRoFormer,
            'StereoNet': StereoNet, 'SpatialNet': SpatialNet,
            'VocalNet': VocalNet}[meta.get('architecture', 'MaskNet')]()
     net.load_state_dict(torch.load(checkpoint/'student.pt', weights_only=True, map_location='cpu'))
@@ -27,7 +28,7 @@ def evaluate(checkpoint, root):
         left, end = max(0, start-48), min(start+256, len(x))
         inputs = torch.from_numpy(x[left:end+48]).float().permute(2, 0, 1)[None]
         output = net(inputs)
-        if isinstance(net, StereoNet):
+        if isinstance(output, tuple):
             balance = inputs[:, 4:8].clamp(-1., 1.)
             channel_weight = torch.stack((1+balance, 1-balance), 1)*.5
             masks = (net.shares(*output)*channel_weight[:, None]).sum(2)

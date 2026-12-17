@@ -3,7 +3,222 @@ from collections import Counter
 
 import numpy as np
 
-from fretboard import PICK_WINDOW, RATE, fits_sustain, partials, release
+from fretboard import PICK_WINDOW, RATE, fits_sustain, group, partials, release
+
+
+def cross_partials(guitars, tracks):
+    """Detect a split harmonic series, never reject a fixed octave duet."""
+    if len(tracks) < 2:
+        return
+    rejected = set()
+    for x, track in zip(guitars, tracks):
+        notes = track["notes"]
+        for y, other in zip(guitars, tracks):
+            if other is track:
+                continue
+            lows = other["notes"]
+            links = []
+            cursor = 0
+            for i, high in enumerate(notes):
+                t = high["start"]
+                while cursor < len(lows) and lows[cursor]["start"] < t-.035:
+                    cursor += 1
+                for j in range(cursor, len(lows)):
+                    low = lows[j]
+                    if low["start"] > t+.035:
+                        break
+                    interval = high["midi"]-low["midi"]
+                    if interval in (12, 19, 24, 28, 31):
+                        links.append((i, interval, low))
+            for k, (i, interval, low) in enumerate(links):
+                high = notes[i]
+                t = high["start"]
+                # Require multiple different partials following the other
+                # guitar. A single interval or one coincidence is ambiguous.
+                near = [(idx, gap) for idx,gap,_ in links[max(0,k-12):k+13]
+                        if abs(notes[idx]["start"]-t) < 2.]
+                if len({idx for idx,_ in near}) < 3 or len({gap for _,gap in near}) < 2:
+                    continue
+                if interval == 12 and not any(
+                        l is low and gap != 12 for _,gap,l in links[max(0,k-6):k+7]):
+                    continue
+                if high.get("phaseReset") or high["end"] > low["end"]+.12:
+                    continue
+                upper = partials(x, high["midi"], t)
+                lower = partials(y, low["midi"], low["start"])
+                if (upper[0] > 0 and upper[1:].max() < .25*upper[0]
+                        and lower[0] > .25*upper[0]):
+                    rejected.add(id(high))
+    for track in tracks:
+        track["notes"] = [n for n in track["notes"] if id(n) not in rejected]
+
+
+def attack_profile(audio, start):
+    """Normalized spectral increase, independent of the absolute recording level."""
+    k = round(start*RATE)
+    if k < 1600 or k+1600 > len(audio):
+        return np.zeros(240)
+    before, after = abs(np.fft.rfft(audio[k-1600:k+1600].reshape(2, -1)*PICK_WINDOW))
+    change = np.maximum(0, after[:240]-before[:240])
+    return change/max(1e-8, np.linalg.norm(change))
+
+
+def pattern_pick(audio, attacks, i, step, profiles):
+    """Resolve competing ridges within an otherwise regular picking run."""
+    batch = attacks[i]
+    t = batch[0]["start"]
+    if batch[-1]["start"]-t > .04:
+        return batch
+    # Find individual strokes in the local figure, including missed beats.
+    slots = {}
+    for g in attacks[max(0,i-10):i+11]:
+        offset = (g[0]["start"]-t)/step
+        if abs(offset-round(offset)) < .28:
+            slots[round(offset)] = {n["midi"] for n in g}
+    def similarity(n):
+        exemplars = [j for j in range(max(0,i-48), min(len(attacks),i+49))
+                     if len(attacks[j]) == 1 and attacks[j][0]["midi"] == n["midi"]]
+        if not exemplars:
+            return 0.
+        return max(float(profiles(i) @ profiles(j)) for j in exemplars)
+
+    matches = {n["midi"]: similarity(n) for n in batch}
+
+    def evidence(n):
+        m = n["midi"]
+        # A neighboring pluck of this same pitch can leak through the
+        # detector's onset window. Compare the phase of the repeating figure.
+        repeats = max(sum(slots.get(k*period) == {m} for k in (-2,-1,1,2))
+                      for period in range(2,6))
+        adjacent = sum(m in slots.get(k, ()) for k in (-1,1))
+        return (n["strength"]+.35*n.get("rise", 0.)+.045*repeats-.08*adjacent
+                +.5*matches[m])
+    first = max(batch, key=evidence)
+    energy = partials(audio, first["midi"], first["start"]).sum()
+    if energy <= 0:
+        return batch
+    kept = []
+    for n in batch:
+        if n is first or n.get("phaseReset") or n.get("partialAttack"):
+            kept.append(n)
+            continue
+        m = n["midi"]
+        shared = sum(first["midi"] in g and m in g for k,g in slots.items() if k)
+        if (shared >= 2 or evidence(first)-evidence(n) < .10
+                or matches[m] > .7 or matches[m] > matches[first["midi"]]+.1):
+            kept.append(n)
+            continue
+        growth = partials(audio, m, n["start"])
+        harmonics = 2**((m-first["midi"])/12)*np.arange(1,6)
+        independent = abs(harmonics-np.maximum(1,np.rint(harmonics))) > .08
+        support = growth[independent].sum()
+        if (support >= .65*energy or n.get("rise", 0.) >= .4 or
+                (n["onset"] >= .8 and support >= .3*energy) or
+                (not independent.any() and growth[1:].max() >= .2*growth[0])):
+            kept.append(n)
+    return kept
+
+
+def reject_transients(audio, attacks):
+    """Check weak short ridges against local spacing and tonal growth."""
+    kept = []
+    for i, batch in enumerate(attacks):
+        near = attacks[max(0,i-4):i+5]
+        for n in batch:
+            if any(n.get(k) for k in ("phaseReset", "partialAttack", "gripRepeat", "innerOctave")):
+                kept.append(n)
+                continue
+            duration = n["end"]-n["start"]
+            if (duration < .1 and n["strength"] < .7 and len(near) >= 5
+                    and not any(e["midi"] == n["midi"] and 0 < e["start"]-n["start"] < .15
+                                for g in near for e in g)):
+                step = np.median(np.diff([g[0]["start"] for g in near]))
+                pos = round(n["start"]*RATE)
+                if duration < .55*step and 1600 <= pos <= len(audio)-1600:
+                    growth = partials(audio, n["midi"], n["start"])
+                    peak = abs(np.fft.rfft(audio[pos:pos+1600]*PICK_WINDOW)).max()
+                    if peak > 0 and growth[0] < .2*peak and growth.sum() < .45*peak:
+                        continue
+            kept.append(n)
+    return kept
+
+
+def review_picked_pairs(audio, notes, frames=None):
+    """Check isolated double detections against the surrounding picking pattern."""
+    attacks = group(notes, .075)
+    kept, extra = [], []
+    cache = {}
+
+    def profiles(i):
+        if i not in cache:
+            cache[i] = attack_profile(audio, attacks[i][0]["start"])
+        return cache[i]
+
+    for i, pair in enumerate(attacks):
+        if (frames is not None and 4 <= i < len(attacks)-5 and
+                attacks[i+1][0]["start"]-pair[0]["start"] > .2):
+            neighbors = attacks[i-4:i+6]
+            gaps = np.diff([g[0]["start"] for g in neighbors])
+            step = np.median(gaps)
+            if (.1 < step < .5 and abs(gaps[4]-2*step) < .25*step
+                    and sum(len(g) == 1 for g in neighbors) >= 7
+                    and np.count_nonzero(abs(gaps-step) < .22*step) >= 7):
+                center = pair[0]["start"]+.5*gaps[4]
+                left, right = np.searchsorted(frames[:,0], [center-.25*step, center+.25*step])
+                refs = [g[0] for g in attacks[max(i-12,0):i+14] if len(g)==1]
+                choices = []
+                for pitch,count in Counter(n["midi"] for n in refs).items():
+                    if count < 2:
+                        continue
+                    same = [n for n in refs if n["midi"] == pitch]
+                    e = supported_pick(audio, frames, pitch, left, right, same)
+                    if e is not None and fits_sustain(e, notes, extra):
+                        choices.append(e)
+                if len(choices) == 1:
+                    extra.append(choices[0])
+        if len(pair) == 1 or len(pair) > 3:
+            kept.extend(pair)
+            continue
+        near = attacks[max(0, i-5):i+6]
+        singles = Counter(g[0]["midi"] for g in near if len(g) == 1)
+        if len(near) >= 7 and sum(singles.values()) >= .5*len(near):
+            gaps = np.diff([g[0]["start"] for g in near])
+            step = np.median(gaps)
+            if .1 < step < .5 and np.mean(abs(gaps-step) < .25*step) >= .75:
+                pair = pattern_pick(audio, attacks, i, step, profiles)
+        if len(pair) != 2 or pair[1]["start"]-pair[0]["start"] > .025:
+            kept.extend(pair)
+            continue
+        if len(near) < 7 or sum(singles.values()) < .65*len(near):
+            kept.extend(pair)
+            continue
+        gaps = np.diff([g[0]["start"] for g in near])
+        step = np.median(gaps)
+        if not .1 < step < .5 or np.mean(abs(gaps-step) < .25*step) < .65:
+            kept.extend(pair)
+            continue
+        # A real second string can be quiet. Do not use its absolute volume
+        # or an octave interval alone as grounds for deleting it.
+        a, b = sorted(pair, key=lambda n: -singles[n["midi"]])
+        if (not singles[a["midi"]] or singles[b["midi"]] or b.get("phaseReset")
+                or b.get("recovered") or b.get("gripRepeat") or b.get("partialAttack")):
+            kept.extend(pair)
+            continue
+        growth = partials(audio, b["midi"], b["start"])
+        primary = partials(audio, a["midi"], a["start"])
+        multiple = {12: 2, 19: 3, 24: 4, 28: 5}.get(b["midi"]-a["midi"])
+        if (multiple and growth[0] > 0 and growth[1:].max() < .2*growth[0]
+                and primary[multiple-1] >= .75*growth[0]
+                and b["end"] <= a["end"]+step):
+            kept.append(a)
+        elif (b["strength"] < a["strength"]-.1 and b["end"]-b["start"] < .5*step
+              and growth.sum() < .08*primary.sum() and growth[0] < .02*primary.sum()
+              and b["rise"] < .25):
+            kept.append(a)
+        else:
+            kept.extend(pair)
+    result = sorted(kept+extra, key=lambda n: n["start"]) if extra else kept
+    return reject_transients(audio, group(result, .075))
 
 
 def neighbors(features):

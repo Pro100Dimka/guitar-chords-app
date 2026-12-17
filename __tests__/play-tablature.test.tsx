@@ -108,7 +108,15 @@ jest.mock("@shopify/react-native-skia", () => ({
   Canvas: require("react-native").View
 }));
 jest.mock("../src/screens/tuner/strings", () => () => null);
+let mockChordFrame: () => void;
 jest.mock("react-native-reanimated", () => ({
+  __esModule: true,
+  default: { Text: require("react-native").Text, createAnimatedComponent: (component: any) => component },
+  useAnimatedStyle: (fn: any) => fn(),
+  useFrameCallback: (fn: () => void) => {
+    mockChordFrame = fn;
+    return require("react").useRef({ setActive: jest.fn() }).current;
+  },
   useSharedValue: (value: unknown) => require("react").useRef({ value }).current
 }));
 jest.mock("react-native-worklets", () => ({
@@ -515,6 +523,48 @@ test("auto chords wake once per change and keep phase after a delayed timer", as
   } finally {
     positions.mockRestore();
     shapes.mockRestore();
+  }
+});
+
+test.each([73, 123, 157, 201])("the strip and strings follow the same clock with JS timers stalled at %i BPM", async (bpm) => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  const wheel = screen!.root.findAllByProps({ testID: "play-tempo-wheel" })
+    .find((node) => typeof node.props.onChange === "function")!;
+  const initialSettings = usePreferences.getState().metronome;
+  await act(async () => wheel.props.onChange(bpm));
+  const auto = screen!.root.findAll((node) =>
+    node.props.accessibilityLabel === "AutoChords" && typeof node.props.onPress === "function"
+  )[0];
+  await act(async () => auto.props.onPress());
+  const start = Date.now();
+  const now = jest.spyOn(Date, "now");
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  try {
+    for (const [bar, pitch] of [[2, 50], [3, 52], [8, 52], [9, 52]] as const) {
+      now.mockReturnValue(start + Math.ceil((bar + 0.1) * 240000 / bpm));
+      mockChordFrame();
+      expect(screen!.root.findAllByType(ReorderableChord)[0].props.highlight.value)
+        .toEqual({ index: bar % 4, part: 0 });
+      attacks.mockClear();
+      await act(async () => {
+        mockDown(stringEvent(0.5), manager);
+        mockMove(stringEvent(2.35), manager);
+        mockUp(stringEvent(2.35), manager);
+      });
+      expect(attacks.mock.calls.map(([key]) => key)).toContain(`440:${pitch}:string2`);
+    }
+    const pause = screen!.root.findAll((node) =>
+      node.props.accessibilityLabel === "Pause" && typeof node.props.onPress === "function"
+    )[0];
+    await act(async () => pause.props.onPress());
+    const chord = screen!.root.findAll((node) =>
+      node.props.accessibilityLabel === "C" && typeof node.props.onPress === "function"
+    )[0];
+    expect(chord.props.accessibilityState.selected).toBe(true);
+  } finally {
+    now.mockRestore();
+    await act(async () => { usePreferences.setState({ metronome: initialSettings }); });
   }
 });
 

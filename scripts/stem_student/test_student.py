@@ -9,6 +9,26 @@ from examples import FRAMES, N, features, spectrum, windows
 
 
 class StudentTests(unittest.TestCase):
+    def test_sparse_rotary_six_sources(self):
+        import torch
+        from sc_roformer import SparseRoFormer
+        from train import stereo_loss
+        net = SparseRoFormer()
+        x = torch.randn(2, 16, 12, 256)
+        logits, pan = net(x)
+        shares = net.shares(logits, pan)
+        self.assertEqual(shares.shape, (2, 6, 2, 4, 12, 256))
+        self.assertTrue((shares >= 0).all())
+        torch.testing.assert_close(shares.sum(1), torch.ones_like(pan))
+        loss = stereo_loss((logits, pan), torch.rand_like(logits), torch.rand_like(pan), x)
+        loss.backward()
+        for param in net.parameters():
+            self.assertTrue(torch.isfinite(param.grad).all())
+        with torch.no_grad():
+            self.assertEqual(net(x[:, :, :7])[0].size(3), 7)
+            full = net.eval()(torch.zeros(1, 16, FRAMES, 256))
+            self.assertTrue(torch.isfinite(net.shares(*full)).all())
+
     def test_simultaneous_voice_and_guitar_have_separate_coefficients(self):
         from bleed import metrics
         reference = np.random.default_rng(48).normal(0, .05, (128053, 2, 2)).astype('f')
