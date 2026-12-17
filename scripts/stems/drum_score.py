@@ -70,8 +70,9 @@ def metal_hit(top, i, strength, k, s, n, h, ring):
     return 3, strength
 
 
-def detect(audio):
-    bands = envelopes(audio)
+def detect(audio, bands=None):
+    if bands is None:
+        bands = envelopes(audio)
     level = np.sqrt((bands*bands).sum(axis=0))
     if np.percentile(level, 20) >= .6*level.max():
         return []
@@ -158,7 +159,76 @@ def upper_band(path):
     return level/ref if ref > .04 else None
 
 
-def review_cymbals(attacks, high):
+def quiet_hats(bands, high):
+    """Filtered sections can have closed hats entirely below 8 kHz."""
+    low, body, mid, noise, top = bands
+    for i, strength in peaks(top, 14):
+        j = i//2
+        if j+6 >= len(high) or high[max(0, j-6):j+6].max() > .07:
+            continue
+        a = slice(max(0, i-5), i+6)
+        h = top[i]
+        if (strength < .085 or h < max(.001, .7*noise[a].max(), .10*low[a].max())
+                or mid[a].max() > .75*h or body[a].max() > low[a].max()+h):
+            continue
+        if top[i+8:i+15].mean() > .52*h:
+            continue
+        yield max(0., (i-2)*HOP/RATE), 3, min(.45, .16+.55*strength)
+
+
+def metal_runs(high, bands, clock):
+    """Recover subdued attacks inside a run, checking both sides of each hit."""
+    times = np.array([t for b in clock["bars"] for t in b["beats"][:-1]]
+                     + [clock["bars"][-1]["beats"][-1]])
+    pulse = clock["pulseTicks"]
+    step = 120
+    grid = np.rint(100*np.interp(np.arange(0, (len(times)-1)*pulse, step)/pulse,
+                                  np.arange(len(times)), times)).astype(int)
+    events = {}
+    for j, strength in peaks(high, 8, .27):
+        if j < 7 or j+8 >= len(high) or high[j] < .18 or strength < .17:
+            continue
+        before = high[j-6:j-2].mean()
+        after = high[j+4:j+8].mean()
+        # A filtered closed hat has a clear start and stop in both bands.
+        # A continuing splash between hits shouldn't generate extra notes.
+        if (before > .45*high[j] or after > .73*high[j] or 2*j+5 > bands.shape[1] or
+                bands[-1, 2*j-5:2*j+5].max() < .001):
+            continue
+        index = int(grid.searchsorted(j))
+        if index and (index == len(grid) or j-grid[index-1] < grid[index]-j):
+            index -= 1
+        if abs(j-grid[index]) <= 4:
+            events[index] = (j, strength)
+    for index, (j, strength) in events.items():
+        if sum(index+k in events for k in (-4, -3, -2, -1, 1, 2, 3, 4)) >= 2:
+            yield j/100, 3, min(.55, .13+strength*.35)
+
+
+def swelling_run(drums, high):
+    """Find regular swells whose peaks lag the stick by many frames."""
+    for a, b, c in zip(drums, drums[1:], drums[2:]):
+        interval = b-a
+        if not .15 <= interval <= .55 or abs(c-b-interval) > .12*interval:
+            continue
+        # Compare the local trough with the body of each stroke. Suppress
+        # the entire inference if a single beat lacks acoustic support.
+        run = []
+        for at in (a, b, c):
+            i = round(at*100)
+            end = i+round(interval*70)
+            if i < 2 or end > len(high):
+                break
+            low = high[i-2:i+5].min()
+            body = high[i+6:end].mean()
+            if body < max(.24, 1.55*low) or body-low < .12:
+                break
+            run.append((float(at), 4, min(.65, body*.8)))
+        if len(run) == 3:
+            yield from run
+
+
+def review_cymbals(attacks, high, bands=None, clock=None):
     """Look for fresh metal over the previous wash, including masked strokes."""
     if high is None:
         return attacks
@@ -168,7 +238,10 @@ def review_cymbals(attacks, high):
     def nearest_drum(at):
         j = int(drums.searchsorted(at))
         return min(drums[max(0, j-1):j+1], key=lambda t: abs(t-at), default=-1.)
-    candidates = []
+    candidates = list(quiet_hats(bands, high)) if bands is not None else []
+    if bands is not None and clock:
+        candidates.extend(metal_runs(high, bands, clock))
+        candidates.extend(swelling_run(drums, high))
     for at, lane, strength in attacks:
         if lane < 3:
             continue
@@ -183,11 +256,11 @@ def review_cymbals(attacks, high):
         candidates.append((at, lane, strength))
     # A broad crash may swell for several frames after the stick strikes.
     # Keep its onset anchored to the nearby drum, not to the loudest frame.
-    for i, strength in peaks(high, 13, .38):
+    for i, strength in peaks(high, 9, .38):
         if i+8 >= len(high) or high[i] < .19 or strength < .32:
             continue
         onset = i
-        while onset > max(0, i-6) and high[onset-1] >= .8*high[i]:
+        while onset > max(0, i-8) and high[onset-1] >= .55*high[i]:
             onset -= 1
         at = onset/100
         nearest = nearest_drum(at)
@@ -195,19 +268,42 @@ def review_cymbals(attacks, high):
         base = prior.mean() if len(prior) else 0.
         if -.015 <= at-nearest <= .085:
             at = float(nearest)
-        elif base > .12 or strength < .55:
+        elif base > .12 or strength < .47:
             continue
         if high[i]-base < .16:
             continue
         tail = high[i+4:i+11].mean()
-        if tail < .15*high[i]:
+        # A closed hat can be over in 40 ms. Look for a distinct short
+        # burst above the preceding noise floor before rejecting it.
+        short = high[max(0, i-1):i+3].mean()
+        if tail < .15*high[i] and (short < .23 or base > .12):
             continue
         voice = 4 if tail > .37*high[i] else 3
         if tail > .5 and base < .12 and high[i+10:i+22].size and high[i+10:i+22].mean() > .35:
             voice = 5
         candidates.append((at, voice, min(.75, .55*strength)))
+    # Detect sustained swells separately from the sharp stick transients.
+    # A single swell can peak long after the actual stroke.
+    smooth = np.convolve(high, np.ones(6)/6, mode="same")
+    for i, strength in peaks(smooth, 16, .4):
+        if i < 8 or i+10 >= len(high) or smooth[i]-smooth[i-8] < .27:
+            continue
+        if smooth[i+4] < .45*smooth[i]:
+            continue
+        onset = i
+        while onset > i-8 and smooth[onset-1] > smooth[i-8]+.2*(smooth[i]-smooth[i-8]):
+            onset -= 1
+        at = onset/100
+        nearest = nearest_drum(at)
+        if -.025 <= at-nearest <= .065:
+            at = float(nearest)
+        candidates.append((at, 4, min(.58, strength*.42)))
     occupied = np.zeros(len(high)+1, bool)
     for at, lane, strength in sorted(candidates, key=lambda item: -item[2]):
+        # Different spectral bands of one stroke should use the same tick.
+        near = nearest_drum(at)
+        if -.018 <= at-near <= .045:
+            at = float(near)
         i = round(at*100)
         if not occupied[i]:
             reviewed.append((at, lane, strength))
@@ -297,7 +393,7 @@ def durations(hits, unit, end):
     return hits
 
 
-def score_hits(attacks, clock, high):
+def score_hits(attacks, clock, high, bands=None):
     original = align(attacks, clock)
     if high is None:
         return original
@@ -306,7 +402,7 @@ def score_hits(attacks, clock, high):
     hits = [hit for hit in original if hit["lane"] < 3]
     ticks = {hit["start"]: hit["tick"] for hit in hits}
     metal = {}
-    for hit in align(review_cymbals(attacks, high), clock):
+    for hit in align(review_cymbals(attacks, high, bands, clock), clock):
         if hit["lane"] < 3:
             continue
         tick = ticks.get(hit["start"], hit["tick"])
@@ -321,7 +417,8 @@ def score_hits(attacks, clock, high):
 def attach(score, audio, stem=None):
     if audio is None or not score["clock"] or abs(len(audio)-RATE*score["duration"]) > 2:
         return
-    attacks = detect(audio)
-    hits = score_hits(attacks, score["clock"], upper_band(stem)) if attacks else []
+    bands = envelopes(audio)
+    attacks = detect(audio, bands)
+    hits = score_hits(attacks, score["clock"], upper_band(stem), bands) if attacks else []
     if hits:
         score["drums"] = hits

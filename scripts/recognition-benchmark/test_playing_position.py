@@ -1,6 +1,6 @@
 import unittest
 
-from playing_position import STANDARD, arrange
+from playing_position import STANDARD, arrange, select_sections
 
 
 def track(tuning, entries):
@@ -23,6 +23,23 @@ def track(tuning, entries):
 
 
 class PositionTests(unittest.TestCase):
+    def test_open_string_does_not_erase_a_position_change(self):
+        part = track(STANDARD, [(0, 1, 3), (1, 4, 0), (2, 3, 0), (3, 2, 6)])
+        arrange(part, [0])
+        frets = [n['fret'] for n in part['notes'] if n['fret']]
+        self.assertLessEqual(max(frets) - min(frets), 2)
+
+    def test_cannot_splice_paths_across_a_held_string(self):
+        notes = track(STANDARD, [(0, 3, 5), (1, 2, 3), (2, 4, 8)])['notes']
+        original = [(3, 5), (2, 3), (4, 8)]
+        alternate = [(2, 1), (3, 7), (3, 3)]
+        for field, value in [('ticks', 960), ('end', 0.5)]:
+            held = [dict(n) for n in notes]
+            held[1][field] = value
+            self.assertIn(
+                select_sections(held, original, alternate, [0, 960]), [original, alternate]
+            )
+
     def test_repeated_figures_keep_their_strings(self):
         part = track(STANDARD, [(0, 4, 5), (1, 3, 5), (2, 2, 5), (6, 3, 0), (7, 2, 1), (8, 1, 0)])
         arrange(part)

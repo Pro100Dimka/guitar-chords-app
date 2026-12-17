@@ -1,5 +1,6 @@
 """Standard-first playable edition of an already decoded guitar part."""
 
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import pairwise, product
@@ -60,7 +61,70 @@ def transitions(notes, ids, choice, recent, now):
     return cost
 
 
-def plan(notes, tuning, capo, *, scored=False, hints=None):
+def phrase_bands(notes, tuning, capo, bar_ticks, compact):
+    """Find compact fret ranges that cover a whole measure including ties."""
+    shift, stretch = (0.059, 0.57) if compact else (0.15, 0.35)
+    sections = defaultdict(list)
+    for i, n in enumerate(notes):
+        sections[bisect_right(bar_ticks, n['tick'])].append(i)
+    result = {}
+    active = []
+    paths = [(0.0, None, None)]
+    for _, ids in sorted(sections.items()):
+        chords = defaultdict(list)
+        for i in ids:
+            chords[notes[i]['tick']].append(i)
+        shapes = []
+        for tick, group in sorted(chords.items()):
+            active = [i for i in active if notes[i]['tick'] + notes[i]['ticks'] > tick]
+            active.extend(group)
+            rows = placements(tuple(sorted(notes[i]['midi'] for i in active)), tuning, capo)
+            if rows:
+                shapes.append(rows)
+        if len(shapes) < 3:
+            continue
+        choices = []
+        for width in (2, 3):
+            for low in range(1, 25 - capo - width):
+                high = low + width
+                cost = 0.0
+                required = set()
+                for rows in shapes:
+                    fits = [row for row in rows if all(f == 0 or low <= f <= high for _, f in row)]
+                    if not fits:
+                        break
+                    # If even one chord needs this open string, prefer it
+                    # consistently throughout the pattern.
+                    if low > 3:
+                        for j in range(len(fits[0])):
+                            if all(not row[j][1] for row in fits):
+                                required.add(tuning[6 - fits[0][j][0]] + capo)
+                    cost += min(
+                        sum(0.014 * f if f else 0.14 * (low > 3) for s, f in row) for row in fits
+                    )
+                else:
+                    base = cost / len(shapes) + stretch * width + 0.022 * low
+                    prior, prev, history = min(
+                        paths, key=lambda r: r[0] + shift * abs(low - (r[1] or low))
+                    )
+                    choices.append(
+                        (
+                            prior + base + shift * abs(low - (prev or low)),
+                            low,
+                            (history, ids, (low, high, required)),
+                        )
+                    )
+        if choices:
+            paths = choices
+    history = min(paths, key=lambda r: r[0])[2]
+    while history:
+        history, ids, band = history
+        for i in ids:
+            result[i] = band
+    return result
+
+
+def plan(notes, tuning, capo, *, scored=False, hints=None, bands=None):
     groups = defaultdict(list)
     locked = set()
     last = {}
@@ -96,6 +160,18 @@ def plan(notes, tuning, capo, *, scored=False, hints=None):
             crossings = sum(a < b for a, b in pairwise(strings))
             gaps = max(strings) - min(strings) + 1 - len(ids)
             missed = sum(hints.get(i, slot) != slot for i, slot in zip(ids, choice)) if hints else 0
+            zone = bands.get(ids[0]) if bands else None
+            outside = 0.0
+            if zone:
+                low_f, high_f, required = zone
+                for i, (s, f) in zip(ids, choice):
+                    if (
+                        f
+                        and not low_f <= f <= high_f
+                        or low_f > 3
+                        and (f == 0) != (notes[i]['midi'] in required)
+                    ):
+                        outside += 6.0
             change = sum(a != b for a, b in zip(original, choice))
             for score, active, pos, path, recent in states:
                 held = {s: v for s, v in active.items() if v[0] > now or v[1] > tick}
@@ -121,6 +197,7 @@ def plan(notes, tuning, capo, *, scored=False, hints=None):
                     move = abs(anchor - pos) if pos else 0
                     cost = (
                         score
+                        + outside
                         + 0.6 * missed
                         + 0.008 * change
                         + transitions(notes, ids, choice, recent, now)
@@ -200,7 +277,80 @@ def setups(track):
     yield from track.get('alternatives', ())
 
 
-def arrange(track):
+def select_sections(notes, original, candidate, bar_ticks):
+    """Only switch paths at a bar line where no acoustic or written tie crosses."""
+    sections = defaultdict(list)
+    stop = 0
+    end = 0.0
+    previous = -1
+    section = 0
+    for i, n in enumerate(notes):
+        bar = bisect_right(bar_ticks, n['tick'])
+        if bar != previous and stop <= n['tick'] and end <= n['start']:
+            section += 1
+        previous = bar
+        sections[section].append(i)
+        end = max(end, n['end'])
+        stop = max(stop, n['tick'] + n['ticks'])
+
+    def effort(ids, path):
+        grips = defaultdict(list)
+        strings = defaultdict(list)
+        last = {}
+        total = 0
+        for i in ids:
+            s, f = path[i]
+            n = notes[i]
+            m = n['midi']
+            if m in last and last[m] != s:
+                total += 1
+            last[m] = s
+            if f:
+                grips[n['tick']].append(f)
+            strings[s].append(f)
+        if not grips:
+            return total
+        frets = [x for row in grips.values() for x in row]
+        total += 3 * max(0, max(frets) - min(frets) - 2)
+        total += 6 * sum(max(0, abs(min(a) - min(b)) - 2) for a, b in pairwise(grips.values()))
+        total += 0.35 * sum(
+            max(0, abs(a - b) - 3) for row in strings.values() for a, b in pairwise(row)
+        )
+        return total
+
+    # Compare alternatives across boundaries as well as inside a measure.
+    paths = [(0.0, None, None)]
+    for ids in sections.values():
+        options = {}
+        for path in (original, candidate):
+            grips = {}
+            for i in ids:
+                _, f = path[i]
+                if f:
+                    t = notes[i]['tick']
+                    grips[t] = (min(f, grips.get(t, (25,))[0]), notes[i]['start'])
+            first = next(iter(grips.values()), None)
+            last = next(reversed(grips.values()), None)
+            local = effort(ids, path)
+            for score, prior, history in paths:
+                cost = score + local
+                if first and prior:
+                    dt = first[1] - prior[1]
+                    cost += 6 * max(0, abs(first[0] - prior[0]) - 2) * max(0, 1 - dt)
+                key = last or prior
+                if key not in options or cost < options[key][0]:
+                    options[key] = (cost, key, (history, ids, path))
+        paths = list(options.values())
+    out = original.copy()
+    history = min(paths, key=lambda entry: entry[0])[2]
+    while history:
+        history, ids, path = history
+        for i in ids:
+            out[i] = path[i]
+    return out
+
+
+def arrange(track, bar_ticks=(), *, compact=True):
     notes = track['notes']
     if not notes:
         return
@@ -232,6 +382,12 @@ def arrange(track):
     hints = pattern_hints(notes, path)
     if hints:
         path = plan(notes, tuple(setup['tuning']), setup['capo'], hints=hints) or path
+    if bar_ticks:
+        bands = phrase_bands(notes, tuple(setup['tuning']), setup['capo'], bar_ticks, compact)
+        if bands:
+            candidate = plan(notes, tuple(setup['tuning']), setup['capo'], hints=hints, bands=bands)
+            if candidate:
+                path = select_sections(notes, path, candidate, bar_ticks)
     for n, (s, f) in zip(notes, path):
         n['string'], n['fret'] = s, f
     if (setup['tuning'], setup['capo']) != (current['tuning'], current['capo']):

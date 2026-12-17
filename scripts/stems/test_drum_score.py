@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from drum_score import RATE, align, attach, detect, score_hits
+from drum_score import RATE, align, attach, detect, metal_runs, quiet_hats, score_hits, swelling_run
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -18,6 +18,38 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_short_metal_runs_keep_gaps_at_different_tempos(self):
+        for bpm in (80, 120, 157):
+            grid = clock(1)
+            grid["bars"][0]["beats"] = [60*i/bpm for i in range(5)]
+            high = np.zeros(300)
+            bands = np.zeros((5, 600))
+            ticks = [2, 3, 5, 6]
+            for k in ticks:
+                j = round(1500*k/bpm)
+                high[j:j+3] = [.35, .25, .1]
+                bands[-1, j*2] = .1
+            self.assertEqual([round(at*bpm/15) for at, _, _ in metal_runs(high, bands, grid)],
+                             ticks)
+            self.assertFalse(list(metal_runs(np.full(300, .35), bands, grid)))
+
+    def test_swell_peaks_dont_delay_or_duplicate_strokes(self):
+        high = np.zeros(200)
+        drums = [.25, .5, .75]
+        for j in (25, 50, 75):
+            high[j+6:j+19] = .6
+        self.assertEqual([at for at, _, _ in swelling_run(drums, high)], drums)
+        high[50:75] = 0
+        self.assertFalse(list(swelling_run(drums, high)))
+
+    def test_filtered_hat_requires_a_short_metallic_attack(self):
+        bands = np.zeros((5, 400))
+        bands[-1, 100:104] = [.02, .04, .08, .02]
+        high = np.zeros(200)
+        self.assertEqual(len(list(quiet_hats(bands, high))), 1)
+        bands[2, 102] = .18
+        self.assertFalse(list(quiet_hats(bands, high)))
+
     def test_separate_attacks_simultaneous_hits_and_dynamics(self):
         t = np.arange(RATE//2)/RATE
         noise = np.random.default_rng(8).normal(size=len(t))

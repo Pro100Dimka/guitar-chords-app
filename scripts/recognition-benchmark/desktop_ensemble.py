@@ -84,8 +84,9 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts):
     if score["clock"] and os.environ.get("FREETUNE_POSITION_EDITION") == "1":
         from playing_position import arrange
         from score import validate
+        bar_ticks = [bar["tick"] for bar in score["clock"]["bars"]]
         for track in score["tracks"]:
-            arrange(track)
+            arrange(track, bar_ticks)
         validate(score)
         from guitar_conflicts import report
         report(score, guitars, stereo_parts, candidates, predictions, gaps)
