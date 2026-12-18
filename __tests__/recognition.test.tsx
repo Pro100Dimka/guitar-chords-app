@@ -10,6 +10,7 @@ jest.mock("react-native-safe-area-context", () => ({
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  Alert,
   AppState,
   type AppStateStatus,
   AccessibilityInfo,
@@ -661,6 +662,7 @@ test("aborting from the capture-ready callback never starts capture or leaks a r
 });
 const previousAppState = AppState.currentState;
 beforeEach(() => {
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[0].onPress?.());
   mockFromLibrary = false;
   usePreferences.setState({
     modalAnalysis: "device",

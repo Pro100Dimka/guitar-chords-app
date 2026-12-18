@@ -115,10 +115,23 @@ afterEach(() => {
   clearCloudResults();
 });
 
+test.each(["ios", "android"] as const)("a new microphone match on %s always asks before using the catalog", async os => {
+  jest.replaceProperty(Platform, "OS", os);
+  const dialog = jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => {
+    buttons?.[0].onPress?.();
+  });
+  for (const title of ["First", "Second"]) {
+    await expect(recognizeCatalogSong({ artist: "Artist", title }, jest.fn(), new AbortController().signal)).resolves.toBeNull();
+  }
+  expect(dialog).toHaveBeenCalledTimes(2);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
 test.each(["ios", "android"] as const)(
   "catalog on %s accepts a cached result without sending audio",
   async (os) => {
     jest.replaceProperty(Platform, "OS", os);
+    jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[1].onPress?.());
     const contentSource = {
       name: "LiveMuz",
       url: "https://livemuz.com/song/test/",
@@ -167,6 +180,7 @@ test("catalog job uses normal cloud progress and acknowledgement", async () => {
       response(202, { job, hash: "b".repeat(64) }) as Response
     );
   request.mockReset().mockResolvedValue(response(200, score));
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[1].onPress?.());
   const phase = jest.fn();
   const task = recognizeCatalogSong(
     { artist: "Artist", title: "Track" },

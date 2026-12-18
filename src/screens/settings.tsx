@@ -21,7 +21,7 @@ import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
 import { usePreferences } from "../components/preferences";
-import { chooseModal, modalCopy } from "../components/modal-consent";
+import { modalCopy } from "../components/modal-consent";
 import { clearCloudResults } from "../components/modal-analysis";
 import {
   exportLibrary,
@@ -559,14 +559,6 @@ const Settings: React.FC = () => {
                 </Text>
               ))}
           </View>
-          <Action
-            glass
-            label={modalCopy().reset}
-            onPress={() => {
-              clearCloudResults();
-              void chooseModal();
-            }}
-          />
           {(lyricsConsent !== 0 || modal === "cloud") && (
             <Action
               glass

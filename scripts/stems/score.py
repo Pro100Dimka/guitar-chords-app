@@ -246,7 +246,7 @@ def save(score, target):
 
 
 def transcribe(song, folder, target, *, decoder=decode_score, include_vocals=False,
-               hybrid_vocals=False):
+               hybrid_vocals=False, before_pitch=None):
     import drum_score
     from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
@@ -264,6 +264,8 @@ def transcribe(song, folder, target, *, decoder=decode_score, include_vocals=Fal
         guitars, channels = zip(*(pcm(p, keep_stereo=True) for p in paths))
         if any(abs(len(x)-len(mix)) > 2 for x in guitars):
             raise ValueError("Длительность партий отличается от исходной записи")
+        if before_pitch is not None:
+            decoder = before_pitch(decoder, guitars, channels)
         jobs = [pool.submit(observe, binary, "pitch", x) for x in guitars]
         drums = optional("Ударные.wav")
         data = decoder(mix, drums, optional("Бас.wav"), guitars,

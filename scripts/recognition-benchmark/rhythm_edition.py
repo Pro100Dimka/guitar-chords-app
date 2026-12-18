@@ -328,7 +328,25 @@ def anticipate(harmony, strikes, times, x, owners):
     return labels
 
 
-def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None, phrase_voicing=False):
+def activity(bars, drums, bass, guitar):
+    """Separate ensemble-backed measures from guitar-led measures."""
+    def audible(stem):
+        rms = []
+        for bar in bars:
+            start = max(0, round(bar['beats'][0] * RATE))
+            stop = max(0, round(bar['beats'][-1] * RATE))
+            block = stem[start:stop]
+            rms.append(np.std(block) if len(block) else 0.0)
+        rms = np.array(rms)
+        return rms > max(0.00001, 0.3 * np.percentile(rms, 90))
+
+    backing = audible(drums) & audible(bass)
+    playing = audible(guitar)
+    return playing & backing, playing & ~backing
+
+
+def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None, phrase_voicing=False,
+                   guitar_led=None):
     """Make an explicit accompaniment edition, not a literal transcription."""
     result = copy.deepcopy(score)
     tr = result['tracks'][index]
@@ -352,16 +370,9 @@ def arrange_rhythm(score, index, guitars, bass, drums, *, drive=None, phrase_voi
                 owners.append(j)
     x = guitars[index]
     harmony = decode_harmony(times[::2], x, bass, np.sum(guitars, axis=0))
-    active = np.ones(len(bars), bool)
-    for stem in (drums, bass, x):
-        rms = []
-        for bar in bars:
-            start = max(0, round(bar['beats'][0] * RATE))
-            stop = max(0, round(bar['beats'][-1] * RATE))
-            block = stem[start:stop]
-            rms.append(np.std(block) if len(block) else 0.0)
-        rms = np.array(rms)
-        active &= rms > max(0.00001, 0.3 * np.percentile(rms, 90))
+    active, independent = activity(bars, drums, bass, x)
+    if guitar_led is not None:
+        guitar_led.extend(np.flatnonzero(independent))
     if drive is not None:
         from drive_strums import (
             drive_hits,

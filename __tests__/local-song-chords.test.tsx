@@ -2040,6 +2040,21 @@ test.each(["finish", "error", "close"] as const)(
   }
 );
 
+test.each(["ios", "android"] as const)("a previous device choice still offers Premium on %s, including after picker cancellation", async os => {
+  jest.replaceProperty(Platform, "OS", os);
+  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue("https://example.test");
+  usePreferences.setState({ modalAnalysis: "device", lyricsCloudConsent: lyricsService.LYRICS_CONSENT_VERSION });
+  const chooseFile = os === "android" ? (pick as jest.Mock) : picker.pickSong;
+  chooseFile.mockRejectedValueOnce(new Error("Cancelled"));
+  await act(async () => { screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />); });
+  const buttons = () => screen!.root.findAllByType(Action);
+  expect(chooseFile).not.toHaveBeenCalled();
+  expect(buttons().some(b => b.props.label === "Premium · chords and tabs")).toBe(true);
+  await act(async () => { buttons().find(b => b.props.label === "LocalChordsOnDeviceChoose")!.props.onPress(); });
+  expect(chooseFile).toHaveBeenCalledTimes(1);
+  expect(buttons().some(b => b.props.label === "Premium · with lyrics")).toBe(true);
+});
+
 test("allows import on device without giving audio-upload consent", async () => {
   jest
     .spyOn(lyricsService, "lyricsServiceURL")
@@ -2218,12 +2233,12 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
   await act(async () => {
     screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
   });
-  expect(picker.pickSong).toHaveBeenCalledTimes(2);
+  expect(picker.pickSong).toHaveBeenCalledTimes(1);
   expect(
     screen!.root
       .findAllByType(Action)
       .some((node) => node.props.label === "Premium · with lyrics")
-  ).toBe(false);
+  ).toBe(true);
 });
 test("uses the picked local file and keeps detected timing without inventing rhythm or tabs", async () => {
   const phases = jest.fn();

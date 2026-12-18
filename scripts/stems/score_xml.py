@@ -152,12 +152,12 @@ def write_voice(measure, bar, events, voice, split=chunks):
                 write_note(measure, at, size, value, voice, event, k > 0)
 
 
-def guitar_sound(part, inst, channel):
+def guitar_sound(part, inst, channel, volume=85):
     tag(tag(part, "score-instrument", id=inst), "instrument-name", "Acoustic Guitar")
     midi = tag(part, "midi-instrument", id=inst)
     tag(midi, "midi-channel", channel)
     tag(midi, "midi-program", 26)
-    tag(midi, "volume", 85)
+    tag(midi, "volume", volume)
 
 
 def write_vocals(root, parts, grid, notes):
@@ -267,7 +267,7 @@ def musicxml(score, title="FreeTune", *, gp6=True):
         part = tag(parts, "score-part", id=name)
         tag(part, "part-name", f"Гитара {i}")
         tag(part, "part-abbreviation", f"Gtr {i}")
-        guitar_sound(part, name+"-I1", i if i < 10 else i+1)
+        guitar_sound(part, name+"-I1", i if i < 10 else i+1, track.get("mixerVolume", 85))
         body = tag(root, "part", id=name)
         voices = assign_voices(track["notes"])
         tempo = None

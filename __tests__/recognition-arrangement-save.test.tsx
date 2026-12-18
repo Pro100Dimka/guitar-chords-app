@@ -256,7 +256,7 @@ beforeEach(() => {
   jest
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected unit-test network request"));
-  jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[0].onPress?.());
   jest
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);

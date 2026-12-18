@@ -131,10 +131,23 @@ def pluck(string, midi):
     )
 
 
-def render(source, target):
+def render(source, target, *, beat_times=None, beats_per_bar=4):
     tracks = list(performances(ET.parse(source).getroot()))
-    length = max(n[1] for tr in tracks for n in tr)
-    mix = np.zeros(int((length + 0.5) * RATE), 'f')
+    if beat_times is None:
+        length = max(n[1] for tr in tracks for n in tr)
+        mix = np.zeros(int((length + 0.5) * RATE), 'f')
+    else:
+        # Chord studies write one average tempo per bar. Restore the measured
+        # within-bar timing for audition, including leading and trailing rests.
+        nominal = np.array(beat_times, dtype=float)
+        for i in range(0, len(nominal)-1, beats_per_bar):
+            j = min(i+beats_per_bar, len(nominal)-1)
+            nominal[i:j+1] = np.linspace(beat_times[i], beat_times[j], j-i+1)
+        for tr in tracks:
+            for note in tr:
+                note[:2] = np.interp(note[:2], nominal, beat_times)
+        length = beat_times[-1]
+        mix = np.zeros(round(length * RATE), 'f')
     rng = np.random.default_rng(2)
     for notes in tracks:
         counts = Counter(n[0] for n in notes)

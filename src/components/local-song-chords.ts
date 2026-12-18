@@ -356,8 +356,8 @@ export async function recognizeCatalogSong(
   onPhase: Parameters<typeof recognizeLocalSong>[0],
   signal: AbortSignal
 ) {
-  if (usePreferences.getState().modalAnalysis === "ask")
-    await chooseModal(signal);
+  if (signal.aborted) throw new Error("Cancelled");
+  await chooseModal(signal);
   if (signal.aborted) throw new Error("Cancelled");
   if (usePreferences.getState().modalAnalysis !== "cloud") return null;
   try {

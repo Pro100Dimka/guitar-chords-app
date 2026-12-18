@@ -88,20 +88,12 @@ export default function LocalSongChords({
   selectFragment?: boolean;
 }) {
   const { t } = useTranslation();
-  const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
-  const modal = usePreferences((state) => state.modalAnalysis);
   const labels = modalCopy();
   const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
   const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [awaitingChoice, setAwaitingChoice] = useState(
-    !resume &&
-      cloudAvailable &&
-      (cloudConsent !== LYRICS_CONSENT_VERSION || modal === "ask")
+    !resume && cloudAvailable
   );
-  const uploadChoice = useRef(
-    cloudAvailable && cloudConsent === LYRICS_CONSENT_VERSION
-  );
-  const cloudChoice = useRef(modal === "cloud");
   const [error, setError] = useState("");
   const [result, setResult] = useState<LocalSongResult | null>(null);
   const [startText, setStartText] = useState("0:00");
@@ -150,13 +142,11 @@ export default function LocalSongChords({
   const pending = useRef(false);
   const mounts = useRef({ count: 0 });
   const start = async (
-    uploadAudio = uploadChoice.current,
-    tryCloud = cloudChoice.current,
+    uploadAudio = false,
+    tryCloud = false,
     restore?: PendingAnalysis
   ) => {
     if (pending.current) return;
-    uploadChoice.current = uploadAudio;
-    cloudChoice.current = tryCloud;
     setAwaitingChoice(false);
     pending.current = true;
     const request = ++generation.current;
@@ -199,7 +189,10 @@ export default function LocalSongChords({
     } finally {
       progress?.remove();
       pending.current = false;
-      if (request === generation.current) setPhase(null);
+      if (request === generation.current) {
+        setPhase(null);
+        setAwaitingChoice(cloudAvailable);
+      }
     }
   };
   const initialPicker = useRef({ awaitingChoice, start, resume });
@@ -304,12 +297,8 @@ export default function LocalSongChords({
     <>
       {awaitingChoice && (
         <>
-          {modal !== "device" && (
-            <Text style={s.premium}>{labels.pricing}</Text>
-          )}
-          <Text style={s.detail}>
-            {modal === "device" ? t("LocalChordsCloudSummary") : labels.summary}
-          </Text>
+          <Text style={s.premium}>{labels.pricing}</Text>
+          <Text style={s.detail}>{labels.summary}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: showCloudDetails }}
@@ -319,40 +308,44 @@ export default function LocalSongChords({
             <Text style={s.detailsLabel}>{t("LocalChordsCloudDetails")}</Text>
           </Pressable>
           {showCloudDetails && (
-            <Text style={s.detail}>
-              {modal === "device"
-                ? t("LocalChordsCloudHint")
-                : labels.details + " " + labels.lyrics}
-            </Text>
+            <>
+              <Text style={s.detail}>
+                {labels.details + " " + labels.lyrics}
+              </Text>
+              <Action
+                glass
+                label={labels.localWithLyrics}
+                onPress={() => {
+                  usePreferences
+                    .getState()
+                    .update({ lyricsCloudConsent: LYRICS_CONSENT_VERSION });
+                  void start(true, false);
+                }}
+              />
+            </>
           )}
           <Action
             glass
             primary
-            label={
-              modal === "device"
-                ? t("LocalChordsCloudChoose")
-                : labels.withLyrics
-            }
+            label={labels.withLyrics}
             onPress={() => {
               usePreferences.getState().update({
                 lyricsCloudConsent: LYRICS_CONSENT_VERSION,
-                modalAnalysis: modal === "device" ? "device" : "cloud"
+                modalAnalysis: "cloud"
               });
-              void start(true, modal !== "device");
+              void start(true, true);
             }}
           />
-          {modal !== "device" && (
-            <Action
-              glass
-              label={labels.tabs}
-              onPress={() => {
-                usePreferences
-                  .getState()
-                  .update({ modalAnalysis: "cloud", lyricsCloudConsent: 0 });
-                void start(false, true);
-              }}
-            />
-          )}
+          <Action
+            glass
+            label={labels.tabs}
+            onPress={() => {
+              usePreferences
+                .getState()
+                .update({ modalAnalysis: "cloud", lyricsCloudConsent: 0 });
+              void start(false, true);
+            }}
+          />
           <Action
             glass
             label={t("LocalChordsOnDeviceChoose")}
