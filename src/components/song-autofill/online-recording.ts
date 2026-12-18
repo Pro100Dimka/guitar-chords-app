@@ -39,8 +39,11 @@ export async function analyzeOnlineRecording(
       const type = response.getHeader("Content-Type") ?? "";
       const live = track.contentSource.name === "LiveMuz";
       const ua = track.contentSource.name === "UA-Zvuk";
+      const open = ["Jamendo", "Wikimedia Commons"].includes(
+        track.contentSource.name
+      );
       if (
-        (ua && response.url !== track.url) ||
+        ((ua || open) && response.url !== track.url) ||
         (live && !/^https:\/\/(?:cdn\.)?livemuz\.com\//i.test(response.url)) ||
         (!/^audio\/(?:mpeg|mp3)(?:;|$)/i.test(type) &&
           !(live && /^(?:binary|application)\/octet-stream(?:;|$)/i.test(type)))

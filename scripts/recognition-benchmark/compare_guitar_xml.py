@@ -70,10 +70,20 @@ def group(notes, offsets, sounding=False):
 
 
 def compare(a, b):
-    hits = sum((a[k] & b[k]).total() for k in a.keys() & b.keys())
+    """Separate timing, pitch and chord size without counting one error twice.
+
+    At a shared attack, cancel exact pitches including unisons. Each remaining
+    pair costs one substitution. Only the surplus on either side changes size.
+    This is a minimum edit count, not an inference about which string was hit.
+    """
+    shared = a.keys() & b.keys()
+    hits = sum((a[k] & b[k]).total() for k in shared)
+    substitutions = sum(min(a[k].total(), b[k].total()) for k in shared) - hits
+    missing_attacks = sum(a[k].total() for k in a.keys() - b.keys())
+    extra_attacks = sum(b[k].total() for k in b.keys() - a.keys())
     total = sum(c.total() for c in a.values())
     output = sum(c.total() for c in b.values())
-    common = len(a.keys() & b.keys())
+    common = len(shared)
     complete = sum(c.total() > 1 and c == b.get(k) for k, c in a.items())
     return {
         'matches': hits,
@@ -85,6 +95,13 @@ def compare(a, b):
         'attacks': common,
         'extra_attacks': len(b) - common,
         'missed_attacks': len(a) - common,
+        'notes_on_extra_attacks': extra_attacks,
+        'notes_on_missed_attacks': missing_attacks,
+        'pitch_substitutions': substitutions,
+        'surplus_in_chords': output - hits - extra_attacks - substitutions,
+        'shortage_in_chords': total - hits - missing_attacks - substitutions,
+        'single_as_chord': sum(a[k].total() == 1 < b[k].total() for k in shared),
+        'chord_as_single': sum(b[k].total() == 1 < a[k].total() for k in shared),
         'complete': complete,
         'chords': sum(c.total() > 1 for c in a.values()),
     }

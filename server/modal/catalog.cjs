@@ -13,7 +13,7 @@ async function read(input, options, limit) {
       url.username ||
       url.password ||
       url.port ||
-      !/^(?:(?:[a-z0-9-]+\.)*(?:archive\.org|audius\.co)|(?:cdn\.)?livemuz\.com|ua-zvuk\.net)$/.test(
+      !/^(?:(?:[a-z0-9-]+\.)*(?:archive\.org|audius\.co)|(?:cdn\.)?livemuz\.com|ua-zvuk\.net|api\.openverse\.org|upload\.wikimedia\.org|prod-\d+\.storage\.jamendo\.com)$/.test(
         url.hostname
       )
     )
@@ -27,7 +27,7 @@ async function read(input, options, limit) {
       continue;
     }
     if (
-      response.status !== 200 ||
+      response.status !== (options.headers?.Range ? 206 : 200) ||
       Number(response.headers.get("content-length")) > limit
     ) {
       await response.body?.cancel();
@@ -45,7 +45,12 @@ async function read(input, options, limit) {
   throw Error("Unavailable");
 }
 globalThis.fetch = async (url, options) =>
-  new Response(await read(url, options, 2000000));
+  new Response(
+    await read(url, options, options.headers?.Range ? 65536 : 2000000),
+    {
+      status: options.headers?.Range ? 206 : 200
+    }
+  );
 
 async function main() {
   const song = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -62,7 +67,10 @@ async function main() {
     return track;
   });
   // Fetch only one audio file. No URL supplied by the caller is ever used.
-  const track = await Promise.any(candidates);
+  const track = await Promise.any(candidates).catch(() =>
+    catalog.findOpenRecording(song, signal)
+  );
+  if (!track) throw Error("No matching version");
   const data = await read(
     track.url,
     { signal, headers: catalog.catalogHeaders },

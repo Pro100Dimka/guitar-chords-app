@@ -571,6 +571,8 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                   )}
                   {(formik.values.contentSource?.name === "Internet Archive" ||
                     formik.values.contentSource?.name === "Audius" ||
+                    formik.values.contentSource?.name === "Jamendo" ||
+                    formik.values.contentSource?.name === "Wikimedia Commons" ||
                     formik.values.contentSource?.name === "LiveMuz" ||
                     formik.values.contentSource?.name === "UA-Zvuk") &&
                     !!formik.values.contentSource.credit && (

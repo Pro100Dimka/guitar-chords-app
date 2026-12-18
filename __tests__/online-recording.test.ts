@@ -1,7 +1,12 @@
 import { FileSystem } from "react-native-file-access";
 import { recognizeLocalSong } from "../src/components/local-song-chords";
 import { analyzeOnlineRecording } from "../src/components/song-autofill/online-recording";
-import { findArchiveRecording } from "../src/components/song-autofill/recording-catalog";
+import {
+  findArchiveRecording,
+  findLiveMuzRecording,
+  findOpenRecording,
+  monoFrames
+} from "../src/components/song-autofill/recording-catalog";
 
 jest.mock("react-native-file-access", () => ({
   Dirs: { CacheDir: "/cache" },
@@ -398,7 +403,7 @@ const uaTrack = "/uploads/files/2025-05/123_artist-track.mp3";
 const uaPage = "https://ua-zvuk.net/ukrainian-artists/artist/page/2/";
 function uaCatalog(...rows: string[]) {
   livePage();
-  for (const page of [`<a href="${uaPage}">2</a>`, rows.join("")]) {
+  for (const page of ["", `<a href="${uaPage}">2</a>`, rows.join("")]) {
     jest.mocked(fetch).mockResolvedValueOnce({
       ...response(null),
       text: async () => page
@@ -438,3 +443,78 @@ test.each([
   expect(await analyze()).toBeNull();
   expect(FileSystem.fetchManaged).not.toHaveBeenCalled();
 });
+
+test("catalog search preserves acoustic edition despite missing display letters", async () => {
+  const rows = ["sky", "sky-acoustics", "sky-live", "sky-snippet"].map(
+    (id, i) =>
+      JSON.stringify({
+        artist: "Group",
+        title: ["Sky", "S (aus)", "Sky Live", "Sky"][i],
+        duration: i === 3 ? 31 : 223,
+        url: "/getlk/group-" + id + ".mp3"
+      })
+  );
+  jest
+    .mocked(fetch)
+    .mockRejectedValueOnce(Error("404"))
+    .mockResolvedValueOnce({
+      ...response(null),
+      text: async () =>
+        rows.map((item) => "<li data-track='" + item + "'></li>").join("")
+    } as Response);
+  const hit = await findLiveMuzRecording(
+    { ...song, artist: "Group", title: "Sky (Acoustic)" },
+    new AbortController().signal
+  );
+  expect(hit?.url).toBe("https://livemuz.com/getlk/group-sky-acoustics.mp3");
+});
+test("mono check rejects silence and different channel data", () => {
+  const bytes = new Uint8Array(417 * 11);
+  for (let i = 0; i < 11; i++) bytes.set([255, 251, 144, 0], i * 417);
+  expect(monoFrames(bytes)).toBe(false);
+  for (let i = 0; i < 11; i++) {
+    bytes[i * 417 + 6] = 8;
+    bytes[i * 417 + 13] = 1;
+  }
+  expect(monoFrames(bytes)).toBe(true);
+  bytes[10] = 1;
+  expect(monoFrames(bytes)).toBe(false);
+});
+test.each([
+  [
+    "jamendo",
+    "https://prod-1.storage.jamendo.com/?trackid=123&format=mp32",
+    "https://www.jamendo.com/track/123"
+  ],
+  [
+    "wikimedia_audio",
+    "https://upload.wikimedia.org/wikipedia/commons/a/ab/Song.mp3",
+    "https://commons.wikimedia.org/w/index.php?curid=145"
+  ]
+])(
+  "Openverse %s requires a matching recording and source",
+  async (source, url, page) => {
+    const track = {
+      source,
+      url,
+      foreign_landing_url: page,
+      license_url: "https://creativecommons.org/licenses/by/4.0/",
+      creator: song.artist,
+      title: song.title,
+      duration: 224000
+    };
+    const find = async (row: unknown) => {
+      jest.mocked(fetch).mockResolvedValueOnce(response({ results: [row] }));
+      return findOpenRecording(song, new AbortController().signal);
+    };
+    expect((await find(track))?.url).toBe(url);
+    for (const change of [
+      { url: "https://example.org/file.mp3" },
+      { duration: 30000 },
+      { title: "Track (live)" },
+      { license_url: "" },
+      { creator: "Other" }
+    ])
+      expect(await find({ ...track, ...change })).toBeUndefined();
+  }
+);
