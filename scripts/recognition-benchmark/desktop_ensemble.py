@@ -178,6 +178,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
         if duo is not None and len(guitars) == 1 and drive is not None and moved:
             duo(score, stereo_parts[index], predictions[index], gaps[index], model, onset, device)
         if duo is not None and drive is not None:
+            from drive_attacks import review as review_attacks
             from drive_contacts import review as review_contacts
 
             added, removed, corrected = review_contacts(
@@ -185,6 +186,10 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             )
             print(f"Струны при перегрузе, добавлено {added}, убрано {removed}, "
                   f"уточнено высот {corrected}", flush=True)
+            restored, echoes = review_attacks(
+                score, index, guitars[index], gaps[index], strums[index], predictions[index]
+            )
+            print(f"Удары при перегрузе, восстановлено {restored}, убрано {echoes}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

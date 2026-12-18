@@ -4960,7 +4960,10 @@ export function TablaturePanel({
   const selectTrack = (index: number) => {
     setTrackMenuOpen(false);
     setBarRangeAnchor(null);
-    setSelectedTrack(index);
+    // Defer rebuilding the visible staves so transport work can run first.
+    if (status === "playing")
+      React.startTransition(() => setSelectedTrack(index));
+    else setSelectedTrack(index);
     setSelection(
       selection || restSelection !== null
         ? { string: cursor.string, tick: position }

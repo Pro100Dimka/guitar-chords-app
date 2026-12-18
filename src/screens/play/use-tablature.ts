@@ -184,12 +184,13 @@ export class TablatureTransport {
   private consumedTick = -1;
   private waitingForSamples = false;
   private ready = new Set<string>();
-  private preparedKeys = new Set<string>();
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
   private scoreSession: { id: number; time: number } | undefined;
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
   private queuedUntil = 0;
+  private late = new Map<number, TabNote>();
+  private queueRevision = 0;
   private undoStack: Tablature[] = [];
   private redoStack: Tablature[] = [];
   private recordOriginal: Tablature | undefined;
@@ -465,13 +466,20 @@ export class TablatureTransport {
       performanceAudio.cancelScoreNotes(this.scoreSession.id, keepAtMs);
     this.scoreSession = undefined;
     this.queuedUntil = 0;
+    this.queueRevision++;
+    this.late.clear();
+    this.preparedWindow = undefined;
     return held;
   }
   private scoreGate(index: number, boundary: number) {
     const { notes } = this.score;
     const note = notes[index];
     const gate = this.gates.get(note.string);
-    if (note.tie || (gate && (!gate.voice || gate.end > note.tick)))
+    if (
+      this.late.has(note.string) ||
+      note.tie ||
+      (gate && (!gate.voice || gate.end > note.tick))
+    )
       return undefined;
     const end = Math.min(boundary, this.noteEnd(note));
     // A bass can ring across hundreds of attacks on other strings. The same
@@ -979,9 +987,16 @@ export class TablatureTransport {
     );
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();
-    this.heldNotes(position).forEach((note) =>
-      desired.set(this.keyFor(note), note)
-    );
+    if (latestAttack === undefined && performanceAudio.extendedScoreQueue) {
+      // Accepted native events retain their own audio. Warm past them rather
+      // than keeping four seconds of dense music in the sample cache.
+      for (const note of this.late.values())
+        desired.set(this.keyFor(note), note);
+    } else {
+      this.heldNotes(position).forEach((note) =>
+        desired.set(this.keyFor(note), note)
+      );
+    }
     const first = this.noteOffset(bounds.start);
     const limit = Math.min(
       this.noteOffset(bounds.end),
@@ -1114,12 +1129,24 @@ export class TablatureTransport {
     const bounds = this.bounds();
     const requested = {
       volumes: this.state.practice.trackVolumes,
-      cursor: this.cursor,
+      cursor:
+        performanceAudio.extendedScoreQueue && !startup
+          ? Math.max(this.cursor, this.queuedUntil)
+          : this.cursor,
       start: bounds.start,
       end: bounds.end,
       loop: this.state.loop,
       bpm: this.state.practiceBpm
     };
+    const revision = this.queueRevision;
+    // A seek, loop or live mix change invalidates the queued horizon.
+    // Do not finish decoding a distant batch before returning to the beat.
+    const obsolete = () =>
+      signal.aborted ||
+      generation !== this.generation ||
+      (!startup &&
+        performanceAudio.extendedScoreQueue &&
+        revision !== this.queueRevision);
     const previous = this.preparedWindow;
     if (
       previous &&
@@ -1137,20 +1164,28 @@ export class TablatureTransport {
       ? scoreLookahead()
       : STARTUP_LOOKAHEAD_MS;
     const desired = this.window(
-      startup ? this.position + openingMs * this.rate() : undefined
+      startup ? this.position + openingMs * this.rate() : undefined,
+      this.position,
+      requested.cursor
     );
-    this.ready.forEach((key) => {
-      if (!desired.has(key)) this.ready.delete(key);
-    });
-    // Playback alone does not update either platform's native cache order.
-    // Refresh the retained voices before new samples evict a repeating bass.
-    for (const key of desired.keys()) this.preparedKeys.add(key);
-    const refresh = this.preparedKeys.size > 24;
-    if (refresh) this.preparedKeys = new Set(desired.keys());
+    // Both native caches move a prepared sample to the back on a hit.
+    // Mirror that order, leaving four slots for concurrent preview/click
+    // voices. Only touch an old resident if an incoming key would evict it.
+    const protect: string[] = [];
+    let replace = this.ready.size - 28;
+    for (const key of desired.keys()) if (!this.ready.has(key)) replace++;
+    for (const key of this.ready) {
+      if (replace <= 0) break;
+      if (desired.has(key)) protect.push(key);
+      else {
+        this.ready.delete(key);
+        replace--;
+      }
+    }
     const entries = desired.entries();
     const warmNext = async () => {
       for (const [key, note] of entries) {
-        if (signal.aborted || generation !== this.generation) return;
+        if (obsolete()) return;
         if (this.ready.has(key)) continue;
         await this.warmNote(
           note,
@@ -1159,31 +1194,30 @@ export class TablatureTransport {
           startup,
           requested.volumes ?? []
         );
-        if (signal.aborted || generation !== this.generation) return;
+        if (obsolete()) return;
         this.ready.add(key);
       }
     };
     const work = (async () => {
-      if (refresh) {
-        for (const [key, note] of desired) {
-          if (signal.aborted || generation !== this.generation) return;
-          if (this.ready.has(key))
-            await this.warmNote(
-              note,
-              requested.bpm,
-              signal,
-              false,
-              requested.volumes ?? []
-            );
-        }
+      for (const key of protect) {
+        if (obsolete()) return;
+        await this.warmNote(
+          desired.get(key)!,
+          requested.bpm,
+          signal,
+          false,
+          requested.volumes ?? []
+        );
+        if (obsolete()) return;
+        this.ready.delete(key);
+        this.ready.add(key);
       }
       // Overlap one native decode/bridge round trip with the next voice.
-      // Background prefetch retains one renderer to leave time for gestures.
-      if (startup && desired.size > 1)
+      // Extended queues pin decoded samples ahead of long UI updates.
+      if ((startup || performanceAudio.extendedScoreQueue) && desired.size > 1)
         await Promise.all([warmNext(), warmNext()]);
       else await warmNext();
-      if (!startup && !signal.aborted && generation === this.generation)
-        this.preparedWindow = requested;
+      if (!startup && !obsolete()) this.preparedWindow = requested;
     })();
     this.warming = work;
     void work
@@ -1390,7 +1424,6 @@ export class TablatureTransport {
     // Fractional attacks can be less than one tick apart.
     this.cursor = this.startCursor(position);
     this.ready.clear();
-    this.preparedKeys.clear();
     if (continuePlayback) {
       // Keep the document mounted in playback mode while the clock waits.
       this.waitingForSamples = true;
@@ -1487,6 +1520,25 @@ export class TablatureTransport {
       latestDue.set(note.string, note.tick);
     }
     const sounded: TabNote[] = [];
+    for (const [slot, note] of this.late) {
+      if (
+        note.tick < cutoff ||
+        latestDue.has(slot) ||
+        Math.min(this.noteEnd(note), end) <= position
+      ) {
+        this.late.delete(slot);
+        this.completeLoop = false;
+      } else if (this.ready.has(this.keyFor(note))) {
+        this.late.delete(slot);
+        try {
+          this.sound(note, position, end);
+        } catch {
+          this.fail();
+          return false;
+        }
+        sounded.push(note);
+      }
+    }
     while (this.cursor < notes.length) {
       const first = notes[this.cursor];
       if (first.tick > position || first.tick >= end) break;
@@ -1515,6 +1567,7 @@ export class TablatureTransport {
         continue;
       }
       if (
+        !performanceAudio.extendedScoreQueue &&
         current.some(
           (note) => !this.queued.has(note) && !this.ready.has(this.keyFor(note))
         )
@@ -1524,15 +1577,24 @@ export class TablatureTransport {
         return false;
       }
       try {
-        current.forEach((note) => {
-          if (!this.queued.has(note)) this.sound(note, position, end);
-        });
+        for (const note of current) {
+          if (!this.queued.has(note)) {
+            if (!this.ready.has(this.keyFor(note))) {
+              // One late sample must not cancel the mix or reset the clock.
+              // Retry only while this attack is still current on its string.
+              this.late.set(note.string, note);
+              this.preparedWindow = undefined;
+              continue;
+            }
+            this.sound(note, position, end);
+          }
+          sounded.push(note);
+        }
       } catch {
         this.fail();
         return false;
       }
       this.consumedTick = first.tick;
-      sounded.push(...current);
     }
     if (sounded.length) this.showNotes(sounded);
     return true;
