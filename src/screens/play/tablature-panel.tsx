@@ -1,3 +1,4 @@
+import { playbackSpacing } from "./staff-spacing";
 import {
   barAt,
   barStart,
@@ -6,6 +7,7 @@ import {
   beatAt
 } from "../../components/score-grid";
 import {
+  defaultTrackVolumes,
   replaceTablatureTrack,
   tablatureTrack
 } from "../../components/tablature-tracks";
@@ -144,7 +146,11 @@ function EditorSafeArea({ children }: { children: React.ReactNode }) {
   );
 }
 
-type Transport = Omit<ReturnType<typeof useTablature>, "commitEditorTab"> & {
+type Transport = Omit<
+  ReturnType<typeof useTablature>,
+  "commitEditorTab" | "toggleTrackMix"
+> & {
+  toggleTrackMix?: ReturnType<typeof useTablature>["toggleTrackMix"];
   commitEditorTab?: FinishTabEdit;
 };
 type Selection = Pick<TabNote, "string" | "tick">;
@@ -453,6 +459,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
   events,
   incomingTies = 0,
   columns,
+  spacing,
   cellWidth,
   beatTicks,
   start,
@@ -476,6 +483,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
   noteHeads?: React.RefObject<NoteHead[]>;
   rhythmOnly?: boolean;
   columns: number[];
+  spacing?: ReturnType<typeof playbackSpacing>;
   cellWidth: number;
   beatTicks: number;
   start: number;
@@ -528,7 +536,8 @@ const RhythmNotation = React.memo(function RhythmNotation({
         };
       }) ?? [];
     const x =
-      (columns.indexOf(event.tick) + 0.5) * cellWidth +
+      (spacing?.center(event.tick) ??
+        (columns.indexOf(event.tick) + 0.5) * cellWidth) +
       (event.voice - 1) * 2 * scale;
     const ys = pitches.map((pitch) => pitch.y);
     const up =
@@ -725,7 +734,8 @@ const RhythmNotation = React.memo(function RhythmNotation({
             notation.notationHeight / height
           );
           const x =
-            (columns.indexOf(Math.max(start, rest.tick)) + 0.5) * cellWidth -
+            (spacing?.center(rest.tick) ??
+              (columns.indexOf(Math.max(start, rest.tick)) + 0.5) * cellWidth) -
             dots * 0.35 * space;
           const size = (Math.max(width, height) * space) / 20;
           const halfHeight = (height * space) / 2;
@@ -1131,7 +1141,7 @@ function StaffPlayhead({
   initialTick,
   positionSource,
   columns,
-  onsets,
+  spacing,
   smooth,
   onPosition,
   cellWidth,
@@ -1147,7 +1157,7 @@ function StaffPlayhead({
   initialTick: number;
   positionSource?: PositionSource;
   columns: number[];
-  onsets: number[];
+  spacing?: ReturnType<typeof playbackSpacing>;
   smooth: boolean;
   onPosition?: (x: number) => void;
   cellWidth: number;
@@ -1166,25 +1176,21 @@ function StaffPlayhead({
     tick: initialTick,
     positionSource: readPlayback ? undefined : positionSource
   });
-  // Anchor playback to real notes and rests. Editing still uses every grid cell.
   const positionAt = useCallback(
     (at: number) => {
-      const anchors = smooth ? onsets : columns;
-      const i = Math.max(0, columnAtTick(anchors, at));
-      const current = anchors[i];
-      const next = anchors[i + 1] ?? end;
-      const from = (smooth ? columnAtTick(columns, current) : i) + 0.5;
-      const to =
-        next === end
-          ? columns.length
-          : (smooth ? columnAtTick(columns, next) : i + 1) + 0.5;
+      if (spacing) return spacing.center(at);
+      const i = Math.max(0, columnAtTick(columns, at));
+      const current = columns[i];
+      const next = columns[i + 1] ?? end;
+      const from = i + 0.5;
+      const to = next === end ? columns.length : i + 1.5;
       const fraction =
         next > current
           ? Math.max(0, Math.min(1, (at - current) / (next - current)))
           : 0;
       return (from + (to - from) * fraction) * cellWidth;
     },
-    [cellWidth, columns, end, onsets, smooth]
+    [cellWidth, columns, end, spacing]
   );
   const x = positionAt(tick);
   const [offset] = useState(() => new Animated.Value(x));
@@ -1539,7 +1545,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const beatTicks = 96 / denominator;
   const start = fromTick ?? barStart(tab, bar);
   const staffEnd = toTick ?? barStart(tab, bar + barCount);
-  const editable = !!onCell && !readOnly;
+  const playing = useContext(MovingStaffCursor) || smoothPlayback;
+  const editable = !!onCell && !readOnly && !playing;
   const NoteTarget = readOnly && !onSeek ? View : Pressable;
   const selectedTick = selected?.tick ?? selectedRest;
   const rowNotes = useMemo(
@@ -1670,6 +1677,17 @@ const TablatureStaff = React.memo(function TablatureStaff({
     1,
     (staffWidth - labelWidth - prefixWidth) / Math.max(1, columns.length)
   );
+  const spacing = useMemo(
+    () =>
+      playing
+        ? playbackSpacing(columns, staffEnd, columns.length * cellWidth)
+        : undefined,
+    [playing, columns, staffEnd, cellWidth]
+  );
+  const leftAt = (index: number) =>
+    spacing
+      ? spacing.center(columns[index]) - cellWidth / 2
+      : index * cellWidth;
   const editingRowHeight =
     availableHeight > 0 && width > height
       ? Math.max(
@@ -1713,7 +1731,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
             cellWidth,
             fretWidth(entry.note, entry.continued) * readingScale
           );
-          const center = (index + 0.5) * cellWidth;
+          const center = spacing?.center(position) ?? (index + 0.5) * cellWidth;
           segment(center - gap / 2);
           left = center + gap / 2;
         });
@@ -1724,6 +1742,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
   }, [
     notesOnly,
     columns,
+    spacing,
     cellWidth,
     bareFrets,
     notes,
@@ -1927,6 +1946,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     );
   };
   const tickAtX = (x: number) => {
+    if (spacing) return spacing.tick(x);
     const index = Math.max(
       0,
       Math.min(columns.length - 1, Math.floor(x / cellWidth))
@@ -1938,6 +1958,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
     );
   };
   const xAtTick = (position: number) => {
+    if (spacing) return position <= start ? 0 : spacing.center(position);
     if (position >= staffEnd) return columns.length * cellWidth;
     const index = Math.max(0, columnAtTick(columns, position));
     return (
@@ -2051,10 +2072,11 @@ const TablatureStaff = React.memo(function TablatureStaff({
       stringOrder[
         Math.max(0, Math.min(5, Math.floor((y - stringsTop) / rowHeight)))
       ];
-    const cellTick =
-      columns[
-        Math.max(0, Math.min(columns.length - 1, Math.floor(x / cellWidth)))
-      ];
+    const cellTick = spacing
+      ? columns[Math.max(0, columnAtTick(columns, at))]
+      : columns[
+          Math.max(0, Math.min(columns.length - 1, Math.floor(x / cellWidth)))
+        ];
     let closest: TabNote | undefined;
     let closestDistance = Infinity;
     if (notation && !inStrings) {
@@ -2387,7 +2409,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
             ]}
           >
             {columns.map((position, index) => (
-              <View key={position} style={[styles.cell, { width: cellWidth }]}>
+              <View
+                key={position}
+                style={[
+                  styles.cell,
+                  { width: cellWidth },
+                  spacing && styles.readingCell,
+                  spacing && { left: leftAt(index) }
+                ]}
+              >
                 <StaffBeat
                   column={index}
                   allowFontScaling={!reading}
@@ -2458,6 +2488,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 incomingTies={incomingTies}
                 noteHeads={noteHeads}
                 columns={columns}
+                spacing={spacing}
                 cellWidth={cellWidth}
                 beatTicks={beamTicks}
                 start={start}
@@ -2491,14 +2522,20 @@ const TablatureStaff = React.memo(function TablatureStaff({
                     columns.findIndex((at) => at >= span.start)
                   );
                   const end = columns.findIndex((at) => at >= span.end);
-                  const width =
-                    ((end < 0 ? columns.length : end) - first) * cellWidth;
+                  const width = spacing
+                    ? xAtTick(span.end) - xAtTick(span.start)
+                    : ((end < 0 ? columns.length : end) - first) * cellWidth;
                   return (
                     <View
                       key={span.start}
                       style={[
                         styles.effectSpan,
-                        { left: first * cellWidth, width }
+                        {
+                          left: spacing
+                            ? xAtTick(span.start)
+                            : first * cellWidth,
+                          width
+                        }
                       ]}
                     >
                       <Text style={styles.effectLabel}>
@@ -2543,7 +2580,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   style={[
                     styles.barLine,
                     barOffset(tab, position) !== 0 && styles.beatLine,
-                    { left: index * cellWidth }
+                    { left: spacing ? xAtTick(position) : index * cellWidth }
                   ]}
                 />
               ) : null
@@ -2611,7 +2648,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                         styles.cell,
                         { width: cellWidth },
                         !editable && styles.readingCell,
-                        !editable && { start: index * cellWidth }
+                        !editable && { start: leftAt(index) }
                       ]}
                     >
                       <NoteTarget
@@ -2803,6 +2840,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                 <RhythmNotation
                   events={rhythmEvents}
                   columns={columns}
+                  spacing={spacing}
                   cellWidth={cellWidth}
                   beatTicks={beamTicks}
                   start={start}
@@ -2811,14 +2849,20 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   rowHeight={rowHeight}
                 />
               </View>
-              {columns.map((position) => {
+              {columns.map((position, index) => {
                 const rest = rests.get(position);
+                if (spacing && !rest) return null;
                 const implicit = rest && "implicit" in rest;
                 const restDisabled = disabled || (implicit ? !onCell : !onRest);
                 return (
                   <View
                     key={position}
-                    style={[styles.cell, { width: cellWidth }]}
+                    style={[
+                      styles.cell,
+                      { width: cellWidth },
+                      spacing && styles.readingCell,
+                      spacing && { left: leftAt(index) }
+                    ]}
                   >
                     {rest && (
                       <NoteTarget
@@ -3018,7 +3062,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
             initialTick={initialTick}
             positionSource={positionSource}
             columns={columns}
-            onsets={onsets}
+            spacing={spacing}
             smooth={smoothPlayback}
             onPosition={onPlayheadPosition}
             cellWidth={cellWidth}
@@ -3164,11 +3208,16 @@ function ScoreStaff({
   const document = useMemo(() => {
     const local = staffDocument(tab, bar, barCount, totalBars);
     // Normalization recreates note objects even when editing a different bar.
-    return { local, key: JSON.stringify(local) };
+    // A score may have hundreds of measures. The grid is shared by all rows.
+    const { grid, ...row } = local;
+    return { local, grid, key: JSON.stringify(row) };
   }, [tab, bar, barCount, totalBars]);
   const committed = useRef(document);
   const stable =
-    committed.current.key === document.key ? committed.current : document;
+    committed.current.grid === document.grid &&
+    committed.current.key === document.key
+      ? committed.current
+      : document;
   useLayoutEffect(() => {
     committed.current = stable;
   }, [stable]);
@@ -3262,10 +3311,28 @@ export function TablaturePanel({
     splitFooter ? footerAvailable - footerTrackWidth - 4 : inlineTempoWidth
   );
   const trackIndex = Math.min(selectedTrack, score.tracks?.length ?? 0);
-  const tab = useMemo(
-    () => (score.tracks?.length ? tablatureTrack(score, trackIndex) : score),
-    [score, trackIndex]
-  );
+  // Reuse each displayed part during playback. A mix toggle changes only
+  // routing, so its score layout and inferred rests stay valid.
+  const playingParts = useMemo(() => new Map<number, Tablature>(), []);
+  const tab = useMemo(() => {
+    if (!score.tracks?.length) return score;
+    const next = tablatureTrack(score, trackIndex);
+    if (scoreTransport.status !== "playing") return next;
+    const previous = playingParts.get(trackIndex);
+    if (
+      previous &&
+      (Object.keys({ ...previous, ...next }) as (keyof Tablature)[]).every(
+        (key) =>
+          key === "muted" || key === "solo" || previous[key] === next[key]
+      )
+    )
+      return previous;
+    return next;
+  }, [score, trackIndex, playingParts, scoreTransport.status]);
+  useLayoutEffect(() => {
+    if (scoreTransport.status === "playing") playingParts.set(trackIndex, tab);
+    else playingParts.clear();
+  }, [playingParts, scoreTransport.status, trackIndex, tab]);
   const drums = tab.instrument === "drums";
   const transport = {
     ...scoreTransport,
@@ -4919,7 +4986,10 @@ export function TablaturePanel({
   const trackLabel = (index: number) =>
     (index === 0 ? score.trackName : tracks[index - 1]?.trackName) ||
     `${t(trackInstrument(index) === "drums" ? "MetronomeDrums" : "guitar")} ${index + 1}`;
+  const levels = useMemo(() => defaultTrackVolumes(score), [score]);
   const toggleTrackMix = (index: number, key: "muted" | "solo") => {
+    if (scoreTransport.toggleTrackMix)
+      return scoreTransport.toggleTrackMix(index, key);
     const part = tablatureTrack(score, index);
     scoreTransport.setTab(
       replaceTablatureTrack(score, index, { ...part, [key]: !part[key] })
@@ -5113,13 +5183,14 @@ export function TablaturePanel({
                     <TrackVolume
                       label={t("MetronomeVolume") + " · " + trackLabel(index)}
                       volume={
-                        scoreTransport.practice.trackVolumes?.[index] ?? 100
+                        scoreTransport.practice.trackVolumes?.[index] ??
+                        levels[index]
                       }
                       onChange={(volume) => {
                         const { practice } = scoreTransport;
                         const trackVolumes = [...(practice.trackVolumes ?? [])];
                         while (trackVolumes.length <= index)
-                          trackVolumes.push(100);
+                          trackVolumes.push(levels[trackVolumes.length]);
                         trackVolumes[index] = volume;
                         scoreTransport.setPractice({
                           ...practice,
@@ -5324,6 +5395,7 @@ export function TablaturePanel({
               barCount={Math.min(2, bars - Math.floor(bar / 2) * 2)}
               tick={transport.tick}
               positionSource={transport.positionSource}
+              smoothPlayback={status === "playing"}
               compact
               notation
               disabled={readOnly}

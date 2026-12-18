@@ -2802,7 +2802,7 @@ test("playback glides between exact attack centers across uneven durations and e
     const between = await at(24);
     const almost = await at(53.99);
     const third = await at(54);
-    expect(third).toBeGreaterThan(second);
+    expect(third).toBeCloseTo(start + 9 * (second - start));
     expect(between).toBeCloseTo(second + (third - second) * 18 / 48);
     expect(almost).toBeCloseTo(third, 1);
     expect(await at(80)).toBeGreaterThan(third);
@@ -3904,6 +3904,29 @@ test.each([305, 306, 307, 390])("track menu fits width %i with long part names",
   expect(menu.findAll(node => node.props.children === trackName && node.props.numberOfLines === 1).length).toBeGreaterThan(0);
   const sliders = menu.findAll(node => node.props.accessibilityRole === "adjustable" && typeof node.type === "string");
   expect(sliders).toHaveLength(5);
+});
+
+test("choosing another staff while playing keeps the transport and vocal mix", async () => {
+  const transport = mockTransport({
+    ...example, tracks: [{ ...example, trackName: "Вокал" }]
+  });
+  transport.status = "playing";
+  transport.tick = 36;
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  await press(screen!, "TabChooseTrack");
+  for (const [track, level] of [["guitar 1", 70], ["Вокал", 100]] as const) {
+    expect(screen!.root.findByProps({
+      accessibilityLabel: "MetronomeVolume · " + track,
+      accessibilityRole: "adjustable"
+    }).props.accessibilityValue.now).toBe(level);
+  }
+  await press(screen!, "Вокал");
+  expect(button(screen!, "TabChooseTrack").props.accessibilityValue.text).toBe("Вокал");
+  expect(transport.pause).not.toHaveBeenCalled();
+  expect(transport.seek).not.toHaveBeenCalled();
+  expect(transport.setTab).not.toHaveBeenCalled();
 });
 
 test("track sliders adjust only their part without editing the score", async () => {

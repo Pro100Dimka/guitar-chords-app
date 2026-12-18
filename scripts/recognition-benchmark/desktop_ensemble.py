@@ -44,7 +44,8 @@ def prepare_gtp(directory):
     sys.path.insert(0, str(directory))
 
 
-def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=None, wide=None):
+def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=None, wide=None,
+           duo=None):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print("Распознавание гитар по аудио", device, flush=True)
     model = load_riley(CACHE/"guitar-fl.pth").to(device).eval()
@@ -155,6 +156,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             score, index, guitars, bass, drums, drive=drive,
             phrase_voicing=os.environ.get("FREETUNE_PHRASE_VOICING") == "1",
         )
+        moved = None
         if drive is not None and len(guitars) == 1 and stereo_parts is not None:
             from stereo_roles import separate_roles
 
@@ -173,6 +175,16 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
 
             review_release(score, index, guitars[index])
         review_held(index)
+        if duo is not None and len(guitars) == 1 and drive is not None and moved:
+            duo(score, stereo_parts[index], predictions[index], gaps[index], model, onset, device)
+        if duo is not None and drive is not None:
+            from drive_contacts import review as review_contacts
+
+            added, removed, corrected = review_contacts(
+                score, index, gaps[index], strums[index], predictions[index]
+            )
+            print(f"Струны при перегрузе, добавлено {added}, убрано {removed}, "
+                  f"уточнено высот {corrected}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 
@@ -183,6 +195,10 @@ if __name__ == "__main__":
         from stem_support import companion_audio, wide_audio
 
         song, folder, target = map(Path, sys.argv[1:4])
+        duo = None
+        if os.environ.get("FREETUNE_DUO") == "1":
+            from duo_roles import separate
+            duo = partial(separate, song, Path(tmp))
         wide = partial(wide_audio, Path(sys.argv[4]), folder) if len(sys.argv) == 5 else None
         transcribe(song, folder, target, include_vocals=True, hybrid_vocals=True, decoder=partial(
-            decode, companions=partial(companion_audio, song, folder), wide=wide))
+            decode, companions=partial(companion_audio, song, folder), wide=wide, duo=duo))

@@ -55,7 +55,7 @@ export function normalizeTabPractice(value: unknown): TabPracticeSettings {
   const volumes = Array.isArray(input.trackVolumes)
     ? Array.from(input.trackVolumes, (v) => number(v, 100, 0, 100))
     : [];
-  while (volumes.at(-1) === 100) volumes.pop();
+  // Explicit 100 is a user override when the vocal mix lowers backing parts.
   const startBpm = number(trainer.startBpm, defaults.trainer.startBpm, 20, 300);
   return {
     ...(volumes.length ? { trackVolumes: volumes } : {}),

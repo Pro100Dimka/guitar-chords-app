@@ -6,6 +6,8 @@ import {
   musicalTick
 } from "../../components/score-grid";
 import {
+  audibleParts,
+  defaultTrackVolumes,
   isDrumScoreSlot,
   physicalScoreString,
   scorePartIndex,
@@ -201,18 +203,23 @@ export class TablatureTransport {
   private playedRepeats = new Map<number, number>();
 
   constructor(private onNotes: (notes: TabNote[]) => void) {}
+  private enabled = [true];
+  private defaults = [100];
+  private level(slot: number, volumes?: number[]) {
+    const part = scorePartIndex(slot);
+    return volumes?.[part] ?? this.defaults[part] ?? 100;
+  }
   private get score() {
     const tab = this.state.tab;
     if (!tab.tracks?.length || this.state.status === "recording") return tab;
     if (this.playbackSource !== tab || !this.playbackDocument) {
       this.playbackSource = tab;
-      this.playbackDocument = scorePlaybackTab(tab);
+      this.playbackDocument = scorePlaybackTab(tab, true);
     }
     return this.playbackDocument;
   }
   private keyFor(note: TabNote) {
-    const volume =
-      this.state.practice.trackVolumes?.[scorePartIndex(note.string)] ?? 100;
+    const volume = this.level(note.string, this.state.practice.trackVolumes);
     if (isDrumScoreSlot(this.state.tab, note.string))
       return drumScoreKey(
         drumLane(physicalScoreString(note.string), note.fret),
@@ -292,6 +299,10 @@ export class TablatureTransport {
     return () => this.listeners.delete(listener);
   };
   private update(patch: Partial<Snapshot>, beforeNotify?: () => void) {
+    if (patch.tab && patch.tab !== this.state.tab) {
+      this.enabled = audibleParts(patch.tab);
+      this.defaults = defaultTrackVolumes(patch.tab);
+    }
     this.state = { ...this.state, ...patch };
     this.state.practiceBpm =
       this.state.status === "recording" ||
@@ -518,7 +529,8 @@ export class TablatureTransport {
       // JS release on the same string leaves the chord with the live transport.
       for (; index < group; index++) {
         const note = notes[index];
-        if (this.queued.has(note)) continue;
+        if (!this.enabled[scorePartIndex(note.string)] || this.queued.has(note))
+          continue;
         const end = this.scoreGate(index, boundary);
         if (end === undefined) break;
         const release = this.timeAt(end);
@@ -634,6 +646,38 @@ export class TablatureTransport {
     this.remember(this.state.tab);
     this.applyTab(tab);
     return tab;
+  };
+  toggleTrackMix = (index: number, key: "muted" | "solo") => {
+    const previous = this.state.tab;
+    if (
+      index < 0 ||
+      index > (previous.tracks?.length ?? 0) ||
+      this.state.status === "recording"
+    )
+      return;
+    const part = tablatureTrack(previous, index);
+    const tab = replaceTablatureTrack(previous, index, {
+      ...part,
+      [key]: !part[key]
+    });
+    // Mute is a routing change. Retain the merged timeline, sample keys,
+    // repeat state and playback clock, including during startup.
+    if (this.playbackSource === previous) this.playbackSource = tab;
+    if (this.fermataTab === previous) this.fermataTab = tab;
+    if (this.boundedTab === previous) this.boundedTab = tab;
+    this.update({ tab }, () => {
+      if (this.state.status !== "playing" || this.waitingForSamples) return;
+      const position = this.currentPosition();
+      for (const gate of this.cancelScoreQueue(position))
+        this.scheduleRelease(gate.note, gate.end, gate.voice);
+      for (const [slot, gate] of this.gates) {
+        if (this.enabled[scorePartIndex(slot)]) continue;
+        clearTimeout(gate.timer);
+        this.gates.delete(slot);
+        performanceAudio.stopGuitarString(slot);
+      }
+      this.primeScoreQueue(position);
+    });
   };
   setTab = (value: Tablature): boolean => {
     if (this.commitEditorTab(value)) return true;
@@ -792,6 +836,7 @@ export class TablatureTransport {
     const practice = normalizeTabPractice(settings);
     if (JSON.stringify(practice) === JSON.stringify(this.state.practice))
       return;
+    this.indexedTab = undefined;
     const trainerChanged =
       JSON.stringify(practice.trainer) !==
       JSON.stringify(this.state.practice.trainer);
@@ -899,7 +944,9 @@ export class TablatureTransport {
     return held;
   }
   private restoreHeld(position: number, attacksFrom = position): boolean {
-    const notes = this.heldNotes(position, attacksFrom);
+    const notes = this.heldNotes(position, attacksFrom).filter(
+      (note) => this.enabled[scorePartIndex(note.string)]
+    );
     if (notes.some((note) => !this.ready.has(this.keyFor(note)))) {
       void this.begin(position);
       return false;
@@ -998,7 +1045,7 @@ export class TablatureTransport {
     immediate = false,
     volumes = this.state.practice.trackVolumes
   ) {
-    const volume = volumes?.[scorePartIndex(note.string)] ?? 100;
+    const volume = this.level(note.string, volumes);
     if (isDrumScoreSlot(this.state.tab, note.string))
       return prepareScoreDrum(
         drumLane(physicalScoreString(note.string), note.fret),
@@ -1420,8 +1467,13 @@ export class TablatureTransport {
       const next = this.noteOffset(Math.min(cutoff, end));
       if (next > this.cursor) {
         if (
-          next - this.cursor > this.queued.size ||
-          notes.slice(this.cursor, next).some((note) => !this.queued.has(note))
+          notes
+            .slice(this.cursor, next)
+            .some(
+              (note) =>
+                this.enabled[scorePartIndex(note.string)] &&
+                !this.queued.has(note)
+            )
         )
           this.completeLoop = false;
         this.cursor = next;
@@ -1442,8 +1494,10 @@ export class TablatureTransport {
       while (
         this.cursor < notes.length &&
         notes[this.cursor].tick === first.tick
-      )
-        group.push(notes[this.cursor++]);
+      ) {
+        const note = notes[this.cursor++];
+        if (this.enabled[scorePartIndex(note.string)]) group.push(note);
+      }
       // Several overdue attacks cannot be performed at once on one physical
       // string. A note whose release has passed must also stay silent in a rest.
       const current = group.filter(
@@ -1913,6 +1967,7 @@ export function useTablature(
     ...snapshot,
     commitEditorTab: transport.commitEditorTab,
     ...positionSource,
+    toggleTrackMix: transport.toggleTrackMix,
     setTab: transport.setTab,
     replaceTab: transport.replaceTab,
     undo: transport.undo,

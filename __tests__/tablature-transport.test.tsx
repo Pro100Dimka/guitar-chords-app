@@ -57,6 +57,39 @@ const timerClock = () =>
 let transport: TablatureTransport;
 let onNotes: jest.Mock;
 
+test.each([false, true])("live mix changes keep time and route subsequent attacks (native %s)", async (native) => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = native;
+  const part = score(Array.from({length:16}, (_,i) => ({
+    fret: 0, tick: i*6, duration: 3, string: 0
+  })));
+  transport.replaceTab({...part, tempo:120, tracks:[{...part,trackName:"Вокал"}]});
+  await transport.play();
+  const clock=transport.getPlaybackMotion(96)?.clock;
+  expect(clock).toBeDefined();
+  const scheduled=jest.mocked(performanceAudio.scheduleScoreNotes);
+  const direct=jest.mocked(performanceAudio.guitarString);
+  const keys=()=>native ? scheduled.mock.calls.flatMap(call=>call[2].map(e=>e.key)) : direct.mock.calls.map(call=>call[0]);
+  expect(keys()).toEqual(expect.arrayContaining(["440:40:string0:v70","440:40:string0"]));
+  await jest.advanceTimersByTimeAsync(60);
+  for(const [track,mode,expected] of [
+    [0,"muted",["440:40:string0"]],
+    [0,"solo",["440:40:string0:v70"]],
+    [0,"solo",["440:40:string0"]],
+    [0,"muted",["440:40:string0:v70","440:40:string0"]]
+  ] as const){
+    scheduled.mockClear();
+    direct.mockClear();
+    const before=transport.getPlaybackPosition();
+    transport.toggleTrackMix(track,mode);
+    expect(transport.getPlaybackMotion(96)?.clock).toBe(clock);
+    await jest.advanceTimersByTimeAsync(125);
+    expect(transport.getSnapshot().status).toBe("playing");
+    expect(transport.getPlaybackPosition()-before).toBeCloseTo(6);
+    expect([...new Set(keys())]).toEqual(expected);
+  }
+});
+
 test("track levels follow score slots without shifting attacks or changing notes", async () => {
   performanceAudio.multiTrackScoreSupported = true;
   performanceAudio.scoreSchedulingSupported = true;

@@ -91,3 +91,9 @@ test("valid settings round-trip without sharing a mutable trainer object", () =>
   expect(normalized).toEqual(input);
   expect(normalized.trainer).not.toBe(input.trainer);
 });
+
+test("full backing volume remains explicit when reopening a vocal score", () => {
+  const settings = normalizeTabPractice({ trackVolumes: [70, 100, 100] });
+  expect(normalizeTabPractice(JSON.parse(JSON.stringify(settings))).trackVolumes)
+    .toEqual([70, 100, 100]);
+});
