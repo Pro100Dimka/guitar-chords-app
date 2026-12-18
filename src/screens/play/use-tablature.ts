@@ -227,7 +227,31 @@ export class TablatureTransport {
     }
     return this.playbackDocument;
   }
+  // Adjacent lookahead windows visit the same notes repeatedly. The score
+  // owns immutable notes, tuning and instrument assignments.
+  private sampleKeys = new WeakMap<TabNote, string>();
+  private keyScore?: Tablature;
+  private keyTempo = 0;
+  private keyVolumes?: typeof this.state.practice.trackVolumes;
   private keyFor(note: TabNote) {
+    const { tab, practiceBpm, practice } = this.state;
+    if (
+      this.keyScore !== tab ||
+      this.keyTempo !== practiceBpm ||
+      this.keyVolumes !== practice.trackVolumes
+    ) {
+      this.keyScore = tab;
+      this.keyTempo = practiceBpm;
+      this.keyVolumes = practice.trackVolumes;
+      this.sampleKeys = new WeakMap();
+    }
+    const cached = this.sampleKeys.get(note);
+    if (cached !== undefined) return cached;
+    const key = this.sampleKey(note);
+    this.sampleKeys.set(note, key);
+    return key;
+  }
+  private sampleKey(note: TabNote) {
     const volume = this.level(note.string, this.state.practice.trackVolumes);
     if (isDrumScoreSlot(this.state.tab, note.string))
       return drumScoreKey(
@@ -1240,23 +1264,34 @@ export class TablatureTransport {
       }
     };
     const work = (async () => {
-      for (const key of protect) {
+      // These are cache hits. Submit native touches together so an entire
+      // chord does not wait a bridge round trip per retained instrument.
+      if (protect.length) {
         if (obsolete()) return;
-        await this.warmNote(
-          desired.get(key)!,
-          requested.bpm,
-          signal,
-          false,
-          requested.volumes ?? []
+        await Promise.all(
+          protect.map((key) =>
+            this.warmNote(
+              desired.get(key)!,
+              requested.bpm,
+              signal,
+              false,
+              requested.volumes ?? []
+            ).then(() => {
+              if (obsolete()) return;
+              this.ready.delete(key);
+              this.ready.add(key);
+            })
+          )
         );
-        if (obsolete()) return;
-        this.ready.delete(key);
-        this.ready.add(key);
       }
       // Overlap one native decode/bridge round trip with the next voice.
       // Extended queues pin decoded samples ahead of long UI updates.
       if ((startup || performanceAudio.extendedScoreQueue) && desired.size > 1)
-        await Promise.all([warmNext(), warmNext()]);
+        await Promise.all(
+          performanceAudio.extendedScoreQueue && !startup
+            ? [warmNext(), warmNext(), warmNext(), warmNext()]
+            : [warmNext(), warmNext()]
+        );
       else await warmNext();
       if (!startup && !obsolete()) this.preparedWindow = requested;
     })();

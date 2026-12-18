@@ -197,11 +197,13 @@ function ridePcm() {
 }
 
 type ScoreInstrument = Instrument | "ride";
-const hitWaves = new Map<ScoreInstrument, string>();
+// Keep one mix level per instrument, even with the vocal track boosted.
+// A slider sweep must not retain a copy of the kit for every volume.
+const hitWaves = new Map<ScoreInstrument, { volume: number; wave: string }>();
 
 export function yamahaHitWave(instrument: ScoreInstrument, volume = 100) {
   const cached = hitWaves.get(instrument);
-  if (cached && volume === 100) return cached;
+  if (cached?.volume === volume) return cached.wave;
   const pcm =
     instrument === "ride" ? ridePcm() : decodeAudioAsset(hits[instrument]);
   const bytes = new Uint8Array(44 + pcm.length);
@@ -223,7 +225,7 @@ export function yamahaHitWave(instrument: ScoreInstrument, volume = 100) {
     for (let i = 44; i < bytes.length; i += 2)
       wav.setInt16(i, Math.round((wav.getInt16(i, true) * volume) / 100), true);
   const wave = fromByteArray(bytes);
-  if (volume === 100) hitWaves.set(instrument, wave);
+  hitWaves.set(instrument, { volume, wave });
   return wave;
 }
 

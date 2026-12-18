@@ -1360,7 +1360,16 @@ function fretWidth(note: TabNote, continued?: boolean) {
   return digits + (continued || note.accent === "ghost" ? 9 : 0);
 }
 
-function StaffBeat({
+function StaffBeat(
+  props: React.ComponentProps<typeof Text> & { column: number }
+) {
+  // Empty columns still handle bar actions but have no text to highlight.
+  if (props.children !== "") return <HighlightedBeat {...props} />;
+  const { column: _, ...text } = props;
+  return <Text {...text} />;
+}
+
+function HighlightedBeat({
   column,
   style,
   ...props
@@ -3303,7 +3312,11 @@ function ScoreStaff({
   return <TablatureStaff {...props} tab={stable.local} />;
 }
 
-export function TablatureBar({
+export function TablatureBar(props: StaffProps & { scoreBars?: number }) {
+  return <MemoizedBar {...props} />;
+}
+
+const MemoizedBar = React.memo(function Bar({
   scoreBars,
   tab,
   ...props
@@ -3334,7 +3347,7 @@ export function TablatureBar({
       totalBars={scoreBars}
     />
   );
-}
+});
 
 export function TablaturePanel({
   transport: scoreTransport,

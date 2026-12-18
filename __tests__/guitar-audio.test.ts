@@ -490,20 +490,23 @@ test("a cold touch prepares before other strings and releases background work af
   prepared.mockClear();
   prepared.mockImplementation(async (key, wave) => {
     if (!wave) return false;
-    if (key === "440:66:string5") return new Promise((resolve) => { acknowledge = resolve });
+    if (key === "441.5:66:string5") return new Promise((resolve) => { acknowledge = resolve });
     return true;
   });
   try {
     const background = new AbortController();
     const touch = new AbortController();
-    const queued = warmGuitar([48], 440, background.signal, 1);
-    const urgent = warmGuitar([66], 440, touch.signal, 5, undefined, true);
+    // This test requires a cold cache, independent of prior auditions and LRU size.
+    expect(preparedGuitarWave("441.5:48:string1")).toBeUndefined();
+    expect(preparedGuitarWave("441.5:66:string5")).toBeUndefined();
+    const queued = warmGuitar([48], 441.5, background.signal, 1);
+    const urgent = warmGuitar([66], 441.5, touch.signal, 5, undefined, true);
     await jest.runAllTimersAsync();
-    expect(prepared.mock.calls.map(([key]) => key)).toEqual(["440:66:string5", "440:66:string5"]);
+    expect(prepared.mock.calls.map(([key]) => key)).toEqual(["441.5:66:string5", "441.5:66:string5"]);
     touch.abort();
     await jest.runAllTimersAsync();
     await queued;
-    expect(prepared.mock.calls.at(-1)?.[0]).toBe("440:48:string1");
+    expect(prepared.mock.calls.at(-1)?.[0]).toBe("441.5:48:string1");
     acknowledge(true);
     await urgent;
   } finally {

@@ -3129,3 +3129,25 @@ test.each([73, 157])("queues every attack through repeated screen stalls on four
   expect(performanceAudio.cancelScoreNotes).not.toHaveBeenCalled();
   expect(new Set(scheduled.map(e => e.string + "/" + e.atMs)).size).toBe(4096);
 });
+
+test("a dense changing chord stays queued while sample preparation takes most of a subdivision", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  const notes = Array.from({ length: 128 }, (_, i) =>
+    [0, 1, 2, 3].map(string => ({
+      string, tick: i * 6, duration: 6, fret: i % 14
+    }))
+  ).flat();
+  transport.replaceTab({ ...emptyTablature(120), version: 3, notes });
+  jest.mocked(warmGuitar).mockImplementation(async () => {
+    await new Promise<void>(resolve => setTimeout(resolve, 80));
+  });
+  const started = transport.play();
+  await jest.advanceTimersByTimeAsync(2000);
+  await started;
+  await jest.advanceTimersByTimeAsync(17000);
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  expect(events).toHaveLength(notes.length);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  expect(events.map(event => event.atMs)).toEqual(notes.map(note => note.tick * 125 / 6));
+});

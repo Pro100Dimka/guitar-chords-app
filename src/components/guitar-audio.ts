@@ -295,7 +295,11 @@ function* renderGuitar(
     : guitarKey(notes, reference, stringIndex, expression, volume);
   const cache = liveBrush ? brushPreviews : previews;
   const cached = cache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
   const references: typeof import("../../assets/guitar-samples/references.json") = require("../../assets/guitar-samples/references.json");
   const rate = performanceAudio.sampleRate ?? 22050;
   const frames = Math.ceil(
@@ -551,8 +555,19 @@ function* renderGuitar(
     chunks.push(fromByteArray(bytes.subarray(offset, offset + 12288)));
   }
   const wave = chunks.join("");
-  if (cache.size >= (liveBrush ? 12 : 32))
-    cache.delete(cache.keys().next().value!);
+  // Bound encoded audio independently of the native player pool. A normal
+  // 22 kHz voice is ~176 KB. Retain recurring phrases across native eviction.
+  const limit = liveBrush ? 12 : 96;
+  let bytesUsed = wave.length;
+  if (!liveBrush) for (const item of cache.values()) bytesUsed += item.length;
+  while (
+    cache.size &&
+    (cache.size >= limit || (!liveBrush && bytesUsed > 16 * 1024 * 1024))
+  ) {
+    const oldest = cache.keys().next().value!;
+    bytesUsed -= cache.get(oldest)!.length;
+    cache.delete(oldest);
+  }
   cache.set(key, wave);
   return wave;
 }

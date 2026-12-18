@@ -192,6 +192,7 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             print(f"Удары при перегрузе, восстановлено {restored}, убрано {echoes}", flush=True)
             if stereo_parts is not None:
                 from dense_strumming import review as review_phrase
+                from phrase_evidence import review as review_evidence
                 from weak_strums import review as review_soft_strokes
 
                 restored, echoes = review_phrase(
@@ -202,6 +203,23 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                     score, index, stereo_parts[index], gaps[index], strums[index], predictions[index]
                 )
                 print(f"Восстановлено слабых ударов {soft}", flush=True)
+                added, removed, dropped, changed = review_evidence(
+                    score, index, stereo_parts[index], gaps[index], strums[index], predictions[index]
+                )
+                print(f"Повторы фраз, ударов добавлено {added}, убрано {removed}. "
+                      f"По тональности убрано нот {dropped}, исправлено высот {changed}", flush=True)
+                if os.environ.get("FREETUNE_PHRASE_HARMONY") == "1":
+                    from phrase_harmony import review as review_harmony
+
+                    updated = review_harmony(score, index, predictions[index])
+                    print(f"Гармония фразы, изменено аккордов {updated}", flush=True)
+                    if os.environ.get("FREETUNE_STRING_SPAN") == "1":
+                        from string_span import review as review_span
+
+                        changed = review_span(
+                            score, index, stereo_parts[index], gaps[index], strums[index]
+                        )
+                        print(f"Состав удара, изменено аккордов {changed}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 
