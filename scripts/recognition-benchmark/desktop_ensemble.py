@@ -110,6 +110,13 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
 
             edits = review_contacts(score, index, guitars[index])
             print(f"Удержание аппликатуры, уточнено ударов {edits}", flush=True)
+        if os.environ.get("FREETUNE_STROKE_DECISIONS") == "1":
+            from stroke_decisions import review as review_strokes
+
+            changes, echoes = review_strokes(
+                score, index, guitars[index], gaps[index], strums[index]
+            )
+            print(f"Бой, уточнено аккордов {changes}, убрано повторов {echoes}", flush=True)
 
     def review_ranges(index):
         if os.environ.get("FREETUNE_PHRASE_RANGES") == "1" and score.get("clock"):

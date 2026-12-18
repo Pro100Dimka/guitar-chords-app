@@ -283,6 +283,34 @@ const liveKey = (s: string) =>
     .replace(/ya/g, "ia")
     .replace(/yu/g, "iu")
     .replace(/yi/g, "ii");
+// Ukrainian catalog spellings and Latin artist credits often use
+// different romanizations. Only use phonetic alternatives across scripts.
+const cyrillic = /[а-яіїєґё]/i;
+function artistKeys(value: string) {
+  const slug = liveSlug(value);
+  const keys = new Set([slug, liveKey(value)]);
+  if (cyrillic.test(value)) {
+    keys.add(liveKey(value.toLowerCase().replace(/й/g, "i")));
+  } else {
+    keys.add(slug.replace(/oo/g, "u").replace(/x/g, "ks"));
+    keys.add(slug.replace(/y(?![au])/g, "i"));
+    keys.add(liveKey(value).replace(/y/g, "i"));
+  }
+  return [...keys].filter((key) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key));
+}
+function sameArtist(a: string, b: string) {
+  return (
+    normalize(a) === normalize(b) ||
+    (cyrillic.test(a) !== cyrillic.test(b) &&
+      artistKeys(a).some((key) => artistKeys(b).includes(key)))
+  );
+}
+function sameTitle(a: string, b: string) {
+  return (
+    edition(a) === edition(b) ||
+    (cyrillic.test(a + b) && liveKey(a) === liveKey(b))
+  );
+}
 const liveId = (s: string) =>
   s
     .replace(/-acc?oustics?$/, "-acoustic")
@@ -343,9 +371,7 @@ export async function findLiveMuzRecording(
   const base = title.replace(/ (mono|acoustic)$/, "");
   const slug = liveSlug(song.artist) + "-" + liveSlug(song.title);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(slug) || slug.length > 320) return;
-  const expected = liveKey(song.artist) + "-" + liveKey(mono ? base : title);
-  const lookup = async (url: string, search: boolean) => {
-    const page = await read(url, signal, "text");
+  const parse = async (page: unknown, search: boolean, albumMatch = false) => {
     if (typeof page !== "string" || page.length > 2000000) return;
     const matches = new Map<string, number>();
     new Parser({
@@ -360,7 +386,12 @@ export async function findLiveMuzRecording(
         }
         if (
           !record(t) ||
-          normalize(t.artist) !== normalize(song.artist) ||
+          typeof t.artist !== "string" ||
+          !sameArtist(t.artist, song.artist) ||
+          (normalize(t.artist) !== normalize(song.artist) &&
+            !albumMatch &&
+            song.duration === undefined &&
+            !cyrillic.test(title)) ||
           typeof t.url !== "string" ||
           typeof t.title !== "string"
         )
@@ -373,7 +404,9 @@ export async function findLiveMuzRecording(
           (song.duration === undefined && duration < 90)
         )
           return;
-        if (edition(t.title) !== title) {
+        if (!sameTitle(t.title, title)) {
+          const expected =
+            liveKey(t.artist) + "-" + liveKey(mono ? base : title);
           if (!search) return;
           // The catalog sometimes drops Latin letters in display titles.
           // Reject extra words in the display title even if the URL matches.
@@ -438,14 +471,53 @@ export async function findLiveMuzRecording(
       }
     };
   };
-  const direct = await lookup(liveOrigin + "/song/" + slug + "/", false).catch(
-    () => undefined
-  );
+  const page = (path: string) =>
+    read(liveOrigin + path, signal, "text").catch(() => undefined);
+  const direct = await parse(await page("/song/" + slug + "/"), false);
   if (direct || signal.aborted) return direct;
-  return lookup(
-    liveOrigin + "/search/?q=" + encodeURIComponent(song.artist + " " + base),
+  const result = await parse(
+    await page("/search/?q=" + encodeURIComponent(song.artist + " " + base)),
     true
   );
+  if (result || signal.aborted) return result;
+
+  const album = song.album ? liveKey(song.album) : "";
+  const keys = artistKeys(song.artist).filter(
+    (key) =>
+      album ||
+      cyrillic.test(song.artist + title) ||
+      key !== liveSlug(song.artist)
+  );
+  const alternatives = await Promise.all(
+    keys.map(async (key) => {
+      const html = await page("/artist/" + key + "/");
+      if (typeof html !== "string" || html.length > 2000000) return;
+      if (album) {
+        const links = new Set<string>();
+        new Parser({
+          onopentag(name, { href }) {
+            if (
+              name === "a" &&
+              /^\/album\/[a-z0-9-]+\/$/.test(href ?? "") &&
+              (href === "/album/" + key + "-" + album + "/" ||
+                href.replace(/-\d{4}\/$/, "/") ===
+                  "/album/" + key + "-" + album + "/")
+            )
+              links.add(href);
+          }
+        }).end(html);
+        if (links.size === 1) {
+          const onAlbum = await parse(await page([...links][0]), true, true);
+          if (onAlbum) return onAlbum;
+        }
+      }
+      return parse(html, true);
+    })
+  );
+  const unique = new Map(
+    alternatives.filter((t) => !!t).map((t) => [t.url, t])
+  );
+  if (unique.size === 1) return [...unique.values()][0];
 }
 
 export async function findOpenRecording(
@@ -534,7 +606,8 @@ export async function findUaZvukRecording(
       ({ attribs }) =>
         !!attribs["data-track"] &&
         normalize(attribs["data-artist"]) === normalize(song.artist) &&
-        normalize(attribs["data-title"]) === normalize(song.title),
+        !!attribs["data-title"] &&
+        sameTitle(attribs["data-title"], song.title),
       doc.children
     );
     for (const row of rows) {

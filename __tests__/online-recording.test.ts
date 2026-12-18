@@ -468,6 +468,69 @@ test("catalog search preserves acoustic edition despite missing display letters"
   );
   expect(hit?.url).toBe("https://livemuz.com/getlk/group-sky-acoustics.mp3");
 });
+test.each([
+  ["Літо", "Лiто", true],
+  ["Літо (Live)", "Лiто", false],
+  ["Літо", "Лiто (Acoustic)", false]
+] as const)(
+  "album lookup verifies romanized artist and edition %s / %s",
+  async (stored, requested, expected) => {
+    const row = JSON.stringify({
+      artist: "Музика",
+      title: stored,
+      duration: 212,
+      url: "/getlk/muzika-lito.mp3"
+    });
+    jest.mocked(fetch).mockImplementation(
+      async (url) =>
+        ({
+          ...response(null),
+          text: async () =>
+            String(url).endsWith("/artist/muzika/")
+              ? '<a href="/album/muzika-svit-2024/">Світ</a>'
+              : String(url).endsWith("/album/muzika-svit-2024/")
+                ? `<li data-track='${row}'></li>`
+                : ""
+        }) as Response
+    );
+    const hit = await findLiveMuzRecording(
+      {
+        ...song,
+        artist: "Muzyka",
+        title: requested,
+        album: "Світ",
+        duration: undefined
+      },
+      new AbortController().signal
+    );
+    expect(hit?.url).toBe(
+      expected ? "https://livemuz.com/getlk/muzika-lito.mp3" : undefined
+    );
+  }
+);
+test("a phonetic artist match alone cannot identify a Latin title", async () => {
+  const row = JSON.stringify({
+    artist: "Музика",
+    title: "Home",
+    duration: 212,
+    url: "/getlk/muzika-home.mp3"
+  });
+  jest
+    .mocked(fetch)
+    .mockImplementation(
+      async () =>
+        ({
+          ...response(null),
+          text: async () => `<li data-track='${row}'></li>`
+        }) as Response
+    );
+  expect(
+    await findLiveMuzRecording(
+      { ...song, artist: "Muzyka", title: "Home", duration: undefined },
+      new AbortController().signal
+    )
+  ).toBeUndefined();
+});
 test("mono check rejects silence and different channel data", () => {
   const bytes = new Uint8Array(417 * 11);
   for (let i = 0; i < 11; i++) bytes.set([255, 251, 144, 0], i * 417);
