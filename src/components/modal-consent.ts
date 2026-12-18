@@ -7,17 +7,19 @@ const copy = {
     searching: "Finding recording",
     uploading: "Uploading song",
     verifying: "Checking upload",
-    title: "Cloud chord analysis",
+    title: "Premium recognition",
+    pricing: "Free for now. Premium will become a paid feature.",
     summary:
-      "Modal (USA) analyzes selected files or looks up songs by artist and title. Groq (USA) can transcribe selected files.",
+      "Get chords and tabs in the cloud. Modal (USA) analyzes your file. With lyrics enabled, Groq (USA) also receives it for transcription.",
     details:
-      "Modal receives the selected audio file or, after microphone identification, the artist, title, album and duration. A random installation ID is used for limits. Catalog results without audio are shared for up to 7 days. You can choose on-device analysis in Settings → Privacy.",
+      "Modal (USA) receives the selected audio file or, after microphone identification, the artist, title, album and duration. A random installation ID is used for limits. Catalog results without audio are shared for up to 7 days. You can choose on-device analysis in Settings → Privacy.",
     lyrics:
       "For lyrics, the selected audio goes through Cloudflare to Groq. FreeTune also searches by song title and artist.",
     failed: "Could not analyze the song in the cloud",
     retry: "Analyze on device",
-    allow: "Use Modal",
-    tabs: "Modal · chords and tabs only",
+    allow: "Try Premium",
+    withLyrics: "Premium · with lyrics",
+    tabs: "Premium · chords and tabs",
     local: "On device",
     reset: "Change cloud analysis"
   },
@@ -25,17 +27,19 @@ const copy = {
     searching: "Поиск записи",
     uploading: "Отправка песни",
     verifying: "Проверка файла",
-    title: "Облачный анализ аккордов",
+    title: "Распознавание Premium",
+    pricing: "Сейчас бесплатно. Позже Premium станет платным.",
     summary:
-      "Modal (США) анализирует выбранные файлы или ищет песни по исполнителю и названию. В Groq (США) можно отправить выбранную песню для текста.",
+      "Получите аккорды и табы в облаке. Файл обработает Modal (США). Если выберете текст песни, запись также получит Groq (США).",
     details:
-      "Modal получает выбранный файл, а при распознавании с микрофона — исполнителя, название, альбом и длительность. Для учёта лимита передаётся случайный код установки. Результаты из каталога без аудио доступны другим пользователям до 7 дней. Анализ на телефоне можно выбрать в Настройках → Конфиденциальность.",
+      "Modal (США) получает выбранный файл, а при распознавании с микрофона — исполнителя, название, альбом и длительность. Для учёта лимита передаётся случайный код установки. Результаты из каталога без аудио доступны другим пользователям до 7 дней. Анализ на телефоне можно выбрать в Настройках → Конфиденциальность.",
     lyrics:
       "Для текста выбранная запись передаётся через Cloudflare в Groq. FreeTune также ищет текст по названию и исполнителю.",
     failed: "Не удалось распознать песню в облаке",
     retry: "Распознать на телефоне",
-    allow: "Через Modal",
-    tabs: "Modal · только аккорды и табы",
+    allow: "Попробовать Premium",
+    withLyrics: "Premium · с текстом",
+    tabs: "Premium · аккорды и табы",
     local: "На телефоне",
     reset: "Изменить способ анализа"
   },
@@ -43,17 +47,19 @@ const copy = {
     searching: "Пошук запису",
     uploading: "Надсилання пісні",
     verifying: "Перевірка файлу",
-    title: "Хмарний аналіз акордів",
+    title: "Розпізнавання Premium",
+    pricing: "Зараз безкоштовно. Згодом Premium стане платним.",
     summary:
-      "Modal (США) аналізує вибрані файли або шукає пісні за виконавцем і назвою. У Groq (США) можна надіслати вибрану пісню для тексту.",
+      "Отримайте акорди й таби у хмарі. Файл обробить Modal (США). Якщо виберете текст пісні, запис також отримає Groq (США).",
     details:
-      "Modal отримує вибраний файл, а під час розпізнавання з мікрофона — виконавця, назву, альбом і тривалість. Для обліку ліміту передається випадковий код встановлення. Результати з каталогу без аудіо доступні іншим користувачам до 7 днів. Аналіз на телефоні можна вибрати в Налаштуваннях → Конфіденційність.",
+      "Modal (США) отримує вибраний файл, а під час розпізнавання з мікрофона — виконавця, назву, альбом і тривалість. Для обліку ліміту передається випадковий код встановлення. Результати з каталогу без аудіо доступні іншим користувачам до 7 днів. Аналіз на телефоні можна вибрати в Налаштуваннях → Конфіденційність.",
     lyrics:
       "Для тексту вибраний запис передається через Cloudflare до Groq. FreeTune також шукає текст за назвою та виконавцем.",
     failed: "Не вдалося розпізнати пісню в хмарі",
     retry: "Розпізнати на телефоні",
-    allow: "Через Modal",
-    tabs: "Modal · лише акорди й таби",
+    allow: "Спробувати Premium",
+    withLyrics: "Premium · з текстом",
+    tabs: "Premium · акорди й таби",
     local: "На телефоні",
     reset: "Змінити спосіб аналізу"
   }
@@ -79,7 +85,7 @@ export function chooseModal(signal?: AbortSignal) {
     signal?.addEventListener("abort", stop);
     Alert.alert(
       labels.title,
-      labels.details,
+      labels.pricing + "\n\n" + labels.details,
       [
         { text: labels.local, onPress: () => choose("device") },
         { text: labels.allow, onPress: () => choose("cloud") }

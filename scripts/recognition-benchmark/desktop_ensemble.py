@@ -220,6 +220,22 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                             score, index, stereo_parts[index], gaps[index], strums[index]
                         )
                         print(f"Состав удара, изменено аккордов {changed}", flush=True)
+                        if os.environ.get("FREETUNE_STROKE_COMPLETION") == "1":
+                            from stroke_completion import review as complete_strokes
+
+                            added = complete_strokes(
+                                score, index, predictions[index], stereo_parts[index],
+                                gaps[index], strums[index],
+                            )
+                            print(f"Дополнение аккордов, добавлено нот {added}", flush=True)
+                            if os.environ.get("FREETUNE_PULSE_RECOVERY") == "1":
+                                from pulse_recovery import review as recover_pulse
+
+                                hits = recover_pulse(
+                                    score, index, stereo_parts[index], gaps[index],
+                                    strums[index], predictions[index],
+                                )
+                                print(f"Восстановлено ударов в серии {hits}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

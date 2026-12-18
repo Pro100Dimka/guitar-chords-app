@@ -304,6 +304,9 @@ export default function LocalSongChords({
     <>
       {awaitingChoice && (
         <>
+          {modal !== "device" && (
+            <Text style={s.premium}>{labels.pricing}</Text>
+          )}
           <Text style={s.detail}>
             {modal === "device" ? t("LocalChordsCloudSummary") : labels.summary}
           </Text>
@@ -325,7 +328,11 @@ export default function LocalSongChords({
           <Action
             glass
             primary
-            label={t("LocalChordsCloudChoose")}
+            label={
+              modal === "device"
+                ? t("LocalChordsCloudChoose")
+                : labels.withLyrics
+            }
             onPress={() => {
               usePreferences.getState().update({
                 lyricsCloudConsent: LYRICS_CONSENT_VERSION,
@@ -418,6 +425,11 @@ const s = StyleSheet.create({
     borderRadius: 12,
     minHeight: 44,
     paddingHorizontal: 12
+  },
+  premium: {
+    color: palette.playPanel.highlight,
+    fontSize: 14,
+    fontWeight: "600"
   },
   detail: {
     color: palette.glass.muted,

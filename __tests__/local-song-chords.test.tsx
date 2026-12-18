@@ -2185,9 +2185,15 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
     screen = Renderer.create(<LocalSongChords onEdit={edit} />);
   });
   expect(picker.pickSong).not.toHaveBeenCalled();
+  expect(screen!.root.findAllByType(Action).map(node => node.props.label)).toEqual(
+    expect.arrayContaining(["Premium · chords and tabs", "LocalChordsOnDeviceChoose"])
+  );
+  expect(screen!.root.findAllByProps({
+    children: "Free for now. Premium will become a paid feature."
+  }).length).toBeGreaterThan(0);
   const choose = screen!.root
     .findAllByType(Action)
-    .find((node) => node.props.label === "LocalChordsCloudChoose")!;
+    .find((node) => node.props.label === "Premium · with lyrics")!;
   await act(async () => {
     await choose.props.onPress();
   });
@@ -2216,7 +2222,7 @@ test("import waits for audio-upload consent instead of opening the picker", asyn
   expect(
     screen!.root
       .findAllByType(Action)
-      .some((node) => node.props.label === "LocalChordsCloudChoose")
+      .some((node) => node.props.label === "Premium · with lyrics")
   ).toBe(false);
 });
 test("uses the picked local file and keeps detected timing without inventing rhythm or tabs", async () => {
