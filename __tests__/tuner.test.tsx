@@ -103,7 +103,6 @@ jest.mock("../src/screens/tuner/chormatic-wheel", () => ({
   chromaticLayout: jest.requireActual("../src/screens/tuner/chromatic-layout")
     .chromaticLayout
 }));
-jest.mock("../src/screens/tuner/chormatic", () => () => null);
 jest.mock("../src/screens/tuner/buttons", () => () => null);
 jest.mock("../src/screens/tuner/config", () => ({
   autoDetect: true,
