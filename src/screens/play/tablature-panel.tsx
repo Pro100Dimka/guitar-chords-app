@@ -2060,6 +2060,56 @@ const TablatureStaff = React.memo(function TablatureStaff({
       ? barLineTop
       : stringsTop;
   const noteHeads = useRef<NoteHead[]>([]);
+  const seekAt = (x: number, y: number) => {
+    if (!onSeek || disabled) return;
+    // Invert the cursor's two layouts. Editing uses column centers and
+    // the right edge of the last cell; playback uses elapsed musical time.
+    const column = Math.max(
+      0,
+      Math.min(columns.length - 1, Math.floor(x / cellWidth - 0.5))
+    );
+    const fraction =
+      Math.max(0, x / cellWidth - column - 0.5) *
+      (column === columns.length - 1 ? 2 : 1);
+    const tick = spacing
+      ? spacing.tick(x)
+      : columns[column] +
+        fraction * ((columns[column + 1] ?? staffEnd) - columns[column]);
+    // A sustained note can cover a whole bar. Only snap on its printed
+    // head or fret, leaving the rest of its duration available to seek.
+    if (notation && y < notationHeight) {
+      const head = noteHeads.current.find(
+        (h) => Math.hypot(h.x - x, h.y - y) <= 7 * rhythmScale
+      );
+      if (head) return onSeek(Math.max(start, head.note.tick));
+    } else if (!notesOnly) {
+      const lane =
+        stringOrder[Math.floor((y + barLineTop - stringsTop) / rowHeight)];
+      if (lane !== undefined) {
+        const i = columnAtTick(columns, tick);
+        let distance = Infinity;
+        let hit: number | undefined;
+        for (const index of [i, i + 1]) {
+          if (index < 0 || index >= columns.length) continue;
+          const at = columns[index];
+          const entry = notes.get(`${lane}:${at}`);
+          if (!entry) continue;
+          const dx = Math.abs(
+            x - (spacing?.center(at) ?? (index + 0.5) * cellWidth)
+          );
+          if (
+            dx < distance &&
+            dx <= (fretWidth(entry.note, entry.continued) * readingScale) / 2
+          ) {
+            distance = dx;
+            hit = at;
+          }
+        }
+        if (hit !== undefined) return onSeek(hit);
+      }
+    }
+    onSeek(Math.max(start, Math.min(staffEnd - 1 / 960, roundTabTick(tick))));
+  };
   const targetAt = (x: number, y: number) => {
     const at = tickAtX(x);
     const targetStep =
@@ -2121,6 +2171,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       ? notes.get(`${string}:${cellTick}`)
       : undefined;
     return {
+      head: closest,
       note: inStrings
         ? stringEntry && at < stringEntry.end
           ? stringEntry.note
@@ -2140,7 +2191,15 @@ const TablatureStaff = React.memo(function TablatureStaff({
   const pressStaff = (x: number, y: number) => {
     if (!editable || disabled) return;
     const target = targetAt(x, y);
-    if (target.note) pressNote(target.note);
+    if (
+      onSeek &&
+      notation &&
+      y < barLineTop + notationHeight &&
+      !target.head &&
+      !target.rest
+    )
+      seekAt(x, y - barLineTop);
+    else if (target.note) pressNote(target.note);
     else if (target.rest && onRest && (notesOnly || y < stringsTop))
       onRest(target.rest);
     else onCell?.(target.cell);
@@ -2933,6 +2992,26 @@ const TablatureStaff = React.memo(function TablatureStaff({
               })}
             </View>
           )}
+          {(playing || readOnly) && onSeek && !disabled && (
+            <Pressable
+              accessible={false}
+              testID={`tab-seek-target-${bar}`}
+              onPress={({ nativeEvent }) =>
+                seekAt(nativeEvent.locationX, nativeEvent.locationY)
+              }
+              style={[
+                styles.columnTarget,
+                {
+                  top: barLineTop,
+                  height:
+                    stringsTop +
+                    barLineHeight +
+                    Number(showRests) * 32 * rhythmScale -
+                    barLineTop
+                }
+              ]}
+            />
+          )}
           {editable && !disabled && (
             <Pressable
               accessible={false}
@@ -3000,7 +3079,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               ]}
             />
           )}
-          {selectedRange && onRange && !disabled && !choosingBarRange && (
+          {selectedRange && rangeEnabled && !choosingBarRange && (
             <View
               pointerEvents="box-none"
               style={StyleSheet.absoluteFillObject}
@@ -5296,6 +5375,23 @@ export function TablaturePanel({
     selectNote(note);
     placeContext(point);
   });
+  const rowSeek = useEditorEvent((tick: number) => {
+    if (controlsLocked || (range && (tick < range.start || tick >= range.end)))
+      return;
+    if (status === "playing") {
+      transport.seek(tick, true);
+      return;
+    }
+    cancelPreview();
+    setKeypadExpanded(false);
+    setSelection(null);
+    setRestSelection(null);
+    setSelectedBar(null);
+    setNoteRange(null);
+    setContextVisible(false);
+    setPage(barAt(tab, tick));
+    transport.seek(tick);
+  });
   const rowCursor = useEditorEvent((cell: Selection) => {
     if (readOnly) return;
     setKeypadExpanded(false);
@@ -5399,9 +5495,10 @@ export function TablaturePanel({
               tick={transport.tick}
               positionSource={transport.positionSource}
               smoothPlayback={status === "playing"}
+              onSeek={status === "playing" ? rowSeek : undefined}
               compact
               notation
-              disabled={readOnly}
+              disabled={controlsLocked}
               onNote={showEditor}
               onRest={(rest) => {
                 selectRest(rest);
@@ -5949,7 +6046,7 @@ export function TablaturePanel({
                     ) : null
                   }
                   renderItem={({ item }) => (
-                    <View pointerEvents={readOnly ? "none" : "auto"}>
+                    <View pointerEvents={controlsLocked ? "none" : "auto"}>
                       <TablatureBar
                         tab={tab}
                         scoreBars={bars}
@@ -5993,12 +6090,14 @@ export function TablaturePanel({
                         }
                         grid={grid}
                         disabled={disabled}
+                        onSeek={controlsLocked ? undefined : rowSeek}
+                        readOnly={status === "playing"}
                         onNote={rowNote}
                         onCell={rowCell}
                         onRest={rowRest}
                         selectedRange={editorRange}
                         onRange={rowRange}
-                        onBarLongPress={rowBarActions}
+                        onBarLongPress={readOnly ? undefined : rowBarActions}
                         choosingBarRange={barRangeAnchor !== null}
                         onMeter={rowMeter}
                         onNoteLongPress={rowNoteMenu}

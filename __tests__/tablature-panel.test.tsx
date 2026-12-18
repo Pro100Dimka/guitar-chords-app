@@ -3906,6 +3906,48 @@ test.each([305, 306, 307, 390])("track menu fits width %i with long part names",
   expect(sliders).toHaveLength(5);
 });
 
+test.each([319,320,321,390])("tapping empty staff paper uses the playback timeline at width %i", async width=>{
+  const seek=jest.fn();
+  await act(async()=>{
+    screen=Renderer.create(<TablatureBar tab={{...emptyTablature(),barCount:2}} initialWidth={width} bar={1} tick={96} readOnly smoothPlayback onSeek={seek} />);
+  });
+  const target=screen!.root.findAllByProps({ testID: "tab-seek-target-1" }).find(n=>n.props.onPress)!;
+  const left=14;
+  const span=width-32-left;
+  await act(async()=>target.props.onPress({nativeEvent:{locationX:left+span*0.375,locationY:24}}));
+  expect(seek).toHaveBeenCalledWith(132);
+  await act(async()=>target.props.onPress({nativeEvent:{locationX:width,locationY:24}}));
+  expect(seek.mock.lastCall![0]).toBeLessThan(192);
+});
+
+test("paused editor moves the playhead on blank notation and keeps empty-string input",async()=>{
+  const transport=mockTransport({...emptyTablature(),barCount:1,notes:[
+    {tick:0,string:0,fret:3,duration:96}
+  ]});
+  await act(async()=>{screen=Renderer.create(<TablaturePanel {...props(transport)} standalone />);});
+  const target=()=>screen!.root.findAllByProps({testID:"tab-column-target-0"}).find(n=>n.props.onPress)!;
+  await act(async()=>target().props.onPress({nativeEvent:{locationX:110,locationY:1}}));
+  expect(transport.seek).toHaveBeenCalledWith(expect.any(Number));
+  expect(jest.mocked(transport.seek).mock.lastCall![0]).toBeGreaterThan(0);
+  expect(transport.play).not.toHaveBeenCalled();
+  expect(screen!.root.findAll(n=>n.props.accessibilityLabel==="TabFret: 7")).toHaveLength(0);
+  const y=StyleSheet.flatten(target().props.style).height-2;
+  await act(async()=>target().props.onPress({nativeEvent:{locationX:110,locationY:y}}));
+  expect(button(screen!,"TabFret: 7")).toBeDefined();
+  expect(transport.play).not.toHaveBeenCalled();
+});
+
+test("the full editor seeks while playing without opening the keypad",async()=>{
+  const transport=mockTransport();
+  transport.status="playing";
+  await act(async()=>{ screen=Renderer.create(<TablaturePanel {...props(transport)} standalone />); });
+  const target=screen!.root.findAllByProps({ testID: "tab-seek-target-0" }).find(n=>n.props.onPress)!;
+  await act(async()=>target.props.onPress({nativeEvent:{locationX:40,locationY:30}}));
+  expect(transport.seek).toHaveBeenCalledWith(expect.any(Number),true);
+  expect(transport.pause).not.toHaveBeenCalled();
+  expect(transport.setTab).not.toHaveBeenCalled();
+});
+
 test("choosing another staff while playing keeps the transport and vocal mix", async () => {
   const transport = mockTransport({
     ...example, tracks: [{ ...example, trackName: "Вокал" }]

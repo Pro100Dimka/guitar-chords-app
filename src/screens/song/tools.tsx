@@ -1037,8 +1037,11 @@ function SongTablature({
   );
   if (!score) return null;
   const seek = (position: number) => {
-    transport.seek(position);
-    if (running) void transport.play();
+    if (transport.status === "playing") transport.seek(position, true);
+    else {
+      transport.seek(position);
+      if (running) void transport.play();
+    }
   };
   const preview = (
     <TablatureBar

@@ -787,9 +787,10 @@ export class TablatureTransport {
   rewind = () => {
     this.seek(this.bounds().start);
   };
-  seek = (tick: number) => {
+  seek = (tick: number, keepPlaying = false) => {
     if (!Number.isFinite(tick)) return;
-    this.pause();
+    const resume = keepPlaying && this.state.status === "playing";
+    if (!resume) this.pause();
     this.playedRepeats.clear();
     const bounds = this.bounds();
     this.position = Math.max(
@@ -798,8 +799,14 @@ export class TablatureTransport {
     );
     this.consumedTick = this.position - 1;
     this.lastClickTick = this.position - 1 / 960;
-    this.trainerBpm = this.state.practice.trainer.startBpm;
     this.completeLoop = this.position === bounds.start;
+    if (resume) {
+      // Jump within the current performance without another count-in or
+      // resetting the practice tempo. begin cancels the previous note queue.
+      void this.begin(this.position, false, true);
+      return;
+    }
+    this.trainerBpm = this.state.practice.trainer.startBpm;
     this.update({ tick: this.position, completedLoops: 0 });
   };
   private rebasePlayback(patch: Partial<Snapshot>) {

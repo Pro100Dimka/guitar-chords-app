@@ -192,11 +192,16 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
             print(f"Удары при перегрузе, восстановлено {restored}, убрано {echoes}", flush=True)
             if stereo_parts is not None:
                 from dense_strumming import review as review_phrase
+                from weak_strums import review as review_soft_strokes
 
                 restored, echoes = review_phrase(
                     score, index, stereo_parts[index], gaps[index], strums[index], predictions[index]
                 )
                 print(f"Плотный бой, восстановлено {restored}, убрано {echoes}", flush=True)
+                soft = review_soft_strokes(
+                    score, index, stereo_parts[index], gaps[index], strums[index], predictions[index]
+                )
+                print(f"Восстановлено слабых ударов {soft}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

@@ -986,6 +986,26 @@ test("simultaneous fractional fermata releases create one hold, not two", async 
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(3);
 });
 
+test("a running seek between notes cancels the previous queue and preserves the rest",async()=>{
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({...emptyTablature(120),barCount:2,notes:[
+    {tick:0,string:0,fret:0,duration:6},
+    {tick:144,string:0,fret:2,duration:6}
+  ]});
+  await transport.play();
+  const scheduled=jest.mocked(performanceAudio.scheduleScoreNotes);
+  const firstSession=scheduled.mock.calls[0][0];
+  scheduled.mockClear();
+  transport.seek(132,true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(transport.getPlaybackPosition()).toBe(132);
+  expect(performanceAudio.cancelScoreNotes).toHaveBeenCalledWith(firstSession,[]);
+  expect(scheduled.mock.calls[0][0]).not.toBe(firstSession);
+  expect(scheduled.mock.calls[0][2][0]).toMatchObject({key:"440:42:string0",atMs:250});
+});
+
 test("seeking to an exact fractional onset preserves that position", () => {
   transport.replaceTab({
     ...emptyTablature(),

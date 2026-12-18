@@ -141,7 +141,7 @@ def review(score, index, audio, gaps, strums, predictions):
     return apply_edits(score, index, groups, step, list(candidates(groups, out, step, audio)))
 
 
-def apply_edits(score, index, groups, step, edits):
+def apply_edits(score, index, groups, step, edits, *, contacts=None):
     tr = score['tracks'][index]
     clock = score['clock']
     dead = set(tr.get('deadStrokes', ()))
@@ -166,15 +166,23 @@ def apply_edits(score, index, groups, step, edits):
             del groups[t]
             removed += 1
             continue
-        if not any(n.get('arranged') for n in left + right):
+        if contacts is None and not any(n.get('arranged') for n in left + right):
             continue
+        if contacts is not None:
+            left = [n for n in left if n['midi'] in contacts[t]]
+            if not left:
+                continue
         if any(n['physicalSeconds'] <= 0 for n in left):
             continue
         if any((t, n['midi']) in occupied for n in left):
             continue
         end = min(n['start'] for n in right)
+        # Re-picking ends the old vibration on that string. A staggered
+        # following chord may already have begun on a different string.
         if end <= r.time or any(
-            n['start'] >= r.time or n['tick'] + n['ticks'] > t + step or n['end'] > end
+            n['start'] >= r.time
+            or n['tick'] + n['ticks'] > t + step
+            or (contacts is None and n['end'] > end)
             for n in left
         ):
             continue

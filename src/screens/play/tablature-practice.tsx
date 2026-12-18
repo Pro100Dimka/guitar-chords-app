@@ -370,8 +370,12 @@ export function TablaturePractice({
                             (position < range.start || position >= range.end))
                         )
                           return;
-                        transport.seek(position);
-                        if (running) void transport.play();
+                        if (status === "playing")
+                          transport.seek(position, true);
+                        else {
+                          transport.seek(position);
+                          if (running) void transport.play();
+                        }
                         setFollowing(true);
                       }}
                     />
