@@ -695,6 +695,47 @@ test("let-ring uses the native queue only when its sounding tail fits the gate",
   expect(performanceAudio.guitarString).toHaveBeenCalledWith("440:42:string0", 0);
 });
 
+test("a cross-bar tie stays one native voice across batches and leaves the other tracks queued", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  performanceAudio.multiTrackScoreSupported = true;
+  const lead = score([
+    { string: 0, fret: 2, tick: 0, duration: 96, tie: true },
+    { string: 0, fret: 2, tick: 96, duration: 96, tie: true },
+    { string: 0, fret: 2, tick: 192, duration: 24 },
+    { string: 0, fret: 2, tick: 216, duration: 6 }
+  ]);
+  const rhythm = score(Array.from({length: 40}, (_, i) => ({
+    string: 1, fret: 3, tick: i * 6, duration: 6
+  })));
+  expect(transport.replaceTab({ ...lead, tempo: 100, tracks: [rhythm] })).toBe(true);
+  await transport.play();
+  const events = () => jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  expect(events()[0]).toMatchObject({string: 0, atMs: 0, endMs: 5400});
+  expect(events().some(event => event.string === 8 && event.atMs === 3900)).toBe(true);
+  await jest.advanceTimersByTimeAsync(5600);
+  expect(events().filter(event => event.string === 0).map(event => event.atMs)).toEqual([0, 5400]);
+  expect(events().filter(event => event.string === 8)).toHaveLength(40);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
+test("an ordinary sustain can span over 32 other attacks without blocking their scheduling", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  const notes = [
+    { tick: 0, string: 0, fret: 5, duration: 72 },
+    ...Array.from({length: 40}, (_, i) => ({
+      tick: i * 1.5, string: 1, fret: 3, duration: 1.5
+    }))
+  ];
+  expect(transport.replaceTab({ ...emptyTablature(120), version: 3, notes })).toBe(true);
+  await transport.play();
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  expect(events).toHaveLength(41);
+  expect(events[0]).toMatchObject({string: 0, endMs: 1500});
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
 test("a tied chain and its final note use one sustained voice alongside queued short notes", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   transport.replaceTab({

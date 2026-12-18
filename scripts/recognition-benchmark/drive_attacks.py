@@ -138,6 +138,12 @@ def review(score, index, audio, gaps, strums, predictions):
                 round(width * RATE),
             )
         )
+    return apply_edits(score, index, groups, step, list(candidates(groups, out, step, audio)))
+
+
+def apply_edits(score, index, groups, step, edits):
+    tr = score['tracks'][index]
+    clock = score['clock']
     dead = set(tr.get('deadStrokes', ()))
     occupied = {
         (n['tick'], n['midi'])
@@ -146,7 +152,7 @@ def review(score, index, audio, gaps, strums, predictions):
         for n in track['notes']
     }
     added = removed = 0
-    for r, insert in list(candidates(groups, out, step, audio)):
+    for r, insert in edits:
         t = r.tick
         if any(t + d * step in dead for d in (-1, 0, 1)):
             continue

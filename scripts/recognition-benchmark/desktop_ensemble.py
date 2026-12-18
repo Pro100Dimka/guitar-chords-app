@@ -190,6 +190,13 @@ def decode(mix, drums, bass, guitars, beats, heads, *, stereo_parts, companions=
                 score, index, guitars[index], gaps[index], strums[index], predictions[index]
             )
             print(f"Удары при перегрузе, восстановлено {restored}, убрано {echoes}", flush=True)
+            if stereo_parts is not None:
+                from dense_strumming import review as review_phrase
+
+                restored, echoes = review_phrase(
+                    score, index, stereo_parts[index], gaps[index], strums[index], predictions[index]
+                )
+                print(f"Плотный бой, восстановлено {restored}, убрано {echoes}", flush=True)
         print(f"Аккордное сопровождение, гитара {rhythm}, ударов {len(strokes)}", flush=True)
     return score
 

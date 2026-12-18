@@ -189,6 +189,14 @@ export class TablatureTransport {
   private scoreSession: { id: number; time: number } | undefined;
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
   private queuedUntil = 0;
+  private tieHead = new WeakMap<TabNote, TabNote>();
+  private scheduled(note: TabNote, batch?: Set<TabNote>) {
+    if (this.queued.has(note)) return true;
+    const head = this.tieHead.get(note);
+    if (!head) return false;
+    const event = this.queued.get(head);
+    return event ? event.end > note.tick : !!batch?.has(head);
+  }
   private late = new Map<number, TabNote>();
   private queueRevision = 0;
   private undoStack: Tablature[] = [];
@@ -477,26 +485,47 @@ export class TablatureTransport {
     const gate = this.gates.get(note.string);
     if (
       this.late.has(note.string) ||
-      note.tie ||
+      (note.tie && !performanceAudio.extendedScoreQueue) ||
       (gate && (!gate.voice || gate.end > note.tick))
     )
       return undefined;
     const end = Math.min(boundary, this.noteEnd(note));
-    // A bass can ring across hundreds of attacks on other strings. The same
-    // per-string index used to compute its release also detects real overlaps.
-    if (note.techniques?.includes("letRing")) {
+    // A tie is one native attack. Its written continuations still drive
+    // the cursor, but must not block the rest of the band from queuing.
+    if (note.tie || note.techniques?.includes("letRing")) {
       const lane = tabNotesByString(notes)[note.string];
-      const following = lane[tabEventOffset(lane, note.tick, true)];
-      return following && following.tick < end ? undefined : end;
+      let previous = note;
+      for (
+        let i = tabEventOffset(lane, note.tick, true);
+        i < lane.length && lane[i].tick < end;
+        i++
+      ) {
+        const next = lane[i];
+        if (
+          !previous.tie ||
+          next.fret !== previous.fret ||
+          next.tick !== tabTickEnd(previous.tick, tabNoteDuration(previous))
+        )
+          return undefined;
+        this.tieHead.set(next, note);
+        previous = next;
+      }
+      return end;
     }
     // Keep the small bounded scan for ordinary notes without a string index.
     for (
       let next = index + 1;
       next < notes.length && notes[next].tick < end;
       next++
-    )
-      if (notes[next].string === note.string || next - index > 32)
-        return undefined;
+    ) {
+      if (notes[next].string === note.string) return undefined;
+      if (next - index > 32) {
+        // Many other parts can play under one sustained note.
+        const lane = tabNotesByString(notes)[note.string];
+        const following = lane[tabEventOffset(lane, note.tick, true)];
+        return following && following.tick < end ? undefined : end;
+      }
+    }
     return end;
   }
   private fillScoreQueue(position: number, boundary: number) {
@@ -521,6 +550,7 @@ export class TablatureTransport {
     const latestDue = notes[this.noteOffset(position, true) - 1]?.tick;
     const epoch = this.scoreSession?.time ?? time;
     const events: ScheduledScoreNote[] = [];
+    const tied = new Set<TabNote>();
     const entries: { note: TabNote; end: number }[] = [];
     const capacity = MAX_QUEUED_NOTES - this.queued.size;
     while (index < notes.length && events.length < capacity) {
@@ -537,7 +567,10 @@ export class TablatureTransport {
       // JS release on the same string leaves the chord with the live transport.
       for (; index < group; index++) {
         const note = notes[index];
-        if (!this.enabled[scorePartIndex(note.string)] || this.queued.has(note))
+        if (
+          !this.enabled[scorePartIndex(note.string)] ||
+          this.scheduled(note, tied)
+        )
           continue;
         const end = this.scoreGate(index, boundary);
         if (end === undefined) break;
@@ -551,6 +584,7 @@ export class TablatureTransport {
           atMs: Math.max(time, attack) - epoch,
           endMs: release - epoch
         });
+        if (note.tie) tied.add(note);
         entries.push({ note, end });
       }
       if (index < group) {
@@ -1505,7 +1539,7 @@ export class TablatureTransport {
             .some(
               (note) =>
                 this.enabled[scorePartIndex(note.string)] &&
-                !this.queued.has(note)
+                !this.scheduled(note)
             )
         )
           this.completeLoop = false;
@@ -1559,7 +1593,7 @@ export class TablatureTransport {
       );
       if (
         current.length !== group.length &&
-        group.some((note) => !this.queued.has(note) && !current.includes(note))
+        group.some((note) => !this.scheduled(note) && !current.includes(note))
       )
         this.completeLoop = false;
       if (!current.length) {
@@ -1569,7 +1603,7 @@ export class TablatureTransport {
       if (
         !performanceAudio.extendedScoreQueue &&
         current.some(
-          (note) => !this.queued.has(note) && !this.ready.has(this.keyFor(note))
+          (note) => !this.scheduled(note) && !this.ready.has(this.keyFor(note))
         )
       ) {
         if (sounded.length) this.showNotes(sounded);
@@ -1578,7 +1612,7 @@ export class TablatureTransport {
       }
       try {
         for (const note of current) {
-          if (!this.queued.has(note)) {
+          if (!this.scheduled(note)) {
             if (!this.ready.has(this.keyFor(note))) {
               // One late sample must not cancel the mix or reset the clock.
               // Retry only while this attack is still current on its string.
