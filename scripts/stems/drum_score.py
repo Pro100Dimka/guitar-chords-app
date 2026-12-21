@@ -69,13 +69,27 @@ def tom_strokes(audio, bands, clock):
             exposed.append((candidates[-1][0], head, profile, strength, quiet_wires))
         if (rise[:16].max() <= .6*rise[k] and rise[k] >= .8*onset[k]
                 and (upper >= .12*rise[k] or clean_high) and bands[3, i:i+10].mean() <= .15*power[i]):
-            refs.append((k, profile))
+            # A kick's second harmonic can dominate the fundamental.
+            sub = int(rise[:k//2+4].argmax())
+            octave = abs(2*sub-k) <= 2 and rise[sub] >= .25*rise[k]
+            refs.append((k, profile, octave))
     short = _short_tom_fills(exposed, centers)
     if len(refs) < 3:
         return align(short, clock) if short else []
     refs = refs[::max(1, (len(refs)+511)//512)]
-    keys = np.array([k for k, _ in refs])
-    profiles = np.stack([v for _, v in refs])
+    keys = np.array([k for k, _, _ in refs])
+    profiles = np.stack([v for _, v, _ in refs])
+    # A single coincident kick must not disqualify an independent tom.
+    # Reject only octave pairs that recur across the same head's tuning.
+    octave = np.array([paired for _, _, paired in refs])
+    if octave.sum() >= 3:
+        keep = np.ones(len(keys), bool)
+        for key in np.unique(keys[octave]):
+            nearby = abs(keys-key) <= 2
+            paired = (nearby & octave).sum()
+            if paired >= 3 and 4*paired >= 3*nearby.sum():
+                keep[(keys == key) & octave] = False
+        keys, profiles = keys[keep], profiles[keep]
     attacks = []
     for at, k, v, strength in candidates:
         if np.sum((abs(keys-k) <= 2) & (profiles @ v > .85)) < 3:

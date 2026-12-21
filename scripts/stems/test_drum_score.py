@@ -21,6 +21,32 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_single_octave_coincidence_preserves_independent_tom(self):
+        from drum_score import tom_strokes
+        audio = np.zeros(6*RATE, dtype="f")
+        t = np.arange(RATE//4)/RATE
+        head = np.sin(2*np.pi*146*t) + .25*np.sin(2*np.pi*219*t)
+        for i in range(1, 4):
+            kick = .4*np.sin(2*np.pi*73*t) if i == 1 else 0
+            audio[i*RATE:i*RATE+len(t)] = (head+kick)*np.exp(-12*t)
+        hits = tom_strokes(audio, envelopes(audio), clock())
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits],
+                         [(960, 9), (1920, 9), (2880, 9)])
+
+    def test_octave_dominant_kick_is_not_a_repeated_tom(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        for fundamental in (47, 56, 62, 73, 79):
+            partials = np.sin(2*np.pi*2*fundamental*t) + .25*np.sin(2*np.pi*3*fundamental*t)
+            for low, expected in ((fundamental, 0), (40, 4)):
+                with self.subTest(fundamental=fundamental, low=low):
+                    audio = np.zeros(6*RATE, dtype="f")
+                    stroke = (partials + .45*np.sin(2*np.pi*low*t))*np.exp(-12*t)
+                    for i in range(1, 5):
+                        audio[i*RATE:i*RATE+len(t)] = stroke
+                    hits = tom_strokes(audio, envelopes(audio), clock())
+                    self.assertEqual(len(hits), expected)
+
     def test_faint_unconfirmed_pair_is_not_promoted_to_playable_hits(self):
         from drum_score import tom_strokes
         audio = np.zeros(6*RATE, dtype="f")
