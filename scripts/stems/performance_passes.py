@@ -129,12 +129,78 @@ def finger(events):
             pos = links[pos]
 
 
+def palm_mutes(audio, rate, attacks):
+    """Look for recurring dark, decaying strokes, independent of stem gain."""
+    times = np.asarray(attacks)
+    audio = np.asarray(audio).reshape(len(audio), -1)
+    features = np.zeros((len(times), 2))
+    valid = np.zeros(len(times), bool)
+    for i, (start, end) in enumerate(zip(times, np.r_[times[1:], len(audio) / rate])):
+        x = audio[round(rate * start) : round(rate * min(end, start + 0.22))]
+        if len(x) < 0.075 * rate or not np.any(x):
+            continue
+        length = len(x) // 3
+        power = np.abs(np.fft.rfft(x * np.hanning(len(x))[:, None], n=4096, axis=0)) ** 2
+        freq = np.fft.rfftfreq(4096, 1 / rate)
+        low = power[(freq >= 65) & (freq < 300)].sum()
+        high = power[(freq >= 650) & (freq < 5000)].sum()
+        early, late = np.mean(x[:length] ** 2), np.mean(x[-length:] ** 2)
+        if min(low, high, early) > 0:
+            features[i] = 10 * np.log10([low / high, early / max(late, early * 1e-8)])
+            valid[i] = True
+    result = np.zeros(len(times), bool)
+    if not valid.any():
+        return result
+    dark, decay = features.T
+    floor = np.clip(np.percentile(dark[valid], 25) + 5, -4, 2)
+    for i, t in enumerate(times):
+        lo, hi = times.searchsorted(t-.55), times.searchsorted(t+.55, side="right")
+        near = valid[lo:hi]
+        if valid[i] and near.sum() >= 3:
+            result[i] = (
+                np.median(dark[lo:hi][near]) > floor
+                and np.median(decay[lo:hi][near]) > 1
+                and dark[i] > floor - 4
+                and decay[i] > -1
+            )
+    # A clipped final attack cannot supply its own decay measurement.
+    if (
+        len(times) >= 3
+        and len(audio) / rate - times[-1] < 0.075
+        and result[-3:-1].all()
+        and times[-1] - times[-2] < 0.55
+        and np.any(audio[round(times[-1] * rate) :])
+    ):
+        result[-1] = True
+    return result
+
+
+def string_decay(clip, pitches):
+    """Compare early and late harmonic power, independently for each pitch."""
+    n = min(len(clip) // 3, 1024)
+    if n < 320:
+        return None
+    frames = np.stack((clip[:n], clip[-n:]))
+    mag = abs(np.fft.rfft(frames * np.hanning(n), 2048))
+    f = 440 * 2 ** ((np.asarray(pitches) - 69) / 12)
+    bins = np.rint(f[:, None] * np.arange(1, 5) * 2048 / 16000).astype(int)
+    peaks = mag[:, bins[:, :, None] + np.arange(-1, 2)].max(-1)
+    energy = (peaks**2).sum(-1)
+    strong = energy[0] > 0.04 * mag[0].max() ** 2
+    if not strong.any():
+        return None
+    ratios = energy[1, strong] / np.maximum(energy[0, strong], 1e-15)
+    return float(np.median(ratios))
+
+
 def guitar_accents(notes, audio):
     """Direct's measured dynamics, relative to the other attacks of this part."""
     from fretboard import RATE
     groups = [(t, list(g)) for t, g in groupby(notes, key=lambda n: n["start"])]
     if not groups:
         return
+    muted = palm_mutes(audio, RATE, [t for t, _ in groups]) if len(groups) >= 3 else None
+    damped = []
     starts = [round(t * RATE) for t, _ in groups]
     levels = np.array([np.std(audio[i:i+1280]) if i < len(audio) else 0 for i in starts])
     for j, (t, group) in enumerate(groups):
@@ -145,7 +211,14 @@ def guitar_accents(notes, audio):
         third = len(clip)//3
         early = np.mean(clip[:third]**2)
         late = np.mean(clip[-third:]**2)
-        if max(n["end"] for n in group)-t < min(.13, .46*(stop-starts[j])/RATE) and late < .35*early:
+        length = max(n["end"] for n in group)-t
+        gap = (stop-starts[j])/RATE
+        if (muted is not None and muted[j] and late < .72*early and length <= max(.26, gap+.06)
+                and min(n.get("midi", 128) for n in group) < 58):
+            ratio = string_decay(clip, [n["midi"] for n in group])
+            if ratio is not None:
+                damped.append((j, ratio))
+        if length < min(.13, .46*gap) and late < .35*early:
             mark = "staccato"
         elif levels[j] > 1.45*np.median(levels[max(0,j-6):j+7]):
             mark = "accent"
@@ -153,6 +226,15 @@ def guitar_accents(notes, audio):
             continue
         for note in group:
             note["accent"] = mark
+    times = np.array([groups[j][0] for j, _ in damped])
+    ratios = np.array([r for _, r in damped])
+    for j, ratio in damped:
+        t, attack = groups[j]
+        local = ratios[times.searchsorted(t-.55):times.searchsorted(t+.55, side="right")]
+        if ratio <= .4 and len(local) >= 3 and np.median(local) <= .2:
+            for n in attack:
+                if "letRing" not in n.get("techniques", ()):
+                    n.setdefault("techniques", []).append("palmMute")
 
 
 def align_unisons(hits, axis, beats):

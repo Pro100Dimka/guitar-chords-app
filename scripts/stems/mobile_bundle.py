@@ -1,5 +1,6 @@
 """Stage only the shared phone decoder, without desktop commands and exporters."""
 import ast
+import re
 from pathlib import Path
 import sys
 
@@ -31,10 +32,18 @@ class PhoneBranches(ast.NodeTransformer):
             # analyse_cpu supplies no phoneme model.
             return node.orelse
         if self.name == "separate":
+            if test == "ACCELERATE":
+                return None
             if test in ("diagnostics", "diagnostics and prepared is not original", "guitar_types"):
                 return None
             if test == "not diagnostics":
                 return node.body
+        return self.generic_visit(node)
+
+    def visit_Assign(self, node):
+        if self.name == "separate" and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in {"MODEL", "GPU", "TOOLS", "CPU_RUNTIME", "FAST_CPU", "ACCELERATE"}:
+                return None
         return self.generic_visit(node)
 
     def visit_IfExp(self, node):
@@ -73,7 +82,15 @@ def mobile_source(name):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
             node.body.pop(0)
     PhoneBranches(name).visit(tree)
-    code = ast.unparse(tree) + "\n"
+    # Compact only the generated sources. Refuse to ship if whitespace
+    # inside a string or any other syntax would change the program.
+    source = ast.unparse(tree) + "\n"
+    code = re.sub(r"(?m)^ +", lambda m: " " * (len(m[0]) // 4), source)
+    original = ast.dump(ast.parse(source))
+    for candidate in (code.replace(", ", ","), code, source):
+        if ast.dump(ast.parse(candidate)) == original:
+            code = candidate
+            break
     compile(code, name+".py", "exec")
     return code
 

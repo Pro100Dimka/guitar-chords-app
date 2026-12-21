@@ -1393,6 +1393,19 @@ test("context actions use the whole chord and only the tapped fret gets the focu
   ]);
 });
 
+test("changing to half-note beats keeps the cursor on the retimed note", async () => {
+  const { base, updates } = await editable(normalizeTablature({
+    version: 3, tempo: 120, beatsPerBar: 4,
+    grid: [{ numerator: 4, denominator: 4, beats: [0, 0.4, 1.2, 1.8, 2.4] }],
+    notes: [{ string: 5, fret: 4, tick: 24, duration: 24 }]
+  })!);
+  await pressNote(1, 4);
+  await press(screen!, 'TabMeterValue:{"beats":2,"unit":2}');
+  await press(screen!, "Apply");
+  expect(updates.at(-1)?.notes[0].tick).toBe(16);
+  expect(base.seek).toHaveBeenLastCalledWith(16);
+});
+
 test("changing a shared meter keeps all parts and the current musical position", async () => {
   const first = { string: 5, fret: 4, tick: 90, duration: 12 };
   const second = { ...first, fret: 7 };

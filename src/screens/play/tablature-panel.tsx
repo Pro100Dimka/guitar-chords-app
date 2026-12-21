@@ -119,6 +119,7 @@ import { type PositionSource, useTablaturePosition } from "./use-tablature";
 import type { useTablature } from "./use-tablature";
 import {
   changeTabMeter,
+  meterEditTick,
   copyTabBar,
   copyTabBars,
   deleteTabBar,
@@ -6485,8 +6486,15 @@ export function TablaturePanel({
                           fretInput.current = null;
                           setNoteRange(null);
                           transport.setRange(null);
-                          transport.seek(position);
-                          setPage(barAt(changed.tab, position));
+                          const tick = meterEditTick(
+                            score,
+                            changed.tab,
+                            position
+                          );
+                          if (selection) setSelection({ ...selection, tick });
+                          if (restSelection !== null) setRestSelection(tick);
+                          transport.seek(tick);
+                          setPage(barAt(changed.tab, tick));
                           setEditorSection("score");
                         }}
                       />

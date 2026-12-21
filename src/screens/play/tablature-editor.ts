@@ -1,4 +1,6 @@
 import {
+  audioTick,
+  audioTime,
   barStart,
   scoreBars,
   barWidth,
@@ -13,6 +15,7 @@ import {
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   tabBarTicks,
+  tabBeatTicks,
   tabEventOffset,
   sortedEmptyPositions,
   tabNoteDuration,
@@ -292,6 +295,16 @@ export function putTabRest(
   return result(finish, { ...tab, rests: [...rests, rest] });
 }
 
+export function meterEditTick(
+  before: Tablature,
+  after: Tablature,
+  tick: number
+) {
+  return before.grid
+    ? roundTabTick(audioTick(after, audioTime(before, tick)))
+    : tick;
+}
+
 export function changeTabMeter(
   tab: Tablature,
   beatsPerBar: number,
@@ -299,15 +312,10 @@ export function changeTabMeter(
   finish?: FinishTabEdit
 ): TabEditResult {
   const previousLength = tablatureLength(tab);
-  const next = {
-    ...tab,
-    grid: undefined,
-    sourceTempo: undefined,
-    beatsPerBar,
-    beatUnit
-  };
-
+  const next = { ...tab, beatsPerBar, beatUnit };
   const newTicks = tabBarTicks(next);
+  const barCount = Math.ceil(previousLength / newTicks);
+  if (barCount > TAB_MAX_BARS) return { error: "TabEditLimit" };
   const repeats = tab.repeats?.map(({ startBar, endBar, ...settings }) => ({
     ...settings,
     startBar: Math.floor(barStart(tab, startBar) / newTicks),
@@ -320,11 +328,58 @@ export function changeTabMeter(
     )
   )
     return { error: "TabRepeatOverlap" };
+  if (tab.grid) {
+    // Sample the original clock at the new beat boundaries, including any
+    // partial bar at the end of the measured section.
+    const measured = barStart(tab, tab.grid.length);
+    next.grid = Array.from(
+      { length: Math.ceil(measured / newTicks) },
+      (_, i) => ({
+        tick: i * newTicks,
+        numerator: beatsPerBar,
+        denominator: beatUnit,
+        beats: Array.from({ length: beatsPerBar + 1 }, (_, beat) =>
+          audioTime(tab, i * newTicks + beat * tabBeatTicks(next))
+        )
+      })
+    );
+  }
+  // A coarser beat can contain several original tempi. Preserve the time
+  // of each event boundary when interpolating within that beat.
+  const coarser = tab.grid?.some((bar) => bar.denominator > beatUnit);
+  const rebase = (tick: number) => meterEditTick(tab, next, tick);
+  const move = <T extends TabRest | TabNote>(event: T) => {
+    const tick = rebase(event.tick);
+    const span = (duration: number) =>
+      roundTabTick(rebase(tabTickEnd(event.tick, duration)) - tick);
+    return {
+      ...event,
+      tick,
+      duration: span(event.duration ?? TAB_TICKS_PER_BEAT),
+      ...("ringTicks" in event && event.ringTicks !== undefined
+        ? { ringTicks: span(event.ringTicks) }
+        : {})
+    };
+  };
+  const events = (part: Tablature) =>
+    coarser
+      ? {
+          notes: part.notes.map(move),
+          rests: part.rests?.map(move),
+          emptyPositions: part.emptyPositions?.map(move),
+          chords: part.chords?.map((chord) => ({
+            ...chord,
+            tick: rebase(chord.tick)
+          }))
+        }
+      : {};
   return result(finish, {
     ...next,
-    barCount: Math.ceil(previousLength / newTicks),
+    ...events(tab),
+    barCount,
     tracks: tab.tracks?.map((track) => ({
       ...track,
+      ...events(track),
       beatsPerBar,
       beatUnit,
       barCount: Math.ceil(
@@ -431,7 +486,34 @@ function spliceMeasure(
   const rows = tab.grid.slice();
   if (operation === "delete") rows.splice(bar, 1);
   else rows.splice(bar, 0, source);
-  if (!rows.length) return { grid: undefined, sourceTempo: undefined };
+  // Clearing the only bar leaves its timing in place, including the wider
+  // tempo range supported by measured scores.
+  if (!rows.length && (tab.barCount ?? 1) === 1) return {};
+  // Bars appended beyond the grid inherit the opening meter. Make that
+  // timing explicit before a different measure becomes the new default.
+  if (
+    operation === "delete" &&
+    bar === 0 &&
+    tab.grid.length < (tab.barCount ?? 1) &&
+    (rows[0]?.numerator !== tab.beatsPerBar ||
+      rows[0].denominator !== tab.beatUnit)
+  ) {
+    // An incomplete ending now inside the grid must keep its actual width.
+    const last = rows.at(-1);
+    if (last?.incomplete)
+      rows[rows.length - 1] = { ...last, numerator: last.beats.length - 1 };
+    const start = barStart(tab, tab.grid.length);
+    const appended = {
+      tick: start,
+      numerator: tab.beatsPerBar,
+      denominator: tab.beatUnit ?? 4,
+      beats: Array.from({ length: tab.beatsPerBar + 1 }, (_, beat) =>
+        audioTime(tab, start + beat * tabBeatTicks(tab))
+      )
+    };
+    for (let i = tab.grid.length; i < (tab.barCount ?? 1); i++)
+      rows.push(appended);
+  }
   let tick = 0,
     time = tab.grid[0].beats[0];
   const grid = rows.map((source, index): ScoreBar => {

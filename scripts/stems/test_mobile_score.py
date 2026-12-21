@@ -596,6 +596,60 @@ class AndroidScoreTest(unittest.TestCase):
         self.assertAlmostEqual(tab['notes'][0]['soundingSeconds'], .74)
 
 
+class GuitarEvidenceTest(unittest.TestCase):
+    def test_harmonic_reset_requires_more_than_one_steady_partial(self):
+        from fretboard import harmonic_attack
+        t = np.arange(16000)/16000
+        wave = np.sin(2*np.pi*220*t)
+        self.assertFalse(harmonic_attack(np.column_stack([wave, wave]), .5, 57))
+        chord = sum(np.sin(2*np.pi*220*i*t) for i in range(1, 6))
+        chord[t < .5] = 0
+        self.assertTrue(harmonic_attack(np.column_stack([chord, chord]), .5, 57))
+
+    def test_tail_is_bounded_by_attack_and_needs_harmonics(self):
+        from fretboard import follow_strings
+        t = np.arange(32000)/16000
+        x = (np.sin(2*np.pi*220*t)+np.sin(2*np.pi*440*t))*np.exp(-t)
+        note = dict(start=0., end=.5, midi=57, string=3, fret=2, techniques=[])
+        follow_strings([note], np.zeros((len(t), 2)), np.array([0., 1.4]), 2.)
+        self.assertEqual(note["end"], .5)
+        follow_strings([note], np.column_stack([x, x]), np.array([0., 1.4]), 2.)
+        self.assertGreater(note["end"], .5)
+        self.assertLessEqual(note["end"], 1.4)
+
+    def test_decay_preserves_a_real_pick_and_new_chords(self):
+        from fretboard import decay_picks
+        t = np.arange(48000)/16000
+        x = np.exp(-t)*np.sin(2*np.pi*200*t)
+        stereo = np.column_stack([x, x])
+        frames = np.zeros((258, 177))
+        frames[:, 0] = np.arange(len(frames))*256/22050
+        frames[:, 37:40] = .8
+        events = [dict(start=frames[k, 0], frame=k, midi=57) for k in [20, 90]]
+        self.assertEqual(decay_picks(events, frames, stereo), events[:1])
+        frames[90, 125] = .9
+        self.assertEqual(decay_picks(events, frames, stereo), events)
+        frames[90, 125] = 0
+        frames[:, 37] = 0
+        self.assertEqual(decay_picks(events, frames, stereo), events)
+
+    def test_repeated_dark_strokes_need_decay_and_preserve_let_ring(self):
+        from performance_passes import guitar_accents, palm_mutes
+        t = np.arange(3200)/16000
+        pick = (np.sin(2*np.pi*120*t)+.1*np.sin(2*np.pi*890*t))
+        times = [0, .2, .4, .6]
+        self.assertFalse(palm_mutes(np.tile(pick, 4), 16000, times).any())
+        notes = [dict(start=s, end=s+.1, midi=47, techniques=[]) for s in times]
+        notes[0]["techniques"] = ["letRing"]
+        guitar_accents(notes, np.tile(pick*np.exp(-12*t), 4))
+        self.assertEqual(notes[0]["techniques"], ["letRing"])
+        self.assertEqual(notes[1]["techniques"], ["palmMute"])
+        # A dark backing layer cannot establish muting of a high melody.
+        melody = [dict(start=s, end=s+.1, midi=72, techniques=[]) for s in times]
+        guitar_accents(melody, np.tile(pick*np.exp(-12*t), 4))
+        self.assertFalse(any(n["techniques"] for n in melody))
+
+
 class LocalPerformanceTest(unittest.TestCase):
     def test_vocal_on_shared_grid(self):
         from mobile_score import vocal_part

@@ -47,6 +47,8 @@ def tablature(score):
                 note['accent'] = n['accent']
             if 'letRing' in n['techniques']:
                 note['techniques'] = ['letRing']
+            elif 'palmMute' in n['techniques']:
+                note['techniques'] = ['palmMute']
             notes.append(note)
         if not notes:
             continue

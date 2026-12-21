@@ -3,10 +3,36 @@ from types import SimpleNamespace
 
 import numpy as np
 from chord_performance import check_plan, distinct_lines, voice_plan
-from guitar_expression import contour, palm_mutes
+from guitar_expression import analyse, contour, palm_mutes
 
 
 class ExpressionTest(unittest.TestCase):
+    def test_filtered_pitch_rise_requires_a_fretted_note_and_stable_destination(self):
+        audio = np.sin(2 * np.pi * 330 * np.arange(8000) / 16000)
+        layer = {
+            "waveform": audio,
+            "time": np.array([0.0]),
+            "score": np.ones((1, 88)),
+            "accent": np.ones(1),
+        }
+        rise = np.r_[np.linspace(0, 1, 13), np.ones(10)]
+        for string, fret, curve, bend in [
+            (4, 5, rise, True),
+            (5, 0, rise, False),
+            (4, 5, rise * 0.5, False),
+            (4, 5, np.r_[np.zeros(12), np.ones(11)], False),
+        ]:
+            details = {}
+            result = analyse(
+                {"sources": {0.0: 0}},
+                [(0.0, 0.45, 64, 0.7, string, fret)],
+                [layer],
+                performance=details,
+                filtered={(0.0, 64): curve},
+            )
+            self.assertEqual("Bend" in result[0][2], bend)
+            np.testing.assert_array_equal(details[0.0, 64]["curve"], curve)
+
     def test_palm_mute_envelope_is_gain_invariant(self):
         rate = 16000
         t = np.arange(rate // 4) / rate

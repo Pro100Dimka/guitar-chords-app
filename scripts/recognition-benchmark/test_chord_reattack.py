@@ -31,6 +31,13 @@ class TestChordReattack(unittest.TestCase):
                 hands[role] = hand
                 out = complete_brushes(hands, obs, STANDARD)
                 self.assertEqual([p for t, p, _ in out[role] if t == 0.6], [52, 57, 60])
+                quiet = dict(obs, onset=np.zeros_like(self.on))
+                sources = [quiet, quiet]
+                sources[role] = obs
+                split = {"sources": sources}
+                self.assertEqual(complete_brushes(hands, split, STANDARD), out)
+                sources.reverse()
+                self.assertEqual(complete_brushes(hands, split, STANDARD), hands)
                 hands[1 - role] = [(0.6, 72, 0.8)]
                 self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
             self.on[61, 60 - 21] = 0

@@ -710,18 +710,7 @@ def shared_parts(obs, ctx):
     for role, onsets in enumerate(hands):
         other = {(round(t * 100), p) for t, p, _ in hands[1 - role]}
         pending = pairs[role]
-        if pending:
-            candidates = [(t, p, v) for t, (_, p, v) in pending.items()]
-            pairs[role] = {
-                t: (*pending[t], end)
-                for t, end, _, _ in releases(
-                    candidates,
-                    obs["frame"],
-                    obs["offset"],
-                    other_attacks=other,
-                    pulse=pulse,
-                )
-            }
+        pairs[role] = pair_releases(pending, obs, other_attacks=other, pulse=pulse)
         notes = releases(
             onsets, obs["frame"], obs["offset"], other_attacks=other, pulse=pulse
         )
@@ -745,6 +734,18 @@ def shared_parts(obs, ctx):
             notes.sort()
         parts.append(notes)
     return parts
+
+
+def pair_releases(pending, source, **kwargs):
+    if not pending:
+        return {}
+    candidates = [(t, p, v) for t, (_, p, v) in pending.items()]
+    return {
+        t: (*pending[t], end)
+        for t, end, _, _ in releases(
+            candidates, source["frame"], source["offset"], **kwargs
+        )
+    }
 
 
 def ringing_end(stereo, start, end, pitch, limit):
@@ -859,7 +860,9 @@ def arrange(obs, ctx, *, losses=None):
     from spatial_lead import balance_chords
 
     if "sources" in obs:
-        parts = []
+        from chord_reattack import complete_brushes, sustained_decay
+
+        hands = []
         for index, source in enumerate(obs["sources"]):
             rows = detected_rows(source)[-1]
             if obs.get("masked"):
@@ -871,15 +874,15 @@ def arrange(obs, ctx, *, losses=None):
                 for t, pitches, info in rows
                 for p in pitches
             ]
-            from chord_reattack import sustained_decay
-
-            parts.append(
-                releases(
-                    sustained_decay([onsets], source)[0],
-                    source["frame"],
-                    source["offset"],
-                )
-            )
+            hands.append(sustained_decay([onsets], source)[0])
+        pairs = [{}, {}]
+        hands = complete_brushes(
+            hands, obs, STANDARD, extra=obs.get("displaced", ()), pairs=pairs
+        )
+        parts = [
+            releases(hand, source["frame"], source["offset"])
+            for hand, source in zip(hands, obs["sources"], strict=True)
+        ]
         # Order by simultaneous strings, never by channel or instrument type.
         order = sorted(
             range(2),
@@ -887,6 +890,9 @@ def arrange(obs, ctx, *, losses=None):
             reverse=True,
         )
         parts = [parts[i] for i in order]
+        obs["paired_strokes"] = [
+            pair_releases(pairs[i], obs["sources"][i]) for i in order
+        ]
     else:
         order = [0, 0]
         from harmonic_line import recover_line

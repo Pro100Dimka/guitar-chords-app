@@ -59,6 +59,12 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
         notes = review_phrases(x, frames, track["notes"], grid)
         track["notes"] = review_picked_pairs(x, notes, frames)
     cross_partials(guitars, tracks)
+    if mobile:
+        from fretboard import follow_strings
+        starts = np.sort([n["start"] for t in tracks for n in t["notes"]])
+        for track, stereo in zip(tracks, stereo_parts):
+            if stereo is not None:
+                follow_strings(track["notes"], stereo, starts, duration)
     if mobile and len(tracks) == 2:
         from performance_passes import route_phrases
         route_phrases(tracks, guitars)

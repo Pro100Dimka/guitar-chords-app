@@ -160,6 +160,25 @@ def filtered_strings(wave):
         yield t, stop, key, np.asarray(centers), median_filter(np.asarray(trace), 3)
 
 
+def returning_tail(wave, start, limit, pitch):
+    """Follow a bend back to a held pitch only while its partials persist."""
+    freq = 440 * 2 ** ((pitch - 69) / 12)
+    bins = np.rint(freq * np.arange(1, 11) * 4096 / 16000).astype(int)
+    bins = bins[bins < 2040]
+    window = np.hanning(1280)
+    end = start
+    while end + 0.02 <= limit:
+        k = round((end + 0.01) * 16000)
+        if k < 640 or k + 640 > len(wave):
+            break
+        z = abs(rfft(wave[k - 640 : k + 640, 1] * window, 4096))
+        partials = z[bins[:, None] + np.arange(-4, 5)].max(1)
+        if (partials > 0.12 * z.max()).sum() < 2 or partials[::2].max() < 0.2 * z.max():
+            break
+        end = round(end + 0.02, 3)
+    return end
+
+
 def restore_filtered(parts, wave, protected, curves):
     """Keep a continuous lead bend while preserving independent backing attacks."""
     from lead_mask import role_ratios
@@ -169,13 +188,22 @@ def restore_filtered(parts, wave, protected, curves):
         return parts
     low, high = map(list, parts)
     tuning = (min(40, min(n[2] for n in low)), 45, 50, 55, 59, 64)
-    for start, stop, p, times, offsets in filtered_strings(wave):
+    candidates = list(filtered_strings(wave))
+    for start, stop, p, times, offsets in candidates:
+        # A single distorted chord can mimic a missing fundamental. Require
+        # another independently corroborated attack in the same register.
+        if not any(
+            0.08 < abs(start - a) < 2 and abs(p - q) <= 7 for a, _, q, *_ in candidates
+        ):
+            continue
         if any(a < stop and b > start for a, b, *_ in protected):
             continue
         existing = [n for n in high if abs(n[0] - start) < 0.075 and n[2] == p]
         if existing:
             t = existing[0][0]
         else:
+            if any(abs(start - a) < 0.055 and abs(q - p) == 12 for a, _, q, _ in low):
+                continue
             if any(
                 q == p and a < start + 0.075 and b > start - 0.075
                 for a, b, q, _ in low + high
@@ -208,7 +236,7 @@ def restore_filtered(parts, wave, protected, curves):
                 move.append(note)
         next_pick = min(
             (u for u, *_ in high if u > t and not any(n[0] == u for n in move)),
-            default=stop,
+            default=len(wave) / 16000,
         )
         end = min(stop, next_pick)
         if end - t < 0.08 or any(
@@ -232,7 +260,7 @@ def restore_filtered(parts, wave, protected, curves):
             # frame model still hears the same resonance a semitone away.
             held = [n for n in high if n[0] < t < n[1]]
             if len(held) == 1 and abs(held[0][2] - p) == 1:
-                a, _, q, v = held[0]
+                a, release, q, v = held[0]
                 at = round(t * 16000)
                 clip = wave[at : at + 1600, 1]
                 spectrum = abs(rfft(clip * np.hanning(len(clip)), 4096))
@@ -244,6 +272,12 @@ def restore_filtered(parts, wave, protected, curves):
                 ):
                     high.remove(held[0])
                     high.append((a, t, q, v))
+                    if abs(p + offsets[-1] - q) < 0.35 and end == stop:
+                        tail = returning_tail(wave, end, min(release, next_pick), q)
+                        if tail > end:
+                            times = np.append(times, end + 0.02)
+                            offsets = np.append(offsets, q - p)
+                            end = stop = tail
         high.append((t, end, p, velocity))
         if end <= stop + 0.08:
             curves[t, p] = np.interp(

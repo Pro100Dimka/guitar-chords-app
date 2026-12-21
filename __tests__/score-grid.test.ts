@@ -15,6 +15,7 @@ import {
 } from "../src/components/score-grid";
 import {
   tabBarCoverage,
+  changeTabMeter,
   copyTabBar,
   deleteTabBar,
   insertTabBar
@@ -286,6 +287,120 @@ test("duplicate retains the meter and pulse even when the next bar is equally lo
   expect(insertTabBar(tab, 1).tab?.grid?.map((b) => b.denominator)).toEqual([
     4, 8, 8
   ]);
+});
+
+test.each([[3, 4], [6, 8], [2, 2]])(
+  "deleting the first measure preserves appended bars after a change to %i/%i",
+  (numerator, denominator) => {
+    const width = numerator * 96 / denominator;
+    const tab = normalizeTablature({
+      version: 3, tempo: 90, sourceTempo: 120, beatsPerBar: 4,
+      grid: [
+        { numerator: 4, denominator: 4, beats: [2, 2.5, 3, 3.5, 4] },
+        { numerator, denominator, beats: Array.from({ length: numerator + 1 }, (_, i) => 4 + i * 2 / denominator) }
+      ],
+      notes: [{ tick: 0, duration: 24, string: 0, fret: 3 }]
+    })!;
+    const copied = copyTabBar(tab, 0);
+    const third = insertTabBar(tab, 2, copied).tab!;
+    const fourth = insertTabBar(third, 3, copied).tab!;
+    const edited = deleteTabBar(fourth, 0).tab!;
+    expect(edited.barCount).toBe(3);
+    expect(edited.notes.map(note => note.tick)).toEqual([width, width + 96]);
+    expect(barStart(edited, 2)).toBe(width + 96);
+    expect(tablatureLength(edited)).toBe(width + 192);
+    expect(audioTime(edited, width + 192)).toBeCloseTo(6 + width / 48);
+    const xml = tablatureMusicXml(edited, "Changed meter", true).split("<!--FreeTune")[0];
+    const restored = importMusicXml(xml, "meter.xml").tab;
+    expect(restored.grid?.map(bar => bar.denominator)).toEqual([denominator, 4, 4]);
+  }
+);
+
+test("deleting the opening bar keeps a short ending aligned with later appended notes", () => {
+  const tab = normalizeTablature({
+    version: 3, tempo: 120, beatsPerBar: 4,
+    grid: [
+      { numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] },
+      { numerator: 3, denominator: 4, beats: [2, 2.5, 3, 3.5] },
+      { numerator: 3, denominator: 4, incomplete: true, beats: [3.5, 4, 4.5] }
+    ],
+    notes: [{ tick: 0, duration: 24, string: 0, fret: 3 }]
+  })!;
+  const appended = insertTabBar(tab, 3, copyTabBar(tab, 0)).tab!;
+  expect(barStart(appended, 3)).toBe(216);
+  const edited = deleteTabBar(appended, 0).tab!;
+  expect(barStart(edited, 2)).toBe(120);
+  expect(edited.notes[0].tick).toBe(barStart(edited, 2));
+  expect(audioTime(edited, 120)).toBeCloseTo(2.5);
+  expect(tablatureLength(edited)).toBe(216);
+});
+
+test.each([30, 39, 201, 300])(
+  "clearing the only imported bar keeps its meter and tempo at %i BPM",
+  tempo => {
+    const xml = `<score-partwise><part id="P"><measure number="1">
+      <attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+      <sound tempo="${tempo}"/>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration></note>
+    </measure></part></score-partwise>`;
+    const tab = importMusicXml(xml, "single.xml").tab;
+    const result = deleteTabBar(tab, 0);
+    expect(result.error).toBeUndefined();
+    const reopened = normalizeTablature(JSON.parse(JSON.stringify(result.tab)))!;
+    expect(reopened).toMatchObject({ tempo, beatsPerBar: 3, beatUnit: 4, barCount: 1, notes: [] });
+    expect(audioTime(reopened, 72)).toBeCloseTo(180 / tempo);
+  }
+);
+
+test("deleting the last measured bar keeps the timing of the appended bars", () => {
+  const tab = normalizeTablature({
+    version: 3, beatsPerBar: 2, beatUnit: 2, tempo: 240, sourceTempo: 120,
+    grid: [{ numerator: 2, denominator: 2, beats: [1, 1.8, 3.5] }],
+    notes: [{ tick: 0, duration: 24, string: 0, fret: 3 }]
+  })!;
+  const appended = insertTabBar(tab, 1, copyTabBar(tab, 0)).tab!;
+  const result = deleteTabBar(appended, 0);
+  expect(result.error).toBeUndefined();
+  expect(result.tab?.notes).toEqual(tab.notes);
+  expect(result.tab?.grid?.[0].beats).toEqual([1, 2, 3]);
+  expect(performedTick(result.tab!, 96)).toBeCloseTo(96);
+});
+
+test.each([[3, 4], [6, 8], [2, 2]] as const)(
+  "changing to %i/%i keeps measured attacks and releases on both tracks",
+  (beats, unit) => {
+    const tab = normalizeTablature({
+      version: 3, beatsPerBar: 4, tempo: 90, sourceTempo: 120,
+      grid: [
+        { numerator: 4, denominator: 4, beats: [2, 2.5, 3, 3.6, 4.5] },
+        { numerator: 4, denominator: 4, beats: [4.5, 5.5, 6.5, 7.5, 8.5] }
+      ],
+      notes: [{ tick: 72, duration: 48, string: 1, fret: 3 }],
+      chords: [{ tick: 72, name: "Am" }],
+      tracks: [{ version: 3, notes: [{ tick: 72, duration: 24, string: 2, fret: 1 }] }]
+    })!;
+    const changed = changeTabMeter(tab, beats, unit).tab!;
+    const score = normalizeTablature(JSON.parse(JSON.stringify(changed)))!;
+    const note = score.notes[0];
+    expect(audioTime(score, note.tick)).toBeCloseTo(3.6, 4);
+    expect(audioTime(score, note.tick + note.duration!)).toBeCloseTo(5.5, 4);
+    expect(score.tracks![0].notes[0].tick).toBe(note.tick);
+    expect(score.chords![0].tick).toBe(note.tick);
+    expect(performedTick(score, note.tick)).toBeCloseTo(performedTick(tab, 72), 3);
+    expect(tab.notes[0].tick).toBe(72);
+  }
+);
+
+test("changing the meter preserves imported tempos beyond the manual tempo range", () => {
+  const tab = normalizeTablature({
+    version: 3, tempo: 240, beatsPerBar: 4,
+    grid: [{ numerator: 4, denominator: 4, beats: [0, 0.25, 0.5, 0.75, 1] }],
+    notes: [{ tick: 24, duration: 24, string: 0, fret: 2 }]
+  })!;
+  const result = changeTabMeter(tab, 6, 8);
+  expect(result.error).toBeUndefined();
+  expect(result.tab?.tempo).toBe(240);
+  expect(audioTime(result.tab!, 96)).toBeCloseTo(1);
 });
 
 test("a fragment rebases percussion attacks without a measured release", () => {

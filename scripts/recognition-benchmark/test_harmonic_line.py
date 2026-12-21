@@ -5,9 +5,12 @@ import numpy as np
 from harmonic_line import (
     complete_line,
     corroborated,
+    filtered_strings,
     masked_phrases,
     profiles,
     recover_line,
+    restore_filtered,
+    returning_tail,
     select,
     spans,
 )
@@ -28,6 +31,63 @@ def signal(pitches):
 
 
 class TestHarmonicLine(unittest.TestCase):
+    def test_filtered_bends_require_audible_odd_and_even_partials(self):
+        def phrase(keys, partials):
+            wave = np.zeros((32000, 2), "f")
+            time = np.arange(5600) / 16000
+            for i, key in enumerate(keys):
+                bend = 0.6 * np.sin(time * np.pi / 0.35) ** 2
+                phase = (
+                    2 * np.pi * np.cumsum(440 * 2 ** ((key - 69 + bend) / 12)) / 16000
+                )
+                start = 2400 + i * 7200
+                wave[start : start + len(time), 1] = sum(
+                    np.sin(phase * n) for n in partials
+                )
+            return wave
+
+        for keys in ((65, 62, 65), (60, 64, 62)):
+            wave = phrase(keys, (3, 4, 5, 7, 8))
+            for gain in (0.01, 1):
+                rows = list(filtered_strings(wave * gain))
+                self.assertEqual(tuple(n[2] for n in rows), keys)
+                np.testing.assert_allclose(
+                    [n[0] for n in rows], [0.15, 0.6, 1.05], atol=0.02
+                )
+                for _, _, _, _, curve in rows:
+                    self.assertGreater(np.ptp(curve), 0.4)
+            for partials in ((1, 2, 3, 4, 5), (4, 6, 8), (5,)):
+                self.assertFalse(list(filtered_strings(phrase(keys, partials))))
+            self.assertFalse(list(filtered_strings(wave[:, ::-1])))
+
+    def test_filtered_phrase_preserves_independent_attacks(self):
+        anchor = (0.2, 0.7, 65, np.array([0.24, 0.50, 0.64]), np.array([0, 0.7, 0]))
+        low = [(0.1, 0.18, 45, 0.7)]
+        high = [(0.24, 0.39, 54, 0.6), (0.72, 0.85, 67, 0.7)]
+        wave = np.zeros((16000, 2))
+        wave[:, 0] = np.sin(2 * np.pi * 185 * np.arange(len(wave)) / 16000)
+        previous = (0.01, 0.06, 64, np.array([0.03]), np.array([0.0]))
+        with patch("harmonic_line.filtered_strings", return_value=[anchor]):
+            self.assertEqual(restore_filtered([low, high], wave, (), {}), (low, high))
+        with patch("harmonic_line.filtered_strings", return_value=[previous, anchor]):
+            curves = {}
+            a, b = restore_filtered([low, high], wave, (), curves)
+            self.assertEqual(a, low + high[:1])
+            self.assertEqual(b[0][:3], (0.2, 0.7, 65))
+            self.assertIn((0.2, 65), curves)
+            for protected, roles in ((high, wave), ((), wave[:, ::-1])):
+                self.assertEqual(
+                    restore_filtered([low, high], roles, protected, {}), (low, high)
+                )
+
+    def test_bend_tail_requires_audible_return_before_the_next_pick(self):
+        wave = np.zeros((16000, 2))
+        phase = 2 * np.pi * 220 * np.arange(8000) / 16000
+        wave[:8000, 1] = np.sin(phase * 5) + 0.6 * np.sin(phase * 4)
+        self.assertEqual(returning_tail(wave, 0.2, 0.4, 57), 0.4)
+        self.assertLess(returning_tail(wave, 0.2, 0.9, 57), 0.56)
+        self.assertEqual(returning_tail(wave, 0.2, 0.4, 58), 0.2)
+
     def test_mono_lead_preserves_stereo_features_including_last_block(self):
         mono = signal([55, 61, 73, 59, 88, 62, 60, 67])[:, 0]
         duplicate = np.column_stack((mono, mono))

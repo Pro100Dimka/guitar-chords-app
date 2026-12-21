@@ -189,12 +189,26 @@ def apply_pairs(played, pairs, other):
     return reattacks
 
 
+def pick_transient(stereo, k):
+    """Check for a brief broadband pick above the local ringing level."""
+    if k < 8 or (k + 8) * 160 > len(stereo):
+        return False
+    blocks = stereo[(k - 8) * 160 : (k + 8) * 160].reshape(16, 160, 2)
+    brightness = np.linalg.norm(np.diff(blocks, axis=1), axis=(1, 2))
+    return brightness[6:11].max() > 1.35 * max(
+        np.median(brightness[:6]), np.median(brightness[11:])
+    )
+
+
 def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
     """Check isolated strings inside a strummed phrase against both neighbors."""
-    onset, frame = obs["onset"], obs["frame"]
     result = []
     ringing_by_hand = []
+    sources = obs.get("sources", (obs, obs))
     for role, hand in enumerate(hands):
+        # A peak in the other stereo part cannot complete this player's grip.
+        obs = sources[role]
+        onset, frame = obs["onset"], obs["frame"]
         rows = [
             (t, {p for _, p, _ in group})
             for t, group in itertools.groupby(sorted(hand), key=lambda x: x[0])
@@ -263,11 +277,21 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
                     len({p % 12 for p in sweep}) >= 2
                     and adjacent_strings(sweep, left, tuning)
                     and adjacent_strings(sweep, right, tuning)
-                    and phase_attack(obs["stereo"], k, main)
-                    and any(
-                        phase_attack(obs["stereo"], h, p)
-                        or rising_partials(obs["waveform"], h, p, sweep - {p})
-                        for p, (h, _) in together.items()
+                    and (
+                        (
+                            phase_attack(obs["stereo"], k, main)
+                            and any(
+                                phase_attack(obs["stereo"], h, p)
+                                or rising_partials(obs["waveform"], h, p, sweep - {p})
+                                for p, (h, _) in together.items()
+                            )
+                        )
+                        or (
+                            len(supported) >= 2
+                            and len({p % 12 for p in sweep}) >= 3
+                            and all(abs(h - k) <= 1 for h, _ in together.values())
+                            and pick_transient(obs["stereo"], k)
+                        )
                     )
                 ):
                     additions.extend(
