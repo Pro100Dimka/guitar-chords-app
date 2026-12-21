@@ -35,6 +35,7 @@ class ExportTest(unittest.TestCase):
         for count in (8, 9):
             data = direct_result(ctx, 18, arranged, marks, root, (grid, [], hits[:count]))
             tab = data["stemScore"]
+            self.assertEqual(tab["notes"][0]["accent"], "accent")
             self.assertEqual(tab["notes"][0]["attackSeconds"], .01)
             self.assertEqual(tab["notes"][0]["techniques"], ["palmMute"])
             self.assertEqual([s["start"] for s in data["segments"]], [0, 9])

@@ -73,7 +73,7 @@ def direct_result(ctx, duration, arranged, analyses, root, band, waveform=None):
             note.update(start=start, end=played[start, note["midi"]], kind="picking",
                         techniques=["palmMute"] if "PM" in marks else [])
             if "Accent" in marks:
-                note["accent"] = True
+                note["accent"] = "accent"
         if waveform is not None:
             articulation(waveform, notes, mobile=True)
             for note in notes:
