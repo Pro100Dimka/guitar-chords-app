@@ -168,7 +168,12 @@ def joint_score(obs, ctx):
     chord += .25 * CHORDS[:24].dot(
         CHORDS[ctx.chords[ctx_idx]].astype(float).T
     ).T / 3
-    melody = posterior * (.2 + .8 * ratio)
+    # A separator can put both guitars into the rhythm stem. A sounding
+    # non-chord tone in the upper register can still start a melody.
+    outside = 1 - membership[chord.argmax(1)]
+    independent = posterior * outside * (keys >= 55)
+    independent *= (backing.sum(1, keepdims=True) > 1)
+    melody = np.maximum(posterior * ratio, independent * .7)
     fundamental = bass[:, low - 24]
     bass_score = fundamental + bass @ banks[2].T
     bass_score /= bass_score.max(1, keepdims=True) + 1e-8
@@ -176,13 +181,16 @@ def joint_score(obs, ctx):
     energy = np.column_stack([s.sum(1) for s in (rhythm, lead, bass)])
     total = energy.sum(1, keepdims=True)
     activity = energy / (energy + .06 * np.percentile(total, 80) + 1e-8)
+    activity[:, 1] = np.maximum(activity[:, 1], independent.max(1))
     templates, priors, transitions, lengths = [], [], [], []
     strums = (picked * (1-ratio)).sum(1)
     pattern = _strum_dictionary(strums, phase, width)
     novelty = np.maximum(0., np.diff(bass, axis=0, prepend=0)).sum(1)
     for r, strength in enumerate((strums, (picked * ratio).max(1), novelty)):
-        basis = np.vstack([banks[r], np.ones(banks[r].shape[1])]) + 1e-5
-        templates.append(basis / basis.sum(1, keepdims=True))
+        basis = banks[r] / banks[r].sum(1, keepdims=True)
+        # Silence has no broadband spectrum. A free uniform component here
+        # absorbs distorted guitar energy and makes the melody disappear.
+        templates.append(np.vstack([basis, np.zeros(basis.shape[1])]) + 1e-5)
         cue = likelihood[r] * activity[:, r:r+1]
         prior = np.column_stack([cue, 1 - activity[:, r]])
         priors.append(prior)
@@ -199,7 +207,7 @@ def joint_score(obs, ctx):
     # A local random stream makes repeated runs reproducible on identical audio.
     rng = np.random.default_rng(0)
     mix = guitar + bass
-    observed = np.rint(100 * mix / (np.percentile(mix.sum(1), 75) + 1e-8))
+    observed = rng.poisson(np.minimum(100 * mix / (np.percentile(mix.sum(1), 75) + 1e-8), 1000))
     observed = observed.clip(0, 1000).astype(int)
     paths = [x.argmax(1) for x in priors]
     bases = templates.copy()
@@ -214,7 +222,7 @@ def joint_score(obs, ctx):
         for r, counts in enumerate((first, second, observed-first-second)):
             emission = counts @ np.log(bases[r]).T
             emission -= levels[:, r:r+1] * bases[r].sum(1)
-            emission += 6 * priors[r]
+            emission += 8 * priors[r]
             if r == 0:
                 for other in (1, 2):
                     emission += masks[other-1][:, paths[other]].T
@@ -233,10 +241,32 @@ def joint_score(obs, ctx):
             mass = np.bincount(path, weights=levels[:, r], minlength=len(stats))
             bases[r] = rng.gamma(stats + 200 * templates[r]) / (200 + mass[:, None])
             bases[r] = np.maximum(bases[r], 1e-10)
+            bases[r][-1] = templates[r][-1]
             levels[:, r] = rng.gamma(counts.sum(1) + 1.) / (bases[r][path].sum(1) + .05)
-    return dict(time=grid, chord=paths[0], lead=np.r_[keys, -1][paths[1]],
-                bass=np.r_[low, -1][paths[2]], pattern=pattern, ratio=ratio,
-                confidence=history[1][np.arange(len(grid)), paths[1]] / 4)
+    return {
+        "time": grid, "chord": paths[0], "lead": np.r_[keys, -1][paths[1]],
+        "bass": np.r_[low, -1][paths[2]], "pattern": pattern, "ratio": ratio,
+        "confidence": history[1][np.arange(len(grid)), paths[1]] / 4,
+        "bass_confidence": history[2][np.arange(len(grid)), paths[2]] / 4,
+    }
+
+
+def joint_bass_events(events, raw, score):
+    """Resolve disputed bass octaves while keeping the measured pluck times."""
+    from bass_score import _lower_partials
+    from scipy.signal import resample_poly
+
+    audio = resample_poly(raw, 160, 441)
+    out = []
+    for event in events:
+        t, end, key = event["start"], event["end"], event["midi"]
+        a, b = score["time"].searchsorted([t, end])
+        if (b - a >= 2 and np.all(score["bass_confidence"][a:b] >= .75)
+                and np.all(score["bass"][a:b] == key - 12)
+                and _lower_partials(audio, round(100*t), round(100*end), key)):
+            event = dict(event, midi=key - 12)
+        out.append(event)
+    return out
 
 
 def joint_attacks(obs, score):

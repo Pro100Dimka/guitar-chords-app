@@ -52,7 +52,7 @@ def annotations(path):
                 yield float(t), label
 
 
-def transcribe(path):
+def transcribe(path, *, measured=None):
     audio, rate = sf.read(path, always_2d=True, dtype="float32")
     if audio.shape[1] == 1:
         audio = np.repeat(audio, 2, axis=1)
@@ -67,6 +67,8 @@ def transcribe(path):
     beats = [t for bar in grid["bars"] for t in bar["beats"][:-1]]
     beats.append(grid["bars"][-1]["beats"][-1])
     times = np.interp([h["tick"] for h in hits], np.arange(len(beats))*grid["pulseTicks"], beats)
+    if measured is not None:
+        measured.extend((h["start"], LANES[h["lane"]]) for h in hits)
     return [(t, LANES[h["lane"]]) for t, h in zip(times, hits)]
 
 
@@ -104,16 +106,49 @@ def report(counts, groups):
     return f"hit={hit} miss={miss} extra={extra} F1={200*hit/max(1, 2*hit+miss+extra):.2f}"
 
 
-def main(paths):
+def rhythm_counts(reference, notes, tolerance=.025):
+    """Score distinct stroke times independent of kit labels or unison size."""
+    def strokes(times):
+        result = []
+        for t in sorted(times):
+            if not result or t - result[-1] > .025:
+                result.append(t)
+        return result
+
+    expected = strokes(t for t, label in reference if label in LABELS)
+    played = strokes(t for t, _ in notes)
+    i = matched = 0
+    for t in expected:
+        while i < len(played) and played[i] < t - tolerance:
+            i += 1
+        if i < len(played) and played[i] <= t + tolerance:
+            matched += 1
+            i += 1
+    return Counter({("rhythm", "hit"): matched, ("rhythm", "miss"): len(expected)-matched,
+                    ("rhythm", "extra"): len(played)-matched})
+
+
+def main(paths, *, timing=False):
     total, missed = Counter(), Counter()
+    rhythms = {}
     for path in paths:
         start = perf_counter()
-        notes = transcribe(path)
+        measured = [] if timing else None
+        notes = transcribe(path, measured=measured)
         elapsed = perf_counter()-start
-        counts, errors = evaluate(list(annotations(path)), notes)
+        truth = list(annotations(path))
+        counts, errors = evaluate(truth, notes)
         total.update(counts)
         missed.update(errors)
         print(path.name, report(counts, [*GROUPS, "unsupported"]), f"{elapsed:.3f}s", flush=True)
+        if timing:
+            for ms in (25, 50):
+                for name, events in (("measured", measured), ("written", notes)):
+                    rhythm = rhythm_counts(truth, events, ms/1000)
+                    rhythms.setdefault((ms, name), Counter()).update(rhythm)
+                    print(f"rhythm {ms}ms {name}", report(rhythm, ["rhythm"]))
+    for (ms, name), counts in rhythms.items():
+        print(f"total rhythm {ms}ms {name}", report(counts, ["rhythm"]))
     for group in GROUPS:
         print(group, report(total, [group]))
     print("supported", report(total, GROUPS))
@@ -123,5 +158,8 @@ def main(paths):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timing", action="store_true",
+                        help="compare measured and notated rhythms at 25 and 50 ms")
     parser.add_argument("paths", nargs="+", type=Path)
-    main(parser.parse_args().paths)
+    args = parser.parse_args()
+    main(args.paths, timing=args.timing)

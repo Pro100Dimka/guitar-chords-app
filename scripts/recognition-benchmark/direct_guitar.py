@@ -493,7 +493,7 @@ def refine_voices(rows, route, pulse, waveform, frame, *, extra=()):
     return preserve_register(rows, route, result, pulse)
 
 
-def separate(rows, pulse, *, strength=None):
+def separate(rows, pulse, *, strength=None, joint=None):
     """Track both hands over a phrase. A playable chord stays together
     unless its upper voice moves independently or occupies another stereo position."""
     from playing_position import placements
@@ -501,7 +501,7 @@ def separate(rows, pulse, *, strength=None):
     def possible(keys):
         return not keys or bool(placements(tuple(keys), STANDARD, 0))
 
-    if all(len(keys) == 1 for _, keys, _ in rows):
+    if joint is None and all(len(keys) == 1 for _, keys, _ in rows):
         return [(keys, []) for _, keys, _ in rows]
 
     states = []
@@ -520,6 +520,11 @@ def separate(rows, pulse, *, strength=None):
             ):
                 splits.append(other[-1])
         upper = keys[-1]
+        if joint is not None:
+            from tonal_context import CHORDS
+
+            j = int(np.argmin(abs(joint["time"] - t)))
+            solo, chord = joint["lead"][j], joint["chord"][j]
         contrast = (
             abs(info[upper][1] - np.median([info[p][1] for p in keys[:-1]]))
             if len(keys) > 1
@@ -548,6 +553,13 @@ def separate(rows, pulse, *, strength=None):
                         cost -= min(1.6, weight - 1)
                     elif low:
                         cost += min(0.9, 1 - weight)
+            if joint is not None:
+                if solo in keys and solo >= 36:
+                    confidence = joint["confidence"][j] * joint["ratio"][j, solo-36]
+                    cost += confidence * (-1.5 if solo in high else 1)
+                if chord < 24 and joint["pattern"][j]:
+                    cost += .35 * sum(CHORDS[chord, q % 12] for q in high if q != solo)
+                    cost += .35 * sum(not CHORDS[chord, q % 12] for q in low)
             if not possible(low) or not possible(high):
                 cost += 3
             candidates.append((low, high, cost))
@@ -781,7 +793,7 @@ def shared_parts(obs, ctx):
         notes = releases(onsets, obs["frame"], obs["offset"])
         return [sorted(notes + separate_attacks), []]
     pulse = float(np.median(np.diff(ctx.ticks)))
-    route = separate(rows, pulse)
+    route = separate(rows, pulse, joint=joint)
     if not extra:
         route = single_hand(rows, route, pulse, obs["frame"])
     route = chord_voices(rows, route, pulse)
@@ -1190,6 +1202,10 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
         if len(singing) == 6:
             obs["vocal_audio"] = singing[5]
         bass_events = obs["bass_task"].result() if "bass_task" in obs else []
+        if bass_events and "joint" in obs:
+            from lead_phrases import joint_bass_events
+
+            bass_events = joint_bass_events(bass_events, obs["joint_bass"], obs["joint"])
         if bass_events:
             origin = min(origin, bass_events[0]["start"])
         origin, obs["band"] = arrange_band(

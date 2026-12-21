@@ -3,7 +3,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from lead_phrases import collect_strums, follow, ridges
+from lead_phrases import (
+    _segment_path,
+    collect_strums,
+    follow,
+    joint_attacks,
+    joint_hands,
+    joint_score,
+    ridges,
+)
 
 
 def row(t, p=69):
@@ -15,6 +23,49 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_segment_path_matches_brute_force(self):
+        from itertools import product
+
+        emission = np.array([[2., 0.], [1., 2.], [0., 3.], [2., 1.]])
+        transition = np.log([[.2, .8], [.7, .3]])
+        duration = np.log([[.3, .7], [.1, .9], [.8, .2], [.4, .6]])
+        options = []
+        for lengths in ((1, 1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2), (2, 2)):
+            for states in product((0, 1), repeat=len(lengths)):
+                path = np.repeat(states, lengths)
+                value = emission[np.arange(4), path].sum()
+                value += duration[np.cumsum(lengths)-1, np.array(lengths)-1].sum()
+                value += transition[list(states[:-1]), list(states[1:])].sum()
+                options.append((value, path.tolist()))
+        self.assertEqual(_segment_path(emission, transition, duration).tolist(), max(options)[1])
+
+    def test_joint_silence_and_reproducibility(self):
+        ticks = np.arange(6) / 2
+        ctx = SimpleNamespace(ticks=ticks, times=ticks, count=4, phase=0,
+                              chords=np.zeros(len(ticks), dtype=int))
+        obs = {"frame": np.zeros((300, 88)), "onset": np.zeros((300, 88)),
+               "stereo": np.zeros((48000, 2), dtype="f"),
+               "joint_bass": np.zeros(132300, dtype="f")}
+        first = joint_score(obs, ctx)
+        second = joint_score(obs, ctx)
+        for k in first:
+            np.testing.assert_array_equal(first[k], second[k])
+        for key in ("lead", "bass"):
+            self.assertTrue(np.all(first[key] == -1))
+        self.assertFalse(np.any(joint_attacks(obs, first)["onset"]))
+
+    def test_joint_split_preserves_attacks_and_inner_voice(self):
+        score = {"lead": np.array([61, 62, 63]), "chord": np.zeros(3, dtype=int),
+                 "time": np.array([0., .1, .2]), "ratio": np.ones((3, 53)),
+                 "pattern": np.ones(3), "bass": np.full(3, 36), "confidence": np.ones(3)}
+        rows = [(.1, [40, 47, 62, 64], {})]
+        self.assertEqual(joint_hands(rows, score, [(rows[0][1], [])]), [([40, 47, 64], [62])])
+        obs = {"onset": np.zeros((30, 88))}
+        obs["onset"][10, 41] = .4
+        result = joint_attacks(obs, score)["onset"]
+        self.assertEqual(np.count_nonzero(result), 1)
+        self.assertGreater(result[10, 41], obs["onset"][10, 41])
+
     def test_keep_simultaneous_strums_and_merge_only_alternating(self):
         for t, expected in [(2.25, 2), (2.5, 0)]:
             parts = [[row(2.0), row(2.25), row(3.5)], [], [], [row(t), row(3.0)]]
