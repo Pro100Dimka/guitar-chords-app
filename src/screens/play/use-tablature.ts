@@ -1871,6 +1871,21 @@ export class TablatureTransport {
     if (position >= bounds.end) {
       if (!this.state.loop) {
         this.position = bounds.end;
+        // Note gates end on the mixer clock. Keep the playhead moving until
+        // the device has presented the last buffered part of the range.
+        if (this.presentation) {
+          const time = now();
+          const remaining = this.timeAt(bounds.end, this.presentation) - time;
+          if (remaining > 0) {
+            this.presentation.tick = roundTabTick(this.visualTick(time));
+            this.timer = setTimeout(
+              this.advance,
+              Math.min(25, Math.ceil(remaining))
+            );
+            this.update({ tick: bounds.end });
+            return;
+          }
+        }
         this.cancel();
         this.update({ status: "idle", tick: bounds.end, countIn: null });
         return;

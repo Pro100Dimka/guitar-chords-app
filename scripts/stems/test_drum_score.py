@@ -7,7 +7,7 @@ import numpy as np
 
 from drum_score import RATE, align, attach, detect, envelopes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
-from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes
+from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -20,6 +20,25 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_repeated_drum_bleed_preserves_independent_hat_attacks(self):
+        for lane in (0, 1):
+            high = np.zeros(800)
+            bands = np.zeros((5, 1600))
+            drums, metal = [], {}
+            for beat in range(1, 15):
+                i = beat*50
+                tick = beat*480
+                drums.append(dict(tick=tick, start=i/100, lane=lane))
+                bands[0 if lane == 0 else 3, 2*i] = 1
+                bands[4, 2*i] = .5 if beat == 12 else .1
+                high[i] = .5 if beat == 13 else .1
+                if beat > 6:
+                    metal[tick] = dict(start=i/100, lane=3)
+            for side in (-1, 1):
+                metal[14*480+side*240] = dict(start=7+side*.25, lane=3)
+            reject_bleed(metal, drums, high, bands)
+            self.assertEqual(set(metal), {12*480, 13*480, 14*480, 14*480-240, 14*480+240})
+
     def test_drum_bleed_does_not_create_a_metal_part(self):
         t = np.arange(RATE//4)/RATE
         body = np.sin(2*np.pi*190*t)*np.exp(-15*t)

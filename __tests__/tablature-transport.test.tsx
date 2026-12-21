@@ -1167,6 +1167,71 @@ test("seeking to an exact fractional onset preserves that position", () => {
   expect(transport.getSnapshot().tick).toBe(0.6);
 });
 
+test.each([0, 47, 125])("the cursor reaches the range end with the last audible beat (delay %i ms)", async delayMs => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 21, 24].map(tick => ({ string: 0, fret: 2, tick, duration: 3 }))
+  });
+  transport.setRange({ start: 0, end: 24 });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs });
+  await jest.advanceTimersByTimeAsync(500);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(24 - delayMs * 0.048);
+  if (delayMs) {
+    expect(transport.getSnapshot().status).toBe("playing");
+    await jest.advanceTimersByTimeAsync(delayMs - 1);
+    expect(transport.getPlaybackPosition()).toBeCloseTo(23.952);
+    await jest.advanceTimersByTimeAsync(1);
+  }
+  expect(transport.getPosition()).toBe(24);
+  expect(transport.getSnapshot().status).toBe("idle");
+  expect(schedule.mock.calls.flatMap(call => call[2]).map(event => event.endMs)).toEqual([62.5, 500]);
+});
+
+test("a tempo change near the end preserves the old beat until it leaves the audio buffer", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [{ string: 0, fret: 1, tick: 0, duration: 6 }]
+  });
+  transport.setRange({ start: 0, end: 24 });
+  await transport.play();
+  const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 100 });
+  await jest.advanceTimersByTimeAsync(450);
+  transport.setSpeed(0.5);
+  await jest.advanceTimersByTimeAsync(100);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(21.6);
+  await jest.advanceTimersByTimeAsync(50);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(22.8);
+  await jest.advanceTimersByTimeAsync(50);
+  expect(transport.getPosition()).toBe(24);
+  expect(transport.getSnapshot().status).toBe("idle");
+});
+
+test("rewinding during the last buffered beat cancels the old cursor deadline", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [{ string: 0, fret: 1, tick: 0, duration: 6 }]
+  });
+  transport.setRange({ start: 0, end: 24 });
+  await transport.play();
+  const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 100 });
+  await jest.advanceTimersByTimeAsync(525);
+  expect(transport.getPosition()).toBeCloseTo(20.4);
+  transport.rewind();
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(100);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(transport.getPlaybackPosition()).toBeCloseTo(4.8);
+});
+
 test("native presentation time shifts the playhead without rescheduling the music", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   const remove = jest.fn();

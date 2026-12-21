@@ -992,6 +992,54 @@ def identify_metal(metal, drums, audio):
             hit["lane"] = 4
 
 
+def reject_bleed(metal, drums, high, bands):
+    """Check suspected closed hats against the same drum played alone."""
+    if not metal or not drums:
+        return
+    # Preserve a stroke between two equally spaced, independently audible
+    # cymbals. A weak hit can be masked by the snare on every other beat.
+    ticks = sorted(metal)
+    backing = {d["tick"] for d in drums}
+    protected = {b for a, b, c in zip(ticks, ticks[1:], ticks[2:])
+                 if b-a == c-b and a not in backing and c not in backing}
+    for kick in (False, True):
+        examples = []
+        doubles = []
+        for drum in drums:
+            if (drum["lane"] == 0) != kick:
+                continue
+            tick = drum["tick"]
+            hit = metal.get(tick)
+            if tick in protected:
+                continue
+            if hit and (hit["lane"] != 3 or abs(hit["start"]-drum["start"]) > .04):
+                continue
+            i = round(drum["start"]*100)
+            if i < 7 or i+10 >= min(len(high), bands.shape[1]//2):
+                continue
+            # Subtract the preceding wash. Compare two independent treble
+            # bands against drum energy, preserving extra high stick attacks.
+            window = bands[:, 2*i-4:2*i+12]
+            body = window[0 if kick else 3].max()
+            if body <= 0:
+                continue
+            ratios = np.array([max(0., high[i-2:i+6].max()-high[i-7:i-3].mean()),
+                               max(0., window[4].max()-bands[4, 2*i-14:2*i-6].mean())])/body
+            if hit:
+                doubles.append((tick, ratios))
+            else:
+                examples.append(ratios)
+        if len(examples) < 6:
+            continue
+        typical = np.median(examples, axis=0)
+        leaks = {tick for tick, ratios in doubles if np.all(ratios <= typical)}
+        # Isolated matches may be ghosted hats. Require repeated leakage
+        # from the same drum before suppressing any doubles.
+        if len(leaks) >= 4:
+            for tick in leaks:
+                metal.pop(tick, None)
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     original = align(attacks, clock)
     if high is None:
@@ -1015,6 +1063,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         review_groove(metal, hits, clock, high, bands)
         separate_strokes(metal, hits, high, clock["pulseTicks"])
         identify_metal(metal, hits, audio)
+        reject_bleed(metal, hits, high, bands)
         cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
