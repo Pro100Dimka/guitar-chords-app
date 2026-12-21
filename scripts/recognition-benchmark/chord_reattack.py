@@ -22,21 +22,20 @@ def picking_phrases(rows, obs, *, independent=False):
         runs.append(np.mean(abs(steps - step) < .2 * step) >= .8
                     and np.mean(local == 1) >= .2 and np.mean(local >= 3) < .35)
     # A second spatial source or an independently tracked melody must survive.
-    if independent or not any(runs):
+    if independent or np.mean(runs) <= .5:
+        return rows, set(), False
+    from spatial_lead import spatial_pair
+
+    if spatial_pair(rows, require_order=False) is not None:
         return rows, set(), False
     stereo = obs["stereo"]
     frame = obs["frame"]
     window = np.hanning(1280).astype("f")
     result = []
     picks = set()
-    layered = []
     for row, run in zip(rows, runs, strict=True):
         t, keys, info = row
         k = round(t * 16000)
-        if len(keys) > 1 and np.ptp([info[p][1] for p in keys]) > .45:
-            layered.append(t)
-            result.append(row)
-            continue
         if not run or k < 1440 or k + 1440 > len(stereo):
             result.append(row)
             continue
@@ -69,8 +68,9 @@ def picking_phrases(rows, obs, *, independent=False):
         if len(keep) == 1:
             picks.add(t)
         result.append((t, keep, {p: info[p] for p in keep}))
-    distinct = any(b - a < 1 for a, b in zip(layered, layered[3:], strict=False))
-    return result, picks, not distinct and len(picks) > len(rows) / 2
+    if len(picks) <= len(rows) / 2:
+        return rows, set(), False
+    return result, picks, True
 
 
 def sustained_decay(hands, obs):

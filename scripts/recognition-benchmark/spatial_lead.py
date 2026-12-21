@@ -294,7 +294,7 @@ def merge_voices(rows, route, extra, tuning):
     return result, sorted(voices)
 
 
-def spatial_pair(rows):
+def spatial_pair(rows, *, require_order=True):
     """Find two persistent pan positions, rejecting diffuse stereo and mono."""
     if len(rows) < 8:
         return None
@@ -321,7 +321,7 @@ def spatial_pair(rows):
         together += int(all(parts))
         for j, n in enumerate(parts):
             count[j] += max(n - 1, 0)
-    if together < max(3, 0.025 * len(rows)) or count[0] == count[1]:
+    if together < max(3, 0.025 * len(rows)) or (require_order and count[0] == count[1]):
         return None
     return (lo, hi) if count[0] > count[1] else (hi, lo)
 

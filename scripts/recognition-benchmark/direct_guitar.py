@@ -757,14 +757,16 @@ def shared_parts(obs, ctx):
         )
     from chord_reattack import picking_phrases
 
-    rows, picks, single = picking_phrases(
-        rows, obs, independent=bool(extra or obs.get("displaced"))
+    times = np.array([t for t, _, _ in rows])
+    separate_attacks = [n for n in extra if not np.any(abs(times - n[0]) < .065)]
+    rows, _, single = picking_phrases(
+        rows, obs, independent=bool(obs.get("displaced") or len(separate_attacks) > .1 * len(rows))
     )
     if single:
         onsets = [(t, p, .3 + .55 * info[p][0])
                   for t, keys, info in rows for p in keys]
         notes = releases(onsets, obs["frame"], obs["offset"])
-        return [notes, []]
+        return [sorted(notes + separate_attacks), []]
     pulse = float(np.median(np.diff(ctx.ticks)))
     route = separate(rows, pulse)
     if not extra:
@@ -793,15 +795,9 @@ def shared_parts(obs, ctx):
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)
-    original = list(hands)
+    original = hands
     pairs = [{}, {}]
     hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)
-    if picks:
-        allowed = {(t, p) for t, keys, _ in rows if t in picks for p in keys}
-        hands = list(hands)
-        for role, hand in enumerate(hands):
-            hands[role] = [n for n in hand if n[0] not in picks or n[:2] in allowed]
-            original[role] = [n for n in original[role] if n[0] not in picks or n[:2] in allowed]
     obs["paired_strokes"] = pairs
     if obs.get("check_strings"):
         hands = restore_strings(hands, obs, pulse, STANDARD, extra=extra)

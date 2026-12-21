@@ -138,6 +138,21 @@ class BandTest(unittest.TestCase):
         self.assertEqual(attacks, stereo_cymbals(stereo[:, ::-1]))
         self.assertEqual(stereo_cymbals(np.column_stack((mono, mono))), [])
 
+    def test_ride_side_requires_consistent_solo_attacks_and_checks_decay(self):
+        from direct_band import _check_ride_side
+        channels = np.ones((100, 2))
+        contacts = np.zeros(100, dtype=bool)
+        contacts[60] = True
+        anchors = [(i, 6, 1.1) for i in range(10, 50, 10)]
+        attacks = anchors + [(50, 6, .3), (60, 6, .3), (70, 6, .3), (80, 3, .6)]
+        channels[49:, 1] = 2
+        self.assertEqual(_check_ride_side(attacks, channels, 0, contacts), attacks)
+        channels[:45, 0] = 2
+        channels[72:76, 0] = 3
+        expected = anchors + attacks[5:]
+        self.assertEqual(_check_ride_side(attacks, channels, 0, contacts), expected)
+        self.assertEqual(_check_ride_side(attacks, channels[:, ::-1], 1, contacts), expected)
+
     def test_two_independent_cymbal_voices_share_a_tick(self):
         grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=[0, .5, 1, 1.5, 2])])
         hats = [(i / 2, 3, .6) for i in range(4)]

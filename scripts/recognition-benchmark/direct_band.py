@@ -17,6 +17,24 @@ def transcribe_bass(raw):
     return bass_notes(resample_poly(raw, 160, 441))
 
 
+def _check_ride_side(attacks, channels, hat, hat_contact):
+    """Reject opposite-side bleed only when the kit has a stable ride side."""
+    def position(i, j):
+        left, right = channels[i:j].sum(0)
+        delta = left-right if hat == 0 else right-left
+        return delta/(left+right+1e-9)
+
+    # The ride region starts three pan bins from centre. Its strong,
+    # isolated attacks must show a consistent bias before using direction.
+    contacts = [i for i, lane, strength in attacks
+                if lane == 6 and strength >= 1 and not hat_contact[i]]
+    if len(contacts) < 4 or np.median([position(i-1, i+2) for i in contacts]) <= 3/50:
+        return attacks
+    # A simultaneous hat may mask either the attack or its decay.
+    return [(i, lane, strength) for i, lane, strength in attacks
+            if lane != 6 or hat_contact[i] or position(i-1, i+2) > 0 or position(i+2, i+6) > 0]
+
+
 def stereo_cymbals(raw):
     """Locate distinct off-centre sources in phase-coherent treble bins."""
     count = len(raw) // 441
@@ -24,6 +42,7 @@ def stereo_cymbals(raw):
         return []
     window = np.hanning(441).astype("f")[:, None]
     energy = np.zeros((count, 51), dtype="f")
+    channels = np.empty((count, 2), dtype="f")
     balance = np.empty(count, dtype="f")
     for i in range(0, count, 512):
         block = raw[i*441:min(count, i+512)*441].reshape(-1, 441, 2)
@@ -31,6 +50,7 @@ def stereo_cymbals(raw):
         power = abs(spectrum[:, :165])**2
         balance[i:i+len(block)] = power[:, 85:].sum((1, 2)) - .25*power[:, 4:45].sum((1, 2))
         left, right = spectrum[:, 85:165].transpose(2, 0, 1)
+        channels[i:i+len(block)] = power[:, 85:].sum(axis=1)
         pan = (left-right)/(left+right+1e-9)
         weight = abs(left+right)**2 * np.maximum(0, 1-10*abs(pan.imag))
         bins = np.clip(np.rint(pan.real*50), -25, 25).astype(int)+25
@@ -76,8 +96,9 @@ def stereo_cymbals(raw):
                 # A weak side transient dominated by the drum body can be
                 # snare/tom bleed. An independent hat can mask a real ride.
                 continue
-            attacks.append((i/100, lane, max(.2, float(rise[i]/scale))))
-    return sorted(attacks)
+            attacks.append((i, lane, max(.2, float(rise[i]/scale))))
+    checked = _check_ride_side(attacks, channels, hat, hat_contact)
+    return sorted((i/100, lane, strength) for i, lane, strength in checked)
 
 
 def spatial_strokes(hits, attacks, grid):
