@@ -24,6 +24,21 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_weak_side_click_under_a_drum_is_not_a_second_ride(self):
+        audio = np.zeros((200, 441, 2), dtype="f")
+        t = np.arange(441)/44100
+        metal = np.sin(2*np.pi*11000*t)[:, None]
+        audio[10::40] = metal*[1., .5]
+        audio[20::40] = metal*[.8, 1.]
+        audio[30::40] = .3*metal*[.8, 1.]
+        audio[40] = .3*metal*[.8, 1.] + np.sin(2*np.pi*1000*t)[:, None]
+        stereo = audio.reshape(-1, 2)
+        for wave in (stereo, stereo[:, ::-1]):
+            rides = [at for at, lane, _ in stereo_cymbals(wave) if lane == 6]
+            self.assertIn(.2, rides)
+            self.assertIn(.3, rides)
+            self.assertNotIn(.4, rides)
+
     def test_kick_needs_new_sustained_crash_partials(self):
         grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=2880, beats=list(range(7)))])
         audio = np.zeros(6*16000, dtype="f")

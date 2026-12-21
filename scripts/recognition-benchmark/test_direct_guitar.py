@@ -5,6 +5,34 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_four_views_require_cross_confirmation_without_duplicates(self):
+        from direct_guitar import merge_votes
+
+        def layer(strength):
+            f = np.zeros((100, 88))
+            f[30:55, 40] = strength
+            onset = np.zeros_like(f)
+            onset[30, 40] = strength
+            return {"frame": f, "onset": onset, "attack_evidence": np.ones(200)}
+
+        vote = layer(.9)
+        views = [vote, vote, None, vote]
+        source = layer(.22)
+        self.assertEqual(merge_votes([source], views[:2]), 0)
+        self.assertEqual(merge_votes([source, layer(.22)], views), 0)
+        self.assertEqual(merge_votes([source, layer(0)], views), 1)
+        self.assertEqual(merge_votes([source], views), 0)
+        self.assertEqual([(k, p) for k, p, _ in attacks(source)], [(30, 61)])
+        source = layer(.22)
+        source["attack_evidence"][:] = 0
+        self.assertEqual(merge_votes([source], views), 0)
+
+    def test_dual_mono_skips_redundant_inference(self):
+        from direct_guitar import stereo_votes
+
+        wave = np.arange(1024, dtype="f")
+        self.assertEqual(stereo_votes(np.column_stack([wave, wave]), None, "cpu", []), 0)
+
     def test_bass_import_does_not_shadow_guitar_arrangement(self):
         from unittest.mock import patch
 

@@ -24,9 +24,13 @@ def stereo_cymbals(raw):
         return []
     window = np.hanning(441).astype("f")[:, None]
     energy = np.zeros((count, 51), dtype="f")
+    balance = np.empty(count, dtype="f")
     for i in range(0, count, 512):
         block = raw[i*441:min(count, i+512)*441].reshape(-1, 441, 2)
-        left, right = np.fft.rfft(block*window, axis=1)[:, 85:165].transpose(2, 0, 1)
+        spectrum = np.fft.rfft(block*window, axis=1)
+        power = abs(spectrum[:, :165])**2
+        balance[i:i+len(block)] = power[:, 85:].sum((1, 2)) - .25*power[:, 4:45].sum((1, 2))
+        left, right = spectrum[:, 85:165].transpose(2, 0, 1)
         pan = (left-right)/(left+right+1e-9)
         weight = abs(left+right)**2 * np.maximum(0, 1-10*abs(pan.imag))
         bins = np.clip(np.rint(pan.real*50), -25, 25).astype(int)+25
@@ -45,6 +49,7 @@ def stereo_cymbals(raw):
             or side[hat, 7:12].sum() >= side[hat, 11:16].sum()):
         return []
     attacks = []
+    hat_contact = np.zeros(count, dtype=bool)
     for lane, values in ((3, sources[hat][:, 7:]), (6, sources[1-hat][:, :8])):
         if lane == 6 and side[1-hat].sum() < .05*total:
             continue
@@ -63,6 +68,13 @@ def stereo_cymbals(raw):
                 continue
             used[max(0, i-5):i+6] = True
             if lane == 3 and values[i-1:i+2].sum() < .4*sources[1-hat][i-1:i+2].sum():
+                continue
+            if lane == 3:
+                hat_contact[i-3:i+4] = True
+            elif (not hat_contact[i] and rise[i] < .5*scale
+                  and balance[i-1:i+3].sum() < 0):
+                # A weak side transient dominated by the drum body can be
+                # snare/tom bleed. An independent hat can mask a real ride.
                 continue
             attacks.append((i/100, lane, max(.2, float(rise[i]/scale))))
     return sorted(attacks)
