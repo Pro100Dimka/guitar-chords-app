@@ -9,6 +9,7 @@ import {
   audioTime,
   barStart,
   barAt,
+  readGrid,
   performedTick,
   musicalTick
 } from "../src/components/score-grid";
@@ -111,6 +112,58 @@ test("an unchanged meter is not printed again beyond the measured grid", () => {
   );
   expect(preview.match(/^\d+.*$/gm)).toEqual(["1 · 3/4", "2", "3"]);
 });
+
+test.each([[2, 2], [8, 4], [5, 8], [1, 8], [32, 2]])(
+  "tempo changes preserve %i/%i through MusicXML and editor reload",
+  (numerator, denominator) => {
+    const note = "<note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration></note>";
+    const xml = `<score-partwise><part id="P">
+      <measure number="1"><attributes><divisions>2</divisions>
+      <time><beats>${numerator}</beats><beat-type>${denominator}</beat-type></time>
+      </attributes><sound tempo="120"/>${note}</measure>
+      <measure number="2"><sound tempo="60"/>${note}</measure>
+    </part></score-partwise>`;
+    const tab = importMusicXml(xml, "changes.xml").tab;
+    const width = numerator * 96 / denominator;
+    const seconds = numerator * 6 / denominator;
+    const saved = normalizeTablature(JSON.parse(JSON.stringify(tab)))!;
+    const portable = tablatureMusicXml(saved, "Meter", true).split("<!--FreeTune")[0];
+    const reopened = importMusicXml(portable, "portable.xml").tab;
+    for (const score of [tab, saved, reopened]) {
+      expect(score.grid?.map(bar => bar.denominator)).toEqual([denominator, denominator]);
+      expect(score.notes.map(note => note.tick)).toEqual([0, width]);
+      expect(audioTime(score, 2 * width)).toBeCloseTo(seconds);
+      expect(audioTick(score, seconds)).toBeCloseTo(2 * width);
+    }
+    // The audio tracker still accepts only its own supported meters.
+    expect(readGrid(tab.grid, 2)).toBeUndefined();
+  }
+);
+
+test("cut time preserves a pickup and an incomplete final bar without extra silence", () => {
+  const note = "<note><pitch><step>E</step><octave>3</octave></pitch><duration>2</duration></note>";
+  const xml = `<score-partwise><part id="P">
+    <measure number="0" implicit="yes"><attributes><time><beats>2</beats><beat-type>2</beat-type></time></attributes>
+    <sound tempo="120"/>${note}</measure>
+    <measure number="1">${note}${note}</measure>
+    <measure number="2" implicit="yes">${note}</measure>
+  </part></score-partwise>`;
+  const tab = importMusicXml(xml, "cut.xml").tab;
+  expect(tab.notes.map(note => note.tick)).toEqual([0, 48, 96, 144]);
+  expect(tab.grid?.[0]).toMatchObject({ pickup: true, beats: [0, 1] });
+  expect(tab.grid?.[2]).toMatchObject({ incomplete: true, beats: [3, 4] });
+  expect(barStart(tab, 3)).toBe(192);
+});
+
+test.each([[0, 4], [33, 8], [2.5, 2], [2, 16]])(
+  "a later bar with invalid meter %i/%i rejects the whole tablature grid",
+  (numerator, denominator) => {
+    expect(readGrid([
+      { numerator: 2, denominator: 2, beats: [0, 1, 2] },
+      { numerator, denominator, beats: [2, 3], incomplete: true }
+    ], 2, "tablature")).toBeUndefined();
+  }
+);
 
 test("rejects backwards, missing, non-finite and inconsistent beat anchors", () => {
   for (const beats of [

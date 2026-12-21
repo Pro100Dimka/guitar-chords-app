@@ -16,7 +16,7 @@ import {
 import PlayGuitar from "../src/screens/play";
 import * as measures from "../src/screens/play/chord-measures";
 import SongRecorder from "../src/screens/song/recorder";
-import { GuitarTake } from "../src/components/guitar-take";
+import { GuitarTake, saveGuitarTake } from "../src/components/guitar-take";
 import { playRecordingsSong } from "../src/components/play-recordings";
 jest.mock("../src/components/play-recordings", () => ({
   playRecordingsSong: jest.fn().mockResolvedValue(70)
@@ -1231,6 +1231,51 @@ test("fast brushes on one chord keep both voices until reuse or unmount", async 
   expect(stop).toHaveBeenCalledWith(7);
   expect(stop).toHaveBeenCalledWith(8);
 });
+
+test.each([false, true])(
+  "failed sustain releases both old brushes unless a new stroke took over (replaced: %s)",
+  async (replaced) => {
+    performanceAudio.preparedFingeringSupported = true;
+    await render();
+    await act(async () => jest.advanceTimersByTimeAsync(2));
+    const down = () => act(async () => {
+      mockDown(stringEvent(0.5), manager);
+      mockUp(stringEvent(5.35), manager);
+    });
+    await down();
+    await act(async () => jest.advanceTimersByTimeAsync(140));
+    await down();
+    const stop = jest.mocked(performanceAudio.stopGuitarString);
+    const prepare = jest.mocked(performanceAudio.prepareFingering);
+    const original = prepare.getMockImplementation()!;
+    let fail!: () => void;
+    const pending = new Promise<boolean>((resolve) => { fail = () => resolve(false); });
+    prepare.mockImplementation((...args) =>
+      args[0].startsWith("ring:") ? pending : original(...args)
+    );
+    try {
+      stop.mockClear();
+      await act(async () => screen!.root.findAll(
+        (node) => node.props.accessibilityLabel === "C" &&
+          typeof node.props.onPress === "function"
+      )[0].props.onPress());
+      expect(prepare.mock.calls.some(([key]) => key.startsWith("ring:live-brush:C:"))).toBe(true);
+      expect(stop).not.toHaveBeenCalledWith(7);
+      expect(stop).not.toHaveBeenCalledWith(8);
+      if (replaced) {
+        await down();
+        expect(jest.mocked(performanceAudio.dynamicGuitarString).mock.lastCall?.slice(0, 2))
+          .toEqual(["live-brush:C:down", 7]);
+      }
+      await act(async () => fail());
+      await act(async () => jest.advanceTimersByTimeAsync(140));
+      const stopped = stop.mock.calls.map(([index]) => index).filter(index => index >= 7);
+      expect(stopped.sort()).toEqual(replaced ? [8] : [7, 8]);
+    } finally {
+      prepare.mockImplementation(original);
+    }
+  }
+);
 
 test("repeated and changed chords ring underneath the next pick attack", async () => {
   performanceAudio.preparedFingeringSupported = true;
@@ -3330,6 +3375,50 @@ test("the Play transport adjusts tempo and always loops after the last measure",
   expect(button("Am").props.accessibilityState.selected).toBe(true);
   expect(button("Pause")).toBeDefined();
 });
+
+test.each(["unmount", "blur", "interruption", "stop", "timeout"])(
+  "a guitar take saves exactly once when leaving Play (%s)",
+  async (exit) => {
+    performanceAudio.preparedFingeringSupported = true;
+    await render();
+    const press = (label: string) => act(async () => {
+      screen!.root.findAll((node) =>
+        node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+      )[0].props.onPress();
+    });
+    await press("PlayRecord");
+    await press("PlayRecordAudio");
+    await act(async () => {
+      mockDown(stringEvent(0.5), manager);
+      mockUp(stringEvent(5.35), manager);
+    });
+    const recorded: jest.Mocked<GuitarTake> = jest.mocked(GuitarTake).mock.results[0].value;
+    expect(recorded.pluck).toHaveBeenCalledTimes(1);
+    expect(recorded.render).not.toHaveBeenCalled();
+    let finish!: () => void;
+    const pending = new Promise<string>((resolve) => { finish = () => resolve("wav"); });
+    recorded.render.mockReturnValueOnce(pending);
+    if (exit === "blur") {
+      mockFocused = false;
+      await act(async () => screen!.update(<PlayGuitar />));
+    } else if (exit === "interruption") {
+      const listener = jest.mocked(performanceAudio.listen).mock.calls.at(-1)![0];
+      await act(async () => listener({ state: "playbackInterrupted" }));
+    } else if (exit === "stop") {
+      await press("StopRecording");
+    } else if (exit === "timeout") {
+      await act(async () => jest.advanceTimersByTimeAsync(120_000));
+    }
+    if (exit !== "unmount") expect(recorded.render).toHaveBeenCalledTimes(1);
+    await act(async () => screen!.unmount());
+    screen = undefined;
+    expect(recorded.render).toHaveBeenCalledTimes(1);
+    expect(saveGuitarTake).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(saveGuitarTake).toHaveBeenCalledTimes(1);
+    expect(saveGuitarTake).toHaveBeenCalledWith(70, "wav");
+  }
+);
 
 test("the Play recording control offers audio and note recording", async () => {
   await render();

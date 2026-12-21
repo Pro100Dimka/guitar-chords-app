@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 from fretboard import STANDARD
 from metrical_score import (
+    align_attacks,
+    attack_plan,
     chunks,
     combine,
     playback_grid,
@@ -45,6 +47,40 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(subdivision([0.01, 0.33, 0.66]), (3, [0, 1, 2]))
         self.assertEqual(subdivision([0, 0.49]), (2, [0, 1]))
         self.assertEqual(subdivision([0.01, 0.75]), (4, [0, 3]))
+
+    def test_shared_pick_preserves_private_notes_and_triplets(self):
+        axis = np.arange(4)
+        for reverse in (False, True):
+            tracks = [
+                [(t, t + 0.1, 40, 1, 0, 0) for t in times]
+                for times in ((0, 0.33, 0.66), (0, 0.33, 0.5, 0.75))
+            ]
+            if reverse:
+                tracks.reverse()
+            plans = [attack_plan(axis, notes) for notes in tracks]
+            align_attacks(axis, *plans)
+            for notes, plan in zip(tracks, plans, strict=True):
+                events, _ = quantize(axis, notes, plan)
+                ticks = [event["tick"] for event in events]
+                self.assertEqual(len(set(ticks)), len(notes))
+                self.assertEqual(ticks[:2], [0, PPQ // 3])
+                self.assertEqual(
+                    ticks[2:],
+                    [2 * PPQ // 3] if len(notes) == 3 else [PPQ // 2, 3 * PPQ // 4],
+                )
+
+    def test_independent_patterns_keep_their_own_grid(self):
+        axis = np.arange(3)
+        for first, second in (
+            ((0, 1 / 3, 2 / 3), (0, 0.25, 0.5, 0.75)),
+            ((0, 0.33, 0.66), (0.01, 0.34, 0.5, 0.75)),
+        ):
+            plans = [
+                attack_plan(axis, [(t,) for t in times]) for times in (first, second)
+            ]
+            before = [p.copy() for p in plans]
+            align_attacks(axis, *plans)
+            self.assertEqual(plans, before)
 
     def test_quantized_notes_do_not_share_string(self):
         events, _ = quantize(

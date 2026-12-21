@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -764,9 +765,13 @@ export default function PlayGuitar() {
     },
     [t]
   );
+  const saveOnExit = useEffectEvent(() => {
+    void finishGuitarTake(false);
+  });
   useEffect(() => {
-    if (!active) void finishGuitarTake(false);
-  }, [active, finishGuitarTake]);
+    // A screen can unmount without rendering an inactive state first.
+    if (active) return () => saveOnExit();
+  }, [active]);
   useEffect(() => {
     if (!guitarRecording) return;
     const timeout = setTimeout(

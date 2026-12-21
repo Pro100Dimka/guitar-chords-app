@@ -651,7 +651,7 @@ def restore_moved_releases(parts, cuts):
 
 
 def shared_parts(obs, ctx):
-    from chord_reattack import complete_brushes, restore_strings
+    from chord_reattack import complete_brushes, restore_strings, sustained_decay
     from spatial_lead import (
         chord_voices,
         follow_pan,
@@ -700,6 +700,7 @@ def shared_parts(obs, ctx):
         route = separate_chords(rows, route, obs["role_wave"], extra)
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
+    hands = sustained_decay(hands, obs)
     original = hands
     pairs = [{}, {}]
     hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)
@@ -870,7 +871,15 @@ def arrange(obs, ctx, *, losses=None):
                 for t, pitches, info in rows
                 for p in pitches
             ]
-            parts.append(releases(onsets, source["frame"], source["offset"]))
+            from chord_reattack import sustained_decay
+
+            parts.append(
+                releases(
+                    sustained_decay([onsets], source)[0],
+                    source["frame"],
+                    source["offset"],
+                )
+            )
         # Order by simultaneous strings, never by channel or instrument type.
         order = sorted(
             range(2),
@@ -929,6 +938,17 @@ def arrange(obs, ctx, *, losses=None):
         parts = restore_moved_releases(parts, obs.get("brush_cuts"))
     if obs.get("gap_notes"):
         parts = fill_gaps(parts, obs)
+    if "sources" not in obs and "role_wave" in obs:
+        from harmonic_line import restore_filtered
+
+        obs["filtered_curves"] = {}
+        parts = restore_filtered(
+            parts, obs["role_wave"], foreground, obs["filtered_curves"]
+        )
+    if "sources" not in obs:
+        from lead_grips import reachable_changes
+
+        parts = reachable_changes(parts, obs.get("displaced", ()))
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):
@@ -1087,11 +1107,24 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
     ]
     performances = [{} for _ in out]
     analyses = [
-        analyse(setup, notes, layers, performance=details)
-        for (setup, notes), details in zip(out, performances, strict=True)
+        analyse(
+            setup,
+            notes,
+            layers,
+            performance=details,
+            filtered=obs.get("filtered_curves") if role == 1 else None,
+        )
+        for role, ((setup, notes), details) in enumerate(
+            zip(out, performances, strict=True)
+        )
     ]
     if on_arranged is not None:
         on_arranged(out, performances)
+    # The MP3 worker reads the original performance concurrently.
+    band = None
+    if "band" in obs:
+        grid, events, hits = obs["band"]
+        band = grid, [e.copy() for e in events], [h.copy() for h in hits]
     root = build_score(
         title,
         ctx,
@@ -1099,13 +1132,14 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
         out,
         origin=origin,
         chord_names=[[] for _ in out],
+        band=band,
     )
     annotate(root, dest, out, layers, analyses=analyses)
     tracks = [unpack(part)[0] for part in root.findall("part")]
     if "band" in obs:
         from direct_band import append_band, timing_report
 
-        timing_report(dest / "Timing.csv", *obs["band"])
+        timing_report(dest / "Timing.csv", *band)
     # Keep the annotated guitars in memory. Only the final two versions
     # are serialized. The drum channel uses different keys in GP6.
     listing = root.find("part-list")
@@ -1113,7 +1147,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
         if gp6:
             prepare_gp6(root, latin=True)
         if "band" in obs:
-            append_band(root, *obs["band"], gp6=gp6)
+            append_band(root, *band, gp6=gp6)
         encoding = "utf-8" if "band" in obs else "us-ascii"
         (dest / name).write_bytes(HEADER + ET.tostring(root, encoding=encoding))
         if not gp6 and "band" in obs:
@@ -1199,7 +1233,7 @@ def render_guitars(obs, out, bank, gestures):
             window = sources[index]["onset"][max(0, k - 4) : k + 5, p - 21]
             offset = max(0, k - 4) + window.argmax() - k if window.max() > 0.3 else 0
             details = gestures[role].get((t, p), {}) if gestures is not None else {}
-            if details.get("displaced"):
+            if details.get("displaced") or details.get("filtered"):
                 offset = 0
             start = max(0, round(t * 16000) + offset * 160)
             stop = min(len(mix), round(end * 16000))
@@ -1212,7 +1246,9 @@ def render_guitars(obs, out, bank, gestures):
             sound = articulate(
                 np.interp(pos, axis, sample, right=0), details.get("marks", ()), p
             )
-            if not details.get("displaced") and not {"Dead", "Staccato"}.intersection(
+            if details.get("filtered"):
+                sound = lead_sustain(sound, obs["role_wave"][start:stop, 1])
+            elif not details.get("displaced") and not {"Dead", "Staccato"}.intersection(
                 details.get("marks", ())
             ):
                 sound = follow_decay(sound, sources[index]["waveform"][start:stop], p)

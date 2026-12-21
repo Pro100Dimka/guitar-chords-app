@@ -10,11 +10,52 @@ from direct_band import (
     render_band,
     separate_attacks,
     separate_singing,
+    sync_notation,
 )
 from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_common_attack_moves_the_entire_stroke_and_syllable_boundary(self):
+        axis = np.arange(3) * 0.5
+        plans = [{0: ([0.25], [0.5], (2, [1]))} for _ in range(2)]
+        events = [
+            {"start": 0, "end": 0.25, "tick": 0, "ticks": 210},
+            {"start": 0.25, "end": 0.5, "tick": 210, "ticks": 270},
+        ]
+        hits = [{"start": t, "tick": 210} for t in (0.25, 0.248)]
+        sync_notation(axis, plans, events, hits)
+        self.assertEqual(
+            [(n["tick"], n["ticks"]) for n in events], [(0, 240), (240, 240)]
+        )
+        self.assertEqual([h["tick"] for h in hits], [240, 240])
+        self.assertEqual([h["start"] for h in hits], [0.25, 0.248])
+
+    def test_two_guitars_follow_a_more_accurate_drum_without_moving_other_picks(self):
+        axis = np.arange(3) * 0.5
+        plans = [{0: ([0.0, 0.1875], [0, 0.375], (4, [0, 2]))} for _ in range(2)]
+        hits = [{"start": 0.1875, "tick": 180}]
+        sync_notation(axis, plans, [], hits)
+        for plan in plans:
+            self.assertEqual(plan[0][2], (8, [0, 3]))
+        self.assertEqual(hits[0]["tick"], 180)
+
+    def test_sync_preserves_flam_rest_and_distinct_pick(self):
+        axis = np.arange(3) * 0.5
+        plans = [{0: ([0.25], [0.5], (2, [1]))}]
+        hits = [{"start": 0.25, "tick": 210}, {"start": 0.28, "tick": 270}]
+        events = [
+            {"start": 0, "end": 0.24, "tick": 0, "ticks": 240},
+            {"start": 0.25, "end": 0.5, "tick": 270, "ticks": 210},
+        ]
+        sync_notation(axis, plans, events, hits)
+        self.assertEqual([h["tick"] for h in hits], [210, 270])
+        self.assertEqual(events[1]["tick"], 270)
+        self.assertEqual(plans[0][0][2], (2, [1]))
+        separate = [{"start": 0.26, "tick": 270}]
+        sync_notation(axis, plans, [], separate)
+        self.assertEqual(separate[0]["tick"], 270)
+
     def test_unison_rejoins_metal_but_not_a_flam_or_open_hat(self):
         grid = {"pulseTicks": 480, "bars": [{"beats": [0, 0.48]}]}
         for lanes, expected in [
@@ -26,7 +67,9 @@ class BandTest(unittest.TestCase):
                 {"tick": 60, "start": 0.115, "lane": lanes[0]},
                 {"tick": 120, "start": 0.12, "lane": lanes[1]},
             ]
-            self.assertEqual([h["tick"] for h in separate_attacks(hits, grid)], expected)
+            self.assertEqual(
+                [h["tick"] for h in separate_attacks(hits, grid)], expected
+            )
 
     def test_distinct_strokes_keep_unisons_and_neighboring_rolls(self):
         grid = {"pulseTicks": 480, "bars": [{"beats": [0, 0.5, 1]}]}

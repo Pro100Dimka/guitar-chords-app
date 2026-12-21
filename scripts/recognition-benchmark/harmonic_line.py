@@ -9,6 +9,249 @@ KEYS = np.arange(55, 88.25, 0.25)
 BINS = 440 * 2 ** ((KEYS - 69) / 12) * 4096 / 16000
 
 
+def upper_contours(wave):
+    """Track upper partials when a filter suppresses the first two harmonics."""
+    from scipy.ndimage import maximum_filter1d
+
+    if len(wave) < 1280:
+        return []
+    samples = wave[: len(wave) // 320 * 320].reshape(-1, 320, 2)
+    power = np.einsum("ijk,ijk->ik", samples, samples)
+    energy = np.lib.stride_tricks.sliding_window_view(power, 4, axis=0).sum(2)
+    active = np.flatnonzero(
+        (energy[:, 1] > energy[:, 0])
+        & (energy[:, 1] > np.percentile(energy.sum(1), 85) * 0.02)
+    )
+    win = np.lib.stride_tricks.sliding_window_view(wave[:, 1], 1280)[::320]
+    window = np.hanning(1280).astype("f")
+    keys = np.arange(48, 85, 0.2)
+    bins = np.rint(
+        440 * 2 ** ((keys[:, None] - 69) / 12) * np.arange(1, 13) * 4096 / 16000
+    ).astype(int)
+    valid = bins < 1500
+    bins = bins.clip(max=1500)
+    tr = []
+    for start in range(0, len(active), 128):
+        ids = active[start : start + 128]
+        z = abs(rfft(win[ids] * window, 4096))[:, :1501]
+        loud = z.max(1)
+        h = (
+            maximum_filter1d(z, 5, axis=1)[:, bins]
+            * valid
+            / (loud[:, None, None] + 1e-9)
+        )
+        w = np.sqrt(np.maximum(0, h - 0.06))
+        score = w.sum(2) + 0.45 * w[:, :, 0] + 0.2 * w[:, :, 1]
+        idx = score.argmax(1)
+        a = h[np.arange(len(z)), idx]
+        # fraction of spectral energy explained within partial lobes
+        observed = np.arange(1501)
+        fundamental = 440 * 2 ** ((keys[idx] - 69) / 12) * 4096 / 16000
+        harmonic = np.round(observed / fundamental[:, None])
+        residual = abs(observed - harmonic * fundamental[:, None])
+        mask = (harmonic >= 1) & (residual < 6 + 0.007 * observed)
+        energy_fraction = (mask * z**2).sum(1) / ((z**2).sum(1) + 1e-9)
+        good = (
+            (energy_fraction > 0.67)
+            & (a[:, :2].max(1) < 0.25)
+            & ((a > 0.14).sum(1) >= 4)
+            & (a.argmax(1) >= 2)
+            & (a[:, 2::2].max(1) > 0.25)
+            & (a[:, 1::2].max(1) > 0.25)
+        )
+        for j in np.flatnonzero(good):
+            tr.append(
+                (int(ids[j]), round(float(keys[idx[j]]), 2), int(a[j].argmax()) + 1)
+            )
+    groups = []
+    for i, x, dominant in tr:
+        if not groups or i - groups[-1][-1][0] > 6 or abs(x - groups[-1][-1][1]) > 1.1:
+            groups.append([])
+        groups[-1].append((i, x, dominant))
+    return [g for g in groups if len(g) >= 3 and max(m for _, _, m in g) >= 4]
+
+
+def filtered_strings(wave):
+    """Require a moving phrase and fresh partials in the unmasked guitar."""
+    from scipy.ndimage import median_filter
+
+    groups = upper_contours(wave)
+    for g in groups:
+        frames, values, _ = map(np.asarray, zip(*g))
+        start = round(float(frames[0] * 0.02 + 0.04), 3)
+        stop = round(float(frames[-1] * 0.02 + 0.06), 3)
+        key = round(float(np.median(values[:3])))
+        neighbors = [
+            h
+            for h in groups
+            if h is not g and abs(h[0][0] - frames[0]) < 100 and abs(h[0][1] - key) <= 7
+        ]
+        if not neighbors or not any(
+            abs(h[0][1] - values[0]) >= 0.6 or np.ptp(values) >= 0.4 for h in neighbors
+        ):
+            continue
+        if np.max(abs(values - key)) > 1.4:
+            continue
+        # Seek the start on the original guitar using the spacing of the lead partials.
+        freq = 440 * 2 ** ((values[0] - 69) / 12)
+        bins = np.rint(freq * np.arange(1, 13) * 4096 / 16000).astype(int)
+        bins = bins[bins < 2000]
+        i = round(start * 16000)
+        if len(wave) < i + 1280:
+            continue
+        clip = wave[max(0, i - 3200) : i + 1280].sum(1)
+        if i < 3200:
+            clip = np.pad(clip, (3200 - i, 0))
+        spectra = abs(
+            rfft(
+                np.lib.stride_tricks.sliding_window_view(clip, 1280)[::160]
+                * np.hanning(1280),
+                4096,
+            )
+        )
+        strength = spectra[:, bins[:, None] + np.arange(-3, 4)].max(2)
+        peak = strength[-5:].max(0)
+        support = peak > 0.12 * spectra[-5:].max()
+        if support.sum() < 3:
+            continue
+        onset = np.maximum(0, strength[6:] - strength[:-6])
+        # independent rising partials, with timing estimated from the steepest change
+        hits = (onset[:, support] > 0.35 * peak[support]).sum(1)
+        rise = np.minimum(1, onset[:, support] / peak[support]).mean(1)
+        k = int(np.argmax(hits + rise * 0.9))
+        if hits[k] < 3:
+            continue
+        t = max(0, round(start + (k - 13) * 0.01, 3))
+        # Follow the strongest surviving partial only while it remains continuous.
+        trace = list(median_filter(values, 3) - key)
+        centers = list(frames * 0.02 + 0.04)
+        last = round(centers[-1] * 16000)
+        window = np.hanning(1280)
+        z = abs(rfft(wave[last - 640 : last + 640, 1] * window, 4096))
+        ref = z.max()
+
+        def partials_at(pos):
+            return 440 * 2 ** ((pos - 69) / 12) * np.arange(1, 13) * 4096 / 16000
+
+        for _ in range(24):
+            at = round(stop * 16000)
+            if at + 640 > len(wave):
+                break
+            spectrum = abs(rfft(wave[at - 640 : at + 640, 1] * window, 4096))
+            if spectrum.max() <= 0.12 * ref:
+                break
+            peak = int(spectrum.argmax())
+            predicted = partials_at(key + trace[-1])
+            index = int(np.argmin(abs(predicted - peak)))
+            if abs(predicted[index] - peak) > max(3, 0.029 * peak):
+                break
+            center = round(predicted[index])
+            if center >= len(z):
+                break
+            if z[max(0, center - 6) : center + 7].max() < 0.20 * z.max():
+                break
+            offset = 12 * np.log2(peak / partials_at(key)[index])
+            if abs(offset) > 1.45:
+                break
+            trace.append(offset)
+            centers.append(stop)
+            z = spectrum
+            stop = round(stop + 0.02, 3)
+        yield t, stop, key, np.asarray(centers), median_filter(np.asarray(trace), 3)
+
+
+def restore_filtered(parts, wave, protected, curves):
+    """Keep a continuous lead bend while preserving independent backing attacks."""
+    from lead_mask import role_ratios
+    from playing_position import placements
+
+    if not all(parts):
+        return parts
+    low, high = map(list, parts)
+    tuning = (min(40, min(n[2] for n in low)), 45, 50, 55, 59, 64)
+    for start, stop, p, times, offsets in filtered_strings(wave):
+        if any(a < stop and b > start for a, b, *_ in protected):
+            continue
+        existing = [n for n in high if abs(n[0] - start) < 0.075 and n[2] == p]
+        if existing:
+            t = existing[0][0]
+        else:
+            if any(
+                q == p and a < start + 0.075 and b > start - 0.075
+                for a, b, q, _ in low + high
+            ):
+                continue
+            t = start
+        if stop - t < 0.08:
+            continue
+        move = []
+        for note in high:
+            a, _, q, _ = note
+            if q == p or not t - 0.055 < a < stop - 0.04:
+                continue
+            i = round(a * 16000)
+            clip = wave[i : i + 1600]
+            if (
+                len(clip) < 1600
+                or not np.any(clip[:, 0])
+                or role_ratios(clip, [q])[0] > 0.2
+            ):
+                continue
+            if sum(u == a for u, *_ in high) != 1:
+                continue
+            if any(
+                0 < abs(u - a) < 0.055 or (r == q and u <= a < b) for u, b, r, _ in low
+            ):
+                continue
+            chord = tuple(sorted([q] + [r for u, b, r, _ in low if u <= a < b]))
+            if placements(chord, tuning, 0):
+                move.append(note)
+        next_pick = min(
+            (u for u, *_ in high if u > t and not any(n[0] == u for n in move)),
+            default=stop,
+        )
+        end = min(stop, next_pick)
+        if end - t < 0.08 or any(
+            n not in move and n not in existing and abs(n[0] - t) < 0.07 for n in high
+        ):
+            continue
+        for n in move:
+            if n[0] < end:
+                high.remove(n)
+                low.append(n)
+        if existing:
+            old = existing[0]
+            high.remove(old)
+            end = max(end, old[1])
+            velocity = old[3]
+        else:
+            velocity = float(
+                np.median([v for a, _, _, v in high if abs(a - t) < 2] or [0.6])
+            )
+            # A moving single string replaces its previous pitch, even if the
+            # frame model still hears the same resonance a semitone away.
+            held = [n for n in high if n[0] < t < n[1]]
+            if len(held) == 1 and abs(held[0][2] - p) == 1:
+                a, _, q, v = held[0]
+                at = round(t * 16000)
+                clip = wave[at : at + 1600, 1]
+                spectrum = abs(rfft(clip * np.hanning(len(clip)), 4096))
+                fundamental = round(440 * 2 ** ((q - 69) / 12) * 4096 / 16000)
+                if (
+                    sum(u == a for u, *_ in high) == 1
+                    and spectrum[fundamental - 3 : fundamental + 4].max()
+                    < 0.1 * spectrum.max()
+                ):
+                    high.remove(held[0])
+                    high.append((a, t, q, v))
+        high.append((t, end, p, velocity))
+        if end <= stop + 0.08:
+            curves[t, p] = np.interp(
+                np.arange(t + 0.04, min(end, stop), 0.015), times, offsets
+            )
+    return sorted(low), sorted(high)
+
+
 def profiles(stereo):
     """Mid/side spectral evidence in overlapping 80 ms windows."""
     x = np.lib.stride_tricks.sliding_window_view(stereo, 1280, axis=0)[::320]

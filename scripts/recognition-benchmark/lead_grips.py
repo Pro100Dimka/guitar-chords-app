@@ -6,6 +6,168 @@ import numpy as np
 from playing_position import placements
 
 
+def reachable_changes(parts, protected=()):
+    """Resolve forced jumps using strings heard in the other player's phrase."""
+    from bisect import bisect_left
+    from functools import lru_cache
+
+    if not all(parts):
+        return parts
+    hands = [
+        {t: list(g) for t, g in itertools.groupby(sorted(part), key=lambda n: n[0])}
+        for part in parts
+    ]
+    times = [list(h) for h in hands]
+    tuning = [(min(40, min(n[2] for n in part)), 45, 50, 55, 59, 64) for part in parts]
+    guard = {(t, p) for t, _, p, _ in protected}
+
+    @lru_cache(None)
+    def positions(role, keys):
+        return {
+            min((f for _, f in shape if f), default=0)
+            for shape in placements(keys, tuning[role], 0)
+        }
+
+    def pitches(row):
+        return {n[2] for n in row}
+
+    def anchors(role, row):
+        return positions(role, tuple(sorted(pitches(row))))
+
+    def distance(a, b):
+        return min((abs(x - y) if x and y else 0 for x in a for y in b), default=99)
+
+    def nearby(role, t):
+        ts = times[role]
+        i = bisect_left(ts, t)
+        return [s for s in ts[max(0, i - 3) : i + 4] if s != t and abs(s - t) <= 0.55]
+
+    def effort(trial, run, moves):
+        cost = moves * len(run)
+        for j, h in enumerate(hands):
+            span = sorted(set(run).union(*(nearby(j, s) for s in run)))
+            costs = {}
+            previous = None
+            for u in span:
+                row = trial[j].get(u, h[u])
+                keys = tuple(sorted(pitches(row)))
+                if len(keys) != len(row) or len(keys) < min(2, len(h[u])):
+                    return float("inf")
+                options = {}
+                for shape in placements(keys, tuning[j], 0):
+                    frets = [f for _, f in shape if f]
+                    pos = min(frets, default=0)
+                    skipped = (
+                        max(s for s, _ in shape)
+                        - min(s for s, _ in shape)
+                        + 1
+                        - len(shape)
+                    )
+                    penalty = skipped if u in run and len(keys) >= 3 else 0
+                    options[pos] = min(options.get(pos, float("inf")), penalty)
+                if not options:
+                    return float("inf")
+                if previous is not None:
+                    dt = u - previous
+                    for pos in options:
+                        options[pos] += min(
+                            score + travel(pos, old, dt) for old, score in costs.items()
+                        )
+                costs = options
+                previous = u
+            cost += min(costs.values())
+        return cost
+
+    def travel(x, y, dt):
+        shift = abs(x - y) if x and y else 0
+        return shift * 0.25 + max(0, shift - 1 - 14 * dt) ** 2
+
+    for role, hand in enumerate(hands):
+        other = 1 - role
+        for a, b in itertools.pairwise(times[role]):
+            if b - a > 0.2:
+                continue
+            left, right = anchors(role, hand[a]), anchors(role, hand[b])
+            jump = distance(left, right)
+            if jump < 6 or jump == 99:
+                continue
+            t = a if min(left) > min(right) else b
+            if (
+                t not in hands[other]
+                or len(hand[t]) < 3
+                or len(hand[t]) > 6
+                or len(hands[other][t]) > 6
+            ):
+                continue
+            groups = [h[t] for h in hands]
+            base, top = map(pitches, groups)
+            if base & top:
+                continue
+            # Move only tones already played by the destination nearby.
+            # Retain the bass and the highest melody on an existing lead.
+            choices = []
+            for j, g in enumerate(groups):
+                context = set().union(
+                    *(pitches(hands[1 - j][u]) for u in nearby(1 - j, t))
+                )
+                movable = sorted(
+                    (pitches(g) & context) - {min(base) if j == 0 else max(top)}
+                )
+                choices.append(
+                    [
+                        subset
+                        for count in range(min(2, len(movable)) + 1)
+                        for subset in itertools.combinations(movable, count)
+                    ]
+                )
+            best = None
+            for up, down in itertools.product(*choices):
+                moved = set(up + down)
+                if not moved:
+                    continue
+                # Keep the same strings together through consecutive strokes.
+                run = sorted(
+                    [t]
+                    + [
+                        s
+                        for s in nearby(role, t)
+                        if s in hands[other]
+                        and abs(s - t) <= 0.35
+                        and len(hand[s]) >= 3
+                        and set(up) <= pitches(hands[0][s])
+                        and set(down) <= pitches(hands[1][s])
+                        and len(pitches(hand[s]) & pitches(hand[t])) >= len(hand[t]) - 1
+                    ]
+                )
+                if any(
+                    (s, p) in guard or p in pitches(hands[0][s]) & pitches(hands[1][s])
+                    for s in run
+                    for p in moved
+                ):
+                    continue
+                trial = [{}, {}]
+                for s in run:
+                    for j, h in enumerate(hands):
+                        trial[j][s] = [n for n in h[s] if n[2] not in moved] + [
+                            n for n in hands[1 - j][s] if n[2] in moved
+                        ]
+                if (
+                    distance(
+                        anchors(role, trial[role].get(a, hand[a])),
+                        anchors(role, trial[role].get(b, hand[b])),
+                    )
+                    >= 6
+                ):
+                    continue
+                cost = effort(trial, run, len(moved))
+                if cost < jump and (best is None or cost < best[0]):
+                    best = cost, trial
+            if best:
+                for h, d in zip(hands, best[1], strict=True):
+                    h.update(d)
+    return [sorted(itertools.chain.from_iterable(h.values())) for h in hands]
+
+
 def uncross_phrase(parts, wave, foreground=()):
     """Keep a moving upper voice over a bass line when both briefly swap hands."""
     from lead_mask import role_ratios

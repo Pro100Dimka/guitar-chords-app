@@ -3,7 +3,12 @@ from collections import Counter
 
 import numpy as np
 from fretboard import STANDARD
-from lead_grips import restore_backing, separate_grips, uncross_phrase
+from lead_grips import (
+    reachable_changes,
+    restore_backing,
+    separate_grips,
+    uncross_phrase,
+)
 from playing_position import placements
 
 
@@ -12,6 +17,30 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_forced_shift_reuses_a_string_without_changing_the_music(self):
+        for transpose in (0, -2):
+
+            def hit(t, *keys, shift=transpose):
+                return [(t, t + 0.12, p + shift, 0.6) for p in keys]
+
+            left = hit(0.2, 45, 50, 52, 57, 62)
+            problem = hit(0.35, 50, 52, 54)
+            right = hit(0.5, 50, 57)
+            low = left + problem + right
+            high = hit(0.2, 54) + hit(0.35, 57, 62, 76) + hit(0.5, 78)
+            a, b = reachable_changes([low, high])
+            self.assertEqual(Counter(a + b), Counter(low + high))
+            self.assertEqual(set(b) - set(high), {problem[-1]})
+            guarded, _ = reachable_changes([low, high], problem)
+            self.assertTrue(set(problem).issubset(guarded))
+            self.assertEqual(
+                reachable_changes([low, high], problem + high), [low, high]
+            )
+            self.assertEqual(reachable_changes([low, []]), [low, []])
+            slow = left + hit(0.9, 50, 52, 54)
+            other = hit(0.75, 54) + hit(0.9, 57, 62, 76)
+            self.assertEqual(reachable_changes([slow, other]), [slow, other])
+
     def test_crossing_needs_bass_context_and_independent_audio(self):
         low = shape(0, 45) + shape(0.9, 59, 62) + shape(1.5, 47)
         high = shape(0.3, 61) + shape(0.6, 44) + shape(1.2, 64)

@@ -94,6 +94,131 @@ def arrange_band(
     return origin, (grid, events, hits)
 
 
+def sync_notation(axis, plans, events, hits):
+    """Agree on simultaneous measured attacks without moving separate picks."""
+    from collections import defaultdict
+    from itertools import groupby, pairwise
+
+    from metrical_score import DIVISIONS
+
+    guitars = defaultdict(list)
+    for plan in plans:
+        for beat, (times, _, _) in plan.items():
+            for index, time in enumerate(times):
+                guitars[round(time, 6)].append((plan, beat, index))
+
+    # Drum hits on one written stem must move together, including cymbals.
+    strokes = [list(g) for _, g in groupby(hits, key=lambda h: h["tick"])]
+    players = defaultdict(list)
+    for i, note in enumerate(events):
+        players[round(note["start"], 6)].append((events, i))
+    for i, chord in enumerate(strokes):
+        shared = {
+            round(n["start"], 6) for n in chord if round(n["start"], 6) in guitars
+        }
+        if len(shared) == 1:
+            players[shared.pop()].append((strokes, i))
+
+    def retime(plan, beat, index, target):
+        times, points, (count, slots) = plan[beat]
+        ticks = [s * (PPQ // count) for s in slots]
+        ticks[index] = target - beat * PPQ
+        if ticks[0] < 0 or ticks[-1] >= PPQ or any(a >= b for a, b in pairwise(ticks)):
+            return None
+        for size, _ in DIVISIONS:
+            step = PPQ // size
+            if all(t % step == 0 for t in ticks):
+                return times, points, (size, [t // step for t in ticks])
+        return None
+
+    def seconds(tick):
+        i, part = divmod(tick, PPQ)
+        if i >= len(axis) - 1:
+            return axis[-1]
+        return axis[i] + (axis[i + 1] - axis[i]) * part / PPQ
+
+    def can_move(track, i, target):
+        if track is strokes:
+            chord = track[i]
+            old = chord[0]["tick"]
+            lower = track[i - 1][0]["tick"] if i else -PPQ
+            upper = (
+                track[i + 1][0]["tick"] if i + 1 < len(track) else (len(axis) - 1) * PPQ
+            )
+            if min(target - lower, upper - target) < PPQ // 12:
+                return False
+            return all(
+                abs(seconds(target) - n["start"])
+                <= abs(seconds(old) - n["start"]) + 0.010
+                for n in chord
+            )
+        note = track[i]
+        old = note["tick"]
+        end = old + note["ticks"]
+        if end - target < PPQ // 12:
+            return False
+        if i:
+            prev = track[i - 1]
+            stop = prev["tick"] + prev["ticks"]
+            if stop == old:
+                if (
+                    target - prev["tick"] < PPQ // 12
+                    or abs(seconds(target) - prev["end"])
+                    > abs(seconds(old) - prev["end"]) + 0.010
+                ):
+                    return False
+            elif target - stop < PPQ // 12:
+                return False
+        return True
+
+    for t in sorted(guitars.keys() & players.keys()):
+        refs = guitars[t]
+        ticks = set()
+        for plan, beat, j in refs:
+            count, slots = plan[beat][2]
+            ticks.add(beat * PPQ + slots[j] * (PPQ // count))
+        if len(ticks) != 1:
+            continue
+        guitar = ticks.pop()
+        others = [
+            (track, i, track[i][0]["tick"] if track is strokes else track[i]["tick"])
+            for track, i in players[t]
+        ]
+        if all(old == guitar for _, _, old in others):
+            continue
+        options = {guitar, *(old for _, _, old in others)}
+        for target in sorted(options, key=lambda tick: (abs(seconds(tick) - t), tick)):
+            # Don't invent a new subdivision across a beat or shorten a rest
+            # to an interval the MusicXML writer cannot represent.
+            if any(
+                abs(seconds(target) - t) > abs(seconds(old) - t) + 0.010
+                for old in options
+            ):
+                continue
+            if not all(
+                old == target or can_move(track, i, target) for track, i, old in others
+            ):
+                continue
+            if target != guitar:
+                changes = [retime(*ref, target) for ref in refs]
+                if any(change is None for change in changes):
+                    continue
+                for (plan, beat, _), change in zip(refs, changes, strict=True):
+                    plan[beat] = change
+            for track, i, old in others:
+                if old == target:
+                    continue
+                if track is strokes:
+                    for hit in track[i]:
+                        hit["tick"] = target
+                else:
+                    if i and track[i - 1]["tick"] + track[i - 1]["ticks"] == old:
+                        track[i - 1]["ticks"] += target - old
+                    track[i]["ticks"] += old - target
+                    track[i]["tick"] = target
+            break
+
+
 def append_band(root, grid, events, hits, *, gp6):
     listing = root.find("part-list")
     write_vocals(root, listing, grid, events)

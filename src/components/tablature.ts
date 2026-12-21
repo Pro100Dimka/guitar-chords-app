@@ -467,7 +467,7 @@ export function normalizeTablature(
   if (value.notes.length + inputRests.length > TAB_MAX_NOTES) return undefined;
   const beatUnit = (value.beatUnit ?? 4) as 2 | 4 | 8;
   const barTicks = (value.beatsPerBar * TAB_TICKS_PER_BEAT * 4) / beatUnit;
-  const grid = readGrid(value.grid, TAB_MAX_BARS);
+  const grid = readGrid(value.grid, TAB_MAX_BARS, "tablature");
   if (
     value.grid !== undefined &&
     (!grid ||

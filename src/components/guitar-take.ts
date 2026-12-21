@@ -105,6 +105,16 @@ export class GuitarTake {
         }
       }
     }
+    // Scale the finished mix as a whole so overlapping strokes keep their
+    // relative levels. Leave takes within the PCM range at their original gain.
+    let peak = 1;
+    for (let i = 0; i < frames; ) {
+      const stop = Math.min(frames, i + 32_768);
+      for (; i < stop; i++) peak = Math.max(peak, Math.abs(mix[i]));
+      const pause = checkpoint();
+      if (pause) await pause;
+    }
+    const pcmScale = 32767 / peak;
     const totalBytes = 44 + frames * 2;
     // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
     const bytes = new Uint8Array(Math.min(98_304, totalBytes));
@@ -117,11 +127,7 @@ export class GuitarTake {
     for (let frame = 0; frame < frames; ) {
       const stop = Math.min(frames, frame + (bytes.length - offset) / 2);
       for (; frame < stop; frame++, offset += 2)
-        wav.setInt16(
-          offset,
-          Math.max(-1, Math.min(1, mix[frame])) * 32767,
-          true
-        );
+        wav.setInt16(offset, mix[frame] * pcmScale, true);
       chunks.push(fromByteArray(bytes.subarray(0, offset)));
       offset = 0;
       if (frame < frames) {
@@ -133,7 +139,29 @@ export class GuitarTake {
   }
 }
 
+const pendingTakes = new Set<string>();
+const takeWrites = new Map<number, { pending: number; revision: number }>();
+
+// Native lists omit .partial files. A deletion needs a stable snapshot from
+// before the list request until its queued SQLite transaction starts.
+export function stableTakeRevision(songId: number) {
+  const state = takeWrites.get(songId);
+  return state?.pending ? undefined : (state?.revision ?? 0);
+}
+
 export async function saveGuitarTake(songId: number, wave: string) {
+  const state = takeWrites.get(songId) ?? { pending: 0, revision: 0 };
+  takeWrites.set(songId, state);
+  state.pending++;
+  state.revision++;
+  try {
+    await writeGuitarTake(songId, wave);
+  } finally {
+    state.pending--;
+  }
+}
+
+async function writeGuitarTake(songId: number, wave: string) {
   const folder = `${Dirs.DocumentDir}/performances`;
   if (!(await FileSystem.exists(folder))) {
     try {
@@ -142,15 +170,24 @@ export async function saveGuitarTake(songId: number, wave: string) {
       if (!(await FileSystem.exists(folder))) throw error;
     }
   }
-  let timestamp = Date.now();
-  let path = `${folder}/song-${songId}-${timestamp}.wav`;
-  while (await FileSystem.exists(path))
-    path = `${folder}/song-${songId}-${++timestamp}.wav`;
-  const partial = `${path}.partial`;
-  try {
-    await FileSystem.writeFile(partial, wave, "base64");
-    await FileSystem.mv(partial, path);
-  } finally {
-    if (await FileSystem.exists(partial)) await FileSystem.unlink(partial);
+  for (let timestamp = Date.now(); ; timestamp++) {
+    const path = `${folder}/song-${songId}-${timestamp}.wav`;
+    // Reserve before the first async check so two saves cannot share a file.
+    if (pendingTakes.has(path)) continue;
+    pendingTakes.add(path);
+    try {
+      const partial = `${path}.partial`;
+      if ((await FileSystem.exists(path)) || (await FileSystem.exists(partial)))
+        continue;
+      try {
+        await FileSystem.writeFile(partial, wave, "base64");
+        await FileSystem.mv(partial, path);
+        return;
+      } finally {
+        if (await FileSystem.exists(partial)) await FileSystem.unlink(partial);
+      }
+    } finally {
+      pendingTakes.delete(path);
+    }
   }
 }

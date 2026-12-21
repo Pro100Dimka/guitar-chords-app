@@ -513,6 +513,55 @@ test("recordings remain accessible until the owner explicitly deletes both", asy
   expect(done).toHaveBeenCalledTimes(1);
   expect(usePreferences.getState().songs[7]).toBeUndefined();
 });
+test.each(["replaced", "modified", "resized", "processing", "missing", "unreadable"])(
+  "song deletion stops when the confirmed recording is %s",
+  async (change) => {
+    const take = { path: "song-7-123.wav", bytes: 100, date: 123 };
+    const list = jest.mocked(performanceAudio.list);
+    list.mockResolvedValueOnce([take]);
+    const done = jest.fn();
+    requestSongDeletion(7, done, jest.fn());
+    await pressAlert("Delete");
+    if (change === "unreadable") list.mockRejectedValueOnce(new Error("read failed"));
+    else list.mockResolvedValueOnce(change === "missing" ? [] : [{
+      path: change === "replaced" ? "song-7-456.wav" : take.path,
+      bytes: change === "resized" ? 200 : take.bytes,
+      date: change === "modified" ? 456 : take.date,
+      processing: change === "processing"
+    }]);
+    await pressAlert("DeleteSongAndRecordings");
+    expect(done).not.toHaveBeenCalled();
+    expect(performanceAudio.remove).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenLastCalledWith("DeleteSongError");
+  }
+);
+
+test("a fresh confirmation accepts the same recordings in a different order", async () => {
+  const first = { path: "song-7-123.wav", bytes: 100, date: 123 };
+  const second = { path: "song-7-456.m4a", bytes: 200, date: 123 };
+  jest.mocked(performanceAudio.list)
+    .mockResolvedValueOnce([first])
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValueOnce([second, first])
+    .mockResolvedValueOnce([second, first])
+    .mockResolvedValueOnce([]);
+  const done = jest.fn();
+  const confirm = async () => {
+    requestSongDeletion(7, done, jest.fn());
+    await pressAlert("Delete");
+    await pressAlert("DeleteSongAndRecordings");
+  };
+  await confirm();
+  expect(done).not.toHaveBeenCalled();
+  expect(performanceAudio.remove).not.toHaveBeenCalled();
+  await confirm();
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.remove).toHaveBeenCalledTimes(2);
+  expect(performanceAudio.remove).toHaveBeenCalledWith(first.path);
+  expect(performanceAudio.remove).toHaveBeenCalledWith(second.path);
+});
+
 test("deleting a recording file does not block unrelated preference writes", async () => {
   const takes = [{ path: "song-7-123.m4a", bytes: 100, date: 123 }];
   jest.mocked(performanceAudio.list).mockResolvedValue(takes);

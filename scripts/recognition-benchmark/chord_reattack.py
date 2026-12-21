@@ -7,6 +7,84 @@ from playing_position import placements
 from scipy.fft import rfft
 
 
+def sustained_decay(hands, obs):
+    """Suppress apparent re-picks inside a steadily decaying held chord."""
+    from scipy.ndimage import minimum_filter1d
+
+    if not any(hands) or "stereo" not in obs:
+        return hands
+    # A half-open 50 ms block contains five model frames. Find overlapping
+    # stretches with three continuously voiced strings before measuring audio.
+    frame = obs["frame"]
+    stereo = obs["stereo"]
+    n = min(len(frame) // 5, len(stereo) // 800)
+    width = 40
+    if n < width:
+        return hands
+    floor = frame[: n * 5].reshape(n, 5, -1).min(1)
+    sustained = minimum_filter1d(floor, width, axis=0)[width // 2 : n - width // 2 + 1]
+    starts = np.flatnonzero((sustained >= 0.65).sum(1) >= 3)
+    if not len(starts):
+        return hands
+    # A strummed grip, even at low level, interrupts a putative decay.
+    strokes = np.zeros(n, dtype=bool)
+    for hand in hands:
+        for t, notes in itertools.groupby(sorted(hand), key=lambda note: note[0]):
+            j = round(t * 100) // 5
+            if j < n and len({p for _, p, _ in notes}) >= 3:
+                strokes[j] = True
+    blocks = stereo[: n * 800].reshape(n, -1, 2)
+    ids = np.unique(starts[:, None] + np.arange(width))
+    energy = np.zeros((n, 2))
+    audio = blocks[ids]
+    energy[ids, 0] = np.linalg.norm(audio, axis=(1, 2))
+    energy[ids, 1] = np.linalg.norm(np.diff(audio, axis=1), axis=(1, 2))
+    decay = np.zeros(n, dtype=bool)
+    for i in starts:
+        if strokes[i : i + width].any():
+            continue
+        # Do not mistake a fading phrase over sustained bass strings for
+        # a static chord. Check for newly voiced pitches throughout the span.
+        voices = floor[i : i + width]
+        if np.any((voices.max(0) > 0.75) & (voices.min(0) < 0.2)):
+            continue
+        segment = energy[i : i + width]
+        # Both the sound and its high-frequency content must fall. A fresh
+        # pick can show up in just one of the two envelopes.
+        if np.any(segment[-5:].mean(0) >= 0.72 * segment[:5].mean(0)):
+            continue
+        smooth = segment[:-1] + segment[1:]
+        if np.any(smooth[2:] > 1.28 * smooth[:-2]):
+            continue
+        decay[i + 2 : i + width - 2] = True
+    if not decay.any():
+        return hands
+    return [_keep_picks(hand, obs, decay, energy) for hand in hands]
+
+
+def _keep_picks(onsets, obs, decay, energy):
+    frame = obs["frame"]
+    kept = []
+    previous = {}
+    for note in sorted(onsets):
+        t, p, _ = note
+        k, col = round(t * 100), p - 21
+        j = k // 5
+        if (
+            j < len(decay)
+            and decay[j]
+            and p in previous
+            and k - previous[p] >= 8
+            and frame[previous[p] + 5 : k + 4, col].min() >= 0.62
+            and obs["onset"][k - 3 : k + 4, col].max() < 0.7
+            and np.all(energy[j : j + 2].mean(0) <= 1.15 * energy[j - 2 : j].mean(0))
+        ):
+            continue
+        kept.append(note)
+        previous[p] = k
+    return kept
+
+
 def adjacent_strings(grip, chord, tuning):
     """Can a pick sweep the requested strings without changing the grip?"""
     pitches = tuple(sorted(chord))
@@ -17,6 +95,34 @@ def adjacent_strings(grip, chord, tuning):
     return False
 
 
+def held_string(obs, u, t, pitch):
+    """Reject a weak retrigger only when the previous string never stopped."""
+    from direct_guitar import phase_attack
+
+    k, j = round(t * 100), pitch - 21
+    first = round(u * 100) + 5
+    if first >= k or k < 12 or k + 12 >= len(obs["frame"]):
+        return False
+    if (
+        obs["onset"][k - 4 : k + 5, j].max() >= 0.55
+        or obs["frame"][first : k + 5, j].min() < 0.65
+        or obs["offset"][first : k + 5, j].max() >= 0.35
+        or phase_attack(obs["stereo"], k, pitch)
+        or rising_partials(obs["waveform"], k, pitch, set())
+    ):
+        return False
+    # Even a muted brush can have a brief bright pick transient.
+    clip = obs["stereo"][(k - 8) * 160 : (k + 5) * 160]
+    if len(clip) != 13 * 160:
+        return False
+    blocks = clip.reshape(13, 160, 2)
+    for x in (blocks, np.diff(blocks, axis=1)):
+        level = np.linalg.norm(x, axis=(1, 2))
+        if level[5:].max() >= 1.35 * np.median(level[:5]):
+            return False
+    return True
+
+
 def paired_stroke(obs, k, main, supported, left, right, concurrent):
     """A short brush across two strings can leave the rest ringing."""
     if "stereo" not in obs or main not in left & right:
@@ -25,12 +131,12 @@ def paired_stroke(obs, k, main, supported, left, right, concurrent):
 
     candidates = []
     for p, (h, peak) in supported.items():
-        if abs(k - h) > 2 or peak < 0.5 or p % 12 == main % 12:
+        if abs(k - h) > 2 or p % 12 == main % 12:
             continue
         col = obs["onset"][:, p - 21]
         if peak - max(col[h - 4], col[h + 4]) < 0.15:
             continue
-        if concurrent and not (
+        if (concurrent or peak < 0.5) and not (
             phase_attack(obs["stereo"], h, p)
             or rising_partials(obs["waveform"], h, p, concurrent | {main})
         ):
@@ -87,6 +193,7 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
     """Check isolated strings inside a strummed phrase against both neighbors."""
     onset, frame = obs["onset"], obs["frame"]
     result = []
+    ringing_by_hand = []
     for role, hand in enumerate(hands):
         rows = [
             (t, {p for _, p, _ in group})
@@ -95,6 +202,7 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
         other = [(a, p) for a, p, _ in hands[1 - role]]
         other.extend((a, p) for a, _, p, _ in extra)
         additions = []
+        ringing = set()
         for i in range(1, len(rows) - 1):
             t, keys = rows[i]
             if len(keys) != 1:
@@ -112,7 +220,7 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
             # At a chord change a fretted note can move while other strings
             # are struck again. Never propose the moving voice itself.
             transition = not keys <= common
-            if not keys <= (left | right) or not common - keys:
+            if not keys <= (left | right):
                 continue
             concurrent = {p for a, p in other if abs(t - a) < 0.075}
             if concurrent and (keys & concurrent or "stereo" not in obs):
@@ -123,18 +231,60 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
             # The neighboring grips only nominate strings. Each needs a
             # new local onset peak and pitch support after the pick.
             supported = {}
+            together = {}
             for p in sorted(common - keys - concurrent):
                 col = onset[:, p - 21]
                 h = k - 4 + int(col[k - 4 : k + 5].argmax())
                 peak = col[h]
-                if peak < 0.4 or peak < col[h - 4 : h + 5].max():
+                if peak < 0.3 or peak < col[h - 4 : h + 5].max():
                     continue
                 if frame[h : h + 6, p - 21].mean() < 0.55:
                     continue
                 if peak < max(col[h - 4], col[h + 4]) + 0.08:
                     continue
-                supported[p] = (h, peak)
+                if peak >= 0.4:
+                    supported[p] = (h, peak)
+                if abs(h - k) <= 2 and peak - max(col[h - 4], col[h + 4]) >= 0.15:
+                    together[p] = (h, peak)
+            # A compressed brush can produce several individually weak
+            # peaks. Only restore a connected sweep in the unchanged grip.
+            if (
+                len(together) >= 2
+                and not transition
+                and not concurrent
+                and "stereo" in obs
+                and supported.keys() <= together.keys()
+            ):
+                from direct_guitar import phase_attack
+
+                main = next(iter(keys))
+                sweep = keys | together.keys()
+                if (
+                    len({p % 12 for p in sweep}) >= 2
+                    and adjacent_strings(sweep, left, tuning)
+                    and adjacent_strings(sweep, right, tuning)
+                    and phase_attack(obs["stereo"], k, main)
+                    and any(
+                        phase_attack(obs["stereo"], h, p)
+                        or rising_partials(obs["waveform"], h, p, sweep - {p})
+                        for p, (h, _) in together.items()
+                    )
+                ):
+                    additions.extend(
+                        (t, p, 0.3 + 0.55 * float(peak))
+                        for p, (_, peak) in together.items()
+                    )
+                    continue
             grip = tuple(sorted(keys | supported.keys()))
+            if (
+                not supported
+                and not transition
+                and "stereo" in obs
+                and "offset" in obs
+                and "waveform" in obs
+                and held_string(obs, u, t, next(iter(keys)))
+            ):
+                ringing.add(t)
             if not supported or len({p % 12 for p in grip}) < 2:
                 continue
             # A brush should be possible across adjacent strings, without
@@ -219,6 +369,7 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
                 (t, p, 0.3 + 0.55 * float(peak)) for p, (_, peak) in supported.items()
             )
         result.append(additions)
+        ringing_by_hand.append(ringing)
     # Do not assign a newly inferred string to both hands. If both
     # proposed it, leave the two original attacks intact.
     conflicts = [set(), set()]
@@ -239,7 +390,10 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
                 conflicts[0].add(a)
                 conflicts[1].add(b)
     return [
-        sorted(hand + [n for n in result[role] if n[0] not in conflicts[role]])
+        sorted(
+            [n for n in hand if n[0] not in ringing_by_hand[role]]
+            + [n for n in result[role] if n[0] not in conflicts[role]]
+        )
         for role, hand in enumerate(hands)
     ]
 

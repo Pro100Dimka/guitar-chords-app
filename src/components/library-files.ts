@@ -1,6 +1,7 @@
 import { Alert } from "react-native";
 import { t } from "../locales";
 import { performanceAudio } from "./performance-audio";
+import { stableTakeRevision } from "./guitar-take";
 import { fitsSongRow, songFieldLimits } from "@/@interfaces";
 import { transposeSong } from "../screens/song/chords";
 import { sourceArrangement } from "../screens/song/rhythms";
@@ -875,19 +876,42 @@ export function requestSongDeletion(
     return;
   }
   const remove = async (
-    takes: Awaited<ReturnType<typeof performanceAudio.list>>
+    takes: Awaited<ReturnType<typeof performanceAudio.list>>,
+    revision: number
   ) => {
     try {
       if (takes.some((take) => take.processing))
         throw new Error("RecordingBusy");
       // WebSQL runs the transaction body asynchronously, outside this catch.
       const names = takes.map((take) => recordingFileName(take.path, songId));
+      if (takes.length) {
+        // A take can finish saving while the second confirmation is open.
+        const confirmed = new Map(takes.map((take, i) => [names[i], take]));
+        const current = await performanceAudio.list(songId);
+        if (
+          current.length !== takes.length ||
+          current.some((take) => {
+            const before = confirmed.get(recordingFileName(take.path, songId));
+            return (
+              !before ||
+              take.processing ||
+              before.bytes !== take.bytes ||
+              before.date !== take.date
+            );
+          })
+        )
+          throw new Error("RecordingListChanged");
+      }
       performanceAudio.stopPlayback();
       const resumeSaving = suspendPreferenceSaving();
       try {
         await new Promise<void>((resolve, reject) =>
           db.transaction(
             (tx) => {
+              if (stableTakeRevision(songId) !== revision) {
+                reject(new Error("RecordingListChanged"));
+                return;
+              }
               if (names.length)
                 tx.executeSql(
                   "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
@@ -930,9 +954,11 @@ export function requestSongDeletion(
         void (async () => {
           try {
             await performanceAudio.stop();
+            const revision = stableTakeRevision(songId);
+            if (revision === undefined) throw new Error("RecordingBusy");
             const takes = await performanceAudio.list(songId);
             if (!takes.length) {
-              await remove([]);
+              await remove([], revision);
               return;
             }
             Alert.alert(t("MyRecordings"), t("DeleteSongRecordings"), [
@@ -941,7 +967,7 @@ export function requestSongDeletion(
               {
                 text: t("DeleteSongAndRecordings"),
                 style: "destructive",
-                onPress: () => void remove(takes)
+                onPress: () => void remove(takes, revision)
               }
             ]);
           } catch {

@@ -401,6 +401,59 @@ test.each([false, true])("standalone sound tempo changes (timewise %s)", timewis
   expect(tab.notes.map(note => note.tick)).toEqual([0, 96]);
 });
 
+test.each([false, true])("metronome and chord survive either direction-type order (timewise %s)", timewise => {
+  const chord = "<direction-type><words>Am</words></direction-type>";
+  const tempo = "<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>112</per-minute></metronome></direction-type>";
+  const tab = tempoScore(
+    `<direction>${chord}${tempo}</direction>`,
+    `<direction>${tempo}${chord}</direction>`,
+    timewise
+  );
+  expect({ tempo: tab.tempo, chords: tab.chords }).toEqual({
+    tempo: 112,
+    chords: [{ tick: 0, name: "Am" }, { tick: 96, name: "Am" }]
+  });
+  expect(tab.grid).toBeUndefined();
+});
+
+test("a text instruction leaves the chord and explicit playback tempo intact", () => {
+  const direction = `<direction>
+    <direction-type><words>Moderato</words></direction-type>
+    <direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>112</per-minute></metronome></direction-type>
+    <direction-type><words>Dm</words></direction-type>
+    <offset>1</offset><sound tempo="108"/>
+  </direction>`;
+  const tab = tempoScore(direction, "");
+  expect(tab.tempo).toBe(108);
+  expect(tab.chords).toEqual([{ tick: 24, name: "Dm" }]);
+});
+
+function metronomeMark(unit: string, dots: number, bpm: number) {
+  return `<direction><direction-type><metronome><beat-unit>${unit}</beat-unit>${"<beat-unit-dot/>".repeat(dots)}<per-minute>${bpm}</per-minute></metronome></direction-type></direction>`;
+}
+
+test.each([
+  ["quarter", 0, 120, 120],
+  ["eighth", 1, 160, 120],
+  ["quarter", 2, 60, 105],
+  ["half", 3, 40, 150],
+  ["32nd", 0, 320, 40],
+  ["64th", 1, 640, 60],
+  ["breve", 0, 15, 120],
+  ["unknown", 0, 120, TAB_DEFAULT_TEMPO]
+] as const)("metronome %s with %i dots at %i yields %i quarter notes per minute", (unit, dots, bpm, expected) => {
+  const tab = tempoScore(metronomeMark(unit, dots, bpm), "");
+  expect(tab.tempo).toBe(expected);
+  expect(tab.grid).toBeUndefined();
+});
+
+test("a change of metronome unit preserves score positions and adjusts playback seconds", () => {
+  const tab = tempoScore(metronomeMark("quarter", 0, 120), metronomeMark("eighth", 2, 80), true);
+  expect(tab.notes.map(note => note.tick)).toEqual([0, 96]);
+  expect(tab.grid?.[0].beats.at(-1)).toBe(2);
+  expect(tab.grid?.[1].beats.at(-1)).toBeCloseTo(2 + 240 / 70);
+});
+
 test("repeating a constant tempo preserves cut time without requiring a timing grid", () => {
   const cut = "<attributes><time><beats>2</beats><beat-type>2</beat-type></time></attributes>";
   const mark = '<sound tempo="112.5"/>';

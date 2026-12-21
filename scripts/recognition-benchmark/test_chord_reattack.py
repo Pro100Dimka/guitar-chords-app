@@ -7,11 +7,96 @@ from chord_reattack import (
     complete_brushes,
     restore_strings,
     rising_partials,
+    sustained_decay,
 )
 from direct_guitar import STANDARD
 
 
 class TestChordReattack(unittest.TestCase):
+    def test_weak_sweep_needs_adjacent_strings_and_independent_attack(self):
+        hand = [
+            (t, p, 0.7)
+            for t in (0.2, 0.4, 0.6, 0.8)
+            for p in ((57,) if t == 0.6 else (52, 57, 60))
+        ]
+        self.on.fill(0)
+        self.on[59, 52 - 21] = 0.36
+        self.on[61, 60 - 21] = 0.33
+        obs = dict(self.obs, frame=np.ones_like(self.on), stereo=np.zeros((16000, 2)))
+        with patch("direct_guitar.phase_attack", side_effect=lambda _, k, p: p == 57):
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+        with patch("direct_guitar.phase_attack", return_value=True):
+            for role in (0, 1):
+                hands = [[], []]
+                hands[role] = hand
+                out = complete_brushes(hands, obs, STANDARD)
+                self.assertEqual([p for t, p, _ in out[role] if t == 0.6], [52, 57, 60])
+                hands[1 - role] = [(0.6, 72, 0.8)]
+                self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
+            self.on[61, 60 - 21] = 0
+            self.on[64, 60 - 21] = 0.33
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+
+    def test_isolated_retrigger_requires_a_break_in_the_sustain(self):
+        chord = (45, 52, 57)
+        hand = [
+            (t, p, 0.7)
+            for t in (0.2, 0.4, 0.6, 0.8)
+            for p in ((52,) if t == 0.6 else chord)
+        ]
+        wave = np.sin(np.arange(16000) * 2 * np.pi * 165 / 16000)
+        obs = {
+            "frame": np.ones((100, 88)),
+            "onset": np.zeros((100, 88)),
+            "offset": np.zeros((100, 88)),
+            "waveform": wave,
+            "stereo": np.column_stack([wave, wave]),
+        }
+        obs["onset"][60, 31] = 0.45
+        for role in (0, 1):
+            hands = [[], []]
+            hands[role] = hand
+            kept = complete_brushes(hands, obs, STANDARD)
+            self.assertEqual(kept[role], [n for n in hand if n[0] != 0.6])
+            for key, value in (("offset", 0.9), ("frame", 0.1), ("onset", 0.9)):
+                changed = obs[key].copy()
+                changed[60, 31] = value
+                self.assertEqual(
+                    complete_brushes(hands, {**obs, key: changed}, STANDARD), hands
+                )
+            brush = obs["stereo"].copy()
+            brush[9600:9760] *= 3
+            self.assertEqual(
+                complete_brushes(hands, dict(obs, stereo=brush), STANDARD), hands
+            )
+
+    def test_held_chord_decay_preserves_real_picks(self):
+        t = np.arange(48000) / 16000
+        x = np.exp(-0.55 * t) * sum(np.sin(2 * np.pi * f * t) for f in (110, 165, 220))
+        keys = [45, 52, 57]
+        first = [(0.15, p, 0.8) for p in keys]
+        echo = (0.8, 52, 0.5)
+        strike = (1.6, 52, 0.7)
+        notes = first + [echo, strike]
+        frame = np.zeros((300, 88))
+        frame[:, np.array(keys) - 21] = 0.9
+        onset = np.zeros_like(frame)
+        onset[160, 52 - 21] = 0.85
+        for gain in (1, 0.01):
+            obs = {
+                "frame": frame,
+                "onset": onset,
+                "stereo": np.column_stack([x, x]) * gain,
+            }
+            self.assertEqual(sustained_decay([notes], obs), [first + [strike]])
+            second = [(1.1, p, 0.7) for p in (64, 67, 71)]
+            self.assertEqual(sustained_decay([notes, second], obs), [notes, second])
+            frame[110:135, 69 - 21] = 0.9
+            self.assertEqual(sustained_decay([notes], obs), [notes])
+            frame[:, 69 - 21] = 0
+            obs["stereo"][12600:13400] *= 3
+            self.assertEqual(sustained_decay([notes], obs), [notes])
+
     def test_partial_stroke_keeps_ringing_strings_and_protects_other_hand(self):
         hand = [
             (t, p, 0.7)

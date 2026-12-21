@@ -44,6 +44,34 @@ const text = (node: Element | undefined) =>
   node ? DomUtils.textContent(node).trim() : "";
 const number = (node: Element | undefined) =>
   node ? Number(text(node) || NaN) : NaN;
+const tupletUnits: Record<string, number> = {
+  whole: 1,
+  half: 2,
+  quarter: 4,
+  eighth: 8,
+  "16th": 16,
+  "32nd": 32,
+  "64th": 64
+};
+const beatUnits: Record<string, number> = {
+  ...tupletUnits,
+  maxima: 1 / 8,
+  long: 1 / 4,
+  breve: 1 / 2,
+  "128th": 128,
+  "256th": 256,
+  "512th": 512,
+  "1024th": 1024
+};
+
+function metronomeTempo(marking: Element | undefined) {
+  if (!marking) return NaN;
+  const unit = beatUnits[text(child(marking, "beat-unit"))];
+  const dots = children(marking, "beat-unit-dot").length;
+  // Each successive dot adds half the duration of the preceding addition.
+  return number(child(marking, "per-minute")) * (4 / unit) * (2 - 2 ** -dots);
+}
+
 const inRange = (value: number, min: number, max: number) =>
   Number.isInteger(value) && value >= min && value <= max;
 const steps: Record<string, number> = {
@@ -248,20 +276,13 @@ function readPart(
         case "direction":
         case "harmony": {
           const sound = name(node) === "sound" ? node : child(node, "sound");
-          const direction = child(node, "direction-type");
-          const marking = child(direction, "metronome");
-          const unit: Record<string, number> = {
-            whole: 4,
-            half: 2,
-            quarter: 1,
-            eighth: 0.5,
-            "16th": 0.25
-          };
-          const tempo =
-            Number(sound?.attribs.tempo) ||
-            number(child(marking, "per-minute")) *
-              (unit[text(child(marking, "beat-unit"))] ?? 1) *
-              (child(marking, "beat-unit-dot") ? 1.5 : 1);
+          const directions = children(node, "direction-type").flatMap((entry) =>
+            children(entry)
+          );
+          const marking = directions.find(
+            (entry) => name(entry) === "metronome"
+          );
+          const tempo = Number(sound?.attribs.tempo) || metronomeTempo(marking);
           const offset = child(node, "offset");
           const position = (value?: Element) =>
             roundTabTick(
@@ -277,18 +298,18 @@ function readPart(
             tempos.set(Math.max(0, position(playback)), tempo);
           }
           const at = position(offset);
-          const symbol =
+          const symbols =
             name(node) === "harmony"
-              ? harmonyName(node)
-              : text(child(direction, "words"));
-          if (
-            /^[A-G][#♯b♭]?(?:m|maj|min|dim|aug|sus|add|\d|[+#♯b♭()])*(?:\/[A-G][#♯b♭]?)?$/i.test(
-              symbol
-            ) &&
-            symbol.length <= 40 &&
-            at >= 0
-          )
-            chords.set(at, symbol);
+              ? [harmonyName(node)]
+              : directions.filter((entry) => name(entry) === "words").map(text);
+          const chord = symbols.find(
+            (symbol) =>
+              symbol.length <= 40 &&
+              /^[A-G][#♯b♭]?(?:m|maj|min|dim|aug|sus|add|\d|[+#♯b♭()])*(?:\/[A-G][#♯b♭]?)?$/i.test(
+                symbol
+              )
+          );
+          if (chord && at >= 0) chords.set(at, chord);
           break;
         }
         case "barline": {
@@ -418,17 +439,8 @@ function readPart(
     const modification = child(element, "time-modification");
     const actual = number(child(modification, "actual-notes"));
     const normal = number(child(modification, "normal-notes"));
-    const unit: Record<string, number> = {
-      whole: 1,
-      half: 2,
-      quarter: 4,
-      eighth: 8,
-      "16th": 16,
-      "32nd": 32,
-      "64th": 64
-    };
     const denominator =
-      unit[
+      tupletUnits[
         text(child(modification, "normal-type")) || text(child(element, "type"))
       ];
     notes.push({
@@ -650,11 +662,9 @@ export function importMusicXml(xml: string, fileName: string) {
   const { numerator: beatsPerBar, denominator: beatUnit } = originalMeasures[0];
   // The editor stores partial measures in whole beats. Right-align a shorter
   // pickup and pad the end of a short final bar without rounding its notes.
-  const paddedLength = ({ length, numerator, denominator }: Measure) => {
+  const paddedLength = ({ length, denominator }: Measure) => {
     const unit = 96 / denominator;
-    return denominator === 2
-      ? numerator * unit
-      : Math.ceil(length / unit) * unit;
+    return Math.ceil(length / unit) * unit;
   };
   const lead = paddedLength(originalMeasures[0]) - originalMeasures[0].length;
   const measures = originalMeasures.map((measure, index) => ({
@@ -721,7 +731,8 @@ export function importMusicXml(xml: string, fileName: string) {
               : {})
           };
         }),
-        TAB_MAX_BARS
+        TAB_MAX_BARS,
+        "tablature"
       )
     : undefined;
   if (timed && !grid) return invalid();

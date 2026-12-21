@@ -10,6 +10,7 @@ const root = __dirname;
 const alerts=[];
 let deletionResult;
 const recordingFiles = new Map();
+let publishWave;
 const exportFiles = new Map();
 const exportedBackups = [];
 const audio = { stop:async()=>{},stopPlayback(){},list:async(id)=>[...recordingFiles.values()].filter(take=>take.path.includes(`song-${id}-`)),remove:async(path)=>recordingFiles.delete(path) };
@@ -58,8 +59,10 @@ function load(relative) {
     module, exports: module.exports, console,
     setTimeout, clearTimeout,
     require: (name) => {
-      if (name === "react-native-file-access") return {Dirs:{CacheDir:process.env.TEMP || process.env.RUNNER_TEMP || "/tmp"},FileSystem:{
-        async writeFile(file,text){exportFiles.set(file,text);exportedBackups.push(text);},
+      if (name === "react-native-file-access") return {Dirs:{DocumentDir:"/private",CacheDir:process.env.TEMP || process.env.RUNNER_TEMP || "/tmp"},FileSystem:{
+        async exists(file){return file === "/private/performances" || exportFiles.has(file) || recordingFiles.has(file);},
+        async writeFile(file,text,encoding){exportFiles.set(file,text);if(encoding !== "base64") exportedBackups.push(text);},
+        async mv(source,target){await publishWave();recordingFiles.set(target,{path:target,date:1,bytes:exportFiles.get(source).length});exportFiles.delete(source);},
         async stat(file){return {size:Buffer.byteLength(exportFiles.get(file))};},
         async unlink(file){exportFiles.delete(file);}
       }};
@@ -237,10 +240,81 @@ async function main() {
   assert.equal(plainCommitted,0,"Song metadata is removed before UI reports success, even without recordings");
   assert.equal((await read({tableName:"songs",filters:"id = ?",parameters:[plainSong.insertId]})).length,0);
 
+  const {saveGuitarTake} = load("src/components/guitar-take.ts");
+  const {playRecordingsSong} = load("src/components/play-recordings.ts");
+  const playId = await playRecordingsSong("Play takes");
+  let publish, writing;
+  const ready = new Promise(resolve => { writing = resolve; });
+  publishWave = () => new Promise(resolve => { publish = resolve; writing(); });
+  const saving = saveGuitarTake(playId, "UklGRg==");
+  await ready;
+  assert.equal((await audio.list(playId)).length, 0);
+  const confirmDeletion = id => new Promise(resolve => {
+    deletionResult = resolve;
+    library.requestSongDeletion(id, () => {deletionResult=undefined;resolve(true);}, () => {});
+  });
+  const other = await create({tableName:"songs",data:{title:"Independent",content:"C"}});
+  assert.equal(await confirmDeletion(other.insertId), true, "Other songs remain independent");
+  const removedDuringWrite = await confirmDeletion(playId);
+  publish();
+  await saving;
+  assert.equal((await audio.list(playId)).length, 1);
+  assert.equal(removedDuringWrite, false, "An unpublished WAV still needs its library song");
+  assert.equal(await playRecordingsSong("Play takes"), playId);
+  assert.equal(await confirmDeletion(playId), true);
+  await library.finishPendingRecordingDeletions();
+  assert.equal(recordingFiles.size, 0);
+
+  const nativeList = audio.list;
+  const nextPlayId = await playRecordingsSong("Play takes");
+  publishWave = async () => {};
+  try {
+    audio.list = async id => {
+      const snapshot = await nativeList(id);
+      audio.list = nativeList;
+      await saveGuitarTake(id, "UklGRg==");
+      return snapshot;
+    };
+    assert.equal(await confirmDeletion(nextPlayId), false, "A WAV published during the list read invalidates the empty snapshot");
+    assert.equal(await playRecordingsSong("Play takes"), nextPlayId);
+    assert.equal((await nativeList(nextPlayId)).length, 1);
+  } finally {
+    audio.list = nativeList;
+  }
+  assert.equal(await confirmDeletion(nextPlayId), true);
+  await library.finishPendingRecordingDeletions();
+  assert.equal(recordingFiles.size, 0);
+
+  const failedPlayId = await playRecordingsSong("Play takes");
+  publishWave = async () => { throw new Error("move failed"); };
+  await assert.rejects(saveGuitarTake(failedPlayId, "UklGRg=="), /move failed/);
+  assert.equal(exportFiles.size, 0, "Failed WAV publication cleans the partial file");
+  assert.equal(await confirmDeletion(failedPlayId), true, "A failed save must release the song");
+
   const takeSong=await create({tableName:"songs",data:{title:"Recorded",content:"Am\nWords"}});
   const takePath=`/private/performances/song-${takeSong.insertId}-1.m4a`;
   recordingFiles.set(takePath,{path:takePath,date:1,bytes:100});
-  const nativeList = audio.list;
+  const newPath = `/private/performances/song-${takeSong.insertId}-2.wav`;
+  try {
+    audio.list = async id => {
+      const snapshot = await nativeList(id);
+      // A Play export finishes after the initial list, before confirmation.
+      recordingFiles.set(newPath, {path:newPath,date:2,bytes:120});
+      return snapshot;
+    };
+    const removed = await new Promise(resolve => {
+      deletionResult = resolve;
+      library.requestSongDeletion(takeSong.insertId, () => resolve(true), () => {});
+    });
+    assert.equal(removed, false, "A stale confirmation must not orphan a new recording");
+    assert.equal((await read({tableName:"songs",filters:"id = ?",parameters:[takeSong.insertId]})).length, 1);
+    assert.equal(recordingFiles.has(takePath) && recordingFiles.has(newPath), true);
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'recording-delete:%'").get().n, 0);
+  } finally {
+    audio.list = nativeList;
+    deletionResult = undefined;
+    recordingFiles.delete(newPath);
+  }
   try {
     audio.list=async id=>[...(await nativeList(id)),{path:`song-${id+1}-1.wav`,bytes:120,date:1}];
     const invalidDelete=await new Promise(resolve=>{

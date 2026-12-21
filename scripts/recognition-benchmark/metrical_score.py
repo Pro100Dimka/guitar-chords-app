@@ -5,6 +5,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from functools import lru_cache, partial
 from itertools import groupby
+from math import gcd
 
 import numpy as np
 from fretboard import hand
@@ -69,20 +70,23 @@ def playback_grid(axis, width):
     return np.asarray(played), tempos
 
 
+DIVISIONS = (
+    (2, 0),
+    (4, 0.004),
+    (3, 0.005),
+    (8, 0.012),
+    (6, 0.014),
+    (12, 0.025),
+    (16, 0.028),
+)
+
+
 def subdivision(points, seconds=0.4):
     """Choose the simplest pulse subdivision explaining the actual attacks."""
     if not points:
         return 2, []
     best = None
-    for count, penalty in (
-        (2, 0),
-        (4, 0.004),
-        (3, 0.005),
-        (8, 0.012),
-        (6, 0.014),
-        (12, 0.025),
-        (16, 0.028),
-    ):
+    for count, penalty in DIVISIONS:
         if len(points) > count:
             continue
         # Strict ordering prevents a second attack becoming a chord.
@@ -108,22 +112,103 @@ def attack_beats(pulse, axis):
     return np.minimum(np.floor(pulse + 0.09).astype(int), len(axis) - 2)
 
 
-def quantize(axis, notes):
-    by_time = defaultdict(list)
-    for n in notes:
-        by_time[n[0]].append(n)
-    starts = sorted(by_time)
+def joint_subdivision(left, right, shared, seconds):
+    """Place shared attacks on common ticks, allowing independent subdivisions."""
+    voices = (left, right)
+    scale = min(1, (0.4 / seconds) ** 2)
+
+    @lru_cache(None)
+    def fit(voice, count, start, stop, lower, upper):
+        # Cheapest strictly ordered placement in a gap between shared attacks.
+        if start == stop:
+            return 0, ()
+        point = voices[voice][start]
+        return min(
+            (
+                (error + (slot / count - point) ** 2, (slot, *tail))
+                for slot in range(lower, upper - (stop - start) + 1)
+                for error, tail in [fit(voice, count, start + 1, stop, slot + 1, upper)]
+            ),
+            default=(float("inf"), ()),
+        )
+
+    best = None
+    for a, pa in DIVISIONS:
+        for b, pb in DIVISIONS:
+            common = gcd(a, b)
+            penalty = (pa + pb) * scale
+            if (
+                a < len(left)
+                or b < len(right)
+                or common < len(shared)
+                or (best and penalty >= best[0])
+            ):
+                continue
+            states = {(-1, -1): (penalty, (), ())}
+            i = j = 0
+            for m, n in [*shared, (len(left), len(right))]:
+                end = m == len(left)
+                point = 1.0 if end else left[m]
+                following = {}
+                for slot in [common] if end else range(common):
+                    x, y = slot * a // common, slot * b // common
+                    for (u, v), (cost, xs, ys) in states.items():
+                        if x - u <= m - i or y - v <= n - j:
+                            continue
+                        dx, first = fit(0, a, i, m, u + 1, x)
+                        dy, second = fit(1, b, j, n, v + 1, y)
+                        total = cost + dx + dy + 2 * (slot / common - point) ** 2
+                        if (x, y) not in following or total < following[x, y][0]:
+                            following[x, y] = total, (*xs, *first, x), (*ys, *second, y)
+                states = following
+                i, j = m + 1, n + 1
+            if states:
+                cost, xs, ys = states[a, b]
+                if best is None or cost < best[0]:
+                    best = cost, (a, xs[:-1]), (b, ys[:-1])
+    return best[1:] if best else None
+
+
+def attack_plan(axis, notes):
+    starts = sorted({n[0] for n in notes})
     pulse = np.interp(starts, axis, np.arange(len(axis)))
     blocks = defaultdict(list)
     for i, beat in enumerate(attack_beats(pulse, axis)):
         beat = int(beat)
         blocks[beat].append(i)
+    plan = {}
+    for beat, ids in blocks.items():
+        points = [float(pulse[j] - beat) for j in ids]
+        plan[beat] = (
+            [starts[j] for j in ids],
+            points,
+            subdivision(points, axis[beat + 1] - axis[beat]),
+        )
+    return plan
+
+
+def align_attacks(axis, left, right):
+    for beat in left.keys() & right.keys():
+        tx, x, (a, xs) = left[beat]
+        ty, y, (b, ys) = right[beat]
+        shared = [(i, ty.index(t)) for i, t in enumerate(tx) if t in ty]
+        if not any(xs[i] * b != ys[j] * a for i, j in shared):
+            continue
+        joint = joint_subdivision(x, y, shared, axis[beat + 1] - axis[beat])
+        if joint:
+            left[beat], right[beat] = (tx, x, joint[0]), (ty, y, joint[1])
+
+
+def quantize(axis, notes, plan=None):
+    by_time = defaultdict(list)
+    for n in notes:
+        by_time[n[0]].append(n)
+    starts = sorted(by_time)
     steps = {}
     attacks = []
-    for beat, ids in blocks.items():
-        count, slots = subdivision(
-            [pulse[j] - beat for j in ids], axis[beat + 1] - axis[beat]
-        )
+    if plan is None:
+        plan = attack_plan(axis, notes)
+    for beat, (_, _, (count, slots)) in plan.items():
         steps[beat] = PPQ // count
         attacks.extend(beat * PPQ + s * steps[beat] for s in slots)
     # Endpoints share an ordered grid with attacks. Held strings cannot be
@@ -330,6 +415,7 @@ def build_score(
     protected=(),
     origin=None,
     chord_names=None,
+    band=None,
 ):
     axis, bars = timeline(ctx, duration, origin)
     axis, tempos = playback_grid(axis, ctx.count)
@@ -337,6 +423,13 @@ def build_score(
     tag(root, "movement-title", title)
     listing = tag(root, "part-list")
     fifths = ((ctx.key % 12 + (3 if ctx.key >= 12 else 0)) * 7 + 5) % 12 - 5
+    plans = [attack_plan(axis, notes) for _, notes in written]
+    if len(plans) == 2:
+        align_attacks(axis, *plans)
+    if band is not None:
+        from direct_band import sync_notation
+
+        sync_notation(axis, plans, band[1], band[2])
     for i, (setup, notes) in enumerate(written, 1):
         ident = f"P{i}"
         p = tag(listing, "score-part", id=ident)
@@ -347,7 +440,7 @@ def build_score(
         )
         guitar_sound(p, ident + "-I1", i)
         part = tag(root, "part", id=ident)
-        events, steps = quantize(axis, notes)
+        events, steps = quantize(axis, notes, plans[i - 1])
         tempo = None
         for j, bar in enumerate(bars):
             measure = tag(part, "measure", number=str(j + 1))

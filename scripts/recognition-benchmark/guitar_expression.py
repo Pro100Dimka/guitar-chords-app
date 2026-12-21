@@ -73,7 +73,7 @@ def contour(x, pitch):
     return 12 * np.log2((k + delta) / mid)
 
 
-def analyse(setup, notes, layers, *, performance=None):
+def analyse(setup, notes, layers, *, performance=None, filtered=None):
     groups = [(t, list(rows)) for t, rows in groupby(sorted(notes), key=lambda n: n[0])]
     sources = setup["sources"]
     pm = set()
@@ -180,6 +180,23 @@ def analyse(setup, notes, layers, *, performance=None):
                     maybe.append("Upstroke")
             continue
         pitch, _, string, fret = rows[0][2:]
+        if filtered and (t, pitch) in filtered:
+            curve = filtered[t, pitch][: max(0, round((end - t - 0.04) / 0.015))]
+            if performance is not None and len(curve) >= 2:
+                performance[t, pitch].update(filtered=True, curve=curve)
+            # Write a rising semitone only if sustained at the destination.
+            # Smaller inflections and releases stay in the audio contour.
+            if (
+                fret > 0
+                and len(curve) >= 10
+                and abs(curve[0]) < 0.3
+                and 0.75 <= np.median(curve[-3:]) <= 1.25
+                and np.min(np.diff(curve)) >= -0.15
+                and np.max(np.diff(curve)) < 0.45
+                and not {"Dead", "PM", "Staccato"}.intersection(mark)
+            ):
+                mark.append("Bend")
+            continue
         if "Dead" in mark:
             continue
         if pitch >= 52 and flat < 0.12 and end - t > 0.22:
@@ -296,6 +313,10 @@ def annotate(root, dest, out, layers, *, analyses=None):
                 )
                 for note in g:
                     tech = note.find("notations/technical")
+                    if "Bend" in marks:
+                        ET.SubElement(
+                            ET.SubElement(tech, "bend"), "bend-alter"
+                        ).text = "1"
                     if "Dead" in marks:
                         ET.SubElement(tech, "stopped")
                         head = ET.Element("notehead")
