@@ -6,6 +6,131 @@ import numpy as np
 from playing_position import placements
 
 
+def rhythm_path(parts, ticks, wave, protected=()):
+    """Decode both hands jointly using beat patterns observed in this take."""
+    from collections import Counter, defaultdict
+
+    from lead_mask import role_ratios
+
+    if len(parts) != 2 or not all(parts) or len(ticks) < 3:
+        return parts
+    events = sorted((n[0], r, n) for r, hand in enumerate(parts) for n in hand)
+    groups = [list(g) for _, g in itertools.groupby(events, key=lambda e: e[0])]
+    times = np.array([g[0][0] for g in groups])
+    pulse = np.median(np.diff(ticks))
+    if pulse <= 0:
+        return parts
+    # Twelve bins distinguish straight and triplet subdivisions. Quantization
+    # is only for comparison. Playback retains the actual time and duration.
+    clock = np.interp(times, ticks, np.arange(len(ticks)))
+    clock += (np.minimum(times - ticks[0], 0) + np.maximum(times - ticks[-1], 0)) / pulse
+    slots = np.rint(clock * 12).astype(int)
+    beats = defaultdict(list)
+    pitches = []
+    original = []
+    guard = {(n[0], n[2]) for n in protected}
+    for i, group in enumerate(groups):
+        beats[slots[i] // 12].append(i)
+        pitches.append(frozenset(n[2] for _, _, n in group))
+        original.append(frozenset(n[2] for _, r, n in group if r))
+
+    # Each entry describes how often this subdivision carries a chord,
+    # melody or both for a given pattern of attacks across the beat.
+    dictionary = defaultdict(Counter)
+    patterns = {}
+    occurrences = defaultdict(list)
+    for indices in beats.values():
+        pattern = tuple(sorted({slots[i] % 12 for i in indices}))
+        for i in indices:
+            key = pattern, slots[i] % 12, min(3, len(pitches[i]))
+            patterns[i] = key
+            dictionary[key][bool(original[i])] += 1
+            for p in pitches[i]:
+                occurrences[p].append(i)
+    # Compare pitch and rhythm on both sides, allowing different endings.
+    fingerprints = [
+        {(slots[j] - slot, q) for j in range(
+            slots.searchsorted(slot - 12), slots.searchsorted(slot + 13)
+        ) for q in pitches[j]} for slot in slots
+    ]
+    tuning = (min(40, min(n[2] for _, _, n in events)), 45, 50, 55, 59, 64)
+
+    def transition(last, lead, i):
+        if times[i] - times[i - 1] > pulse:
+            return 0.
+        if bool(last) != bool(lead):
+            return -.35
+        if last and lead:
+            return -.08 * min(8, abs(max(last) - max(lead)))
+        return 0.
+
+    scores = {}
+    links = []
+    for i, group in enumerate(groups):
+        keys, seed = pitches[i], original[i]
+        t = times[i]
+        choices = {seed: 0.}
+        if len(keys) == len(group) and len(seed) <= 1 and not any(
+                (t, p) in guard for p in keys):
+            votes = {}
+            for p in sorted(keys):
+                here = fingerprints[i]
+                if len(here) < 4 or (seed and p not in seed):
+                    continue
+                agreement = 0
+                for j in occurrences[p]:
+                    if abs(slots[j] - slots[i]) <= 24:
+                        continue
+                    other = fingerprints[j]
+                    if len(here & other) >= .65 * len(here | other):
+                        agreement += 1 if (p in original[j]) != (p in seed) else -1
+                if agreement > 0:
+                    votes[p] = agreement
+            if votes:
+                k = round(t * 16000)
+                clip = wave[k:k + 1920]
+                if len(clip) < 960 or not np.any(clip):
+                    votes.clear()
+                else:
+                    ratios = dict(zip(keys, role_ratios(clip, list(keys)), strict=True))
+            for p, agreement in votes.items():
+                alternative = seed ^ {p}
+                base = tuple(sorted(keys - alternative))
+                if base and not placements(base, tuning, 0):
+                    continue
+                if alternative:
+                    end = next(n[1] for _, _, n in group if n[2] == p)
+                    if any(n[0] < end - .05 and n[1] > t + .05 for n in parts[1]):
+                        continue
+                # Leave this event out of the rhythm prior. Require local
+                # acoustic support even for a unanimous recurring phrase.
+                sign = 1 if alternative else -1
+                support = sign * (2 * ratios[p] - 1)
+                if support < -.5:
+                    continue
+                counts = dictionary[patterns[i]]
+                prior = np.log((counts[bool(alternative)] + 1) / counts[bool(seed)])
+                choices[alternative] = (.6 * np.log1p(agreement) + support
+                                        + .35 * np.clip(prior, -2, 2) - .85)
+        # Viterbi over the original and playable alternative assignments.
+        # Reset at rests. An isolated hand change costs more than continuation.
+        prev = scores
+        scores = {}
+        pointers = {}
+        for lead, local in choices.items():
+            best = max(prev, key=lambda last: prev[last] + transition(last, lead, i), default=None)
+            pointers[lead] = best
+            scores[lead] = local + (0 if best is None else prev[best] + transition(best, lead, i))
+        links.append(pointers)
+    result = [[], []]
+    state = max(scores, key=scores.get)
+    for i in reversed(range(len(groups))):
+        for _, role, n in groups[i]:
+            result[role if state == original[i] else int(n[2] in state)].append(n)
+        state = links[i][state]
+    return [sorted(hand) for hand in result]
+
+
 def phrase_roles(parts, wave, pulse, protected=()):
     """Keep interleaved picking together and reconnect a melody across chord attacks."""
     from bisect import bisect_left, bisect_right

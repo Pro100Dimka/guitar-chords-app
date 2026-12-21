@@ -9,6 +9,7 @@ from lead_grips import (
     phrase_roles,
     reachable_changes,
     restore_backing,
+    rhythm_path,
     separate_grips,
     uncross_phrase,
 )
@@ -20,6 +21,29 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_dictionary_recovers_a_voice_without_inventing_missing_attacks(self):
+        ticks = np.arange(0, 10, .5)
+        wave = np.zeros((160000, 2))
+        backing, lead = [], []
+        for start in (0, 2, 4, 6):
+            for j, key in enumerate((62, 64, 65)):
+                t = start + j * .5
+                backing.extend(shape(t, 40, 47))
+                if start == 6 and j == 2:
+                    continue
+                hand = backing if start == 2 and j == 1 else lead
+                hand.extend(shape(t, key))
+                samples = np.arange(3200) / 16000
+                hz = 440 * 2 ** ((key - 69) / 12)
+                wave[int(t*16000):int(t*16000)+3200, 1] = np.sin(2*np.pi*hz*samples)
+        parts = [sorted(backing), sorted(lead)]
+        result = rhythm_path(parts, ticks, wave)
+        self.assertEqual(result[1], sorted(lead + shape(2.5, 64)))
+        self.assertEqual(Counter(result[0] + result[1]), Counter(backing + lead))
+        self.assertEqual(rhythm_path(parts, ticks, wave, shape(2.5, 64)), parts)
+        self.assertEqual(rhythm_path(parts, ticks, wave[:, ::-1]), parts)
+        self.assertEqual(rhythm_path([backing, []], ticks, wave), [backing, []])
+
     def test_phrase_through_chord_changes_requires_acoustic_contrast(self):
         rhythm = shape(0, 40, 47) + shape(.8, 43, 50) + shape(1.6, 45, 52)
         lead = shape(.15, 62) + shape(.47, 64) + shape(1.2, 67)

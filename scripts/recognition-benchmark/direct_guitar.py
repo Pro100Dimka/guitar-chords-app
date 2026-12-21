@@ -1046,11 +1046,12 @@ def arrange(obs, ctx, *, losses=None):
         parts = restore_filtered(
             parts, obs["role_wave"], foreground, obs["filtered_curves"]
         )
-        from lead_grips import phrase_roles
+        from lead_grips import phrase_roles, rhythm_path
 
         parts = phrase_roles(
             parts, obs["role_wave"], float(np.median(np.diff(ctx.ticks))), foreground
         )
+        parts = rhythm_path(parts, ctx.ticks, obs["role_wave"], foreground)
     if "sources" not in obs:
         from lead_grips import reachable_changes
 

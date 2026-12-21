@@ -644,6 +644,64 @@ def repeated_cymbals(hits, audio, energy, grid):
     hits.sort(key=lambda h: (h["tick"], h["lane"]))
 
 
+def cymbal_band_decay(hits, energy):
+    """Resolve competing cymbals by comparing their individual band decays."""
+    from itertools import groupby
+    from scipy.ndimage import uniform_filter1d
+
+    if not hits or len(energy) < 60:
+        return
+    groups = [list(row) for _, row in groupby(hits, key=lambda h: h["tick"])]
+    times = [np.median([h["start"] for h in group]) for group in groups]
+    frames = np.rint(np.asarray(times)*100).astype(int).clip(0, len(energy)-1)
+    # Estimate each envelope before combining bands. A short bright attack
+    # can otherwise hide a long lower-frequency wash on the same stroke.
+    scale = np.percentile(energy, 95, axis=0)
+    bands = uniform_filter1d(energy/(scale+1e-6), 3, axis=0)
+
+    def components(region):
+        return np.mean([decay_components(col, frames) for col in region.T], axis=0)
+
+    lower = components(bands[:, :2])  # 2.5 to 6.5 kHz
+    upper = components(bands[:, 4:])  # 10.5 to 16.5 kHz
+    level = np.linalg.norm(energy[:, :2], axis=1)
+    rides = np.r_[-np.inf, sorted(h["start"] for h in hits if h["lane"] == 6), np.inf]
+    for group, i, low, high in zip(groups, frames, lower, upper):
+        metal = [h for h in group if 3 <= h["lane"] <= 6]
+        if len(metal) > 1:
+            continue
+        stick, head, hat, ring = low
+        click, short, hiss, tail = high
+        # Require a ringing component on both sides of the spectrum. A
+        # later crescendo may belong to the next stroke, not this one.
+        crash = (ring > 1 and ring > 2*(stick+head+hat) and ring > 2*tail
+                 and tail > click+short and i+33 <= len(level)
+                 and level[i+15:i+33].min() <= level[i+5:i+16].mean())
+        if not metal:
+            if crash:
+                velocity = min(127, round(80*np.sqrt(ring)))
+                hits.append(dict(group[0], lane=5, velocity=velocity))
+            continue
+        hit = metal[0]
+        lane = hit["lane"]
+        if crash:
+            hit["lane"] = 5
+        elif lane == 5 and hiss > max(1, hat, click+short, ring) and short > .2 and hiss >= tail:
+            hit["lane"] = 4
+        elif (lane == 5 and stick+click > .25 and head+short > .5
+              and ring < 2*(stick+head+hat) and tail > hiss and ring > hat):
+            hit["lane"] = 6
+        elif lane == 4 and hiss < .6 and click > .15 and ring > hat:
+            # A weak tail alone is insufficient evidence for a new ride.
+            at = hit["start"]
+            j = rides.searchsorted(at)
+            if min(at-rides[j-1], rides[j]-at) < 1:
+                hit["lane"] = 6
+        elif lane == 6 and hiss > max(hat, .7, short) and tail > ring and click < .15:
+            hit["lane"] = 4
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
 def percussion(raw, *, include_decay=False):
     spatial = []
     if raw.ndim == 2:
@@ -787,6 +845,7 @@ def arrange_band(
         reject_wire_ringing(hits, spatial[1])
         resolve_wash(hits, spatial[1])
         repeated_cymbals(hits, audio, spatial[1], grid)
+        cymbal_band_decay(hits, spatial[1])
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])

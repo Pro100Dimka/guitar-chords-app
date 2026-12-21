@@ -148,6 +148,25 @@ class BandTest(unittest.TestCase):
         energy[121] *= 3
         self.assertEqual(steady_rides(hits, energy), {960})
 
+    def test_separate_band_decays_keep_distinct_cymbals_and_masked_crash(self):
+        from direct_band import cymbal_band_decay
+        energy = np.full((550, 7), .01)
+        energy[:40, 4:] += 1
+        t = np.arange(110)
+        wash = np.exp(-t/54)*(1-.65*np.exp(-t/4))
+        for i in (50, 210, 370):
+            energy[i:i+110, :2] += wash[:, None]
+            energy[i:i+110, 4:] += .25*wash[:, None]
+        original = [(50, 0), (210, 3), (370, 3), (370, 6)]
+        for gain in (1., .1):
+            hits = [dict(tick=i, start=i/100, lane=k) for i, k in original]
+            cymbal_band_decay(hits, gain*energy)
+            self.assertEqual([(h["tick"], h["lane"]) for h in hits],
+                             [(50, 0), (50, 5), (210, 5), (370, 3), (370, 6)])
+        hits = [dict(tick=i, start=i/100, lane=k) for i, k in original]
+        cymbal_band_decay(hits, np.zeros_like(energy))
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits], original)
+
     def test_repeated_cymbal_needs_a_new_attack_and_matching_tail(self):
         from direct_band import repeated_cymbals
         grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=list(range(5)))])
