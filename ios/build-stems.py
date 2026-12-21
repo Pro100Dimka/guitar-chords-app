@@ -17,8 +17,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT.parent / "scripts" / "stems"
 CACHE = Path.home() / ".cache" / "freetune-stems" / "apple"
-MODULES = ("ios_score mobile_score score separate cleanup guitar_parts profiles "
-           "polish reflections pulse notation phrases fretboard drum_score").split()
+sys.path.insert(0, str(SRC))
+import mobile_bundle
+MODULES = ["ios_score", *mobile_bundle.MODULES]
 WHEELS = {
     "arm64_iphoneos": "d451e3281b8e2709bb85c6857c83b3c1797f930971b6bbff7f57469d3958e16e",
     "arm64_iphonesimulator": "154285250704dd82f8a5b53633eebe381f6eb56d232780291ac180e12a7ea0b1",
@@ -112,8 +113,7 @@ def stage(app, link, arch, platform):
     for path in list(lib.rglob("*.so")):
         base = lib / "lib-dynload" if path.parent.name == "lib-dynload" else lib
         frameworks.append(framework(app, path, base))
-    for name in MODULES:
-        shutil.copyfile(SRC / (name + ".py"), lib / (name + ".py"))
+    mobile_bundle.stage(lib, MODULES)
     return frameworks
 
 
@@ -166,7 +166,7 @@ def model(app):
     asset, version = model_asset()
     shutil.copyfile(asset, app / "htdemucs.onnx")
     stage_coreml(app, version)
-    for file in [Path(__file__), ROOT / "OfflineChordAnalysis.swift", ROOT / "LocalMusicPicker.swift", ROOT / "StemEngine.mm",
+    for file in [Path(__file__), SRC / "mobile_bundle.py", ROOT / "OfflineChordAnalysis.swift", ROOT / "LocalMusicPicker.swift", ROOT / "StemEngine.mm",
                  *(SRC / (name + ".py") for name in MODULES),
                  *(SRC / name for name in ("core.rs", "guitars.rs")),
                  *sorted((ROOT.parent / "android/song-fingerprint/src").glob("*.rs"))]:

@@ -459,7 +459,15 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks,
     return phrases
 
 
+def analyse_cpu(audio):
+    levels, scores = evidence(audio)
+    path = melody(levels, scores)
+    return path, levels, scores, syllable_edges(path, levels), None, audio
+
+
 def analyse_voice(audio, *, hybrid=False):
+    if not hybrid:
+        return analyse_cpu(audio)
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(boundaries, audio) if hybrid else None
         levels, scores = evidence(audio)

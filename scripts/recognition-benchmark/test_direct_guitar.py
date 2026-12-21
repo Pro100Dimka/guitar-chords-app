@@ -5,6 +5,27 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_acoustic_tail_stops_at_silence_or_next_attack(self):
+        from direct_guitar import ringing_end
+
+        t = np.arange(32000) / 16000
+        tone = np.sin(2 * np.pi * 220 * t)
+        string = (tone + 0.6 * np.sin(2 * np.pi * 440 * t)) * np.exp(-t)
+        string[24000:] = 0
+        for gain in (1.0, 0.01):
+            stereo = np.column_stack([string, -string]) * gain
+            finish = ringing_end(stereo, 0.0, 0.7, 57, 2.0)
+            self.assertAlmostEqual(finish, 1.5, delta=0.12)
+            self.assertLessEqual(ringing_end(stereo, 0.0, 0.7, 57, 1.2), 1.2)
+            self.assertEqual(ringing_end(stereo, 0.0, 0.7, 62, 2.0), 0.7)
+            self.assertEqual(ringing_end(stereo, 0.6, 0.7, 57, 2.0), 0.7)
+        # A single overtone or a fresh sound after a gap cannot continue a note.
+        self.assertEqual(
+            ringing_end(np.column_stack([tone, tone]), 0.0, 0.7, 57, 2.0), 0.7
+        )
+        stereo[11200:17600] = 0
+        self.assertEqual(ringing_end(stereo, 0.0, 0.7, 57, 2.0), 0.7)
+
     def test_restring_checks_every_later_attack_in_the_sustain(self):
         from types import SimpleNamespace
 

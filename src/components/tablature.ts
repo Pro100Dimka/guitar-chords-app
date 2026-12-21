@@ -423,6 +423,8 @@ const noteFields = [
     (entry): entry is TabTechnique[] =>
       Array.isArray(entry) &&
       entry.length <= techniqueCount &&
+      // every skips missing slots, which JSON would write as null.
+      !entry.includes(undefined) &&
       entry.every(
         (item) =>
           typeof item === "string" && Object.hasOwn(TAB_TECHNIQUES, item)
@@ -453,6 +455,7 @@ export function normalizeTablature(
     (value.tuning !== undefined &&
       (!Array.isArray(value.tuning) ||
         value.tuning.length !== 6 ||
+        value.tuning.includes(undefined) ||
         !value.tuning.every((pitch) => integer(pitch, 24, 88)))) ||
     (value.capo !== undefined &&
       (!integer(value.capo, 0, 12) || (value.capo > 0 && !value.tuning))) ||

@@ -898,7 +898,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
     return durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])
 
 
-def attach(score, audio, stem=None):
+def attach(score, audio, stem=None, *, performance=False):
     if audio is None or not score["clock"] or abs(len(audio)-RATE*score["duration"]) > 2:
         return
     bands = envelopes(audio)
@@ -906,6 +906,9 @@ def attach(score, audio, stem=None):
     hits = score_hits(attacks, score["clock"], upper_band(stem), bands, audio) if attacks else []
     if not hits:
         return
+    if performance:
+        from performance_passes import unique_hats, refine_strokes
+        hits = refine_strokes(unique_hats(hits, score["clock"], bands[-1]), score["clock"])
     # Count occupied measures once, including scattered hits and short pickups.
     starts = [bar["tick"] for bar in score["clock"]["bars"]]
     measures = np.searchsorted(starts, [hit["tick"] for hit in hits], side="right")

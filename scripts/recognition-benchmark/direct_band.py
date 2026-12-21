@@ -10,7 +10,7 @@ from pulse import PPQ
 from scipy.signal import resample_poly
 from score_xml import attributes, write_drums, write_vocals
 
-TUNING = (40, 45, 50, 55, 59, 64)
+from performance_passes import TUNING, finger
 
 
 def percussion(raw):
@@ -27,51 +27,6 @@ def percussion(raw):
         if ref > 0.04:
             high = level / ref
     return detect(audio, bands), high, bands, audio
-
-
-def finger(events):
-    first = 0
-    for i, n in enumerate(events, 1):
-        if i < len(events) and events[i]["tick"] - n["tick"] - n["ticks"] < 2 * PPQ:
-            continue
-        phrase = events[first:i]
-        first = i
-        shift = (
-            12
-            if min(x["midi"] for x in phrase) < 40
-            and max(x["midi"] for x in phrase) <= 76
-            else 0
-        )
-        costs = {(0, 0): 0}
-        history = []
-        for x in phrase:
-            p = x["midi"] + shift
-            if p < 40:
-                p += 12
-            x["midi"] = p
-            nxt = {}
-            links = {}
-            for j, base in enumerate(TUNING):
-                f = p - base
-                if not 0 <= f <= 24:
-                    continue
-                cost, prev = min(
-                    (
-                        v + (abs(f - g) if g and f else 0) + 0.6 * abs(j - k)
-                        if history
-                        else 0,
-                        (k, g),
-                    )
-                    for (k, g), v in costs.items()
-                )
-                nxt[j, f] = cost + 0.18 * f + max(0, f - 12)
-                links[j, f] = prev
-            costs = nxt
-            history.append(links)
-        pos = min(costs, key=costs.get)
-        for x, links in zip(reversed(phrase), reversed(history), strict=True):
-            x.update(string=6 - pos[0], fret=pos[1])
-            pos = links[pos]
 
 
 def separate_singing(events, lead, vocal_support):

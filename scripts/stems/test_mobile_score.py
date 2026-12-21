@@ -594,3 +594,45 @@ class AndroidScoreTest(unittest.TestCase):
         self.assertEqual(tab['tuning'][0], 42)
         self.assertEqual(tab['notes'][0]['duration'], 12)
         self.assertAlmostEqual(tab['notes'][0]['soundingSeconds'], .74)
+
+
+class LocalPerformanceTest(unittest.TestCase):
+    def test_vocal_on_shared_grid(self):
+        from mobile_score import vocal_part
+        from test_vocal_score import score, sing
+        audio = np.zeros(88000, dtype="f")
+        data = score()
+        vocal_part(audio, data)
+        self.assertNotIn("vocals", data)
+        sing(audio, .4, 1.4, 60)
+        sing(audio, 2., 3., 64)
+        sing(audio, 3.5, 4.7, 67)
+        vocal_part(audio, data)
+        melody = data["vocals"]
+        from fretboard import STANDARD
+        self.assertEqual([n["midi"] % 12 for n in melody], [0, 4, 7])
+        for n in melody:
+            self.assertEqual(n["midi"], STANDARD[6-n["string"]]+n["fret"])
+            self.assertGreater(n["end"], n["start"])
+            self.assertGreater(n["ticks"], 0)
+
+    def test_measured_accents_and_short_notes_do_not_create_extra_attacks(self):
+        from performance_passes import guitar_accents
+        t = np.arange(16000)/16000
+        channel = np.sin(440*2*np.pi*t)*.1
+        channel[4000:5280] *= 3
+        channel[8800:11200] = 0
+        notes = [dict(start=x, end=x+.2) for x in (0., .25, .5, .75)]
+        notes[2]["end"] = .58
+        guitar_accents(notes, channel)
+        self.assertEqual([n.get("accent") for n in notes], [None, "accent", "staccato", None])
+
+    def test_mobile_package_contains_only_cpu_voice_path(self):
+        import mobile_bundle
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mobile_bundle.stage(root, [*mobile_bundle.MODULES, "ios_score"])
+            self.assertIn("def analyse_cpu", (root/"vocal_score.py").read_text("utf8"))
+            self.assertNotIn("import torch", (root/"vocal_score.py").read_text("utf8"))
+            self.assertNotIn("def transcribe", (root/"score.py").read_text("utf8"))
+            self.assertTrue((root/"performance_passes.py").exists())

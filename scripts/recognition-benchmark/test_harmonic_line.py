@@ -2,7 +2,14 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from harmonic_line import complete_line, corroborated, recover_line, select, spans
+from harmonic_line import (
+    complete_line,
+    corroborated,
+    masked_phrases,
+    recover_line,
+    select,
+    spans,
+)
 
 
 def signal(pitches):
@@ -20,6 +27,59 @@ def signal(pitches):
 
 
 class TestHarmonicLine(unittest.TestCase):
+    def test_linked_phrase_reassigns_only_measured_notes(self):
+        from harmonic_line import link_attacks
+
+        melody = [(0.12, 0.35, 64, 0.6), (0.53, 0.7, 66, 0.7)]
+        low = sorted(self.backing + melody)
+        high = [(1.0, 1.2, 67, 0.6)]
+        group = [(0.1, 0.4, 64), (0.5, 0.7, 66), (0.75, 0.9, 68)]
+        wave = self.audio
+        with patch("lead_mask.role_ratios", return_value=[0.2]):
+            result = link_attacks([low, high], [group], wave, wave)
+            self.assertEqual(result, (self.backing, melody + high))
+            self.assertEqual(sorted(result[0] + result[1]), sorted(low + high))
+            self.assertEqual(
+                link_attacks([melody, high], [group], wave, wave), (melody, high)
+            )
+            held = [(0.0, 1.0, 64, 0.8)]
+            quiet = np.zeros_like(wave)
+            self.assertEqual(
+                link_attacks([low, held], [group], wave, quiet)[1][0], held[0]
+            )
+            with patch("harmonic_line.corroborated", return_value=True):
+                self.assertEqual(
+                    link_attacks([low, held], [group], wave, wave)[1],
+                    [(0.0, 0.12, 64, 0.8), *melody],
+                )
+        with patch("lead_mask.role_ratios", return_value=[0.9]):
+            self.assertEqual(
+                link_attacks([low, high], [group], wave, wave), (low, high)
+            )
+
+    def test_fast_phrase_can_be_masked_at_the_pick(self):
+        wave = np.zeros((14400, 2))
+        events = [
+            (t, t + 0.25, p, 10, 0.65, 0.6, 0.1, t, t + 0.25)
+            for t, p in [(0.0, 60), (0.25, 62), (0.5, 64)]
+        ]
+
+        def decode(ratios):
+            with (
+                patch("harmonic_line.spans", return_value=events),
+                patch(
+                    "lead_mask.role_ratios", side_effect=lambda *args: [next(ratios)]
+                ),
+            ):
+                links = []
+                self.assertFalse(masked_phrases(wave, links=links))
+                return links
+
+        phrase = decode(iter([0.9, 0.2, 0.8, 0.9, 0.8, 0.7, 0.9]))
+        self.assertEqual([n[2] for n in phrase[0]], [60, 62, 64])
+        self.assertFalse(decode(iter([0.9, 0.2, 0.2, 0.9, 0.2, 0.2, 0.9])))
+        self.assertFalse(decode(iter([0.6] * 15)))
+
     def setUp(self):
         self.notes = [72, 75, 77, 75]
         self.audio = signal(self.notes)

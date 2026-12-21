@@ -127,28 +127,130 @@ def select(events):
     ]
 
 
-def masked_phrases(wave):
+def masked_phrases(wave, *, links=None):
     """Use a separate lead contour when the chord masks its lower partials."""
     from lead_mask import role_ratios
 
     groups = []
+    strict = []
+    anchors = set()
     for _, _, p, n, odd, fund, sub, t, end in spans(np.repeat(wave[:, 1:2], 2, axis=1)):
         if odd < 0.35 or n < 5 or fund < 0.05:
             continue
         k = round(t * 16000)
-        if role_ratios(wave[k : k + 1920], [p])[0] < 0.68:
+        first = role_ratios(wave[k : k + 1920], [p])[0]
+        if first >= 0.68:
+            anchors.add(t)
+            if (
+                not strict
+                or t - strict[-1][-1][1] > 0.30
+                or abs(p - strict[-1][-1][2]) > 7
+            ):
+                strict.append([])
+            strict[-1].append((t, end, p, n, odd, fund, sub))
+        elif links is not None and odd >= 0.45 and end - t >= 0.2:
+            # A chord can mask the attack. Check the body of this same
+            # pitch, staying inside its measured span even for short notes.
+            last = round(end * 16000) - 1920
+            votes = [
+                role_ratios(wave[j : j + 1920], [p])[0]
+                for j in np.linspace(k, last, 5, dtype=int)[1:]
+            ]
+            support = np.median([first, *votes])
+            if support < 0.5:
+                continue
+            if support >= 0.68:
+                anchors.add(t)
+        else:
             continue
-        if not groups or t - groups[-1][-1][1] > 0.30 or abs(p - groups[-1][-1][2]) > 7:
+        if not groups or t - groups[-1][-1][1] > 0.5 or abs(p - groups[-1][-1][2]) > 7:
             groups.append([])
         groups[-1].append((t, end, p, n, odd, fund, sub))
+    if links is not None:
+        links.extend(_phrases(groups, anchors))
+    return _phrases(strict, None)
+
+
+def _phrases(groups, anchors):
     return [
         g
         for g in groups
         if len({m[2] for m in g}) >= 3
+        and (anchors is None or sum(m[0] in anchors for m in g) >= 2)
         and sum(m[3] for m in g) >= 25
-        and max(m[1] - m[0] for m in g) >= 0.3
+        and (
+            max(m[1] - m[0] for m in g) >= 0.3
+            or (
+                anchors is not None
+                and len({m[2] for m in g if m[0] in anchors and m[3] >= 8}) >= 3
+            )
+        )
         and sum(m[4] > 0.45 and m[6] < 0.25 for m in g) >= 2
     ]
+
+
+def link_attacks(parts, phrases, wave, stereo):
+    """Route already transcribed strings using the sustained lead contour."""
+    from lead_mask import role_ratios
+    from playing_position import placements
+
+    low, high = map(list, parts)
+    if not low or not high:
+        return parts
+    tunings = [(min(40, min(n[2] for n in part)), 45, 50, 55, 59, 64) for part in parts]
+    for phrase in phrases:
+        start, stop = phrase[0][0], phrase[-1][1]
+        if not any(start - 1 <= u <= stop + 1 for u, *_ in high):
+            continue
+        matches = []
+        for t, _, p, *_ in phrase:
+            note = min(
+                (n for n in low if n[2] == p and abs(n[0] - t) <= 0.1),
+                key=lambda n: abs(n[0] - t),
+                default=None,
+            )
+            if note is not None:
+                matches.append(note)
+        if len({n[2] for n in matches}) < 2:
+            continue
+        # Confirm an independent lower voice. A mask containing only
+        # one guitar can also show a convincing melodic line.
+        bottom = min(n[2] for n in matches)
+        backing = set()
+        for u, _, pitch, _ in low:
+            if start - 0.5 <= u <= stop + 0.5 and pitch <= bottom - 7:
+                k = round(u * 16000)
+                clip = wave[k : k + 1920]
+                if np.any(clip[:, 0]) and role_ratios(clip, [pitch])[0] < 0.35:
+                    backing.add(u)
+                    if len(backing) >= 2:
+                        break
+        if len(backing) < 2:
+            continue
+        for note in matches:
+            a, end, p, _ = note
+            if note not in low or any(abs(u - a) < 0.07 for u, *_ in high):
+                continue
+            held = {q for u, e, q, _ in high if u < end and e > a}
+            rest = tuple(sorted(q for u, _, q, _ in low if u == a and q != p))
+            if not placements(tuple(sorted(held | {p})), tunings[1], 0):
+                continue
+            if rest and not placements(rest, tunings[0], 0):
+                continue
+            if p in held:
+                # A sustained frame prediction can extend through multiple
+                # re-picks. Only end it on a fresh rise in the source audio.
+                if not any(
+                    corroborated(stereo, a + offset, p) for offset in (0, -0.02, 0.02)
+                ) or any(q == p and a < u < end for u, _, q, _ in high):
+                    continue
+                high = [
+                    (u, a, q, v) if q == p and u < a < e else (u, e, q, v)
+                    for u, e, q, v in high
+                ]
+            low.remove(note)
+            high.append(note)
+    return sorted(low), sorted(high)
 
 
 def corroborated(stereo, t, pitch):

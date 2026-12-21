@@ -181,7 +181,10 @@ def main():
             obs["primary_task"] = pool.submit(lambda: select(spans(obs["stereo"])))
             if mask is not None:
                 obs["mask_task"] = mask
-                obs["phrase_task"] = pool.submit(lambda: masked_phrases(mask.result()))
+                links = obs["lead_links"] = []
+                obs["phrase_task"] = pool.submit(
+                    lambda: masked_phrases(mask.result(), links=links)
+                )
         separator = None  # Release the model after scheduling any shared-bus work.
         obs["check_strings"] = args.check_strings
         if "sources" in obs:

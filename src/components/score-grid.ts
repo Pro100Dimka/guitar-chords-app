@@ -46,6 +46,7 @@ export function readGrid(
       beats.length > numerator + 1 ||
       (!pickup && !incomplete && beats.length !== numerator + 1) ||
       (row.tick !== undefined && row.tick !== tick) ||
+      beats.includes(undefined) ||
       !beats.every(
         (b: unknown, i: number) =>
           typeof b === "number" &&

@@ -43,6 +43,8 @@ def tablature(score):
                         duration=n['ticks']*scale, attackSeconds=n['start'],
                         soundingSeconds=n['end']-n['start'],
                         attackKind='picking' if n['kind']=='simultaneous' else n['kind'])
+            if 'accent' in n:
+                note['accent'] = n['accent']
             if 'letRing' in n['techniques']:
                 note['techniques'] = ['letRing']
             notes.append(note)
@@ -72,10 +74,12 @@ def tablature(score):
         tuning[0] = min(tuning[0], min(n['midi'] for n in score['vocals']))
         melody = []
         for n in score['vocals']:
-            string = max(i for i, pitch in enumerate(tuning) if pitch <= n['midi'])
+            string = 6-n['string'] if 'string' in n else max(i for i, pitch in enumerate(tuning) if pitch <= n['midi'])
             melody.append(dict(string=string, fret=n['midi']-tuning[string],
                                tick=n['tick']*scale, duration=n['ticks']*scale,
                                velocity=n['velocity']))
+            if 'start' in n and 0 <= n['start'] < n['end']:
+                melody[-1].update(attackSeconds=n['start'], soundingSeconds=n['end']-n['start'])
         parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],
                           beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
                           audioOffset=grid[0]['beats'][0], notes=melody,
@@ -311,8 +315,10 @@ def mono(x):
     """Downmix stereo for analysis, retaining the louder side in anti-phase."""
     avg = np.add(x[:, 0], x[:, 1])
     avg *= .5
-    power = np.mean(x**2, axis=0)
-    return x[:, np.argmax(power)].copy() if np.mean(avg**2) < .2*power.mean() else avg
+    # Accumulate without a song-sized squared stereo copy.
+    power = np.einsum("ij,ij->j", x, x, dtype=np.float64)
+    energy = np.einsum("i,i->", avg, avg, dtype=np.float64)
+    return x[:, np.argmax(power)].copy() if energy < .2*power.mean() else avg
 
 
 def _pitch_frames(lib, guitars, parallel):
@@ -324,6 +330,19 @@ def _pitch_frames(lib, guitars, parallel):
         return
     with ThreadPoolExecutor(2) as pool:
         yield from pool.map(lambda audio: observe(lib, audio, True), guitars)
+
+
+def vocal_part(audio, score):
+    if audio is None or not score.get("clock") or abs(len(audio)-16000*score["duration"]) > 2:
+        return
+    import vocal_score
+    from performance_passes import finger
+    events = vocal_score.quantize(score["clock"], *vocal_score.analyse_cpu(audio), performance=True)
+    if events:
+        vocal_score.refine_intonation(events, audio, score["clock"], score["tracks"])
+        vocal_score.guitar_register(events)
+        finger(events)
+        score["vocals"] = events
 
 
 def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
@@ -351,6 +370,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         original = np.memmap(folder/'mix.f32', 'f', 'r').reshape(-1, 2)
         mix = resample(original, rate, RATE, prefix=prefix)
         del prefix
+    audio_ms = round(1000*len(mix)/RATE)
     windows = 1 + (max(0, len(mix)-N)+stride-1)//stride
     # Work units, not an elapsed-time estimate. The host counts decode separately.
     # Session setup, inference windows, cleanup, split, beats, pitches, notation.
@@ -391,7 +411,9 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                 workers = min(workers, len(buffers))
             # Concurrent separator windows leave less wall time to hide
             # the independent Rust beat network. Android only prepares mels.
-            lead = windows // (2 if workers > 1 and not android else 3)
+            # The independent beat network can cost over half the separator
+            # time. Start it after the first third, once memory use is known.
+            lead = windows // 3 if android else 2 * windows // 3
             with ThreadPoolExecutor(2) as pool:
                 tail = x[offset:] if remaining else x[:0]
                 with closing(_predictions(tail, stride, model, sources, buffers, workers, intervals)) as predictions:
@@ -403,7 +425,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                         model.progress(f"Separated {min(len(x), i+N)}/{len(x)}")
                         # Check headroom after the separator has allocated its
                         # workspaces.
-                        if (width > 1 and windows >= 3 and
+                        if (windows >= 3 and (width > 1 or not android) and
                                 i//stride + 1 == windows - lead and
                                 model.canContinueParallel()):
                             beat_job = worker.submit(prepare_rhythm)
@@ -500,12 +522,26 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         rhythm, beats = beat_job.result()
         drums, bass = backing.result() if backing is not None else rhythm_stems()
         model.completed(windows+5., total)
-    mark('rhythm_wait')
-    model.progress("Decoding score")
-    score = decode_score(rhythm, drums, bass,
-                         guitars, beats, frames, stereo_parts=stereo, mobile=True)
-    import drum_score
-    drum_score.attach(score, drums, folder/"Ударные.wav")
+        # Release the stems and frame inputs as soon as the guitar decoder
+        # finishes. On devices with headroom overlap the independent vocal pass.
+        mark("rhythm_wait")
+        model.progress("Decoding score")
+        parallel_voice = width > 1 and model.canContinueParallel() and (folder/"Вокал.wav").is_file()
+        pending = worker.submit(optional, "Вокал.wav") if parallel_voice else None
+        score = decode_score(rhythm, drums, bass, guitars, beats, frames,
+                             stereo_parts=stereo, mobile=True)
+        from performance_passes import guitar_accents
+        for track, channel in zip(score.get("tracks", []), guitars):
+            guitar_accents(track["notes"], channel)
+        del stereo, guitars, frames, bass, rhythm, beats, backing, beat_job, mix, original
+        voice = pending.result() if pending else optional("Вокал.wav")
+        pending = worker.submit(vocal_part, voice, score) if parallel_voice else None
+        import drum_score
+        drum_score.attach(score, drums, folder/"Ударные.wav", performance=True)
+        if pending:
+            pending.result()
+        else:
+            vocal_part(voice, score)
     tab = tablature(score)
     if not tab:
         raise ValueError("No score")
@@ -524,7 +560,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                              segments=segments, tempo=tab['tempo'], stemScore=tab),
                         allow_nan=False, separators=(',', ':'), default=lambda v: v.item())
     mark('score')
-    model.progress(f"Stages total_ms={elapsed_ms} audio_ms={round(1000*len(mix)/RATE)} "
+    model.progress(f"Stages total_ms={elapsed_ms} audio_ms={audio_ms} "
                    + " ".join(f"{name}_ms={ms}" for name, ms in stages.items()))
     model.progress("Score ready")
     model.completed(float(total), total)

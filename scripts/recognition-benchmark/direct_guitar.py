@@ -695,6 +695,54 @@ def shared_parts(obs, ctx):
     return parts
 
 
+def ringing_end(stereo, start, end, pitch, limit):
+    """Follow a decaying string into an attack-free interval."""
+    if min(end - start, limit - end) < 0.4:
+        return end
+    rate = 16000
+    hop = 800
+    width = 3200
+    stop = round(end * rate)
+    # Include the last 250 ms as the reference for this release.
+    clip = stereo[stop - 5 * hop : round(limit * rate)]
+    if len(clip) < width + hop:
+        return end
+    windows = np.lib.stride_tricks.sliding_window_view(clip, width, axis=0)[::hop]
+    hz = 440 * 2 ** ((pitch - 69) / 12)
+    bins = np.rint(hz * np.arange(1, 6) * 4096 / rate).astype(int)
+    bins = bins[bins < 2040]
+    if len(bins) < 2:
+        return end
+    from scipy.fft import rfft
+
+    taper = np.hanning(width).astype("f")
+    for i in range(0, len(windows), 32):
+        spec = abs(rfft(windows[i : i + 32] * taper, 4096)).max(axis=1)
+        partials = spec[:, bins[:, None] + np.arange(-2, 3)].max(2)
+        sides = spec[:, bins[:, None] + np.array([-6, 6])].max(2)
+        peak = spec.max(1)
+        if i == 0:
+            ref = partials[:2].mean(0)
+            # Two clear peaks must already be present before the release.
+            keep = (ref > 0.07 * peak[:2].max()) & (ref > 2 * sides[:2].mean(0))
+            if keep.sum() < 2:
+                return end
+            prior = np.linalg.norm(ref[keep])
+        for j, row in enumerate(partials):
+            at = end + (i + j - 3) * hop / rate
+            active = (
+                keep
+                & (row > 0.02 * ref)
+                & (row > 2 * sides[j])
+                & (row > 0.06 * peak[j])
+            )
+            energy = np.linalg.norm(row[keep])
+            if active.sum() < 2 or energy > 1.5 * prior:
+                return max(end, at) if at - end >= 0.15 else end
+            prior = 0.75 * prior + 0.25 * energy
+    return min(limit, at + hop / rate)
+
+
 def arrange(obs, ctx, *, losses=None):
     from spatial_lead import balance_chords
 
@@ -759,6 +807,13 @@ def arrange(obs, ctx, *, losses=None):
             from lead_mask import reconnect_repeats
 
             parts = reconnect_repeats(parts, obs["role_wave"])
+            if obs.get("lead_links"):
+                from harmonic_line import link_attacks
+
+                parts = link_attacks(
+                    parts, obs["lead_links"], obs["role_wave"], obs["stereo"]
+                )
+    attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):
         if not notes:
@@ -782,6 +837,19 @@ def arrange(obs, ctx, *, losses=None):
             from playable_preview import restore_sustains
 
             restore_sustains(seq, played, setup)
+        source = obs["sources"][order[role]] if "sources" in obs else obs
+        if "stereo" in source:
+            stereo = source["stereo"]
+            for note in played:
+                t, end, p = note[:3]
+                if end - t < 0.4:
+                    continue
+                j = attacks_at.searchsorted(end)
+                limit = attacks_at[j] if j < len(attacks_at) else len(stereo) / 16000
+                extended = ringing_end(stereo, t, end, p, limit)
+                if extended > end:
+                    note[1] = extended
+                    obs.setdefault("ringing", {})[role, t, p] = end
         verify(played, setup)
         if losses is not None:
             placed = {(t, p): end for t, end, p, *_ in played}
@@ -1016,6 +1084,14 @@ def performance(obs, out, dest, samples=None, gestures=None):
             sound = articulate(
                 np.interp(pos, axis, sample, right=0), details.get("marks", ()), p
             )
+            release = obs.get("ringing", {}).get((role, t, p))
+            if release is not None:
+                # Bring the synthetic tail smoothly to rest, without changing
+                # the pick transient or raising the level of a quiet decay.
+                tail = max(0, round(release * 16000) - start)
+                sound[tail:] *= (
+                    np.cos(np.linspace(0, np.pi / 2, len(sound) - tail)) ** 2
+                )
 
             power = levels[min(len(mix) - 1, start + 640)]
             relative = power / ref
