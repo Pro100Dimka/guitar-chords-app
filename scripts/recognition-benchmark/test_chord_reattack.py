@@ -9,6 +9,7 @@ from chord_reattack import (
     keep_moving_string,
     merge_sustains,
     pick_sustains,
+    picking_phrases,
     restore_strings,
     rising_partials,
     sustained_decay,
@@ -17,6 +18,26 @@ from direct_guitar import STANDARD
 
 
 class TestChordReattack(unittest.TestCase):
+    def test_regular_picks_keep_the_attack_and_leave_strums_intact(self):
+        t = np.arange(160000) / 16000
+        x = np.sin(2 * np.pi * 220 * t)
+        base = []
+        other = []
+        for i in range(40):
+            start = .2 + i * .2
+            base.append((start, start + .15, 64, .8))
+            if i % 3 == 0:
+                other.append((start, start + .15, 57, .6))
+            x += np.sin(2 * np.pi * 329.63 * t) * ((t >= start) & (t < start + .1))
+        audio = np.column_stack([x, x])
+        # A protected second player must never be swallowed by the picking run.
+        self.assertEqual(picking_phrases([base, other], audio, other), [base, other])
+        self.assertEqual(picking_phrases([base, other], audio), [base, other])
+        self.assertEqual(picking_phrases([base, other[:3]], audio), [base, []])
+        chords = [n for i in range(20) for n in
+                  [(i*.2, i*.2+.15, p, .8) for p in (40, 47, 55, 64)]]
+        self.assertEqual(picking_phrases([chords, []], audio), [chords, []])
+
     def test_ringing_bass_overtone_needs_its_own_attack(self):
         notes = [(t, round(t + 0.2, 2), 57, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
         notes.extend([(0.7, 0.9, 69, 0.6), (0.7, 0.9, 72, 0.8)])

@@ -1055,6 +1055,10 @@ def arrange(obs, ctx, *, losses=None):
         pulse = float(np.median(np.diff(ctx.ticks)))
         parts = parallel_octaves(parts, pulse, foreground)
         parts = octave_reach(parts, pulse, foreground)
+    if "sources" not in obs and os.environ.get("FREETUNE_PICKING") == "1":
+        from chord_reattack import picking_phrases
+
+        parts = picking_phrases(parts, obs["stereo"], foreground)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):
@@ -1169,6 +1173,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             origin,
             played_lead=played_lead,
             vocal_support=obs.get("vocal_support"),
+            include_toms=on_score is None,
         )
         if bass_events:
             from bass_score import arrange as arrange_bass

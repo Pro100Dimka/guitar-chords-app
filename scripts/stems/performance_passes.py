@@ -250,7 +250,7 @@ def guitar_accents(notes, audio):
 
 def align_unisons(hits, axis, beats):
     """Reunite close kit voices quantized separately by the cymbal pass."""
-    families = (0, 1, 1, 2, 2, 3, 4)
+    families = (0, 1, 1, 2, 2, 3, 4, 5, 6, 7)
     previous = []
     for tick, rows in groupby(hits, key=lambda h: h["tick"]):
         current = list(rows)

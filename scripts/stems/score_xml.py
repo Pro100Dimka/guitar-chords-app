@@ -227,14 +227,15 @@ def staff_measure(body, j, bar, grid, sign):
 
 
 def write_drums(root, parts, grid, hits, gp6):
-    from drum_score import KIT
+    from drum_score import KIT, TOMS
+    kit = KIT + TOMS if any(h["lane"] >= len(KIT) for h in hits) else KIT
     name = f"P{len(parts)+1}"
     part = tag(parts, "score-part", id=name)
     tag(part, "part-name", "Ударные")
-    ids = [f"{name}-I{i+1}" for i in range(len(KIT))]
-    for inst, (sample, _, _) in zip(ids, KIT):
+    ids = [f"{name}-I{i+1}" for i in range(len(kit))]
+    for inst, (sample, _, _) in zip(ids, kit):
         tag(tag(part, "score-instrument", id=inst), "instrument-name", sample)
-    for inst, (_, midi, _) in zip(ids, KIT):
+    for inst, (_, midi, _) in zip(ids, kit):
         channel = tag(part, "midi-instrument", id=inst)
         tag(channel, "midi-channel", 10)
         # GP6 reads the raw GM key. Standard MusicXML starts at 1.
@@ -260,7 +261,7 @@ def write_drums(root, parts, grid, hits, gp6):
             _, size, value = next(chunks(tick, limit))
             for k in range(first, index):
                 lane = hits[k]["lane"]
-                drum = ids[lane], KIT[lane][2], hits[k]["velocity"], KIT[lane][0]
+                drum = ids[lane], kit[lane][2], hits[k]["velocity"], kit[lane][0]
                 write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
             cursor = tick+size
         for at, size, value in chunks(cursor, end):

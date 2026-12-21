@@ -21,6 +21,19 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_toms_require_repeated_membrane_modes(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        for pitch, lane in ((98, 7), (123, 8), (147, 9)):
+            audio = np.zeros(6*RATE, dtype="f")
+            for i in range(1, 6):
+                wave = np.sin(2*np.pi*pitch*t)
+                if i != 5:
+                    wave += .3*np.sin(2*np.pi*pitch*1.6*t)
+                audio[i*RATE:i*RATE+len(t)] = wave*np.exp(-10*t)
+            hits = tom_strokes(audio, envelopes(audio), clock())
+            self.assertEqual([h["lane"] for h in hits], [lane]*4)
+
     def test_soft_stroke_under_fading_kick_but_not_new_bass_attack(self):
         audio = np.zeros(5*RATE, dtype="f")
         t = np.arange(1200)/RATE
@@ -418,6 +431,13 @@ class Drums(unittest.TestCase):
                       bars=[dict(notes=[dict(id=0)], chords=[]), dict(notes=[], chords=[])])
         score = dict(clock=clock(2), tracks=[guitar], ppq=480, duration=4)
         original = deepcopy(score)
+        extended = dict(score, drums=align([(i*.5, i+7, 1) for i in range(3)], score["clock"]))
+        for gp6 in (True, False):
+            doc = ET.fromstring(musicxml(extended, gp6=gp6))
+            keys = [int(e.text) for e in doc.iter("midi-unpitched")]
+            self.assertEqual(keys[-3:], [key+int(not gp6) for key in (43, 45, 48)])
+        for key in (43, 45, 48):
+            self.assertIn(bytes([0x99, key, 112]), midi(extended))
         score["drums"] = align([(0, 0, 1), (0, 3, .8), (.5, 1, .75)], score["clock"])
         doc = ET.fromstring(musicxml(score))
         self.assertEqual([int(e.text) for e in doc.iter("midi-unpitched")],

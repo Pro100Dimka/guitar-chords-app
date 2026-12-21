@@ -49,7 +49,7 @@ def midi(score):
             events.append((n["tick"]+n["ticks"],0,bytes([128+channel,pitch,0])))
         parts.append(track(events,end))
     if score.get("drums"):
-        from drum_score import KIT
+        from drum_score import DESKTOP_KIT as KIT
         # Set channel volume before the first hit, preserving relative velocities.
         events = [(0,-2,b"\xff\x03\x05Drums"), (0,-1,bytes([0xb9,7,127]))]
         for hit in score["drums"]:

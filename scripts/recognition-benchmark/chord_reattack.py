@@ -7,6 +7,76 @@ from playing_position import placements
 from scipy.fft import rfft
 
 
+def picking_phrases(parts, stereo, protected=()):
+    """Compare fresh partials across both staves in locally regular picking runs."""
+    rows = []
+    for t, role, n in sorted((n[0], i, n) for i, hand in enumerate(parts) for n in hand):
+        if not rows or t - rows[-1][0][1][0] > .055:
+            rows.append([])
+        rows[-1].append((role, n))
+    if len(rows) < 9:
+        return parts
+    times = np.array([row[0][1][0] for row in rows])
+    sizes = np.array(list(map(len, rows)))
+    guard = {(n[0], n[2]) for n in protected}
+    window = np.hanning(1280).astype("f")
+    runs = []
+    for i in range(len(rows)):
+        lo, hi = max(0, i - 16), min(len(rows), i + 17)
+        steps = np.diff(times[lo:hi])
+        step = np.median(steps)
+        local = sizes[lo:hi]
+        runs.append(np.mean(abs(steps - step) < .2 * step) >= .8
+                    and np.mean(local == 1) >= .2 and np.mean(local >= 3) < .35)
+    # A minority of scattered upper strings is not enough to infer another
+    # player. Keep distinct sources, protected lines and sustained solos.
+    solo_times = [t for t, *_ in parts[1]]
+    isolated = [r[0][1][0] for r in rows if all(role for role, _ in r)]
+    outside = [row[0][1][0] for row, run in zip(rows, runs, strict=True)
+               if not run and all(role for role, _ in row)]
+    independent = any(b - a < 1 for a, b in zip(outside, outside[3:], strict=False))
+    single = (not guard and not independent and np.mean(runs) > .5
+              and len(solo_times) < .2 * len(parts[0]) and len(isolated) < .2 * len(rows))
+    if not single:
+        return parts
+    result = [[], []]
+    last = {}
+    for i, row in enumerate(rows):
+        k = round(times[i] * 16000)
+        chosen = row
+        if runs[i] and len(row) > 1 and 1440 <= k <= len(stereo) - 1440:
+            clips = np.stack([stereo[k-1440:k-160], stereo[k+160:k+1440]])
+            z = np.linalg.norm(rfft(clips * window[None, :, None], 4096, axis=1), axis=2)
+            pitches = np.array([n[2] for _, n in row])
+            freq = 440 * 2 ** ((pitches - 69) / 12)
+            bins = np.rint(freq[:, None] * np.arange(1, 7) * 4096 / 16000).astype(int)
+            bands = z[:, (bins[:, :, None] + np.arange(-2, 3)).clip(0, 2048)].max(3)
+            bands[:, bins > 2048] = 0
+            before, after = bands
+            growth = np.maximum(after - before, 0)
+            strength = np.linalg.norm(growth, axis=1) / np.maximum(
+                np.linalg.norm(after, axis=1), .1 * np.linalg.norm(after) + 1e-9
+            )
+            winner = int(strength.argmax())
+            chosen = []
+            for j, item in enumerate(row):
+                _, note = item
+                # Keep a brush accent when several partials rise together.
+                renewed = (after[j] > 1.4 * before[j]) & (after[j] > .1 * after[j].max())
+                if j == winner or (len(row) >= 3 and renewed.sum() >= 3
+                                   and strength[j] >= .8 * strength[winner]):
+                    chosen.append(item)
+                elif note[2] in last:
+                    index = last[note[2]]
+                    a, b, p, v = result[0][index]
+                    if b >= note[0] - .04:
+                        result[0][index] = (a, max(b, note[1]), p, v)
+        for _, n in chosen:
+            last[n[2]] = len(result[0])
+            result[0].append(n)
+    return result
+
+
 def sustained_decay(hands, obs):
     """Suppress apparent re-picks inside a steadily decaying held chord."""
     from scipy.ndimage import minimum_filter1d

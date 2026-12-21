@@ -5,10 +5,10 @@ from evaluate_drums import GROUPS, evaluate, report
 
 class DrumEvaluationTest(unittest.TestCase):
     def test_missing_instruments_count_and_no_double_credit(self):
-        truth = [(0., 44), (.02, 42), (.1, 43), (.2, 51)]
+        truth = [(0., 44), (.02, 42), (.1, "TMB"), (.2, 51)]
         notes = [(.01, "closed"), (.2, "ride"), (.2, "ride")]
         counts, missed = evaluate(iter(truth), notes)
-        self.assertEqual(missed, {42: 1, 43: 1})
+        self.assertEqual(missed, {42: 1, "TMB": 1})
         self.assertEqual(counts["ride", "extra"], 1)
         self.assertEqual(report(counts, GROUPS), "hit=2 miss=1 extra=1 F1=66.67")
         self.assertEqual(report(counts, [*GROUPS, "unsupported"]),

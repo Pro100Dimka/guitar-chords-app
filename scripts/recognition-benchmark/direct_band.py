@@ -482,7 +482,7 @@ def refine_slow_strokes(hits, grid):
 
 
 def arrange_band(
-    analysis, drums, ctx, duration, origin, *, played_lead=(), vocal_support=None
+    analysis, drums, ctx, duration, origin, *, played_lead=(), vocal_support=None, include_toms=False
 ):
     attacks, high, bands, audio, *spatial = drums
     if attacks:
@@ -500,6 +500,10 @@ def arrange_band(
             cymbal_resonances(hits, audio)
             crash_resonances(hits, audio, grid)
             snare_resonances(hits, audio, bands, grid)
+    if include_toms:
+        from drum_score import tom_strokes
+        hits.extend(tom_strokes(audio, bands, grid))
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
@@ -793,6 +797,8 @@ def kit():
         snare * 0.26,
         *[bright * 0.15 * np.exp(-t * d) for d in (65, 10, 4)],
         (bright * 0.12 + 0.18 * np.sin(2 * np.pi * 2270 * t)) * np.exp(-6 * t),
+        *[(.65*np.sin(2*np.pi*(hz*t-.4*np.exp(-40*t))) + .2*np.sin(2*np.pi*1.6*hz*t))
+          * np.exp(-9*t) for hz in (98, 123.47, 146.83)],
     ]
 
 
@@ -816,7 +822,7 @@ def timing_report(path, grid, events, hits):
                 "Сдвиг конца, мс",
             ]
         )
-        from drum_score import KIT
+        from drum_score import DESKTOP_KIT as KIT
 
         for note in [*events, *hits]:
             t = np.interp(note["tick"], ticks, beats)

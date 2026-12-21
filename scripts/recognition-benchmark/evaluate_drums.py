@@ -26,9 +26,13 @@ GROUPS = {
     "open": (26, 46, "OHH"),
     "crash": (49, 52, 55, 57, "CRC", "CHC", "SPC"),
     "ride": (51, 53, 59, "RDC", "RDB"),
+    "floorTom": (43, 58, "HFT", "LFT"),
+    "midTom": (45, 47, "MHT"),
+    "highTom": (48, 50, "HIT"),
 }
 LABELS = {label: group for group, labels in GROUPS.items() for label in labels}
-LANES = ("kick", "snare", "snare", "closed", "open", "crash", "ride")
+LANES = ("kick", "snare", "snare", "closed", "open", "crash", "ride",
+         "floorTom", "midTom", "highTom")
 
 
 def annotations(path):
@@ -58,7 +62,8 @@ def transcribe(path):
     drums = percussion(resample_poly(audio, 44100, rate, axis=0), include_decay=True)
     origin = drums[0][0][0] if drums[0] else 0.
     with redirect_stdout(io.StringIO()):
-        _, (grid, _, hits) = arrange_band((np.empty(0),), drums, ctx, len(audio)/rate, origin)
+        _, (grid, _, hits) = arrange_band((np.empty(0),), drums, ctx, len(audio)/rate, origin,
+                                         include_toms=True)
     beats = [t for bar in grid["bars"] for t in bar["beats"][:-1]]
     beats.append(grid["bars"][-1]["beats"][-1])
     times = np.interp([h["tick"] for h in hits], np.arange(len(beats))*grid["pulseTicks"], beats)

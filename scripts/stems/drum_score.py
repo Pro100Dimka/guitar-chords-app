@@ -11,6 +11,55 @@ KIT = (("kick", 36, "F4"), ("snare", 38, "C5"), ("snareSoft", 38, "D5"),
 RATE = 16000
 HOP = 80
 
+# Extended lanes are enabled only for desktop arrangements.
+TOMS = (("floorTom", 43, "A4"), ("midTom", 45, "B4"), ("highTom", 48, "E5"))
+DESKTOP_KIT = KIT + TOMS
+
+
+def tom_strokes(audio, bands, clock):
+    """Find pitched drum decays supported by other strikes on the same head."""
+    power = np.hypot(*bands[:2])
+    centers = np.array([98., 123.47, 146.83])
+    # The three desktop toms span G2 to D3. Allow a minor third of
+    # detuning either way, avoiding the kick and high snare registers.
+    lower, upper_limit = centers[0]/2**.25, centers[-1]*2**.25
+    window = np.hanning(1600).astype("f")
+    candidates, refs = [], []
+    for i, strength in peaks(power, 15, .35):
+        j = i*HOP
+        if j < 1600 or j+2400 >= len(audio):
+            continue
+        frames = np.stack([audio[j+d:j+d+1600] for d in (-1600, -160, 640)])
+        base, onset, tail = abs(np.fft.rfft(frames*window, 4096))[:, :130]
+        rise = np.maximum(0, onset-base)
+        k = int(rise[:70].argmax())
+        if not lower <= k*RATE/4096 <= upper_limit or tail[k] < .25*onset[k] or rise[k] < .5*onset[k]:
+            continue
+        # A membrane has non-harmonic modes between the fundamental and octave.
+        upper = rise[round(1.35*k):round(1.9*k)].max()
+        if upper <= .04*rise[k]:
+            continue
+        profile = rise/np.linalg.norm(rise)
+        candidates.append(((i-2)*HOP/RATE, k, profile, strength))
+        if (rise[:16].max() <= .6*rise[k] and rise[k] >= .8*onset[k]
+                and upper >= .12*rise[k] and bands[3, i:i+10].mean() <= .15*power[i]):
+            refs.append((k, profile))
+    if len(refs) < 3:
+        return []
+    refs = refs[::max(1, (len(refs)+511)//512)]
+    keys = np.array([k for k, _ in refs])
+    profiles = np.stack([v for _, v in refs])
+    attacks = []
+    for at, k, v, strength in candidates:
+        if np.sum((abs(keys-k) <= 2) & (profiles @ v > .85)) < 3:
+            continue
+        # Assign the nearest register in log pitch (G2, B2, D3).
+        hz = k*RATE/4096
+        lane = len(KIT)+int(np.argmin(abs(np.log2(hz/centers))))
+        attacks.append((at, lane, max(.2, strength)))
+    # peaks() yields strongest first. Alignment groups chronological attacks.
+    return align(sorted(attacks), clock)
+
 
 def envelopes(audio):
     """5 ms frames. Limit working memory independently of song length."""
