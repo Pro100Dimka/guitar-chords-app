@@ -101,6 +101,78 @@ def spatial_strokes(hits, attacks, grid):
     durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
 
 
+def faint_cymbals(hits, energy, grid):
+    """Match isolated weak transients to the current kit's bright attacks."""
+    metal = sorted((h["start"], h["lane"]) for h in hits if h["lane"] >= 3)
+    if len(energy) < 50 or len(metal) < 4:
+        return
+    treble = energy[:, 2:]
+    prior = np.maximum(np.roll(treble, 3, axis=0), np.roll(treble, 4, axis=0))
+    flux = np.linalg.norm(np.maximum(0, treble-prior), axis=1)
+    scale = np.percentile(flux, 99)
+    if scale <= 1e-6:
+        return
+    peaks = np.flatnonzero((flux > .05*scale) & (flux > np.roll(flux, 1))
+                           & (flux >= np.roll(flux, -1)))
+    peaks = peaks[(peaks > 5) & (peaks < len(energy)-15)]
+    times = peaks*.01
+
+    def nearest(starts):
+        padded = np.r_[-np.inf, starts, np.inf]
+        ix = padded.searchsorted(times)
+        ix -= times-padded[ix-1] <= padded[ix]-times
+        return abs(times-padded[ix]), ix-1
+
+    distance, index = nearest([t for t, _ in metal])
+    clear = nearest([h["start"] for h in hits if h["lane"] < 3])[0] > .05
+    # One reference per physical stroke, even for a multi-peak attack.
+    refs = np.flatnonzero((distance < .025) & clear)
+    refs = refs[np.argsort(-flux[peaks[refs]])]
+    refs = refs[np.unique(index[refs], return_index=True)[1]]
+    if len(refs) < 4:
+        return
+    lanes = np.array([metal[index[j]][1] for j in refs])
+    floor = energy[peaks[:, None]-np.arange(2, 5)].mean(1)
+    # Preserve spectral shape and relative decay, independent of velocity.
+    profiles = np.hstack([np.maximum(0, energy[peaks[:, None]+np.arange(a, b)].mean(1)-floor)
+                          for a, b in ((0, 2), (2, 5), (5, 10))])
+    profiles /= np.maximum(1e-7, np.linalg.norm(profiles, axis=1, keepdims=True))
+    examples = profiles[refs]
+    # Separation bleed can share the kit's spectral shape in quiet passages.
+    # Reject transients over 26 dB below the song's bright cymbal peaks.
+    bright = np.linalg.norm(energy[:, 3:], axis=1)
+    floor_level = .05*np.percentile(bright, 99.5)
+    candidates = []
+    strength = {}
+    for j in np.flatnonzero((distance > .06) & clear):
+        i = peaks[j]
+        if bright[i:i+3].max() < floor_level:
+            continue
+        if flux[i] < flux[i-5:i+6].max() or flux[i] < .5*np.linalg.norm(treble[i]):
+            continue
+        similarity = examples @ profiles[j]
+        best = np.argpartition(-similarity, 3)[:3]
+        if similarity[best].min() < .9:
+            continue
+        lane = int(np.bincount(lanes[best]).argmax())
+        if lane not in (3, 6) or np.sum(lanes[best] == lane) < 2:
+            continue
+        at = float(times[j])
+        strength[at] = float(flux[i]/scale)
+        # Timbre agreement supports alignment. Keep the actual soft velocity.
+        candidates.append((at, lane, max(.2, strength[at])))
+    taken = {h["tick"] for h in hits if h["lane"] >= 3}
+    for hit in align_drums(candidates, grid):
+        if hit["tick"] not in taken:
+            hit["velocity"] = min(127, round(112*strength[hit["start"]]**.55))
+            hits.append(hit)
+            taken.add(hit["tick"])
+    if candidates:
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        last = grid["bars"][-1]
+        durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
+
+
 def snare_decay(hits, energy):
     """Separate ringing snare wires from an open hat on the same stroke."""
     snares = [h for h in hits if h["lane"] == 1]
@@ -304,6 +376,7 @@ def arrange_band(
         if len(spatial) > 1:
             crash_accents(hits, spatial[1])
             snare_decay(hits, spatial[1])
+            faint_cymbals(hits, spatial[1], grid)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)

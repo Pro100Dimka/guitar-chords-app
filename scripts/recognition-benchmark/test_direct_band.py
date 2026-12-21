@@ -7,6 +7,7 @@ from direct_band import (
     TUNING,
     append_band,
     crash_accents,
+    faint_cymbals,
     finger,
     render_band,
     refine_slow_strokes,
@@ -21,6 +22,26 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_quiet_cymbal_requires_distinct_attack_and_matching_decay(self):
+        grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=[0, 1, 2, 3, 4])])
+        for lane in (3, 6):
+            energy = np.zeros((400, 7))
+            hits = []
+            for i in (25, 75, 125, 175):
+                hits.append(dict(tick=round(i*4.8), start=i/100, lane=lane))
+                energy[i:i+4, 4:] = 1
+            energy[225:229, 4:] = .1
+            energy[250:254, 4:] = .03
+            energy[275:279, :4] = .1
+            energy[325:329, 4:] = .1
+            hits.append(dict(tick=1560, start=3.25, lane=1))
+            faint_cymbals(hits, energy, grid)
+            self.assertEqual([(h["tick"], h["lane"]) for h in hits[4:]],
+                             [(1080, lane), (1560, 1)])
+            self.assertLess(hits[4]["velocity"], 45)
+            faint_cymbals(hits, energy, grid)
+            self.assertEqual(len(hits), 6)
+
     def test_snare_wires_do_not_imply_a_sustained_hat(self):
         energy = np.zeros((500, 7))
         hits = []

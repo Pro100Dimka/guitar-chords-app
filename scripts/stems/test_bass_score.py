@@ -2,12 +2,29 @@ import unittest
 from xml.etree import ElementTree as ET
 
 import numpy as np
-from bass_score import arrange, detect
+from bass_score import _gap_pitch, arrange, detect
 from mobile_score import tablature
 from score_xml import write_bass
 
 
 class BassTest(unittest.TestCase):
+    def test_octave_requires_loss_of_lower_partials(self):
+        t = np.arange(19200)/16000
+        phase = 2*np.pi*55*t
+        for residual, expected in ((.12, 33), (0, 45)):
+            gain = np.where((t >= .4) & (t < .8), residual, .65)
+            audio = gain*(np.sin(phase)+np.sin(3*phase))+np.sin(2*phase)
+            notes = detect(audio)
+            self.assertEqual([n["midi"] for n in notes if n["start"] <= .6 < n["end"]],
+                             [expected])
+
+    def test_gap_needs_harmonic_evidence(self):
+        for key in (38, 46, 55):
+            phase = 2*np.pi*440*2**((key-69)/12)*np.arange(2400)/16000
+            self.assertEqual(_gap_pitch(.55*np.sin(phase)+np.sin(2*phase)), key)
+            self.assertIsNone(_gap_pitch(np.sin(phase)))
+            self.assertIsNone(_gap_pitch(np.sin(phase)+np.sin(1.5*phase)))
+
     def test_vibrato_does_not_repeat_a_sustained_note(self):
         t = np.arange(32000)/16000
         audio = np.sin(2*np.pi*55*t+.15*np.sin(2*np.pi*5*t))

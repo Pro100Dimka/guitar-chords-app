@@ -45,6 +45,80 @@ def _contour(audio):
     return result.T
 
 
+def _pick_transients(audio, size, level):
+    """Short-window string noise can reveal a reattack under a ringing low note."""
+    x = np.pad(audio, (240, 240))
+    frames = np.lib.stride_tricks.sliding_window_view(x, 480)[::160][:size]
+    window = np.hanning(480).astype("f")
+    energy = np.zeros(size)
+    for start in range(0, len(frames), 256):
+        block = frames[start:start+256]*window
+        upper = np.fft.rfft(block, axis=1)[:, 30:120]
+        energy[start:start+len(block)] = np.linalg.norm(upper, axis=1)
+    floor = np.median(np.lib.stride_tricks.sliding_window_view(
+        np.pad(energy, 15, mode="edge"), 31), axis=1)
+    rise = energy-np.roll(energy, 3)
+    rise[:3] = 0
+    return (rise > 2*floor) & (rise > level) & (energy > 3*floor)
+
+
+def _lower_partials(audio, start, stop, key):
+    """Look for the fundamental AND odd harmonics absent from a pure octave."""
+    if key < 36 or stop-start < 12:
+        return False
+    center = (start+stop)*80
+    radius = min(1600, (stop-start)*80)
+    y = audio[center-radius:center+radius]
+    spectrum = abs(np.fft.rfft(y*np.hanning(len(y)), 4096))
+    bin_hz = 16000/4096
+    f0 = 440*2**((key-81)/12)
+    bins = np.rint(f0*np.arange(1, 6)/bin_hz).astype(int)
+    partials = spectrum[bins[:, None]+np.arange(-1, 2)].max(axis=1)
+    scale = max(partials[1], partials[3])
+    return partials[0] > .09*scale and max(partials[2], partials[4]) > .09*scale
+
+
+def _recover_changes(notes, audio, level, ref, flux, threshold):
+    """Check short unvoiced gaps for a resolved harmonic pair under the old string."""
+    recovered = []
+    for note in notes:
+        if recovered:
+            prev = recovered[-1]
+            a, b = round(prev["end"]/HOP), round(note["start"]/HOP)
+            if 9 <= b-a <= 32 and np.min(level[a:b]) > .085*ref:
+                key = _gap_pitch(audio[160*a:160*b])
+                if key == note["midi"]:
+                    note["start"] = prev["end"]
+                elif key == prev["midi"]:
+                    prev["end"] = note["start"]
+                elif key and np.any(flux[a-4:a+5] > threshold[a-4:a+5]):
+                    recovered.append({"start": prev["end"], "end": note["start"],
+                                      "midi": key, "velocity": min(100, round(
+                                          32+44*np.sqrt(level[a:b].max()/ref)))})
+        recovered.append(note)
+    return recovered
+
+
+def _gap_pitch(y):
+    # The strongest low peak can be the second harmonic. Require two
+    # resolved peaks and a common tuning, not just energy in adjacent bins.
+    v = abs(np.fft.rfft(y*np.hanning(len(y)), 8192))[:360]
+    peaks = np.flatnonzero((v[1:-1] > v[:-2]) & (v[1:-1] >= v[2:]))+1
+    peaks = peaks[(peaks >= 16) & (v[peaks] > .18*v.max())]
+    if len(peaks) < 2:
+        return None
+    delta = (v[peaks+1]-v[peaks-1])/(2*(2*v[peaks]-v[peaks-1]-v[peaks+1]))
+    midi = 69+12*np.log2((peaks+delta)*16000/(8192*440))
+    strongest = peaks[v[peaks].argmax()]
+    for i, p in enumerate(midi):
+        if not 23.5 <= p < 67.5:
+            continue
+        for j in np.flatnonzero(abs(midi-p-12) < .45):
+            if strongest in (peaks[i], peaks[j]) and v[peaks[i]] > .3*v.max():
+                return round(float((p+2*(midi[j]-12))/3))
+    return None
+
+
 def detect(audio):
     if audio is None or len(audio) < 1600:
         return []
@@ -67,14 +141,20 @@ def detect(audio):
     # tiny spectral ripples in a steady vibrating string are ignored.
     threshold = np.maximum(1.5*background, .25*np.percentile(flux[valid], 90))
     threshold = np.maximum(threshold, 2*np.sqrt(level))
-    attacks = np.flatnonzero((flux > threshold) & (flux > np.roll(flux, 1)) &
+    pick = _pick_transients(audio, len(level), level)
+    nearby_pick = np.lib.stride_tricks.sliding_window_view(np.pad(pick, (1, 5)), 7).any(1)
+    attacks = np.flatnonzero(((flux > threshold) | (nearby_pick & (flux > background))) &
+                             (flux > np.roll(flux, 1)) &
                              (flux >= np.roll(flux, -1)))
     # A decaying fundamental can leave only the second harmonic. Within
     # one pluck, carry the original register until evidence of a new attack.
     for a, b in zip(edges, edges[1:]):
-        if (a >= 6 and keys[a] and keys[a-1] and keys[a-6] == keys[a-1]
-                and abs(keys[a]-keys[a-1]) == 12 and flux[a-4:a+5].max() < threshold[a]
-                and level[a:b].max() < 1.4*level[a-1]):
+        if not (a >= 6 and keys[a] and keys[a-1] and keys[a-6] == keys[a-1]
+                and keys[a]-keys[a-1] == 12):
+            continue
+        fading = (level[b-1] < .5*level[a-1] and level[a:b].max() <= level[a-1]
+                  and not pick[a-3:a+4].any())
+        if fading or _lower_partials(audio, a, b, keys[a]):
             keys[a:b] = keys[a-1]
     edges = np.flatnonzero(np.diff(np.r_[0, keys, 0]))
     notes = []
@@ -96,7 +176,7 @@ def detect(audio):
             # Require recovery, so a noisy tail cannot trigger on its own.
             stable = min(confidence[i-7:i-3].max(), confidence[i+3:i+6].max())
             disruption = stable-confidence[i-2:i+3].min()
-            if (level[i:i+6].max() > 1.22*level[i-5:i+1].min()
+            if (nearby_pick[i] or level[i:i+6].max() > 1.22*level[i-5:i+1].min()
                     or disruption > .045 or flux[i] > threshold[i]*2.5):
                 cuts.append(i)
         for start, stop in zip(cuts, cuts[1:]+[b]):
@@ -107,6 +187,7 @@ def detect(audio):
             # A falling release often drifts through a neighbouring semitone.
             if (notes and stop-start <= 20 and start*HOP-notes[-1]["end"] < .025
                     and 0 < abs(key-notes[-1]["midi"]) <= 2 and start >= 6
+                    and not pick[start-3:start+4].any()
                     and level[stop-1] < .75*level[start-5]
                     and level[start:stop].max() <= 1.1*level[start-6:start].max()):
                 continue
@@ -122,7 +203,7 @@ def detect(audio):
                         notes[-1]["end"] = float(start*HOP)
             notes.append(dict(start=float(start*HOP), end=float(stop*HOP), midi=key,
                               velocity=min(100, round(32+44*strength**.5))))
-    return notes
+    return _recover_changes(notes, audio, level, ref, flux, threshold)
 
 
 def arrange(events, clock):
