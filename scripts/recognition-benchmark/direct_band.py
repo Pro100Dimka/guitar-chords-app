@@ -452,6 +452,198 @@ def reject_wire_ringing(hits, energy):
                or abs(h["start"]-bleed[h["tick"]]) > .04]
 
 
+def decay_components(level, frames):
+    """Fit overlapping nonnegative envelopes to the measured cymbal band."""
+    # Columns represent a short contact, a drum head, a ringing hat and a
+    # slow cymbal bloom. All four compete for the same energy at each frame.
+    offset = np.arange(-2, 94)
+    t = np.maximum(0, offset)
+    kernels = np.stack([np.exp(-t/2), np.exp(-t/6), np.exp(-t/18),
+                        np.exp(-t/54)*(1-.65*np.exp(-t/4))])
+    kernels[:, :2] *= [.15, .5]
+    kernels /= np.linalg.norm(kernels, axis=1, keepdims=True)
+    # Two guard frames on the left. Ignore values outside the recording
+    # during reconstruction, including the tail of the final stroke.
+    positions = frames[:, None]+offset+2
+    observed = np.pad(level, (2, 93))[positions] @ kernels.T
+    weights = observed.copy()
+    for _ in range(20):
+        mix = np.bincount(positions.ravel(), (weights @ kernels).ravel(),
+                          minlength=len(level)+95)
+        mix[:2] = 0
+        mix[len(level)+2:] = 0
+        weights *= observed/(mix[positions] @ kernels.T+.04)
+    return weights
+
+
+def steady_rides(hits, energy):
+    """A regular ride can build a wash without a new crash accent."""
+    rides = [h for h in hits if h["lane"] == 6]
+    if len(rides) < 3:
+        return set()
+    frames = np.rint([100*h["start"] for h in rides]).astype(int)
+    level = np.linalg.norm(energy, axis=1)
+    peaks = [level[max(0, i-2):max(0, i+13)].max(initial=0.) for i in frames]
+    protected = set()
+    for i in range(1, len(rides)-1):
+        left, right = frames[i]-frames[i-1], frames[i+1]-frames[i]
+        if (0 < min(left, right) and max(left, right) <= 60
+                and abs(left-right) < .15*max(left, right)
+                and peaks[i] < 1.5*min(peaks[i-1], peaks[i+1])):
+            protected.add(rides[i]["tick"])
+    return protected
+
+
+def resolve_wash(hits, energy):
+    """Separate long washes from pedal cuts even with other hits in between."""
+    from itertools import groupby
+    from scipy.ndimage import uniform_filter1d
+
+    if not hits or len(energy) < 60:
+        return
+    groups = [list(row) for _, row in groupby(hits, key=lambda h: h["tick"])]
+    times = [np.median([h["start"] for h in group]) for group in groups]
+    frames = np.rint(np.asarray(times)*100).astype(int).clip(0, len(energy)-1)
+    scale = np.percentile(energy, 95, axis=0)
+    level = np.median(energy/(scale+1e-6), axis=1)
+    weights = decay_components(uniform_filter1d(level, 3), frames)
+    padded = np.pad(energy, ((10, 60), (0, 0)))
+
+    def span(a, b):
+        return padded[frames[:, None]+np.arange(a+10, b+10)]
+
+    peak = span(-2, 6).max(1)
+    body = span(5, 13).mean(1)
+    tail = span(14, 24).mean(1)
+    late = span(30, 55).min(1)
+    before = span(-10, -2).mean(1)
+    tilt = np.linalg.norm(body[:, :2], axis=1)/(np.linalg.norm(body[:, 3:], axis=1)+1e-6)
+    bloom = np.median(body/(peak+1e-4), axis=1)
+    sustain = np.median(tail/(body+1e-4), axis=1)
+    wash = np.median(late/(body+1e-4), axis=1)
+    rise = np.median(body/(before+1e-4), axis=1)
+    protected = steady_rides(hits, energy)
+    for i, group in enumerate(groups):
+        metal = [h for h in group if 3 <= h["lane"] <= 6]
+        if len(metal) > 1:
+            continue
+        stick, head, hat, ring = weights[i]
+        crash = (ring > .6 and ring > hat and stick+head < .2*ring and
+                 sustain[i] > .7 and tilt[i] > 1 and bloom[i] > .55 and rise[i] > 1.5)
+        if not metal:
+            # Recover a masked crash only on a measured drum attack.
+            drum = next((h for h in group if h["lane"] <= 2), None)
+            if drum and crash and ring > 1:
+                hits.append(dict(drum, lane=5, velocity=min(127, round(80*np.sqrt(ring)))))
+            continue
+        hit = metal[0]
+        lane = hit["lane"]
+        if crash and (lane != 4 or wash[i] > .25) and hit["tick"] not in protected:
+            hit["lane"] = 5
+        elif lane == 5 and head > .4 and hat > ring and stick < .15 and tilt[i] < 1.5:
+            hit["lane"] = 4
+        elif (lane in (3, 6) and tilt[i] < 1 and hat > .5 and head < hat
+              and bloom[i] > .3 and sustain[i] > .5 and rise[i] > 2):
+            hit["lane"] = 4
+        elif lane == 4 and sustain[i] < .3 and hat < head:
+            hit["lane"] = 3
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
+def repeated_cymbals(hits, audio, energy, grid):
+    """Match a sampled cymbal only when both contact and ringing agree."""
+    from collections import Counter
+    from scipy.signal import find_peaks
+
+    # A sampled kit may replay the same waveform underneath a different
+    # kick. Reject tonal matches and templates dominated by another drum.
+    if len(audio) < 2080:
+        return
+
+    def clear(at, lane):
+        i = round(at*100)
+        if i < 5 or i+13 > len(energy):
+            return False
+        top = np.linalg.norm(energy[i-5:i+13, 3:], axis=1)
+        peak = top[5:11].max()
+        if peak < 1e-5 or peak < 1.5*top[:5].mean():
+            return False
+        tail = energy[i+6:i+13]
+        bright = np.linalg.norm(tail[:, 3:])/(np.linalg.norm(tail[:, :2])+1e-4)
+        sustain = top[11:].mean()/peak
+        return (bright >= .8 and sustain >= .25 if lane == 4 else
+                bright <= 1.25 and sustain >= .65)
+
+    other = np.r_[-np.inf, sorted(h["start"] for h in hits if h["lane"] not in (0, 4, 5)), np.inf]
+    y = np.diff(audio, n=2)
+    size, contact, width = 32768, 800, 1280
+    refs = []
+    for h in hits:
+        at, lane = h["start"], h["lane"]
+        if lane not in (4, 5) or not clear(at, lane):
+            continue
+        ix = other.searchsorted(at)
+        if min(at-other[ix-1], other[ix]-at) < .05:
+            continue
+        i = round(at*16000)
+        ring = y[i+contact:i+contact+width]
+        level = np.linalg.norm(ring)
+        if len(ring) == width and level > 1e-6:
+            refs.append((h, i, ring/level))
+    if not refs:
+        return
+    refs = refs[::max(1, (len(refs)+23)//24)]
+    kernels = np.fft.rfft(np.stack([v for _, _, v in refs]), size).conj()
+    matches = []
+    for start in range(0, len(y)-width+1, size-width+1):
+        block = y[start:start+size]
+        integral = np.r_[0., np.cumsum(block**2, dtype=float)]
+        power = np.sqrt(integral[width:]-integral[:-width])
+        scores = np.fft.irfft(np.fft.rfft(block, size)*kernels)[:, :len(power)]
+        # Local maxima suppress neighbouring correlations on periodic tails.
+        for row, (source, i, _) in zip(scores, refs):
+            similarity = np.divide(row, power, out=np.zeros_like(row), where=power > 1e-5)
+            good = np.flatnonzero((similarity > .55) & (similarity <= 1.001))
+            if len(good) > 32:
+                good, _ = find_peaks(similarity, height=(.55, 1.001), distance=80)
+            for j in good:
+                pos = start+j-contact
+                if pos < 0 or abs(pos-i) <= 960:
+                    continue
+                score = float(similarity[j])
+                lo, hi = max(0, j-80), j+81
+                if np.any(row[lo:hi] > score*power[lo:hi]+1e-6):
+                    continue
+                a, b = y[pos:pos+contact], y[i:i+contact]
+                if a @ b <= .3*np.linalg.norm(a)*np.linalg.norm(b):
+                    continue
+                at = pos/16000
+                if clear(at, source["lane"]):
+                    matches.append((score, at, source["lane"]))
+    if not matches:
+        return
+    metal = [h for h in hits if 3 <= h["lane"] <= 6]
+    occupied = Counter(h["tick"] for h in metal)
+    times = np.array([h["start"] for h in metal])
+    accepted = set()
+    added = []
+    for score, at, lane in sorted(matches, reverse=True):
+        frame = round(at*100)
+        if frame in accepted:
+            continue
+        near = np.flatnonzero(abs(times-at) < .05)
+        if len(near) == 1:
+            if occupied[metal[near[0]]["tick"]] > 1:
+                continue
+            metal[near[0]]["lane"] = lane
+        elif not len(near):
+            added.append((at, lane, score))
+        accepted.update(range(frame-5, frame+6))
+    if added:
+        hits.extend(h for h in align_drums(sorted(added), grid) if h["tick"] not in occupied)
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
 def percussion(raw, *, include_decay=False):
     spatial = []
     if raw.ndim == 2:
@@ -593,6 +785,8 @@ def arrange_band(
         sustained_crashes(hits, spatial[1])
         size = len(hits)
         reject_wire_ringing(hits, spatial[1])
+        resolve_wash(hits, spatial[1])
+        repeated_cymbals(hits, audio, spatial[1], grid)
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])

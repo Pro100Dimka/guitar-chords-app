@@ -43,6 +43,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     private var originFrame = 0L
     private var receivedAt = 0L
     private var firstElapsed = 0.0
+    private var reportedDelayMs = 0.0
     @Volatile var pendingPresentation = 0.0
         private set
 
@@ -59,6 +60,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         val elapsed = firstElapsed + (stamp.nanoTime - receivedAt) / 1e6
         val delay = elapsed - scoreFrame * 1000.0 / rate
         if (delay <= 0) return@synchronized null
+        reportedDelayMs = delay
         pendingPresentation = 0.0
         delay
     }
@@ -117,6 +119,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 session = id
                 receivedAt = received
                 firstElapsed = elapsed
+                reportedDelayMs = 0.0
                 pendingPresentation = id
                 anchored = false
             }
@@ -125,6 +128,11 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 // Rendered frames stop advancing when AudioTrack parks during a
                 // rest. Restore the same session clock on wake-up.
                 originFrame = rendered - (nativeElapsed * rate / 1000).roundToLong()
+            } else if (reportedDelayMs > 0 &&
+                nativeElapsed - reportedDelayMs > (rendered - originFrame) * 1000.0 / rate) {
+                // A blocked write can leave the track full. The last timestamp
+                // cannot still be valid if it predicts audio not yet rendered.
+                pendingPresentation = id
             }
             for ((note, voice) in prepared) {
                 if (events.size >= 1024) break

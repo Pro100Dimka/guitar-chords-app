@@ -20,6 +20,36 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_phrase_through_chord_changes_requires_acoustic_contrast(self):
+        rhythm = shape(0, 40, 47) + shape(.8, 43, 50) + shape(1.6, 45, 52)
+        lead = shape(.15, 62) + shape(.47, 64) + shape(1.2, 67)
+        bridge = shape(.8, 65)
+        t = np.arange(32000) / 16000
+        base = sum(np.sin(2 * np.pi * hz * t) for hz in (98, 146.83))
+        solo = np.sin(2 * np.pi * 349.23 * t)
+        parts = [sorted(rhythm + bridge), lead]
+        split = np.column_stack([base, solo])
+        self.assertEqual(phrase_roles(parts, split, .5), [rhythm, sorted(lead + bridge)])
+        common = np.column_stack([base + solo, np.zeros_like(base)])
+        self.assertEqual(phrase_roles(parts, common, .5), parts)
+
+    def test_synchronous_melody_needs_distinct_source_without_other_anchors(self):
+        backing = []
+        lead = []
+        wave = np.zeros((32000, 2))
+        t = np.arange(8000) / 16000
+        for i, p in enumerate((65, 67, 69, 67)):
+            backing.extend(shape(i / 2, 40, 47))
+            lead.extend(shape(i / 2, p))
+            for key in (40, 47, p):
+                hz = 440 * 2 ** ((key - 69) / 12)
+                wave[i*8000:(i+1)*8000, int(key == p)] += np.sin(2*np.pi*hz*t)
+        mixed = [sorted(backing + lead), []]
+        self.assertEqual(phrase_roles(mixed, wave, .5), [backing, lead])
+        wave[:, 0] += wave[:, 1]
+        wave[:, 1] = 0
+        self.assertEqual(phrase_roles(mixed, wave, .5), mixed)
+
     def test_moving_inner_voice_crosses_a_repeated_grip(self):
         backing = shape(0, 40, 55, 64) + shape(.6, 40, 55, 60, 64) + shape(1.2, 40, 55, 64)
         lead = shape(.25, 59) + shape(.95, 62)

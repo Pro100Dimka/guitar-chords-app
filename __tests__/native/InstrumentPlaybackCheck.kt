@@ -799,6 +799,36 @@ private fun checkGuitarMixer() {
         mix.cancel(2.0)
         check(mix.presentationDelay(2.0, 960L, timestamp) == null)
     }
+    // Backpressure can stall a full track without incrementing underrunCount.
+    run {
+        var nanos = 0L
+        val mix = com.freetune.GuitarMix(48000) { nanos }
+        fun queue(at: Double) = mix.schedule(1.0, nanos / 1e6, listOf(
+            com.freetune.GuitarScoreNote(0, at, at + 250, wave())
+        ))
+        queue(0.0)
+        mix.render(ShortArray(9600))
+        val stamp = android.media.AudioTimestamp().apply {
+            framePosition = 2400L
+            nanoTime = 100_000_000L
+        }
+        check(mix.presentationDelay(1.0, 4800L, stamp) == 50.0)
+        nanos = 100_000_000L
+        queue(250.0)
+        check(mix.pendingPresentation == 0.0)
+        nanos += 350_000_000L
+        queue(500.0)
+        check(mix.pendingPresentation == 1.0) { "Reported playhead ran past the rendered audio" }
+        mix.render(ShortArray(4800))
+        stamp.nanoTime = 500_000_000L
+        stamp.framePosition = 4800L
+        check(mix.presentationDelay(1.0, 7200L, stamp) == 400.0)
+        nanos = stamp.nanoTime
+        queue(750.0)
+        check(mix.pendingPresentation == 0.0)
+        mix.cancel(1.0)
+        check(mix.pendingPresentation == 0.0)
+    }
     // A stalled output must report the new presentation time before the
     // transport cancels the remaining notes at the old end of the score.
     run {

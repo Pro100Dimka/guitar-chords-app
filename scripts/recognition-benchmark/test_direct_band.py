@@ -129,6 +129,41 @@ class BandTest(unittest.TestCase):
         self.assertEqual([h["tick"] for h in hits if h["lane"] == 5], [0])
         self.assertEqual(hits[-1]["lane"], 4)
 
+    def test_long_wash_survives_an_overlapping_short_contact(self):
+        from direct_band import decay_components
+        t = np.arange(180)
+        level = np.zeros(180)
+        elapsed = t[20:]-20
+        level[20:] = np.exp(-elapsed/54)*(1-.65*np.exp(-elapsed/4))
+        level[43:] += 2*np.exp(-(t[43:]-43)/2)
+        first, second = decay_components(level, np.array([20, 43]))
+        self.assertEqual(first.argmax(), 3)
+        self.assertEqual(second.argmax(), 0)
+        self.assertTrue(np.all(decay_components(level*0, np.array([0, 179])) == 0))
+
+    def test_ride_series_protects_only_measured_unaccented_contacts(self):
+        from direct_band import steady_rides
+        hits = [dict(tick=i*480, lane=6, start=i*.4) for i in (1, 2, 3, 4, 6)]
+        energy = np.ones((300, 7))
+        energy[121] *= 3
+        self.assertEqual(steady_rides(hits, energy), {960})
+
+    def test_repeated_cymbal_needs_a_new_attack_and_matching_tail(self):
+        from direct_band import repeated_cymbals
+        grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=list(range(5)))])
+        rng = np.random.default_rng(30)
+        audio = np.zeros(4*16000, dtype="f")
+        energy = np.zeros((400, 7))
+        sample = rng.normal(size=2400)
+        for i in (1, 2, 3):
+            audio[i*16000:i*16000+2400] = sample
+            energy[i*100:i*100+15, 3:] = 1
+        audio[48000:48800] = rng.normal(size=800)
+        hits = [dict(start=1., tick=480, lane=4), dict(start=2., tick=960, lane=0)]
+        repeated_cymbals(hits, audio, energy, grid)
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits],
+                         [(480, 4), (960, 0), (960, 4)])
+
     def test_crash_without_kick_requires_continuous_wash_and_one_lane(self):
         from direct_band import sustained_crashes
         energy = np.full((400, 7), .01)

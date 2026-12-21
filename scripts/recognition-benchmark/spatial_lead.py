@@ -67,6 +67,48 @@ def remove_spill(rows, source, other):
     return kept
 
 
+def narrow_sources(x, pan, coherence, frames, count):
+    """Invert closely spaced pans only when their measured spread permits it."""
+    # At a clean amplitude pan the channel ratio is nearly real. Look for
+    # two compact modes and validate each estimate on disjoint frames.
+    clean = coherence > .999
+    if clean.mean() < .5:
+        return None
+    values = pan[clean]
+    lo, hi = np.percentile(values, [20, 80])
+    for _ in range(3):
+        if hi <= lo:
+            return None
+        left = values <= (lo + hi) / 2
+        lo, hi = np.median(values[left]), np.median(values[~left])
+    gap = hi - lo
+    if gap <= 0 or gap >= .24:
+        return None
+    # Bound noise amplification in the inverse of the mixing matrix.
+    if np.linalg.cond([[1 - lo, 1 - hi], [1 + lo, 1 + hi]]) > 32:
+        return None
+    active = []
+    for center in (lo, hi):
+        mask = clean & (abs(pan - center) < gap / 10)
+        if mask.mean() < .15:
+            return None
+        for parity in (0, 1):
+            sample = pan[mask & (frames % 2 == parity)]
+            if len(sample) < 8 or abs(np.median(sample) - center) > gap / 40:
+                return None
+        active.append(np.bincount(frames[mask], minlength=count) > 0)
+    if np.sum(active[0] & active[1]) < max(4, np.sum(active[0] | active[1]) / 4):
+        return None
+    mid = (x[:, 0] + x[:, 1]) * .5
+    side = (x[:, 1] - x[:, 0]) * .5
+    a = (mid * float(hi) - side) / float(gap)
+    b = mid - a
+    # Reject near-cancelling copies such as a stereo widening effect.
+    if abs(np.mean(a * b)) > .25 * a.std() * b.std():
+        return None
+    return a, b
+
+
 def stereo_sources(x, *, details=None):
     """Invert two stable amplitude pans only when both coexist in the spectrum."""
     from scipy.fft import rfft
@@ -95,6 +137,8 @@ def stereo_sources(x, *, details=None):
 
     def reflected():
         pair = reflected_sources(x, pan, coherence, i, len(z))
+        if pair is None:
+            return narrow_sources(x, pan, coherence, i, len(z))
         if pair is not None and details is not None:
             details["masked"] = True
         return pair
@@ -113,7 +157,7 @@ def stereo_sources(x, *, details=None):
         return None
     lo, hi = sorted(np.median(pan[m]) for m in masks)
     if hi - lo < 0.24:
-        return None
+        return narrow_sources(x, pan, coherence, i, len(z))
     mid = (x[:, 0] + x[:, 1]) * 0.5
     side = (x[:, 1] - x[:, 0]) * 0.5
     pair = ((mid * hi - side) / (hi - lo), (side - mid * lo) / (hi - lo))

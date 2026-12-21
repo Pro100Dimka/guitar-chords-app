@@ -33,6 +33,20 @@ class SpatialLeadTests(unittest.TestCase):
             expected = a if audio is mix else b
             self.assertGreater(np.corrcoef(left, expected)[0, 1], 0.999)
 
+    def test_close_stable_pans_require_a_well_conditioned_inverse(self):
+        from spatial_lead import stereo_sources
+
+        t = np.arange(64000) / 16000
+        a = sum(np.sin(2 * np.pi * f * t) for f in (110, 220, 330, 440))
+        b = sum(np.cos(2 * np.pi * f * t) for f in (196, 392, 588, 784))
+        mix = np.column_stack((a + .88 * b, .84 * a + b))
+        for audio, expected in ((mix, a), (mix[:, ::-1], b)):
+            left, right = stereo_sources(audio)
+            np.testing.assert_allclose(left + right, audio.mean(1), atol=1e-6)
+            self.assertGreater(np.corrcoef(left, expected)[0, 1], .999)
+        almost_mono = np.column_stack((a + .995 * b, .995 * a + b))
+        self.assertIsNone(stereo_sources(almost_mono))
+
     def test_ambiguous_pan_is_not_a_second_guitar(self):
         from spatial_lead import stereo_sources
 
