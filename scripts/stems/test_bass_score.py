@@ -2,13 +2,29 @@ import unittest
 from xml.etree import ElementTree as ET
 
 import numpy as np
-
 from bass_score import arrange, detect
 from mobile_score import tablature
 from score_xml import write_bass
 
 
 class BassTest(unittest.TestCase):
+    def test_vibrato_does_not_repeat_a_sustained_note(self):
+        t = np.arange(32000)/16000
+        audio = np.sin(2*np.pi*55*t+.15*np.sin(2*np.pi*5*t))
+        self.assertEqual([n["midi"] for n in detect(audio)], [33])
+
+    def test_repeated_attacks_without_fundamental_level_change(self):
+        for period in (.25, .38):
+            samples = round(period*16000)
+            t = np.arange(5*samples)/16000
+            phase = 2*np.pi*55*t
+            tone = .25*np.sin(phase)+.12*np.sin(2*phase)
+            attack = .06*np.sin(9*phase)*np.exp(-35*(np.arange(len(t)) % samples)/16000)
+            for gain in (1, .001):
+                line = detect(gain*(tone+attack))
+                self.assertEqual([n["midi"] for n in line], [33]*5)
+                np.testing.assert_allclose([n["start"] for n in line], np.arange(5)*period, atol=.04)
+
     def test_silence_and_noise(self):
         for audio in (None, np.zeros(32000), np.random.default_rng(2).normal(0, .03, 32000)):
             self.assertFalse(detect(audio))

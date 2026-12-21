@@ -5,6 +5,16 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_bass_import_does_not_shadow_guitar_arrangement(self):
+        from unittest.mock import patch
+
+        from direct_guitar import export_score
+
+        with patch("direct_guitar.arrange", return_value=[]) as plan:
+            with self.assertRaisesRegex(ValueError, "Не удалось распознать гитару"):
+                export_score({}, None, None, "test")
+            plan.assert_called_once()
+
     def test_accompaniment_brush_does_not_end_a_moved_solo(self):
         from direct_guitar import restore_moved_releases
 

@@ -101,6 +101,40 @@ def spatial_strokes(hits, attacks, grid):
     durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
 
 
+def snare_decay(hits, energy):
+    """Separate ringing snare wires from an open hat on the same stroke."""
+    snares = [h for h in hits if h["lane"] == 1]
+    if len(snares) < 8:
+        return
+    hats = {h["tick"]: h for h in hits if h["lane"] in (3, 4)}
+    samples = []
+    for drum in snares:
+        i = round(drum["start"] * 100)
+        if i < 5 or i + 15 > len(energy):
+            continue
+        attack = energy[i-2:i+5].max(0)
+        level = np.linalg.norm(attack[:2])
+        if level < 1e-6:
+            continue
+        tail = energy[i+5:i+15, 3:].mean(0)
+        samples.append((drum, np.linalg.norm(attack[3:]) / level, tail / level))
+    if len(samples) < 8:
+        return
+    peak = np.median([a for _, a, _ in samples])
+    ring = np.linalg.norm(np.median([b for _, _, b in samples], axis=0))
+    if min(peak, ring) < 1e-6:
+        return
+    for drum, attack, tail in samples:
+        hat = hats.get(drum["tick"])
+        if not hat or abs(hat["start"] - drum["start"]) > .04:
+            continue
+        sustain = np.linalg.norm(tail)
+        if sustain < 1.5 * ring and sustain < .75 * attack:
+            hat["lane"] = 3
+        elif sustain > 2 * ring and attack > 1.5 * peak and sustain > .4 * attack:
+            hat["lane"] = 4
+
+
 def crash_accents(hits, energy):
     """Recover a broadband cymbal bloom masked by a kick transient."""
     if len(energy) < 45:
@@ -269,6 +303,7 @@ def arrange_band(
         spatial_strokes(hits, spatial[0], grid)
         if len(spatial) > 1:
             crash_accents(hits, spatial[1])
+            snare_decay(hits, spatial[1])
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)

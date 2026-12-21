@@ -13,6 +13,7 @@ from direct_band import (
     separate_attacks,
     separate_singing,
     spatial_strokes,
+    snare_decay,
     stereo_cymbals,
     sync_notation,
 )
@@ -20,6 +21,21 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_snare_wires_do_not_imply_a_sustained_hat(self):
+        energy = np.zeros((500, 7))
+        hits = []
+        for i in range(1, 10):
+            at = i * 50
+            energy[at, :] = i
+            energy[at+5:at+15, 3:] = .2 * i
+            hits.append(dict(tick=i, start=i/2, lane=1))
+        energy[400, 3:] *= 2
+        energy[405:415, 3:] = 8
+        hats = [dict(tick=2, start=1., lane=4), dict(tick=8, start=4., lane=3),
+                dict(tick=9, start=4.58, lane=4)]
+        snare_decay(hits + hats, energy)
+        self.assertEqual([h["lane"] for h in hats], [3, 4, 4])
+
     def test_slow_strokes_keep_unisons_and_only_move_large_errors(self):
         grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=[0, 1, 2, 3, 4])])
         hits = [dict(tick=t, start=s) for t, s in

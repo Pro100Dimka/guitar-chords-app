@@ -14,7 +14,7 @@ def _contour(audio):
     x = np.pad(x, (200, 200))
     frames = np.lib.stride_tricks.as_strided(
         x, (1+(len(x)-400)//40, 400), (40*x.itemsize, x.itemsize), writeable=False)
-    result = np.zeros((len(frames), 4))
+    result = np.zeros((len(frames), 5))
     window = np.hanning(400).astype("f")
     correction = np.correlate(window, window, "full")[399:525]
     prior = np.zeros(200)
@@ -34,45 +34,70 @@ def _contour(audio):
         a, h, c = (corr[row, lag+i] for i in (-1, 0, 1))
         shift = np.clip(.5*(c-a)/np.maximum(2*h-a-c, 1e-9), -.5, .5)
         midi = 69+12*np.log2(4000/((lag+shift)*440))
+        h = np.where(lag == 1, 0, h)
+        fundamental = np.rint(800/(lag+shift)).astype(int).clip(1, 400)
+        support = spectrum[row, fundamental]/np.maximum(spectrum.max(axis=1), 1e-12)
         # Repeated attacks on a held pitch need fresh upper partials.
         bands = np.sqrt(spectrum[:, :200])
         flux = np.maximum(0, np.diff(bands, axis=0, prepend=prior[None]))[:, 18:].sum(1)
         prior = bands[-1]
-        result[offset:offset+len(block)] = np.column_stack((midi, h, level, flux))
+        result[offset:offset+len(block)] = np.column_stack((midi, h, level, flux, support))
     return result.T
 
 
 def detect(audio):
     if audio is None or len(audio) < 1600:
         return []
-    pitch, confidence, level, flux = _contour(audio)
+    pitch, confidence, level, flux, support = _contour(audio)
     ref = np.percentile(level, 98)
-    if ref < .0005:
+    if ref < 1e-9:
         return []
-    valid = (confidence >= .60) & (level > max(.00025, .045*ref)) & (pitch >= 23.5) & (pitch < 67.5)
+    valid = (confidence >= .60) & (level > .045*ref) & (pitch >= 23.5) & (pitch < 67.5)
     keys = np.where(valid, np.rint(pitch), 0).astype(int)
     # Suppress short octave glitches and passing pitches in slides.
     keys = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(keys, 3), 7), axis=1)
     edges = np.flatnonzero(np.diff(np.r_[0, keys, 0]))
-    threshold = max(np.percentile(flux, 94)*.65, np.median(flux)*2, .12*flux.max())
+    # Compare transients to their local background. A single loud pick
+    # elsewhere in the song should not mask quieter repeated plucks.
+    background = np.median(np.lib.stride_tricks.sliding_window_view(
+        np.pad(flux, 25, mode="edge"), 51), axis=1)
+    if not valid.any():
+        return []
+    # Flux uses square-root magnitudes. Scale its floor the same way so
+    # tiny spectral ripples in a steady vibrating string are ignored.
+    threshold = np.maximum(1.5*background, .25*np.percentile(flux[valid], 90))
+    threshold = np.maximum(threshold, 2*np.sqrt(level))
     attacks = np.flatnonzero((flux > threshold) & (flux > np.roll(flux, 1)) &
                              (flux >= np.roll(flux, -1)))
     # A decaying fundamental can leave only the second harmonic. Within
     # one pluck, carry the original register until evidence of a new attack.
     for a, b in zip(edges, edges[1:]):
-        if a >= 6 and keys[a] and keys[a-1] and keys[a-6] == keys[a-1] and abs(keys[a]-keys[a-1]) == 12:
-            if flux[max(0,a-4):a+5].max() < threshold and level[a:b].max() < 1.4*level[a-1]:
-                keys[a:b] = keys[a-1]
+        if (a >= 6 and keys[a] and keys[a-1] and keys[a-6] == keys[a-1]
+                and abs(keys[a]-keys[a-1]) == 12 and flux[a-4:a+5].max() < threshold[a]
+                and level[a:b].max() < 1.4*level[a-1]):
+            keys[a:b] = keys[a-1]
     edges = np.flatnonzero(np.diff(np.r_[0, keys, 0]))
     notes = []
     for a, b in zip(edges, edges[1:]):
         if not keys[a] or b-a < 6:
             continue
+        # Two notes overlapping during a change can briefly produce a
+        # common period with no corresponding fundamental in the recording.
+        if b-a < 14 and np.median(support[a:b]) < .08:
+            continue
         cuts = [a]
         for i in attacks[np.searchsorted(attacks, a+8):np.searchsorted(attacks, b-5)]:
             if i-cuts[-1] < 8 or flux[i] < max(flux[i-5:i+6]):
                 continue
-            if level[i:i+6].max() > 1.22*level[i-5:i+1].min() or flux[i] > threshold*2.5:
+            # Abrupt damping produces broadband flux but no renewed sustain.
+            if level[i+5] < .5*level[i] and np.all(np.diff(level[i:i+6]) <= 0):
+                continue
+            # A new pluck can disrupt periodicity even when compressed.
+            # Require recovery, so a noisy tail cannot trigger on its own.
+            stable = min(confidence[i-7:i-3].max(), confidence[i+3:i+6].max())
+            disruption = stable-confidence[i-2:i+3].min()
+            if (level[i:i+6].max() > 1.22*level[i-5:i+1].min()
+                    or disruption > .045 or flux[i] > threshold[i]*2.5):
                 cuts.append(i)
         for start, stop in zip(cuts, cuts[1:]+[b]):
             strength = float(level[start:stop].max()/ref)
@@ -81,13 +106,20 @@ def detect(audio):
             key = int(keys[a])
             # A falling release often drifts through a neighbouring semitone.
             if (notes and stop-start <= 20 and start*HOP-notes[-1]["end"] < .025
-                    and abs(key-notes[-1]["midi"]) <= 2 and start >= 6
+                    and 0 < abs(key-notes[-1]["midi"]) <= 2 and start >= 6
                     and level[stop-1] < .75*level[start-5]
                     and level[start:stop].max() <= 1.1*level[start-6:start].max()):
                 continue
-            if notes and key == notes[-1]["midi"] and start*HOP-notes[-1]["end"] < .06 and start == a:
-                notes[-1]["end"] = float(stop*HOP)
-                continue
+            if notes and key == notes[-1]["midi"] and start == a:
+                last = round(notes[-1]["end"]/HOP)
+                if start-last <= 6:
+                    # A pluck can briefly obscure pitch without silence.
+                    window = slice(max(0, last-2), start+3)
+                    if not np.any(flux[window] > threshold[window]):
+                        notes[-1]["end"] = float(stop*HOP)
+                        continue
+                    if level[last:start+1].min() > .045*ref:
+                        notes[-1]["end"] = float(start*HOP)
             notes.append(dict(start=float(start*HOP), end=float(stop*HOP), midi=key,
                               velocity=min(100, round(32+44*strength**.5))))
     return notes
