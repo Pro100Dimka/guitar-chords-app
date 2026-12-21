@@ -14,6 +14,30 @@ from tonal_context import phrase_meter
 
 
 class UnifiedTest(unittest.TestCase):
+    def test_recovery_requires_two_independent_checks_and_keeps_original_audio(self):
+        from direct_cli import recover_gaps
+
+        rate = 1000
+        t = np.arange(rate * 4) / rate
+        stereo = np.stack([np.sin(2 * np.pi * f * t) for f in (40, 72)])
+        block = stereo[None]
+        layers = np.stack([stereo * 0, stereo])
+        original = layers.copy()
+
+        def classify(x, net):
+            return np.stack([x[0], x[0] * 0])
+
+        with patch("direct_cli.predict_block", side_effect=classify):
+            clips = recover_gaps(block, layers, 0, 1, None, rate)
+        self.assertTrue(clips)
+        for start, clip in clips:
+            np.testing.assert_array_equal(clip, stereo.T[start : start + len(clip)])
+        np.testing.assert_array_equal(layers, original)
+        with patch("direct_cli.predict_block", side_effect=[classify, None]) as check:
+            check.side_effect = lambda x, net: classify(x, net) if check.call_count == 1 else layers
+            self.assertEqual(recover_gaps(block, layers, 0, 1, None, rate), [])
+            self.assertEqual(check.call_count, 2)
+
     def test_long_progression_can_have_a_four_beat_accent(self):
         idx = np.arange(129)
         bands = np.zeros((len(idx), 2, 12))

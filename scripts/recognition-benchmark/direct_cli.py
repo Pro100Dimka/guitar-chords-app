@@ -1,13 +1,76 @@
 """Overlap CPU-only work with GPU source separation."""
 
 import subprocess
+import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
 
-def stems(x, net, labels):
+def predict_block(block, net):
+    import separate
+
+    outputs = net.run(None, {"mix": block})
+    y = outputs[0]
+    if len(outputs) > 1:
+        with ThreadPoolExecutor(4) as workers:
+            separate.add_spectrum(y, outputs[1], workers, separate.library())
+    separate.validate_prediction(y)
+    return y[0]
+
+
+def recover_gaps(block, layers, guitar, residual, net, rate):
+    """Cross-check sustained stereo dropouts at two different playback rates."""
+    import numpy as np
+
+    width = rate // 5
+    n = block.shape[-1]
+    size = n // width * width
+
+    def frames(x):
+        return x[:, :size].reshape(2, -1, width)
+
+    def power(x):
+        return np.mean(x * x, axis=(0, 2))
+
+    other = frames(layers[residual])
+    strength = power(other)
+    missing = (
+        (strength > 0.04 * power(frames(block[0])).max())
+        & (power(frames(layers[guitar])) < 0.01 * strength)
+        & (np.mean((other[0] - other[1]) ** 2, axis=1) > 0.5 * strength)
+    )
+    if not np.any(np.convolve(missing, np.ones(5), mode="valid") >= 5):
+        return []
+    reference = np.maximum(strength, 1e-20)
+    for factor in (0.75, 0.8):
+        times = np.arange(n) * factor
+        shifted = np.empty_like(block)
+        for channel in range(2):
+            shifted[0, channel] = np.interp(times, np.arange(n), block[0, channel])
+        estimate = predict_block(shifted, net)[guitar]
+        restored = np.stack(
+            [np.interp(np.arange(size), times, ch, right=0) for ch in estimate]
+        )
+        # Project onto the original residual. Never insert pitch-shifted audio.
+        trial = frames(restored)
+        shared = np.mean(trial * other, axis=(0, 2))
+        missing &= (shared > 0.15 * reference) & (
+            shared**2 > 0.5 * reference * power(trial)
+        )
+        if not missing.any():
+            return []
+    # Only forward contiguous stretches of the original signal.
+    accepted = missing & (np.convolve(missing, [1, 0, 1], mode="same") > 0)
+    edges = np.flatnonzero(np.diff(np.r_[False, accepted, False]))
+    return [
+        (a * width, layers[residual, :, a * width : b * width].T.copy())
+        for a, b in edges.reshape(-1, 2) if b - a >= 3
+    ]
+
+
+def stems(x, net, labels, *, gaps=None):
     import numpy as np
     import separate
 
@@ -20,13 +83,15 @@ def stems(x, net, labels):
         block = np.zeros((1, 2, n), "f")
         raw = x[start : start + n]
         block[0, :, : len(raw)] = raw.T
-        outputs = net.run(None, {"mix": block})
-        y = outputs[0]
-        if len(outputs) > 1:
-            with ThreadPoolExecutor(4) as workers:
-                separate.add_spectrum(y, outputs[1], workers, separate.library())
-        separate.validate_prediction(y)
-        part = y[0, slots, :, : len(raw)].transpose(0, 2, 1)
+        y = predict_block(block, net)
+        if gaps is not None:
+            for offset, clip in recover_gaps(
+                block, y, separate.LABELS.index("Гитары"),
+                separate.LABELS.index("Прочие звуки"), net, separate.RATE,
+            ):
+                if offset < len(raw):
+                    gaps.append((start + offset, clip[:len(raw) - offset]))
+        part = y[slots, :, : len(raw)].transpose(0, 2, 1)
         overlap = end - start
         if overlap:
             a = np.linspace(0, 1, overlap, dtype="f")[:, None]
@@ -51,26 +116,42 @@ def write_bus(mode, song, stream):
         labels = ["Гитары"]
         if mode != "--bus":
             labels.append("Вокал")
-        if mode == "--band":
+        if mode in ("--band", "--band-gaps"):
             labels.append("Ударные")
-        layers = stems(mix, network, labels)
+        gaps = [] if mode == "--band-gaps" else None
+        layers = stems(mix, network, labels, gaps=gaps)
+    if gaps is not None:
+        stream.write(struct.pack("<I", len(gaps)))
+        for offset, clip in gaps:
+            stream.write(struct.pack("<QI", offset, len(clip)))
+            stream.write(memoryview(clip).cast("B"))
     stream.write(memoryview(layers[0]).cast("B"))
     for layer in layers[1:]:
         stream.write(memoryview(layer.mean(axis=1, dtype="<f4")).cast("B"))
 
 
-def split_guitar(song, with_voice=False, band=False):
+def split_guitar(song, with_voice=False, band=False, gaps=None):
     python = Path.home() / ".cache/freetune-stems/venv/Scripts/python.exe"
     script = Path(__file__).resolve()
     mode = "--bus-with-voice" if with_voice else "--bus"
     if band:
-        mode = "--band"
+        mode = "--band" if gaps is None else "--band-gaps"
     data = subprocess.check_output(
         [str(python), "-X", "utf8", str(script), mode, str(song)], timeout=90
     )
     import numpy as np
 
-    raw = np.frombuffer(data, "<f4")
+    pos = 0
+    if mode == "--band-gaps":
+        count, = struct.unpack_from("<I", data)
+        pos = 4
+        for _ in range(count):
+            offset, length = struct.unpack_from("<QI", data, pos)
+            pos += 12
+            clip = np.frombuffer(data, "<f4", 2 * length, pos).reshape(-1, 2)
+            gaps.append((offset, clip))
+            pos += 8 * length
+    raw = np.frombuffer(data, "<f4", offset=pos)
     if band:
         n = len(raw) // 4
         return raw[: 2 * n].reshape(n, 2), raw[2 * n : 3 * n], raw[3 * n :]
@@ -121,7 +202,8 @@ def main():
         raise FileExistsError(args.dest)
     start = perf_counter()
     with ThreadPoolExecutor(3 if args.lead_mask else 2) as pool:
-        bus = pool.submit(split_guitar, args.song, args.check_lead, args.vocals)
+        gaps = []
+        bus = pool.submit(split_guitar, args.song, args.check_lead, args.vocals, gaps)
         from direct_guitar import export_score, load_model, observe, performance, torch
         from guitar_attack_preview import read
         from tabs_preview import recordings
@@ -169,6 +251,9 @@ def main():
                 mask = pool.submit(separate_roles, raw, *separator.result())
 
         obs = observe(raw, model, on_shared=start_mask)
+        if gaps and "sources" not in obs:
+            from direct_guitar import gap_notes
+            obs["gap_notes"] = gap_notes(gaps, model)
         if args.vocals:
             obs["singing"] = singing
             obs["percussion"] = drum_task
@@ -221,7 +306,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("--bus", "--bus-with-voice", "--band"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("--bus", "--bus-with-voice", "--band", "--band-gaps"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stems"))
         write_bus(sys.argv[1], Path(sys.argv[2]), sys.stdout.buffer)
     else:

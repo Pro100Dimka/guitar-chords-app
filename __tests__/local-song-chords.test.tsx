@@ -1,3 +1,4 @@
+import * as premium from "../src/components/modal-analysis";
 import React from "react";
 import { Alert, DeviceEventEmitter } from "react-native";
 import { pick } from "@react-native-documents/picker";
@@ -1919,7 +1920,7 @@ test("keeps one accompaniment per verse and recurring chorus", () => {
 let screen: Renderer.ReactTestRenderer | undefined;
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue(null);
+  jest.spyOn(premium, "premiumAvailable").mockReturnValue(false);
   usePreferences.setState({ lyricsCloudConsent: 0, modalAnalysis: "ask" });
   jest
     .spyOn(usePreferences.getState(), "update")
@@ -1975,83 +1976,32 @@ test("microphone recognition can fall back to a chord chart when Music has no ma
   expect(picker.pickSong).not.toHaveBeenCalled();
 });
 
-test("cloud transcription is opt-in and retains chords when the service fails", async () => {
-  const upload = jest
-    .spyOn(lyricsService, "transcribeSelectedSong")
-    .mockRejectedValue(new Error("LyricsQuota"));
-  const local = await recognizeLocalSong(jest.fn());
-  expect(upload).not.toHaveBeenCalled();
-  expect(local.lyricWords).toBeUndefined();
-  const cloud = await recognizeLocalSong(jest.fn(), true);
-  expect(cloud.lyricsError).toBe("LyricsQuota");
-  expect(cloud.segments).toHaveLength(2);
-  expect(picker.releaseSong).toHaveBeenCalledTimes(2);
-});
-
-test("analyzes the original stereo signal and uploads the compact copy only with consent", async () => {
+test("only Premium requests the compact upload copy and reads server lyrics", async () => {
   const analysisUri = "file:///original-stereo.caf";
-  const pickSongForAnalysis = jest
-    .fn()
+  const pickSongForAnalysis = jest.fn()
     .mockResolvedValueOnce({ ...selected, uri: analysisUri })
     .mockResolvedValueOnce({ ...selected, analysisUri });
   NativeModules.LocalMusicPicker = { ...picker, pickSongForAnalysis };
-  const upload = jest
-    .spyOn(lyricsService, "transcribeSelectedSong")
-    .mockResolvedValue([]);
-
   await recognizeLocalSong(jest.fn());
   expect(pickSongForAnalysis).toHaveBeenNthCalledWith(1, false);
-  expect(analyzer.analyzeFile).toHaveBeenNthCalledWith(1, analysisUri);
-  expect(upload).not.toHaveBeenCalled();
-
-  await recognizeLocalSong(jest.fn(), true);
+  expect(analyzer.analyzeFile).toHaveBeenCalledWith(analysisUri);
+  usePreferences.setState({ modalAnalysis: "cloud" });
+  const lyricWords = [{ word: "Hello", start: 1, end: 1.5 }];
+  const cloud = jest.spyOn(premium, "modalAnalysis").mockResolvedValue({ ...result, lyricWords });
+  const song = await recognizeLocalSong(jest.fn(), undefined, true);
   expect(pickSongForAnalysis).toHaveBeenNthCalledWith(2, true);
-  expect(analyzer.analyzeFile).toHaveBeenNthCalledWith(2, analysisUri);
-  expect(upload.mock.calls[0]?.[0]).toBe(selected.uri);
-  expect(picker.releaseSong).toHaveBeenCalledTimes(2);
+  expect(cloud.mock.calls[0][0]).toBe(selected.uri);
+  expect(song.lyricWords).toEqual(lyricWords);
 });
 
-test.each([true, false])(
-  "withdrawing lyrics permission during file selection (upload: %s)",
-  async (uploadAudio) => {
-    usePreferences.setState({
-      modalAnalysis: "device",
-      lyricsCloudConsent: lyricsService.LYRICS_CONSENT_VERSION
-    });
-    const upload = jest
-      .spyOn(lyricsService, "transcribeSelectedSong")
-      .mockResolvedValue([]);
-    const task = recognizeLocalSong(jest.fn(), uploadAudio, undefined, false);
-    usePreferences.setState({ lyricsCloudConsent: 0 });
-    if (uploadAudio) await expect(task).rejects.toThrow("Cancelled");
-    else await expect(task).resolves.toMatchObject({ duration: 4 });
-    expect(upload).not.toHaveBeenCalled();
-    expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
-  }
-);
-
-test("starts cloud transcription before local chord analysis finishes", async () => {
-  let finish!: (value: typeof result) => void;
-  analyzer.analyzeFile.mockReturnValue(
-    new Promise<typeof result>((resolve) => {
-      finish = resolve;
-    })
-  );
-  const upload = jest
-    .spyOn(lyricsService, "transcribeSelectedSong")
-    .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
-  const importSong = recognizeLocalSong(jest.fn(), true);
-  // Let the picker and diagnostic setup settle while analysis stays pending.
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  try {
-    expect(upload).toHaveBeenCalledTimes(1);
-  } finally {
-    finish(result);
-    await importSong;
-  }
-  await expect(importSong).resolves.toMatchObject({
-    lyricWords: [{ word: "Hello", start: 1, end: 1.5 }]
-  });
+test("revoking Premium during selection prevents uploading audio", async () => {
+  usePreferences.setState({ modalAnalysis: "cloud" });
+  const upload = jest.spyOn(premium, "modalAnalysis");
+  const task = recognizeLocalSong(jest.fn(), undefined, true);
+  usePreferences.setState({ modalAnalysis: "device" });
+  await expect(task).rejects.toThrow("Cancelled");
+  expect(upload).not.toHaveBeenCalled();
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
 });
 
 test.each(["finish", "error", "close"] as const)(
@@ -2086,25 +2036,24 @@ test.each(["finish", "error", "close"] as const)(
 
 test.each(["ios", "android"] as const)("a previous device choice still offers Premium on %s, including after picker cancellation", async os => {
   jest.replaceProperty(Platform, "OS", os);
-  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue("https://example.test");
+  jest.spyOn(premium, "premiumAvailable").mockReturnValue(true);
   usePreferences.setState({ modalAnalysis: "device", lyricsCloudConsent: lyricsService.LYRICS_CONSENT_VERSION });
   const chooseFile = os === "android" ? (pick as jest.Mock) : picker.pickSong;
   chooseFile.mockRejectedValueOnce(new Error("Cancelled"));
   await act(async () => { screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />); });
   const buttons = () => screen!.root.findAllByType(Action);
   expect(chooseFile).not.toHaveBeenCalled();
-  expect(buttons().some(b => b.props.label === "Premium · chords and tabs")).toBe(true);
-  await act(async () => { buttons().find(b => b.props.label === "LocalChordsOnDeviceChoose")!.props.onPress(); });
+  expect(buttons().some(b => b.props.label === "Premium recognition")).toBe(true);
+  await act(async () => { buttons().find(b => b.props.label === "Local recognition")!.props.onPress(); });
   expect(chooseFile).toHaveBeenCalledTimes(1);
-  expect(buttons().some(b => b.props.label === "Premium · with lyrics")).toBe(true);
+  expect(buttons().some(b => b.props.label === "Premium recognition")).toBe(true);
 });
 
 test.each([
-  ["LocalChordsOnDeviceChoose", "Premium · with lyrics", "ask", 0],
-  ["Premium · chords and tabs", "Premium · with lyrics", "cloud", 0],
-  ["Premium · with lyrics", "Premium · chords and tabs", "cloud", lyricsService.LYRICS_CONSENT_VERSION]
+  ["Local recognition", "Premium recognition", "device", 0],
+  ["Premium recognition", "Local recognition", "cloud", 0]
 ] as const)("only the accepted import choice %s can update consent before %s", async (first, second, mode, consent) => {
-  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue("https://example.test");
+  jest.spyOn(premium, "premiumAvailable").mockReturnValue(true);
   picker.pickSong.mockRejectedValueOnce(new Error("Cancelled"));
   await act(async () => {
     screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
@@ -2125,9 +2074,7 @@ test.each([
 });
 
 test("allows import on device without giving audio-upload consent", async () => {
-  jest
-    .spyOn(lyricsService, "lyricsServiceURL")
-    .mockReturnValue("http://localhost/transcribe");
+  jest.spyOn(premium, "premiumAvailable").mockReturnValue(true);
   const upload = jest.spyOn(lyricsService, "transcribeSelectedSong");
   const initialConsent = usePreferences.getState().lyricsCloudConsent;
   const edit = jest.fn();
@@ -2136,7 +2083,7 @@ test("allows import on device without giving audio-upload consent", async () => 
   });
   const choose = screen!.root
     .findAllByType(Action)
-    .find((node) => node.props.label === "LocalChordsOnDeviceChoose")!;
+    .find((node) => node.props.label === "Local recognition")!;
   await act(async () => {
     choose.props.onPress();
   });
@@ -2253,61 +2200,21 @@ test("recognition shows its current stage without the upload explanation", async
   expect(edit).toHaveBeenCalledTimes(1);
 });
 
-test("import waits for audio-upload consent instead of opening the picker", async () => {
-  // This fixture has no cloud transport. Explicitly accept local processing.
-  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => {
-    buttons?.[1].onPress?.();
+test("offers two modes and imports Premium lyrics without a second upload", async () => {
+  jest.spyOn(premium, "premiumAvailable").mockReturnValue(true);
+  const upload = jest.spyOn(lyricsService, "transcribeSelectedSong");
+  jest.spyOn(premium, "modalAnalysis").mockResolvedValue({
+    ...result, lyricWords: [{word: "Hello", start: 1, end: 1.5}]
   });
-  jest
-    .spyOn(lyricsService, "lyricsServiceURL")
-    .mockReturnValue("http://localhost/transcribe");
-  const upload = jest
-    .spyOn(lyricsService, "transcribeSelectedSong")
-    .mockResolvedValue([{ word: "Hello", start: 1, end: 1.5 }]);
   const edit = jest.fn();
-  await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={edit} />);
-  });
+  await act(async () => { screen = Renderer.create(<LocalSongChords onEdit={edit}/>); });
+  const buttons = screen!.root.findAllByType(Action);
+  expect(buttons.map(b => b.props.label)).toEqual(["Premium recognition", "Local recognition", "LocalChordsLicenses"]);
   expect(picker.pickSong).not.toHaveBeenCalled();
-  expect(screen!.root.findAllByType(Action).map(node => node.props.label)).toEqual(
-    expect.arrayContaining(["Premium · chords and tabs", "LocalChordsOnDeviceChoose"])
-  );
-  expect(screen!.root.findAllByProps({
-    children: "Free for now. Premium will become a paid feature."
-  }).length).toBeGreaterThan(0);
-  const choose = screen!.root
-    .findAllByType(Action)
-    .find((node) => node.props.label === "Premium · with lyrics")!;
-  await act(async () => {
-    await choose.props.onPress();
-  });
-  expect(upload).toHaveBeenCalledWith(
-    selected.uri,
-    expect.any(Promise),
-    expect.anything(),
-    undefined,
-    undefined,
-    undefined,
-    expect.any(Function)
-  );
-  await expect(upload.mock.calls[0][1]).resolves.toBe(4);
-  expect(edit).toHaveBeenCalledWith(
-    expect.objectContaining({ content: "[Am]Hello" }),
-    undefined
-  );
-  expect(usePreferences.getState().lyricsCloudConsent).toBe(
-    lyricsService.LYRICS_CONSENT_VERSION
-  );
-  await act(async () => screen!.unmount());
-  await act(async () => {
-    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
-  });
-  expect(picker.pickSong).toHaveBeenCalledTimes(1);
-  expect(
-    screen!.root
-      .findAllByType(Action)
-      .some((node) => node.props.label === "Premium · with lyrics")
-  ).toBe(true);
+  await act(async () => { buttons[0].props.onPress(); });
+  expect(edit).toHaveBeenCalledWith(expect.objectContaining({ content: "[Am]Hello" }), undefined);
+  expect(upload).not.toHaveBeenCalled();
+  expect(usePreferences.getState().lyricsCloudConsent).toBe(0);
 });
 test("uses the picked local file and keeps detected timing without inventing rhythm or tabs", async () => {
   const phases = jest.fn();

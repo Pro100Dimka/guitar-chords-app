@@ -5,6 +5,22 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_recovery_preserves_sustains_and_existing_parts(self):
+        from direct_guitar import fill_gaps
+
+        wave = np.ones(32000)
+        notes = [(t, t + 0.12, 60, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
+        obs = {"waveform": np.zeros(64000), "gap_notes": [(1, wave, notes)]}
+        held = (0.9, 1.2, 64, 0.7)
+        first = [(2.1, 2.2, 60, 0.8)]
+        result = fill_gaps((first, [held]), obs)
+        self.assertEqual(result[1], [held])
+        self.assertEqual([n[0] for n in result[0]], [1.3, 1.5, 1.7, 2.1])
+        self.assertFalse(obs["waveform"][:20000].any())
+        self.assertFalse(obs["waveform"][32000:].any())
+        parts = (first, [(0.9, 1.4, 64, 0.7)])
+        self.assertEqual(fill_gaps(parts, obs), parts)
+
     def test_acoustic_tail_stops_at_silence_or_next_attack(self):
         from direct_guitar import ringing_end
 

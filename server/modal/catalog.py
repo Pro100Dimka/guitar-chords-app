@@ -5,6 +5,7 @@ import io
 import json
 import math
 import unicodedata
+from urllib.parse import unquote
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -107,3 +108,56 @@ def lyric_words(lyrics, score):
             result.append(dict(word=word, start=a, end=min(b, a+1.5, duration),
                                timingEstimated=True, lineStart=j == 0))
     return result
+
+
+def upload_metadata(audio, hint):
+    """Only look up identified songs. Never send a path or audio to text providers."""
+    from mutagen import File
+    try:
+        tags = File(io.BytesIO(audio)).tags or {}
+    except Exception:
+        tags = {}
+
+    def tag(*names):
+        for name in names:
+            value = tags.get(name)
+            if isinstance(value, list):
+                value = value[0] if value else None
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            if getattr(value, "text", None):
+                return str(value).strip()
+        return ""
+
+    text = tag("lyrics", "©lyr", "unsyncedlyrics")
+    if not text and hasattr(tags, "getall"):
+        text = next((f.text for f in tags.getall("USLT") if f.text.strip()), "")
+    if text and len(text) <= 40000:
+        lines = [{"text": line.strip()} for line in text.splitlines() if line.strip()]
+        if 2 <= len(lines) <= 600 and all(len(r["text"]) <= 600 for r in lines):
+            return {"embedded": {"source": "Embedded", "lines": lines}}
+
+    try:
+        names = json.loads(unquote(hint)) if hint and len(hint) <= 4096 else {}
+        artist = tag("artist", "TPE1", "©ART") or names.get("artist")
+        title = tag("title", "TIT2", "©nam") or names.get("title")
+        song, _ = identity({"artist": artist, "title": title}, "upload")
+        return {"song": song}
+    except (AttributeError, HTTPException, ValueError):
+        return None
+
+
+async def upload_lyrics(metadata, duration):
+    if "embedded" in metadata:
+        return metadata["embedded"]
+    song = dict(metadata["song"], duration=duration)
+    child = await asyncio.create_subprocess_exec(
+        "node", str(SCRIPT), "--lyrics-only", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(child.communicate(json.dumps(song).encode()), 7)
+        return json.loads(out) if not child.returncode else None
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()

@@ -743,6 +743,64 @@ def ringing_end(stereo, start, end, pitch, limit):
     return min(limit, at + hop / rate)
 
 
+def gap_notes(gaps, model):
+    """Transcribe corroborated fragments without changing the main model input."""
+    from playing_position import placements
+
+    device = next(model.parameters()).device.type
+    regions = []
+    for offset, clip in gaps:
+        if len(clip) < 22050:
+            continue
+        stereo = resample_poly(clip, 160, 441, axis=0)
+        wave = mono(stereo)
+        wave *= min(0.98 / max(abs(wave).max(), 1e-8), 0.1 / max(wave.std(), 1e-8))
+        pred = infer(model, wave, device)
+        source = {
+            "stereo": stereo,
+            "waveform": wave,
+            "frame": pred["frame_output"],
+            "onset": pred["reg_onset_output"],
+            "offset": pred["reg_offset_output"],
+            "attack_evidence": attack_evidence(stereo),
+        }
+        rows = groups(source, confirmed(source, attacks(source)))
+        onsets = []
+        for t, keys, scores in rows:
+            if t < 0.05 or not source["attack_evidence"][round(t * 200)]:
+                continue
+            keys = tuple(p for p in keys if p >= 40 and scores[p][0] >= 0.25)
+            if keys and placements(keys, STANDARD, 0):
+                onsets.extend((t, p, 0.3 + 0.55 * scores[p][0]) for p in keys)
+        notes = releases(onsets, source["frame"], source["offset"])
+        regions.append((offset / 44100, wave, notes))
+    return regions
+
+
+def fill_gaps(parts, obs):
+    """Allow a phrase only in otherwise unoccupied time on both guitars."""
+    occupied = [(a, b) for part in parts for a, b, *_ in part]
+    added = []
+    for start, wave, notes in obs["gap_notes"]:
+        free = []
+        for a, b, p, v in notes:
+            t = round(start + a, 4)
+            end = min(start + b, start + len(wave) / 16000)
+            if end - t < 0.06 or any(u < end + 0.06 and e > t - 0.06 for u, e in occupied):
+                continue
+            free.append((t, end, p, v))
+        if len({n[0] for n in free}) < 3:
+            continue
+        for a, b, *_ in free:
+            k = round(a * 16000)
+            j = k - round(start * 16000)
+            size = min(round(b * 16000) - k, len(wave) - j, len(obs["waveform"]) - k)
+            obs["waveform"][k:k+size] = wave[j:j+size]
+            occupied.append((a, b))
+        added.extend(free)
+    return (sorted([*parts[0], *added]), parts[1]) if added else parts
+
+
 def arrange(obs, ctx, *, losses=None):
     from spatial_lead import balance_chords
 
@@ -804,7 +862,7 @@ def arrange(obs, ctx, *, losses=None):
 
         parts = separate_grips(parts, foreground=foreground)
         if "role_wave" in obs:
-            from lead_mask import reconnect_repeats
+            from lead_mask import join_single_lines, reconnect_repeats
 
             parts = reconnect_repeats(parts, obs["role_wave"])
             if obs.get("lead_links"):
@@ -813,6 +871,9 @@ def arrange(obs, ctx, *, losses=None):
                 parts = link_attacks(
                     parts, obs["lead_links"], obs["role_wave"], obs["stereo"]
                 )
+            parts = join_single_lines(parts, obs["role_wave"], foreground)
+    if obs.get("gap_notes"):
+        parts = fill_gaps(parts, obs)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):
@@ -900,8 +961,11 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
             for t, end, p, *_ in notes
             if (t, p) in displaced
         ]
+        singing = obs["singing"].result()
+        if len(singing) == 6:
+            obs["vocal_audio"] = singing[5]
         origin, obs["band"] = arrange_band(
-            obs["singing"].result(),
+            singing,
             obs["percussion"].result(),
             ctx,
             duration,
@@ -1042,13 +1106,19 @@ def performance(obs, out, dest, samples=None, gestures=None):
     """Audition the played notes before metrical quantization."""
     import subprocess
 
-    from expression_preview import articulate, lead_sustain, playback_positions
+    from expression_preview import (
+        align_pick,
+        articulate,
+        follow_decay,
+        lead_sustain,
+        playback_positions,
+    )
     from tabs_preview import RATE, recordings
 
-    bank = [
-        (pitch, np.arange(len(x), dtype=float), np.asarray(x, dtype=float))
-        for pitch, x in (samples if samples is not None else recordings())
-    ]
+    bank = []
+    for pitch, x in (samples if samples is not None else recordings()):
+        sample = align_pick(np.asarray(x, dtype=float), RATE)
+        bank.append((pitch, np.arange(len(sample), dtype=float), sample))
     mix = np.zeros((len(obs["waveform"]), 2), dtype=np.float32)
     sources = obs.get("sources", [obs])
     dynamics = []
@@ -1084,6 +1154,10 @@ def performance(obs, out, dest, samples=None, gestures=None):
             sound = articulate(
                 np.interp(pos, axis, sample, right=0), details.get("marks", ()), p
             )
+            if not details.get("displaced") and not {"Dead", "Staccato"}.intersection(
+                details.get("marks", ())
+            ):
+                sound = follow_decay(sound, sources[index]["waveform"][start:stop], p)
             release = obs.get("ringing", {}).get((role, t, p))
             if release is not None:
                 # Bring the synthetic tail smoothly to rest, without changing
@@ -1139,7 +1213,9 @@ def performance(obs, out, dest, samples=None, gestures=None):
             from direct_band import render_band
 
             level = abs(combined).max()
-            for name, audio in render_band(len(mix), bank, *obs["band"]):
+            for name, audio in render_band(
+                len(mix), bank, *obs["band"], vocal_audio=obs.get("vocal_audio")
+            ):
                 jobs.append(pool.submit(encode, name, audio))
                 gain = (
                     backing_gain(combined, audio)

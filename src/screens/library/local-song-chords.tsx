@@ -1,4 +1,7 @@
-import type { PendingAnalysis } from "../../components/modal-analysis";
+import {
+  premiumAvailable,
+  type PendingAnalysis
+} from "../../components/modal-analysis";
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, Linking, Platform, StyleSheet, View } from "react-native";
 import { TextInput } from "../../components/fields/themed-text-input";
@@ -35,8 +38,6 @@ import {
   type Tablature
 } from "../../components/tablature";
 import notices from "../../../assets/offline-chords-notices.json";
-import { lyricsServiceURL } from "../../components/song-lyrics-service";
-import { LYRICS_CONSENT_VERSION } from "../../components/song-lyrics-service";
 import { usePreferences } from "../../components/preferences";
 import { modalCopy } from "../../components/modal-consent";
 
@@ -89,7 +90,7 @@ export default function LocalSongChords({
 }) {
   const { t } = useTranslation();
   const labels = modalCopy();
-  const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
+  const cloudAvailable = !previewOnPC && premiumAvailable();
   const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [awaitingChoice, setAwaitingChoice] = useState(
     !resume && cloudAvailable
@@ -141,11 +142,7 @@ export default function LocalSongChords({
   );
   const pending = useRef(false);
   const mounts = useRef({ count: 0 });
-  const start = async (
-    uploadAudio = false,
-    tryCloud = false,
-    restore?: PendingAnalysis
-  ) => {
+  const start = async (tryCloud = false, restore?: PendingAnalysis) => {
     if (pending.current) return;
     setAwaitingChoice(false);
     pending.current = true;
@@ -157,16 +154,15 @@ export default function LocalSongChords({
       : listenForAnalysisProgress(setPercent);
     setError("");
     try {
-      if (!restore && (uploadAudio || tryCloud))
+      if (!restore && cloudAvailable)
         usePreferences.getState().update({
-          lyricsCloudConsent: uploadAudio ? LYRICS_CONSENT_VERSION : 0,
-          ...(tryCloud && { modalAnalysis: "cloud" as const })
+          lyricsCloudConsent: 0,
+          modalAnalysis: tryCloud ? "cloud" : "device"
         });
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
         (nextPhase) => {
           if (request === generation.current) setPhase(nextPhase);
         },
-        uploadAudio,
         undefined,
         tryCloud,
         restore
@@ -206,7 +202,7 @@ export default function LocalSongChords({
     const mount = ++session.count;
     const initial = initialPicker.current;
     if (mount === 1 && !initial.awaitingChoice) {
-      if (initial.resume) void initial.start(false, true, initial.resume);
+      if (initial.resume) void initial.start(true, initial.resume);
       else void initial.start();
     }
     return () => {
@@ -312,33 +308,17 @@ export default function LocalSongChords({
           >
             <Text style={s.detailsLabel}>{t("LocalChordsCloudDetails")}</Text>
           </Pressable>
-          {showCloudDetails && (
-            <>
-              <Text style={s.detail}>
-                {labels.details + " " + labels.lyrics}
-              </Text>
-              <Action
-                glass
-                label={labels.localWithLyrics}
-                onPress={() => void start(true, false)}
-              />
-            </>
-          )}
+          {showCloudDetails && <Text style={s.detail}>{labels.details}</Text>}
           <Action
             glass
             primary
-            label={labels.withLyrics}
-            onPress={() => void start(true, true)}
+            label={labels.title}
+            onPress={() => void start(true)}
           />
           <Action
             glass
-            label={labels.tabs}
-            onPress={() => void start(false, true)}
-          />
-          <Action
-            glass
-            label={t("LocalChordsOnDeviceChoose")}
-            onPress={() => void start(false, false)}
+            label={labels.local}
+            onPress={() => void start(false)}
           />
         </>
       )}

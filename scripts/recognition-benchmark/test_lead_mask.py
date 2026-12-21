@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 from lead_mask import (
+    join_single_lines,
     reconnect_repeats,
     repeated_backing,
     role_ratios,
@@ -12,6 +13,24 @@ from lead_mask import (
 
 
 class LeadMaskTest(unittest.TestCase):
+    def test_single_line_requires_continuous_audio_on_one_side(self):
+        notes = [(i / 4, i / 4 + 0.2, p, 0.6) for i, p in enumerate([60, 62, 64, 62])]
+        parts = (notes[:2], notes[2:])
+        wave = np.zeros((16000, 2))
+        self.assertEqual(join_single_lines(parts, wave), parts)
+        for t, _, p, _ in notes:
+            k = round(t * 16000)
+            hz = 440 * 2 ** ((p - 69) / 12)
+            wave[k : k + 3200, 0] = np.sin(2 * np.pi * hz * np.arange(3200) / 16000)
+        self.assertEqual(join_single_lines(parts, wave), (notes, []))
+        self.assertEqual(join_single_lines(parts, wave[:, ::-1]), ([], notes))
+        self.assertEqual(join_single_lines(parts, wave * 0.01), (notes, []))
+        self.assertEqual(join_single_lines(parts, wave, notes[2:]), parts)
+        ringing = ([(0, 0.6, 60, 0.6), notes[1]], notes[2:])
+        self.assertEqual(join_single_lines(ringing, wave), ringing)
+        wave[8000:] = wave[8000:, ::-1].copy()
+        self.assertEqual(join_single_lines(parts, wave), parts)
+
     def test_repeats_follow_audible_lead_without_changing_attacks(self):
         wave = np.zeros((32000, 2))
         bass = (0.4, 0.7, 45, 0.8)

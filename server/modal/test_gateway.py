@@ -56,6 +56,39 @@ class GatewayTest(unittest.TestCase):
         self.addCleanup(lookup.stop)
         self.client = TestClient(create_api(self.worker, backend))
 
+    @patch("gateway.upload_lyrics", new_callable=AsyncMock)
+    def test_file_lyrics_are_private_optional_and_use_measured_duration(self, lookup):
+        from urllib.parse import quote
+        import json
+        song = {"artist": "Артист", "title": "Песня"}
+        lookup.return_value = {"source": "LRCLIB", "lines": [
+            {"text": "first line", "start": 2}, {"text": "last line", "start": 10}]}
+        res = self.client.post("/v1", headers={"X-Install": "a"*32, "X-Lyrics": "1",
+                              "X-Track": quote(json.dumps(song, ensure_ascii=False))},
+                              files={"audio": ("audio", b"ID3" + bytes(4096))})
+        self.assertEqual(set(res.json()), {"job"})
+        self.call.get.aio.side_effect = ["receipt"]
+        auth = {"X-Job": res.json()["job"]}
+        scores = score_queue(gzip.compress(b'{"duration":180,"stemScore":{"notes":[{}]}}'))
+        with patch("gateway.modal.Queue.from_name", return_value=scores):
+            first = self.client.get("/v1", headers=auth)
+            self.assertEqual(first.json()["lyricsSource"], "LRCLIB")
+            self.assertEqual(first.json()["lyricWords"][0]["word"], "first")
+            lookup.assert_awaited_once_with({"song": song}, 180)
+            lookup.side_effect = TimeoutError()
+            self.assertTrue(self.client.get("/v1", headers=auth).json()["stemScore"])
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+        self.assertFalse(any(isinstance(k, tuple) and k[0] in ("catalog", "score-v1") for k in self.store))
+
+    def test_upload_requires_identity_or_embedded_words(self):
+        from catalog import upload_metadata
+        self.assertIsNone(upload_metadata(b"ID3", '{"title":"Song"}'))
+        self.assertIsNone(upload_metadata(b"ID3", "not json"))
+        with patch("mutagen.File", return_value=Mock(tags={"artist":["Band"],"title":["Title"]})):
+            self.assertEqual(upload_metadata(b"", None)["song"], {"artist":"Band","title":"Title"})
+        with patch("mutagen.File", return_value=Mock(tags={"lyrics":["First line\nSecond line"]})):
+            self.assertEqual(upload_metadata(b"", None)["embedded"]["source"], "Embedded")
+
     def submit(self, device=1, audio=b"ID3" + bytes(4096)):
         return self.client.post("/v1", headers={"X-Install": f"{device:032x}"},
                                 files={"audio": ("audio", audio)})

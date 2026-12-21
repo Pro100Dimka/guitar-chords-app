@@ -57,6 +57,66 @@ def role_ratios(clip, pitches):
     return power[:, 1] / (power.sum(1) + 1e-7)
 
 
+def join_single_lines(parts, wave, protected=()):
+    """Resolve a staff change inside an unaccompanied phrase from the audio."""
+    from itertools import groupby
+
+    events = sorted((n[0], i, n) for i, part in enumerate(parts) for n in part)
+    runs = []
+    run = []
+    ringing = -1
+    for t, rows in groupby(events, key=lambda row: row[0]):
+        group = list(rows)
+        isolated = len(group) == 1 and ringing <= t + 0.01
+        ringing = max(ringing, *(n[1] for _, _, n in group))
+        _, _, note = group[0]
+        if not isolated:
+            if run and run[-1][2][1] > t + 0.01:
+                run.pop()
+            run = []
+            continue
+        if not run or t - run[-1][0] > 0.45 or abs(note[2] - run[-1][2][2]) > 5:
+            run = []
+            runs.append(run)
+        run.append(group[0])
+
+    reserved = {(n[0], n[2]) for n in protected}
+    routing = {}
+    for run in runs:
+        if len(run) < 4 or len({i for _, i, _ in run}) == 1:
+            continue
+        if any((t, n[2]) in reserved for t, _, n in run):
+            continue
+        votes = set()
+        for t, _, (_, end, p, _) in run:
+            k = round(t * 16000)
+            clip = wave[k : min(k + 1920, round(end * 16000))]
+            if len(clip) < 1120:
+                break
+            # Silence and leakage must not count as evidence for the backing.
+            z = abs(np.fft.rfft(clip * np.hanning(len(clip))[:, None], 4096, axis=0))
+            b = 440 * 2 ** ((p - 69) / 12) * 4096 / 16000
+            bins = np.rint(b * np.arange(1, 4)).astype(int)
+            power = np.linalg.norm(
+                z[(bins[:, None] + np.arange(-2, 3)).clip(0, len(z) - 1)].max(1), axis=0
+            )
+            if power.max() <= 0.35 * z.max() or power.min() > 0.25 * power.max():
+                break
+            votes.add(int(power.argmax()))
+            if len(votes) > 1:
+                break
+        else:
+            role = votes.pop()
+            if min(n[2] for _, _, n in run) >= min(40, min(n[2] for n in parts[role])):
+                routing.update((t, role) for t, _, _ in run)
+    if not routing:
+        return parts
+    result = ([], [])
+    for t, i, n in events:
+        result[routing.get(t, i)].append(n)
+    return result
+
+
 def reconnect_repeats(parts, wave):
     """Follow repeated lead attacks through changes in the backing chord."""
     from itertools import groupby
@@ -82,8 +142,7 @@ def reconnect_repeats(parts, wave):
         # A following string can cover the release. Require support
         # after the pick transient, without demanding every window.
         if end - t >= 0.20 and not any(
-            role_ratios(wave[j : j + 1920], [p])[0] >= 0.5
-            for j in (k + 640, k + 1280)
+            role_ratios(wave[j : j + 1920], [p])[0] >= 0.5 for j in (k + 640, k + 1280)
         ):
             continue
         rest = tuple(n[2] for n in notes[:-1])

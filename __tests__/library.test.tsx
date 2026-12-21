@@ -18,7 +18,7 @@ import SearchBar from "../src/screens/library/search";
 import { Action, Sheet } from "../src/screens/song/tools";
 import { getAllItems } from "../src/components/database/crud";
 import { requestSongDeletion } from "../src/components/library-files";
-import * as lyricsService from "../src/components/song-lyrics-service";
+import * as premium from "../src/components/modal-analysis";
 import {
   defaultSongPreferences,
   usePreferences
@@ -271,8 +271,8 @@ test.each([
       .spyOn(AppState, "addEventListener")
       .mockReturnValue({ remove: jest.fn() });
     const offline = jest
-      .spyOn(lyricsService, "lyricsServiceURL")
-      .mockReturnValue(null);
+      .spyOn(premium, "premiumAvailable")
+      .mockReturnValue(false);
     jest.replaceProperty(Platform, "OS", platform);
     const androidUri = "content://media/external/audio/media/42";
     jest.mocked(pick).mockResolvedValue([

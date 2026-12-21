@@ -14,7 +14,7 @@ import modal
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import Response, JSONResponse
 from starlette.requests import ClientDisconnect
-from catalog import identity, recording, lyric_words
+from catalog import identity, recording, lyric_words, upload_metadata, upload_lyrics
 
 MAX_BYTES = 128 * 1024 * 1024
 TOTAL = 15
@@ -258,7 +258,22 @@ def create_api(worker, store, engine="test"):
                     # Recheck the current job state under the lock.
                     pass
         async with admission:
-            return await handle(request, pending)
+            response = await handle(request, pending)
+        if not isinstance(response, tuple):
+            return response
+        # Keep slow text providers outside admission and off the GPU.
+        data, metadata = response
+        try:
+            score = json.loads(gzip.decompress(data))
+            if not score.get("lyricWords"):
+                text = await upload_lyrics(metadata, score["duration"])
+                words = lyric_words(text, score) if text else None
+                if words:
+                    score.update(lyricWords=words, lyricsSource=text["source"])
+                    data = gzip.compress(json.dumps(score, separators=(",", ":")).encode(), compresslevel=1)
+        except Exception:
+            pass  # Optional text must not discard a completed score.
+        return score_response(request, data)
 
     async def release(key, call_id):
         await store.pop.aio(key, None)
@@ -314,6 +329,8 @@ def create_api(worker, store, engine="test"):
             if not data:
                 raise HTTPException(410)
             catalog_job = await store.get.aio(("catalog", key[1]))
+            if isinstance(catalog_job, dict):
+                return data, catalog_job
             if catalog_job:
                 score = json.loads(gzip.decompress(data))
                 return await publish(request, *catalog_job, score, "miss")
@@ -368,7 +385,13 @@ def create_api(worker, store, engine="test"):
                 or audio[4:8] in (b"ftyp", b"moov", b"mdat") or
                 (audio[0] == 255 and audio[1] >= 224)):
             raise HTTPException(415)
-        return await submit(request, device, audio, ticket=ticket)
+        metadata = None
+        if request.headers.get("x-lyrics") == "1":
+            try:
+                metadata = await asyncio.to_thread(upload_metadata, audio, request.headers.get("x-track"))
+            except Exception:
+                pass
+        return await submit(request, device, audio, metadata, ticket=ticket)
 
     async def submit(request, device, audio, catalog_job=None, ticket=None):
         if await request.is_disconnected():
@@ -388,7 +411,7 @@ def create_api(worker, store, engine="test"):
             await release(key, call.object_id)
             raise
         body = {"job": token}
-        if catalog_job:
+        if catalog_job and not isinstance(catalog_job, dict):
             body["hash"] = catalog_job[0]
         return JSONResponse(body, status_code=202, headers={"Cache-Control": "no-store"})
 

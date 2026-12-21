@@ -10,58 +10,40 @@ const copy = {
     title: "Premium recognition",
     pricing: "Free for now. Premium will become a paid feature.",
     summary:
-      "Get chords and tabs in the cloud. Modal (USA) analyzes your file. With lyrics enabled, Groq (USA) also receives it for transcription.",
+      "Premium analyzes chords and tabs in the cloud and searches for lyrics by title and artist.",
     details:
-      "Modal (USA) receives the selected audio file or, after microphone identification, the artist, title, album and duration. A random installation ID is used for limits. Catalog results without audio are shared for up to 7 days. Choose how to analyze each song.",
-    lyrics:
-      "For lyrics, the selected audio goes through Cloudflare to Groq. FreeTune also searches by song title and artist.",
+      "Modal (USA) receives the selected audio file and song information or, after microphone identification, the artist, title, album and duration. A random installation ID is used for limits. Catalog results without audio are shared for up to 7 days. Choose how to analyze each song.",
     failed: "Could not analyze the song in the cloud",
     retry: "Analyze on device",
-    allow: "Try Premium",
-    withLyrics: "Premium · with lyrics",
-    tabs: "Premium · chords and tabs",
-    local: "On device",
-    localWithLyrics: "Device chords · cloud lyrics"
+    local: "Local recognition"
   },
   ru: {
     searching: "Поиск записи",
     uploading: "Отправка песни",
     verifying: "Проверка файла",
-    title: "Распознавание Premium",
+    title: "Премиум-распознавание",
     pricing: "Сейчас бесплатно. Позже Premium станет платным.",
     summary:
-      "Получите аккорды и табы в облаке. Файл обработает Modal (США). Если выберете текст песни, запись также получит Groq (США).",
+      "Premium распознаёт аккорды и табы в облаке и ищет текст по названию и исполнителю.",
     details:
-      "Modal (США) получает выбранный файл, а при распознавании с микрофона — исполнителя, название, альбом и длительность. Для учёта лимита передаётся случайный код установки. Результаты из каталога без аудио доступны другим пользователям до 7 дней. Способ разбора можно выбирать для каждой песни.",
-    lyrics:
-      "Для текста выбранная запись передаётся через Cloudflare в Groq. FreeTune также ищет текст по названию и исполнителю.",
+      "Modal (США) получает выбранную запись и сведения о песне, а при распознавании с микрофона — исполнителя, название, альбом и длительность. Для учёта лимита передаётся случайный код установки. Результаты из каталога без аудио доступны другим пользователям до 7 дней. Способ разбора можно выбирать для каждой песни.",
     failed: "Не удалось распознать песню в облаке",
     retry: "Распознать на телефоне",
-    allow: "Попробовать Premium",
-    withLyrics: "Premium · с текстом",
-    tabs: "Premium · аккорды и табы",
-    local: "На телефоне",
-    localWithLyrics: "Аккорды на телефоне · текст в облаке"
+    local: "Локальное распознавание"
   },
   ua: {
     searching: "Пошук запису",
     uploading: "Надсилання пісні",
     verifying: "Перевірка файлу",
-    title: "Розпізнавання Premium",
+    title: "Преміум-розпізнавання",
     pricing: "Зараз безкоштовно. Згодом Premium стане платним.",
     summary:
-      "Отримайте акорди й таби у хмарі. Файл обробить Modal (США). Якщо виберете текст пісні, запис також отримає Groq (США).",
+      "Premium розпізнає акорди й таби у хмарі та шукає текст за назвою і виконавцем.",
     details:
-      "Modal (США) отримує вибраний файл, а під час розпізнавання з мікрофона — виконавця, назву, альбом і тривалість. Для обліку ліміту передається випадковий код встановлення. Результати з каталогу без аудіо доступні іншим користувачам до 7 днів. Спосіб аналізу можна обирати для кожної пісні.",
-    lyrics:
-      "Для тексту вибраний запис передається через Cloudflare до Groq. FreeTune також шукає текст за назвою та виконавцем.",
+      "Modal (США) отримує вибраний запис і відомості про пісню, а під час розпізнавання з мікрофона — виконавця, назву, альбом і тривалість. Для обліку ліміту передається випадковий код встановлення. Результати з каталогу без аудіо доступні іншим користувачам до 7 днів. Спосіб аналізу можна обирати для кожної пісні.",
     failed: "Не вдалося розпізнати пісню в хмарі",
     retry: "Розпізнати на телефоні",
-    allow: "Спробувати Premium",
-    withLyrics: "Premium · з текстом",
-    tabs: "Premium · акорди й таби",
-    local: "На телефоні",
-    localWithLyrics: "Акорди на телефоні · текст у хмарі"
+    local: "Локальне розпізнавання"
   }
 };
 
@@ -88,7 +70,7 @@ export function chooseModal(signal?: AbortSignal) {
       labels.pricing + "\n\n" + labels.details,
       [
         { text: labels.local, onPress: () => choose("device") },
-        { text: labels.allow, onPress: () => choose("cloud") }
+        { text: labels.title, onPress: () => choose("cloud") }
       ],
       { cancelable: false }
     );

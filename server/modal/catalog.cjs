@@ -119,6 +119,11 @@ async function main() {
     if (!requests.has(id)) requests.set(id, lookup(host, path));
     return requests.get(id);
   }
+  if (process.argv.includes("--lyrics-only")) {
+    const text = await lyrics(song, query);
+    process.stdout.write(JSON.stringify(text || null), () => process.exit(0));
+    return;
+  }
   const { track, data } = await discover(
     song,
     signal,

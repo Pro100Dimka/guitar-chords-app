@@ -3,11 +3,86 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from band_performance import backing_gain, refine_strokes, unique_hats
-from direct_band import TUNING, append_band, finger, render_band, separate_singing
+from direct_band import (
+    TUNING,
+    append_band,
+    finger,
+    render_band,
+    separate_attacks,
+    separate_singing,
+)
 from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_unison_rejoins_metal_but_not_a_flam_or_open_hat(self):
+        grid = {"pulseTicks": 480, "bars": [{"beats": [0, 0.48]}]}
+        for lanes, expected in [
+            ((0, 3), [120, 120]),
+            ((2, 1), [60, 120]),
+            ((3, 4), [60, 120]),
+        ]:
+            hits = [
+                {"tick": 60, "start": 0.115, "lane": lanes[0]},
+                {"tick": 120, "start": 0.12, "lane": lanes[1]},
+            ]
+            self.assertEqual([h["tick"] for h in separate_attacks(hits, grid)], expected)
+
+    def test_distinct_strokes_keep_unisons_and_neighboring_rolls(self):
+        grid = {"pulseTicks": 480, "bars": [{"beats": [0, 0.5, 1]}]}
+        hits = [
+            {"tick": tick, "start": start, "lane": lane, "velocity": 83}
+            for tick, start, lane in [
+                (0, 0.01, 0),
+                (0, 0.13, 1),
+                (0, 0.12, 3),
+                (240, 0.24, 0),
+                (240, 0.26, 3),
+                (420, 0.44, 1),
+                (480, 0.43, 3),
+                (480, 0.50, 0),
+                (720, 0.75, 3),
+                (720, 0.99, 0),
+            ]
+        ]
+        heard = sorted((h["start"], h["lane"], h["velocity"]) for h in hits)
+        result = separate_attacks(hits, grid)
+        self.assertEqual(
+            [h["tick"] for h in result],
+            [0, 120, 120, 240, 240, 420, 480, 480, 720, 720],
+        )
+        self.assertEqual(
+            heard, sorted((h["start"], h["lane"], h["velocity"]) for h in result)
+        )
+        self.assertTrue(all(h["ticks"] > 0 for h in result))
+
+    def test_split_on_existing_triplet_grid(self):
+        grid = {"pulseTicks": 480, "bars": [{"beats": [0, 0.6]}]}
+        hits = [
+            {"tick": 160, "start": 0.1, "lane": 1},
+            {"tick": 160, "start": 0.2, "lane": 0},
+        ]
+        result = separate_attacks(hits, grid)
+        self.assertEqual([h["tick"] for h in result], [80, 160])
+        self.assertEqual(result[0]["ticks"], 80)
+
+    def test_vocal_guitar_uses_only_envelope_inside_the_sung_note(self):
+        axis = np.arange(32000)
+        wave = np.sin(2 * np.pi * 220 * axis / 32000) * np.exp(-axis / 7000)
+        bank = [(57, axis, wave)]
+        events = [{"start": 0.1, "end": 0.9, "string": 6, "midi": 57, "velocity": 100}]
+        voice = np.sin(2 * np.pi * 330 * np.arange(16000) / 16000)
+
+        def play(source):
+            return next(render_band(16000, bank, {}, events, [], vocal_audio=source))[1]
+
+        dry, held = play(None), play(voice)
+        np.testing.assert_array_equal(dry[:3200], held[:3200])
+        np.testing.assert_array_equal(held[14400:], 0)
+        np.testing.assert_array_equal(play(-voice), held)
+        np.testing.assert_array_equal(play(voice * 0), dry)
+        self.assertGreater(np.std(held[9600:12800]), 2 * np.std(dry[9600:12800]))
+
     def test_stroke_timing_moves_only_whole_groups_inside_bar(self):
         grid = {
             "bars": [

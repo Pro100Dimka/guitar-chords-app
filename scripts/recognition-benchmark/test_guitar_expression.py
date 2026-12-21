@@ -3,13 +3,11 @@ from types import SimpleNamespace
 
 import numpy as np
 from chord_performance import check_plan, distinct_lines, voice_plan
-from guitar_expression import contour
+from guitar_expression import contour, palm_mutes
 
 
 class ExpressionTest(unittest.TestCase):
     def test_palm_mute_envelope_is_gain_invariant(self):
-        from phrase_articulation import palm_mutes
-
         rate = 16000
         t = np.arange(rate // 4) / rate
         stroke = sum(np.sin(2 * np.pi * k * 110 * t) / k for k in range(1, 12))

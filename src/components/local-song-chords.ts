@@ -7,7 +7,6 @@ import {
   pick,
   types
 } from "@react-native-documents/picker";
-import { FileSystem } from "react-native-file-access";
 import { chooseModal, confirmLocalAnalysis } from "./modal-consent";
 import {
   modalAnalysis,
@@ -33,30 +32,12 @@ import { normalizedTablatureText, normalizeTablature } from "./tablature";
 import {
   inferSongAccompanimentAsync,
   recoverRecurringChordChanges,
-  refineChordChangesNearEstimatedWords,
   supplementFilteredStereoAccompaniment,
   supplementSongAccompaniment,
   type SongAccompaniment
 } from "./song-accompaniment";
 import { allRhythms } from "./accompaniment-patterns";
-import { lookupRecordingLyrics } from "./song-autofill/lyrics";
-import {
-  completeLyricsFromReferencesAsync,
-  compressedLyricClipStart,
-  lyricSearchIdentity,
-  openingTimingClipStart,
-  reanchorEstimatedLyricPrefix,
-  realignCompressedLyrics,
-  refineOpeningBoundaryWord,
-  refineEstimatedLyricTiming,
-  refineStretchedLineTiming,
-  stretchedLineTimingClip
-} from "./song-lyrics-reference";
-import {
-  songLyricsLanguageHint,
-  transcribeSelectedSong,
-  transcribeTimingClip
-} from "./song-lyrics-service";
+import { lyricSearchIdentity } from "./song-lyrics-reference";
 import {
   decodeLyricWords,
   lyricChordContent,
@@ -110,13 +91,11 @@ interface MusicPicker {
   matchSongForAnalysis?(
     identity: RecognizedRecording
   ): Promise<SelectedSong | null>;
-  transcriptionClip?(token: string, start: number): Promise<string>;
   cancelSelection(): void;
   releaseSong(token: string): void;
 }
 interface Analyzer {
   analyzeFile(uri: string): Promise<unknown>;
-  transcriptionClip?(uri: string, start: number): Promise<string>;
   cancel(): Promise<void>;
 }
 const picker = () => NativeModules.LocalMusicPicker as MusicPicker | undefined;
@@ -361,7 +340,7 @@ export async function recognizeCatalogSong(
   if (signal.aborted) throw new Error("Cancelled");
   if (usePreferences.getState().modalAnalysis !== "cloud") return null;
   try {
-    return await recognizeLocalSong(onPhase, false, {
+    return await recognizeLocalSong(onPhase, {
       catalog: identity,
       signal
     });
@@ -389,7 +368,6 @@ export async function recognizeMatchedLocalSong(
   try {
     return await recognizeLocalSong(
       onPhase,
-      false,
       { match: identity, signal },
       false
     );
@@ -408,7 +386,6 @@ export async function recognizeLocalSong(
   onPhase: (
     phase: "selecting" | "analyzing" | "transcribing" | CloudPhase
   ) => void,
-  uploadAudio = false,
   input?: (
     | { song: SelectedSong }
     | { match: RecognizedRecording }
@@ -416,7 +393,7 @@ export async function recognizeLocalSong(
   ) & {
     signal: AbortSignal;
   },
-  tryCloud = uploadAudio || !!input,
+  tryCloud = !!input,
   resume?: PendingAnalysis
 ): Promise<LocalSongChords> {
   if (!localSongChordsSupported()) throw new Error("AnalysisUnsupported");
@@ -436,10 +413,9 @@ export async function recognizeLocalSong(
   // Revocation must also stop work already awaiting the picker, file or server.
   const unsubscribe = usePreferences.subscribe((next, previous) => {
     if (
-      (tryCloud &&
-        previous.modalAnalysis === "cloud" &&
-        next.modalAnalysis !== "cloud") ||
-      (uploadAudio && previous.lyricsCloudConsent && !next.lyricsCloudConsent)
+      tryCloud &&
+      previous.modalAnalysis === "cloud" &&
+      next.modalAnalysis !== "cloud"
     )
       stopInput();
   });
@@ -447,11 +423,9 @@ export async function recognizeLocalSong(
   let acknowledge: (() => Promise<void>) | undefined;
   let diagnostic: Awaited<ReturnType<typeof beginRecognitionDiagnostics>>;
   let completed: LocalSongChords | undefined;
-  const temporaryClips: string[] = [];
   try {
     const remoteIdentity = resume ?? catalog;
     if (remoteIdentity) {
-      uploadAudio = false;
       selected = {
         title: remoteIdentity.title,
         artist: remoteIdentity.artist,
@@ -465,8 +439,7 @@ export async function recognizeLocalSong(
     } else {
       onPhase("selecting");
       selected = await (source
-        ? (source.pickSongForAnalysis?.(uploadAudio || tryCloud) ??
-          source.pickSong())
+        ? (source.pickSongForAnalysis?.(tryCloud) ?? source.pickSong())
         : pickAndroidSong());
     }
     if (job.cancelled) throw new Error("Cancelled");
@@ -488,6 +461,7 @@ export async function recognizeLocalSong(
       onPhase("analyzing");
     diagnostic = await beginRecognitionDiagnostics();
     if (job.cancelled) throw new Error("Cancelled");
+    const identity = lyricSearchIdentity(selected.title, selected.artist);
     const analysisUri =
       source && selected.analysisUri?.startsWith("file://")
         ? selected.analysisUri
@@ -508,8 +482,9 @@ export async function recognizeLocalSong(
             );
           },
           {
-            title: selected!.title,
-            artist: selected!.artist,
+            ...(catalog || resume
+              ? { title: selected!.title, artist: selected!.artist }
+              : identity),
             catalog,
             resume,
             deferAck: (ack) => {
@@ -544,42 +519,6 @@ export async function recognizeLocalSong(
       diagnostic?.trace("native", raw);
       return { raw, result: decodeLocalChords(raw) };
     });
-    const duration = uploadAudio
-      ? analysis.then(({ result }) => result.duration)
-      : undefined;
-    // The duration is needed to validate timestamps, after the upload.
-    void duration?.catch(() => {});
-    const language = songLyricsLanguageHint(selected.title, selected.artist);
-    const timingEvidence = new Map<number, LyricWord[]>();
-    const clipFor = source?.transcriptionClip
-      ? (start: number) => source.transcriptionClip!(selected!.token, start)
-      : engine.transcriptionClip
-        ? async (start: number) => {
-            const clip = await engine.transcriptionClip!(selected!.uri, start);
-            temporaryClips.push(clip);
-            return clip;
-          }
-        : undefined;
-    const transcription = duration
-      ? transcribeSelectedSong(
-          selected.uri,
-          duration,
-          job.controller.signal,
-          clipFor,
-          selected.fileName,
-          language,
-          (start, words) => timingEvidence.set(start, words)
-        )
-      : undefined;
-    void transcription?.catch(() => {});
-    const identity = lyricSearchIdentity(selected.title, selected.artist);
-    const referenceLookup = transcription
-      ? lookupRecordingLyrics(
-          identity.title,
-          identity.artist,
-          job.controller.signal
-        ).catch(() => [])
-      : undefined;
     const { raw, result } = await analysis;
     if (job.cancelled) throw new Error("Cancelled");
     let segments = recoverRecurringChordChanges(
@@ -590,159 +529,12 @@ export async function recognizeLocalSong(
     segments = refineGuitarHarmony(raw, segments, result.duration);
     let lyricWords: LyricWord[] | undefined;
     let lyricsError: LocalLyricsError | undefined;
-    if ((catalog || resume) && record(raw) && raw.lyricWords !== undefined) {
+    if (tryCloud && record(raw) && raw.lyricWords !== undefined) {
       try {
         lyricWords = decodeLyricWords(raw.lyricWords, result.duration);
       } catch {
         // The optional catalog text must not invalidate playable tabs.
         lyricsError = "LyricsUnavailable";
-      }
-    }
-    if (transcription) {
-      onPhase("transcribing");
-      try {
-        lyricWords = withoutOpeningMusicCue(await transcription);
-        if (!lyricWords.length) lyricsError = "LyricsUnavailable";
-        else if (lyricWords.length >= 16) {
-          const recordingWords = lyricWords;
-          const references = (await referenceLookup) ?? [];
-          lyricWords = await completeLyricsFromReferencesAsync(
-            lyricWords,
-            references,
-            result.duration,
-            job.controller.signal
-          );
-          segments = refineChordChangesNearEstimatedWords(
-            raw,
-            segments,
-            lyricWords,
-            result.duration
-          );
-          if (clipFor) {
-            const changes = segments.filter(
-              (segment, index) =>
-                segment.chord !== "N" &&
-                segment.chord !== segments[index - 1]?.chord
-            );
-            const priority = new Map<number, number>();
-            const openingClip = openingTimingClipStart(lyricWords);
-            if (openingClip !== undefined)
-              priority.set(openingClip, Number.POSITIVE_INFINITY);
-            const sparseOpening =
-              lyricWords.filter(
-                (word) =>
-                  word.start >= 15 && word.start < 30 && word.timingEstimated
-              ).length >= 8 &&
-              recordingWords.filter(
-                (word) => word.start >= 15 && word.start < 30
-              ).length < 7;
-            if (
-              lyricWords.filter(
-                (word) => word.start < 15 && word.timingEstimated
-              ).length >= 3
-            )
-              priority.set(0, Number.POSITIVE_INFINITY);
-            if (sparseOpening) priority.set(15, Number.POSITIVE_INFINITY);
-            const compressedClip = compressedLyricClipStart(lyricWords);
-            if (compressedClip !== undefined)
-              priority.set(compressedClip, Number.POSITIVE_INFINITY);
-            const stretchedLine = stretchedLineTimingClip(lyricWords);
-            if (stretchedLine)
-              priority.set(stretchedLine.start, Number.POSITIVE_INFINITY);
-            for (const word of lyricWords) {
-              if (
-                !word.timingEstimated ||
-                !changes.some(
-                  ({ start }) =>
-                    start >= word.start - 0.25 && start <= word.end + 0.25
-                )
-              )
-                continue;
-              const start = Math.max(0, Math.floor(word.start / 12) * 12 - 1);
-              priority.set(start, (priority.get(start) ?? 0) + 1);
-            }
-            const windows = [...priority]
-              .sort((a, b) => b[1] - a[1])
-              .slice(0, 4);
-            const changeTimes = changes.map(({ start }) => start);
-            for (let index = 0; index < windows.length; index += 2) {
-              if (job.cancelled) break;
-              const batch = windows.slice(index, index + 2);
-              let exported = Promise.resolve();
-              // Keep native exports serial while two independent uploads run
-              // concurrently. Apply evidence in the original priority order.
-              const results = await Promise.allSettled(
-                batch.map(([start]) => {
-                  const existing = timingEvidence.get(start);
-                  if (existing) return Promise.resolve(existing);
-                  const clip = exported.then(() => {
-                    if (job.cancelled) throw new Error("Cancelled");
-                    return clipFor(start);
-                  });
-                  exported = clip.then(
-                    () => {},
-                    () => {}
-                  );
-                  return clip.then((uri) =>
-                    transcribeTimingClip(
-                      uri,
-                      start,
-                      result.duration,
-                      job.controller.signal,
-                      language
-                    )
-                  );
-                })
-              );
-              if (job.cancelled) break;
-              for (const [offset, item] of results.entries()) {
-                if (item.status !== "fulfilled") continue;
-                const evidence = item.value;
-                if (stretchedLine && batch[offset][0] === stretchedLine.start)
-                  lyricWords = refineStretchedLineTiming(
-                    lyricWords,
-                    evidence,
-                    stretchedLine.index
-                  );
-                if (batch[offset][0] === compressedClip)
-                  lyricWords = await realignCompressedLyrics(
-                    lyricWords,
-                    recordingWords,
-                    evidence,
-                    references,
-                    result.duration,
-                    compressedClip,
-                    job.controller.signal
-                  );
-                if (batch[offset][0] === openingClip)
-                  lyricWords = refineOpeningBoundaryWord(lyricWords, evidence);
-                lyricWords = reanchorEstimatedLyricPrefix(
-                  lyricWords,
-                  evidence,
-                  batch[offset][0]
-                );
-                lyricWords = refineEstimatedLyricTiming(
-                  lyricWords,
-                  evidence,
-                  recordingWords,
-                  changeTimes
-                );
-              }
-              // Keep recovered timing and avoid starting another batch when
-              // a request fails or the service runs out of quota.
-              if (results.some((item) => item.status === "rejected")) {
-                break;
-              }
-            }
-          }
-        }
-      } catch (error) {
-        if (job.cancelled) throw new Error("Cancelled");
-        const code = localChordError(error);
-        lyricsError =
-          code === "LyricsQuota" || code === "LyricsFileTooLarge"
-            ? code
-            : "LyricsUnavailable";
       }
     }
     if (job.cancelled) throw new Error("Cancelled");
@@ -799,9 +591,6 @@ export async function recognizeLocalSong(
       );
       job.controller.abort();
       try {
-        await Promise.all(
-          temporaryClips.map((uri) => FileSystem.unlink(uri).catch(() => {}))
-        );
         if (typeof selected?.token === "string")
           source?.releaseSong(selected.token);
       } finally {

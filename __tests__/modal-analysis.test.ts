@@ -236,7 +236,7 @@ test("Android sends binary parts using the platform transport", async () => {
 });
 
 function analyze(source: string, phase = jest.fn()) {
-  return recognizeLocalSong(phase, false, {
+  return recognizeLocalSong(phase, {
     song: { uri: source, token: "1", title: "Track", artist: "" },
     signal: new AbortController().signal
   });
@@ -282,10 +282,23 @@ test.each([429, 503])(
 );
 test("choosing device only overrides prior permission", async () => {
   jest.replaceProperty(Platform, "OS", "ios");
-  await recognizeLocalSong(jest.fn(), false);
+  await recognizeLocalSong(jest.fn());
   expect(request).not.toHaveBeenCalled();
   expect(local).toHaveBeenCalledWith(uri);
 });
+test("Premium sends an upload identity for server lyrics, not a second audio file", async () => {
+  request.mockResolvedValueOnce(response(200, score));
+  const task = recognizeLocalSong(jest.fn(), {
+    song: { uri, token: "1", title: "Группа — Трек", artist: "" },
+    signal: new AbortController().signal
+  });
+  await jest.advanceTimersByTimeAsync(2200);
+  await task;
+  const post = (global.fetch as jest.Mock).mock.calls.map(([, options]) => options).find(o => o?.method === "POST" && o.headers?.["X-Upload"]);
+  expect(post.headers["X-Lyrics"]).toBe("1");
+  expect(JSON.parse(decodeURIComponent(post.headers["X-Track"]))).toEqual({artist:"Группа", title:"Трек"});
+});
+
 test("a malformed remote score is discarded", async () => {
   request.mockResolvedValueOnce(response(200, { ...score, stemScore: {} }));
   const dialog = jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -305,7 +318,7 @@ test.each(["button", "signal", "permission"])(
     jest.mocked(FileSystem.unlink).mockClear().mockReturnValueOnce(cleanup);
     request.mockResolvedValueOnce(response(200, score));
     const controller = new AbortController();
-    const task = recognizeLocalSong(jest.fn(), false, {
+    const task = recognizeLocalSong(jest.fn(), {
       song: { uri, token: "1", title: "Track", artist: "" },
       signal: controller.signal
     });
@@ -683,7 +696,7 @@ test.each(["ios", "android"] as const)(
       .mockReset()
       .mockResolvedValueOnce(response(200, { ...score, contentSource }))
       .mockResolvedValue(response(204));
-    const task = recognizeLocalSong(jest.fn(), false, undefined, true, pending);
+    const task = recognizeLocalSong(jest.fn(), undefined, true, pending);
     await jest.advanceTimersByTimeAsync(2100);
     const result = await task;
     expect(result.tablature?.notes[0].fret).toBe(2);
@@ -721,7 +734,7 @@ test.each([[1, 0], [1999, 0], [2000, 0], [2001, 0], [2001, 2100]])(
       return Date.now() < expires ? response(200, score) : response(404);
     });
     try {
-      const task = recognizeLocalSong(jest.fn(), false, undefined, true, saved);
+      const task = recognizeLocalSong(jest.fn(), undefined, true, saved);
       await Promise.all([
         expect(task).resolves.toMatchObject({ duration: 4 }),
         jest.advanceTimersByTimeAsync(2100 + latency)
@@ -781,7 +794,7 @@ test("restored progress advances without changing the caller's checkpoint", asyn
     .mockResolvedValueOnce({ ...response(202), headers: { get: () => "75" } })
     .mockResolvedValueOnce(response(200, score))
     .mockResolvedValue(response(204));
-  const task = recognizeLocalSong(jest.fn(), false, undefined, true, saved);
+  const task = recognizeLocalSong(jest.fn(), undefined, true, saved);
   await jest.advanceTimersByTimeAsync(4500);
   expect((await task).duration).toBe(4);
   expect(progress.mock.calls.filter(([event]) => event === "FreeTuneCloudProgress")

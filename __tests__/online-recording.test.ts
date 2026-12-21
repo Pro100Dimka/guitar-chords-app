@@ -110,7 +110,6 @@ test("uses the phone analyzer on a complete matching file and retains its source
   const path = jest.mocked(FileSystem.fetchManaged).mock.calls[0][1].path;
   expect(recognizeLocalSong).toHaveBeenCalledWith(
     phase,
-    false,
     expect.objectContaining({
       song: expect.objectContaining({
         uri: "file://" + path,

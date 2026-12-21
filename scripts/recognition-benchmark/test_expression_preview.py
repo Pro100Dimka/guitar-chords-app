@@ -2,11 +2,62 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from expression_preview import RATE, articulate, playback_positions, string_decay
+from expression_preview import (
+    RATE,
+    align_pick,
+    articulate,
+    follow_decay,
+    playback_positions,
+    string_decay,
+)
 from guitar_expression import analyse
 
 
 class TestExpressionPreview(unittest.TestCase):
+    def test_align_pick_ignores_contact_and_preserves_bank(self):
+        for rate in (16000, 32000):
+            t = np.arange(rate // 5) / rate
+            wave = np.sin(2 * np.pi * 220 * t)
+            wave[: rate // 40] = 0
+            wave[5] = 3
+            original = wave.copy()
+            aligned = align_pick(wave, rate)
+            self.assertLess(np.argmax(abs(aligned) > 0.3), rate * 0.005)
+            self.assertEqual(aligned[0], 0)
+            np.testing.assert_array_equal(wave, original)
+            np.testing.assert_array_equal(aligned[-500:], wave[-500:])
+            np.testing.assert_allclose(align_pick(wave * 0.01, rate), aligned * 0.01)
+            for x in (wave[:10], wave * 0, np.cos(2 * np.pi * 220 * t)):
+                np.testing.assert_array_equal(align_pick(x, rate), x)
+
+    def test_short_notes_follow_measured_damping_without_amplification(self):
+        t = np.arange(3200) / RATE
+        dry = np.sin(2 * np.pi * 220 * t)
+        muted = dry * np.exp(-14 * t)
+        result = follow_decay(dry, muted, 57)
+        np.testing.assert_array_equal(result[:480], dry[:480])
+        self.assertLess(
+            np.linalg.norm(result[-600:]), 0.25 * np.linalg.norm(dry[-600:])
+        )
+        self.assertTrue(np.all(abs(result) <= abs(dry)))
+        np.testing.assert_allclose(result, follow_decay(dry, muted * 0.005, 57))
+        for source in (
+            dry,
+            dry * 0,
+            muted[::-1],
+            np.sin(2 * np.pi * 330 * t) * np.exp(-14 * t),
+        ):
+            np.testing.assert_array_equal(follow_decay(dry, source, 57), dry)
+        np.testing.assert_array_equal(follow_decay(muted, dry, 57), muted)
+
+    def test_partial_fading_into_another_sound_is_not_a_mute(self):
+        t = np.arange(3200) / RATE
+        dry = np.sin(2 * np.pi * 220 * t)
+        other = np.sin(2 * np.pi * 330 * t)
+        angle = np.linspace(0, np.pi / 2, len(t))
+        crossfade = dry * np.cos(angle) + other * np.sin(angle)
+        np.testing.assert_array_equal(follow_decay(dry, crossfade, 57), dry)
+
     def test_lead_sustain_follows_source_without_boosting_pick_or_silence(self):
         from expression_preview import lead_sustain
 

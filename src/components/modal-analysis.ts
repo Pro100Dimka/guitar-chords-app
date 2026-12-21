@@ -12,8 +12,14 @@ import { byteLength, toByteArray } from "base64-js";
 
 const endpoint =
   "https://pro100dimka-and--freetune-analysis.us-east.modal.run/v1";
+export const premiumAvailable = () =>
+  Platform.OS === "ios" || Platform.OS === "android";
 export type CloudPhase = "uploading" | "verifying" | "cloud" | "searching";
 const cache = new Map<string, string>();
+// Identical untagged audio can be submitted under different recording names.
+function cacheKey(hash: string, song?: { title: string; artist: string }) {
+  return JSON.stringify([hash, song?.title ?? "", song?.artist ?? ""]);
+}
 let partRequest = 0;
 
 const retention = 30 * 60 * 1000;
@@ -385,7 +391,7 @@ export async function modalAnalysis(
         return;
       const hash = await FileSystem.hash(uri, "SHA-256");
       if (!/^[0-9a-f]{64}$/i.test(hash) || controller.signal.aborted) return;
-      const hit = cache.get(hash);
+      const hit = cache.get(cacheKey(hash, context));
       if (hit) return JSON.parse(hit);
       const headers = { "X-Install": installId() };
       phase("uploading");
@@ -431,8 +437,24 @@ export async function modalAnalysis(
         if (controller.signal.aborted) return;
       }
       try {
+        const hint =
+          context &&
+          encodeURIComponent(
+            JSON.stringify({
+              artist: context.artist,
+              title: context.title
+            })
+          );
         const start = await request(
-          { method: "POST", headers: { ...headers, "X-Upload": upload } },
+          {
+            method: "POST",
+            headers: {
+              ...headers,
+              "X-Upload": upload,
+              "X-Lyrics": "1",
+              ...(hint && hint.length <= 4096 ? { "X-Track": hint } : {})
+            }
+          },
           30000
         );
         if (start.status >= 500) throw new Error("ServerUnavailable");
@@ -502,7 +524,7 @@ export async function modalAnalysis(
       received = true;
       DeviceEventEmitter.emit("FreeTuneCloudProgress", 100);
       if (cache.size >= 2) cache.delete(cache.keys().next().value!);
-      cache.set(hash, JSON.stringify(value));
+      cache.set(cacheKey(hash, task), JSON.stringify(value));
       return value;
     }
   } catch {

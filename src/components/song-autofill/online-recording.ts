@@ -70,7 +70,6 @@ export async function analyzeOnlineRecording(
       return null;
     const analysis = await recognizeLocalSong(
       onPhase,
-      false,
       {
         song: {
           title: song.title,
