@@ -815,6 +815,49 @@ def review_groove(metal, drums, clock, high, bands):
                 del metal[tick]
 
 
+def ride_attacks(metal, drums, audio, high):
+    """Look for fresh excitation of repeated ride partials under a hat."""
+    backing = {d["tick"] for d in drums}
+    if sum(h["lane"] == 6 for h in metal.values()) < 5:
+        return
+    window = np.hanning(640).astype("f")
+    features = []
+    for tick, h in metal.items():
+        if h["lane"] not in (3, 6):
+            continue
+        i = round(h["start"]*100)
+        if i < 8 or i+8 >= min(len(high), len(audio)//160):
+            continue
+        frames = np.lib.stride_tricks.sliding_window_view(audio[(i-8)*160:(i+8)*160], 640)[::160]
+        upper = abs(np.fft.rfft(frames*window))[:, 80:310]
+        floor = upper[:4].mean(0)
+        ring = upper[6:12].mean(0)
+        rise = np.maximum(0, ring-floor)
+        distinct = np.maximum(0, rise-np.convolve(rise, np.ones(13)/13, "same"))
+        level = np.linalg.norm(distinct)
+        if level < 1e-5 or ring.max() < 2*ring.mean():
+            continue
+        short = max(0., high[i-2:i+5].max()-high[i-8:i-3].mean())/level
+        features.append((h, distinct/level, short))
+    examples = [(v, s) for h, v, s in features if h["lane"] == 6 and h["tick"] not in backing]
+    if len(examples) < 5:
+        return
+    examples = examples[::max(1, (len(examples)+99)//100)]
+    signatures = np.stack([v for v, _ in examples])
+    treble = np.array([s for _, s in examples])
+
+    for h, v, short in features:
+        if h["lane"] != 3:
+            continue
+        similar = signatures @ v > .65
+        if similar.sum() < 3:
+            continue
+        # Preserve possible pedal doubles if the high attack is too
+        # bright for the ride. Only revoice a matching single attack.
+        if short <= 2*np.median(treble[similar]):
+            h["lane"] = 6
+
+
 def hat_closures(metal, high):
     """Distinguish short pedal cuts from washes surviving several attacks."""
     hits = sorted(metal.values(), key=lambda h: h["start"])
@@ -1165,6 +1208,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         identify_metal(metal, hits, audio)
         reject_bleed(metal, hits, high, bands)
         hat_closures(metal, high)
+        ride_attacks(metal, hits, audio, high)
         cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
     if audio is not None:

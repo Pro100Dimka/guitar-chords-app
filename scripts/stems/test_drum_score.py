@@ -8,6 +8,7 @@ import numpy as np
 from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed, hat_closures
+from drum_score import ride_attacks
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -20,6 +21,22 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_ride_attack_requires_fresh_matching_partials(self):
+        audio = np.zeros(5*RATE, dtype="f")
+        high = np.zeros(500)
+        metal = {}
+        for i in range(1, 10):
+            metal[i] = dict(tick=i, lane=6 if i <= 5 else 3, start=i/2)
+            high[50*i] = 1. if i == 8 else .2
+            at = i*RATE//2
+            freq = 3500 if i == 7 else 2700
+            t = np.arange(1280)/RATE
+            audio[at:at+1280] = np.sin(2*np.pi*freq*t)
+            if i == 9:
+                audio[at-1280:at] = audio[at:at+1280]
+        ride_attacks(metal, [], audio, high)
+        self.assertEqual([metal[i]["lane"] for i in range(6, 10)], [6, 3, 3, 3])
+
     def test_pedal_cut_ride_decay_and_persistent_wash(self):
         high = np.zeros(400)
         high[50:75] = .7

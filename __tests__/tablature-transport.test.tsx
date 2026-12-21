@@ -1242,6 +1242,32 @@ test.each([0, 24])("loop at tick %i wraps when the downbeat reaches the output",
   expect(schedule).toHaveBeenCalledTimes(3);
 });
 
+test.each([77, 147])("turning off a short loop presents every buffered pass (%i ms)", async delayMs => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(125),
+    notes: [{ string: 0, fret: 2, tick: 0, duration: 3 }]
+  });
+  transport.setRange({ start: 0, end: 3 });
+  transport.setLoop(true);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs });
+  await jest.advanceTimersByTimeAsync(130);
+  expect(schedule).toHaveBeenCalledTimes(3);
+  transport.setLoop(false);
+  await jest.advanceTimersByTimeAsync(120 + delayMs - 130);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(transport.getPosition()).toBeCloseTo(0);
+  expect(transport.getPlaybackMotion(3)!.until - performance.now()).toBeCloseTo(60);
+  await jest.advanceTimersByTimeAsync(59);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(2.95);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getSnapshot()).toMatchObject({ status: "idle", tick: 3 });
+});
+
 test("a trainer step changes cursor speed at the audible downbeat", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   performanceAudio.extendedScoreQueue = true;

@@ -1869,6 +1869,14 @@ export class TablatureTransport {
     this.lastClickTick = start - 1 / 960;
     return start;
   }
+  private advancePresentation(start: number, time = now()) {
+    if (!this.presentation) return;
+    const { pending, delayMs } = this.presentation;
+    while (pending.length && pending[0].time <= time - delayMs) {
+      if (pending.shift()?.loop) this.presentation.floor = start;
+    }
+    this.presentation.tick = roundTabTick(this.visualTick(time));
+  }
   private advance = () => {
     if (
       !this.active ||
@@ -1897,9 +1905,11 @@ export class TablatureTransport {
         // the device has presented the last buffered part of the range.
         if (this.presentation) {
           const time = now();
+          // A short loop can still have earlier passes in the output buffer.
+          // Consume their boundaries before looking up the final end time.
+          this.advancePresentation(bounds.start, time);
           const remaining = this.timeAt(bounds.end, this.presentation) - time;
           if (remaining > 0) {
-            this.presentation.tick = roundTabTick(this.visualTick(time));
             this.timer = setTimeout(
               this.advance,
               Math.min(25, Math.ceil(remaining))
@@ -1976,14 +1986,7 @@ export class TablatureTransport {
     this.position = position;
     const tick = roundTabTick(position);
     const previous = this.getPosition();
-    if (this.presentation) {
-      const { pending, delayMs } = this.presentation;
-      const time = now();
-      while (pending.length && pending[0].time <= time - delayMs) {
-        if (pending.shift()?.loop) this.presentation.floor = bounds.start;
-      }
-      this.presentation.tick = roundTabTick(this.visualTick(time));
-    }
+    this.advancePresentation(bounds.start);
     if (tick !== this.state.tick || previous !== this.getPosition())
       this.update({ tick });
     const controller = this.controller;
