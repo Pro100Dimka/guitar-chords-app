@@ -25,7 +25,7 @@ def tom_strokes(audio, bands, clock):
     lower, upper_limit = centers[0]/2**.25, centers[-1]*2**.25
     high_start = np.sqrt(centers[1]*centers[2])
     window = np.hanning(1600).astype("f")
-    candidates, refs = [], []
+    candidates, refs, exposed = [], [], []
     for i, strength in peaks(power, 15, .35):
         j = i*HOP
         if j < 1600 or j+2400 >= len(audio):
@@ -44,12 +44,35 @@ def tom_strokes(audio, bands, clock):
         candidates.append(((i-2)*HOP/RATE, k, profile, strength))
         # Muted high toms can have a weak second mode. Accept them as
         # references only when there is little new snare-wire noise.
-        clean_high = k*RATE/4096 >= high_start and np.linalg.norm(rise[300:]) < .25*rise[k]
+        quiet_wires = np.linalg.norm(rise[300:]) < .25*rise[k]
+        clean_high = k*RATE/4096 >= high_start and quiet_wires
+        # A short fill can visit each head just once. For that weaker
+        # repetition evidence, exclude kick overtones and growing tails.
+        hz = k*RATE/4096
+        low_mode = (hz < np.sqrt(centers[0]*centers[1])
+                    and upper > .15*rise[k] and rise[k] > .8*onset[k])
+        # Do not amplify separator residue to the minimum playback strength
+        # without the stronger evidence of a recurring head.
+        if (strength >= .2 and rise[:16].max() < .15*rise[k] and rise[k] > .6*onset[k]
+                and tail[k] < 1.25*rise[k] and (quiet_wires or low_mode)
+                and (clean_high or upper > .12*rise[k])):
+            # The first overtone may outshine the fundamental on a hard
+            # strike. A lower membrane mode must rise and sustain as well.
+            head = k
+            lo = max(round(lower*4096/RATE), round(k/1.9))
+            hi = round(k/1.35)+1
+            if hz >= high_start and lo < hi:
+                mode = lo+int(rise[lo:hi].argmax())
+                if (onset[mode] > onset[k] and onset[mode]**2 > 2*base[mode]**2
+                        and tail[mode] > .25*onset[mode]):
+                    head = mode
+            exposed.append((candidates[-1][0], head, profile, strength, quiet_wires))
         if (rise[:16].max() <= .6*rise[k] and rise[k] >= .8*onset[k]
                 and (upper >= .12*rise[k] or clean_high) and bands[3, i:i+10].mean() <= .15*power[i]):
             refs.append((k, profile))
+    short = _short_tom_fills(exposed, centers)
     if len(refs) < 3:
-        return []
+        return align(short, clock) if short else []
     refs = refs[::max(1, (len(refs)+511)//512)]
     keys = np.array([k for k, _ in refs])
     profiles = np.stack([v for _, v in refs])
@@ -85,8 +108,42 @@ def tom_strokes(audio, bands, clock):
         occupied[max(0, i-5):i+6] = True
         lane = len(KIT)+int(np.argmin(abs(np.log2(k*RATE/4096/centers))))
         attacks.append((i*.01, lane, max(.2, strength)))
+    for at, lane, strength in short:
+        i = round(at*100)
+        if not occupied[i]:
+            attacks.append((at, lane, strength))
+            occupied[max(0, i-5):i+6] = True
     # peaks() yields strongest first. Alignment groups chronological attacks.
     return align(sorted(attacks), clock)
+
+
+def _short_tom_fills(exposed, centers):
+    """Require a second matching resonance or a nearby change of head."""
+    if len(exposed) < 2:
+        return []
+    exposed.sort(key=lambda row: row[0])
+    times, keys, shapes, strengths, quiet = zip(*exposed)
+    times = np.array(times)
+    keys = np.array(keys)
+    pitch = np.log2(keys*RATE/4096)
+    register = np.argmin(abs(pitch[:, None]-np.log2(centers)), axis=1)
+    # A single snare tuning can mimic a repeated high tom. Require a
+    # different head close by for that register.
+    bank = np.linspace(0, len(keys)-1, min(len(keys), 512), dtype=int)
+    profiles = np.stack(shapes)[bank]
+    hits = []
+    for i, at in enumerate(times):
+        lo, hi = times.searchsorted([at-.75, at+.75])
+        transition = quiet[i] and np.any((register[lo:hi] != register[i])
+                                         & (abs(pitch[lo:hi]-pitch[i]) > .15))
+        if not transition:
+            if register[i] == 2:
+                continue
+            peers = (bank != i) & (abs(keys[bank]-keys[i]) <= 2)
+            if not np.any(profiles[peers] @ shapes[i] > .9):
+                continue
+        hits.append((float(at), len(KIT)+int(register[i]), strengths[i]))
+    return hits
 
 
 def _masked_toms(audio, keys, profiles, first_bin):

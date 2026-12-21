@@ -21,6 +21,55 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_faint_unconfirmed_pair_is_not_promoted_to_playable_hits(self):
+        from drum_score import tom_strokes
+        audio = np.zeros(6*RATE, dtype="f")
+        t = np.arange(RATE//4)/RATE
+        for beat in range(1, 5):
+            audio[beat*RATE:beat*RATE+len(t)] = np.sin(2*np.pi*54*t)*np.exp(-12*t)
+        for at, hz in ((1.5, 157), (1.75, 123)):
+            start = int(at*RATE)
+            head = np.sin(2*np.pi*hz*t) + .25*np.sin(2*np.pi*1.6*hz*t)
+            audio[start:start+len(t)] = .12*head*np.exp(-10*t)
+        self.assertEqual(tom_strokes(audio, envelopes(audio), clock()), [])
+
+    def test_rising_lower_mode_survives_a_brighter_overtone(self):
+        from drum_score import tom_strokes
+        audio = np.zeros(6*RATE, dtype="f")
+        t = np.arange(RATE//4)/RATE
+        split = RATE+len(t)
+        audio[RATE:split] = (np.sin(2*np.pi*125*t)+.3*np.sin(2*np.pi*200*t))*np.exp(-10*t)
+        # A preceding ring makes the upper partial rise faster, even
+        # though the low mode is stronger and gains power at the strike.
+        audio[split-1600:split] += .4*np.sin(2*np.pi*99*t[:1600])
+        head = 1.2*np.sin(2*np.pi*99*t) + np.sin(2*np.pi*156*t) + .15*np.sin(2*np.pi*250*t)
+        audio[split:split+len(t)] = head*np.exp(-10*t)
+        hits = tom_strokes(audio, envelopes(audio), clock())
+        self.assertEqual([h["lane"] for h in hits], [8, 7])
+
+    def test_short_fill_reaches_two_heads_without_three_hits_per_head(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        audio = np.zeros(6*RATE, dtype="f")
+        for at, hz in ((1., 157), (1.25, 123), (4., 98)):
+            start = int(at*RATE)
+            head = np.sin(2*np.pi*hz*t) + .25*np.sin(2*np.pi*1.6*hz*t)
+            audio[start:start+len(t)] = head*np.exp(-10*t)
+        hits = tom_strokes(audio, envelopes(audio), clock())
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits], [(960, 9), (1200, 8)])
+
+    def test_kick_with_a_loud_overtone_is_not_a_second_tom(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        audio = np.zeros(6*RATE, dtype="f")
+        for at, hz in ((1., 157), (1.25, 112), (1.5, 112)):
+            start = int(at*RATE)
+            wave = np.sin(2*np.pi*hz*t) + .25*np.sin(2*np.pi*1.6*hz*t)
+            if hz == 112:
+                wave += .5*np.sin(2*np.pi*56*t)
+            audio[start:start+len(t)] = wave*np.exp(-10*t)
+        self.assertEqual(tom_strokes(audio, envelopes(audio), clock()), [])
+
     def test_damped_high_head_has_weak_upper_mode_but_little_wire_noise(self):
         from drum_score import tom_strokes
         t = np.arange(RATE//4)/RATE
