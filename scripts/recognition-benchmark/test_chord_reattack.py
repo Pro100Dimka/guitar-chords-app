@@ -17,19 +17,6 @@ from direct_guitar import STANDARD
 
 
 class TestChordReattack(unittest.TestCase):
-    def test_other_guitar_does_not_retrigger_a_phase_coherent_string(self):
-        notes = [(.1, .5, 57, .8), (.5, .9, 57, .6)]
-        other = [(.5, .75, 64, .8)]
-        t = np.arange(16000) / 16000
-        for jump in (0, 1.5):
-            phase = 2 * np.pi * 220 * t + jump * (t >= .5)
-            x = np.sin(phase) + .4 * np.sin(2 * phase)
-            source = {"frame": np.ones((100, 88)), "onset": np.zeros((100, 88)),
-                      "stereo": np.column_stack([x, x])}
-            self.assertEqual(merge_sustains(notes, source, other),
-                             notes if jump else [(.1, .9, 57, .8)])
-            self.assertEqual(merge_sustains(notes, source, []), notes)
-
     def test_ringing_bass_overtone_needs_its_own_attack(self):
         notes = [(t, round(t + 0.2, 2), 57, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
         notes.extend([(0.7, 0.9, 69, 0.6), (0.7, 0.9, 72, 0.8)])

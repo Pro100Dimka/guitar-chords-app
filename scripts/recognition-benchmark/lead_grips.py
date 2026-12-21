@@ -103,7 +103,12 @@ def phrase_roles(parts, wave, pulse, protected=()):
             returned.add(i)
     joined.update(returned)
     anchors = [i for i in anchors if i not in returned]
-    independent = [times[i] for i in anchors if not rows[i][0]]
+    # Count only lead attacks audibly separate in time from a strum.
+    # A staggered brush can occupy two neighbouring rows.
+    independent = [
+        times[i] for i in anchors
+        if not any(rows[j][0] for j in around(times[i], .065))
+    ]
 
     def separate_voice(t):
         return bisect_right(independent, t + 4 * pulse) - bisect_left(
@@ -209,7 +214,7 @@ def phrase_roles(parts, wave, pulse, protected=()):
                    and abs(next(iter(shapes[j])) - p) <= 5]
         if len(singles) < 3 or len({shapes[j] for j in singles}) < 2:
             continue
-        if not separate_voice(t):
+        if not separate_voice(t) or evidence(i)[p] < .35:
             continue
         if any(n[1] > t + .04 and n[0] < end - .04 for j in near for n in rows[j][1]):
             continue

@@ -516,6 +516,31 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
   expect(button("TabCountInBetweenLoops").props.disabled).toBe(true);
 });
 
+test("Play and repeat keep the practice cursor subscribed and seek with the current status", async () => {
+  const detach = jest.fn();
+  const transport = mockTransport({
+    positionSource: {
+      subscribe: jest.fn(() => detach),
+      getSnapshot: () => 0,
+      getPlaybackPosition: () => 0,
+      getPlaybackMotion: () => undefined
+    }
+  });
+  await mount(transport);
+  const first = () => screen!.root.findAllByType(TablatureBar)[0];
+  const seek = first().props.onSeek;
+  detach.mockClear();
+  await update({ ...transport, status: "playing" });
+  await update({ ...transport, status: "playing", completedLoops: 1, tick: 95 });
+  expect(detach).not.toHaveBeenCalled();
+  expect(first().props.onSeek).toBe(seek);
+  await act(async () => seek(24));
+  expect(transport.seek).toHaveBeenLastCalledWith(24, true);
+  await update(transport);
+  await act(async () => seek(48));
+  expect(transport.seek).toHaveBeenLastCalledWith(48);
+});
+
 test("practice follows a new row without restarting scroll at each bar inside it", async () => {
   jest.mocked(useWindowDimensions).mockReturnValue({
     width: 844,

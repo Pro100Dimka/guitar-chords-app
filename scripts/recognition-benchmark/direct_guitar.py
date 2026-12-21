@@ -1,6 +1,7 @@
 """Direct polyphonic guitar transcription. No forced chord expansion."""
 
 import csv
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,6 +63,76 @@ def infer(model, x, device):
     return result
 
 
+def stereo_votes(stereo, model, device, sources, *, mid=None):
+    """Cross-check missed pitches from L/R and sum/difference, before routing."""
+    left, right = stereo.T
+    side = (left - right) * .5
+    scale = max(left.std(), right.std(), 1e-8)
+    if side.std() < .02 * scale:
+        return 0
+    views = []
+    for wave in (left, right, (left + right) * .5, side):
+        rms = wave.std()
+        if rms < .02 * scale:
+            views.append(None)
+        elif len(views) == 2 and mid is not None and rms >= .5 * scale:
+            views.append(mid)
+        else:
+            pred = infer(model, wave * min(.98 / abs(wave).max(), .1 / rms), device)
+            views.append({"frame": pred["frame_output"], "onset": pred["reg_onset_output"],
+                          "offset": pred["reg_offset_output"]})
+    return merge_votes(sources, views)
+
+
+def merge_votes(sources, views):
+    """Each candidate needs a channel and a sum/difference vote for the same note."""
+    votes = {}
+    for index, view in enumerate(views):
+        if view is not None:
+            for k, p, strength in attacks(view):
+                votes.setdefault(p, []).append((k, index, strength))
+    occupied = set()
+    for source in sources:
+        for k, p, _ in attacks(source):
+            occupied.update((j, p) for j in range(k - 7, k + 8))
+    added = 0
+    for p, hits in votes.items():
+        hits.sort()
+        col = p - 21
+        for i, (k, index, strength) in enumerate(hits):
+            if (k, p) in occupied or strength < .4 or k < 6:
+                continue
+            peers = hits[max(0, i-3):i+4]
+            if not any(abs(u-k) <= 3 and j//2 != index//2 and v >= .35
+                       for u, j, v in peers):
+                continue
+            post = [s["frame"][k:k+8, col].mean() for s in sources]
+            role = int(np.argmax(post))
+            if len(post) > 1 and max(post) < min(post) + .12:
+                continue
+            target = sources[role]
+            frame = target["frame"][:, col]
+            if post[role] < .18 or frame[k-6:k-1].mean() > .4:
+                continue
+            if not target["attack_evidence"][2*k]:
+                continue
+            view = views[index]
+            if view["frame"][k:k+8, col].mean() < .6:
+                continue
+            # Keep one measured onset. Extend only while this view still
+            # supports the pitch, without copying its later re-attacks.
+            tail = view["frame"][k:k+100, col]
+            quiet = np.flatnonzero(tail < .3)
+            end = k + (int(quiet[0]) if len(quiet) else len(tail))
+            if end - k < 6:
+                continue
+            frame[k:end] = np.maximum(frame[k:end], tail[:end-k])
+            target["onset"][k, col] = max(target["onset"][k, col], view["onset"][k, col])
+            occupied.update((j, p) for j in range(k-7, k+8))
+            added += 1
+    return added
+
+
 def observe(raw, model=None, *, on_shared=None):
     from spatial_lead import foreground, stereo_sources
 
@@ -105,6 +176,8 @@ def observe(raw, model=None, *, on_shared=None):
                         "offset": pred["reg_offset_output"],
                     }
                 )
+            if os.environ.get("FREETUNE_FOUR_VIEWS") == "1":
+                stereo_votes(stereo, model, device, sources)
             return {
                 "waveform": x,
                 "stereo": stereo,
@@ -129,6 +202,8 @@ def observe(raw, model=None, *, on_shared=None):
         "onset": pred["reg_onset_output"],
         "offset": pred["reg_offset_output"],
     }
+    if os.environ.get("FREETUNE_FOUR_VIEWS") == "1":
+        stereo_votes(stereo, model, device, [obs], mid=obs)
     if aux is not None:
         obs["center"] = {
             "frame": aux["frame_output"],

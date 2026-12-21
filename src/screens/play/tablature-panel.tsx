@@ -1428,7 +1428,7 @@ function HighlightedBeat({
 }
 
 // Keep callbacks installed on virtualized rows stable while using the latest edit state.
-function useEditorEvent<Args extends unknown[]>(
+export function useEditorEvent<Args extends unknown[]>(
   handler: (...args: Args) => void
 ) {
   const current = useRef(handler);

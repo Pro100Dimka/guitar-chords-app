@@ -32,7 +32,11 @@ import {
 } from "../../components/tablature";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import palette from "../../theme/palette";
-import { TablatureBar, tablatureSystemLayout } from "./tablature-panel";
+import {
+  TablatureBar,
+  tablatureSystemLayout,
+  useEditorEvent
+} from "./tablature-panel";
 import { useTablaturePosition } from "./use-tablature";
 import type { useTablature } from "./use-tablature";
 
@@ -207,6 +211,16 @@ export function TablaturePractice({
     transport.setLoop(true);
   };
   const stopFollowing = useCallback(() => setFollowing(false), []);
+  const seek = useEditorEvent((position: number) => {
+    if (locked || (range && (position < range.start || position >= range.end)))
+      return;
+    if (status === "playing") transport.seek(position, true);
+    else {
+      transport.seek(position);
+      if (running) void transport.play();
+    }
+    setFollowing(true);
+  });
 
   return (
     <Modal
@@ -371,9 +385,9 @@ export function TablaturePractice({
                       tab={systems[index]}
                       bar={item[0]}
                       barCount={item.length}
-                      tick={transport.tick}
+                      tick={transport.positionSource ? 0 : transport.tick}
                       positionSource={transport.positionSource}
-                      smoothPlayback={status === "playing"}
+                      smoothPlayback
                       readOnly
                       notation
                       readingScale={scale}
@@ -381,21 +395,7 @@ export function TablaturePractice({
                       selectedRange={range}
                       followPlayback={following}
                       onManualScroll={stopFollowing}
-                      onSeek={(position) => {
-                        if (
-                          locked ||
-                          (range &&
-                            (position < range.start || position >= range.end))
-                        )
-                          return;
-                        if (status === "playing")
-                          transport.seek(position, true);
-                        else {
-                          transport.seek(position);
-                          if (running) void transport.play();
-                        }
-                        setFollowing(true);
-                      }}
+                      onSeek={seek}
                     />
                   </View>
                 )}
