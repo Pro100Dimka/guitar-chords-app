@@ -815,6 +815,39 @@ def review_groove(metal, drums, clock, high, bands):
                 del metal[tick]
 
 
+def hat_closures(metal, high):
+    """Distinguish short pedal cuts from washes surviving several attacks."""
+    hits = sorted(metal.values(), key=lambda h: h["start"])
+    cuts = []
+    for current in hits:
+        if current["lane"] not in (4, 5, 6):
+            continue
+        i = round(current["start"]*100)
+        if i < 10 or i+50 > len(high):
+            continue
+        floor = np.median(high[i-10:i-3])
+        peak = high[i-2:i+6].max()
+        ring = np.median(high[i+5:i+14])
+        if ring < .1 or ring < 1.5*floor:
+            continue
+        # Short quiet valleys reveal a pedal cut even inside a roll.
+        valleys = np.lib.stride_tricks.sliding_window_view(high[i+10:i+50], 4).mean(1)
+        if valleys.min() < .2*ring and ring > .35*peak:
+            # Natural decays are gradual. A pedal cut abruptly removes most
+            # of the ringing energy within a fraction of a beat.
+            quiet = np.flatnonzero(valleys < .2*ring)[0]
+            cuts.append((current, i, high[i+quiet:i+quiet+6].mean() > .5*ring))
+        elif valleys.min() > .4*ring and ring > .5 and ring > 3*floor:
+            current["lane"] = 5
+
+    # Preserve isolated ride decays unless a sharp cutoff or repeated
+    # closures in the surrounding two seconds support the change.
+    for n, (hit, i, abrupt) in enumerate(cuts):
+        nearby = cuts[max(0, n-2):n+3]
+        if hit["lane"] == 5 or abrupt or sum(abs(j-i) < 200 for _, j, _ in nearby) >= 3:
+            hit["lane"] = 4
+
+
 def cymbal_edges(metal, clock, high):
     """Locate unvoiced swells and abrupt damping in the original stem."""
     unit = clock["pulseTicks"]
@@ -1131,6 +1164,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         separate_strokes(metal, hits, high, clock["pulseTicks"])
         identify_metal(metal, hits, audio)
         reject_bleed(metal, hits, high, bands)
+        hat_closures(metal, high)
         cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
     if audio is not None:

@@ -7,7 +7,7 @@ import numpy as np
 
 from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
-from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed
+from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed, hat_closures
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -20,6 +20,15 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_pedal_cut_ride_decay_and_persistent_wash(self):
+        high = np.zeros(400)
+        high[50:75] = .7
+        high[150:200] = .7
+        high[250:300] = np.linspace(.7, 0, 50)
+        metal = {i: dict(start=i+.5, lane=lane) for i, lane in enumerate([6, 4, 6, 3])}
+        hat_closures(metal, high)
+        self.assertEqual([h["lane"] for h in metal.values()], [4, 5, 6, 3])
+
     def test_quiet_snare_requires_the_same_resonances_and_a_real_attack(self):
         audio = np.zeros(5*RATE, dtype="f")
         t = np.arange(960)/RATE

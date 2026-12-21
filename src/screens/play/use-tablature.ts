@@ -196,8 +196,13 @@ export class TablatureTransport {
     delayMs: number;
     floor: number;
     tick: number;
-    // Tempo changes still travelling through the output buffer.
-    pending: { time: number; performed: number; rate: number }[];
+    // Tempo changes and loop boundaries still in the output buffer.
+    pending: {
+      time: number;
+      performed: number;
+      rate: number;
+      loop?: boolean;
+    }[];
   };
   private presentationListener?: { remove(): void };
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
@@ -386,7 +391,8 @@ export class TablatureTransport {
     return {
       clock: this.clock,
       until,
-      tickAt: (time: number) => Math.min(boundary, this.visualTick(time))
+      tickAt: (time: number) =>
+        time >= until ? boundary : Math.min(boundary, this.visualTick(time))
     };
   };
   getPlaybackPosition = () =>
@@ -462,7 +468,13 @@ export class TablatureTransport {
     );
     // The playhead may refresh every 25 ms, but an attack, click or loop
     // boundary between two refreshes has its own absolute musical deadline.
-    return Math.max(1, Math.min(25, Math.ceil(this.timeAt(tick) - now())));
+    let deadline = this.timeAt(tick);
+    if (this.presentation) {
+      const { pending, delayMs } = this.presentation;
+      const loop = pending.find((change) => change.loop);
+      if (loop) deadline = Math.min(deadline, loop.time + delayMs);
+    }
+    return Math.max(1, Math.min(25, Math.ceil(deadline - now())));
   }
   private currentPosition() {
     return this.state.status === "playing" && !this.waitingForSamples
@@ -892,6 +904,10 @@ export class TablatureTransport {
     this.undoStack.push(this.state.tab);
     this.applyTab(next);
   };
+  private resetAttacksAt(position: number) {
+    this.consumedTick = position - 1;
+    this.lastClickTick = position - 1 / 960;
+  }
   pause = () => {
     if (this.state.status === "recording") {
       this.stopRecording();
@@ -904,8 +920,7 @@ export class TablatureTransport {
     if (this.presentation) {
       // The mixer may already have dispatched attacks beyond the audible
       // cursor. Resume from that cursor when rebuilding the cancelled queue.
-      this.consumedTick = position - 1;
-      this.lastClickTick = position - 1 / 960;
+      this.resetAttacksAt(position);
     }
     const repeat =
       this.state.status === "playing" ? this.nextRepeat(bounds) : undefined;
@@ -942,8 +957,7 @@ export class TablatureTransport {
       bounds.start,
       Math.min(bounds.end, roundTabTick(tick))
     );
-    this.consumedTick = this.position - 1;
-    this.lastClickTick = this.position - 1 / 960;
+    this.resetAttacksAt(this.position);
     this.completeLoop = this.position === bounds.start;
     if (resume) {
       // Jump within the current performance without another count-in or
@@ -1899,6 +1913,8 @@ export class TablatureTransport {
         return;
       }
       const boundaryTime = this.timeAt(bounds.end);
+      const output = this.presentation;
+      const rate = this.rate();
       const completedLoops =
         this.state.completedLoops + (this.completeLoop ? 1 : 0);
       this.completeLoop = true;
@@ -1933,6 +1949,15 @@ export class TablatureTransport {
       }
       const time = now();
       const start = this.performanceTick(bounds.start);
+      if (output) {
+        output.pending.push({
+          time: boundaryTime,
+          performed: this.performanceTick(bounds.end),
+          rate,
+          loop: true
+        });
+        this.presentation = output;
+      }
       const performed =
         start +
         ((Math.max(0, time - boundaryTime) * this.rate()) %
@@ -1954,8 +1979,9 @@ export class TablatureTransport {
     if (this.presentation) {
       const { pending, delayMs } = this.presentation;
       const time = now();
-      while (pending.length && pending[0].time <= time - delayMs)
-        pending.shift();
+      while (pending.length && pending[0].time <= time - delayMs) {
+        if (pending.shift()?.loop) this.presentation.floor = bounds.start;
+      }
       this.presentation.tick = roundTabTick(this.visualTick(time));
     }
     if (tick !== this.state.tick || previous !== this.getPosition())
