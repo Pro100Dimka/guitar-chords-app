@@ -72,7 +72,7 @@ export const performanceAudio = {
   hasMetronomeVoice: native.hasMetronomeVoice === true,
   listenScoreDelay: (
     listener: (event: { session: number; delayMs: number }) => void
-  ) =>
+  ): { remove(): void } | undefined =>
     native.hasScorePresentationTime === true
       ? emitter.addListener("onScorePresentation", listener)
       : undefined,

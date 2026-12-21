@@ -34,9 +34,7 @@ class TestLeadGrips(unittest.TestCase):
             self.assertEqual(set(b) - set(high), set(hit(0.15, 50)))
             for other in (high[:-2], high[2:]):
                 self.assertEqual(reachable_changes((low, other)), [low, other])
-            self.assertEqual(
-                reachable_changes((low, high), hit(0.15, 50)), [low, high]
-            )
+            self.assertEqual(reachable_changes((low, high), hit(0.15, 50)), [low, high])
 
     def test_doubled_melody_enters_only_with_a_reachable_answer(self):
         low = shape(0, 41, 47) + shape(0.15, 50, 59, 60, 62)
@@ -86,6 +84,7 @@ class TestLeadGrips(unittest.TestCase):
             self.assertEqual(notes[3][4:], notes[1][4:])
             self.assertEqual(notes[4][4:], [1, 10])
             verify(notes, setup)
+
     def test_repeated_octaves_use_a_movable_shape(self):
         from playable_preview import Attack, plan
 
@@ -117,7 +116,9 @@ class TestLeadGrips(unittest.TestCase):
                 [(t, e, 66 + shift, v) for t, e, _, v in top],
                 [(t + 0.08, e, q, v) for t, e, q, v in top],
             ):
-                self.assertEqual(parallel_octaves((bass, variant), 0.5), (bass, variant))
+                self.assertEqual(
+                    parallel_octaves((bass, variant), 0.5), (bass, variant)
+                )
             self.assertEqual(parallel_octaves((bass, top), 0.5, bass), (bass, top))
             held = [(t, e + 0.4, q, v) for t, e, q, v in bass]
             self.assertEqual(parallel_octaves((held, top), 0.5), (held, top))

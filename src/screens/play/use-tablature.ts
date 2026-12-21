@@ -190,7 +190,7 @@ export class TablatureTransport {
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
   private scoreSession: { id: number; time: number } | undefined;
-  private presentation?: { delayMs: number; floor: number };
+  private presentation?: { delayMs: number; floor: number; tick: number };
   private presentationListener?: { remove(): void };
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
   private queuedUntil = 0;
@@ -332,10 +332,7 @@ export class TablatureTransport {
 
   getSnapshot = () => this.state;
   getControlsSnapshot = () => this.controls;
-  getPosition = () =>
-    this.presentation && this.state.status === "playing"
-      ? roundTabTick(this.visualTick(this.timeAt(this.state.tick)))
-      : this.state.tick;
+  getPosition = () => this.presentation?.tick ?? this.state.tick;
   private visualTick(time: number) {
     const presentation = this.presentation;
     if (!presentation) return this.scoreTick(this.performedAt(time));
@@ -356,7 +353,10 @@ export class TablatureTransport {
   };
   getPlaybackPosition = () =>
     this.state.status === "playing"
-      ? Math.min(this.visualTick(now()), this.nextScoreBoundary())
+      ? Math.min(
+          this.presentation ? this.visualTick(now()) : this.currentPosition(),
+          this.nextScoreBoundary()
+        )
       : this.state.tick;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -660,7 +660,8 @@ export class TablatureTransport {
             return;
           // Only the visual clock trails the mixer. Never move back if the
           // first hardware timestamp arrives after animation has started.
-          this.presentation = { delayMs, floor: this.getPlaybackPosition() };
+          const floor = this.getPlaybackPosition();
+          this.presentation = { delayMs, floor, tick: roundTabTick(floor) };
           this.clock = { ...this.clock };
           this.listeners.forEach((listener) => listener());
         }
@@ -1844,7 +1845,11 @@ export class TablatureTransport {
     }
     this.position = position;
     const tick = roundTabTick(position);
-    if (tick !== this.state.tick) this.update({ tick });
+    const previous = this.getPosition();
+    if (this.presentation)
+      this.presentation.tick = roundTabTick(this.visualTick(now()));
+    if (tick !== this.state.tick || previous !== this.getPosition())
+      this.update({ tick });
     const controller = this.controller;
     const generation = this.generation;
     if (controller)
