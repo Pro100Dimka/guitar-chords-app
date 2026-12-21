@@ -2843,6 +2843,8 @@ test.each([false, true])(
       .map(row => row.findAllByProps({ testID: "tablature-string-5" })[0].props.style);
     const before = styles();
     expect(before.length).toBeGreaterThan(0);
+    const batchSize = () => screen!.root.findByType(VirtualizedList).props.maxToRenderPerBatch;
+    const editBatch = batchSize();
     const checkRowWrapper = (pointerEvents: string) => {
       for (const row of screen!.root.findAllByType(TablatureBar)) {
         expect(row.parent!.props.pointerEvents).toBe(pointerEvents);
@@ -2863,6 +2865,7 @@ test.each([false, true])(
     expect(styles().filter((style, i) => style !== before[i])).toHaveLength(0);
     await act(async () => screen!.update(panel("playing")));
     checkRowWrapper("auto");
+    expect(batchSize()).toBe(1);
     for (const detector of screen!.root.findAllByType(TablatureBar)
       .map(row => row.findByType(GestureDetector))) {
       expect(detector.props.gesture.config.enabled).toBe(false);
@@ -2873,6 +2876,7 @@ test.each([false, true])(
     await act(async () => screen!.root.findAllByType(TablatureBar)[0].props.onSeek(24));
     expect(transport.seek).toHaveBeenCalledWith(24, true);
     await act(async () => screen!.update(panel("idle")));
+    expect(batchSize()).toBe(editBatch);
     for (const i of unselected) expect(styles()[i]).toBe(before[i]);
   }
 );
@@ -2994,9 +2998,16 @@ test.each([false, true])("editor cursor and frets share one constant-speed time 
   };
   const speed = ((await at(48)) - start) / beats[2];
   const positions = [0, 6, 24, 48, 72];
+  const frets = screen!.root.findAllByType(View)
+    .find(node => node.props.testID === "tablature-string-0")!
+    .findAllByType(View)
+    .map(node => StyleSheet.flatten(node.props.style))
+    .filter(style => style?.height === "100%" && style.width && typeof style.start === "number");
+  expect(frets).toHaveLength(positions.length);
   for (const [index, seconds] of [0, beats[1] / 4, ...beats.slice(1, 4)].entries()) {
     const x = await at(positions[index]);
     expect(x).toBeCloseTo(start + seconds * speed, 4);
+    expect(frets[index].start + frets[index].width / 2).toBeCloseTo(x, 4);
   }
   expect(await at(3)).toBeCloseTo(start + beats[1] * speed / 8, 4);
 });
