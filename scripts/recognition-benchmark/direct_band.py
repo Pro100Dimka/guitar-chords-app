@@ -751,6 +751,128 @@ def compare_cymbal_contacts(hits, power):
                 notes[i]["lane"] = int(lane)
 
 
+def _contact_spectra(times, power, windows):
+    """Remove the preceding wash in power before comparing amplitudes."""
+    frames = np.rint(times*100).astype(int)
+
+    def band(a, b):
+        ix = (frames[:, None] + np.arange(a, b)).clip(0, len(power)-1)
+        return power[ix].mean(1)
+
+    prior = band(-7, -2)
+    return [np.sqrt(np.maximum(0, band(a, b)-prior)) for a, b in windows]
+
+
+def _unit_profiles(x):
+    return x / np.maximum(1e-8, np.linalg.norm(x, axis=1, keepdims=True))
+
+
+def resolve_soft_snares(hits, power):
+    """Compare isolated hat-like attacks with exposed snares in this recording."""
+    if len(hits) < 25 or len(power) < 20:
+        return
+    notes = sorted(hits, key=lambda h: h["start"])
+    times = np.array([h["start"] for h in notes])
+    gaps = np.diff(np.r_[-np.inf, times, np.inf])
+    # A simultaneous kick or cymbal can dominate either spectral profile.
+    solo = np.minimum(gaps[:-1], gaps[1:]) > .05
+    lanes = np.array([h["lane"] for h in notes])
+    snares = solo & ((lanes == 1) | (lanes == 2))
+    hats = solo & (lanes == 3)
+    if snares.sum() < 8 or hats.sum() < 8:
+        return
+    attack, body = _contact_spectra(times, power, [(-1, 4), (4, 9)])
+    # Power starts at 3 kHz in 100 Hz bins. The upper quartile above
+    # 8.5 kHz gives a hat reference even when soft snares outnumber hats.
+    brightness = np.linalg.norm(_unit_profiles(attack)[:, 55:], axis=1)
+    low = np.median(brightness[snares])
+    high = np.percentile(brightness[hats], 75)
+    if high-low < .15:
+        return
+    clear = hats & (brightness >= high)
+    # A loud cymbal accent can resemble the snare in the upper bands.
+    # Only infer soft strokes where exposed hats are strong enough to
+    # distinguish their attacks from the wire noise of the drum.
+    strength = np.linalg.norm(attack, axis=1)
+    hat_level = np.median(strength[clear])
+    if hat_level < np.median(strength[snares]):
+        return
+    shapes = _unit_profiles(np.hstack([attack, body]))
+    bank = _unit_profiles(np.array([np.median(shapes[mask], axis=0) for mask in (snares, clear)]))
+    snare, hat = (shapes @ bank.T).T
+    occupied = {h["tick"] for h in hits if h["lane"] in (1, 2)}
+    soft = hats & (snare > hat+.05) & (snare > .75) & (brightness < (low+high)/2)
+    soft &= strength <= hat_level
+    for i in np.flatnonzero(soft):
+        note = notes[i]
+        if note["tick"] not in occupied:
+            note["lane"] = 2
+            occupied.add(note["tick"])
+    if soft.any():
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
+def resolve_ride_contacts(hits, power):
+    """Separate a ringing ride from short hats and simultaneous drum hits."""
+    if len(power) < 20 or sum(h["lane"] == 6 for h in hits) < 10:
+        return
+    # Use only contacts already heard. Keep simultaneous notes together,
+    # and never move the original strike or use a grid pulse as evidence.
+    groups = []
+    for hit in sorted(hits, key=lambda h: h["start"]):
+        if not groups or hit["start"]-groups[-1][-1]["start"] > .035:
+            groups.append([])
+        groups[-1].append(hit)
+    times = np.array([group[0]["start"] for group in groups])
+    occupied = {(h["tick"], h["lane"]) for h in hits}
+    present = np.zeros((len(groups), 10), bool)
+    for i, group in enumerate(groups):
+        for h in group:
+            present[i, 1 if h["lane"] == 2 else h["lane"]] = True
+    solo = present.sum(1) == 1
+    labels = [k for k in (0, 1, 3, 4, 5, 6) if (solo & present[:, k]).sum() >= 6]
+    if 6 not in labels or len(labels) < 2:
+        return
+
+    envelope = np.hstack(_contact_spectra(times, power, [(-1, 3), (3, 7), (7, 11)]))
+    shapes = _unit_profiles(envelope)
+    tail = np.linalg.norm(shapes[:, 2*power.shape[1]:], axis=1)
+    bank = _unit_profiles(np.array([np.median(shapes[solo & present[:, k]], axis=0) for k in labels]))
+    scores = shapes @ bank.T
+    ride = scores[:, labels.index(6)]
+    other = scores[:, :-1].max(1)  # Ride is last in labels.
+    sustain = np.linalg.norm(envelope[:, power.shape[1]:], axis=1)
+    reference = np.median(sustain[solo & present[:, 6]])
+    ringing = np.median(tail[solo & present[:, 6]]) >= .25
+    rides = times[present[:, 6]]
+    pos = rides.searchsorted(times)
+    edges = np.r_[-np.inf, rides, np.inf]
+    span = edges[pos+1] - edges[pos]
+    for i, group in enumerate(groups):
+        metals = [h for h in group if h["lane"] >= 3]
+        if len(metals) > 1 or group[-1]["start"]-times[i] > .035:
+            continue
+        if present[i, 6] and 3 in labels and tail[i] <= .16:
+            hat = scores[i, labels.index(3)]
+            key = metals[0]["tick"], 3
+            if key not in occupied and hat > .8 and hat > ride[i]+.04 and hat >= other[i]:
+                occupied.add(key)
+                metals[0]["lane"] = 3
+        elif ringing and tail[i] > .2 and ride[i] > other[i]+.04:
+            target = metals[0] if metals else group[0]
+            if (target["tick"], 6) in occupied:
+                continue
+            if present[i, 3] and span[i] <= 2 and ride[i] > .78:
+                metals[0]["lane"] = 6
+                occupied.add((target["tick"], 6))
+            elif not metals and span[i] <= 1.5 and ride[i] > .8:
+                relative = sustain[i] / max(1e-8, reference)
+                velocity = min(127, max(1, round(80*np.sqrt(relative))))
+                hits.append(dict(target, lane=6, velocity=velocity))
+                occupied.add((target["tick"], 6))
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
 def percussion(raw, *, include_decay=False):
     if not np.any(raw):
         return [], None, None, np.empty(0, dtype="f")
@@ -955,6 +1077,8 @@ def arrange_band(
         reject_snare_bleed(hits, spatial[1])
         if len(spatial) > 2:
             compare_cymbal_contacts(hits, spatial[2])
+            resolve_ride_contacts(hits, spatial[2])
+            resolve_soft_snares(hits, spatial[2])
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])

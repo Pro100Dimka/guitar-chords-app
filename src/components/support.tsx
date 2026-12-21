@@ -14,9 +14,11 @@ import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import {
   ErrorCode,
+  fetchProducts,
   finishTransaction,
   getAvailablePurchases,
   getPendingTransactionsIOS,
+  type Product,
   Purchase,
   useIAP
 } from "react-native-iap";
@@ -62,6 +64,9 @@ function SupportSession({ visible }: { visible: boolean }) {
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("SupportUnavailable");
   const [storeChecked, setStoreChecked] = useState(false);
+  const [products, setProducts] = useState<
+    Pick<Product, "id" | "displayPrice">[]
+  >([]);
   const processing = useRef(new Map<string, Promise<void>>());
   const completed = useRef(new Set<string>());
   const unfinished = useRef(new Map<string, Purchase>());
@@ -124,12 +129,11 @@ function SupportSession({ visible }: { visible: boolean }) {
     deferred.current = message === "SupportPending" ? Symbol() : null;
     updateState(message);
   };
-  const { connected, products, fetchProducts, requestPurchase, reconnect } =
-    useIAP({
-      onPurchaseSuccess: (purchase) => void complete(purchase),
-      onPurchaseError: (error) => showPurchaseError(error.code),
-      onError: () => setStatus("SupportUnavailable")
-    });
+  const { connected, requestPurchase, reconnect } = useIAP({
+    onPurchaseSuccess: (purchase) => void complete(purchase),
+    onPurchaseError: (error) => showPurchaseError(error.code),
+    onError: () => setStatus("SupportUnavailable")
+  });
   const availableProducts = supportProducts().flatMap((id) => {
     const product = products.find((item) => item.id === id);
     return product ? [product] : [];
@@ -143,10 +147,23 @@ function SupportSession({ visible }: { visible: boolean }) {
       setStatus("SupportLoading");
       try {
         if (!connected && !(await reconnect())) {
+          setProducts([]);
           setStatus("SupportUnavailable");
           return false;
         }
-        await fetchProducts({ skus: supportProducts(), type: "in-app" });
+        // useIAP.products keeps the first price per SKU across refreshes.
+        // Replace the list even if the store withdraws every offer.
+        try {
+          const offers = await fetchProducts({
+            skus: supportProducts(),
+            type: "in-app"
+          });
+          setProducts(offers ?? []);
+        } catch {
+          // Receipt recovery must still run when the catalog is unavailable.
+          setProducts([]);
+          setStatus("SupportUnavailable");
+        }
         const pendingAtQuery = new Map(pendingPurchases.current);
         const storePurchases = await (Platform.OS === "ios"
           ? getPendingTransactionsIOS()
@@ -185,7 +202,7 @@ function SupportSession({ visible }: { visible: boolean }) {
     });
     refreshOperation.current = task;
     return task;
-  }, [connected, reconnect, fetchProducts, complete, updateState]);
+  }, [connected, reconnect, complete, updateState]);
   useEffect(() => {
     if (!connected) return;
     previouslyConnected.current = true;

@@ -488,7 +488,7 @@ def verify_solo(rows, route, wave, extra):
         window = slice(start+1, stop)
         if stop-start < 4:
             continue
-        p = int(round(float(np.median(pitch[window]))))
+        p = round(float(np.median(pitch[window])))
         if p not in low or p < 40:
             continue
         reliable = (abs(pitch[window] - p) < .5) & (confidence[window] > .5)

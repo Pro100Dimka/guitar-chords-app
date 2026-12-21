@@ -14,6 +14,7 @@ from lead_phrases import (
     octave_streams,
     project_pairs,
     ridges,
+    verify_solo,
 )
 
 
@@ -26,6 +27,25 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_solo_verification_only_moves_existing_fresh_attacks(self):
+        wave = np.ones((16000, 2), dtype="f")
+        keys = [41, 48, 60]
+        rows = [(.2, keys, {})]
+        volume = np.ones(50)
+        volume[:10] = .1
+        with patch("solo_contour.track") as track:
+            for pitch, gain, expected in [(60, volume, True), (62, volume, False),
+                                          (60, np.ones(50), False)]:
+                track.return_value = (np.full(50, pitch), np.ones(50), gain)
+                route = [(keys, [])]
+                result = verify_solo(rows, route, wave, [])
+                self.assertEqual(result, {.2: (60,)} if expected else {})
+                self.assertEqual(route, [([41, 48], [60])] if expected else [(keys, [])])
+            track.return_value = (np.full(50, 41), np.ones(50), volume)
+            pair = [([41], [48, 60])]
+            self.assertFalse(verify_solo(rows, pair, wave, []))
+            self.assertEqual(pair, [([41], [48, 60])])
+
     def test_octave_needs_reattack_and_multiple_partials(self):
         t = np.arange(16000) / 16000
         def evidence(partials):

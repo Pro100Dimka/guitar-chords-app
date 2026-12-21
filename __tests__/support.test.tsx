@@ -17,6 +17,7 @@ import Support, {
 import { Action } from "../src/screens/song/tools";
 
 jest.mock("react-native-iap", () => ({
+  fetchProducts: (request: unknown) => mockFetchProducts(request),
   useIAP: (options: NonNullable<Parameters<typeof useIAP>[0]>) => {
     mockCallbacks = options;
     return {
@@ -76,6 +77,9 @@ beforeEach(() => {
   mockAvailable = true;
   mockConnected = true;
   mockProducts = [{ id: "freetune_support", displayPrice: "€1.99" }];
+  mockFetchProducts.mockImplementation(async () =>
+    mockAvailable ? mockProducts : []
+  );
   mockTranslate = String;
   useSupport.setState({ visible: true });
   jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -446,6 +450,58 @@ test("cancellation unlocks the button without showing success", async () => {
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(finishTransaction).not.toHaveBeenCalled();
 });
+test.each(["android", "ios"] as const)(
+  "%s uses refreshed prices and removes withdrawn offers on foreground",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const emit = observeAppState();
+    await open();
+    expect(payButton().props.disabled).toBe(false);
+    // useIAP.products retains the first entry for an existing id.
+    mockFetchProducts.mockResolvedValueOnce([
+      { id: SUPPORT_PRODUCT, displayPrice: "€2.49" }
+    ]);
+    await act(async () => {
+      emit("background");
+      emit("active");
+    });
+    const prices = () =>
+      screen.root.findAllByType(Action).map((node) => node.props.label);
+    expect(prices()).toContain("€2.49");
+    expect(payButton()).toBeUndefined();
+    mockFetchProducts.mockResolvedValueOnce([]);
+    await act(async () => {
+      emit("background");
+      emit("active");
+    });
+    expect(prices()).not.toContain("€2.49");
+    expect(prices()).toContain("Retry");
+    expect(mockRequestPurchase).not.toHaveBeenCalled();
+  }
+);
+
+test("a failed price refresh cannot reuse an offer or block receipt recovery", async () => {
+  const emit = observeAppState();
+  await open();
+  mockFetchProducts.mockRejectedValueOnce(new Error("offline"));
+  jest.mocked(getAvailablePurchases).mockResolvedValueOnce([purchase]);
+  await act(async () => {
+    emit("background");
+    emit("active");
+  });
+  expect(payButton()).toBeUndefined();
+  expect(finishTransaction).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    screen.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "Retry")!
+      .props.onPress()
+  );
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).toHaveBeenCalledTimes(1);
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+});
+
 test("unconfigured store never shows a payment button or invented price", async () => {
   mockAvailable = false;
   await open();

@@ -16,6 +16,8 @@ from direct_band import (
     render_band,
     refine_slow_strokes,
     reject_snare_bleed,
+    resolve_ride_contacts,
+    resolve_soft_snares,
     separate_attacks,
     separate_singing,
     spatial_strokes,
@@ -28,6 +30,53 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_soft_snare_needs_distinct_profiles_and_an_isolated_contact(self):
+        hits = [dict(start=i*.25, tick=i*120, lane=1 if i < 10 else 3)
+                for i in range(26)]
+        hits.append(dict(start=6.26, tick=25*120, lane=0))
+        power = np.zeros((660, 130), dtype="f")
+        for i in range(26):
+            power[i*25:i*25+3, 10] = .01 if i >= 24 else 1
+        resolve_soft_snares(hits, power)
+        self.assertEqual([h["lane"] for h in hits[10:26]], [3]*16)
+        for i in range(10, 24):
+            power[i*25:i*25+3, 100] = 20
+        # Same spectrum as a snare but much louder than an exposed hat.
+        power[23*25:23*25+3] = 0
+        power[23*25:23*25+3, 10] = 48
+        resolve_soft_snares(hits, power)
+        self.assertEqual([h["lane"] for h in hits[10:]], [3]*14 + [2, 0, 3])
+
+    def test_ride_contact_requires_ringing_and_preserves_drum_timing(self):
+        power = np.zeros((720, 130), dtype="f")
+        hits = []
+        for i in range(23):
+            frame = i*30
+            lane = 3 if i < 6 or i == 12 else 0 if i in (13, 14, 15) else 6
+            hits.append(dict(tick=i*240, start=frame/100, lane=lane, velocity=98))
+            if i < 6 or i == 18:
+                power[frame:frame+3, 90] = 4
+            elif i != 15:
+                power[frame:frame+3, 45] = 4
+                if i != 14:
+                    power[frame+3:frame+11, 25] = 1
+        original = [(h["start"], h["tick"]) for h in hits]
+        resolve_ride_contacts(hits, power)
+        self.assertEqual(len(hits), 24)
+        self.assertEqual([(h["start"], h["tick"]) for h in hits],
+                         original[:14] + original[13:])
+        self.assertEqual([h["lane"] for h in hits[12:17]], [6, 0, 6, 0, 0])
+        self.assertEqual(hits[19]["lane"], 3)
+        self.assertEqual(hits[13]["velocity"], 98)
+        self.assertEqual(hits[14]["velocity"], 80)
+
+    def test_no_inferred_ride_from_simultaneous_or_silent_contacts(self):
+        hits = [dict(tick=i*240, start=i*.4, lane=k) for i in range(15) for k in (0, 6)]
+        hits.append(dict(tick=100, start=.2, lane=0))
+        before = [h.copy() for h in hits]
+        resolve_ride_contacts(hits, np.zeros((620, 130), dtype="f"))
+        self.assertEqual(hits, before)
+
     def test_empty_drum_buffer_produces_no_part_or_preview(self):
         grid = {"bars": [{"tick": 0, "ticks": 1920, "pickup": False}], "meter": [4, 4]}
         self.assertEqual(percussion(np.zeros((44100, 2), "f"), include_decay=True)[0], [])
