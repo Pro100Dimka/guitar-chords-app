@@ -19,6 +19,7 @@ from direct_band import (
     reject_snare_bleed,
     resolve_ride_contacts,
     resolve_soft_snares,
+    review_phrase_cymbals,
     separate_attacks,
     separate_singing,
     spatial_strokes,
@@ -31,6 +32,47 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def phrase(self, step=25, pulse=50, lane=3):
+        grid = dict(pulseTicks=480, bars=[
+            dict(tick=k*1920, ticks=1920, beats=[(4*k+j)*pulse/100 for j in range(5)])
+            for k in range(5)])
+        energy = np.zeros((1000, 7), dtype="f")
+        hits = []
+        for j in range(25):
+            frame = 50+j*step
+            if j != 12:
+                hits.append(dict(start=frame/100, tick=round(frame*480/pulse), lane=lane, velocity=88))
+                energy[frame:frame+6, 5] = 1
+        return hits, energy, grid
+
+    def test_phrase_preserves_measured_attack_in_straight_and_triplet_gaps(self):
+        for step, pulse in [(25, 50), (20, 60)]:
+            hits, energy, grid = self.phrase(step, pulse)
+            frame = 50+12*step+1
+            energy[frame:frame+6, 5] = .45
+            for _ in range(2):
+                review_phrase_cymbals(hits, energy, grid)
+                self.assertEqual(len(hits), 25)
+                self.assertAlmostEqual(hits[12]["start"], frame/100)
+                self.assertLess(hits[12]["velocity"], 88)
+
+    def test_phrase_does_not_invent_cymbals(self):
+        for lane, length in [(3, 0), (3, 2), (5, 6)]:
+            hits, energy, grid = self.phrase(lane=lane)
+            energy[350:350+length, 5] = .45
+            energy[362:368, 5] = .45
+            review_phrase_cymbals(hits, energy, grid)
+            self.assertEqual(len(hits), 24)
+
+    def test_rare_offbeat_requires_fading_energy_to_remove(self):
+        for level, expected in [(.15, 24), (.9, 25)]:
+            hits, energy, grid = self.phrase()
+            hits.append(dict(start=2.62, tick=2520, lane=3, velocity=60))
+            energy[250:260, 5] = 1
+            energy[261:267, 5] = level
+            review_phrase_cymbals(hits, energy, grid)
+            self.assertEqual(len(hits), expected)
+
     def test_hat_rejection_respects_side_decay_and_independent_attack(self):
         energy = np.zeros((600, 7), dtype="f")
         channels = np.zeros((600, 2), dtype="f")

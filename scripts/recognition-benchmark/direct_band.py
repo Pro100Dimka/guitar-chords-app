@@ -992,6 +992,163 @@ def refine_slow_strokes(hits, grid):
     durations(hits, unit, int(axis[-1]))
 
 
+def _fading_hats(metals, times, top):
+    """A weak tail between regular hits is suspect only if its phase is rare."""
+    discard = set()
+    offsets = np.arange(-5, 7)
+    for j in range(2, len(times)-2):
+        if metals[j]["lane"] != 3:
+            continue
+        left, at, right = times[j-1:j+2]
+        period = right-left
+        if not .14 < period < .75 or min(at-left, right-at) < .2*period:
+            continue
+        i = round(at*100)
+        if i < 8 or i+6 >= len(top):
+            continue
+        peak = top[i-1:i+5].max()
+        if peak >= .7*top[i-7:i-2].mean():
+            continue
+        targets = left+period*offsets
+        tolerance = min(.18*period, .06)
+        ix = _nearest_contacts(times, targets)
+        regular = abs(times[ix]-targets) < tolerance
+        if regular.sum() < 8 or min(regular[:6].sum(), regular[6:].sum()) < 3:
+            continue
+        shifted = targets+(at-left)
+        extra = abs(times[_nearest_contacts(times, shifted)]-shifted) < tolerance
+        if extra.sum() > 2:
+            continue
+        frames = np.rint(times[ix[regular]]*100).astype(int)
+        levels = top[(frames[:, None]+np.arange(-1, 5)).clip(0, len(top)-1)].max(1)
+        if peak < .6*np.median(levels):
+            discard.add(id(metals[j]))
+    return discard
+
+
+def _nearest_contacts(times, target):
+    right = times.searchsorted(target).clip(1, len(times)-1)
+    return right - (target-times[right-1] <= times[right]-target)
+
+
+def _phrase_neighbors(times, centers, steps):
+    """Vote on both sides of the gap and account for small tempo changes."""
+    shifts = np.r_[-8:0, 1:9]
+    same_phase = shifts % 2 == 0
+
+    def nearby(period, tolerance):
+        target = centers[:, None] + period[:, None]*shifts
+        nearest = _nearest_contacts(times, target)
+        return nearest, abs(times[nearest]-target) < tolerance[:, None]
+
+    indices, near = nearby(steps, np.minimum(.065, .22*steps))
+    valid = near & same_phase
+    # Median of the measured intervals from the missing position.
+    slopes = np.where(valid, (times[indices]-centers[:, None])/shifts, np.inf)
+    slopes.sort(axis=1)
+    n = valid.sum(1)
+    rows = np.arange(len(n))
+    refined = (slopes[rows, n//2]+slopes[rows, (n-1)//2])*.5
+    indices, near = nearby(np.where(n, refined, steps), np.minimum(.07, .25*steps))
+    phase = near & same_phase
+    # A sequence of quarters alone cannot justify inserting eighths.
+    eligible = ((n > 0) & (near.sum(1) >= 7) & (near[:, :8].sum(1) >= 2)
+                & (near[:, 8:].sum(1) >= 2) & (phase.sum(1) >= 3)
+                & phase[:, :8].any(1) & phase[:, 8:].any(1))
+    for i in np.flatnonzero(eligible):
+        yield i, indices[i, near[i]]
+
+
+def review_phrase_cymbals(hits, energy, grid):
+    """Use nearby repetitions to locate quiet, independently audible contacts."""
+    from collections import Counter
+
+    notes = sorted(hits, key=lambda h: h["start"])
+    metals = [h for h in notes if 3 <= h["lane"] <= 6]
+    if len(metals) < 7 or energy is None or len(energy) < 40:
+        return
+    times = np.array([h["start"] for h in metals])
+    steps = np.diff(times)*.5
+    gaps = np.flatnonzero((steps > .085) & (steps < .6))
+    if not len(gaps):
+        return
+    centers = times[gaps]+steps[gaps]
+    top = np.linalg.norm(energy[:, 3:], axis=1)
+    floor = np.convolve(np.pad(top, (7, 0)), np.ones(4)/4, "valid")[:len(top)]
+    flux = top-floor
+    peaks = np.flatnonzero((flux > 0) & (flux > np.roll(flux, 1)) & (flux >= np.roll(flux, -1)))
+    peaks = peaks[(peaks >= 8) & (peaks+9 < len(top))]
+    if not len(peaks):
+        return
+    unit = grid["pulseTicks"]
+    bars = grid["bars"]
+    beats = np.array([t for bar in bars for t in bar["beats"][:-1]] + [bars[-1]["beats"][-1]])
+    axis = np.arange(len(beats))*unit
+    occupied = {h["tick"] for h in metals}
+    written = np.array(sorted({h["tick"] for h in hits}))
+    end = bars[-1]["tick"]+bars[-1]["ticks"]
+    starts = np.array([n["start"] for n in notes])
+    additions = []
+    for j, group in _phrase_neighbors(times, centers, steps[gaps]):
+        lane, votes = Counter(metals[q]["lane"] for q in group).most_common(1)[0]
+        if lane == 5 or votes < .65*len(group):
+            continue
+        radius = min(.06, .24*steps[gaps[j]])
+        lo, hi = peaks.searchsorted([(centers[j]-radius)*100, (centers[j]+radius)*100])
+        if lo == hi:
+            continue
+        i = peaks[lo+flux[peaks[lo:hi]].argmax()]
+        # A brief beater click and a swell in the previous cymbal's
+        # decay are not independent metal contacts.
+        if flux[i] < .4*top[i] or top[i+4:i+9].max() < .08*top[i]:
+            continue
+        refs = [metals[q] for q in group if metals[q]["lane"] == lane]
+        frames = np.rint([h["start"]*100 for h in refs] + [i]).astype(int)
+        # Check the spectral rise against neighbours of the same instrument.
+        contact = energy[(frames[:, None]+np.arange(-1, 4)).clip(0, len(top)-1)].max(1)
+        prior = energy[(frames[:, None]+np.arange(-7, -3)).clip(0, len(top)-1)].mean(1)
+        rise = np.maximum(0, contact-prior)
+        strength = np.linalg.norm(rise[:, 3:], axis=1)
+        level = strength[-1]/max(1e-8, np.median(strength[:-1]))
+        shapes = _unit_profiles(rise)
+        bright = np.linalg.norm(shapes[:, 3:], axis=1)
+        if (level < .12 or np.median(shapes[:-1] @ shapes[-1]) < .85
+                or np.median(bright[:-1]) < .55 or bright[-1] < .5):
+            continue
+        at = i*.01
+        pos = int(starts.searchsorted(at))
+        near = min(notes[max(0, pos-1):pos+1], key=lambda h: abs(h["start"]-at))
+        distance = abs(near["start"]-at)
+        if .025 < distance < .065 and near["lane"] < 3:
+            continue
+        if distance <= .025:
+            tick = near["tick"]
+        else:
+            raw = np.interp(at, beats, axis)
+            # Keep existing notes fixed and leave writable durations.
+            for quantum in (120, 80, 60, 40, 30, 20):
+                tick = round(raw/quantum)*quantum
+                jx = int(written.searchsorted(tick))
+                prev = written[jx-1] if jx else -20
+                nxt = written[jx] if jx < len(written) else end
+                if (prev+20 <= tick <= nxt-20 and tick % unit <= unit-20
+                        and abs(np.interp(tick, axis, beats)-at) < .035):
+                    break
+            else:
+                continue
+        if tick in occupied or tick >= end or (additions and tick < additions[-1]["tick"]+20):
+            continue
+        occupied.add(tick)
+        velocity = round(np.median([n["velocity"] for n in refs])*np.sqrt(level))
+        additions.append(dict(tick=tick, lane=lane, start=at, velocity=min(127, max(1, velocity))))
+    discard = _fading_hats(metals, times, top)
+    if additions or discard:
+        hits[:] = [h for h in hits if id(h) not in discard]
+        hits.extend(additions)
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        durations(hits, unit, end)
+
+
 def reject_duplicate_hats(hits, energy, channels=None):
     """Remove a second label when the snare explains the hat's attack and decay."""
     from itertools import groupby
@@ -1163,6 +1320,7 @@ def arrange_band(
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
+        review_phrase_cymbals(hits, spatial[1], grid)
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 
