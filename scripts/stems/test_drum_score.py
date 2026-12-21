@@ -7,7 +7,7 @@ import numpy as np
 
 from drum_score import RATE, align, attach, detect, envelopes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
-from drum_score import cymbal_edges, review_groove, separate_strokes
+from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -20,6 +20,26 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_drum_bleed_does_not_create_a_metal_part(self):
+        t = np.arange(RATE//4)/RATE
+        body = np.sin(2*np.pi*190*t)*np.exp(-15*t)
+        click = .04*np.sin(2*np.pi*5000*t)*np.exp(-80*t)
+        audio = np.tile(body+click, 12)
+        drums = [dict(start=i*.25) for i in range(12)]
+        metal = {i: dict(start=i*.25, lane=4) for i in range(12)}
+        identify_metal(metal, drums, audio)
+        self.assertFalse(metal)
+
+    def test_resonant_strokes_survive_a_simultaneous_kick(self):
+        t = np.arange(RATE//4)/RATE
+        bell = sum(np.sin(2*np.pi*f*t) for f in (2570, 3790, 5220))*np.exp(-4*t)
+        kick = 4*np.sin(2*np.pi*68*t)*np.exp(-30*t)
+        audio = np.concatenate([bell if i%2 else bell+kick for i in range(16)])
+        metal = {i: dict(start=i*.25, lane=3) for i in range(16)}
+        identify_metal(metal, [dict(start=i*.5) for i in range(8)], audio)
+        self.assertEqual([h["start"] for h in metal.values()], [i*.25 for i in range(16)])
+        self.assertEqual(metal[8]["lane"], 6)
+
     def test_damp_only_abrupt_end_without_another_stroke(self):
         for lane in (5, 6):
             high = np.zeros(400)

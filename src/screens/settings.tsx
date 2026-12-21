@@ -51,18 +51,25 @@ const Settings: React.FC = () => {
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
-  const languageSave = useRef<{ dismissed: boolean } | null>(null);
+  const [pending, setPending] = useState<Awaited<
+    ReturnType<typeof parseLibraryBackupAsync>
+  > | null>(null);
+  const activePreview = useRef<typeof pending>(null);
+  const updatePreview = (songs: typeof pending) => {
+    activePreview.current = songs;
+    setPending(songs);
+  };
+  const languageSheet = useRef({ id: 0, saving: false });
   useEffect(
     () => () => {
       operation.current?.controller?.abort();
       operation.current = null;
-      languageSave.current = null;
+      activePreview.current = null;
+      languageSheet.current.id++;
+      languageSheet.current.saving = false;
     },
     []
   );
-  const [pending, setPending] = useState<Awaited<
-    ReturnType<typeof parseLibraryBackupAsync>
-  > | null>(null);
   const fileAction = async (
     action: (signal?: AbortSignal) => Promise<void>,
     cancelable = false
@@ -102,7 +109,12 @@ const Settings: React.FC = () => {
   };
   const [licenses, setLicenses] = useState(false);
   const [privacy, setPrivacy] = useState(false);
-  const [language, setLanguage] = useState(false);
+  const [language, setLanguage] = useState<number | null>(null);
+  const closeLanguage = () => {
+    if (language !== languageSheet.current.id) return;
+    languageSheet.current.id++;
+    setLanguage(null);
+  };
   const [languageQuery, setLanguageQuery] = useState("");
   const [showPlanned, setShowPlanned] = useState(false);
   const [savingLanguage, setSavingLanguage] = useState(false);
@@ -153,22 +165,26 @@ const Settings: React.FC = () => {
         disabled={!available || savingLanguage}
         style={({ pressed }) => [styles.languageRow, pressed && styles.pressed]}
         onPress={async () => {
-          if (!available || languageSave.current || !navigation.isFocused())
+          if (
+            !available ||
+            language !== languageSheet.current.id ||
+            languageSheet.current.saving ||
+            !navigation.isFocused()
+          )
             return;
-          const save = { dismissed: false };
-          languageSave.current = save;
+          languageSheet.current.saving = true;
           setSavingLanguage(true);
           try {
             await changeLanguage(item.code);
-            if (languageSave.current !== save || save.dismissed) return;
+            if (language !== languageSheet.current.id) return;
             Keyboard.dismiss();
-            setLanguage(false);
+            closeLanguage();
           } catch {
-            if (languageSave.current === save && !save.dismissed)
+            if (language === languageSheet.current.id)
               Alert.alert(t("ErrorSavingItem"));
           } finally {
-            if (languageSave.current === save) {
-              languageSave.current = null;
+            if (languageSheet.current.saving) {
+              languageSheet.current.saving = false;
               setSavingLanguage(false);
             }
           }
@@ -284,7 +300,7 @@ const Settings: React.FC = () => {
               onPress: () => {
                 setLanguageQuery("");
                 setShowPlanned(false);
-                setLanguage(true);
+                setLanguage(++languageSheet.current.id);
               }
             },
             {
@@ -416,14 +432,7 @@ const Settings: React.FC = () => {
         <Text style={styles.supportHint}>{t("SettingsSupportHint")}</Text>
       </Pressable>
       {language && (
-        <Sheet
-          musical
-          title={t("language")}
-          onClose={() => {
-            if (languageSave.current) languageSave.current.dismissed = true;
-            setLanguage(false);
-          }}
-        >
+        <Sheet musical title={t("language")} onClose={closeLanguage}>
           <View style={styles.languageSearch}>
             <MaterialCommunityIcons
               name="magnify"
@@ -505,10 +514,11 @@ const Settings: React.FC = () => {
           compact
           title={t("LibraryBackup")}
           onClose={() => {
-            if (busy && !operation.current?.controller) return;
-            operation.current?.controller?.abort();
+            const task = operation.current;
+            if (task && !task.controller) return;
+            task?.controller?.abort();
             setBackup(false);
-            setPending(null);
+            updatePreview(null);
           }}
         >
           {pending ? (
@@ -522,19 +532,24 @@ const Settings: React.FC = () => {
                 primary
                 label={t(busy ? "FileLoading" : "RestoreConfirm")}
                 disabled={busy}
-                onPress={() =>
+                onPress={() => {
+                  if (activePreview.current !== pending) return;
                   void fileAction(async () => {
                     const result = await restoreLibrary(pending);
-                    setPending(null);
+                    if (activePreview.current !== pending) return;
+                    updatePreview(null);
                     Alert.alert(t("RestoreDone"), t("RestoreResult", result));
-                  })
-                }
+                  });
+                }}
               />
               <Action
                 glass
                 label={t("Cancel")}
                 disabled={busy}
-                onPress={() => setPending(null)}
+                onPress={() => {
+                  if (!operation.current && activePreview.current === pending)
+                    updatePreview(null);
+                }}
               />
             </>
           ) : (
@@ -564,7 +579,7 @@ const Settings: React.FC = () => {
                       file.text,
                       signal
                     );
-                    if (!signal?.aborted) setPending(songs);
+                    if (!signal?.aborted) updatePreview(songs);
                   }, true)
                 }
               />

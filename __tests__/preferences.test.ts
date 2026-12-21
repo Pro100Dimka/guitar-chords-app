@@ -1588,6 +1588,36 @@ test.each(["PrivacyPolicy", "LocalChordsLicenses", "LibraryBackup", "language"])
   }
 );
 
+test.each(["closed", "reopened", "unmounted"])(
+  "a late language tap from a %s sheet cannot persist a selection",
+  async (scenario) => {
+    let screen!: Renderer.ReactTestRenderer;
+    await act(async () => {
+      screen = Renderer.create(React.createElement(Settings));
+    });
+    const press = (label: string) =>
+      screen.root.findAll(node =>
+        typeof node.props.onPress === "function" &&
+        node.props.accessibilityLabel?.startsWith(label)
+      )[0].props.onPress;
+    try {
+      await act(async () => press("language,")());
+      const late = press("русский,");
+      if (scenario === "unmounted") await act(async () => screen.unmount());
+      else await act(async () => screen.root.findByType(Sheet).props.onClose());
+      if (scenario === "reopened") await act(async () => press("language,")());
+      await act(async () => late());
+      expect(changeLanguage).not.toHaveBeenCalled();
+      if (scenario === "reopened") {
+        await act(async () => press("polski,")());
+        expect(changeLanguage).toHaveBeenCalledWith("pl");
+      }
+    } finally {
+      if (scenario !== "unmounted") await act(async () => screen.unmount());
+    }
+  }
+);
+
 test.each(["double tap", "reopen", "retry"])(
   "a pending language selection belongs to its own sheet (%s)",
   async (action) => {
@@ -1646,7 +1676,10 @@ test.each(["double tap", "reopen", "retry"])(
   }
 );
 
-test("closing the backup sheet stays blocked during the restore transaction", async () => {
+test.each([
+  "Close", "Cancel", "RestoreConfirm", "disk full",
+  "Close first", "Cancel first", "unmount first"
+])("only an active backup preview can start a restore and closing stays blocked during it (%s)", async queued => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   jest.spyOn(console, "error").mockImplementation(() => {});
   const text = JSON.stringify({
@@ -1713,7 +1746,8 @@ test("closing the backup sheet stays blocked during the restore transaction", as
     });
     await act(async () => jest.advanceTimersByTimeAsync(50));
     let commit!: () => void;
-    jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+    let rollback!: () => void;
+    jest.mocked(db.transaction).mockImplementation((body, error, success) => {
       const tx: SQLTransaction = {
         executeSql: (_sql, _args, done) =>
           done?.(tx, {
@@ -1724,13 +1758,31 @@ test("closing the backup sheet stays blocked during the restore transaction", as
       };
       body(tx);
       commit = () => success?.();
+      rollback = () => error?.(Object.assign(new Error("disk full"), { code: 1 }));
     });
+    const action = (label: string) => screen.root.findAllByType(Action)
+      .find(node => node.props.label === label)!.props.onPress;
+    const confirm = action("RestoreConfirm");
+    if (queued.endsWith(" first")) {
+      const transactions = jest.mocked(db.transaction).mock.calls.length;
+      const dismiss = queued === "unmount first"
+        ? () => screen.unmount()
+        : action(queued.split(" ")[0]);
+      await act(async () => { dismiss(); });
+      await act(async () => { confirm(); commit?.(); });
+      expect(db.transaction).toHaveBeenCalledTimes(transactions);
+      expect(alert).not.toHaveBeenCalled();
+      return;
+    }
+    const next = action(queued === "disk full" ? "Cancel" : queued);
+    const transactions = jest.mocked(db.transaction).mock.calls.length;
     await act(async () => {
-      screen.root
-        .findAllByType(Action)
-        .find((node) => node.props.label === "RestoreConfirm")!
-        .props.onPress();
+      confirm();
+      next();
     });
+    expect(db.transaction).toHaveBeenCalledTimes(transactions + 1);
+    expect(screen.root.findAllByType(Sheet)).toHaveLength(1);
+    expect(screen.root.findAllByType(Action).some(node => node.props.label === "Cancel")).toBe(true);
     await act(async () =>
       screen.root
         .findAllByType(Action)
@@ -1739,8 +1791,18 @@ test("closing the backup sheet stays blocked during the restore transaction", as
     );
     expect(screen.root.findAllByType(Sheet)).toHaveLength(1);
     expect(alert).not.toHaveBeenCalled();
+    if (queued === "disk full") {
+      await act(async () => { rollback(); });
+      expect(alert).toHaveBeenCalledWith("LibraryFileError", "LibraryFileErrorHint");
+      expect(usePreferences.getState().songs).toEqual({});
+      await act(async () => action("RestoreConfirm")());
+      expect(db.transaction).toHaveBeenCalledTimes(transactions + 2);
+    }
     await act(async () => commit());
     expect(alert).toHaveBeenCalledWith("RestoreDone", "RestoreResult");
+    const completed = jest.mocked(db.transaction).mock.calls.length;
+    await act(async () => { confirm(); });
+    expect(db.transaction).toHaveBeenCalledTimes(completed);
     await act(async () =>
       screen.root
         .findAllByType(Action)

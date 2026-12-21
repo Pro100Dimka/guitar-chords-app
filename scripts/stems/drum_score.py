@@ -836,7 +836,7 @@ def cymbal_edges(metal, clock, high):
         if (i+85 >= len(high) or high[i:i+15].max() < .55
                 or (n+1 < len(ticks) and metal[ticks[n+1]]["start"] < hit["start"]+.6)):
             continue
-        for j in range(i+16, i+60):
+        for j in range(max(20, i+16), i+60):
             if (high[j-20:j-12].mean() > .28 and high[j:j+24].max() < .04):
                 hit["chokeMs"] = (j-i-6)*10
                 break
@@ -869,6 +869,129 @@ def separate_strokes(metal, drums, high, unit):
                 del metal[tick]
 
 
+def identify_metal(metal, drums, audio):
+    """Separate ringing cymbals from short hats and drum transients.
+
+    Estimate the local playing surface from attacks away from kick/snare.
+    Only revoice observed strokes. Never fill a grid slot from its neighbours.
+    """
+    if not metal:
+        return
+    drum_times = np.sort([h["start"] for h in drums])
+    ticks = sorted(metal)
+    times = np.array([metal[t]["start"] for t in ticks])
+    nearest = np.searchsorted(drum_times, times)
+    padded = np.r_[-np.inf, drum_times, np.inf]
+    masked = np.minimum(times-padded[nearest], padded[nearest+1]-times) < .045
+    # A 40 ms FFT resolves persistent partials. Inspect the tail before
+    # the next stick, excluding the sharp noise of the initial contact.
+    window = np.hanning(640).astype("f")
+    features = np.zeros((len(times), 5))
+    steady = np.zeros((len(times), 230), dtype="f")
+    for i, at in enumerate(times):
+        end = at+.22
+        if i+1 < len(times):
+            end = min(end, times[i+1]-.005)
+        data = audio[max(0, round((at-.01)*RATE)):round(end*RATE)]
+        if len(data) < 1600:
+            continue
+        frames = np.lib.stride_tricks.sliding_window_view(data, 640)[::160]
+        power = abs(np.fft.rfft(frames*window))**2
+        upper = power[:, 80:310]
+        tail = np.sqrt(upper[5:]).mean(0)
+        # Stable resonances persist across stick strikes. Remove the
+        # broad spectral envelope before comparing the resonant peaks.
+        partials = np.maximum(0, tail-np.convolve(tail, np.ones(13)/13, "same"))
+        steady[i] = partials/max(np.linalg.norm(partials), 1e-7)
+        features[i] = (upper[:5].sum(1).max(), upper[5:].sum(1).mean(),
+                       tail.max()/max(1e-7, tail.mean()), power[:5, 1:48].sum(1).max(),
+                       power[5:, 6:48].sum(1).mean())
+    peak, tail, tone, body, ring = features.T
+    valid = peak > 1e-9
+    isolated = valid & ~masked
+    sustained = (tail > .12*peak) & (tail > .14*ring)
+    # If all high-frequency peaks follow drum hits, require evidence
+    # independent of the head/wires before admitting a metal part.
+    if len(times) >= 6 and not isolated.any():
+        for i, tick in enumerate(ticks):
+            if valid[i] and peak[i] < .05*body[i] and tail[i] < .20*ring[i]:
+                del metal[tick]
+        return
+
+    # Detect a wash from its envelope, not its absolute level. A single
+    # swell decaying through several other attacks is not a run of rides.
+    wash = np.zeros(len(times), bool)
+    accents = {}
+    for i in np.flatnonzero(sustained):
+        if i < 2 or i+2 >= len(times) or times[i+2]-times[i] > 1.5 or tail[i] < .22*peak[i]:
+            continue
+        left = max(0, i-8)
+        right = min(len(times), i+9)
+        nearby = isolated[left:right]
+        if nearby.sum() < 3:
+            continue
+        baseline = np.median(peak[left:right][nearby])
+        # Ignore a loud snare tail in the previous frame.
+        prev = tail[max(0, i-3):i]
+        if (tail[i] < max(2*baseline, 4*np.min(prev))
+                or (tail[i-1] > tail[i]*.75 and sustained[i-1])):
+            continue
+        if tail[i+1] < .18*tail[i] or tail[i+2] > 1.5*tail[i]:
+            continue
+        if tail[i] < ring[i] and (masked[i] or tone[i] < 3):
+            continue
+        accents[i] = 5 if masked[i] and tail[i+1] >= .65*tail[i] else 4
+        wash[i] = True
+        for j in range(i+1, right):
+            if times[j]-times[i] > 1.5 or tail[j] < .03*tail[i]:
+                break
+            wash[j] = True
+
+    for i, tick in enumerate(ticks):
+        if not valid[i]:
+            continue
+        lo, hi = max(0, i-6), min(len(times), i+7)
+        support = isolated[lo:hi] & (abs(times[lo:hi]-times[i]) < 3)
+        if support.sum() < 3:
+            continue
+        local_tail = tail[lo:hi][support]
+        local_peak = peak[lo:hi][support]
+        voiced = sustained[lo:hi][support]
+        spectra = steady[lo:hi][support]
+        coherence = spectra @ spectra.T
+        np.fill_diagonal(coherence, 0)
+        stable = coherence.max(axis=1) > .55
+        ride = voiced & stable & (tone[lo:hi][support] >= 3)
+        short = local_tail < .15*local_peak
+        # Repeated, stable bell resonances can also be heard behind
+        # the kick even if the initial low-frequency transient is louder.
+        clear = (tone[lo:hi] > 3.5) & (tail[lo:hi] > .05*ring[lo:hi])
+        clear &= tail[lo:hi] > .03*peak[lo:hi]
+        consistent = (clear.sum() >= len(clear)/2 and not short.any()
+                      and np.median(local_tail) < np.median(local_peak)
+                      and stable.sum() >= len(stable)/2 and np.median(tone[lo:hi]) > 3.5)
+        hit = metal[tick]
+        # A crash has a strong, long broadband onset, not merely the
+        # previous cymbal's wash under another stick.
+        floor = tail[i-1] if i and times[i]-times[i-1] < .6 else 0
+        if i in accents:
+            hit["lane"] = accents[i]
+        elif (sustained[i] and tail[i] > 6*max(floor, np.median(local_peak))
+                and tail[i] > ring[i] and (not masked[i] or tail[i] > .22*peak[i])
+                and peak[i] > 2*np.median(local_peak) and tone[i] < 6):
+            hit["lane"] = 5
+        elif (not wash[max(0, i-2):i+3].any() and hit["lane"] != 5
+              and (ride.sum() > len(ride)/2 or consistent)
+              and (masked[i] or sustained[i])):
+            hit["lane"] = 6
+        elif (masked[i] and hit["lane"] == 4 and tail[i] < ring[i]
+              and (short.sum() > len(short)/2 or tail[i] < .15*ring[i])):
+            hit["lane"] = 3
+        elif (not masked[i] and sustained[i] and tail[i] > 4*max(floor, np.median(local_tail), np.median(local_peak))
+              and np.median(local_tail) < .1*np.median(local_peak)):
+            hit["lane"] = 4
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     original = align(attacks, clock)
     if high is None:
@@ -891,6 +1014,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         phrase_cymbals(metal, hits, clock, bands)
         review_groove(metal, hits, clock, high, bands)
         separate_strokes(metal, hits, high, clock["pulseTicks"])
+        identify_metal(metal, hits, audio)
         cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))

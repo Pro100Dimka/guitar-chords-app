@@ -58,6 +58,36 @@ const timerClock = () =>
 let transport: TablatureTransport;
 let onNotes: jest.Mock;
 
+test.each([
+  { transpose: 0, extended: false },
+  { transpose: 2, extended: false },
+  { transpose: 0, extended: true },
+  { transpose: 2, extended: true }
+])("guitar and bass keep independent samples at transpose $transpose (extended: $extended)", async ({ transpose, extended }) => {
+  performanceAudio.extendedScoreQueue = extended;
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = true;
+  const part = score([{ string: 0, fret: 0, tick: 0, duration: 24 }]);
+  const bass = { ...part, instrument: "bass" as const, tuning: [26, 33, 38, 43] };
+  expect(transport.replaceTab({ ...part, tracks: [bass] }, undefined, transpose)).toBe(true);
+  await transport.play();
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  const rate = Math.round(48000 * 2 ** ((transpose - 2) / 12));
+  if (!extended) {
+    // A full beat exceeds the original bridge's 250 ms gate limit.
+    expect(events).toHaveLength(0);
+    expect(performanceAudio.guitarString).toHaveBeenCalledWith(`440:${40 + transpose}:string0`, 0);
+    expect(performanceAudio.guitarString).toHaveBeenCalledWith(`bass:finger:0:0:${rate}:1`, 7);
+    return;
+  }
+  expect(events).toHaveLength(2);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ string: 0, atMs: 0, key: `440:${40 + transpose}:string0` }),
+    expect.objectContaining({ string: 7, atMs: 0, key: `bass:finger:0:0:${rate}:1` })
+  ]));
+  expect(transport.getSnapshot().tab.tracks?.[0].tuning).toEqual(bass.tuning);
+});
+
 test.each(["js", "native", "extended"])("live mix changes keep time and route subsequent attacks (%s)", async (queue) => {
   const native = queue !== "js";
   performanceAudio.extendedScoreQueue = queue === "extended";

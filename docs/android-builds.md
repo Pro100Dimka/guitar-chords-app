@@ -34,6 +34,32 @@ Java 17, Android SDK 36, NDK 27.1.12297006, Rust with Android targets and
 `CARGO_TARGET_DIR` settings are respected. Cargo must be available on PATH when
 the native library needs rebuilding. Rust uses `Cargo.lock` via `--locked`.
 
+## Metro on the Android emulator
+
+If Hermes reports syntax errors at changing locations in a large development
+bundle, check the downloaded bytes before editing the reported source file.
+On a Windows host with an API 36 emulator, transfers via `10.0.2.2` lost bytes
+even with an independent HTTP server. The same files arrived intact via ADB.
+
+Use the device serial from `adb devices` and the port of the running Metro
+server. These commands use example values.
+
+```powershell
+$serial = 'emulator-5586'
+$port = 8082
+adb -s $serial reverse --no-rebind "tcp:$port" "tcp:$port"
+adb -s $serial reverse --list
+Invoke-RestMethod "http://127.0.0.1:$port/status"
+```
+
+In the emulator's React Native Dev Menu, open **Settings → Debug server host
+& port for device** and save `127.0.0.1:8082` with the chosen port. Reload
+and verify a cold start after saving any edits. **Change Bundle Location**
+alone can revert on restart. The saved host persists across restarts, but
+the ADB mapping can disappear after a disconnect. Check the list and recreate
+the mapping if missing. Clear the saved host when returning to the default
+network route.
+
 ## Cache reuse
 
 Gradle configuration caching, task-output caching and parallel execution are
