@@ -744,7 +744,18 @@ def shared_parts(obs, ctx):
     from voice_timbre import by_timbre
 
     attack_times = {}
-    hits, clear, repeats, rows = detected_rows(obs, attack_times=attack_times)
+    joint = None
+    detector = obs
+    if "joint_bass" in obs:
+        from lead_phrases import joint_attacks, joint_score
+
+        if "mask_task" in obs:
+            obs["role_wave"] = obs.pop("mask_task").result()
+        joint = joint_score(obs, ctx)
+        if joint is not None:
+            obs["joint"] = joint
+            detector = joint_attacks(obs, joint)
+    hits, clear, repeats, rows = detected_rows(detector, attack_times=attack_times)
     reference = groups(obs, clear) if repeats else None
     center = obs.get("center")
     extra = []
@@ -763,6 +774,8 @@ def shared_parts(obs, ctx):
         rows, obs, independent=bool(obs.get("displaced") or len(separate_attacks) > .1 * len(rows))
     )
     if single:
+        if joint is not None:
+            obs.pop("role_wave", None)
         onsets = [(t, p, .3 + .55 * info[p][0])
                   for t, keys, info in rows for p in keys]
         notes = releases(onsets, obs["frame"], obs["offset"])
@@ -792,6 +805,10 @@ def shared_parts(obs, ctx):
         from lead_mask import separate_chords
 
         route = separate_chords(rows, route, obs["role_wave"], extra)
+    if joint is not None:
+        from lead_phrases import joint_hands
+
+        route = joint_hands(rows, joint, route)
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)

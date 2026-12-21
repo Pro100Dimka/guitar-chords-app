@@ -702,6 +702,55 @@ def cymbal_band_decay(hits, energy):
     hits.sort(key=lambda h: (h["tick"], h["lane"]))
 
 
+def compare_cymbal_contacts(hits, power):
+    """Compare contact and ringing against other strikes on this kit."""
+    from collections import Counter
+
+    if len(power) < 20:
+        return
+    occupied = Counter(h["tick"] for h in hits if 3 <= h["lane"] <= 6)
+    notes = [h for h in hits if 3 <= h["lane"] <= 6 and occupied[h["tick"]] == 1]
+    if len(notes) < 10:
+        return
+    lanes = np.array([n["lane"] for n in notes])
+    times = np.array([n["start"] for n in notes])
+    frames = np.rint(times * 100).astype(int).clip(0, len(power)-1)
+
+    def spectrum(offset):
+        # Four existing 10 ms spectra per window. Missing frames are silent.
+        indices = frames[:, None] + offset + np.arange(4)
+        valid = (indices >= 0) & (indices < len(power))
+        values = power[indices.clip(0, len(power)-1)]
+        values[~valid] = 0
+        return np.sqrt(values.sum(1))
+
+    def unit(v):
+        return v / np.maximum(1e-6, np.linalg.norm(v, axis=1, keepdims=True))
+
+    floor = spectrum(-8)
+    body = np.hstack([np.maximum(0, spectrum(i) - .6*floor) for i in (-1, 3, 7)])
+    shapes = unit(body)
+    tails = unit(body[:, power.shape[1]:])
+    # Cap the reference set and score in blocks to avoid quadratic memory.
+    # Freeze all labels until voting is finished to prevent cascades.
+    refs = np.linspace(0, len(notes)-1, min(512, len(notes)), dtype=int)
+    bank = shapes[refs].T
+    for start in range(0, len(notes), 128):
+        batch = slice(start, start+128)
+        scores = shapes[batch] @ bank
+        scores[abs(times[batch, None]-times[refs]) < .12] = 0
+        nearest = np.argpartition(-scores, 3, axis=1)[:, :3]
+        for i, (row, peers) in enumerate(zip(scores, nearest), start):
+            group = refs[peers]
+            lane = lanes[group[0]]
+            if lane == lanes[i] or not np.all(lanes[group] == lane):
+                continue
+            # A loud snare can dominate the initial spectrum. Also require
+            # the three peers to agree after the contact has passed.
+            if row[peers].min() >= .85 and (tails[group] @ tails[i]).min() >= .75:
+                notes[i]["lane"] = int(lane)
+
+
 def percussion(raw, *, include_decay=False):
     spatial = []
     if raw.ndim == 2:
@@ -714,12 +763,14 @@ def percussion(raw, *, include_decay=False):
     window = np.hanning(441).astype("f")
     energy = np.empty(len(frames), dtype="f")
     decay = np.empty((len(frames), 7), dtype="f") if include_decay else None
+    detail = np.empty((len(frames), 130), dtype="f") if include_decay else None
     for i in range(0, len(frames), 512):
         block = frames[i:i+512]
         spectrum = np.fft.rfft(block * window, axis=1)
         energy[i:i+len(block)] = np.linalg.norm(spectrum[:, 86:165], axis=1)
         if include_decay:
             power = abs(spectrum[:, :165])**2
+            detail[i:i+len(block)] = power[:, 30:160]
             decay[i:i+len(block)] = np.sqrt(np.add.reduceat(power, np.arange(25, 165, 20), axis=1))
     high = None
     if len(energy) >= 30:
@@ -729,7 +780,7 @@ def percussion(raw, *, include_decay=False):
             high = level / ref
     result = detect(audio, bands), high, bands, audio
     if include_decay:
-        return *result, spatial, decay
+        return *result, spatial, decay, detail
     return (*result, spatial) if spatial else result
 
 
@@ -898,6 +949,8 @@ def arrange_band(
         repeated_cymbals(hits, audio, spatial[1], grid)
         cymbal_band_decay(hits, spatial[1])
         reject_snare_bleed(hits, spatial[1])
+        if len(spatial) > 2:
+            compare_cymbal_contacts(hits, spatial[2])
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])

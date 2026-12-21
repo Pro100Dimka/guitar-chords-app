@@ -195,6 +195,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
     parser.add_argument("song", type=Path, nargs="?")
     parser.add_argument("dest", type=Path, nargs="?")
     parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--joint-guitars", action="store_true",
+                        help="Experimental joint rhythm, lead and bass inference (requires --vocals)")
     parser.add_argument(
         "--vocals", action="store_true", help="Include vocal guitar, bass and drums"
     )
@@ -212,6 +214,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         help="Research only: compare simultaneous notes using local lead RoFormer weights",
     )
     args = parser.parse_args(argv)
+    if args.joint_guitars and not args.vocals:
+        parser.error("--joint-guitars requires --vocals")
     if args.song is None:
         from tkinter.filedialog import askopenfilename
 
@@ -301,6 +305,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
             obs["singing"] = singing
             obs["percussion"] = drum_task
             obs["bass_task"] = bass_task
+            if args.joint_guitars:
+                obs["joint_bass"] = bass
         del model
         if primary is not None:
             obs["primary_task"] = primary

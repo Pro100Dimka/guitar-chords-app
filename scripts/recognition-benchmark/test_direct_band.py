@@ -6,6 +6,7 @@ from band_performance import backing_gain, refine_strokes, unique_hats
 from direct_band import (
     TUNING,
     append_band,
+    compare_cymbal_contacts,
     crash_accents,
     crash_resonances,
     cymbal_resonances,
@@ -25,6 +26,26 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_cymbal_vote_requires_agreement_after_contact(self):
+        power = np.zeros((360, 130), dtype="f")
+        hits = []
+        for i in range(12):
+            frame = 30*i
+            hits.append(dict(tick=i, start=frame/100, lane=4 if i < 3 else 3))
+            power[frame:frame+3, 0 if i < 6 else 10] = 10
+            power[frame+3:frame+11, 5 if i == 4 else 1] = 1
+        # Simultaneous metals are not reliable templates or targets.
+        hits.append(dict(tick=5, start=1.5, lane=6))
+        compare_cymbal_contacts(hits, power)
+        self.assertEqual([h["lane"] for h in hits], [4]*4 + [3]*8 + [6])
+
+    def test_cymbal_vote_ignores_adjacent_hits_and_silence(self):
+        hits = [dict(tick=i, start=.01*i, lane=3 if i else 6) for i in range(10)]
+        for level in (0, 1):
+            power = np.full((20, 130), level, dtype="f")
+            compare_cymbal_contacts(hits, power)
+            self.assertEqual(hits[0]["lane"], 6)
+
     def test_snare_bleed_preserves_independent_contacts_and_mixed_hits(self):
         energy = np.zeros((500, 7), dtype="f")
         hits = []

@@ -9,6 +9,293 @@ from playable_preview import Attack
 from scipy.ndimage import maximum_filter1d
 
 
+def _segment_path(emission, transition, durations, rng=None):
+    """Explicit-duration forward filtering/backward sampling or Viterbi."""
+    total, states = emission.shape
+    width = durations.shape[1]
+    sums = np.vstack([np.zeros(states), emission.cumsum(axis=0)])
+    prefix = np.zeros_like(sums)
+    tail = np.zeros_like(sums)
+    reduce = np.max if rng is None else np.logaddexp.reduce
+    for stop in range(1, total + 1):
+        start = max(0, stop - width)
+        segments = prefix[start:stop] - sums[start:stop]
+        segments += durations[stop - 1, :stop - start][::-1, None]
+        tail[stop] = sums[stop] + reduce(segments, axis=0)
+        prefix[stop] = reduce(tail[stop, :, None] + transition, axis=0)
+
+    def choose(logits):
+        if rng is None:
+            return int(logits.argmax())
+        weights = np.exp(logits - logits.max()).cumsum()
+        return int(weights.searchsorted(rng.random() * weights[-1]))
+
+    path = np.empty(total, dtype=int)
+    stop = total
+    state = choose(tail[total])
+    while stop:
+        start = max(0, stop - width)
+        weights = prefix[start:stop, state] - sums[start:stop, state]
+        weights += durations[stop - 1, :stop - start][::-1]
+        begin = start + choose(weights)
+        path[begin:stop] = state
+        if begin:
+            state = choose(tail[begin] + transition[:, state])
+        stop = begin
+    return path
+
+
+def _meter_prior(onsets, phase, width):
+    """Estimate a metrical transition matrix from measured attack spacings."""
+    from scipy.signal import find_peaks
+
+    peaks = find_peaks(onsets, height=np.percentile(onsets, 60))[0]
+    lengths = np.arange(1, width + 1)
+    counts = np.ones((width, width))
+    counts[:, width % lengths == 0] += 1
+    gaps = np.diff(peaks)
+    keep = gaps <= width
+    np.add.at(counts, (phase[peaks[:-1][keep]], gaps[keep] - 1), 1)
+    counts /= counts.sum(1, keepdims=True)
+    start = np.arange(len(phase))[:, None] + 1 - lengths
+    return np.log(counts[phase[start.clip(min=0)], lengths - 1])
+
+
+def _pitch_spectrum(wave, centers):
+    """Pool STFT energy into logarithmic bands, preserving stereo power."""
+    from scipy.fft import rfft
+
+    bins = np.arange(24, 111)
+    freq = 440 * 2 ** ((bins - 69) / 12)
+    index = np.rint(freq * 8192 / 16000).astype(int)
+    if wave.ndim == 1:
+        wave = wave[:, None]
+    padded = np.pad(wave, ((2048, 2048), (0, 0)))
+    windows = np.lib.stride_tricks.sliding_window_view(padded, 4096, axis=0)
+    taper = np.hanning(4096).astype('f')
+    result = np.empty((len(centers), len(bins)))
+    for j in range(0, len(centers), 64):
+        block = windows[centers[j:j+64].clip(0, len(windows)-1)]
+        z = abs(rfft(block * taper, 8192, axis=-1))
+        mag = maximum_filter1d(z, 5, axis=-1)[:, :, index]
+        result[j:j+len(block)] = np.linalg.norm(mag, axis=1)
+    return result
+
+
+def _harmonics(keys):
+    bins = np.arange(24, 111)
+    h = np.arange(1, 9)
+    partials = keys[:, None] + 12 * np.log2(h)
+    distance = bins - partials[:, :, None]
+    bank = (np.exp(-.5 * (distance / .46) ** 2) / h[None, :, None]).sum(1)
+    return bank / bank.sum(1, keepdims=True)
+
+
+def _transition_path(prior, distance):
+    # Smooth the recording's transitions with a proximity prior.
+    counts = np.exp(-distance / 4)
+    idx = prior.argmax(1)
+    changes = np.flatnonzero(np.diff(idx))
+    np.add.at(counts, (idx[changes], idx[changes+1]), 1)
+    return np.log(counts / counts.sum(1, keepdims=True))
+
+
+def _strum_dictionary(strength, phase, width):
+    """Match each bar to repeated patterns without manufacturing onsets."""
+    from scipy.spatial.distance import cdist
+
+    start = int(phase[0])
+    data = np.pad(strength, (start, (-(start + len(strength))) % width))
+    bars = data.reshape(-1, width)
+    observed = bars > np.maximum(.1, .35 * bars.max(1, keepdims=True))
+    patterns, counts = np.unique(observed, axis=0, return_counts=True)
+    if len(patterns) < 2:
+        return observed.ravel()[start:start+len(strength)]
+    cost = cdist(observed, patterns, metric='hamming') * width
+    match = (cost - np.log1p(counts)).argmin(1)
+    return patterns[match].ravel()[start:start+len(strength)]
+
+
+def joint_score(obs, ctx):
+    """Factorial HSMM with a shared Poisson spectrum (Shibata et al., 2019).
+
+    Use stem evidence and empirical priors from this recording instead of
+    corpus-trained tables. All three chains can rest. The note detector
+    supplies likelihoods here, before thresholding or assigning any attacks.
+    """
+    from scipy.signal import resample_poly
+    from tonal_context import CHORDS
+
+    ticks = np.asarray(ctx.ticks)
+    if len(ticks) < 3 or np.any(np.diff(ticks) <= 0) or not len(obs["frame"]):
+        return None
+    duration = len(obs["stereo"]) / 16000
+    step = np.median(np.diff(ticks))
+    before = np.arange(ticks[0] - step, -step, -step)[::-1]
+    after = np.arange(ticks[-1] + step, duration + step, step)
+    axis = np.r_[before, ticks, after]
+    grid = np.interp(np.arange((len(axis)-1)*4) / 4, np.arange(len(axis)), axis)
+    keep = (grid >= 0) & (grid < duration)
+    width = 4 * ctx.count
+    phase = (np.flatnonzero(keep) - 4 * (ctx.phase + len(before))) % width
+    grid = grid[keep]
+    if len(grid) < width:
+        return None
+    center = np.rint((grid + .1 * step) * 16000).astype(int)
+    guitar = _pitch_spectrum(obs["stereo"], center)
+    if "role_wave" in obs:
+        lead = _pitch_spectrum(obs["role_wave"][:, 1], center)
+        rhythm = _pitch_spectrum(obs["role_wave"][:, 0], center)
+    else:
+        lead = rhythm = guitar * .5
+    bass = _pitch_spectrum(resample_poly(obs["joint_bass"], 160, 441), center)
+    keys = np.arange(36, 89)
+    low = np.arange(24, 56)
+    pitches = [np.arange(24), keys, low]
+    membership = CHORDS[:24, keys % 12].astype(float)
+    tones = _harmonics(keys)
+    chord_bank = (membership * np.exp(-((keys - 55) / 15)**2)) @ tones
+    banks = [chord_bank, tones, _harmonics(low)]
+    frames = (center // 160).clip(0, len(obs["frame"])-1)
+    posterior = obs["frame"][frames][:, keys - 21]
+    attacks = maximum_filter1d(obs["onset"][:, keys - 21], 9, axis=0)
+    picked = attacks[(grid * 100).round().astype(int).clip(0, len(attacks)-1)]
+    ratio = lead[:, keys-24] / (lead[:, keys-24] + rhythm[:, keys-24] + 1e-8)
+    backing = posterior * (1 - ratio)
+    chord = backing @ membership.T
+    chord /= np.maximum(1., backing.sum(1, keepdims=True))
+    ctx_idx = (ctx.times.searchsorted(grid, side="right") - 1).clip(0, len(ctx.times)-1)
+    chord += .25 * CHORDS[:24].dot(
+        CHORDS[ctx.chords[ctx_idx]].astype(float).T
+    ).T / 3
+    melody = posterior * (.2 + .8 * ratio)
+    fundamental = bass[:, low - 24]
+    bass_score = fundamental + bass @ banks[2].T
+    bass_score /= bass_score.max(1, keepdims=True) + 1e-8
+    likelihood = [chord, melody, bass_score]
+    energy = np.column_stack([s.sum(1) for s in (rhythm, lead, bass)])
+    total = energy.sum(1, keepdims=True)
+    activity = energy / (energy + .06 * np.percentile(total, 80) + 1e-8)
+    templates, priors, transitions, lengths = [], [], [], []
+    strums = (picked * (1-ratio)).sum(1)
+    pattern = _strum_dictionary(strums, phase, width)
+    novelty = np.maximum(0., np.diff(bass, axis=0, prepend=0)).sum(1)
+    for r, strength in enumerate((strums, (picked * ratio).max(1), novelty)):
+        basis = np.vstack([banks[r], np.ones(banks[r].shape[1])]) + 1e-5
+        templates.append(basis / basis.sum(1, keepdims=True))
+        cue = likelihood[r] * activity[:, r:r+1]
+        prior = np.column_stack([cue, 1 - activity[:, r]])
+        priors.append(prior)
+        if r:
+            distance = abs(pitches[r][:, None] - pitches[r])
+        else:
+            distance = 4 * (3 - membership[:, :12] @ membership[:, :12].T)
+        distance = np.pad(distance, ((0, 1), (0, 1)), constant_values=4)
+        transitions.append(_transition_path(prior, distance))
+        lengths.append(_meter_prior(strength, phase, width))
+
+    # Blocked Gibbs: allocate mixture counts, sample conditional segment
+    # paths, then update the state spectra and activations with Gamma priors.
+    # A local random stream makes repeated runs reproducible on identical audio.
+    rng = np.random.default_rng(0)
+    mix = guitar + bass
+    observed = np.rint(100 * mix / (np.percentile(mix.sum(1), 75) + 1e-8))
+    observed = observed.clip(0, 1000).astype(int)
+    paths = [x.argmax(1) for x in priors]
+    bases = templates.copy()
+    levels = (energy + 1e-6) / (total + 3e-6) * observed.sum(1, keepdims=True)
+    history = [np.zeros_like(p) for p in priors]
+    masks = [np.pad(CHORDS[:24, k % 12].astype(float), ((0, 1), (0, 1)))
+             for k in pitches[1:]]
+    for sweep in range(5):
+        rates = [bases[r][paths[r]] * levels[:, r:r+1] + 1e-9 for r in range(3)]
+        first = rng.binomial(observed, rates[0] / sum(rates))
+        second = rng.binomial(observed - first, rates[1] / (rates[1] + rates[2]))
+        for r, counts in enumerate((first, second, observed-first-second)):
+            emission = counts @ np.log(bases[r]).T
+            emission -= levels[:, r:r+1] * bases[r].sum(1)
+            emission += 6 * priors[r]
+            if r == 0:
+                for other in (1, 2):
+                    emission += masks[other-1][:, paths[other]].T
+            else:
+                emission += masks[r-1][paths[0]]
+            if sweep == 4:
+                emission += np.log1p(history[r])
+            path = _segment_path(emission, transitions[r], lengths[r],
+                                 None if sweep == 4 else rng)
+            paths[r] = path
+            if sweep == 4:
+                continue
+            history[r][np.arange(len(path)), path] += 1
+            stats = np.zeros_like(templates[r])
+            np.add.at(stats, path, counts)
+            mass = np.bincount(path, weights=levels[:, r], minlength=len(stats))
+            bases[r] = rng.gamma(stats + 200 * templates[r]) / (200 + mass[:, None])
+            bases[r] = np.maximum(bases[r], 1e-10)
+            levels[:, r] = rng.gamma(counts.sum(1) + 1.) / (bases[r][path].sum(1) + .05)
+    return dict(time=grid, chord=paths[0], lead=np.r_[keys, -1][paths[1]],
+                bass=np.r_[low, -1][paths[2]], pattern=pattern, ratio=ratio,
+                confidence=history[1][np.arange(len(grid)), paths[1]] / 4)
+
+
+def joint_attacks(obs, score):
+    """Promote weak measured onsets before the detector's relative thresholds."""
+    from tonal_context import CHORDS
+
+    onset = obs["onset"].copy()
+    for i, t in enumerate(score["time"]):
+        k = round(t * 100)
+        start, stop = max(0, k - 5), min(len(onset), k + 6)
+        if stop <= start:
+            continue
+        p = score["lead"][i]
+        if p > 0 and score["confidence"][i] >= .5 and score["ratio"][i, p-36] > .5:
+            onset[start:stop, p-21] *= 1.35
+        chord = score["chord"][i]
+        if chord < 24 and score["pattern"][i]:
+            cols = np.flatnonzero(CHORDS[chord, (np.arange(88)+21) % 12])
+            onset[start:stop, cols] *= 1.1
+    return dict(obs, onset=np.minimum(onset, 1.))
+
+
+def joint_hands(rows, score, fallback):
+    """Project the three score chains onto actual, unquantized string attacks."""
+    from playing_position import placements
+    from tonal_context import CHORDS
+
+    times = score["time"]
+    tuning = (min([40] + [min(keys) for _, keys, _ in rows]), 45, 50, 55, 59, 64)
+    result = []
+    for (t, keys, _), (low, high) in zip(rows, fallback, strict=True):
+        i = min(len(times)-1, int(times.searchsorted(t)))
+        if i and abs(times[i-1] - t) < abs(times[i] - t):
+            i -= 1
+        p = score["lead"][i]
+        c = score["chord"][i]
+        bass = score["bass"][i]
+        # A repeated chord may contain the melody pitch. Require actual
+        # separation evidence or independent motion across adjacent slots.
+        around = score["lead"][max(0, i-2):i+3]
+        motion = np.any((around > 0) & (around != p) & (abs(around-p) <= 5))
+        ratio = score["ratio"][i, p-36] if p >= 36 else 0.
+        if p in keys and len(high) <= 1 and score["confidence"][i] >= .5:
+            backing = tuple(q for q in keys if q != p)
+            distinct = c < 24 and not CHORDS[c, p % 12]
+            strong = ratio > .65 and (motion or distinct)
+            if (strong or (distinct and motion and ratio > .4)) and (
+                    not backing or placements(backing, tuning, 0)):
+                low, high = list(backing), [int(p)]
+        elif (len(high) == 1 and len(low) >= 2 and c < 24
+              and score["pattern"][i] and bass > 0 and CHORDS[c, bass % 12]
+              and all(CHORDS[c, q % 12] for q in keys)
+              and 36 <= high[0] <= 88 and score["ratio"][i, high[0]-36] < .25
+              and high[0] not in around and placements(tuple(keys), tuning, 0)):
+            low, high = list(keys), []
+        result.append((low, high))
+    return result
+
+
 def collect_strums(parts, descs, sequence, secondary, axis, width, layers=()):
     """Consolidate interleaved chord attacks only when the two hands alternate."""
     freed = {}
