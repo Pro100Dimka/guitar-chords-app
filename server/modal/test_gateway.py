@@ -363,6 +363,17 @@ class GatewayTest(unittest.TestCase):
                     self.assertEqual(poll.status_code, 404)
                     self.assertNotIn("X-Progress", poll.headers)
 
+    def test_bass_requires_four_string_support(self):
+        auth = {"X-Job": self.submit().json()["job"]}
+        self.call.get.aio = AsyncMock(return_value="receipt")
+        data = gzip.compress(b'{"stemScore":{"tracks":[{"instrument":"bass"},{"instrument":"drums"}]}}')
+        with patch("gateway.modal.Queue.from_name", return_value=score_queue(data)):
+            old = self.client.get("/v1", headers=auth)
+            self.assertEqual(old.json()["stemScore"]["tracks"], [{"instrument":"drums"}])
+        with patch("gateway.modal.Queue.from_name", return_value=score_queue(data)):
+            new = self.client.get("/v1", headers={**auth, "X-Bass-Tab":"1"})
+            self.assertEqual(new.json()["stemScore"]["tracks"][0]["instrument"], "bass")
+
     def test_ready_score_without_final_progress(self):
         auth = {"X-Job": self.submit().json()["job"]}
         self.call.get.aio = AsyncMock(return_value="receipt")

@@ -341,6 +341,7 @@ export async function modalAnalysis(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "X-Bass-Tab": "1",
             "X-Install": installId()
           },
           body: JSON.stringify({
@@ -489,7 +490,14 @@ export async function modalAnalysis(
       try {
         const started = Date.now();
         const poll = await request(
-          { headers: { "X-Job": ticket, "X-Wait": "20", "X-Progress": "1" } },
+          {
+            headers: {
+              "X-Job": ticket,
+              "X-Wait": "20",
+              "X-Progress": "1",
+              "X-Bass-Tab": "1"
+            }
+          },
           35000
         );
         if (poll.status === 200 || poll.status === 202) transfer = undefined;

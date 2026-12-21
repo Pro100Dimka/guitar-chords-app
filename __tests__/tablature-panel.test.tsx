@@ -4252,7 +4252,7 @@ test.each([undefined, "bass", "drums"] as const)(
         ready(true);
       });
       expect(performanceAudio.guitarString).not.toHaveBeenCalled();
-      const updated = screen!.root.findByType(TablatureBar);
+      const updated = screen!.root.findAllByType(TablatureBar).find(row => row.props.bar === 0)!;
       probe.mockResolvedValueOnce(true);
       await act(async () => updated.props.onNote(updated.props.tab.notes[0]));
       expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);

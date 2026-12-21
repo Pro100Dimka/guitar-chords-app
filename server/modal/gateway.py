@@ -130,6 +130,15 @@ def create_api(worker, store, engine="test"):
 
     def score_response(request, data, cache_status=None):
         headers = {"Cache-Control": "no-store"}
+        # A legacy client rejects the entire score on seeing four strings.
+        # Filter only the response so cache hits and job replays retain bass.
+        if request.headers.get("x-bass-tab") != "1":
+            score = json.loads(gzip.decompress(data))
+            tab = score.get("stemScore") or {}
+            tracks = tab.get("tracks") or []
+            if any(t.get("instrument") == "bass" for t in tracks):
+                tab["tracks"] = [t for t in tracks if t.get("instrument") != "bass"]
+                data = gzip.compress(json.dumps(score, separators=(",", ":")).encode(), compresslevel=1)
         if cache_status:
             headers["X-Score-Cache"] = cache_status
         for item in request.headers.get("accept-encoding", "").split(","):
