@@ -13,6 +13,7 @@ from direct_band import (
     finger,
     render_band,
     refine_slow_strokes,
+    reject_snare_bleed,
     separate_attacks,
     separate_singing,
     spatial_strokes,
@@ -24,6 +25,30 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_snare_bleed_preserves_independent_contacts_and_mixed_hits(self):
+        energy = np.zeros((500, 7), dtype="f")
+        hits = []
+
+        def add(i, lane, delay=0):
+            hits.append(dict(tick=i, start=i * .3 + delay, lane=lane))
+
+        for i in range(1, 11):
+            add(i, 1 if i <= 5 else 3)
+            energy[i*30:i*30+6, 0 if i <= 5 else 6] = 1
+        for i in range(11, 15):
+            add(i, 2)
+            add(i, 4 if i == 12 else 3, .05 if i == 13 else 0)
+            energy[i*30:i*30+6, 0] = 1
+        energy[360:366, 6] = .35
+        add(14, 5)
+        incomplete = hits[1:]
+        reject_snare_bleed(incomplete, energy)
+        self.assertEqual(incomplete, hits[1:])
+        reject_snare_bleed(hits, energy)
+        self.assertEqual([h["tick"] for h in hits if h["lane"] in (3, 4)],
+                         [6, 7, 8, 9, 10, 12, 13, 14])
+        self.assertEqual(sum(h["lane"] == 2 for h in hits), 4)
+
     def test_weak_side_click_under_a_drum_is_not_a_second_ride(self):
         audio = np.zeros((200, 441, 2), dtype="f")
         t = np.arange(441)/44100

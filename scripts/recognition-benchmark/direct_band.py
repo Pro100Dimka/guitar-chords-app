@@ -813,6 +813,57 @@ def refine_slow_strokes(hits, grid):
     durations(hits, unit, int(axis[-1]))
 
 
+def reject_snare_bleed(hits, energy):
+    """Test simultaneous hats against the snare and hat of this recording."""
+    from itertools import groupby
+
+    if energy is None or not len(energy):
+        return
+    rows, frames, kinds = [], [], []
+    for _, row in groupby(hits, key=lambda h: h["tick"]):
+        group = list(row)
+        lanes = {h["lane"] for h in group} - {0}
+        if not lanes or max(lanes) > 4:
+            continue
+        starts = [h["start"] for h in group if h["lane"]]
+        if max(starts) - min(starts) > .025:
+            continue
+        rows.append(group)
+        frames.append(round(100 * sum(starts) / len(starts)))
+        kinds.append((min(lanes) <= 2, max(lanes) >= 3))
+    if len(rows) < 11:
+        return
+    snare, hat = np.asarray(kinds).T
+    solo_snare, solo_hat = snare & ~hat, hat & ~snare
+    if solo_snare.sum() < 5 or solo_hat.sum() < 5 or not (snare & hat).any():
+        return
+
+    # Subtract the preceding wash, then compare attack, body and decay.
+    padded = np.pad(energy, ((9, 14), (0, 0)))
+    indices = np.clip(frames, 0, len(energy)-1)[:, None] + 9
+
+    def span(a, b):
+        return padded[indices + np.arange(a, b)]
+
+    def unit(x):
+        return x / np.maximum(1e-7, np.linalg.norm(x, axis=-1, keepdims=True))
+
+    floor = span(-9, -3).mean(1)
+    profile = np.stack((span(-2, 3).max(1), span(3, 7).mean(1), span(7, 14).mean(1)), 1)
+    shapes = unit(np.maximum(0, profile - floor[:, None, :]).reshape(len(rows), -1))
+    drum = unit(np.median(shapes[solo_snare], axis=0))
+    metal = unit(np.median(shapes[solo_hat], axis=0))
+    if not drum.any() or not metal.any():
+        return
+    # Keep the hat if it still explains the residual after snare projection.
+    similarity = shapes @ drum
+    residual = unit(np.maximum(0, shapes - np.outer(similarity, drum)))
+    bleed = snare & hat & (similarity > .85) & (similarity > shapes @ metal + .2)
+    bleed &= residual @ metal < .75
+    remove = {id(h) for i in np.flatnonzero(bleed) for h in rows[i] if h["lane"] in (3, 4)}
+    hits[:] = [h for h in hits if id(h) not in remove]
+
+
 def arrange_band(
     analysis, drums, ctx, duration, origin, *, played_lead=(), vocal_support=None, include_toms=False
 ):
@@ -846,6 +897,7 @@ def arrange_band(
         resolve_wash(hits, spatial[1])
         repeated_cymbals(hits, audio, spatial[1], grid)
         cymbal_band_decay(hits, spatial[1])
+        reject_snare_bleed(hits, spatial[1])
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
