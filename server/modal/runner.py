@@ -5,13 +5,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from functools import partial
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts/stems"))
 sys.path.insert(0, str(ROOT / "scripts/recognition-benchmark"))
 import score as scoring
-import observations
 import separate
 from mobile_score import tablature
 
@@ -41,59 +40,80 @@ def export_mobile(score, target):
                                  default=scoring._json_scalar, separators=(",", ":")))
 
 
-DESKTOP_DEFAULTS = {
-    "FREETUNE_GRIP_SYNTHESIS": "1",
-    "FREETUNE_POSITION_EDITION": "1",
-    "FREETUNE_EXPERIMENTAL_LEAD": "all",
-    "FREETUNE_RHYTHM_TRACK": "1",
-    "FREETUNE_DRIVE_STRUMS": "1",
-    "FREETUNE_PHRASE_VOICING": "1",
-    "FREETUNE_PHRASE_RANGES": "1",
-    "FREETUNE_CHORD_REGISTER": "1",
-    "FREETUNE_OUTER_VOICES": "1",
-    "FREETUNE_MUTED_STROKES": "1",
-    "FREETUNE_CHORD_RELEASE": "1",
-    "FREETUNE_HELD_VOICING": "1",
-}
+def direct_result(ctx, duration, arranged, analyses, root, band):
+    """Use Direct's final joint notation with the performed attacks and releases."""
+    import numpy as np
+    from pulse import PPQ
+    from score_cleanup import unpack
+    from tonal_context import LABELS
+
+    grid, vocals, hits = band
+    bars = grid["bars"]
+    grid["bpm"] = int(round(60 / np.median(np.diff(ctx.ticks))))
+    harmony = [[] for _ in bars]
+    previous = None
+    for row, bar in zip(harmony, bars):
+        for beat, time in enumerate(bar["beats"][:-1]):
+            i = min(len(ctx.times)-1, np.searchsorted(ctx.times, time))
+            if i and time - ctx.times[i-1] < ctx.times[i] - time:
+                i -= 1
+            name = LABELS[ctx.chords[i]]
+            if name != previous:
+                row.append((beat * PPQ, name))
+                previous = name
+
+    tracks = []
+    for part, (setup, attacks), expression in zip(root.findall("part"), arranged, analyses, strict=True):
+        notes = unpack(part)[0]
+        played = {(t, p): end for t, end, p, *_ in attacks}
+        timing = dict(zip(sorted({n["tick"] for n in notes}), expression, strict=True))
+        for note in notes:
+            start, _, marks, _ = timing[note["tick"]]
+            note.update(start=start, end=played[start, note["midi"]], kind="picking",
+                        techniques=["palmMute"] if "PM" in marks else [])
+            if "Accent" in marks:
+                note["accent"] = True
+        tracks.append(dict(notes=notes, setup=setup, bars=[dict(chords=row) for row in harmony]))
+    occupied = {h["tick"] // (PPQ * ctx.count) for h in hits}
+    return mobile_result(dict(clock=grid, duration=duration, tracks=tracks,
+                              vocals=vocals, drums=hits if len(occupied) > 8 else []))
 
 
-def ensemble_score(check=False):
-    for name, value in DESKTOP_DEFAULTS.items():
-        os.environ.setdefault(name, value)
-    import desktop_ensemble as ensemble
-    from stem_support import companion_audio
-    ensemble.CACHE = ROOT / "cache/pc-ensemble-v1"
-    with tempfile.TemporaryDirectory() as tmp:
-        ensemble.prepare_gtp(Path(tmp))
-        if check:
-            import vocal_score, vocal_boundaries
-            import hashlib
-            with vocal_boundaries.WEIGHTS.open("rb") as weights:
-                if hashlib.file_digest(weights, "sha256").hexdigest() != vocal_boundaries.SHA256:
-                    raise ValueError("Unexpected vocal model")
-            # Fail during image build if a lazily loaded analysis stage is missing.
-            import drum_score, grip_synthesis, playing_position, picking_run
-            import split_overtones, lead_sustain, guitar_conflicts, rhythm_edition
-            import chord_register, chord_release, outer_voices, phrase_ranges
-            import drive_strums, muted_strokes, stereo_roles, stroke_voicing
-            import numpy as np
-            audio = np.zeros(32000, dtype=np.float32)
-            model = ensemble.load_riley(ensemble.CACHE/"guitar-fl.pth").eval()
-            ensemble.predict(model, audio, "cpu", float("inf"))
-            ensemble.gaps_onsets.detector(
-                ensemble.CACHE/"guitar-gaps-paper-version-12200_iterations.pth")(audio)
-            ensemble.strum_detector.detector(ensemble.CACHE/"strum.ckpt")(audio)
-            print("GTP, GAPS and Klangio verified")
-            return
-        if not ensemble.torch.cuda.is_available():
-            raise RuntimeError("CUDA unavailable for ensemble")
-        # This process handles one song. Replace only the desktop file exporter.
-        scoring.save = export_mobile
-        song, folder = Path("song.wav"), Path("out")
-        scoring.transcribe(song, folder, Path("result.json"),
-                           include_vocals=True, hybrid_vocals=True,
-                           decoder=partial(ensemble.decode,
-                                           companions=partial(companion_audio, song, folder)))
+def split_direct(song, check_lead, vocals, gaps):
+    from direct_cli import stems
+    if not check_lead or not vocals:
+        raise ValueError("Expected the Direct band configuration")
+    with ThreadPoolExecutor(1) as pool:
+        decoding = pool.submit(separate.decode, song)
+        net = separate.session(deterministic=True)
+        if net.get_providers()[0] != "CUDAExecutionProvider":
+            raise RuntimeError("CUDA unavailable")
+        net.disable_fallback()
+        mix = decoding.result()
+    print("10%", flush=True)
+    guitar, voice, drums = stems(mix, net, ["Гитары", "Вокал", "Ударные"], gaps=gaps)
+    print("Ритм и гитарные партии", flush=True)
+    return guitar, voice.mean(axis=1), drums.mean(axis=1)
+
+
+def check_direct():
+    import hashlib
+    import direct_band, direct_cli, direct_guitar, harmonic_line, misplaced_lead
+    import lead_inference, lead_mask, guitar_roformer, vocal_boundaries, guitar_expression
+    with vocal_boundaries.WEIGHTS.open("rb") as weights:
+        if hashlib.file_digest(weights, "sha256").hexdigest() != vocal_boundaries.SHA256:
+            raise ValueError("Unexpected vocal model")
+    direct_guitar.load_model()
+    guitar_roformer.load("lead", separate.CACHE / "lead-roformer/lead-3.2232.ckpt", "cpu")
+    separate.library()
+    print("Direct models and renderer verified")
+
+
+def save_direct(*args):
+    print("Проверка аппликатур", flush=True)
+    data = direct_result(*args)
+    Path("result.json").write_text(json.dumps(data, allow_nan=False, default=scoring._json_scalar,
+                                              separators=(",", ":")))
 
 
 def run():
@@ -108,31 +128,15 @@ def run():
     size = Path("song.wav").stat().st_size
     if not 44100 * 8 <= size <= 900 * 44100 * 8 + 1024:
         raise ValueError("Unsupported duration")
-    observations.feature_binary = lambda: "/usr/local/bin/stem_features"
-    separate.CACHE = Path("/opt/ft/cache")
-    separate.TOOLS = separate.CACHE / "graph-tools"
+    import direct_cli
     separate.ACCELERATE = True
     separate.FAST_CPU = False
-    session = separate.session
-
-    def cuda(cpu=False, ort_only=False):
-        if cpu or ort_only:
-            raise RuntimeError("No CPU retry")
-        network = session()
-        if network.get_providers()[0] != "CUDAExecutionProvider":
-            raise RuntimeError("No CUDA")
-        network.disable_fallback()
-        return network
-
-    separate.session = cuda
-    sys.argv = ["separate", "song.wav", "--fresh", "--compact", "--stems-only", "--output", "out"]
-    separate.main()
-    print("Ритм и гитарные партии…", flush=True)
-    ensemble_score()
+    direct_cli.main(["song.wav", "out", "--check-lead", "--lead-mask", "--vocals"],
+                    splitter=split_direct, on_score=save_direct)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
-        ensemble_score(check=True)
+        check_direct()
     else:
         run()

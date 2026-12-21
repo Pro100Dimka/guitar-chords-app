@@ -1982,6 +1982,33 @@ test("changing accompaniment BPM keeps a sustained note sounding", async () => {
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
 });
 
+test("resuming a ringing voice queues its successor and the other strings before a JS stall", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  let clock = 0;
+  jest.spyOn(timerClock(), "now").mockImplementation(() => clock);
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    notes: [
+      { tick: 0, string: 0, fret: 1, duration: 6, techniques: ["letRing"] },
+      { tick: 36, string: 0, fret: 3, duration: 12 },
+      { tick: 42, string: 1, fret: 2, duration: 6 }
+    ]
+  });
+  transport.seek(12);
+  await transport.play();
+  const queued = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const events = () => queued.mock.calls.flatMap(([, , batch]) =>
+    batch.map(({ string, atMs, endMs }) => [string, atMs, endMs])
+  );
+  expect(events()).toEqual([[0, 0, 500], [0, 500, 750], [1, 625, 750]]);
+  clock = 1050;
+  await jest.advanceTimersByTimeAsync(25);
+  expect(events()).toHaveLength(3);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
 test("resume rearticulates only the latest still-sustaining note for its remaining time", async () => {
   transport.replaceTab(
     score([

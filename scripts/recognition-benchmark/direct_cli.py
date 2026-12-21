@@ -182,7 +182,7 @@ def split_guitar(song, with_voice=False, band=False, gaps=None):
     return raw.reshape(-1, 2)
 
 
-def main():
+def main(argv=None, *, splitter=split_guitar, on_score=None):
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -205,7 +205,7 @@ def main():
         action="store_true",
         help="Research only: compare simultaneous notes using local lead RoFormer weights",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.song is None:
         from tkinter.filedialog import askopenfilename
 
@@ -224,7 +224,7 @@ def main():
     start = perf_counter()
     with ThreadPoolExecutor(3 if args.lead_mask else 2) as pool:
         gaps = []
-        bus = pool.submit(split_guitar, args.song, args.check_lead, args.vocals, gaps)
+        bus = pool.submit(splitter, args.song, args.check_lead, args.vocals, gaps)
         from direct_guitar import export_score, load_model, observe, performance, torch
         from guitar_attack_preview import read
         from tabs_preview import recordings
@@ -324,7 +324,7 @@ def main():
                     performance, obs, out, args.dest, samples.result(), gestures
                 )
 
-        export_score(obs, ctx, args.dest, args.song.stem, on_arranged=render)
+        export_score(obs, ctx, args.dest, args.song.stem, on_arranged=render, on_score=on_score)
         finish = perf_counter()
         print(args.dest)
         if rendering is not None:

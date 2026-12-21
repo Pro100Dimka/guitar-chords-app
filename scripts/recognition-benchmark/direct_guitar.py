@@ -1048,7 +1048,7 @@ def arrange(obs, ctx, *, losses=None):
     return out
 
 
-def export_score(obs, ctx, dest, title, *, on_arranged=None):
+def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
     from collections import Counter
     from xml.etree import ElementTree as ET
 
@@ -1162,6 +1162,8 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
         chord_names=[[] for _ in out],
         band=band,
     )
+    if on_score is not None:
+        return on_score(ctx, duration, out, analyses, root, band)
     annotate(root, dest, out, layers, analyses=analyses)
     tracks = [unpack(part)[0] for part in root.findall("part")]
     if "band" in obs:
