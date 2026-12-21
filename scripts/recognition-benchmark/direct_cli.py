@@ -237,6 +237,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
                         help="Test two-note lead states with --joint-guitars")
     parser.add_argument("--verify-solo", action="store_true",
                         help="Check lead assignments against CREPE on the separated lead")
+    parser.add_argument("--solo-contour", action="store_true",
+                        help="Recover independently attacked notes on the verified lead contour")
     parser.add_argument(
         "--vocals", action="store_true", help="Include vocal guitar, bass and drums"
     )
@@ -254,6 +256,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         help="Research only: compare simultaneous notes using local lead RoFormer weights",
     )
     args = parser.parse_args(argv)
+    if args.solo_contour and not args.verify_solo:
+        parser.error("--solo-contour requires --verify-solo")
     if args.verify_solo and not (args.joint_double_stops and args.lead_mask):
         parser.error("--verify-solo requires --joint-double-stops and --lead-mask")
     if args.joint_double_stops and not args.joint_guitars:
@@ -353,6 +357,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
                 obs["joint_bass"] = bass
                 obs["joint_double_stops"] = args.joint_double_stops
                 obs["verify_solo"] = args.verify_solo
+                obs["solo_contour"] = args.solo_contour
         del model
         if primary is not None:
             obs["primary_task"] = primary

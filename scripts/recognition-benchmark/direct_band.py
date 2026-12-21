@@ -35,14 +35,15 @@ def _check_ride_side(attacks, channels, hat, hat_contact):
             if lane != 6 or hat_contact[i] or position(i-1, i+2) > 0 or position(i+2, i+6) > 0]
 
 
-def stereo_cymbals(raw):
+def stereo_cymbals(raw, *, channels=None):
     """Locate distinct off-centre sources in phase-coherent treble bins."""
     count = len(raw) // 441
     if count < 30:
         return []
     window = np.hanning(441).astype("f")[:, None]
     energy = np.zeros((count, 51), dtype="f")
-    channels = np.empty((count, 2), dtype="f")
+    if channels is None:
+        channels = np.empty((count, 2), dtype="f")
     balance = np.empty(count, dtype="f")
     for i in range(0, count, 512):
         block = raw[i*441:min(count, i+512)*441].reshape(-1, 441, 2)
@@ -877,9 +878,12 @@ def percussion(raw, *, include_decay=False):
     if not np.any(raw):
         return [], None, None, np.empty(0, dtype="f")
     spatial = []
+    channels = None
     if raw.ndim == 2:
         if raw.shape[1] == 2:
-            spatial = stereo_cymbals(raw)
+            if include_decay and len(raw)//441 >= 30:
+                channels = np.empty((len(raw)//441, 2), dtype="f")
+            spatial = stereo_cymbals(raw, channels=channels)
         raw = raw.mean(axis=1)
     audio = resample_poly(raw, 160, 441)
     bands = envelopes(audio)
@@ -904,7 +908,7 @@ def percussion(raw, *, include_decay=False):
             high = level / ref
     result = detect(audio, bands), high, bands, audio
     if include_decay:
-        return *result, spatial, decay, detail
+        return *result, spatial, decay, detail, channels
     return (*result, spatial) if spatial else result
 
 
@@ -986,6 +990,82 @@ def refine_slow_strokes(hits, grid):
                     tick = target
         previous = tick
     durations(hits, unit, int(axis[-1]))
+
+
+def reject_duplicate_hats(hits, energy, channels=None):
+    """Remove a second label when the snare explains the hat's attack and decay."""
+    from itertools import groupby
+
+    if len(energy) < 20:
+        return
+    rows = []
+    for _, notes in groupby(hits, key=lambda h: h["tick"]):
+        group = list(notes)
+        lanes = {n["lane"] for n in group}
+        if max(lanes) > 4:
+            continue
+        starts = [n["start"] for n in group]
+        spread = max(starts)-min(starts)
+        if spread < .04:
+            rows.append((group, round(100*sum(starts)/len(starts)), spread,
+                         bool(lanes & {1, 2}), 3 in lanes, 4 in lanes))
+    if len(rows) < 14:
+        return
+    groups, frames, spread, snare, hat, opened = zip(*rows)
+    snare, hat, opened = map(np.asarray, (snare, hat, opened))
+    paired = snare & hat & ~opened & (np.asarray(spread) <= .025)
+    if paired.sum() < 2:
+        return
+
+    def indices(start, stop):
+        return (np.asarray(frames)[:, None] + np.arange(start, stop)).clip(0, len(energy)-1)
+
+    contact = indices(-1, 4)
+    floor = np.sqrt(np.mean(energy[indices(-7, -2)]**2, axis=1))
+    attack = np.maximum(0, np.sqrt(np.mean(energy[contact]**2, axis=1))-floor)
+    tail = np.maximum(0, np.sqrt(np.mean(energy[indices(4, 9)]**2, axis=1))-floor)
+    profile = np.hstack([attack, tail])
+    level = np.linalg.norm(profile, axis=1)
+    active = level > .03*np.percentile(level, 95)
+    drums = snare & ~hat & ~opened & active
+    hats = hat & ~snare & active
+    if hats.sum() < 6 or drums.sum() < 6:
+        return
+
+    # Require separable surfaces in this kit. A dark hat or a bright
+    # snare may make the upper bands ambiguous.
+    treble = np.linalg.norm(attack[:, 3:], axis=1)
+    bright = treble / np.maximum(np.linalg.norm(attack, axis=1), 1e-8)
+    hat_level = np.median(treble[hats])
+    if hat_level < 2*np.median(treble[drums]):
+        return
+    low, high = np.median(bright[drums]), np.percentile(bright[hats], 75)
+    if high-low < .2:
+        return
+    shapes = _unit_profiles(profile)
+    bank = _unit_profiles(np.array([np.median(shapes[m], axis=0) for m in (drums, hats)]))
+    drum_score, hat_score = (shapes @ bank.T).T
+    bleed = paired & (bright < (low+high)/2) & (drum_score > .85) & (drum_score > hat_score+.07)
+    ringing = np.linalg.norm(tail[:, 3:], axis=1)
+    weak = (treble < hat_level) & (ringing <= np.median(ringing[hats]))
+    if channels is not None:
+        left, right = channels[contact].sum(axis=1).T
+        pan = (left-right)/np.maximum(left+right, 1e-8)
+        side = np.median(pan[hats])
+        if abs(side) > .25:
+            # Keep hits on the hat's side. A centred, snare-like transient
+            # can be bleed even when its treble is loud.
+            toward = pan*np.sign(side)
+            weak &= toward < .6*abs(side)
+            residual = _unit_profiles(np.maximum(0, shapes-drum_score[:, None]*bank[0]))
+            weak |= ((toward < .1) & (drum_score > hat_score+.25)
+                     & (ringing < treble) & (residual @ bank[1] < .75))
+    remove = set()
+    for i in np.flatnonzero(bleed & weak):
+        # Preserve the earliest measured onset, even within a shared tick.
+        first = min(n["start"] for n in groups[i] if n["lane"] != 3)
+        remove.update(id(n) for n in groups[i] if n["lane"] == 3 and n["start"] >= first)
+    hits[:] = [n for n in hits if id(n) not in remove]
 
 
 def reject_snare_bleed(hits, energy):
@@ -1079,6 +1159,7 @@ def arrange_band(
             compare_cymbal_contacts(hits, spatial[2])
             resolve_ride_contacts(hits, spatial[2])
             resolve_soft_snares(hits, spatial[2])
+            reject_duplicate_hats(hits, spatial[1], spatial[3] if len(spatial) > 3 else None)
         if len(hits) != size:
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])

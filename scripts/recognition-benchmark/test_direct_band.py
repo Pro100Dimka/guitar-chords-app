@@ -15,6 +15,7 @@ from direct_band import (
     percussion,
     render_band,
     refine_slow_strokes,
+    reject_duplicate_hats,
     reject_snare_bleed,
     resolve_ride_contacts,
     resolve_soft_snares,
@@ -30,6 +31,49 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_hat_rejection_respects_side_decay_and_independent_attack(self):
+        energy = np.zeros((600, 7), dtype="f")
+        channels = np.zeros((600, 2), dtype="f")
+        hits = []
+        for i in range(20):
+            frame = 30*i+10
+            if i < 6 or i >= 12:
+                hits.append(dict(tick=i, start=frame/100, lane=1))
+                energy[frame:frame+4, 0] = 10
+                energy[frame:frame+4, 4] = 1
+            if i >= 6:
+                offset = {15: .035, 19: -.01}.get(i, 0)
+                hits.append(dict(tick=i, start=frame/100+offset,
+                                 lane=4 if i == 16 else 3))
+            if 6 <= i < 12 or i == 17:
+                energy[frame:frame+4, 5] = 5
+            if i == 14:
+                energy[frame+4:frame+9, 5] = 3
+            channels[frame:frame+4] = [4, 1] if 6 <= i <= 13 else [1, 1]
+        centered = [h.copy() for h in hits]
+        reject_duplicate_hats(centered, energy)
+        self.assertEqual([n["tick"] for n in centered if n["lane"] == 3 and n["tick"] >= 12],
+                         [14, 15, 17, 19])
+        for side in (channels, channels[:, ::-1]):
+            notes = [h.copy() for h in hits]
+            reject_duplicate_hats(notes, energy, side)
+            self.assertEqual(notes, [n for n in hits if not (n["tick"] == 18 and n["lane"] == 3)])
+
+    def test_similar_snare_and_hat_treble_preserves_all_notes(self):
+        hits = []
+        energy = np.zeros((520, 7), dtype="f")
+        for i in range(16):
+            frame = 30*i+10
+            energy[frame:frame+4, 5] = 1
+            if i < 6 or i >= 12:
+                energy[frame:frame+4, 0] = 12
+                hits.append(dict(tick=i, start=frame/100, lane=1))
+            if i >= 6:
+                hits.append(dict(tick=i, start=frame/100, lane=3))
+        before = [n.copy() for n in hits]
+        reject_duplicate_hats(hits, energy)
+        self.assertEqual(hits, before)
+
     def test_soft_snare_needs_distinct_profiles_and_an_isolated_contact(self):
         hits = [dict(start=i*.25, tick=i*120, lane=1 if i < 10 else 3)
                 for i in range(26)]

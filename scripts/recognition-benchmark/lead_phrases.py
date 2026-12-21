@@ -465,14 +465,67 @@ def project_pairs(rows, route, pairs, attack_times, extra):
     return assigned
 
 
-def verify_solo(rows, route, wave, extra):
+def recover_solo_attacks(hands, extra, obs, contour):
+    """Look between chord attacks using the unthresholded guitar detector."""
+    from scipy.signal import find_peaks
+
+    pitch, confidence, energy = contour
+    wave = obs["role_wave"]
+    onset, frame = obs["onset"], obs["frame"]
+    occupied = np.zeros(len(onset), bool)
+    existing = defaultdict(list)
+    for role, hand in enumerate(hands):
+        for t, p, _ in hand:
+            k = round(t * 100)
+            existing[p].append(k)
+            if role:
+                occupied[max(0, k-6):k+7] = True
+    for t, _, _, _ in extra:
+        k = round(t * 100)
+        occupied[max(0, k-6):k+7] = True
+    candidates = []
+    for p in range(40, 89):
+        column = onset[:, p-21]
+        for k in find_peaks(column, height=.15, distance=7)[0]:
+            if occupied[k] or any(abs(k-j) <= 6 for j in existing[p]):
+                continue
+            i = (k+1)//2
+            if i < 3 or i+5 > len(pitch):
+                continue
+            after = slice(i+1, i+5)
+            previous = slice(i-3, i)
+            match = (abs(pitch[after]-p) <= .5) & (confidence[after] > .5)
+            if match.sum() < 3 or frame[k:k+9, p-21].max() < .5:
+                continue
+            # Compressed legato lines may change pitch without getting louder.
+            moving = ((abs(pitch[previous]-p) > .75) & (confidence[previous] > .5)).sum() >= 2
+            if not moving and energy[after].max() <= 1.2 * np.median(energy[previous]):
+                continue
+            block = wave[k*160:(k+9)*160]
+            if np.linalg.norm(block[:, 1]) <= .25 * np.linalg.norm(block[:, 0]):
+                continue
+            candidates.append((float(column[k]), int(k), p))
+    found = {}
+    for strength, k, p in sorted(candidates, reverse=True):
+        if not occupied[k]:
+            hands[1].append((k/100, p, .3 + .55 * strength))
+            occupied[max(0, k-6):k+7] = True
+            found[k/100] = (p,)
+    if found:
+        hands[1].sort()
+    return found
+
+
+def verify_solo(rows, route, wave, extra, *, contour=None):
     """Route measured attacks only. A dominant F0 cannot veto a double stop."""
     from playing_position import placements
     from solo_contour import track
 
     if not rows or not np.any(wave[:, 1]):
         return {}
-    pitch, confidence, energy = track(np.ascontiguousarray(wave[:, 1], dtype="f"))
+    if contour is None:
+        contour = track(np.ascontiguousarray(wave[:, 1], dtype="f"))
+    pitch, confidence, energy = contour
     tuning = (min(40, min(min(keys) for _, keys, _ in rows)), 45, 50, 55, 59, 64)
     accepted = {}
     for i, (t, keys, _) in enumerate(rows):

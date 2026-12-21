@@ -811,6 +811,7 @@ def shared_parts(obs, ctx):
     from lead_grips import restore_backing
 
     route = restore_backing(rows, route, pulse)
+    contour = None
     if "mask_task" in obs:
         obs["role_wave"] = obs.pop("mask_task").result()
     if "role_wave" in obs:
@@ -825,10 +826,20 @@ def shared_parts(obs, ctx):
         if obs.get("verify_solo") and "role_wave" in obs:
             from lead_phrases import verify_solo
 
-            obs["joint_pairs"].update(verify_solo(rows, route, obs["role_wave"], extra))
+            if obs.get("solo_contour") and np.any(obs["role_wave"][:, 1]):
+                from solo_contour import track
+
+                contour = track(np.ascontiguousarray(obs["role_wave"][:, 1], dtype="f"))
+            obs["joint_pairs"].update(
+                verify_solo(rows, route, obs["role_wave"], extra, contour=contour)
+            )
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)
+    if contour is not None:
+        from lead_phrases import recover_solo_attacks
+
+        obs["joint_pairs"].update(recover_solo_attacks(hands, extra, obs, contour))
     original = hands
     pairs = [{}, {}]
     hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)

@@ -13,6 +13,7 @@ from lead_phrases import (
     octave_evidence,
     octave_streams,
     project_pairs,
+    recover_solo_attacks,
     ridges,
     verify_solo,
 )
@@ -27,6 +28,27 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_recover_lead_between_strums_only_with_independent_evidence(self):
+        obs = {"role_wave": np.ones((16000, 2)), "onset": np.zeros((100, 88)),
+               "frame": np.zeros((100, 88))}
+        pitch, confidence, energy = np.full(50, 64.), np.ones(50), np.ones(50)
+        contour = pitch, confidence, energy
+        hands = ([(.1, 42, .6), (.6, 42, .6)], [])
+        obs["frame"][30:40, 43] = .8
+        pitch[:15] = 62
+        self.assertFalse(recover_solo_attacks(hands, [], obs, contour))
+        obs["onset"][30, 43] = .6
+        self.assertFalse(recover_solo_attacks(hands, [(.32, .5, 60, .5)], obs, contour))
+        self.assertEqual(recover_solo_attacks(hands, [], obs, contour), {.3: (64,)})
+        self.assertFalse(recover_solo_attacks(hands, [], obs, contour))
+        self.assertEqual(len(hands[1]), 1)
+        hands[1].clear()
+        pitch[:] = 64
+        self.assertFalse(recover_solo_attacks(hands, [], obs, contour))
+        energy[:15] = .1
+        hands[0].append((.31, 64, .5))
+        self.assertFalse(recover_solo_attacks(hands, [], obs, contour))
+
     def test_solo_verification_only_moves_existing_fresh_attacks(self):
         wave = np.ones((16000, 2), dtype="f")
         keys = [41, 48, 60]
