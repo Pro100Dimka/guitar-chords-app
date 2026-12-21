@@ -57,6 +57,36 @@ def check_inverse():
 check_inverse()
 
 
+def check_stereo_seams():
+    """Keep both planes distinct, including a one-sample final suffix."""
+    lib = library()
+    step = lib.stems_stride()
+    overlap = N-step
+    rng = np.random.default_rng(42)
+    mix = np.zeros((N, 2), dtype="f")
+    output = np.empty((6, N, 2), dtype="f")
+    state = lib.stems_new()
+    try:
+        prev = None
+        for size in (N, N, overlap+1):
+            block = rng.standard_normal((6, 2, N), dtype="f")
+            last = size < N
+            count = lib.stems_render(state, mix.ctypes.data, block.ctypes.data,
+                                     size, last, output.ctypes.data)
+            assert count == (size if last else step)
+            expected = block[:, :, :count].copy()
+            if prev is not None:
+                alpha = np.arange(overlap, dtype="f") / np.float32(overlap-1)
+                expected[:, :, :overlap] = prev + alpha * (block[:, :, :overlap] - prev)
+            np.testing.assert_array_equal(output[:, :count], expected.transpose(0, 2, 1))
+            prev = block[:, :, step:].copy()
+    finally:
+        lib.stems_free(state)
+
+
+check_stereo_seams()
+
+
 def check_mobile_pcm():
     import ctypes as ct
     from mobile_score import resample

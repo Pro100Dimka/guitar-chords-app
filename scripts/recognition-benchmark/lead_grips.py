@@ -6,6 +6,87 @@ import numpy as np
 from playing_position import placements
 
 
+def uncross_phrase(parts, wave, foreground=()):
+    """Keep a moving upper voice over a bass line when both briefly swap hands."""
+    from lead_mask import role_ratios
+
+    low, high = map(list, parts)
+    guarded = {(t, p) for t, _, p, _ in foreground}
+    lines = [list(g) for _, g in itertools.groupby(sorted(high), key=lambda n: n[0])]
+    for i in range(1, len(lines) - 1):
+        p = lines[i][0][2]
+        if len(lines[i]) != 1 or min(n[2] for n in lines[i - 1]) - p < 12:
+            continue
+        j = i + 1
+        while j < len(lines) and len(lines[j]) == 1 and abs(lines[j][0][2] - p) <= 5:
+            j += 1
+        if j == len(lines) or min(n[2] for n in lines[j]) - p < 12:
+            continue
+        start, stop = lines[i - 1][0][0], lines[j][0][0]
+        if stop - start > 2.5:
+            continue
+        bass = [row[0] for row in lines[i:j]]
+        if any(
+            not np.any(wave[round(n[0] * 16000) : round(n[0] * 16000) + 1600, 0])
+            for n in bass
+        ):
+            continue
+        if any(
+            n not in high
+            or n[2] < 40
+            or (n[0], n[2]) in guarded
+            or role_ratios(
+                wave[round(n[0] * 16000) : round(n[0] * 16000) + 1600], [n[2]]
+            )[0]
+            > 0.35
+            for n in bass
+        ):
+            continue
+        nearby = [
+            u for u, _, q, _ in low if abs(q - p) <= 5 and start - 2 <= u <= stop + 2
+        ]
+        if not nearby or min(nearby) > start or max(nearby) < bass[-1][0]:
+            continue
+        inside = [n for n in low if start < n[0] < stop]
+        if not inside or min(n[2] for n in inside) < p + 10:
+            continue
+        groups = [
+            list(g) for _, g in itertools.groupby(sorted(inside), key=lambda n: n[0])
+        ]
+        if any(len(g) > 2 for g in groups):
+            continue
+        top = [max(g, key=lambda n: n[2]) for g in groups]
+        chain = [
+            max(n[2] for n in lines[i - 1]),
+            *(n[2] for n in top),
+            max(n[2] for n in lines[j]),
+        ]
+        if max(abs(a - b) for a, b in itertools.pairwise(chain)) > 5:
+            continue
+        proposed = [
+            sorted([n for n in low if n not in top] + bass),
+            sorted([n for n in high if n not in bass] + top),
+        ]
+
+        def feasible(part, moved):
+            for u, e, _, _ in moved:
+                overlap = [n for n in part if n[0] < e - 0.03 and n[1] > u + 0.03]
+                for at in {u, *(n[0] for n in overlap if n[0] > u)}:
+                    keys = tuple(
+                        sorted(n[2] for n in overlap if n[0] <= at < n[1] - 0.03)
+                    )
+                    if keys and (
+                        len(set(keys)) < len(keys)
+                        or not placements(keys, (40, 45, 50, 55, 59, 64), 0)
+                    ):
+                        return False
+            return True
+
+        if feasible(proposed[0], bass) and feasible(proposed[1], top):
+            low, high = proposed
+    return low, high
+
+
 def restore_backing(rows, route, pulse):
     """Return corroborated chord tones before estimating either hand's releases."""
     if not any(a and len(b) > 1 for a, b in route):

@@ -1,8 +1,9 @@
 import unittest
 from collections import Counter
 
+import numpy as np
 from fretboard import STANDARD
-from lead_grips import restore_backing, separate_grips
+from lead_grips import restore_backing, separate_grips, uncross_phrase
 from playing_position import placements
 
 
@@ -11,6 +12,20 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_crossing_needs_bass_context_and_independent_audio(self):
+        low = shape(0, 45) + shape(0.9, 59, 62) + shape(1.5, 47)
+        high = shape(0.3, 61) + shape(0.6, 44) + shape(1.2, 64)
+        wave = np.zeros((32000, 2))
+        parts = (low, high)
+        self.assertEqual(uncross_phrase(parts, wave), parts)
+        wave[:, 0] = np.sin(2 * np.pi * 104 * np.arange(32000) / 16000)
+        a, b = uncross_phrase(parts, wave)
+        self.assertEqual([n[2] for n in b], [61, 62, 64])
+        self.assertEqual(Counter(a + b), Counter(low + high))
+        self.assertEqual(uncross_phrase(parts, wave[:, ::-1]), parts)
+        self.assertEqual(uncross_phrase(parts, wave, high), parts)
+        self.assertEqual(uncross_phrase((low[1:], high), wave), (low[1:], high))
+
     def test_two_independent_occurrences_required(self):
         rows = [(t, [], {}) for t in (0.1, 0.5, 0.9)]
         a = ([45, 52, 57], [])

@@ -51,8 +51,12 @@ def fuse_spectrum_padding(model):
 def tile_frequency_layers(graph):
     """Bound the DConv working set without cutting the 336-frame time axis."""
     from copy import deepcopy
+    from itertools import count as counter
     from onnx import helper
 
+    # Only internal tensor references are compacted. Preserve diagnostic
+    # node names, public tensors and learned weights.
+    ids = counter()
     # The pinned graph folds frequency into the batch axis at these four
     # layers. Every normalization and convolution is independent per row.
     for layer, count in (("encoder.0", 8), ("decoder.3", 8),
@@ -84,7 +88,7 @@ def tile_frequency_layers(graph):
                 for j, name in enumerate(node.input):
                     clone.input[j] = mapping.get(name, name)
                 for j, name in enumerate(node.output):
-                    clone.output[j] = mapping[name] = name + suffix
+                    clone.output[j] = mapping[name] = f"tile{next(ids)}"
                 tiled.append(clone)
             outputs.append(mapping[target])
         tiled.append(helper.make_node("Concat", outputs, [target], axis=0))

@@ -244,6 +244,79 @@ def restore_sustains(groups, played, setup):
             note[1] = end
 
 
+def steady_positions(notes, setup):
+    """Avoid a brief excursion up or down the neck inside a stable position."""
+    from itertools import groupby
+
+    if len(notes) < 3:
+        return
+    tuning, capo = tuple(setup["tuning"]), setup["capo"]
+    rows = [list(g) for _, g in groupby(notes, key=lambda n: n[0])]
+
+    def anchor(row):
+        return min((n[5] for n in row if n[5]), default=0)
+
+    fretted = [i for i, row in enumerate(rows) if anchor(row)]
+    starts = np.array([n[0] for n in notes])
+    longest = max(n[1] - n[0] for n in notes)
+    for a, b, c in zip(fretted, fretted[1:], fretted[2:]):
+        left, right = anchor(rows[a]), anchor(rows[c])
+        row = rows[b]
+        t, old = row[0][0], anchor(row)
+        if (
+            not left
+            or not right
+            or rows[c][0][0] - rows[a][0][0] > 0.65
+            or abs(left - right) > 1
+            or min(abs(old - left), abs(old - right)) < 4
+        ):
+            continue
+        end = max(n[1] for n in row)
+        surrounding = [
+            n
+            for n in notes[starts.searchsorted(t - longest) : starts.searchsorted(end)]
+            if n[0] != t and n[1] > t
+        ]
+        times = {t, *(n[0] for n in surrounding if n[0] > t)}
+        pitches = tuple(n[2] for n in row)
+        original = tuple((6 - n[4], n[5]) for n in row)
+
+        def changes(shape, b=b, pitches=pitches):
+            return sum(
+                6 - n[4] != s
+                for i in (b - 1, b + 1)
+                for n in rows[i]
+                for p, (s, _) in zip(pitches, shape, strict=True)
+                if p == n[2]
+            )
+
+        options = []
+        for shape in placements(pitches, tuning, capo):
+            pos = min((f for _, f in shape if f), default=0)
+            distance = max(abs(pos - left), abs(pos - right)) if pos else 0
+            if distance > 2 or changes(shape) > changes(original):
+                continue
+            if grip_cost(pitches, shape) > grip_cost(pitches, original):
+                continue
+            if all(
+                playable(
+                    [(p, s, f) for u, e, p, _, s, f in surrounding if u <= at < e]
+                    + [
+                        (n[2], 6 - s, f)
+                        for n, (s, f) in zip(row, shape, strict=True)
+                        if n[1] > at
+                    ]
+                )
+                for at in times
+            ):
+                options.append(
+                    (changes(shape), distance, grip_cost(pitches, shape), shape)
+                )
+        if options:
+            for n, (s, f) in zip(row, min(options)[-1], strict=True):
+                n[4], n[5] = 6 - s, f
+
+
 def verify(notes, setup):
     active = []
     for start, end, pitch, _, string, fret in sorted(notes):

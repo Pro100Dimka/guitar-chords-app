@@ -17,7 +17,7 @@ from note_comparison import (
 from note_comparison import (
     releases as frame_releases,
 )
-from playable_preview import Attack, plan, sustain, verify
+from playable_preview import Attack, plan, steady_positions, sustain, verify
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.signal import resample_poly
 
@@ -861,7 +861,7 @@ def arrange(obs, ctx, *, losses=None):
         parts = reserve(parts, obs["displaced"], (min(40, bass), *STANDARD[1:]))
     parts = balance_chords(parts)
     if "sources" not in obs:
-        from lead_grips import separate_grips
+        from lead_grips import separate_grips, uncross_phrase
 
         parts = separate_grips(parts, foreground=foreground)
         if "role_wave" in obs:
@@ -875,6 +875,7 @@ def arrange(obs, ctx, *, losses=None):
                     parts, obs["lead_links"], obs["role_wave"], obs["stereo"]
                 )
             parts = join_single_lines(parts, obs["role_wave"], foreground)
+            parts = uncross_phrase(parts, obs["role_wave"], foreground)
     if obs.get("gap_notes"):
         parts = fill_gaps(parts, obs)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
@@ -914,6 +915,7 @@ def arrange(obs, ctx, *, losses=None):
                 if extended > end:
                     note[1] = extended
                     obs.setdefault("ringing", {})[role, t, p] = end
+        steady_positions(played, setup)
         verify(played, setup)
         if losses is not None:
             placed = {(t, p): end for t, end, p, *_ in played}

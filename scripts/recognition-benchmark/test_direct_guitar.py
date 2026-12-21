@@ -5,6 +5,27 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_short_detour_keeps_neighboring_position_and_all_releases(self):
+        from playable_preview import steady_positions, verify
+
+        setup = {"tuning": (40, 45, 50, 55, 59, 64), "capo": 0}
+        notes = [
+            [0, 0.2, 62, 0.7, 4, 3],
+            [0.2, 0.4, 62, 0.6, 3, 7],
+            [0.4, 0.6, 61, 0.7, 4, 2],
+        ]
+        expected = [n[:4] for n in notes]
+        steady_positions(notes, setup)
+        self.assertEqual(notes[1][4:], [4, 3])
+        self.assertEqual([n[:4] for n in notes], expected)
+        verify(notes, setup)
+        notes[1][4:] = [3, 7]
+        notes[0][1] = 0.1
+        notes.insert(1, [0.1, 0.4, 59, 0.7, 4, 0])
+        steady_positions(notes, setup)
+        self.assertEqual(notes[2][4:], [3, 7])
+        verify(notes, setup)
+
     def test_recovery_preserves_sustains_and_existing_parts(self):
         from direct_guitar import fill_gaps
 

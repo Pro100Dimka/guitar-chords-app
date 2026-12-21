@@ -7,6 +7,52 @@ from playing_position import placements
 from scipy.fft import rfft
 
 
+def adjacent_strings(grip, chord, tuning):
+    """Can a pick sweep the requested strings without changing the grip?"""
+    pitches = tuple(sorted(chord))
+    for shape in placements(pitches, tuning, 0):
+        strings = [s for p, (s, _) in zip(pitches, shape, strict=True) if p in grip]
+        if len(strings) == len(grip) and max(strings) - min(strings) == len(grip) - 1:
+            return True
+    return False
+
+
+def paired_stroke(obs, k, main, supported, left, right, concurrent, tuning):
+    """A short brush across two strings can leave the rest ringing."""
+    if "stereo" not in obs or main not in left & right:
+        return None
+    from direct_guitar import phase_attack
+
+    # Require the same two adjacent strings to work in both neighboring
+    # grips. Independent feasible placements can still require a hand jump.
+    def positions(chord, pair):
+        pitches = tuple(sorted(chord))
+        for shape in placements(pitches, tuning, 0):
+            a, b = (shape[pitches.index(p)][0] for p in pair)
+            if a == b + 1:
+                yield a
+
+    candidates = []
+    for p, (h, peak) in supported.items():
+        if abs(k - h) > 2 or peak < 0.5 or p % 12 == main % 12:
+            continue
+        col = obs["onset"][:, p - 21]
+        if peak - max(col[h - 4], col[h + 4]) < 0.15:
+            continue
+        pair = sorted((main, p))
+        if not set(positions(left, pair)).intersection(positions(right, pair)):
+            continue
+        if concurrent and not (
+            phase_attack(obs["stereo"], h, p)
+            or rising_partials(obs["waveform"], h, p, concurrent | {main})
+        ):
+            continue
+        candidates.append(p)
+    if len(candidates) == 1 and phase_attack(obs["stereo"], k, main):
+        return candidates[0]
+    return None
+
+
 def complete_brushes(hands, obs, tuning, *, extra=()):
     """Check isolated strings inside a strummed phrase against both neighbors."""
     onset, frame = obs["onset"], obs["frame"]
@@ -28,16 +74,18 @@ def complete_brushes(hands, obs, tuning, *, extra=()):
             if min(len(left), len(right)) < 3 or max(t - u, v - t) > 0.5:
                 continue
             if not any(
-                0 <= j < len(rows)
-                and len(rows[j][1]) >= 3
-                and abs(rows[j][0] - t) <= 1
+                0 <= j < len(rows) and len(rows[j][1]) >= 3 and abs(rows[j][0] - t) <= 1
                 for j in (i - 2, i + 2)
             ):
                 continue
             common = left & right
-            if not keys <= common or len(common) < 3:
+            # At a chord change a fretted note can move while other strings
+            # are struck again. Never propose the moving voice itself.
+            transition = not keys <= common
+            if not keys <= (left | right) or not common - keys:
                 continue
-            if any(abs(t - a) < 0.075 for a, _ in other):
+            concurrent = {p for a, p in other if abs(t - a) < 0.075}
+            if concurrent and (keys & concurrent or "stereo" not in obs):
                 continue
             k = round(t * 100)
             if k < 8 or k + 9 >= len(onset):
@@ -45,7 +93,7 @@ def complete_brushes(hands, obs, tuning, *, extra=()):
             # The neighboring grips only nominate strings. Each needs a
             # new local onset peak and pitch support after the pick.
             supported = {}
-            for p in sorted(common - keys):
+            for p in sorted(common - keys - concurrent):
                 col = onset[:, p - 21]
                 h = k - 4 + int(col[k - 4 : k + 5].argmax())
                 peak = col[h]
@@ -57,21 +105,95 @@ def complete_brushes(hands, obs, tuning, *, extra=()):
                     continue
                 supported[p] = (h, peak)
             grip = tuple(sorted(keys | supported.keys()))
-            if len(supported) < 2 or len({p % 12 for p in grip}) < 3:
+            if not supported or len({p % 12 for p in grip}) < 2:
                 continue
-            if not placements(grip, tuning, 0):
-                continue
-            if not any(
-                rising_partials(obs["waveform"], h, p, keys)
-                or obs["offset"][h - 4 : h + 5, p - 21].max() >= 0.5
-                for p, (h, _) in supported.items()
-            ):
-                continue
+            # A brush should be possible across adjacent strings, without
+            # re-fingering the chord to reach an isolated high string.
+            full = len(supported) >= 2 and adjacent_strings(grip, grip, tuning)
+            renewed = (
+                full
+                and not (concurrent or transition)
+                and any(
+                    rising_partials(obs["waveform"], h, p, keys)
+                    or obs["offset"][h - 4 : h + 5, p - 21].max() >= 0.5
+                    for p, (h, _) in supported.items()
+                )
+            )
+            if full and not renewed and "stereo" in obs:
+                from direct_guitar import phase_attack
+
+                # Under compression a new stroke can leave the level steady.
+                # Require a phase break and coincident, distinct onset peaks.
+                sharp = [
+                    (h, p)
+                    for p, (h, peak) in supported.items()
+                    if peak >= 0.5
+                    and peak - max(onset[h - 4, p - 21], onset[h + 4, p - 21]) >= 0.15
+                ]
+                renewed = (
+                    len(sharp) >= 2
+                    and max(h for h, _ in sharp) - min(h for h, _ in sharp) <= 4
+                    and phase_attack(obs["stereo"], k, next(iter(keys)))
+                )
+                if transition and renewed:
+                    # A fill between two chords can share a note with one of
+                    # them. Require tightly aligned peaks and an unchanged
+                    # placement of the repeated strings in that chord.
+                    renewed = (
+                        len(sharp) == len(supported)
+                        and all(abs(h - k) <= 2 for h, _ in sharp)
+                        and any(
+                            adjacent_strings(grip, chord, tuning)
+                            for chord in (left, right)
+                        )
+                    )
+                # A simultaneous melody can cause a broadband transient.
+                # Look for two disjoint lines across the neighboring strokes.
+                if concurrent and renewed:
+                    flank = [
+                        {p for a, p in other if abs(a - at) < 0.075} for at in (u, v)
+                    ]
+                    independent = (
+                        min(t - u, v - t) >= 0.1
+                        and not (set(grip) & (flank[0] | flank[1]))
+                        and all(
+                            any(abs(p - q) <= 5 for q in side)
+                            for side in flank
+                            for p in concurrent
+                        )
+                        and all(abs(h - k) <= 2 for h, _ in sharp)
+                    )
+                    renewed = len(sharp) == len(supported) and (
+                        independent
+                        or all(
+                            phase_attack(obs["stereo"], h, p)
+                            or rising_partials(obs["waveform"], h, p, keys | concurrent)
+                            for h, p in sharp
+                        )
+                    )
+            if not renewed:
+                second = paired_stroke(
+                    obs, k, next(iter(keys)), supported, left, right, concurrent, tuning
+                )
+                if second is None:
+                    continue
+                supported = {second: supported[second]}
             additions.extend(
                 (t, p, 0.3 + 0.55 * float(peak)) for p, (_, peak) in supported.items()
             )
-        result.append(sorted(hand + additions))
-    return result
+        result.append(additions)
+    # Do not assign a newly inferred string to both hands. If both
+    # proposed it, leave the two original attacks intact.
+    conflicts = [set(), set()]
+    for a, p, _ in result[0]:
+        for b, q, _ in result[1]:
+            if p == q and abs(a - b) < 0.075:
+                conflicts[0].add(a)
+                conflicts[1].add(b)
+    return [
+        sorted(hand + [n for n in result[role] if n[0] not in conflicts[role]])
+        for role, hand in enumerate(hands)
+    ]
 
 
 def rising_partials(wave, frame, pitch, simultaneous):
