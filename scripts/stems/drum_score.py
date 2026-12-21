@@ -324,7 +324,7 @@ def repeated_hat(tick, unit, best):
     return neighbors >= 2
 
 
-def align(attacks, clock):
+def align(attacks, clock, quiet=None):
     """Select subdivisions per pulse, never move the shared clock."""
     unit = clock["pulseTicks"]
     bars = clock["bars"]
@@ -376,6 +376,8 @@ def align(attacks, clock):
                         and pattern and len(pattern & other)*2 >= len(pattern)):
                     matches += 1
             if matches < 2 and not (family == 3 and repeated_hat(tick, unit, best)):
+                if family == 1 and quiet is not None:
+                    quiet.append(dict(tick=tick, lane=2, start=at, velocity=round(112*strength**.55)))
                 continue
         velocity = min(127, round(112*strength**.55))
         if lane == 1 and velocity < 60:
@@ -1040,8 +1042,73 @@ def reject_bleed(metal, drums, high, bands):
                 metal.pop(tick, None)
 
 
+def ghost_strokes(hits, candidates, audio):
+    """Reconsider quiet attacks rejected by the pattern vote using the kit itself."""
+    loud = [h["start"] for h in hits if h["lane"] == 1 and h["velocity"] >= 75]
+    if len(loud) < 5:
+        return
+    taken = {h["tick"] for h in hits if h["lane"] in (1, 2)}
+    times = np.sort([h["start"] for h in hits if h["lane"] in (1, 2)])
+    def isolated(at):
+        j = times.searchsorted(at)
+        return (not j or at-times[j-1] > .05) and (j == len(times) or times[j]-at > .05)
+
+    window = np.hanning(512).astype("f")
+
+    def signature(at):
+        # Exclude the kick fundamental and compare body resonances and
+        # wire noise separately so the loudest band cannot dominate.
+        start = round(at*RATE)
+        data = audio[max(0, start-160):start+960]
+        if len(data) < 512:
+            return np.zeros(39)
+        frames = np.lib.stride_tricks.sliding_window_view(data, 512)[::160]
+        spectrum = abs(np.fft.rfft(frames*window)).mean(0)
+        body = spectrum[5:32]
+        wires = spectrum[32:128].reshape(12, 8).mean(1)
+        return np.r_[body/max(1e-8, np.linalg.norm(body)),
+                     wires/max(1e-8, np.linalg.norm(wires))]
+
+    reference = np.median([signature(t) for t in loud], axis=0)
+    if np.linalg.norm(reference[:27]) <= .75 or np.linalg.norm(reference[27:]) <= .8:
+        return
+    # Compare against other surfaces from this kit, including cymbals.
+    others = []
+    for family in ((0,), (3, 4, 5, 6)):
+        group = [h["start"] for h in hits if h["lane"] in family and isolated(h["start"])]
+        if len(group) >= 5:
+            others.append(np.median([signature(t) for t in group[::max(1, len(group)//64)]], axis=0))
+    layered = {h["tick"] for h in hits if h["lane"] not in (1, 2)}
+
+    def plausible(h):
+        profile = signature(h["start"])
+        if any(profile @ other >= profile @ reference for other in others):
+            return False
+        return reference[:27] @ profile[:27] > .75 and reference[27:] @ profile[27:] > .8
+
+    hits[:] = [h for h in hits if h["lane"] != 2 or h["tick"] not in layered or plausible(h)]
+    # Avoid extrapolating a quiet playing technique in a passage
+    # containing only equally loud backbeats.
+    if not any(h["lane"] == 2 and plausible(h) for h in hits):
+        return
+    for h in candidates:
+        if h["tick"] in layered:
+            # A stick on a cymbal can light up the wires while the previous
+            # snare head still rings. Require a new attack at its resonances.
+            start = round(h["start"]*RATE)
+            if start < 800 or start+640 > len(audio):
+                continue
+            frames = np.lib.stride_tricks.sliding_window_view(audio[start-800:start+640], 512)[::160]
+            body = abs(np.fft.rfft(frames*window))[:, 5:32] @ reference[:27]
+            if body[-3:].max() < 2*body[:3].mean():
+                continue
+        if h["tick"] not in taken and isolated(h["start"]) and plausible(h):
+            hits.append(h)
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
-    original = align(attacks, clock)
+    quiet = []
+    original = align(attacks, clock, quiet)
     if high is None:
         return original
     # The extra evidence is for metal only. A new offbeat must not change
@@ -1066,6 +1133,8 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
         reject_bleed(metal, hits, high, bands)
         cymbal_edges(metal, clock, high)
     hits.extend(metal.values())
+    if audio is not None:
+        ghost_strokes(hits, quiet, audio)
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]
     return durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])

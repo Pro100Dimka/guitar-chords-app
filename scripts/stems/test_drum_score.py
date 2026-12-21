@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from drum_score import RATE, align, attach, detect, envelopes, metal_runs, quiet_hats, score_hits, swelling_run
+from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed
 from mobile_score import tablature
@@ -20,6 +20,22 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_quiet_snare_requires_the_same_resonances_and_a_real_attack(self):
+        audio = np.zeros(5*RATE, dtype="f")
+        t = np.arange(960)/RATE
+        for i in range(1, 9):
+            freq = 220 if i != 8 else 650
+            stroke = np.sin(2*np.pi*freq*t) + .2*np.sin(2*np.pi*2450*t)
+            start = i*RATE//2
+            audio[start:start+960] = stroke*np.exp(-40*t)*(.1 if i > 5 else 1.)
+        hits = [dict(tick=i*480, lane=1, velocity=96, start=i/2) for i in range(1, 6)]
+        quiet = [dict(tick=i*480, lane=2, velocity=34, start=i/2) for i in (7, 8, 9)]
+        ghost_strokes(hits, quiet, audio)
+        self.assertEqual(len(hits), 5)
+        hits.append(dict(tick=2880, lane=2, velocity=45, start=3.))
+        ghost_strokes(hits, quiet, audio)
+        self.assertEqual(hits[6:], [quiet[0]])
+
     def test_repeated_drum_bleed_preserves_independent_hat_attacks(self):
         for lane in (0, 1):
             high = np.zeros(800)

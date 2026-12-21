@@ -898,7 +898,15 @@ export class TablatureTransport {
       return;
     }
     const bounds = this.bounds();
-    let position = this.currentPosition();
+    let position = this.presentation
+      ? this.visualTick(now())
+      : this.currentPosition();
+    if (this.presentation) {
+      // The mixer may already have dispatched attacks beyond the audible
+      // cursor. Resume from that cursor when rebuilding the cancelled queue.
+      this.consumedTick = position - 1;
+      this.lastClickTick = position - 1 / 960;
+    }
     const repeat =
       this.state.status === "playing" ? this.nextRepeat(bounds) : undefined;
     if (repeat && position >= barStart(this.state.tab, repeat.endBar + 1))

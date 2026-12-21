@@ -1213,6 +1213,34 @@ test("a tempo change near the end preserves the old beat until it leaves the aud
   expect(transport.getSnapshot().status).toBe("idle");
 });
 
+test.each([24, 48])("pause keeps the audible position and resumes pending attacks (range end %i)", async end => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 21, 24].map(tick => ({ string: 0, fret: 2, tick, duration: 3 }))
+  });
+  transport.setRange({ start: 0, end });
+  transport.setPractice({ ...defaultTabPractice(), metronome: true });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 100 });
+  await jest.advanceTimersByTimeAsync(525);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(20.4);
+  transport.pause();
+  expect(transport.getPosition()).toBeCloseTo(20.4);
+  schedule.mockClear();
+  jest.mocked(performanceAudio.metronomeBeat).mockClear();
+  await transport.play();
+  const attacks = schedule.mock.calls.flatMap(call => call[2]).map(note => note.atMs);
+  expect(attacks).toHaveLength(end === 24 ? 1 : 2);
+  expect(attacks[0]).toBeCloseTo(12.5);
+  if (end === 48) expect(attacks[1]).toBeCloseTo(75);
+  await jest.advanceTimersByTimeAsync(76);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(end === 24 ? 0 : 1);
+});
+
 test("rewinding during the last buffered beat cancels the old cursor deadline", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   transport.replaceTab({
