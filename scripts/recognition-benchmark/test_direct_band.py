@@ -638,6 +638,34 @@ class BandTest(unittest.TestCase):
         for n in notes:
             self.assertEqual(n["midi"], TUNING[6 - n["string"]] + n["fret"])
 
+    def test_drum_timing_survives_unisons_tempo_changes_and_trimmed_intro(self):
+        from score_xml import write_drums
+
+        bars = [dict(tick=0, ticks=1920, pickup=False, beats=[1, 1.5, 2, 2.5, 3]),
+                dict(tick=1920, ticks=1920, pickup=False, beats=[3, 4, 5, 6, 7])]
+        grid = dict(bars=bars, meter=[4, 4])
+        hits = [dict(tick=t, lane=k, start=s, velocity=90) for t, k, s in
+                [(0, 0, .99), (480, 1, 1.475), (480, 3, 1.525), (1920, 0, 2.975),
+                 (2400, 4, 4.025)]]
+        for gp6 in (True, False):
+            root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
+            write_drums(root, root[0], grid, hits, gp6)
+            notes = root.findall(".//note[unpitched]")
+            self.assertEqual([n.get("attack") for n in notes], [None, "-24", "24", "-24", "12"])
+            self.assertTrue(all(n.get("attack") == n.get("release") for n in notes))
+            self.assertIsNotNone(notes[2].find("chord"))
+            for bar in root.iter("measure"):
+                self.assertEqual(sum(int(n.findtext("duration")) for n in bar.iter("note")
+                                     if n.find("chord") is None), 1920)
+
+    def test_drum_offsets_follow_exported_tempo_not_unrounded_source(self):
+        from score_xml import drum_offsets
+
+        bars = [dict(tick=0, ticks=1920, beats=[0, .51, 1, 1.5, 2.01]),
+                dict(tick=1920, ticks=1920, beats=[2.01, 2.51, 3.01, 3.51, 4.01])]
+        hits = [dict(tick=1920, start=2.01), dict(tick=2400)]
+        self.assertEqual(drum_offsets(bars, hits, [120, 120]), [10, 0])
+
     def test_percussion_keys_and_empty_guitar(self):
         grid = {"bars": [{"tick": 0, "ticks": 1920, "pickup": False}], "meter": [4, 4]}
         hits = [{"tick": 480, "lane": i, "velocity": 90} for i in (0, 3)]

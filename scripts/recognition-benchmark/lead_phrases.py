@@ -116,6 +116,90 @@ def _strum_dictionary(strength, phase, width):
     return patterns[match].ravel()[start:start+len(strength)]
 
 
+def octave_evidence(stereo, times, keys):
+    """Find independently reinforced even partials at measured guitar attacks.
+
+    A single strong second harmonic is insufficient. Compare upper partials
+    with the smooth envelope of the lower note and test for a fresh attack.
+    """
+    from scipy.fft import rfft
+
+    partial = np.arange(1, 8)
+    hz = 440 * 2 ** ((np.asarray(keys) - 69) / 12)
+    bins = np.rint(hz[:, None] * partial * 4096 / 16000).astype(int)
+    valid = bins < 2046
+    bins = bins.clip(2, 2046)
+    window = np.hanning(1536).astype("f")
+    centers = np.rint(times * 16000).astype(int)
+    padded = np.pad(stereo, ((1600, 1600), (0, 0)))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, 1536, axis=0)
+    result = np.zeros((len(times), len(keys)))
+    for start in range(0, len(times), 64):
+        pos = centers[start:start+64, None] + np.array([0, 1664])
+        z = rfft(frames[pos.clip(0, len(frames)-1)] * window, 4096, axis=-1)
+        power = np.linalg.norm(z, axis=2)
+        levels = maximum_filter1d(power, 5, axis=-1)[:, :, bins] * valid
+        before, after = levels[:, 0], levels[:, 1]
+        peak = power[:, 1].max(1, keepdims=True) + 1e-8
+        # Both fundamentals must stand out from the adjacent semitones.
+        f = after[:, :, 0]
+        high = after[:, :, 1]
+        low_peak = f >= maximum_filter1d(f, 3, axis=1)
+        upper_peak = high >= maximum_filter1d(high, 3, axis=1)
+        odd = after[:, :, ::2]
+        even = after[:, :, 1::2]
+        smooth = np.sqrt(odd[:, :, :-1] * odd[:, :, 1:])
+        excess = np.maximum(0, even - smooth)
+        supported = (excess > .04 * peak[:, :, None]).sum(2) >= 2
+        rising = np.maximum(0, even - before[:, :, 1::2]).sum(2)
+        attack = rising > .12 * even.sum(2)
+        present = low_peak & upper_peak & (f > .12 * peak) & (high > .12 * peak)
+        result[start:start+len(pos)] = (
+            present * supported * attack * np.sqrt(f * high) / peak
+        )
+    return result
+
+
+def octave_streams(stereo, times, pitches, pulse):
+    """Track a repeated pitch pair independently of the backing's movement."""
+    from collections import Counter
+    from playing_position import placements
+
+    if len(times) < 4 or pulse <= 0:
+        return {}
+    keys = np.arange(40, 77)
+    evidence = octave_evidence(stereo, times, keys)
+    result = {}
+    for col, key in enumerate(keys):
+        p = int(key)
+        hits = np.flatnonzero(evidence[:, col])
+        if len(hits) < 4:
+            continue
+        pair = {p, p+12}
+        grips = placements((p, p+12), (40, 45, 50, 55, 59, 64), 0)
+        if not any(abs(s-u) == 2 and abs(f-g) <= 3 for (s, f), (u, g) in grips):
+            continue
+        for i in hits:
+            nearby = hits[abs(times[hits] - times[i]) <= 4 * pulse]
+            if len(nearby) < 4:
+                continue
+            # An octave that follows the same bass and chord throughout is
+            # compatible with a single chord grip. Require a changing bed.
+            roots = Counter()
+            for j in nearby:
+                rest = pitches[j] - pair
+                if len(rest) >= 2 and min(rest) < p:
+                    roots[min(rest)] += 1
+            if len(roots) < 2 or roots.most_common(2)[1][1] < 2:
+                continue
+            if sum(bool(pair & pitches[j]) for j in nearby) * 2 < len(nearby):
+                continue
+            weight = evidence[nearby, col].sum()
+            if weight > result.get(i, (0, None))[0]:
+                result[i] = (weight, p)
+    return {int(i): p for i, (_, p) in result.items()}
+
+
 def joint_score(obs, ctx):
     """Factorial HSMM with a shared Poisson spectrum (Shibata et al., 2019).
 

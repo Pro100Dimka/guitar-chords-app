@@ -1,5 +1,7 @@
 """Uncompressed MusicXML for guitar editors, including Guitar Pro 6."""
 import xml.etree.ElementTree as ET
+from bisect import bisect_right
+from math import isfinite
 
 from notation import chunks, NAMES, VALUES
 from pulse import PPQ
@@ -99,6 +101,7 @@ def write_note(measure, tick, duration, value, voice, event=None, chord=False, d
             tech = tag(marks, "technical")
             tag(tech, "string", event["string"])
             tag(tech, "fret", event["fret"])
+    return note
 
 
 def assign_voices(notes):
@@ -226,7 +229,37 @@ def staff_measure(body, j, bar, grid, sign):
     return measure
 
 
-def write_drums(root, parts, grid, hits, gp6):
+def drum_offsets(bars, hits, tempos=None):
+    """Translate measured seconds onto the actual exported tempo map."""
+    if not bars or "beats" not in bars[0]:
+        return [0] * len(hits)
+    times = [float(bars[0]["beats"][0])]
+    for i, bar in enumerate(bars):
+        # Direct already stores the integer-BPM playback axis. Other score
+        # exports round the tempo separately and can drift from measured beats.
+        if tempos:
+            times.append(times[-1] + 60 * bar["ticks"] / (PPQ * tempos[i]))
+        else:
+            times.append(float(bar["beats"][-1]))
+
+    offsets = []
+    for hit in hits:
+        start = hit.get("start")
+        if start is None or not isfinite(start):
+            offsets.append(0)
+            continue
+        t = min(times[-1], max(times[0], start))
+        i = min(len(bars)-1, bisect_right(times, t)-1)
+        span = times[i+1] - times[i]
+        if span <= 0:
+            offsets.append(0)
+            continue
+        played = bars[i]["tick"] + round((t-times[i]) * bars[i]["ticks"] / span)
+        offsets.append(int(played - hit["tick"]))
+    return offsets
+
+
+def write_drums(root, parts, grid, hits, gp6, *, tempos=None):
     from drum_score import KIT, TOMS
     kit = KIT + TOMS if any(h["lane"] >= len(KIT) for h in hits) else KIT
     name = f"P{len(parts)+1}"
@@ -242,6 +275,7 @@ def write_drums(root, parts, grid, hits, gp6):
         tag(channel, "midi-unpitched", midi if gp6 else midi+1)
         tag(channel, "volume", 100)
     body = tag(root, "part", id=name)
+    offsets = drum_offsets(grid["bars"], hits, tempos)
     index = 0
     for j, bar in enumerate(grid["bars"]):
         measure = staff_measure(body, j, bar, grid, "percussion")
@@ -262,7 +296,12 @@ def write_drums(root, parts, grid, hits, gp6):
             for k in range(first, index):
                 lane = hits[k]["lane"]
                 drum = ids[lane], kit[lane][2], hits[k]["velocity"], kit[lane][0]
-                write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
+                note = write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
+                if offsets[k]:
+                    # Shift both endpoints, preserving the written note and
+                    # its sounding length even for a late, very short stroke.
+                    note.set("attack", str(offsets[k]))
+                    note.set("release", str(offsets[k]))
             cursor = tick+size
         for at, size, value in chunks(cursor, end):
             write_note(measure, at, size, value, 1)
@@ -336,7 +375,7 @@ def musicxml(score, title="FreeTune", *, gp6=True):
                         tag(tag(mark, "direction-type"), "words", "×")
                         tag(mark, "offset", hit["tick"]-bar["tick"]-bar["ticks"])
     if score.get("drums"):
-        write_drums(root, parts, grid, score["drums"], gp6)
+        write_drums(root, parts, grid, score["drums"], gp6, tempos=tempos)
     if score.get("vocals"):
         write_vocals(root, parts, grid, score["vocals"])
     ET.indent(root)
