@@ -233,6 +233,10 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--joint-guitars", action="store_true",
                         help="Experimental joint rhythm, lead and bass inference (requires --vocals)")
+    parser.add_argument("--joint-double-stops", action="store_true",
+                        help="Test two-note lead states with --joint-guitars")
+    parser.add_argument("--verify-solo", action="store_true",
+                        help="Check lead assignments against CREPE on the separated lead")
     parser.add_argument(
         "--vocals", action="store_true", help="Include vocal guitar, bass and drums"
     )
@@ -250,6 +254,10 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         help="Research only: compare simultaneous notes using local lead RoFormer weights",
     )
     args = parser.parse_args(argv)
+    if args.verify_solo and not (args.joint_double_stops and args.lead_mask):
+        parser.error("--verify-solo requires --joint-double-stops and --lead-mask")
+    if args.joint_double_stops and not args.joint_guitars:
+        parser.error("--joint-double-stops requires --joint-guitars")
     if args.joint_guitars and not args.vocals:
         parser.error("--joint-guitars requires --vocals")
     if args.song is None:
@@ -343,6 +351,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
             obs["bass_task"] = bass_task
             if args.joint_guitars:
                 obs["joint_bass"] = bass
+                obs["joint_double_stops"] = args.joint_double_stops
+                obs["verify_solo"] = args.verify_solo
         del model
         if primary is not None:
             obs["primary_task"] = primary

@@ -115,7 +115,8 @@ def rhythm_counts(reference, notes, tolerance=.025):
                 result.append(t)
         return result
 
-    expected = strokes(t for t, label in reference if label in LABELS)
+    # Even percussion outside the playable kit contributes to the rhythm.
+    expected = strokes(t for t, _ in reference)
     played = strokes(t for t, _ in notes)
     i = matched = 0
     for t in expected:

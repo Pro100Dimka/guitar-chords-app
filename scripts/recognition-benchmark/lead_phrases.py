@@ -293,7 +293,8 @@ def joint_score(obs, ctx):
     independent = posterior * outside * (keys >= 55)
     independent *= (backing.sum(1, keepdims=True) > 1)
     melody = np.maximum(posterior * ratio, independent * .7)
-    doubles = _polyphonic_states(obs, grid, step, keys, ratio, posterior)
+    test_pairs = obs.get("joint_double_stops", False)
+    doubles = _polyphonic_states(obs, grid, step, keys, ratio, posterior) if test_pairs else {}
     if doubles:
         upper = np.array([b for a, b in doubles])
         lower = np.array([a for a, b in doubles])
@@ -386,6 +387,7 @@ def joint_score(obs, ctx):
                 paired[t] = pair
     return {
         "pairs": paired,
+        "double_stops": test_pairs,
         "time": grid, "chord": paths[0], "lead": np.r_[pitches[1], -1][paths[1]],
         "bass": np.r_[low, -1][paths[2]], "pattern": pattern, "ratio": ratio,
         "confidence": history[1][np.arange(len(grid)), paths[1]] / 4,
@@ -461,6 +463,49 @@ def project_pairs(rows, route, pairs, attack_times, extra):
         route[i] = (other, list(pair))
         assigned[round(start*100)/100] = pair
     return assigned
+
+
+def verify_solo(rows, route, wave, extra):
+    """Route measured attacks only. A dominant F0 cannot veto a double stop."""
+    from playing_position import placements
+    from solo_contour import track
+
+    if not rows or not np.any(wave[:, 1]):
+        return {}
+    pitch, confidence, energy = track(np.ascontiguousarray(wave[:, 1], dtype="f"))
+    tuning = (min(40, min(min(keys) for _, keys, _ in rows)), 45, 50, 55, 59, 64)
+    accepted = {}
+    for i, (t, keys, _) in enumerate(rows):
+        low, high = route[i]
+        if len(high) > 1 or len(keys) < 2 or set(low + high) != set(keys):
+            continue
+        if any(abs(n[0]-t) < .06 for n in extra):
+            continue
+        start = round(t * 50)
+        stop = min(start + 6, len(pitch))
+        if i + 1 < len(rows):
+            stop = min(stop, round(rows[i+1][0] * 50))
+        window = slice(start+1, stop)
+        if stop-start < 4:
+            continue
+        p = int(round(float(np.median(pitch[window]))))
+        if p not in low or p < 40:
+            continue
+        reliable = (abs(pitch[window] - p) < .5) & (confidence[window] > .5)
+        if reliable.sum() < 3:
+            continue
+        previous = energy[max(0, start-3):start]
+        if previous.size and energy[window].max() <= 1.2 * np.median(previous):
+            continue
+        block = wave[start*320:stop*320]
+        if np.linalg.norm(block[:, 1]) < .25 * np.linalg.norm(block[:, 0]):
+            continue
+        other = tuple(sorted(set(keys) - {p}))
+        if not placements(other, tuning, 0) or not placements((p,), tuning, 0):
+            continue
+        route[i] = (list(other), [p])
+        accepted[t] = (p,)
+    return accepted
 
 
 def joint_hands(rows, score, fallback):

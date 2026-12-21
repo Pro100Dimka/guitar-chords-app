@@ -557,7 +557,7 @@ def separate(rows, pulse, *, strength=None, joint=None):
                 if solo in keys and solo >= 36:
                     confidence = joint["confidence"][j] * joint["ratio"][j, solo-36]
                     cost += confidence * (-1.5 if solo in high else 1)
-                if chord < 24 and joint["pattern"][j] and solo in keys:
+                if chord < 24 and joint["pattern"][j] and (not joint.get("double_stops") or solo in keys):
                     cost += .35 * sum(CHORDS[chord, q % 12] for q in high if q != solo)
                     cost += .35 * sum(not CHORDS[chord, q % 12] for q in low)
             if not possible(low) or not possible(high):
@@ -822,6 +822,10 @@ def shared_parts(obs, ctx):
 
         route = joint_hands(rows, joint, route)
         obs["joint_pairs"] = project_pairs(rows, route, joint["pairs"], attack_times, extra)
+        if obs.get("verify_solo") and "role_wave" in obs:
+            from lead_phrases import verify_solo
+
+            obs["joint_pairs"].update(verify_solo(rows, route, obs["role_wave"], extra))
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)

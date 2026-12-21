@@ -10,6 +10,9 @@ from lead_phrases import (
     joint_attacks,
     joint_hands,
     joint_score,
+    octave_evidence,
+    octave_streams,
+    project_pairs,
     ridges,
 )
 
@@ -23,6 +26,40 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_octave_needs_reattack_and_multiple_partials(self):
+        t = np.arange(16000) / 16000
+        def evidence(partials):
+            x = sum(np.sin(2 * np.pi * 440 * n * t) for n in partials) * (t >= .2)
+            return octave_evidence(np.column_stack((x, x)), np.array([.2, .6]),
+                                   np.arange(68, 71))[:, 1]
+
+        np.testing.assert_array_equal(evidence([1, 2]), [0, 0])
+        hit, sustain = evidence([1, 2, 4, 6])
+        self.assertGreater(hit, 0)
+        self.assertEqual(sustain, 0)
+
+    def test_octave_requires_independent_backing(self):
+        times = np.arange(6) * .2
+        evidence = np.zeros((6, 37))
+        evidence[:, 17] = 1
+        with patch("lead_phrases.octave_evidence", return_value=evidence):
+            static = [{42, 49, 57}] * 6
+            self.assertFalse(octave_streams(None, times, static, .5))
+            changing = static[:3] + [{45, 52, 57}] * 3
+            self.assertEqual(octave_streams(None, times, changing, .5), dict.fromkeys(range(6), 57))
+
+    def test_projection_preserves_other_hand_and_respects_conflicts(self):
+        keys = [43, 50, 57]
+        rows = [(1., keys, dict.fromkeys(keys, (.8, 0.)))]
+        route = [(keys, [])]
+        attacks = {1.: {}}
+        pair = {1.01: (57, 69)}
+        self.assertFalse(project_pairs(rows, route, pair, attacks, [(1.02, 1.2, 65)]))
+        self.assertEqual(route, [(keys, [])])
+        self.assertEqual(project_pairs(rows, route, pair, attacks, []), pair)
+        self.assertEqual(route, [([43, 50], [57, 69])])
+        self.assertEqual(attacks[1.], {57: 101, 69: 101})
+
     def test_segment_path_matches_brute_force(self):
         from itertools import product
 
@@ -48,6 +85,10 @@ class TestLeadPhrases(unittest.TestCase):
                "joint_bass": np.zeros(132300, dtype="f")}
         first = joint_score(obs, ctx)
         second = joint_score(obs, ctx)
+        experimental = joint_score(dict(obs, joint_double_stops=True), ctx)
+        self.assertTrue(experimental["double_stops"])
+        self.assertFalse(experimental["pairs"])
+        self.assertFalse(first["double_stops"])
         for k in first:
             np.testing.assert_array_equal(first[k], second[k])
         for key in ("lead", "bass"):

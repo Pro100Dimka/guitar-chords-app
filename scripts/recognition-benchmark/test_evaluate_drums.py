@@ -5,12 +5,21 @@ from evaluate_drums import GROUPS, evaluate, report, rhythm_counts
 
 class DrumEvaluationTest(unittest.TestCase):
     def test_rhythm_collapses_unisons_but_does_not_chain_a_roll(self):
-        truth = [(0., 36), (.02, 42), (.04, 38), (.8, "TMB")]
+        truth = [(0., 36), (.02, 42), (.04, 38)]
         notes = [(.07, "ride"), (.01, "snare"), (.01, "kick")]
         self.assertEqual(report(rhythm_counts(truth, notes), ["rhythm"]),
                          "hit=1 miss=1 extra=1 F1=50.00")
         self.assertEqual(report(rhythm_counts(truth, notes, .05), ["rhythm"]),
                          "hit=2 miss=0 extra=0 F1=100.00")
+
+    def test_unsupported_percussion_counts_for_timing_only(self):
+        truth = [(0., "TMB"), (.2, "SST")]
+        notes = [(0., "closed")]
+        self.assertEqual(report(rhythm_counts(truth, notes), ["rhythm"]),
+                         "hit=1 miss=1 extra=0 F1=66.67")
+        strict, _ = evaluate(truth, notes)
+        self.assertEqual(report(strict, [*GROUPS, "unsupported"]),
+                         "hit=0 miss=2 extra=1 F1=0.00")
 
     def test_rhythm_never_credits_two_strokes_to_a_single_note(self):
         counts = rhythm_counts([(1., "SD"), (1.04, "CHH")], [(1.02, "open")])
