@@ -101,6 +101,52 @@ def spatial_strokes(hits, attacks, grid):
     durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
 
 
+def cymbal_resonances(hits, audio):
+    """Identify a surface by repeated spectral peaks after stick contact."""
+    rate = 16000
+    rows = [h for h in hits if h["lane"] >= 3 and .1 <= h["start"] <= len(audio)/rate-.18]
+    if len(rows) < 12:
+        return
+    times = np.array([h["start"] for h in rows])
+    drums = np.r_[-np.inf, sorted(h["start"] for h in hits if h["lane"] < 3), np.inf]
+    ix = drums.searchsorted(times)
+    # Learn only from exposed cymbals, never from a loud snare or kick.
+    refs = np.flatnonzero(np.minimum(drums[ix]-times, times-drums[ix-1]) > .04)
+    if len(refs) < 5:
+        return
+    # Bound the cost on long songs. Keep the entire song represented.
+    refs = refs[::max(1, (len(refs)+511)//512)]
+    window = np.hanning(640).astype("f")
+    smooth = np.ones(15, dtype="f")/15
+    vectors = np.zeros((len(times), 230), dtype="f")
+    for j, at in enumerate(times):
+        i = round(at*rate)
+        frames = np.lib.stride_tricks.sliding_window_view(audio[i-1600:i+2880], 640)[::320]
+        # Ignore the initial click and subtract the previous cymbal wash.
+        spectrum = abs(np.fft.rfft(frames*window, axis=1))[:, 80:310]
+        rise = np.maximum(0, spectrum[6:10].mean(0)-spectrum[:4].mean(0))
+        peaks = np.maximum(0, rise-np.convolve(rise, smooth, "same"))
+        vectors[j] = peaks/max(1e-6, np.linalg.norm(peaks))
+
+    labels = np.array([h["lane"] for h in rows])
+    examples = vectors[refs]
+    occupied = {(h["tick"], h["lane"]) for h in hits}
+    for i, h in enumerate(rows):
+        if h["lane"] == 5:
+            continue
+        similarity = examples @ vectors[i]
+        similarity[abs(times[refs]-times[i]) < .05] = 0
+        best = np.argpartition(-similarity, 3)[:3]
+        if similarity[best].min() < .55:
+            continue
+        votes = labels[refs[best]]
+        lane = int(votes[0])
+        if lane == 5 or not np.all(votes == lane) or (h["tick"], lane) in occupied:
+            continue
+        occupied.add((h["tick"], lane))
+        h["lane"] = lane
+
+
 def faint_cymbals(hits, energy, grid):
     """Match isolated weak transients to the current kit's bright attacks."""
     metal = sorted((h["start"], h["lane"]) for h in hits if h["lane"] >= 3)
@@ -377,6 +423,7 @@ def arrange_band(
             crash_accents(hits, spatial[1])
             snare_decay(hits, spatial[1])
             faint_cymbals(hits, spatial[1], grid)
+            cymbal_resonances(hits, audio)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
