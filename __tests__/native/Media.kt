@@ -24,7 +24,8 @@ class AudioTimestamp {
 }
 
 class AudioTrack {
-    fun getTimestamp(timestamp: AudioTimestamp) = false
+    var timestampSource: ((AudioTimestamp) -> Boolean)? = null
+    fun getTimestamp(timestamp: AudioTimestamp) = timestampSource?.invoke(timestamp) ?: false
     companion object {
         const val MODE_STREAM = 1
         const val PERFORMANCE_MODE_LOW_LATENCY = 1

@@ -1232,6 +1232,33 @@ test.each([0, 47, 125])("the cursor reaches the range end with the last audible 
   expect(schedule.mock.calls.flatMap(call => call[2]).map(event => event.endMs)).toEqual([62.5, 500]);
 });
 
+test("an output underrun moves the finish deadline without cancelling the last queued note", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 21].map(tick => ({ string: 0, fret: 2, tick, duration: 3 }))
+  });
+  transport.setRange({ start: 0, end: 24 });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  const report = jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0];
+  report({ session, delayMs: 50 });
+  await jest.advanceTimersByTimeAsync(200);
+  const before = transport.getPlaybackPosition();
+  report({ session, delayMs: 400 });
+  expect(transport.getPlaybackPosition()).toBe(before);
+  await jest.advanceTimersByTimeAsync(350);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(performanceAudio.cancelScoreNotes).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(349);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(23.952);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getSnapshot().status).toBe("idle");
+  expect(schedule.mock.calls.flatMap(call => call[2].map(note => note.endMs))).toEqual([62.5, 500]);
+});
+
 test("a tempo change near the end preserves the old beat until it leaves the audio buffer", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   transport.replaceTab({

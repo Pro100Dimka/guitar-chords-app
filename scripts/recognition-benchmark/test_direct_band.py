@@ -129,6 +129,31 @@ class BandTest(unittest.TestCase):
         self.assertEqual([h["tick"] for h in hits if h["lane"] == 5], [0])
         self.assertEqual(hits[-1]["lane"], 4)
 
+    def test_crash_without_kick_requires_continuous_wash_and_one_lane(self):
+        from direct_band import sustained_crashes
+        energy = np.full((400, 7), .01)
+        energy[50:117] = 1
+        energy[150:183] = 1
+        energy[250:319, :2] = 1
+        hits = [dict(start=t, tick=int(t*100), lane=k)
+                for t, k in ((.5, 6), (.5, 3), (1.5, 4), (2.5, 6), (3.8, 3))]
+        sustained_crashes(hits, energy)
+        self.assertEqual([h["lane"] for h in hits], [5, 3, 4, 6, 3])
+
+    def test_snare_ringing_keeps_independent_and_stronger_hat_contacts(self):
+        from direct_band import reject_wire_ringing
+        energy = np.zeros((1000, 7))
+        hits = []
+        for i in range(1, 10):
+            energy[i*100:i*100+5, :2] = 1.
+            energy[i*100+5:i*100+16] = .5 if i == 7 else .1
+            hits.append(dict(tick=i, start=i, lane=1))
+            if i >= 6:
+                hits.append(dict(tick=i, start=i+(.06 if i == 8 else 0), lane=4))
+        reject_wire_ringing(hits, energy)
+        self.assertEqual([h["tick"] for h in hits if h["lane"] == 4], [7, 8])
+        self.assertEqual(sum(h["lane"] == 1 for h in hits), 9)
+
     def test_cymbal_pan_is_mirror_invariant_and_ignores_mono(self):
         mono = np.zeros(44100 * 2, dtype="f")
         mono.reshape(-1, 4410)[:, :441] = np.random.default_rng(1).normal(size=441)

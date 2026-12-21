@@ -391,6 +391,67 @@ def crash_accents(hits, energy):
     hits.sort(key=lambda h: (h["tick"], h["lane"]))
 
 
+def sustained_crashes(hits, energy):
+    """Check for a delayed broadband bloom, including strikes without a kick."""
+    occupied = {h["tick"] for h in hits if h["lane"] == 5}
+    items = [h for h in hits if h["lane"] in (3, 4, 6) and h["tick"] not in occupied
+             and .1 <= h["start"] <= (len(energy)-60)/100]
+    if not items:
+        return
+    bands = energy/(np.percentile(energy, 95, axis=0)+1e-7)
+    for start in range(0, len(items), 256):
+        block = items[start:start+256]
+        indices = np.rint([h["start"]*100 for h in block]).astype(int)
+
+        def span(a, b):
+            return bands[indices[:, None]+np.arange(a, b)]
+
+        base = span(-9, -2).mean(1)
+        peak = span(-1, 5).max(1)
+        body = span(6, 13).mean(1)
+        # Check that the wash continues through the valleys between later
+        # attacks. A short hat opening can ring for the first 200 ms too.
+        tail = span(20, 32).min(1)
+        late = np.percentile(span(30, 60), 10, axis=1)
+        ringing = ((np.median(body, axis=1) > .3)
+                   & (np.median(body/(peak+.01), axis=1) > .65)
+                   & (np.median(body/(base+.01), axis=1) > 2)
+                   & (np.median(tail/(body+.01), axis=1) > .45)
+                   & (np.median(late/(body+.01), axis=1) > .35))
+        for j in np.flatnonzero(ringing):
+            hit = block[j]
+            if hit["tick"] not in occupied:
+                hit["lane"] = 5
+                occupied.add(hit["tick"])
+
+
+def reject_wire_ringing(hits, energy):
+    """Compare suspected open hats with snare decays without an open hat."""
+    hats = [h for h in hits if h["lane"] == 4]
+    if len(hats) < 3:
+        return
+    snares = [h for h in hits if h["lane"] in (1, 2) and .05 < h["start"] < len(energy)/100-.18]
+    if len(snares) < 8:
+        return
+    ticks = {h["tick"] for h in hats}
+    bare = np.array([h["tick"] not in ticks for h in snares])
+    if bare.sum() < 4 or (~bare).sum() < .75*len(hats):
+        return
+    indices = np.rint([h["start"]*100 for h in snares]).astype(int)
+    contact = energy[indices[:, None]+np.arange(-2, 5)].max(1)
+    level = np.linalg.norm(contact[:, :2], axis=1)
+    tail = energy[indices[:, None]+np.arange(5, 16)].mean(1)
+    ratio = np.linalg.norm(tail[:, 3:], axis=1)/(level+1e-7)
+    shape = tail/(np.linalg.norm(tail, axis=1)[:, None]+1e-7)
+    center = np.median(shape[bare], axis=0)
+    ring = np.median(ratio[bare])
+    similarity = shape @ center/(np.linalg.norm(center)+1e-7)
+    bleed = {h["tick"]: h["start"] for h, r, s in zip(snares, ratio, similarity)
+             if r < 2*ring and s > .9}
+    hits[:] = [h for h in hits if h["lane"] != 4 or h["tick"] not in bleed
+               or abs(h["start"]-bleed[h["tick"]]) > .04]
+
+
 def percussion(raw, *, include_decay=False):
     spatial = []
     if raw.ndim == 2:
@@ -528,6 +589,13 @@ def arrange_band(
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
     refine_slow_strokes(hits, grid)
+    if len(spatial) > 1 and hits:
+        sustained_crashes(hits, spatial[1])
+        size = len(hits)
+        reject_wire_ringing(hits, spatial[1])
+        if len(hits) != size:
+            last = grid["bars"][-1]
+            durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 

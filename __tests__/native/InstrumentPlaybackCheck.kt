@@ -799,6 +799,51 @@ private fun checkGuitarMixer() {
         mix.cancel(2.0)
         check(mix.presentationDelay(2.0, 960L, timestamp) == null)
     }
+    // A stalled output must report the new presentation time before the
+    // transport cancels the remaining notes at the old end of the score.
+    run {
+        val delays = java.util.concurrent.LinkedBlockingQueue<Double>()
+        val player = com.freetune.GuitarMixer(48000, 240) { id, delay ->
+            check(id == 1.0)
+            delays.add(delay)
+        }
+        player.prepare(wave())
+        val output = android.media.AudioTrack.instances.last()
+        try {
+            val start = System.nanoTime()
+            var frame = 240L
+            var stall = 0L
+            output.timestampSource = {
+                it.framePosition = frame
+                it.nanoTime = start + frame * 1_000_000_000L / 48000 + 100_000_000L + stall
+                true
+            }
+            player.scheduleScoreNotes(1.0, 0.0, listOf(com.freetune.GuitarScoreNote(0, 900.0, 1000.0, wave())))
+            fun nextBlock() {
+                check(output.chunks.poll(2, java.util.concurrent.TimeUnit.SECONDS) != null)
+            }
+            nextBlock()
+            output.permits.release(2)
+            nextBlock()
+            nextBlock()
+            val first = delays.poll() ?: error("Missing initial presentation")
+            output.underrunCount++
+            output.permits.release()
+            nextBlock()
+            check(delays.isEmpty()) { "Reused a timestamp from before the underrun" }
+            stall = 350_000_000L
+            frame = 960L
+            output.permits.release(2)
+            nextBlock()
+            nextBlock()
+            val revised = delays.poll() ?: error("Score delay not refreshed after underrun")
+            check(kotlin.math.abs(revised - first - 350.0) < 0.001)
+            check(delays.isEmpty())
+        } finally {
+            player.close()
+            check(output.released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
+    }
     // Retain all twelve lookahead notes without reserving twelve hardware slots.
     val mixer = com.freetune.GuitarMixer(48000, 256)
     val voices = (0 until 12).map { mixer.prepare(wave()) }

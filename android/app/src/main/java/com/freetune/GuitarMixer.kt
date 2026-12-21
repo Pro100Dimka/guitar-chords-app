@@ -46,6 +46,10 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     @Volatile var pendingPresentation = 0.0
         private set
 
+    fun refreshPresentation() = synchronized(lock) {
+        if (anchored && session > canceledThrough) pendingPresentation = session
+    }
+
     fun presentationDelay(id: Double, written: Long, stamp: AudioTimestamp): Double? = synchronized(lock) {
         if (!anchored || session != id || id <= canceledThrough || stamp.framePosition !in 1..written)
             return@synchronized null
@@ -384,6 +388,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                     resizeBuffer(output)
                     var silentFrames = 0
                     var writtenFrames = 0L
+                    var timestampAfter = 0L
                     var underruns = output.underrunCount
                     while (!closed) {
                         mix.render(buffer)
@@ -401,6 +406,8 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                                 resizeBuffer(output)
                                 underruns = output.underrunCount
                                 writtenFrames = 0L
+                                timestampAfter = 0L
+                                mix.refreshPresentation()
                                 steadyFrames = 0
                                 reduced = false
                                 recovered = true
@@ -411,17 +418,16 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                             }
                         }
                         if (closed) break
-                        val session = mix.pendingPresentation
-                        if (session > 0 && onPresentation != null && writtenFrames >= bufferFrames &&
-                            output.getTimestamp(timestamp)) {
-                            mix.presentationDelay(session, writtenFrames, timestamp)?.let { onPresentation(session, it) }
-                        }
                         // AudioTrack may restore itself after a route change without
                         // returning ERROR_DEAD_OBJECT, resetting its effective size.
                         if (output.bufferSizeInFrames != bufferFrames) resizeBuffer(output)
                         val currentUnderruns = output.underrunCount
                         val sounding = mix.sounding()
                         if (currentUnderruns > underruns) {
+                            // Playback stopped advancing while the score clock kept running.
+                            // Wait for a frame from the refilled output, not a stale timestamp.
+                            timestampAfter = writtenFrames
+                            mix.refreshPresentation()
                             if (reduced && steadyFrames < steadyWindow)
                                 recoveryWindow = minOf(rate * 60, recoveryWindow * 2)
                             reduced = false
@@ -430,6 +436,11 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                             underruns = currentUnderruns
                         } else if (sounding && steadyFrames < recoveryWindow) {
                             steadyFrames += burst
+                        }
+                        val session = mix.pendingPresentation
+                        if (session > 0 && onPresentation != null && writtenFrames >= bufferFrames &&
+                            output.getTimestamp(timestamp) && timestamp.framePosition > timestampAfter) {
+                            mix.presentationDelay(session, writtenFrames, timestamp)?.let { onPresentation(session, it) }
                         }
                         silentFrames = if (sounding) 0 else silentFrames + burst
                         // Drain the last audible block before parking the worker.

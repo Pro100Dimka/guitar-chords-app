@@ -103,12 +103,26 @@ def phrase_roles(parts, wave, pulse, protected=()):
             returned.add(i)
     joined.update(returned)
     anchors = [i for i in anchors if i not in returned]
-    # Count only lead attacks audibly separate in time from a strum.
-    # A staggered brush can occupy two neighbouring rows.
-    independent = [
-        times[i] for i in anchors
-        if not any(rows[j][0] for j in around(times[i], .065))
-    ]
+    # Two guitars may attack on exactly the same beat. A moving voice
+    # above a recurring grip is also an anchor if it has its own decay
+    # or a distinct harmonic balance in the separated audio.
+    independent = []
+    for i in anchors:
+        t = times[i]
+        low, high = rows[i]
+        if not any(rows[j][0] for j in around(t, .065)):
+            independent.append(t)
+            continue
+        if len(low) < 2 or len(high) != 1:
+            continue
+        _, end, p, _ = high[0]
+        base = {n[2] for n in low}
+        if not any(len(base & shapes[j]) >= 2 and p not in shapes[j]
+                   for j in around(t, 3 * pulse)):
+            continue
+        if (all(abs(n[1] - end) > .08 for n in low)
+                or evidence(i)[p] > max(evidence(i)[q] for q in base) + .2):
+            independent.append(t)
 
     def separate_voice(t):
         return bisect_right(independent, t + 4 * pulse) - bisect_left(
@@ -220,6 +234,69 @@ def phrase_roles(parts, wave, pulse, protected=()):
             continue
         if p >= min(min(shapes[j]) for j in chords) + 5:
             moved[i] = low[0]
+    # Trace simultaneous attacks as a sequence, including the entry
+    # and tail where there is no lead anchor on one side. Use only
+    # original notes. A transfer cannot vote for a second transfer.
+    line = {}
+    for i, (low, high) in enumerate(rows):
+        if i in joined:
+            continue
+        if high:
+            if len(high) == 1:
+                line[i] = high[0]
+            continue
+        if len(low) < 2:
+            continue
+        t = times[i]
+        near = around(t, 3 * pulse)
+        votes = evidence(i)
+        candidates = []
+        for n in low:
+            _, end, p, _ = n
+            rest = [q for q in low if q is not n]
+            base = shapes[i] - {p}
+            if not base or p <= min(base) or end - t < .07:
+                continue
+            contrast = votes[p] - max(votes[q] for q in base)
+            if contrast < .2 and (len(base) < 2 or any(
+                    abs(q[1] - end) < .08 for q in rest)):
+                continue
+            if contrast < .2 and sum(base <= shapes[j] and p not in shapes[j]
+                                     for j in near) < 2:
+                continue
+            if playable(rest):
+                candidates.append(n)
+        if len(candidates) == 1:
+            line[i] = candidates[0]
+
+    path = sorted(line)
+    for k, i in enumerate(path):
+        if rows[i][1] or i in moved:
+            continue
+        t, end, p, _ = line[i]
+        neighbours = []
+        for step in (-1, 1):
+            last = i
+            for distance in (1, 2):
+                pos = k + step * distance
+                if not 0 <= pos < len(path):
+                    break
+                j = path[pos]
+                if not .065 <= abs(times[last] - times[j]) <= 1.5 * pulse:
+                    break
+                if abs(line[last][2] - line[j][2]) > 5:
+                    break
+                neighbours.append(j)
+                last = j
+        if len(neighbours) < 2 or all(line[j][2] == p for j in neighbours):
+            continue
+        if not any(rows[j][1] for j in neighbours) and not all(
+                evidence(j)[line[j][2]] > .5 for j in [i, *neighbours]):
+            continue
+        if any(n[1] > t + .06 and n[0] < end - .06
+               for j in around(t, 4 * pulse) for n in rows[j][1]):
+            continue
+        moved[i] = line[i]
     if not joined and not moved:
         return parts
     out = [[], []]
