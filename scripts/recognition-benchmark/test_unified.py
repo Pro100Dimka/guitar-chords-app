@@ -65,7 +65,7 @@ class UnifiedTest(unittest.TestCase):
 
         from direct_cli import split_guitar
 
-        layers = np.arange(60, dtype="f").reshape(3, 10, 2)
+        layers = np.arange(80, dtype="f").reshape(4, 10, 2)
         fragments = [(1, layers[0, 1:4]), (6, layers[0, 6:8])]
 
         def predict(mix, network, labels, *, gaps):
@@ -81,10 +81,11 @@ class UnifiedTest(unittest.TestCase):
             write_bus("--band-gaps", Path("mix"), buf)
         result = []
         with patch("direct_cli.subprocess.check_output", return_value=buf.getvalue()):
-            guitar, voice, drums = split_guitar(Path("mix"), band=True, gaps=result)
+            guitar, voice, drums, bass = split_guitar(Path("mix"), band=True, gaps=result)
         np.testing.assert_array_equal(guitar, layers[0])
         np.testing.assert_array_equal(voice, layers[1].mean(1))
         np.testing.assert_array_equal(drums, layers[2].mean(1))
+        np.testing.assert_array_equal(bass, layers[3].mean(1))
         for (a, x), (b, y) in zip(fragments, result, strict=True):
             self.assertEqual(a, b)
             np.testing.assert_array_equal(x, y)
@@ -144,7 +145,7 @@ class UnifiedTest(unittest.TestCase):
     def test_band_bus_order_and_channel_count(self):
         from io import BytesIO
 
-        layers = np.arange(24, dtype="f").reshape(3, 4, 2)
+        layers = np.arange(32, dtype="f").reshape(4, 4, 2)
         buf = BytesIO()
         with (
             patch("separate.decode"),
@@ -152,7 +153,7 @@ class UnifiedTest(unittest.TestCase):
             patch("direct_cli.stems", return_value=layers) as run,
         ):
             write_bus("--band", Path("mix"), buf)
-        self.assertEqual(run.call_args.args[2], ["Гитары", "Вокал", "Ударные"])
+        self.assertEqual(run.call_args.args[2], ["Гитары", "Вокал", "Ударные", "Бас"])
         np.testing.assert_equal(
             np.frombuffer(buf.getvalue(), "<f4"),
             np.r_[layers[0].ravel(), layers[1:].mean(2).ravel()],

@@ -4227,6 +4227,44 @@ test("adding a second guitar keeps the first part and edits the new part indepen
   ).toBe(true);
 });
 
+test.each([undefined, "bass", "drums"] as const)(
+  "interruption cancels a pending editor audition for %s",
+  async instrument => {
+    const hook = jest.spyOn(audition, "useTablaturePreview").mockImplementation(
+      jest.requireActual<typeof audition>("../src/screens/play/use-tablature-preview").useTablaturePreview
+    );
+    const listen = jest.spyOn(performanceAudio, "listen");
+    const support = performanceAudio.preparedFingeringSupported;
+    try {
+      performanceAudio.preparedFingeringSupported = true;
+      await editable(normalizeTablature({ ...emptyTablature(), instrument })!);
+      const staff = screen!.root.findByType(TablatureBar);
+      await act(async () => staff.props.onCell({ string: 0, tick: 0 }));
+      let ready!: (value: boolean) => void;
+      const probe = jest.mocked(performanceAudio.prepareFingering);
+      probe.mockClear().mockReturnValueOnce(new Promise(resolve => { ready = resolve; }));
+      jest.mocked(performanceAudio.guitarString).mockClear();
+      const key = instrument === "drums" ? "TabDrumKick" : "TabFret: 7";
+      await press(screen!, key);
+      expect(probe).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        listen.mock.lastCall![0]({ state: "playbackInterrupted" });
+        ready(true);
+      });
+      expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+      const updated = screen!.root.findByType(TablatureBar);
+      probe.mockResolvedValueOnce(true);
+      await act(async () => updated.props.onNote(updated.props.tab.notes[0]));
+      expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+      expect(performanceAudio.guitarString).toHaveBeenCalledWith(probe.mock.calls[0][0], 0);
+    } finally {
+      listen.mockRestore();
+      hook.mockRestore();
+      performanceAudio.preparedFingeringSupported = support;
+    }
+  }
+);
+
 test("a new bass part uses four strings without changing the original guitar", async () => {
   const first = { string: 5, fret: 4, tick: 0, duration: 24 };
   const { updates } = await editable({ ...emptyTablature(), notes: [first] });

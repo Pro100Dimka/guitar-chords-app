@@ -6,7 +6,15 @@ import {
   warmGuitar
 } from "../../components/guitar-audio";
 import { performanceAudio } from "../../components/performance-audio";
-import { TAB_TUNING, TabNote } from "../../components/tablature";
+import {
+  BASS_TUNING,
+  TAB_TUNING,
+  TabNote,
+  Tablature
+} from "../../components/tablature";
+import { bassNoteKey, prepareBassNote } from "../../components/bass-audio";
+import { drumLane, drumScoreKey } from "../../components/tablature-drums";
+import { prepareScoreDrum } from "../../components/yamaha-groove";
 
 type Voice = { note: TabNote; key: string };
 type Preparation = {
@@ -29,14 +37,16 @@ const matchesVoices = (
 export function useTablaturePreview(
   enabled: boolean,
   tempo = 80,
-  tuning: readonly number[] = TAB_TUNING
+  pitches?: readonly number[],
+  instrument?: Tablature["instrument"]
 ) {
-  // Normalizing an edit copies the six pitches of an imported score.
+  const tuning = pitches ?? (instrument === "bass" ? BASS_TUNING : TAB_TUNING);
+  // Normalizing an edit copies the pitches of an imported score.
   // Only a different sounding tuning should cancel that edit's audition.
   const tuningKey = tuning.join(",");
   const context = useMemo(
-    () => ({ enabled, tempo, tuningKey }),
-    [enabled, tempo, tuningKey]
+    () => ({ enabled, tempo, tuningKey, instrument }),
+    [enabled, tempo, tuningKey, instrument]
   );
   const liveContext = useRef<typeof context | null>(null);
   const foreground = useRef(
@@ -103,14 +113,22 @@ export function useTablaturePreview(
           ({ string, fret }) =>
             Number.isInteger(string) &&
             string >= 0 &&
-            string < TAB_TUNING.length &&
+            string < tuning.length &&
             Number.isInteger(fret) &&
             fret >= 0 &&
             fret <= 24
         )
-        .map((note) => ({ note, key: guitarNoteKey(note, tempo, tuning) }));
+        .map((note) => ({
+          note,
+          key:
+            instrument === "drums"
+              ? drumScoreKey(drumLane(note.string, note.fret))
+              : instrument === "bass"
+                ? bassNoteKey(note, note.string, tuning[note.string])
+                : guitarNoteKey(note, tempo, tuning)
+        }));
     },
-    [context, enabled, tempo, tuning]
+    [context, enabled, tempo, tuning, instrument]
   );
   const prepare = useCallback(
     (voices: Voice[]): Preparation => {
@@ -121,6 +139,19 @@ export function useTablaturePreview(
         ready: false,
         result: Promise.all(
           voices.map(async ({ note, key }) => {
+            if (instrument === "drums")
+              return prepareScoreDrum(
+                drumLane(note.string, note.fret),
+                controller.signal
+              );
+            if (instrument === "bass")
+              return prepareBassNote(
+                note,
+                note.string,
+                tuning[note.string],
+                100,
+                controller.signal
+              );
             if (
               performanceAudio.preparedFingeringSupported &&
               (await performanceAudio.prepareFingering(key, ""))
@@ -146,7 +177,7 @@ export function useTablaturePreview(
       };
       return work;
     },
-    [tempo, tuning]
+    [tempo, tuning, instrument]
   );
 
   const primePreview = useCallback(
@@ -201,10 +232,13 @@ export function useTablaturePreview(
         )
           return;
         try {
-          soundingStrings.current.forEach((string) =>
-            performanceAudio.stopGuitarString(string)
-          );
-          soundingStrings.current = voices.map(({ note }) => note.string);
+          // Drum and bass samples ring across successive edits on other lanes.
+          if (!instrument) {
+            soundingStrings.current.forEach((string) =>
+              performanceAudio.stopGuitarString(string)
+            );
+            soundingStrings.current = voices.map(({ note }) => note.string);
+          }
           voices.forEach(({ note, key }) =>
             performanceAudio.guitarString(key, note.string)
           );
@@ -215,7 +249,7 @@ export function useTablaturePreview(
       if (work.ready) play(true);
       else void work.result.then(play);
     },
-    [context, prepare, voicesFor]
+    [context, prepare, voicesFor, instrument]
   );
 
   return { preview, cancelPreview, primePreview };

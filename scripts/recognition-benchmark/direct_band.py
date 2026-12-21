@@ -12,6 +12,11 @@ from scipy.signal import resample_poly
 from score_xml import attributes, write_drums, write_vocals
 
 
+def transcribe_bass(raw):
+    from bass_score import detect as bass_notes
+    return bass_notes(resample_poly(raw, 160, 441))
+
+
 def percussion(raw):
     audio = resample_poly(raw, 160, 441)
     bands = envelopes(audio)
@@ -349,7 +354,7 @@ def restore_breaths(events, seconds):
             previous["ticks"] -= step
 
 
-def append_band(root, grid, events, hits, *, gp6):
+def append_band(root, grid, events, hits, *, gp6, bass=None):
     listing = root.find("part-list")
     write_vocals(root, listing, grid, events)
     listing[-1].find("part-name").text = "Vocal Guitar" if gp6 else "Гитара — вокал"
@@ -361,6 +366,9 @@ def append_band(root, grid, events, hits, *, gp6):
     write_drums(root, listing, grid, hits, gp6)
     if gp6:
         listing[-1].find("part-name").text = "Drums"
+    if bass:
+        from score_xml import write_bass
+        write_bass(root, listing, grid, bass, gp6)
 
 
 def kit():
@@ -422,7 +430,38 @@ def timing_report(path, grid, events, hits):
             )
 
 
-def render_band(length, bank, grid, events, hits, *, vocal_audio=None):
+def render_bass(length, bass):
+    """Use the same recorded strings and nearest frets as the tab player."""
+    import json
+    from pathlib import Path
+    from bass_score import STANDARD
+    from tabs_preview import unpack_audio
+
+    samples = {}
+    assets = Path(__file__).resolve().parents[2] / "assets/bass"
+    frets = [0, 3, 5, 7, 9, 12, 15, 17, 19]
+    audio = np.zeros(length, dtype="f")
+    for note in bass["notes"]:
+        lane = 4-note["string"]
+        delta = note["midi"]-STANDARD[lane]
+        index = min(range(len(frets)), key=lambda i: abs(frets[i]-delta))
+        if (lane, index) not in samples:
+            packed = json.loads((assets/f"finger-{lane}.json").read_text())[index]
+            pcm = np.frombuffer(unpack_audio(packed), "<i2").reshape(-1, 2)
+            wave = resample_poly(pcm.mean(1)/32768, 1, 3)
+            samples[lane, index] = np.arange(len(wave)), wave
+        axis, wave = samples[lane, index]
+        a = round(16000*note["start"])
+        b = min(length, round(16000*note["end"]))
+        if b <= a:
+            continue
+        t = np.arange(b-a)
+        sound = np.interp(t*2**((delta-frets[index])/12), axis, wave, right=0)
+        audio[a:b] += sound*np.minimum(1, (b-a-t)/160)*np.sqrt(note["velocity"]/64)
+    return audio
+
+
+def render_band(length, bank, grid, events, hits, *, vocal_audio=None, bass=None):
     from expression_preview import lead_sustain
     from tabs_preview import RATE
 
@@ -449,3 +488,5 @@ def render_band(length, bank, grid, events, hits, *, vocal_audio=None):
         n = min(length - a, len(sound))
         drums[a : a + n] += sound[:n] * h["velocity"] / 127
     yield "Drums", drums
+    if bass:
+        yield "Bass", render_bass(length, bass)

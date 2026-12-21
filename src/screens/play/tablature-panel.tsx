@@ -1,4 +1,3 @@
-import { bassNoteKey, prepareBassNote } from "../../components/bass-audio";
 import { playbackSpacing } from "./staff-spacing";
 import {
   barAt,
@@ -16,11 +15,8 @@ import {
 import {
   drumLane,
   drumPosition,
-  drumScoreKey,
   TAB_DRUMS
 } from "../../components/tablature-drums";
-import { prepareScoreDrum } from "../../components/yamaha-groove";
-import { performanceAudio } from "../../components/performance-audio";
 import React, {
   createContext,
   useCallback,
@@ -3715,63 +3711,12 @@ export function TablaturePanel({
     if (readOnly || (barRangeAnchor !== null && barRangeAnchor >= bars))
       setBarRangeAnchor(null);
   }, [readOnly, selectedBar, barRangeAnchor, bars]);
-  const {
-    preview: previewGuitar,
-    cancelPreview: cancelGuitar,
-    primePreview
-  } = useTablaturePreview(
-    visible && !readOnly && (full || expanded) && !drums && !bass,
+  const { preview, cancelPreview, primePreview } = useTablaturePreview(
+    visible && !readOnly && (full || expanded),
     tab.tempo,
-    tab.tuning
+    tab.tuning,
+    tab.instrument
   );
-  const instrumentPreview = useRef<AbortController | null>(null);
-  const cancelPreview = useCallback(() => {
-    cancelGuitar();
-    instrumentPreview.current?.abort();
-  }, [cancelGuitar]);
-  useEffect(() => {
-    if (!visible || readOnly) instrumentPreview.current?.abort();
-    return () => instrumentPreview.current?.abort();
-  }, [drums, bass, visible, readOnly]);
-  const preview = (notes: TabNote[]) => {
-    if (!drums && !bass) return previewGuitar(notes);
-    if (!visible || readOnly || !notes.length) return;
-    instrumentPreview.current?.abort();
-    const controller = new AbortController();
-    instrumentPreview.current = controller;
-    void Promise.all(
-      notes.map((note) =>
-        bass
-          ? prepareBassNote(
-              note,
-              note.string,
-              (tab.tuning ?? BASS_TUNING)[note.string],
-              100,
-              controller.signal
-            )
-          : prepareScoreDrum(
-              drumLane(note.string, note.fret),
-              controller.signal
-            )
-      )
-    )
-      .then(() => {
-        if (controller.signal.aborted) return;
-        notes.forEach((note) =>
-          performanceAudio.guitarString(
-            bass
-              ? bassNoteKey(
-                  note,
-                  note.string,
-                  (tab.tuning ?? BASS_TUNING)[note.string]
-                )
-              : drumScoreKey(drumLane(note.string, note.fret)),
-            note.string
-          )
-        );
-      })
-      .catch(() => {});
-  };
   useLayoutEffect(() => {
     if (selectedTrack === trackIndex) return;
     setSelectedTrack(trackIndex);

@@ -34,9 +34,9 @@ def attributes(measure, setup, grid):
     tag(time, "beat-type", grid["meter"][1])
     clef = tag(attrs, "clef", number="1")
     tag(clef, "sign", "TAB")
-    tag(clef, "line", 5)
+    tag(clef, "line", len(setup["tuning"])-1)
     details = tag(attrs, "staff-details")
-    tag(details, "staff-lines", 6)
+    tag(details, "staff-lines", len(setup["tuning"]))
     # MusicXML tuning lines run low to high, technical strings high to low.
     for line, midi in enumerate(setup["tuning"], 1):
         pitch(tag(details, "staff-tuning", line=str(line)), midi, "tuning-")
@@ -158,6 +158,34 @@ def guitar_sound(part, inst, channel, volume=85):
     tag(midi, "midi-channel", channel)
     tag(midi, "midi-program", 26)
     tag(midi, "volume", volume)
+
+
+def write_bass(root, parts, grid, bass, gp6):
+    name = f"P{len(parts)+1}"
+    part = tag(parts, "score-part", id=name)
+    tag(part, "part-name", "Bass" if gp6 else "Бас")
+    inst = name+"-I1"
+    tag(tag(part, "score-instrument", id=inst), "instrument-name", "Electric Bass")
+    midi = tag(part, "midi-instrument", id=inst)
+    tag(midi, "midi-channel", 15)
+    tag(midi, "midi-program", 34)
+    tag(midi, "volume", 85)
+    body = tag(root, "part", id=name)
+    notes = bass["notes"]
+    index = 0
+    for j, bar in enumerate(grid["bars"]):
+        measure = tag(body, "measure", number=str(j+1))
+        if bar["pickup"]:
+            measure.set("implicit", "yes")
+        if not j:
+            attributes(measure, dict(tuning=bass["tuning"], capo=0), grid)
+        start = index
+        end = bar["tick"]+bar["ticks"]
+        while index < len(notes) and notes[index]["tick"] < end:
+            index += 1
+        write_voice(measure, bar, notes[start:index], 1, vocal_chunks)
+        if index and notes[index-1]["tick"]+notes[index-1]["ticks"] > end:
+            index -= 1
 
 
 def write_vocals(root, parts, grid, notes):

@@ -69,6 +69,16 @@ def tablature(score):
                           beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
                           audioOffset=grid[0]['beats'][0], notes=hits,
                           instrument='drums', trackName='Ударные'))
+    bass = score.get('bass')
+    if bass and bass['notes']:
+        line = [dict(string=4-n['string'], fret=n['fret'], tick=n['tick']*scale,
+                     duration=n['ticks']*scale, velocity=n['velocity'],
+                     attackSeconds=n['start'], soundingSeconds=n['end']-n['start'])
+                for n in bass['notes']]
+        parts.append(dict(version=3, tempo=clock['bpm'], sourceTempo=clock['bpm'],
+                          beatsPerBar=num, beatUnit=den, grid=grid, barCount=len(grid),
+                          audioOffset=grid[0]['beats'][0], notes=line, tuning=bass['tuning'],
+                          instrument='bass', trackName='Бас'))
     if score.get('vocals'):
         # FreeTune plays the vocal melody with its existing guitar samples.
         # Preserve the selected octave, including low notes in mixed phrases.
@@ -543,7 +553,11 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         from performance_passes import guitar_accents
         for track, channel in zip(score.get("tracks", []), guitars):
             guitar_accents(track["notes"], channel)
-        del stereo, guitars, frames, bass, rhythm, beats, backing, beat_job, mix, original
+        del stereo, guitars, frames, rhythm, beats, backing, beat_job, mix, original
+        if bass is not None and score.get("clock"):
+            import bass_score
+            score["bass"] = bass_score.arrange(bass_score.detect(bass), score["clock"])
+        del bass
         import drum_score
         drum_score.attach(score, drums, folder/"Ударные.wav", performance=True)
         if pending:

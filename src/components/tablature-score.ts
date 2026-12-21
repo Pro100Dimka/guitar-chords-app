@@ -4,6 +4,7 @@ import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import { drumLane, TAB_DRUMS } from "./tablature-drums";
 import {
+  BASS_TUNING,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
   continuesTie,
@@ -209,7 +210,8 @@ function tablatureMusicXmlMeasures(
 ): string {
   const drums = tab.instrument === "drums";
   asTab &&= !drums;
-  const tuning = tab.tuning ?? TAB_TUNING;
+  const tuning =
+    tab.tuning ?? (tab.instrument === "bass" ? BASS_TUNING : TAB_TUNING);
   // MusicXML staff-tuning describes the strings before fitting the capo.
   // The sounding pitches below already include it.
   const capo = tab.capo ?? 0;

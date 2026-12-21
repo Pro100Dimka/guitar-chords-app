@@ -27,12 +27,32 @@ const guitar: Tablature = {
   repeats: [{ startBar: 0, endBar: 1, passes: 3 }]
 };
 
-test("bass strings survive MusicXML independently of embedded metadata", () => {
+test.each([false, true])("default bass tuning matches explicit tuning in MusicXML (TAB: %s)", asTab => {
+  const bass: Tablature = {
+    version: 3, tempo: 120, beatsPerBar: 4, instrument: "bass",
+    notes: [0, 1, 2, 3].map(string => ({ string, fret: 0, tick: 24 * string, duration: 24 }))
+  };
+  const normalized = normalizeTablature(bass)!;
+  expect(normalized.tuning).toEqual([28, 33, 38, 43]);
+  const xml = tablatureMusicXml(bass, "Bass", asTab);
+  const pitches = (s: string) => s.match(/<pitch>.*?<\/pitch>/g);
+  expect(pitches(xml)).toEqual(pitches(tablatureMusicXml(normalized, "Bass", asTab)));
+  if (asTab) expect(xml).toContain("<staff-lines>4</staff-lines>");
+  const restored = importMusicXml(xml, "Bass.xml").tab;
+  expect(restored.instrument).toBe("bass");
+  expect(restored.tuning).toEqual(normalized.tuning);
+  expect(restored.notes.map(n => restored.tuning![n.string] + n.fret)).toEqual(normalized.tuning);
+});
+
+test.each([
+  { tuning: [28, 33, 38, 43] },
+  { tuning: [26, 33, 38, 43] }
+])("bass strings survive MusicXML independently of embedded metadata ($tuning)", ({ tuning }) => {
   const bass: Tablature = {
     ...guitar,
     instrument: "bass",
     trackName: "Low",
-    tuning: [28, 33, 38, 43],
+    tuning,
     capo: 0,
     notes: [
       { string: 0, fret: 0, tick: 0, duration: 24 },

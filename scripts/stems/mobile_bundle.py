@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 MODULES = ("mobile_score score separate cleanup guitar_parts profiles polish "
-           "reflections pulse notation phrases fretboard drum_score vocal_score performance_passes").split()
+           "reflections pulse notation phrases fretboard bass_score drum_score vocal_score performance_passes").split()
 DESKTOP = {
     "separate": {"optimized", "CpuNetwork", "session", "decode", "split_types",
                  "digest", "cache_key", "previous", "compact_tracks", "main", "windows"},

@@ -139,7 +139,7 @@ def write_bus(mode, song, stream):
         if mode != "--bus":
             labels.append("Вокал")
         if mode in ("--band", "--band-gaps"):
-            labels.append("Ударные")
+            labels.extend(["Ударные", "Бас"])
         gaps = [] if mode == "--band-gaps" else None
         layers = stems(mix, network, labels, gaps=gaps)
     if gaps is not None:
@@ -176,8 +176,8 @@ def split_guitar(song, with_voice=False, band=False, gaps=None):
             pos += 8 * length
     raw = np.frombuffer(data, "<f4", offset=pos)
     if band:
-        n = len(raw) // 4
-        return raw[: 2 * n].reshape(n, 2), raw[2 * n : 3 * n], raw[3 * n :]
+        n = len(raw) // 5
+        return raw[: 2 * n].reshape(n, 2), *raw[2 * n:].reshape(3, n)
     if with_voice:
         n = len(raw) // 3
         return raw[: 2 * n].reshape(n, 2), raw[2 * n :]
@@ -192,7 +192,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
     parser.add_argument("dest", type=Path, nargs="?")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument(
-        "--vocals", action="store_true", help="Include vocal guitar and drums"
+        "--vocals", action="store_true", help="Include vocal guitar, bass and drums"
     )
     parser.add_argument(
         "--check-lead", action="store_true", help="Experimental cross-stem guitar check"
@@ -250,9 +250,9 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         raw = bus.result()
         split = perf_counter()
         if args.vocals:
-            from direct_band import percussion
+            from direct_band import percussion, transcribe_bass
 
-            raw, voice, drums = raw
+            raw, voice, drums, bass = raw
             drum_task = pool.submit(percussion, drums)
         elif args.check_lead:
             raw, voice = raw
@@ -260,6 +260,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
             from direct_voice import analyse
 
             singing = pool.submit(analyse, voice)
+            bass_task = pool.submit(transcribe_bass, bass)
         if args.check_lead:
             from misplaced_lead import confirm, follow_tail, scan
 
@@ -295,6 +296,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         if args.vocals:
             obs["singing"] = singing
             obs["percussion"] = drum_task
+            obs["bass_task"] = bass_task
         del model
         if primary is not None:
             obs["primary_task"] = primary

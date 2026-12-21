@@ -1078,6 +1078,9 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
         singing = finish_analysis(obs["singing"].result())
         if len(singing) == 6:
             obs["vocal_audio"] = singing[5]
+        bass_events = obs["bass_task"].result() if "bass_task" in obs else []
+        if bass_events:
+            origin = min(origin, bass_events[0]["start"])
         origin, obs["band"] = arrange_band(
             singing,
             obs["percussion"].result(),
@@ -1087,6 +1090,9 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             played_lead=played_lead,
             vocal_support=obs.get("vocal_support"),
         )
+        if bass_events:
+            from bass_score import arrange
+            obs["bass"] = arrange(bass_events, obs["band"][0])
     axis, bars = timeline(ctx, duration, origin)
     dest.mkdir(parents=True, exist_ok=False)
     with (dest / "Fingering.csv").open("w", encoding="utf-8-sig", newline="") as file:
@@ -1163,7 +1169,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
         band=band,
     )
     if on_score is not None:
-        return on_score(ctx, duration, out, analyses, root, band, obs["waveform"])
+        return on_score(ctx, duration, out, analyses, root, band, obs["waveform"], obs.get("bass"))
     annotate(root, dest, out, layers, analyses=analyses)
     tracks = [unpack(part)[0] for part in root.findall("part")]
     if "band" in obs:
@@ -1177,12 +1183,13 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
         if gp6:
             prepare_gp6(root, latin=True)
         if "band" in obs:
-            append_band(root, *band, gp6=gp6)
+            append_band(root, *band, gp6=gp6, bass=obs.get("bass"))
         encoding = "utf-8" if "band" in obs else "us-ascii"
         (dest / name).write_bytes(HEADER + ET.tostring(root, encoding=encoding))
         if not gp6 and "band" in obs:
-            del listing[-2:]
-            del root[-2:]
+            added = 3 if obs.get("bass") else 2
+            del listing[-added:]
+            del root[-added:]
     with (dest / "Technique.csv").open("w", encoding="utf-8-sig", newline="") as file:
         write = csv.writer(file, delimiter=";").writerow
         write(
@@ -1355,6 +1362,7 @@ def performance(obs, out, dest, samples=None, gestures=None):
                 bank,
                 *obs["band"],
                 vocal_audio=obs.get("vocal_audio"),
+                bass=obs.get("bass"),
             ):
                 jobs.append(pool.submit(encode, name, audio))
                 backing.append((name, audio))

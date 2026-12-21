@@ -40,7 +40,7 @@ def export_mobile(score, target):
                                  default=scoring._json_scalar, separators=(",", ":")))
 
 
-def direct_result(ctx, duration, arranged, analyses, root, band, waveform=None):
+def direct_result(ctx, duration, arranged, analyses, root, band, waveform=None, bass=None):
     """Use Direct's final joint notation with the performed attacks and releases."""
     import numpy as np
     from notation import articulation
@@ -83,7 +83,7 @@ def direct_result(ctx, duration, arranged, analyses, root, band, waveform=None):
         tracks.append(dict(notes=notes, setup=setup, bars=[dict(chords=row) for row in harmony]))
     occupied = {h["tick"] // (PPQ * ctx.count) for h in hits}
     return mobile_result(dict(clock=grid, duration=duration, tracks=tracks,
-                              vocals=vocals, drums=hits if len(occupied) > 8 else []))
+                              vocals=vocals, bass=bass, drums=hits if len(occupied) > 8 else []))
 
 
 def split_direct(song, check_lead, vocals, gaps):
@@ -100,9 +100,9 @@ def split_direct(song, check_lead, vocals, gaps):
     def progress(done, total):
         print(f"{100 * done // total}%", flush=True)
 
-    guitar, voice, drums = stems(mix, net, ["Гитары", "Вокал", "Ударные"], gaps=gaps, progress=progress)
+    guitar, voice, drums, bass = stems(mix, net, ["Гитары", "Вокал", "Ударные", "Бас"], gaps=gaps, progress=progress)
     print("Ритм и гитарные партии", flush=True)
-    return guitar, voice.mean(axis=1), drums.mean(axis=1)
+    return guitar, voice.mean(axis=1), drums.mean(axis=1), bass.mean(axis=1)
 
 
 def check_direct():
