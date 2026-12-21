@@ -63,6 +63,9 @@ jest.mock("../src/components/database/crud", () => ({
 
 const cover = "data:image/jpeg;base64,/9j/2Q==";
 test.each([
+  ["MP3UK", "https://artist.mp3uk.net/track/100001.html"],
+  ["MiyZvuk", "https://miyzvuk.net/123/"],
+  ["MP3UA", "https://mp3ua.net/123-artist-track.html"],
   ["Akkords.pro", "https://akkords.pro/songs/kino/gruppa-krovi/"],
   ["Musicaccord.ru", "https://musicaccord.ru/songs/tnmk-granuli/"],
   ["Chords & Tabs", "https://www.chords-and-tabs.net/song/name/example-song"],

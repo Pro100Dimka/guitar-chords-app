@@ -1,3 +1,4 @@
+import { isCatalogPage } from "./song-autofill/catalog-page";
 import { chordPattern } from "./chord-theory";
 import { cooperativeWork } from "./cooperative-work";
 import {
@@ -352,6 +353,20 @@ function writePreferenceRows(
     JSON.stringify(settings)
   ]);
   if (songs === savedSongs) return;
+  writeSongChanges(tx, changes, changedParts);
+  for (const id of Object.keys(savedSongs)) {
+    if (!(id in songs)) {
+      tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
+      changedParts?.set(id, []);
+    }
+  }
+}
+
+function writeSongChanges(
+  tx: SQLTransaction,
+  changes: Map<string, string>,
+  changedParts?: Map<string, string[]>
+) {
   for (const [id, text] of changes) {
     const previous = changedParts && committedSongParts.get(id);
     if (!previous)
@@ -375,12 +390,6 @@ function writePreferenceRows(
         `song:${id}:${part}`
       ]);
     changedParts?.set(id, parts);
-  }
-  for (const id of Object.keys(savedSongs)) {
-    if (!(id in songs)) {
-      tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
-      changedParts?.set(id, []);
-    }
   }
 }
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -457,54 +466,9 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         : undefined,
     contentSource:
       typeof source.name === "string" &&
-      [
-        "LRCLIB",
-        "Пісенник",
-        "lyrics.ovh",
-        "Cifra Club",
-        "E-Chords",
-        "Cifras",
-        "GuitareTab",
-        "Akkords.pro",
-        "Musicaccord.ru",
-        "Chords & Tabs",
-        "Sonidos",
-        "WeingGuitar",
-        "Akkords.fun",
-        "LalaTracker",
-        "Shazam",
-        "Audius",
-        "LiveMuz",
-        "UA-Zvuk",
-        "Jamendo",
-        "Wikimedia Commons",
-        "Internet Archive"
-      ].includes(source.name) &&
       typeof source.url === "string" &&
       source.url.length < 1000 &&
-      (source.name === "Jamendo"
-        ? /^https:\/\/www\.jamendo\.com\/track\/\d+$/.test(source.url)
-        : source.name === "Wikimedia Commons"
-          ? /^https:\/\/commons\.wikimedia\.org\/w\/index\.php\?curid=\d+$/.test(
-              source.url
-            )
-          : source.name === "UA-Zvuk"
-            ? /^https:\/\/ua-zvuk\.net\/\d+-[a-z0-9-]+\/$/.test(source.url)
-            : source.name === "LiveMuz"
-              ? /^https:\/\/livemuz\.com\/song\/[a-z0-9-]{1,320}\/$/.test(
-                  source.url
-                )
-              : source.name === "Audius"
-                ? /^https:\/\/audius\.co\/[a-zA-Z0-9_]{1,64}\/[a-zA-Z0-9_-]{1,320}$/.test(
-                    source.url
-                  )
-                : source.name === "Internet Archive"
-                  ? /^https:\/\/archive\.org\/details\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(
-                      source.url
-                    )
-                  : /^https:\/\/(?:pisennyk\.com\.ua|lrclib\.net|api\.lyrics\.ovh|www\.cifraclub\.com|www\.e-chords\.com|www\.cifras\.com\.br|www\.guitaretab\.com|akkords\.pro|musicaccord\.ru|www\.chords-and-tabs\.net|www\.sonidos\.com\.br|guitar\.weingchicken\.com|akkords\.fun|lalatracker\.com|www\.shazam\.com)\//.test(
-                      source.url
-                    ))
+      knownSongSource(source.name, source.url)
         ? {
             name: source.name,
             url: source.url,
@@ -651,17 +615,21 @@ export async function loadPreferences() {
     saveError = true;
   }
   const songs: Record<string, SongPreferences> = {};
+  const aliases = new Set<string>();
+  const conflictingAliases = new Set<string>();
   if (record(data.songs))
     for (const [id, song] of Object.entries(data.songs)) {
       // Migration replaces the whole document. Preserve the original if
       // any entry cannot be addressed by the numeric song ID used by the app.
       const songId = Number(id);
-      if (Number.isSafeInteger(songId) && songId > 0 && String(songId) === id)
+      if (Number.isSafeInteger(songId) && songId > 0 && /^\d+$/.test(id)) {
         songs[id] = readSavedSong(song);
-      else saveError = true;
+        if (id.startsWith("0")) aliases.add(id);
+      } else saveError = true;
       const pause = checkpoint();
       if (pause) await pause;
     }
+  let conflictingVersions = false;
   let songId: string | undefined;
   const parts = new Map<number, string>();
   const finishSong = () => {
@@ -672,7 +640,23 @@ export async function loadPreferences() {
         if (part === undefined) throw new Error("PreferenceReadFailed");
         return part;
       }).join("");
-      songs[songId] = readSavedSong(JSON.parse(document));
+      const current = readSavedSong(JSON.parse(document));
+      // Chunked rows take precedence, but migration must not erase a
+      // different arrangement still present in the legacy document.
+      const legacy = songs[songId];
+      if (
+        legacy &&
+        !conflictingVersions &&
+        JSON.stringify(legacy) !== JSON.stringify(current)
+      )
+        conflictingVersions = true;
+      songs[songId] = current;
+      if (
+        songId.startsWith("0") &&
+        Number.isSafeInteger(Number(songId)) &&
+        Number(songId) > 0
+      )
+        aliases.add(songId);
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
@@ -712,6 +696,24 @@ export async function loadPreferences() {
     after = rows.length === pageSize ? rows.at(-1)?.key : undefined;
   } while (after);
   finishSong();
+  // The library treats padded IDs as the same song. Keep the canonical
+  // arrangement, but retain membership in Favorites and the last visit.
+  const aliasChanges = new Map<string, string>();
+  for (const alias of aliases) {
+    const id = String(Number(alias));
+    const previous = songs[alias];
+    const current = songs[id];
+    if (current) {
+      conflictingAliases.add(alias);
+      if (record(data.songs) && Object.hasOwn(data.songs, alias))
+        saveError = true;
+      current.favorite ||= previous.favorite;
+      current.opened = Math.max(current.opened, previous.opened);
+    } else songs[id] = previous;
+    delete songs[alias];
+    if (!record(data.songs))
+      aliasChanges.set(id, songPreferenceText(songs[id]));
+  }
   const pauseAfterSongs = checkpoint();
   if (pauseAfterSongs) await pauseAfterSongs;
   const state: Preferences = {
@@ -807,16 +809,27 @@ export async function loadPreferences() {
       if (pause) await pause;
     }
   }
-  recoveryKey = saveError
-    ? `experience:damaged:${Date.now()}-${Math.random().toString(36).slice(2)}`
-    : undefined;
-  if (record(data.songs) || previews.size) {
+  recoveryKey =
+    saveError || conflictingVersions
+      ? `experience:damaged:${Date.now()}-${Math.random().toString(36).slice(2)}`
+      : undefined;
+  if (record(data.songs) || previews.size || aliases.size) {
     const migrate = record(data.songs)
       ? preparePreferenceWrite(state)
       : undefined;
     await new Promise<void>((resolve, reject) =>
       db.transaction(
         (tx) => {
+          for (const alias of aliases) {
+            const key = `song:${alias}:%`;
+            if (conflictingAliases.has(alias))
+              tx.executeSql(
+                "UPDATE settings SET key = ? || key WHERE key LIKE ?",
+                [`conflict:${Date.now()}:`, key]
+              );
+            else tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [key]);
+          }
+          writeSongChanges(tx, aliasChanges);
           migrate?.(tx);
           for (const [id, preview] of previews)
             tx.executeSql(
@@ -832,4 +845,54 @@ export async function loadPreferences() {
   savedSongs = songs;
   committedSongParts.clear();
   usePreferences.setState({ ...state, saveError });
+}
+
+function knownSongSource(name: string, url: string) {
+  if (isCatalogPage(name, url)) return true;
+  return (
+    [
+      "LRCLIB",
+      "Пісенник",
+      "lyrics.ovh",
+      "Cifra Club",
+      "E-Chords",
+      "Cifras",
+      "GuitareTab",
+      "Akkords.pro",
+      "Musicaccord.ru",
+      "Chords & Tabs",
+      "Sonidos",
+      "WeingGuitar",
+      "Akkords.fun",
+      "LalaTracker",
+      "Shazam",
+      "Audius",
+      "LiveMuz",
+      "UA-Zvuk",
+      "Jamendo",
+      "Wikimedia Commons",
+      "Internet Archive"
+    ].includes(name) &&
+    (name === "Jamendo"
+      ? /^https:\/\/www\.jamendo\.com\/track\/\d+$/.test(url)
+      : name === "Wikimedia Commons"
+        ? /^https:\/\/commons\.wikimedia\.org\/w\/index\.php\?curid=\d+$/.test(
+            url
+          )
+        : name === "UA-Zvuk"
+          ? /^https:\/\/ua-zvuk\.net\/\d+-[a-z0-9-]+\/$/.test(url)
+          : name === "LiveMuz"
+            ? /^https:\/\/livemuz\.com\/song\/[a-z0-9-]{1,320}\/$/.test(url)
+            : name === "Audius"
+              ? /^https:\/\/audius\.co\/[a-zA-Z0-9_]{1,64}\/[a-zA-Z0-9_-]{1,320}$/.test(
+                  url
+                )
+              : name === "Internet Archive"
+                ? /^https:\/\/archive\.org\/details\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(
+                    url
+                  )
+                : /^https:\/\/(?:pisennyk\.com\.ua|lrclib\.net|api\.lyrics\.ovh|www\.cifraclub\.com|www\.e-chords\.com|www\.cifras\.com\.br|www\.guitaretab\.com|akkords\.pro|musicaccord\.ru|www\.chords-and-tabs\.net|www\.sonidos\.com\.br|guitar\.weingchicken\.com|akkords\.fun|lalatracker\.com|www\.shazam\.com)\//.test(
+                    url
+                  ))
+  );
 }

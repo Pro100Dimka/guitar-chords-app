@@ -1,6 +1,6 @@
 // src/screens/song/header-modal.tsx
 import Ionicons from "react-native-vector-icons/Ionicons";
-import { FC, useState } from "react";
+import { FC, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Modal,
@@ -29,6 +29,15 @@ const SongModal: FC<ISongModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const navigation = useNavigation<NavigationProp>();
+  const currentSong = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    currentSong.current = songId;
+    return () => {
+      currentSong.current = null;
+    };
+  }, [songId]);
+  const isCurrent = () =>
+    currentSong.current === songId && navigation.isFocused();
   const [menuVisible, setMenuVisible] = useState(false);
   const menuItems: [string, () => void][] = [
     [t`Edit`, () => setIsEdit(true)],
@@ -37,8 +46,14 @@ const SongModal: FC<ISongModalProps> = ({
       () =>
         requestSongDeletion(
           songId,
-          onDeleted ?? (() => navigation.popTo("Tabs", { screen: "library" })),
-          () => navigation.setParams({ recordings: true })
+          () => {
+            if (!isCurrent()) return;
+            if (onDeleted) onDeleted();
+            else navigation.popTo("Tabs", { screen: "library" });
+          },
+          () => {
+            if (isCurrent()) navigation.setParams({ recordings: true });
+          }
         )
     ]
   ];

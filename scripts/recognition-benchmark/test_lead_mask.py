@@ -29,7 +29,11 @@ class LeadMaskTest(unittest.TestCase):
             )
             chord = low + [(0.7, 0.8, 45, 0.8)]
             self.assertEqual(reconnect_repeats((chord, high), wave), (chord, high))
-            held = [(0.1, 0.9, 62, 0.8)]
+            ringing = [(0.1, 0.9, 59, 0.8)]
+            self.assertEqual(
+                reconnect_repeats((low, ringing), wave), ([bass], ringing + [a, b])
+            )
+            held = [(0.1, 0.9, 64, 0.8)]
             self.assertEqual(reconnect_repeats((low, held), wave), (low, held))
         self.assertEqual(reconnect_repeats((low, high), wave), (low, high))
 

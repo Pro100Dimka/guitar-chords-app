@@ -209,6 +209,41 @@ def sustain(groups, path, attacks=None):
     return [n for n in out if n[1] > n[0]], cuts
 
 
+def restore_sustains(groups, played, setup):
+    """Try another string for a cut note across its entire sounding interval."""
+    intended = {(t, p): end for group in groups for t, end, p, _ in group.notes}
+    starts = np.array([note[0] for note in played])
+    if not len(starts) or np.any(np.diff(starts) < 0):
+        return
+    longest = max(end - t for (t, _), end in intended.items())
+    for note in played:
+        t, stop, pitch, _, _, old = note
+        end = intended[t, pitch]
+        if end - stop < 0.06:
+            continue
+        nearby = played[starts.searchsorted(t - longest) : starts.searchsorted(end)]
+        others = [n for n in nearby if n is not note and n[1] > t]
+        if any(n[2] == pitch for n in others):
+            continue
+        # At each new attack, earlier strings must still be physically held.
+        shapes = [
+            [(p, s, f) for a, b, p, _, s, f in others if a <= at < b]
+            for at in {t, *(n[0] for n in others if n[0] > t)}
+        ]
+        options = []
+        for s, root in enumerate(setup["tuning"]):
+            fret = pitch - root - setup["capo"]
+            if not 0 <= fret <= 24 - setup["capo"]:
+                continue
+            if fret and abs(fret - old) > 5:
+                continue
+            if all(playable([*shape, (pitch, s, fret)]) for shape in shapes):
+                options.append((abs(fret - old) if fret else 0, s, fret))
+        if options:
+            _, note[4], note[5] = min(options)
+            note[1] = end
+
+
 def verify(notes, setup):
     active = []
     for start, end, pitch, _, string, fret in sorted(notes):

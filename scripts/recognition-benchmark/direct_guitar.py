@@ -777,7 +777,11 @@ def arrange(obs, ctx, *, losses=None):
         setup, path = plan(
             seq, {"tuning": list(tuning), "capo": 0, "cost": 0.0}, preserve_ringing=True
         )
-        played, _ = sustain(seq, path)
+        played, cuts = sustain(seq, path)
+        if cuts:
+            from playable_preview import restore_sustains
+
+            restore_sustains(seq, played, setup)
         verify(played, setup)
         if losses is not None:
             placed = {(t, p): end for t, end, p, *_ in played}

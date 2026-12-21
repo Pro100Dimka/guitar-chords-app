@@ -259,9 +259,14 @@ test.each([
   }
 );
 
-test.each(["ios", "android"] as const)(
-  "%s opens the filled editor directly after audio selection",
-  async (platform) => {
+test.each([
+  ["ios", false],
+  ["android", false],
+  ["ios", true],
+  ["android", true]
+] as const)(
+  "%s opens the filled editor once after audio selection (leave library: %s)",
+  async (platform, leave) => {
     jest
       .spyOn(AppState, "addEventListener")
       .mockReturnValue({ remove: jest.fn() });
@@ -293,8 +298,13 @@ test.each(["ios", "android"] as const)(
       cancelSelection: jest.fn(),
       releaseSong: jest.fn()
     };
+    let finishAnalysis!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishAnalysis = resolve;
+    });
     NativeModules.OfflineChordAnalysis = {
       analyzeFile: jest.fn().mockImplementation(async () => {
+        if (leave && platform === "android") await pending;
         const analysis = {
           engine: "chroma-v2",
           duration: 2,
@@ -338,6 +348,11 @@ test.each(["ios", "android"] as const)(
           NativeModules.OfflineChordAnalysis.analyzeFile
         ).toHaveBeenCalledWith(androidUri);
         expect(NativeModules.LocalMusicPicker.pickSong).not.toHaveBeenCalled();
+        if (leave) {
+          mockFocused = false;
+          await act(async () => screen.update(<Library />));
+          await act(async () => finishAnalysis());
+        }
       } else {
         expect(NativeModules.LocalMusicPicker.pickSong).toHaveBeenCalledTimes(
           1
@@ -345,8 +360,18 @@ test.each(["ios", "android"] as const)(
         expect(mockNavigate).not.toHaveBeenCalled();
         const importSheet = screen.root.findByType(Sheet);
         expect(importSheet.props.visible).toBe(false);
+        if (leave) {
+          mockFocused = false;
+          await act(async () => screen.update(<Library />));
+        }
         await act(async () => importSheet.props.onDismiss());
       }
+      if (leave) {
+        expect(mockNavigate).not.toHaveBeenCalled();
+        mockFocused = true;
+        await act(async () => screen.update(<Library />));
+      }
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
       expect(mockNavigate).toHaveBeenCalledWith("createSong", {
         draft: expect.objectContaining({
           title: "Local song",
@@ -354,6 +379,12 @@ test.each(["ios", "android"] as const)(
         }),
         notice: undefined
       });
+      mockFocused = false;
+      await act(async () => screen.update(<Library />));
+      mockFocused = true;
+      await act(async () => screen.update(<Library />));
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+      expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
     } finally {
       offline.mockRestore();
       delete NativeModules.LocalMusicPicker;
@@ -405,8 +436,8 @@ test("deletion completion refreshes the current search instead of its captured f
     screen = Renderer.create(<Library />);
   });
   const list = screen.root.findByType(FlatList);
-  const row = list.props.renderItem({ item: songs[0] });
-  await act(async () => row.props.onLongPress(songs[0]));
+  const row = list.props.renderItem({ item: songs[1] });
+  await act(async () => row.props.onLongPress(songs[1]));
   await act(async () =>
     screen.root
       .findAllByType(Action)
@@ -421,6 +452,11 @@ test("deletion completion refreshes the current search instead of its captured f
   expect(getAllItems).toHaveBeenLastCalledWith(
     expect.objectContaining({ parameters: ["match"] })
   );
+  const openRecordings = jest.mocked(requestSongDeletion).mock.calls[0][2];
+  mockFocused = false;
+  await act(async () => screen.update(<Library />));
+  await act(async () => openRecordings());
+  expect(mockNavigate).not.toHaveBeenCalled();
 });
 afterEach(async () => {
   if (screen) await act(async () => screen.unmount());

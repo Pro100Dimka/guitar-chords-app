@@ -512,6 +512,73 @@ async function main() {
     preferences.usePreferences.getState().removeSong(19);
     await preferences.flushPreferences();
   }
+  // A mixed database may contain two arrangements for the same SQLite ID.
+  const oldArrangement = {tempo:91, backupId:"original:17", chordTiming:timing};
+  for (const current of [oldArrangement, {tempo:135}, {...oldArrangement, backupId:"other:17"}]) {
+    const raw = JSON.stringify({songs:{17:oldArrangement, 18:{tempo:122}}});
+    const insert = sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)");
+    insert.run("experience", raw);
+    const document = JSON.stringify(current);
+    insert.run("song:17:0", document.slice(0, 5));
+    insert.run("song:17:1", document.slice(5));
+    failure = "END;";
+    await assert.rejects(preferences.loadPreferences(), /Injected failure/);
+    failure = undefined;
+    assert.equal(experience(), raw);
+    assert.deepEqual(damagedRows(), originals);
+    if (current !== oldArrangement) originals.push(raw);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await preferences.loadPreferences();
+      const state = preferences.usePreferences.getState();
+      assert.equal(state.songs[17].tempo, current.tempo);
+      assert.equal(state.songs[17].backupId, current.backupId);
+      assert.equal(state.songs[18].tempo, 122);
+      assert.equal(state.saveError, false);
+      assert.deepEqual(damagedRows(), originals);
+    }
+    preferences.usePreferences.getState().removeSong(17);
+    preferences.usePreferences.getState().removeSong(18);
+    await preferences.flushPreferences();
+  }
+  for (const storage of ["legacy", "chunks"]) for (const duplicate of [false, true]) {
+    const padded = {tempo:88, opened:9, favorite:true, backupId:"padded:19"};
+    const source = {"0019":padded};
+    if (duplicate) source[19] = {tempo:117, opened:5};
+    const insert = sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)");
+    const raw = JSON.stringify(storage === "legacy" ? {songs:source} : {tunerReference:441});
+    insert.run("experience", raw);
+    if (storage === "chunks") {
+      const text = JSON.stringify(padded);
+      insert.run("song:0019:0", text.slice(0, 6));
+      insert.run("song:0019:1", text.slice(6));
+      if (duplicate) insert.run("song:19:0", JSON.stringify(source[19]));
+    }
+    const readRows = () => sqlite.prepare("SELECT key,value FROM settings ORDER BY key").all();
+    const before = readRows();
+    failure = "END;";
+    await assert.rejects(preferences.loadPreferences(), /Injected failure/);
+    failure = undefined;
+    assert.deepEqual(readRows(), before);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await preferences.loadPreferences();
+      const saved = preferences.usePreferences.getState().songs;
+      assert.equal(saved["0019"], undefined);
+      assert.equal(saved[19].tempo, duplicate ? 117 : 88);
+      assert.equal(saved[19].backupId, duplicate ? undefined : padded.backupId);
+      assert.equal(saved[19].opened, 9);
+      assert.equal(saved[19].favorite, true);
+      if (storage === "chunks") assert.equal(experience(), raw);
+    }
+    if (duplicate && storage === "chunks") {
+      const parts = sqlite.prepare("SELECT value FROM settings WHERE key LIKE 'conflict:%:song:0019:%' ORDER BY key").all();
+      assert.deepEqual(JSON.parse(parts.map(part => part.value).join("")), padded);
+    }
+    if (duplicate && storage === "legacy") assert.ok(damagedRows().includes(raw));
+    preferences.usePreferences.getState().removeSong(19);
+    await preferences.flushPreferences();
+    await preferences.loadPreferences();
+    assert.deepEqual(Object.keys(preferences.usePreferences.getState().songs), []);
+  }
   const beforeMigration = preferences.usePreferences.getState().songs;
   for (const invalid of [
     null, [{ tempo: 70 }], 123, "unreadable",

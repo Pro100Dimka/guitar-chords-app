@@ -420,7 +420,7 @@ const pressAlert = async (text: string) => {
       .find((x) => x.text === text)!.onPress!();
   });
 };
-test("the song menu confirms deletion and returns to the existing library route", async () => {
+async function openSongDeletion() {
   let screen!: Renderer.ReactTestRenderer;
   await act(async () => {
     screen = Renderer.create(<SongModal songId={7} setIsEdit={() => {}} />);
@@ -438,6 +438,10 @@ test("the song menu confirms deletion and returns to the existing library route"
     screen.root.findAllByType(TouchableOpacity)[1].props.onPress()
   );
   expect(deleteItem).not.toHaveBeenCalled();
+  return screen;
+}
+test("the song menu confirms deletion and returns to the existing library route", async () => {
+  const screen = await openSongDeletion();
   await pressAlert("Delete");
   expect(await getAllItems({ tableName: "songs" })).toEqual([]);
   expect(mockNavigation.popTo).toHaveBeenCalledWith("Tabs", {
@@ -445,6 +449,50 @@ test("the song menu confirms deletion and returns to the existing library route"
   });
   await act(async () => screen.unmount());
 });
+test.each(["blur", "another song", "unmount"])(
+  "a confirmed deletion cannot navigate away after %s",
+  async (change) => {
+    let finish!: () => void;
+    jest.mocked(performanceAudio.list).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      })
+    );
+    const screen = await openSongDeletion();
+    await pressAlert("Delete");
+    expect(performanceAudio.list).toHaveBeenCalledWith(7);
+    try {
+      if (change === "blur") mockNavigation.isFocused.mockReturnValue(false);
+      if (change === "another song")
+        await act(async () =>
+          screen.update(<SongModal songId={8} setIsEdit={() => {}} />)
+        );
+      if (change === "unmount") await act(async () => screen.unmount());
+      await act(async () => finish());
+      expect(await getAllItems({ tableName: "songs" })).toEqual([]);
+      expect(mockNavigation.popTo).not.toHaveBeenCalled();
+    } finally {
+      mockNavigation.isFocused.mockReturnValue(true);
+      await act(async () => screen.unmount());
+    }
+  }
+);
+test.each([7, 8])(
+  "a recording shortcut from song 7 respects the currently displayed song %i",
+  async (id) => {
+    jest.mocked(performanceAudio.list).mockResolvedValueOnce([
+      { path: "song-7-123.m4a", bytes: 100, date: 123 }
+    ]);
+    const screen = await openSongDeletion();
+    await pressAlert("Delete");
+    await act(async () =>
+      screen.update(<SongModal songId={id} setIsEdit={() => {}} />)
+    );
+    await pressAlert("MyRecordings");
+    expect(mockNavigation.setParams).toHaveBeenCalledTimes(id === 7 ? 1 : 0);
+    await act(async () => screen.unmount());
+  }
+);
 test("recordings remain accessible until the owner explicitly deletes both", async () => {
   const takes = [{ path: "song-7-123.m4a", bytes: 100, date: 123 }];
   jest.mocked(performanceAudio.list).mockResolvedValue(takes);

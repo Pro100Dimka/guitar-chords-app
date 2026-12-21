@@ -5,6 +5,28 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_restring_checks_every_later_attack_in_the_sustain(self):
+        from types import SimpleNamespace
+
+        from playable_preview import restore_sustains, verify
+
+        setup = {"tuning": [40, 45, 50, 55, 59, 64], "capo": 0}
+        played = [
+            [0.0, 0.3, 52, 0.8, 2, 2],
+            [0.3, 0.5, 54, 0.7, 2, 4],
+            [0.6, 0.8, 52, 0.9, 2, 2],
+        ]
+        groups = [
+            SimpleNamespace(notes=[(0.0, 1.0, 52, 0.8), *(n[:4] for n in played[1:])])
+        ]
+        restore_sustains(groups, played, setup)
+        self.assertEqual(played[0][1], 0.3)
+        played.pop()
+        restore_sustains(groups, played, setup)
+        self.assertEqual(played[0][1], 1.0)
+        self.assertEqual(played[0][4:], [1, 7])
+        verify(played, setup)
+
     def test_phase_restore_keeps_roles_and_skips_existing_strikes(self):
         from unittest.mock import patch
 

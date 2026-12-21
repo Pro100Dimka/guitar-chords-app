@@ -117,13 +117,14 @@ def reconnect_repeats(parts, wave):
                 continue
             if not any(abs(t - u) <= 1.5 and abs(p - q) <= 5 for u, _, q, _ in high):
                 continue
-            # The destination must be free for the whole note. Avoid
-            # cutting an existing sustain or creating a second pick stroke.
-            if any((u < end and e > t) or abs(t - u) < 0.07 for u, e, _, _ in high):
+            # Keep ringing strings on the destination guitar if the hand
+            # can hold them while picking the incoming voice.
+            if any(abs(t - u) < 0.07 for u, *_ in high):
                 continue
-            if any(u < end and e > t for u, e, _, _ in moved):
+            held = {q for u, e, q, _ in high if u < end and e > t}
+            if p in held or any(u < end and e > t for u, e, _, _ in moved):
                 continue
-            if placements((p,), lead, 0):
+            if placements(tuple(sorted(held | {p})), lead, 0):
                 moved.add(note)
     if not moved:
         return parts

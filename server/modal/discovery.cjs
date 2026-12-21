@@ -127,20 +127,21 @@ async function discover(
     catalog.findLiveMuzRecording,
     catalog.findUaZvukRecording,
     catalog.findOpenRecording
-  ]
+  ],
+  extra = []
 ) {
   const seen = new Set();
   let attempts = 0;
-  async function round(identity) {
+  async function round(identity, providers = lookups) {
     const child = new AbortController();
     const stop = AbortSignal.any([
       signal,
       child.signal,
-      AbortSignal.timeout(14500)
+      AbortSignal.timeout(providers === lookups ? 14500 : 6000)
     ]);
     try {
       const pending = new Map(
-        lookups.map((find) => [
+        providers.map((find) => [
           find,
           (async () => {
             try {
@@ -160,7 +161,10 @@ async function discover(
         try {
           const data = await download(
             track,
-            AbortSignal.any([signal, AbortSignal.timeout(12000)])
+            AbortSignal.any([
+              signal,
+              AbortSignal.timeout(track.source ? 8000 : 12000)
+            ])
           );
           return { track, data };
         } catch {
@@ -181,6 +185,10 @@ async function discover(
     !song.duration && agreed ? { ...song, duration: reference.duration } : song;
   const direct = await round(primary);
   if (direct) return direct;
+  for (let i = 0; i < extra.length && !signal.aborted && attempts < 4; i += 5) {
+    const hit = await round(primary, extra.slice(i, i + 5));
+    if (hit) return hit;
+  }
   const short = simple(song.title);
   if (!signal.aborted && attempts < 4) {
     if (song.duration) candidates.push(...(await aliases(song, query)));

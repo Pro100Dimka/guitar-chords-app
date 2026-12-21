@@ -1,3 +1,4 @@
+import { isCatalogPage } from "../../components/song-autofill/catalog-page";
 import {
   chordNotationPattern,
   createSongEditorState,
@@ -574,7 +575,12 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                     formik.values.contentSource?.name === "Jamendo" ||
                     formik.values.contentSource?.name === "Wikimedia Commons" ||
                     formik.values.contentSource?.name === "LiveMuz" ||
-                    formik.values.contentSource?.name === "UA-Zvuk") &&
+                    formik.values.contentSource?.name === "UA-Zvuk" ||
+                    (formik.values.contentSource &&
+                      isCatalogPage(
+                        formik.values.contentSource.name,
+                        formik.values.contentSource.url
+                      ))) &&
                     !!formik.values.contentSource.credit && (
                       <Text style={styles.importNotice}>
                         {formik.values.contentSource.credit}

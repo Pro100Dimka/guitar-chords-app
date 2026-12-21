@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const catalog = require("./recording-catalog");
 const { discover, lyrics } = require("./discovery.cjs");
+const { allowed, extraLookups } = require("./extra-recordings.cjs");
 const fetchRemote = globalThis.fetch;
 
 // Only the bundled catalog can construct URLs. Validate every redirect before
@@ -15,7 +16,9 @@ async function read(input, options, limit, fixedHost) {
       url.password ||
       url.port ||
       (fixedHost
-        ? url.hostname !== fixedHost
+        ? typeof fixedHost === "function"
+          ? !fixedHost(url)
+          : url.hostname !== fixedHost
         : !/^(?:(?:[a-z0-9-]+\.)*(?:archive\.org|audius\.co)|(?:cdn\.)?livemuz\.com|ua-zvuk\.net|api\.openverse\.org|upload\.wikimedia\.org|prod-\d+\.storage\.jamendo\.com)$/.test(
             url.hostname
           ))
@@ -58,8 +61,14 @@ globalThis.fetch = async (url, options) =>
 async function download(track, signal) {
   const data = await read(
     track.url,
-    { signal, headers: catalog.catalogHeaders },
-    catalog.maxRecordingBytes
+    {
+      signal,
+      headers: track.source
+        ? { ...catalog.catalogHeaders, Referer: track.referer }
+        : catalog.catalogHeaders
+    },
+    catalog.maxRecordingBytes,
+    track.source ? (url) => allowed(track.source, url, true) : undefined
   );
   if (
     data.length < 4096 ||
@@ -70,6 +79,22 @@ async function download(track, signal) {
       !(data[0] === 255 && data[1] >= 224))
   )
     throw Error("Invalid recording");
+  if (track.source) {
+    // Use the same decoder as catalog.py before accepting a mirror. The audio
+    // stays in memory; only a duration comes back across the pipe.
+    const length = Number(
+      require("node:child_process").execFileSync(
+        "python",
+        [
+          "-c",
+          "import sys,io; from mutagen.mp3 import MP3; print(MP3(io.BytesIO(sys.stdin.buffer.read())).info.length)"
+        ],
+        { input: data, timeout: 2500, stdio: ["pipe", "pipe", "ignore"] }
+      )
+    );
+    if (!Number.isFinite(length) || Math.abs(length - track.duration) > 2)
+      throw Error("Wrong duration");
+  }
   return data;
 }
 
@@ -94,7 +119,14 @@ async function main() {
     if (!requests.has(id)) requests.set(id, lookup(host, path));
     return requests.get(id);
   }
-  const { track, data } = await discover(song, signal, query, download);
+  const { track, data } = await discover(
+    song,
+    signal,
+    query,
+    download,
+    undefined,
+    extraLookups(read)
+  );
   const words = await Promise.race([
     lyrics({ ...song, duration: track.duration }, query).catch(() => null),
     new Promise((resolve) => setTimeout(resolve, 5500, null))

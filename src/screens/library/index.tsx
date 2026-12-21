@@ -45,6 +45,14 @@ const Library: React.FC = () => {
   const [recognizingChords, setRecognizingChords] = useState(false);
   const [importedDraft, setImportedDraft] =
     useState<RootStackParamList["createSong"]>();
+  useFocusEffect(
+    useCallback(() => {
+      // iOS keeps the import sheet mounted until its dismissal completes.
+      if (!importedDraft || recognizingChords) return;
+      setImportedDraft(undefined);
+      navigation.navigate("createSong", importedDraft);
+    }, [importedDraft, navigation, recognizingChords])
+  );
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
@@ -283,17 +291,19 @@ const Library: React.FC = () => {
                 () => {
                   void latestLoadSongs.current(0);
                 },
-                () =>
+                () => {
+                  if (!focused.current) return;
                   navigation.navigate("Song", {
                     id: String(song.id),
                     recordings: true
-                  })
+                  });
+                }
               );
             }}
           />
         </Sheet>
       )}
-      {(adding || importedDraft) && (
+      {(adding || (importedDraft && recognizingChords)) && (
         <Sheet
           visible={adding}
           compact
@@ -303,22 +313,15 @@ const Library: React.FC = () => {
             setRecognizingChords(false);
           }}
           onDismiss={() => {
-            if (!importedDraft) return;
-            navigation.navigate("createSong", importedDraft);
-            setImportedDraft(undefined);
-            setRecognizingChords(false);
+            if (importedDraft) setRecognizingChords(false);
           }}
         >
           {recognizingChords ? (
             <LocalSongChords
               onEdit={(draft, notice) => {
                 setAdding(false);
-                if (Platform.OS === "ios") {
-                  setImportedDraft({ draft, notice });
-                } else {
-                  setRecognizingChords(false);
-                  navigation.navigate("createSong", { draft, notice });
-                }
+                setImportedDraft({ draft, notice });
+                if (Platform.OS !== "ios") setRecognizingChords(false);
               }}
             />
           ) : (
