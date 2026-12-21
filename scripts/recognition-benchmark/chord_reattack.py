@@ -7,6 +7,73 @@ from playing_position import placements
 from scipy.fft import rfft
 
 
+def complete_brushes(hands, obs, tuning, *, extra=()):
+    """Check isolated strings inside a strummed phrase against both neighbors."""
+    onset, frame = obs["onset"], obs["frame"]
+    result = []
+    for role, hand in enumerate(hands):
+        rows = [
+            (t, {p for _, p, _ in group})
+            for t, group in itertools.groupby(sorted(hand), key=lambda x: x[0])
+        ]
+        other = [(a, p) for a, p, _ in hands[1 - role]]
+        other.extend((a, p) for a, _, p, _ in extra)
+        additions = []
+        for i in range(1, len(rows) - 1):
+            t, keys = rows[i]
+            if len(keys) != 1:
+                continue
+            u, left = rows[i - 1]
+            v, right = rows[i + 1]
+            if min(len(left), len(right)) < 3 or max(t - u, v - t) > 0.5:
+                continue
+            if not any(
+                0 <= j < len(rows)
+                and len(rows[j][1]) >= 3
+                and abs(rows[j][0] - t) <= 1
+                for j in (i - 2, i + 2)
+            ):
+                continue
+            common = left & right
+            if not keys <= common or len(common) < 3:
+                continue
+            if any(abs(t - a) < 0.075 for a, _ in other):
+                continue
+            k = round(t * 100)
+            if k < 8 or k + 9 >= len(onset):
+                continue
+            # The neighboring grips only nominate strings. Each needs a
+            # new local onset peak and pitch support after the pick.
+            supported = {}
+            for p in sorted(common - keys):
+                col = onset[:, p - 21]
+                h = k - 4 + int(col[k - 4 : k + 5].argmax())
+                peak = col[h]
+                if peak < 0.4 or peak < col[h - 4 : h + 5].max():
+                    continue
+                if frame[h : h + 6, p - 21].mean() < 0.55:
+                    continue
+                if peak < max(col[h - 4], col[h + 4]) + 0.08:
+                    continue
+                supported[p] = (h, peak)
+            grip = tuple(sorted(keys | supported.keys()))
+            if len(supported) < 2 or len({p % 12 for p in grip}) < 3:
+                continue
+            if not placements(grip, tuning, 0):
+                continue
+            if not any(
+                rising_partials(obs["waveform"], h, p, keys)
+                or obs["offset"][h - 4 : h + 5, p - 21].max() >= 0.5
+                for p, (h, _) in supported.items()
+            ):
+                continue
+            additions.extend(
+                (t, p, 0.3 + 0.55 * float(peak)) for p, (_, peak) in supported.items()
+            )
+        result.append(sorted(hand + additions))
+    return result
+
+
 def rising_partials(wave, frame, pitch, simultaneous):
     """Compare equal 80 ms windows, excluding harmonics of both hands."""
     t = frame * 160

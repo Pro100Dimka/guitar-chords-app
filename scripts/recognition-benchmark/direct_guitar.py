@@ -632,7 +632,7 @@ def restore_attacks(hands, obs, hits, clear, repeats, extra):
 
 
 def shared_parts(obs, ctx):
-    from chord_reattack import restore_strings
+    from chord_reattack import complete_brushes, restore_strings
     from spatial_lead import (
         chord_voices,
         follow_pan,
@@ -681,6 +681,7 @@ def shared_parts(obs, ctx):
         route = separate_chords(rows, route, obs["role_wave"], extra)
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
+    hands = complete_brushes(hands, obs, STANDARD, extra=extra)
     if obs.get("check_strings"):
         hands = restore_strings(hands, obs, pulse, STANDARD, extra=extra)
     for role, onsets in enumerate(hands):

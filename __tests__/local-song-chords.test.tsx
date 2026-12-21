@@ -2209,7 +2209,7 @@ test("offers two modes and imports Premium lyrics without a second upload", asyn
   const edit = jest.fn();
   await act(async () => { screen = Renderer.create(<LocalSongChords onEdit={edit}/>); });
   const buttons = screen!.root.findAllByType(Action);
-  expect(buttons.map(b => b.props.label)).toEqual(["Premium recognition", "Local recognition", "LocalChordsLicenses"]);
+  expect(buttons.map(b => b.props.label)).toEqual(["Premium recognition", "Local recognition"]);
   expect(picker.pickSong).not.toHaveBeenCalled();
   await act(async () => { buttons[0].props.onPress(); });
   expect(edit).toHaveBeenCalledWith(expect.objectContaining({ content: "[Am]Hello" }), undefined);

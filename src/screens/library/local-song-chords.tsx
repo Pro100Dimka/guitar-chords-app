@@ -37,7 +37,6 @@ import {
   tabTickEnd,
   type Tablature
 } from "../../components/tablature";
-import notices from "../../../assets/offline-chords-notices.json";
 import { usePreferences } from "../../components/preferences";
 import { modalCopy } from "../../components/modal-consent";
 
@@ -133,7 +132,6 @@ export default function LocalSongChords({
       ),
       next.lyricsError
     );
-  const [legal, setLegal] = useState(false);
   const [showCloudDetails, setShowCloudDetails] = useState(false);
   const generation = useRef(0);
   const [percent, setPercent] = useState<number | null>(null);
@@ -278,22 +276,6 @@ export default function LocalSongChords({
         />
       </>
     );
-  if (legal)
-    return (
-      <>
-        <Action glass label={t("Back")} onPress={() => setLegal(false)} />
-        {notices.components.map((component) => (
-          <Text key={component.id} style={s.detail}>
-            {component.name} · {component.license}
-          </Text>
-        ))}
-        {notices.documents.map((document) => (
-          <Text key={document.sha256} style={s.license}>
-            {document.text}
-          </Text>
-        ))}
-      </>
-    );
   return (
     <>
       {awaitingChoice && (
@@ -358,14 +340,6 @@ export default function LocalSongChords({
           onPress={() => void start()}
         />
       )}
-      {!phase && (
-        <Action
-          glass
-          compact
-          label={t("LocalChordsLicenses")}
-          onPress={() => setLegal(true)}
-        />
-      )}
     </>
   );
 }
@@ -397,11 +371,5 @@ const s = StyleSheet.create({
     color: palette.glass.muted,
     fontSize: 14,
     lineHeight: 21
-  },
-  license: {
-    color: palette.glass.muted,
-    fontSize: 12,
-    lineHeight: 18,
-    marginBottom: 20
   }
 });

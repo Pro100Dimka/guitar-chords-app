@@ -1,11 +1,35 @@
 import unittest
 
 import numpy as np
-from chord_reattack import restore_strings, rising_partials
+from chord_reattack import complete_brushes, restore_strings, rising_partials
 from direct_guitar import STANDARD
 
 
 class TestChordReattack(unittest.TestCase):
+    def test_brush_needs_fresh_strings_and_does_not_double_a_solo(self):
+        chord = (45, 52, 57, 60, 64)
+        hand = [
+            (t, p, 0.7)
+            for t in (0.2, 0.4, 0.6, 0.8)
+            for p in ((57,) if t == 0.6 else chord)
+        ]
+        offsets = np.zeros_like(self.on)
+        obs = dict(self.obs, frame=np.ones_like(self.on), offset=offsets)
+        self.on.fill(0)
+        self.on[60, 52 - 21] = 0.65
+        self.on[61, 60 - 21] = 0.66
+        self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+        offsets[59, 52 - 21] = 0.7
+        for role in (0, 1):
+            hands = [[], []]
+            hands[role] = hand
+            out = complete_brushes(hands, obs, STANDARD)
+            self.assertEqual([p for t, p, _ in out[role] if t == 0.6], [52, 57, 60])
+            hands[1 - role] = [(0.61, 72, 0.8)]
+            self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
+        self.on[:, 60 - 21] = 0.66
+        self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+
     def setUp(self):
         self.hands = (
             [

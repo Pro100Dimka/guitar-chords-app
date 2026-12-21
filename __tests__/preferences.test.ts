@@ -1562,7 +1562,7 @@ test("valid UTF-8 boundaries, BOM, Unicode and line endings remain readable", as
   });
 });
 
-test.each(["PrivacyPolicy", "LibraryBackup", "language"])(
+test.each(["PrivacyPolicy", "LocalChordsLicenses", "LibraryBackup", "language"])(
   "a queued %s press cannot open a sheet over another tab",
   async (label) => {
     let screen!: Renderer.ReactTestRenderer;

@@ -100,6 +100,7 @@ const Settings: React.FC = () => {
       }
     }
   };
+  const [licenses, setLicenses] = useState(false);
   const [privacy, setPrivacy] = useState(false);
   const [language, setLanguage] = useState(false);
   const [languageQuery, setLanguageQuery] = useState("");
@@ -313,6 +314,13 @@ const Settings: React.FC = () => {
                   )
                 );
               }
+            },
+            {
+              icon: "license",
+              title: t("LocalChordsLicenses"),
+              hint: "",
+              value: "",
+              onPress: () => setLicenses(true)
             },
             {
               icon: "shield-lock-outline",
@@ -564,6 +572,7 @@ const Settings: React.FC = () => {
           )}
         </Sheet>
       )}
+      {licenses && <ComponentLicenses onClose={() => setLicenses(false)} />}
       {privacy && (
         <Sheet
           musical
@@ -657,6 +666,7 @@ const styles = StyleSheet.create({
     borderColor: palette.glass.surfaceEdge,
     gap: 24
   },
+  licenseText: { color: palette.glass.ink, fontSize: 14, lineHeight: 21 },
   privacyText: { color: palette.glass.ink, fontSize: 16, lineHeight: 27 },
   footer: {
     paddingVertical: 12,
@@ -749,4 +759,51 @@ const styles = StyleSheet.create({
   title: { color: palette.glass.ink, fontSize: 21, fontWeight: "600" },
   body: { color: palette.glass.muted, fontSize: 15, lineHeight: 24 }
 });
+function ComponentLicenses({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState<string>();
+  const notices: typeof import("../../assets/offline-chords-notices.json") = require("../../assets/offline-chords-notices.json");
+  return (
+    <Sheet musical title={t("LocalChordsLicenses")} onClose={onClose}>
+      {notices.components.map((component) => {
+        const open = expanded === component.id;
+        return (
+          <View key={component.id}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: open }}
+              onPress={() => setExpanded(open ? undefined : component.id)}
+              style={styles.settingRow}
+            >
+              <View style={styles.rowWords}>
+                <Text style={styles.rowLabel}>{component.name}</Text>
+                <Text style={styles.rowHint}>{component.license}</Text>
+              </View>
+              <MaterialCommunityIcons
+                name={open ? "chevron-up" : "chevron-down"}
+                size={20}
+                color={palette.glass.muted}
+              />
+            </Pressable>
+            {open && (
+              <View style={styles.privacyPaper}>
+                {component.documents.map(({ sha256, name }, index) => (
+                  <Text key={index} selectable style={styles.licenseText}>
+                    {name}
+                    {"\n"}
+                    {
+                      notices.documents.find((doc) => doc.sha256 === sha256)
+                        ?.text
+                    }
+                  </Text>
+                ))}
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </Sheet>
+  );
+}
+
 export default Settings;
