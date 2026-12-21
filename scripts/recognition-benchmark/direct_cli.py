@@ -148,7 +148,10 @@ def write_bus(mode, song, stream):
             stream.write(struct.pack("<QI", offset, len(clip)))
             stream.write(memoryview(clip).cast("B"))
     stream.write(memoryview(layers[0]).cast("B"))
-    for layer in layers[1:]:
+    for index, layer in enumerate(layers[1:], 1):
+        if index == 2:
+            stream.write(memoryview(layer).cast("B"))
+            continue
         mono = (layer[:, 0] + layer[:, 1]) * 0.5
         stream.write(memoryview(mono.astype("<f4", copy=False)).cast("B"))
 
@@ -176,8 +179,9 @@ def split_guitar(song, with_voice=False, band=False, gaps=None):
             pos += 8 * length
     raw = np.frombuffer(data, "<f4", offset=pos)
     if band:
-        n = len(raw) // 5
-        return raw[: 2 * n].reshape(n, 2), *raw[2 * n:].reshape(3, n)
+        n = len(raw) // 6
+        return (raw[:2*n].reshape(n, 2), raw[2*n:3*n],
+                raw[3*n:5*n].reshape(n, 2), raw[5*n:])
     if with_voice:
         n = len(raw) // 3
         return raw[: 2 * n].reshape(n, 2), raw[2 * n :]

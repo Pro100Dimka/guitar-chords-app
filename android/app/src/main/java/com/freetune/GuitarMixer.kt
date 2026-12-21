@@ -7,11 +7,16 @@ import android.media.AudioTimestamp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.PriorityQueue
+import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlin.math.tanh
 
 internal const val GUITAR_STRING_VOLUME = 0.22f
 // Bound simultaneous PCM cursors, not the number of notated instruments.
 private const val MAX_GUITAR_VOICES = 96
+// Live brush samples are normalized to 88% of full scale before PCM rounding.
+private const val BRUSH_PEAK = 0.88 * Short.MAX_VALUE + 0.5
+private const val HEADROOM = Short.MAX_VALUE - BRUSH_PEAK
 
 internal data class GuitarScoreNote(val string: Int, val atMs: Double, val endMs: Double, val pcm: ByteArray)
 
@@ -232,6 +237,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         for (frame in start until end) {
             var left = 0.0
             var right = 0.0
+            var activeVoices = 0
             for (voiceIndex in voices.indices) {
                 val voice = voices[voiceIndex]
                 if (voice.finished) continue
@@ -240,6 +246,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                     voice.finished = true
                     continue
                 }
+                activeVoices++
                 val fraction = voice.position - at
                 val gain = voice.gain * if (voice.fading) voice.fadeFrames.toDouble() / voice.fadeLength else 1.0
                 fun sample(channel: Int): Double {
@@ -254,6 +261,13 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 right += if (voice.channels == 1) first else sample(1)
                 voice.position += voice.step
                 if (voice.fading) voice.fadeFrames--
+            }
+            // Roll off overlapping peaks before conversion, keeping stereo ratios intact.
+            val peak = maxOf(abs(left), abs(right))
+            if (activeVoices > 1 && peak > BRUSH_PEAK) {
+                val gain = (BRUSH_PEAK + HEADROOM * tanh((peak - BRUSH_PEAK) / HEADROOM)) / peak
+                left *= gain
+                right *= gain
             }
             output[frame * 2] = left.toInt().coerceIn(-32768, 32767).toShort()
             output[frame * 2 + 1] = right.toInt().coerceIn(-32768, 32767).toShort()

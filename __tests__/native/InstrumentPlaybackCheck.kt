@@ -871,6 +871,27 @@ private fun checkGuitarMixer() {
         mix.render(loud)
         check(loud[0] == Short.MAX_VALUE) { "Mix overflow wrapped the signal" }
         mix.clear()
+        // Two overlapping brushes must retain peak order and stereo balance.
+        val peaks = intArrayOf(12000, 17000, 18500, -17000, -18500)
+        for (slot in 7..8) {
+            val brush = wave(frames = peaks.size, channels = 2) { frame, channel ->
+                peaks[frame] / (channel + 1)
+            }
+            com.freetune.GuitarVoice(mix, brush).playOnString(slot)
+        }
+        val overlap = ShortArray(peaks.size * 2)
+        mix.render(overlap)
+        check(overlap[0].toInt() == 24000 && overlap[1].toInt() == 12000)
+        check(overlap[2] < overlap[4] && overlap[4] < Short.MAX_VALUE) { "Overlapping peaks clipped: ${overlap.toList()}" }
+        check(overlap[6].toInt() == -overlap[2] && overlap[8].toInt() == -overlap[4])
+        check(peaks.indices.all { kotlin.math.abs(overlap[2 * it] - 2 * overlap[2 * it + 1]) <= 1 })
+        mix.clear()
+        com.freetune.GuitarVoice(mix, wave(frames = 1)).play()
+        com.freetune.GuitarVoice(mix, wave(frames = 2) { _, _ -> 31000 }).play()
+        val tail = ShortArray(4)
+        mix.render(tail)
+        check(tail[2].toInt() == 31000) { "Solo tail changed after the other voice ended: ${tail[2]}" }
+        mix.clear()
         repeat(100) {
             com.freetune.GuitarVoice(mix, wave { _, _ -> 100 }).also { it.play(); it.fade() }
         }

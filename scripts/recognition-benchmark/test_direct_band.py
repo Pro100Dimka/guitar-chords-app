@@ -10,12 +10,32 @@ from direct_band import (
     render_band,
     separate_attacks,
     separate_singing,
+    spatial_strokes,
+    stereo_cymbals,
     sync_notation,
 )
 from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_cymbal_pan_is_mirror_invariant_and_ignores_mono(self):
+        mono = np.zeros(44100 * 2, dtype="f")
+        mono.reshape(-1, 4410)[:, :441] = np.random.default_rng(1).normal(size=441)
+        stereo = np.column_stack((mono, mono * .5))
+        attacks = stereo_cymbals(stereo)
+        self.assertGreater(len(attacks), 4)
+        self.assertEqual(attacks, stereo_cymbals(stereo[:, ::-1]))
+        self.assertEqual(stereo_cymbals(np.column_stack((mono, mono))), [])
+
+    def test_two_independent_cymbal_voices_share_a_tick(self):
+        grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=[0, .5, 1, 1.5, 2])])
+        hats = [(i / 2, 3, .6) for i in range(4)]
+        rides = [(i / 4, 6, .6) for i in range(8)]
+        hits = []
+        spatial_strokes(hits, sorted(hats + rides), grid)
+        self.assertEqual([h["lane"] for h in hits if h["tick"] == 480], [3, 6])
+        self.assertEqual(len(hits), 12)
+
     def test_breath_precedes_alignment_to_a_shared_triplet(self):
         axis = np.arange(4) * 0.9
         plans = [{0: ([0.3, 0.595], [1 / 3, 0.66], (3, [1, 2]))}]

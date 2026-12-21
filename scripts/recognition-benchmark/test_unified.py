@@ -84,7 +84,7 @@ class UnifiedTest(unittest.TestCase):
             guitar, voice, drums, bass = split_guitar(Path("mix"), band=True, gaps=result)
         np.testing.assert_array_equal(guitar, layers[0])
         np.testing.assert_array_equal(voice, layers[1].mean(1))
-        np.testing.assert_array_equal(drums, layers[2].mean(1))
+        np.testing.assert_array_equal(drums, layers[2])
         np.testing.assert_array_equal(bass, layers[3].mean(1))
         for (a, x), (b, y) in zip(fragments, result, strict=True):
             self.assertEqual(a, b)
@@ -156,7 +156,7 @@ class UnifiedTest(unittest.TestCase):
         self.assertEqual(run.call_args.args[2], ["Гитары", "Вокал", "Ударные", "Бас"])
         np.testing.assert_equal(
             np.frombuffer(buf.getvalue(), "<f4"),
-            np.r_[layers[0].ravel(), layers[1:].mean(2).ravel()],
+            np.r_[layers[0].ravel(), layers[1].mean(1), layers[2].ravel(), layers[3].mean(1)],
         )
 
     def test_three_eighths_need_no_tie(self):

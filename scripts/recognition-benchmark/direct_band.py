@@ -5,7 +5,7 @@ import csv
 import numpy as np
 from band_performance import refine_strokes, unique_hats
 from direct_voice import align
-from drum_score import detect, envelopes, score_hits
+from drum_score import align as align_drums, detect, durations, envelopes, score_hits
 from performance_passes import TUNING, finger, separate_attacks
 from pulse import PPQ
 from scipy.signal import resample_poly
@@ -17,7 +17,96 @@ def transcribe_bass(raw):
     return bass_notes(resample_poly(raw, 160, 441))
 
 
+def stereo_cymbals(raw):
+    """Locate distinct off-centre sources in phase-coherent treble bins."""
+    count = len(raw) // 441
+    if count < 30:
+        return []
+    window = np.hanning(441).astype("f")[:, None]
+    energy = np.zeros((count, 51), dtype="f")
+    for i in range(0, count, 512):
+        block = raw[i*441:min(count, i+512)*441].reshape(-1, 441, 2)
+        left, right = np.fft.rfft(block*window, axis=1)[:, 85:165].transpose(2, 0, 1)
+        pan = (left-right)/(left+right+1e-9)
+        weight = abs(left+right)**2 * np.maximum(0, 1-10*abs(pan.imag))
+        bins = np.clip(np.rint(pan.real*50), -25, 25).astype(int)+25
+        bins += 51*np.arange(len(block))[:, None]
+        histogram = np.bincount(bins.ravel(), weight.ravel(), minlength=51*len(block))
+        energy[i:i+len(block)] = histogram.reshape(-1, 51)
+    sources = [energy[:, 1:22][:, ::-1], energy[:, 29:50]]
+    total = energy[:, 1:50].sum()
+    if total <= 0:
+        return []
+    side = np.array([s.sum(0) for s in sources])
+    outer = side[:, 7:].sum(1)
+    hat = outer.argmax()
+    # Require a distinct outer peak, not just the shoulder of a centred hit.
+    if (outer[hat] < max(.1*total, 1.25*outer[1-hat])
+            or side[hat, 7:12].sum() >= side[hat, 11:16].sum()):
+        return []
+    attacks = []
+    for lane, values in ((3, sources[hat][:, 7:]), (6, sources[1-hat][:, :8])):
+        if lane == 6 and side[1-hat].sum() < .05*total:
+            continue
+        a = np.sqrt(values.sum(1))
+        smooth = np.convolve(a, [.25, .5, .25], "same")
+        prior = np.convolve(np.pad(smooth, (6, 0)), np.ones(4)/4, "valid")[:count]
+        rise = smooth-prior
+        scale = np.percentile(rise, 99)
+        if scale <= 0:
+            continue
+        peaks = np.flatnonzero((rise[1:-1] >= rise[:-2]) & (rise[1:-1] > rise[2:])
+                               & (rise[1:-1] > .15*scale) & (rise[1:-1] > .55*smooth[1:-1]))+1
+        used = np.zeros(count, bool)
+        for i in peaks[np.argsort(-rise[peaks])]:
+            if used[i] or i < 4 or i+5 >= count:
+                continue
+            used[max(0, i-5):i+6] = True
+            if lane == 3 and values[i-1:i+2].sum() < .4*sources[1-hat][i-1:i+2].sum():
+                continue
+            attacks.append((i/100, lane, max(.2, float(rise[i]/scale))))
+    return sorted(attacks)
+
+
+def spatial_strokes(hits, attacks, grid):
+    if not attacks:
+        return
+    hats = np.array([t for t, k, _ in attacks if k == 3])
+    rides = np.array([t for t, k, _ in attacks if k == 6])
+    if len(hats) < 4:
+        return
+    # Require independent onsets on both sides before adding a second voice.
+    ix = np.searchsorted(hats, rides)
+    padded = np.r_[-np.inf, hats, np.inf]
+    separate = np.minimum(rides-padded[ix], padded[ix+1]-rides) > .04
+    dual = len(rides) >= 4 and separate.sum() >= len(rides)/3
+    occupied = {(h["tick"], h["lane"]) for h in hits}
+    if not len(rides):
+        for h in hits:
+            if h["lane"] == 6 and (h["tick"], 3) not in occupied and np.min(abs(hats-h["start"])) < .05:
+                h["lane"] = 3
+    occupied = {(h["tick"], h["lane"]) for h in hits}
+    times = {k: np.array([h["start"] for h in hits if h["lane"] in (k, 4, 5)])
+             for k in (3, 6)}
+    # Align each source separately so simultaneous cymbals survive quantization.
+    for h in (note for lane in ((3, 6) if dual else (3,))
+              for note in align_drums([a for a in attacks if a[1] == lane], grid)):
+        key = h["tick"], h["lane"]
+        if key in occupied or np.any(abs(times[h["lane"]]-h["start"]) < .05):
+            continue
+        occupied.add(key)
+        hits.append(h)
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+    last = grid["bars"][-1]
+    durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
+
+
 def percussion(raw):
+    spatial = []
+    if raw.ndim == 2:
+        if raw.shape[1] == 2:
+            spatial = stereo_cymbals(raw)
+        raw = raw.mean(axis=1)
     audio = resample_poly(raw, 160, 441)
     bands = envelopes(audio)
     frames = raw[: len(raw) // 441 * 441].reshape(-1, 441)
@@ -30,7 +119,8 @@ def percussion(raw):
         ref = np.percentile(level, 99.5)
         if ref > 0.04:
             high = level / ref
-    return detect(audio, bands), high, bands, audio
+    result = detect(audio, bands), high, bands, audio
+    return (*result, spatial) if spatial else result
 
 
 def separate_singing(events, lead, vocal_support):
@@ -85,13 +175,15 @@ def separate_singing(events, lead, vocal_support):
 def arrange_band(
     analysis, drums, ctx, duration, origin, *, played_lead=(), vocal_support=None
 ):
-    attacks, high, bands, audio = drums
+    attacks, high, bands, audio, *spatial = drums
     if attacks:
         origin = min(origin, attacks[0][0])
     origin, (grid, events) = align(analysis, ctx, duration, origin)
     events = separate_singing(events, played_lead, vocal_support)
     finger(events)
     hits = score_hits(attacks, grid, high, bands, audio) if attacks else []
+    if hits and spatial:
+        spatial_strokes(hits, spatial[0], grid)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
