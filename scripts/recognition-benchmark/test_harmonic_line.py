@@ -6,6 +6,7 @@ from harmonic_line import (
     complete_line,
     corroborated,
     masked_phrases,
+    profiles,
     recover_line,
     select,
     spans,
@@ -27,6 +28,13 @@ def signal(pitches):
 
 
 class TestHarmonicLine(unittest.TestCase):
+    def test_mono_lead_preserves_stereo_features_including_last_block(self):
+        mono = signal([55, 61, 73, 59, 88, 62, 60, 67])[:, 0]
+        duplicate = np.column_stack((mono, mono))
+        for actual, expected in zip(profiles(mono), profiles(duplicate), strict=True):
+            np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(spans(mono), spans(duplicate))
+
     def test_linked_phrase_reassigns_only_measured_notes(self):
         from harmonic_line import link_attacks
 

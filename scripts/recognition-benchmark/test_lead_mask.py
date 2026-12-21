@@ -74,6 +74,23 @@ class LeadMaskTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             separate_roles(stereo, 8192, lambda x: x * np.nan)
 
+    def test_readonly_stereo_keeps_channel_order_and_rounding(self):
+        from scipy.signal import resample_poly
+
+        stereo = np.random.default_rng(3).standard_normal((44101, 2), dtype="f")
+        stereo.flags.writeable = False
+
+        def predict(batch):
+            self.assertTrue(batch.flags.writeable)
+            return batch[:, ::-1] * 0.7
+
+        lead = stereo[:, ::-1] * 0.7
+        expected = np.column_stack(((stereo - lead).mean(1), lead.mean(1)))
+        np.testing.assert_array_equal(
+            separate_roles(stereo, 4096, predict),
+            resample_poly(expected, 160, 441, axis=0),
+        )
+
     def test_contrast_is_relative_and_silence_has_no_lead(self):
         t = np.arange(1920) / 16000
         clip = np.column_stack([np.sin(2 * np.pi * f * t) for f in (110, 329.63)])

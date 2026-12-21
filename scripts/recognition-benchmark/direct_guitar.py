@@ -63,7 +63,7 @@ def observe(raw, model=None, *, on_shared=None):
     details = {}
     pair = stereo_sources(stereo, details=details)
     if pair is None and on_shared is not None:
-        on_shared()
+        on_shared(stereo)
     x = mono(stereo)
     x = x * min(0.98 / max(abs(x).max(), 1e-8), 0.1 / max(x.std(), 1e-8))
     with ThreadPoolExecutor(1) as pool:
@@ -1168,23 +1168,15 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
     return out
 
 
-def performance(obs, out, dest, samples=None, gestures=None):
-    """Audition the played notes before metrical quantization."""
-    import subprocess
-
+def render_guitars(obs, out, bank, gestures):
     from expression_preview import (
-        align_pick,
         articulate,
         follow_decay,
         lead_sustain,
         playback_positions,
     )
-    from tabs_preview import RATE, recordings
+    from tabs_preview import RATE
 
-    bank = []
-    for pitch, x in samples if samples is not None else recordings():
-        sample = align_pick(np.asarray(x, dtype=float), RATE)
-        bank.append((pitch, np.arange(len(sample), dtype=float), sample))
     mix = np.zeros((len(obs["waveform"]), 2), dtype=np.float32)
     sources = obs.get("sources", [obs])
     dynamics = []
@@ -1244,6 +1236,20 @@ def performance(obs, out, dest, samples=None, gestures=None):
             gain = v * np.clip(relative, 0.002, 3) ** 0.25
             gain *= 0.55 + 0.45 * np.sqrt(details.get("strength", 1.0))
             mix[start:stop, role] += sound * gain * np.minimum(1, (len(j) - j) / 160)
+    return mix
+
+
+def performance(obs, out, dest, samples=None, gestures=None):
+    """Audition the played notes before metrical quantization."""
+    import subprocess
+
+    from expression_preview import align_pick
+    from tabs_preview import RATE, recordings
+
+    bank = []
+    for pitch, x in samples if samples is not None else recordings():
+        sample = align_pick(np.asarray(x, dtype=float), RATE)
+        bank.append((pitch, np.arange(len(sample), dtype=float), sample))
 
     def encode(name, audio):
         scale = 0.93 / max(0.001, abs(audio).max())
@@ -1269,20 +1275,33 @@ def performance(obs, out, dest, samples=None, gestures=None):
             check=True,
         )
 
+    # Synthesize the independent backing while the guitar samples play.
+    # Keep the mix order fixed because backing_gain depends on it.
     with ThreadPoolExecutor(3) as pool:
-        jobs = [
-            pool.submit(encode, f"Guitar{i + 1}", mix[:, i]) for i in range(len(out))
-        ]
-        combined = mix + (0.5 if len(out) == 2 else 1.0) * mix[:, ::-1]
+        guitars = pool.submit(render_guitars, obs, out, bank, gestures)
+        jobs = []
+        backing = []
         if "band" in obs:
-            from band_performance import backing_gain
             from direct_band import render_band
 
-            level = abs(combined).max()
             for name, audio in render_band(
-                len(mix), bank, *obs["band"], vocal_audio=obs.get("vocal_audio")
+                len(obs["waveform"]),
+                bank,
+                *obs["band"],
+                vocal_audio=obs.get("vocal_audio"),
             ):
                 jobs.append(pool.submit(encode, name, audio))
+                backing.append((name, audio))
+        mix = guitars.result()
+        jobs.extend(
+            pool.submit(encode, f"Guitar{i + 1}", mix[:, i]) for i in range(len(out))
+        )
+        combined = mix + (0.5 if len(out) == 2 else 1.0) * mix[:, ::-1]
+        if backing:
+            from band_performance import backing_gain
+
+            level = abs(combined).max()
+            for name, audio in backing:
                 gain = (
                     backing_gain(combined, audio)
                     if name == "VocalGuitar"

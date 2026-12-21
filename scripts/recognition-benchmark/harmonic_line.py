@@ -4,7 +4,6 @@ import itertools
 
 import numpy as np
 from scipy.fft import rfft
-from scipy.ndimage import maximum_filter1d
 
 KEYS = np.arange(55, 88.25, 0.25)
 BINS = 440 * 2 ** ((KEYS - 69) / 12) * 4096 / 16000
@@ -17,14 +16,26 @@ def profiles(stereo):
     sub = np.rint(BINS[:, None] * np.array([0.5, 1.5, 2.5])).astype(int)
     win = np.hanning(1280).astype("f")
     for i in range(0, len(x), 128):
-        left, right = rfft(x[i : i + 128] * win, 4096).transpose(1, 0, 2)
-        mid = abs(left + right)
-        side = abs(left - right)
+        if stereo.ndim == 1:
+            # The separated lead is mono. Preserve the gain of the former
+            # left + right sum without computing two identical spectra.
+            left = rfft(x[i : i + 128] * win, 4096)
+            mid = abs(left + left)
+            side = 0
+        else:
+            left, right = rfft(x[i : i + 128] * win, 4096).transpose(1, 0, 2)
+            mid = abs(left + right)
+            side = abs(left - right)
         peak = mid.max(1)
         central = mid * mid / (mid + side + 1e-9)
-        y = maximum_filter1d(central, 5, axis=1)
-        h = y[:, bins] / (peak[:, None, None] + 1e-9)
-        low = y[:, sub].max(2) / (peak[:, None] + 1e-9)
+        # Only the bins used below need the five-bin neighborhood. All are
+        # at least two bins from the edges of the spectrum.
+        y = np.maximum(central[:, :-4], central[:, 1:-3])
+        np.maximum(y, central[:, 2:-2], out=y)
+        np.maximum(y, central[:, 3:-1], out=y)
+        np.maximum(y, central[:, 4:], out=y)
+        h = y[:, bins - 2] / (peak[:, None, None] + 1e-9)
+        low = y[:, sub - 2].max(2) / (peak[:, None] + 1e-9)
         # A strong partial separated from the fundamental by a non-octave
         # interval constrains the register even if the pick obscures f0.
         odd = h[:, :, [2, 4]].max(2)
@@ -134,7 +145,7 @@ def masked_phrases(wave, *, links=None):
     groups = []
     strict = []
     anchors = set()
-    for _, _, p, n, odd, fund, sub, t, end in spans(np.repeat(wave[:, 1:2], 2, axis=1)):
+    for _, _, p, n, odd, fund, sub, t, end in spans(wave[:, 1]):
         if odd < 0.35 or n < 5 or fund < 0.05:
             continue
         k = round(t * 16000)

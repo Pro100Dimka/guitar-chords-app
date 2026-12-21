@@ -132,7 +132,8 @@ def write_bus(mode, song, stream):
             stream.write(memoryview(clip).cast("B"))
     stream.write(memoryview(layers[0]).cast("B"))
     for layer in layers[1:]:
-        stream.write(memoryview(layer.mean(axis=1, dtype="<f4")).cast("B"))
+        mono = (layer[:, 0] + layer[:, 1]) * 0.5
+        stream.write(memoryview(mono.astype("<f4", copy=False)).cast("B"))
 
 
 def split_guitar(song, with_voice=False, band=False, gaps=None):
@@ -246,16 +247,23 @@ def main():
             from misplaced_lead import confirm, follow_tail, scan
 
             candidate = pool.submit(scan, voice, with_source=True)
-        mask = None
+        mask = primary = phrases = None
+        links = []
 
-        def start_mask():
-            nonlocal mask
+        def start_shared(stereo):
+            from harmonic_line import masked_phrases, select, spans
+
+            nonlocal mask, primary, phrases
             if separator is not None:
                 from lead_mask import separate_roles
 
                 mask = pool.submit(separate_roles, raw, *separator.result())
+            # Both contours can be traced while the note model is working.
+            primary = pool.submit(lambda: select(spans(stereo)))
+            if mask is not None:
+                phrases = pool.submit(lambda: masked_phrases(mask.result(), links=links))
 
-        obs = observe(raw, model, on_shared=start_mask)
+        obs = observe(raw, model, on_shared=start_shared)
         if gaps and "sources" not in obs:
             from direct_guitar import gap_notes
 
@@ -264,18 +272,12 @@ def main():
             obs["singing"] = singing
             obs["percussion"] = drum_task
         del model
-        if "sources" not in obs:
-            from harmonic_line import masked_phrases, select, spans
-
-            # Trace the original contour while the GPU estimates the roles.
-            # Both jobs read the same audio as the sequential path.
-            obs["primary_task"] = pool.submit(lambda: select(spans(obs["stereo"])))
+        if primary is not None:
+            obs["primary_task"] = primary
             if mask is not None:
                 obs["mask_task"] = mask
-                links = obs["lead_links"] = []
-                obs["phrase_task"] = pool.submit(
-                    lambda: masked_phrases(mask.result(), links=links)
-                )
+                obs["lead_links"] = links
+                obs["phrase_task"] = phrases
         separator = None  # Release the model after scheduling any shared-bus work.
         obs["check_strings"] = args.check_strings
         if "sources" in obs:

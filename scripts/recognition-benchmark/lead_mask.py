@@ -34,13 +34,19 @@ def separate_roles(stereo, size, predict):
     roles = np.empty_like(stereo)
     for j in range(0, len(stereo), 4 * size):
         x = stereo[j : j + 4 * size]
-        data = np.pad(x, ((0, -len(x) % size), (0, 0)), mode="reflect")
+        pad = -len(x) % size
+        if pad:
+            data = np.pad(x, ((0, pad), (0, 0)), mode="reflect")
+        else:
+            data = x if x.flags.writeable else x.copy()
         blocks = data.reshape(-1, size, 2).transpose(0, 2, 1)
         y = predict(blocks).transpose(0, 2, 1).reshape(-1, 2)[: len(x)]
         if not np.isfinite(y).all():
             raise ValueError("Invalid lead mask")
-        roles[j : j + len(x), 0] = (x - y).mean(axis=1)
-        roles[j : j + len(x), 1] = y.mean(axis=1)
+        # Keep the original subtraction order for the two stereo channels.
+        target = roles[j : j + len(x)]
+        target[:, 0] = ((x[:, 0] - y[:, 0]) + (x[:, 1] - y[:, 1])) * 0.5
+        target[:, 1] = (y[:, 0] + y[:, 1]) * 0.5
     return resample_poly(roles, 160, 441, axis=0)
 
 
