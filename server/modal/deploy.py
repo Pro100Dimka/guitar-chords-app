@@ -88,6 +88,8 @@ def process_song(audio: bytes, progress_key: str = ""):
     import sys
     import tempfile
     import threading
+    import time
+    started = time.monotonic()
     from pathlib import Path
 
     env = os.environ.copy()
@@ -146,6 +148,12 @@ def process_song(audio: bytes, progress_key: str = ""):
         except (subprocess.SubprocessError, OSError):
             return None
         finally:
+            if progress_key:
+                try:
+                    elapsed = int(time.monotonic() - started) + 1
+                    modal.Dict.from_name("freetune-analysis-quota-v1").put(("elapsed", progress_key), elapsed)
+                except Exception:
+                    pass  # A missing report keeps the full reservation.
             report(100)
 
 

@@ -30,7 +30,7 @@ class GatewayTest(unittest.TestCase):
     def setUp(self):
         self.store = {}
         from datetime import date
-        clock = patch("gateway.today", return_value=date(2026, 12, 1))
+        clock = patch("gateway.today", return_value=date(2027, 1, 1))
         self.clock = clock.start()
         self.addCleanup(clock.stop)
         backend = Mock()
@@ -217,26 +217,51 @@ class GatewayTest(unittest.TestCase):
             auth = {"X-Job": result.json()["job"]}
             self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
 
-        self.assertEqual((TOTAL, PER_INSTALL), (15, 3))
+        self.assertEqual((TOTAL, PER_INSTALL), (30, 6))
         for device in range(5):
             response = self.client.get("/v1", headers={"X-Install": f"{device:032x}"})
             self.assertEqual(response.status_code, 200)
-        self.clock.return_value = date(2026, 12, 6)
+        self.clock.return_value = date(2027, 1, 6)
         for device in range(5):
-            for _ in range(18):
+            for _ in range(6 * PER_INSTALL):
                 use(device)
             self.assertEqual(self.submit(device).status_code, 429)
         self.assertEqual(self.submit(99).status_code, 429)
-        self.clock.return_value = date(2026, 12, 31)
-        for _ in range(3):
+        self.clock.return_value = date(2027, 1, 31)
+        for _ in range(PER_INSTALL):
             use(77)
         self.assertEqual(self.submit(77).status_code, 429)
-        self.clock.return_value = date(2027, 1, 1)
+        self.clock.return_value = date(2027, 2, 1)
         for device in range(5):
-            for _ in range(3):
+            for _ in range(PER_INSTALL):
                 use(device)
             self.assertEqual(self.submit(device).status_code, 429)
         self.assertEqual(self.submit(99).status_code, 429)
+
+    def test_monthly_gpu_budget_settles_and_resets(self):
+        from datetime import date
+        from gateway import GPU_MONTH_SECONDS, GPU_TIMEOUT, STARTUP_ALLOWANCE
+        key = ("2027-01", "gpu-seconds")
+        self.store[key] = (GPU_MONTH_SECONDS, "last")
+        self.assertEqual(self.submit().status_code, 429)
+        self.worker.spawn.aio.assert_not_awaited()
+        self.store[key] = (GPU_MONTH_SECONDS - 60, "last")
+        self.store["elapsed", "last"] = 20
+        self.assertEqual(self.submit().status_code, 202)
+        self.assertEqual(self.store[key][0], GPU_MONTH_SECONDS - 60 + 20 + STARTUP_ALLOWANCE)
+        self.store.pop("busy")
+        self.assertEqual(self.submit(2).status_code, 429)
+        self.clock.return_value = date(2027, 2, 1)
+        self.assertEqual(self.submit(2).status_code, 202)
+        self.assertEqual(self.store["2027-02", "gpu-seconds"][0], GPU_TIMEOUT + STARTUP_ALLOWANCE)
+
+    def test_existing_balance_on_rate_change(self):
+        from datetime import date
+        from gateway import allowance
+        change = date(2026, 12, 21)
+        self.assertEqual(allowance(17, change, TOTAL, 15), 4 * 15 + TOTAL)
+        self.assertEqual(allowance(19, change, PER_INSTALL, 3), 2 * 3 + PER_INSTALL)
+        self.assertEqual(allowance(22, date(2026, 12, 23), PER_INSTALL, 3), 2 * PER_INSTALL)
 
     def test_migration_keeps_old_slots_and_partial_balance(self):
         from datetime import date
@@ -258,7 +283,7 @@ class GatewayTest(unittest.TestCase):
         self.assertIn((day, 8), self.store)
 
     def test_testing_switch_ignores_both_limits_but_preserves_busy_and_usage(self):
-        self.store[("2026-12-01", TOTAL - 1)] = True
+        self.store[("2027-01-01", TOTAL - 1)] = True
         before = self.store.copy()
         self.store["testing_without_daily_limits"] = True
         for _ in range(TOTAL + 1):

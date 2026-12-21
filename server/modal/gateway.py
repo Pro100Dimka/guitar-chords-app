@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import modal
 from fastapi import FastAPI, Request, HTTPException
@@ -17,8 +17,12 @@ from starlette.requests import ClientDisconnect
 from catalog import identity, recording, lyric_words, upload_metadata, upload_lyrics
 
 MAX_BYTES = 128 * 1024 * 1024
-TOTAL = 15
-PER_INSTALL = 3
+TOTAL = 30
+PER_INSTALL = 6
+RATE_CHANGE = date(2026, 12, 21)
+GPU_TIMEOUT = 120
+STARTUP_ALLOWANCE = 12
+GPU_MONTH_SECONDS = 32000
 JOB_SECONDS = 1800
 BUSY_SECONDS = 180
 PART = 512 * 1024
@@ -40,13 +44,37 @@ async def first_free(store, prefix, limit):
     return low
 
 
-async def quota(store, device, reserve=False, register=False):
+async def gpu_budget(store, month):
+    """The single admission lock serializes claims. Settle only the preceding worker."""
+    key = (month, "gpu-seconds")
+    seconds, last = await store.get.aio(key) or (0, None)
+    if last:
+        elapsed = await store.get.aio(("elapsed", last))
+        if isinstance(elapsed, int) and 0 < elapsed < GPU_TIMEOUT:
+            seconds -= GPU_TIMEOUT - elapsed
+    # Keep the full reservation for cancellations, timeouts and missing reports.
+    projected = seconds + GPU_TIMEOUT + STARTUP_ALLOWANCE
+    if projected > GPU_MONTH_SECONDS:
+        raise HTTPException(429)
+    return key, projected
+
+
+def allowance(first, now, daily, previous):
+    # Do not retroactively award or remove attempts when rates change mid-cycle.
+    days = now.day - first + 1
+    old = max(0, RATE_CHANGE.day - first) if now.replace(day=1) == RATE_CHANGE.replace(day=1) else 0
+    old = min(days, old)
+    return old * previous + (days - old) * daily
+
+
+async def quota(store, device, reserve=False, register=False, reservation=None):
     if await store.get.aio("testing_without_daily_limits") is True:
         return
     now = today()
     day = now.isoformat()
     # Modal Starter billing cycles are UTC calendar months.
     month = day[:7]
+    budget_key, projected = await gpu_budget(store, month)
     account = hashlib.sha256((month + device).encode()).hexdigest()
     # Register on first use. Only a month-scoped hash identifies the installation.
     start_key = (month, "first", account)
@@ -63,8 +91,8 @@ async def quota(store, device, reserve=False, register=False):
         if reserve or register:
             if not await store.put.aio(start_key, first, skip_if_exists=True):
                 first = await store.get.aio(start_key)
-    groups = [(shared, (now.day - start + 1) * TOTAL),
-              (personal, (now.day - first + 1) * PER_INSTALL)]
+    groups = [(shared, allowance(start, now, TOTAL, 15)),
+              (personal, allowance(first, now, PER_INSTALL, 3))]
     for prefix, limit in groups:
         if await store.contains.aio((*prefix, limit - 1)):
             raise HTTPException(429)
@@ -76,6 +104,7 @@ async def quota(store, device, reserve=False, register=False):
                     break
             else:
                 raise HTTPException(429)
+        await store.put.aio(budget_key, (projected, reservation))
 
 
 async def retain_month(store):
@@ -396,9 +425,9 @@ def create_api(worker, store, engine="test"):
     async def submit(request, device, audio, catalog_job=None, ticket=None):
         if await request.is_disconnected():
             raise HTTPException(400)
-        await quota(store, device, reserve=True)
         token = ticket or secrets.token_hex(32)
         key = ("job", hashlib.sha256(token.encode()).digest())
+        await quota(store, device, reserve=True, reservation=key[1].hex())
         call = await worker.spawn.aio(audio, key[1].hex())
         try:
             entry = (call.object_id, time.time() + JOB_SECONDS)

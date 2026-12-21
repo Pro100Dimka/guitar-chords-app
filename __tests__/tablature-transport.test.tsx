@@ -2009,6 +2009,29 @@ test("resuming a ringing voice queues its successor and the other strings before
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
 });
 
+test.each([12, 18, 30])("a loop starting at tick %i restores one tied voice and clips it to the range", async start => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    notes: [
+      { tick: 0, string: 1, fret: 2, duration: 24, tie: true },
+      { tick: 24, string: 1, fret: 2, duration: 24 }
+    ]
+  });
+  transport.setRange({ start, end: start + 12 });
+  transport.setLoop(true);
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(260);
+  const calls = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[0][0]).not.toBe(calls[1][0]);
+  for (const [, , events] of calls)
+    expect(events).toEqual([expect.objectContaining({ string: 1, atMs: 0, endMs: 250 })]);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
 test("resume rearticulates only the latest still-sustaining note for its remaining time", async () => {
   transport.replaceTab(
     score([
