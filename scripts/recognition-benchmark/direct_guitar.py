@@ -1091,8 +1091,9 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             vocal_support=obs.get("vocal_support"),
         )
         if bass_events:
-            from bass_score import arrange
-            obs["bass"] = arrange(bass_events, obs["band"][0])
+            from bass_score import arrange as arrange_bass
+
+            obs["bass"] = arrange_bass(bass_events, obs["band"][0])
     axis, bars = timeline(ctx, duration, origin)
     dest.mkdir(parents=True, exist_ok=False)
     with (dest / "Fingering.csv").open("w", encoding="utf-8-sig", newline="") as file:

@@ -224,6 +224,37 @@ def separate_singing(events, lead, vocal_support):
     return [n for n, retain in zip(events, keep, strict=True) if retain]
 
 
+def refine_slow_strokes(hits, grid):
+    """Use finer notation only for audible errors left by the normal grid."""
+    from itertools import groupby
+
+    if not hits:
+        return
+    bars = grid["bars"]
+    unit = grid["pulseTicks"]
+    beats = np.r_[np.concatenate([b["beats"][:-1] for b in bars]), bars[-1]["beats"][-1]]
+    axis = np.arange(len(beats)) * unit
+    groups = [(tick, list(row)) for tick, row in groupby(hits, key=lambda h: h["tick"])]
+    previous = -unit
+    for i, (tick, group) in enumerate(groups):
+        written = np.interp(tick, axis, beats)
+        if max(abs(h["start"] - written) for h in group) > .05:
+            following = groups[i+1][0] if i+1 < len(groups) else axis[-1]
+            starts = np.array([h["start"] for h in group])
+            raw = np.interp(np.median(starts), beats, axis)
+            # Stay within this pulse and keep both adjacent durations writable.
+            step = PPQ // 16 if tick % (PPQ // 16) == 0 else PPQ // 24
+            target = round(raw / step) * step
+            if previous + 20 <= target <= following - 20 and tick // unit == target // unit:
+                moved = np.interp(target, axis, beats)
+                if np.all(abs(starts - moved) + .012 < abs(starts - written)):
+                    for hit in group:
+                        hit["tick"] = target
+                    tick = target
+        previous = tick
+    durations(hits, unit, int(axis[-1]))
+
+
 def arrange_band(
     analysis, drums, ctx, duration, origin, *, played_lead=(), vocal_support=None
 ):
@@ -241,6 +272,7 @@ def arrange_band(
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
+    refine_slow_strokes(hits, grid)
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 

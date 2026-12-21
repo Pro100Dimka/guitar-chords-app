@@ -9,6 +9,7 @@ from direct_band import (
     crash_accents,
     finger,
     render_band,
+    refine_slow_strokes,
     separate_attacks,
     separate_singing,
     spatial_strokes,
@@ -19,6 +20,13 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_slow_strokes_keep_unisons_and_only_move_large_errors(self):
+        grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=1920, beats=[0, 1, 2, 3, 4])])
+        hits = [dict(tick=t, start=s) for t, s in
+                [(120, .31), (120, .312), (240, .54), (360, .81), (360, .75)]]
+        refine_slow_strokes(hits, grid)
+        self.assertEqual([h["tick"] for h in hits], [150, 150, 240, 360, 360])
+
     def test_broadband_wash_requires_a_new_attack_and_survives_a_pedal_cut(self):
         energy = np.full((500, 7), .01)
         energy[50:115] = .8
