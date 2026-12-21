@@ -257,7 +257,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
             from direct_band import percussion, transcribe_bass
 
             raw, voice, drums, bass = raw
-            drum_task = pool.submit(percussion, drums)
+            drum_task = pool.submit(percussion, drums, include_decay=True)
         elif args.check_lead:
             raw, voice = raw
         if args.vocals:

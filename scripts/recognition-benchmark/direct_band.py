@@ -101,7 +101,50 @@ def spatial_strokes(hits, attacks, grid):
     durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
 
 
-def percussion(raw):
+def crash_accents(hits, energy):
+    """Recover a broadband cymbal bloom masked by a kick transient."""
+    if len(energy) < 45:
+        return
+    scale = np.percentile(energy, 95, axis=0)
+    if scale.min() < .001:
+        return
+    bands = energy / scale
+    metal = {h["tick"]: h for h in hits if h["lane"] >= 3}
+    for hit in list(hits):
+        if hit["lane"] != 0:
+            continue
+        tick = hit["tick"]
+        i = round(hit["start"] * 100)
+        if i < 0 or i + 45 > len(bands):
+            continue
+        # Percentiles follow the wash underneath subsequent stick attacks.
+        floor = np.percentile(bands[max(0, i-45):i-2], 15, axis=0) if i > 4 else 0.
+        bloom = np.percentile(bands[i+5:i+22], 25, axis=0)
+        if np.median(bloom) < .2 or np.median(bloom / (floor + .05)) < 2:
+            continue
+        if np.median(bands[i:i+6].mean(0) / (bloom + .01)) < .5:
+            continue
+        tail = np.percentile(bands[i+20:i+45], 15, axis=0)
+        if np.median(tail - .9*floor) < .15 or np.median(tail / (bloom + .01)) < .45:
+            continue
+        current = metal.get(tick)
+        if current:
+            if current["lane"] == 4:
+                # Respect a pedal cutoff unless the wash clearly survives it.
+                if i + 60 > len(bands):
+                    continue
+                late = np.percentile(bands[i+30:i+60], 10, axis=0)
+                if np.median(late / (bloom + .01)) < .4:
+                    continue
+            current["lane"] = 5
+        else:
+            velocity = min(127, round(100 * np.sqrt(np.median(bloom))))
+            metal[tick] = dict(hit, lane=5, velocity=velocity)
+            hits.append(metal[tick])
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+
+
+def percussion(raw, *, include_decay=False):
     spatial = []
     if raw.ndim == 2:
         if raw.shape[1] == 2:
@@ -110,9 +153,16 @@ def percussion(raw):
     audio = resample_poly(raw, 160, 441)
     bands = envelopes(audio)
     frames = raw[: len(raw) // 441 * 441].reshape(-1, 441)
-    energy = np.linalg.norm(
-        np.fft.rfft(frames * np.hanning(441).astype("f"))[:, 86:165], axis=1
-    )
+    window = np.hanning(441).astype("f")
+    energy = np.empty(len(frames), dtype="f")
+    decay = np.empty((len(frames), 7), dtype="f") if include_decay else None
+    for i in range(0, len(frames), 512):
+        block = frames[i:i+512]
+        spectrum = np.fft.rfft(block * window, axis=1)
+        energy[i:i+len(block)] = np.linalg.norm(spectrum[:, 86:165], axis=1)
+        if include_decay:
+            power = abs(spectrum[:, :165])**2
+            decay[i:i+len(block)] = np.sqrt(np.add.reduceat(power, np.arange(25, 165, 20), axis=1))
     high = None
     if len(energy) >= 30:
         level = np.convolve(energy, [0.25, 0.5, 0.25], mode="same")
@@ -120,6 +170,8 @@ def percussion(raw):
         if ref > 0.04:
             high = level / ref
     result = detect(audio, bands), high, bands, audio
+    if include_decay:
+        return *result, spatial, decay
     return (*result, spatial) if spatial else result
 
 
@@ -184,6 +236,8 @@ def arrange_band(
     hits = score_hits(attacks, grid, high, bands, audio) if attacks else []
     if hits and spatial:
         spatial_strokes(hits, spatial[0], grid)
+        if len(spatial) > 1:
+            crash_accents(hits, spatial[1])
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)

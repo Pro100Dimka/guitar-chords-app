@@ -6,6 +6,7 @@ from band_performance import backing_gain, refine_strokes, unique_hats
 from direct_band import (
     TUNING,
     append_band,
+    crash_accents,
     finger,
     render_band,
     separate_attacks,
@@ -18,6 +19,18 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_broadband_wash_requires_a_new_attack_and_survives_a_pedal_cut(self):
+        energy = np.full((500, 7), .01)
+        energy[50:115] = .8
+        energy[150:155] = 1
+        energy[250:320, 0] = 1
+        energy[350:396] = 1
+        hits = [dict(tick=i, ticks=120, start=i+.5, lane=0) for i in range(4)]
+        hits.append(dict(tick=3, ticks=120, start=3.5, lane=4))
+        crash_accents(hits, energy)
+        self.assertEqual([h["tick"] for h in hits if h["lane"] == 5], [0])
+        self.assertEqual(hits[-1]["lane"], 4)
+
     def test_cymbal_pan_is_mirror_invariant_and_ignores_mono(self):
         mono = np.zeros(44100 * 2, dtype="f")
         mono.reshape(-1, 4410)[:, :441] = np.random.default_rng(1).normal(size=441)
