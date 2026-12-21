@@ -18,7 +18,13 @@ class AudioAttributes {
         fun build() = AudioAttributes()
     }
 }
+class AudioTimestamp {
+    var framePosition = 0L
+    var nanoTime = 0L
+}
+
 class AudioTrack {
+    fun getTimestamp(timestamp: AudioTimestamp) = false
     companion object {
         const val MODE_STREAM = 1
         const val PERFORMANCE_MODE_LOW_LATENCY = 1

@@ -74,6 +74,32 @@ class LeadMaskTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             separate_roles(stereo, 8192, lambda x: x * np.nan)
 
+    def test_streaming_matches_one_pass_across_partial_windows(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from harmonic_line import LeadProfiles, profiles, spans
+
+        rng = np.random.default_rng(81)
+        for n in (111, 44100 * 7 + 19, 4 * 132300 + 119):
+            stereo = rng.normal(size=(n, 2)).astype("f")
+            size = 132300 if n > 441000 else 8192
+
+            def predict(x):
+                return x[:, ::-1] * 0.8
+
+            expected = separate_roles(stereo, size, predict)
+            with ThreadPoolExecutor(2) as pool:
+                lead = LeadProfiles(pool)
+                actual = separate_roles(stereo, size, predict, on_ready=lead.ready)
+                frames = list(lead.blocks())
+            np.testing.assert_array_equal(actual, expected)
+            if len(expected) < 1280:
+                self.assertFalse(frames)
+                continue
+            for a, b in zip(frames, profiles(expected[:, 1]), strict=True):
+                np.testing.assert_array_equal(a, b)
+            self.assertEqual(spans(actual[:, 1], blocks=frames), spans(expected[:, 1]))
+
     def test_readonly_stereo_keeps_channel_order_and_rounding(self):
         from scipy.signal import resample_poly
 

@@ -2707,6 +2707,25 @@ test("saving a snapshot while newer edits arrive preserves them and completes ev
   expect(screen!.root.findAllByType(TablatureLibrary)).toHaveLength(0);
 });
 
+test("an audio interruption restores the chord before the next pluck without playing it", async () => {
+  await render();
+  const warm = jest.mocked(warmGuitar);
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  const listener = jest.mocked(performanceAudio.listen).mock.calls.at(-1)![0];
+  const strings = () => warm.mock.calls.map(([notes, , , index]) => [index, notes]);
+  const initial = strings();
+  expect(initial).toContainEqual([2, [52]]);
+  warm.mockClear();
+  await act(async () => listener({ state: "playbackInterrupted" }));
+  expect(attacks).not.toHaveBeenCalled();
+  const restored = strings();
+  warm.mockClear();
+  await pluck(2);
+  expect(warm).not.toHaveBeenCalled();
+  expect(restored).toEqual(initial);
+  expect(attacks).toHaveBeenCalledTimes(1);
+});
+
 test("a cold string prepares asynchronously and coalesces repeated touches", async () => {
   let finish!: () => void;
   jest.mocked(warmGuitar).mockImplementation(
@@ -3376,6 +3395,34 @@ test("the Play transport adjusts tempo and always loops after the last measure",
   expect(button("Pause")).toBeDefined();
 });
 
+test.each(["delayed commit", "translation update"])(
+  "the guitar recording deadline stays anchored to the first tap after a %s",
+  async (scenario) => {
+    await render();
+    const button = (label: string) => screen!.root.findAll(node =>
+      node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+    )[0];
+    await act(async () => button("PlayRecord").props.onPress());
+    await act(async () => {
+      button("PlayRecordAudio").props.onPress();
+      if (scenario === "delayed commit") jest.advanceTimersByTime(250);
+    });
+    await pluck(2);
+    if (scenario === "translation update") {
+      await act(async () => jest.advanceTimersByTimeAsync(250));
+      jest.spyOn(require("react-i18next"), "useTranslation")
+        .mockReturnValue({ t: (key: string) => key });
+      await act(async () => screen!.update(<PlayGuitar />));
+    }
+    await act(async () => jest.advanceTimersByTimeAsync(119749));
+    expect(saveGuitarTake).not.toHaveBeenCalled();
+    await act(async () => jest.advanceTimersByTimeAsync(1));
+    expect(saveGuitarTake).toHaveBeenCalledTimes(1);
+    await act(async () => jest.advanceTimersByTimeAsync(250));
+    expect(saveGuitarTake).toHaveBeenCalledTimes(1);
+  }
+);
+
 test.each(["unmount", "blur", "interruption", "stop", "timeout"])(
   "a guitar take saves exactly once when leaving Play (%s)",
   async (exit) => {
@@ -3417,6 +3464,50 @@ test.each(["unmount", "blur", "interruption", "stop", "timeout"])(
     await act(async () => finish());
     expect(saveGuitarTake).toHaveBeenCalledTimes(1);
     expect(saveGuitarTake).toHaveBeenCalledWith(70, "wav");
+  }
+);
+
+test.each(["stop", "save failure", "browse", "browse failure"])(
+  "a delayed %s cannot reopen recordings and only a lost take warrants an alert on return",
+  async (action) => {
+    await render();
+    const press = (label: string) => act(async () => {
+      screen!.root.findAll((node) =>
+        (node.props.accessibilityLabel === label || node.props.label === label) &&
+        typeof node.props.onPress === "function"
+      )[0].props.onPress();
+    });
+    let finish!: () => void;
+    jest.mocked(playRecordingsSong).mockReturnValueOnce(
+      new Promise<number>((resolve, reject) => {
+        finish = () => action === "browse failure" ? reject(new Error("read failed")) : resolve(70);
+      })
+    );
+    await press("PlayRecord");
+    const recording = action === "stop" || action === "save failure";
+    if (action === "save failure")
+      jest.mocked(saveGuitarTake).mockRejectedValueOnce(new Error("disk full"));
+    if (recording) {
+      await press("PlayRecordAudio");
+      await pluck(2);
+      await press("StopRecording");
+    } else {
+      await press("MyRecordings");
+    }
+    expect(playRecordingsSong).toHaveBeenCalledTimes(1);
+    mockFocused = false;
+    await act(async () => screen!.update(<PlayGuitar />));
+    mockFocused = true;
+    await act(async () => screen!.update(<PlayGuitar />));
+    await act(async () => finish());
+    expect(saveGuitarTake).toHaveBeenCalledTimes(recording ? 1 : 0);
+    expect(screen!.root.findAllByType(SongRecorder).some(node => node.props.open)).toBe(false);
+    if (action === "save failure")
+      expect(Alert.alert).toHaveBeenCalledWith("RecordingError");
+    else expect(Alert.alert).not.toHaveBeenCalledWith("RecordingError");
+    await press("PlayRecord");
+    await press("MyRecordings");
+    expect(screen!.root.findByType(SongRecorder).props.open).toBe(true);
   }
 );
 

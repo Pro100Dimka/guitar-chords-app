@@ -14,6 +14,26 @@ from tonal_context import phrase_meter
 
 
 class UnifiedTest(unittest.TestCase):
+    def test_global_pulse_requires_consistent_phase_across_phrases(self):
+        from isolated_rhythm import consistent_pulse
+
+        fps = 50
+        peaks = np.zeros(4800)
+        peaks[7::12] = 0.6
+        peaks[7::24] = 1
+        ticks = np.r_[np.arange(0.14, 48, 0.48), np.arange(48.14, 96, 0.36)]
+        fixed = consistent_pulse(ticks, peaks, fps)
+        self.assertGreaterEqual(fixed[0], 0)
+        np.testing.assert_allclose(np.diff(fixed), 0.48, atol=0.001)
+        np.testing.assert_allclose(fixed[0], 0.14, atol=0.005)
+        # The same timing change with audible support must be preserved.
+        peaks[2400:] = 0
+        peaks[2407::18] = 1
+        np.testing.assert_array_equal(consistent_pulse(ticks, peaks, fps), ticks)
+        peaks[2400:] = np.roll(peaks[:2400], 6)
+        np.testing.assert_array_equal(consistent_pulse(ticks, peaks, fps), ticks)
+        self.assertIs(consistent_pulse(ticks, np.zeros_like(peaks), fps), ticks)
+
     def test_recovery_requires_two_independent_checks_and_keeps_original_audio(self):
         from direct_cli import recover_gaps
 
@@ -94,6 +114,32 @@ class UnifiedTest(unittest.TestCase):
         ):
             result = stems(x, net, ["Гитары"])
         np.testing.assert_allclose(result[0], x, atol=1e-6)
+
+    def test_stem_windows_preserve_slot_order_and_crossfade(self):
+        from unittest.mock import Mock
+
+        net = Mock()
+        x = np.arange(2 * 42, dtype="f").reshape(42, 2)
+
+        def predict(_, inputs):
+            block = inputs["mix"]
+            return [np.stack([block + block[0, 0, 0], -block], axis=1)]
+
+        net.run.side_effect = predict
+        with (
+            patch("separate.N", 32),
+            patch("separate.LABELS", ["one", "two"]),
+            patch("separate.validate_prediction"),
+        ):
+            short = stems(x[:13], net, ["two", "one"])
+            full = stems(x, net, ["two", "one"])
+        np.testing.assert_array_equal(short, [-x[:13], x[:13]])
+        expected = x.copy()
+        a = np.linspace(0, 1, 22, dtype="f")[:, None]
+        expected[10:32] = x[10:32] * (1 - a) + (x[10:32] + 20) * a
+        expected[32:] += 20
+        np.testing.assert_array_equal(full[1], expected)
+        np.testing.assert_allclose(full[0], -x, rtol=1e-6)
 
     def test_band_bus_order_and_channel_count(self):
         from io import BytesIO

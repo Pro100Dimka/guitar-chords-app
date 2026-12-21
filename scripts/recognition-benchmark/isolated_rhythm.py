@@ -18,13 +18,70 @@ from strum_detector import detector
 RATE = 44100
 
 
+def consistent_pulse(ticks, peaks, fps):
+    """Reject local subdivision switches only for a phase-locked recording."""
+    from scipy.fft import next_fast_len
+
+    if len(ticks) < 64 or not np.any(peaks):
+        return ticks
+    fast, slow = np.percentile(np.diff(ticks), [10, 90])
+    if slow < 1.12 * fast or fast <= 0:
+        return ticks
+    # A single period should explain pulses and their subdivisions across
+    # the whole mix. Include both observed rates even if faster ticks
+    # outnumber slower ones over equally long passages.
+    size = next_fast_len(16 * len(peaks))
+    spectrum = rfft(peaks, size)
+    strength = abs(spectrum) / peaks.sum()
+    bins = np.arange(
+        max(1, int(0.96 * size / (fps * slow))),
+        min(len(spectrum) // 4, int(1.04 * size / (fps * fast)) + 1),
+    )
+    if not len(bins):
+        return ticks
+    scores = strength[bins] + strength[2 * bins] + 0.75 * strength[4 * bins]
+    best = bins[scores.argmax()]
+    if strength[best] < 0.05 or strength[2 * best] < 0.2:
+        return ticks
+    # Check phase independently in successive phrases. A genuine tempo
+    # change can have strong local peaks but will drift against this clock.
+    period = size / (fps * best)
+    harmonic = 2 if strength[2 * best] > strength[best] else 1
+    phase = -np.angle(spectrum[harmonic * best]) / (2 * np.pi)
+    angles = np.arange(len(peaks)) * (harmonic * best / size) - phase
+    aligned = peaks * np.exp(2j * np.pi * angles)
+    sections = 2 * max(2, len(ticks) // 64)
+    previous = None
+    for energy, match in zip(
+        np.array_split(peaks, sections), np.array_split(aligned, sections), strict=True
+    ):
+        current = match.sum()
+        if energy.sum() and current.real < 0.05 * energy.sum():
+            return ticks
+        # A phase jump can masquerade as a small speed drift in the global
+        # spectrum. Adjacent phrases must agree to within a quarter cycle.
+        if previous is not None and (previous.conjugate() * current).real < 0:
+            return ticks
+        previous = current
+    # Select the half-beat nearest the full-beat accent, including pickups.
+    accent = -np.angle(spectrum[best]) / (2 * np.pi)
+    offset = (phase + round(harmonic * accent - phase)) / harmonic
+    first = offset + round(ticks[0] / period - offset)
+    if first < 0:
+        first += 1
+    return period * np.arange(
+        first, min(ticks[-1] / period + 0.5, len(peaks) / (fps * period))
+    )
+
+
 def audio_clock(mix):
     curve, _ = features(mix)
     novelty = np.maximum(curve - uniform_filter1d(curve, 41), 0)
     peaks = gaussian_filter1d(novelty, 2)[::4]
     baseline = np.maximum(uniform_filter1d(peaks, 151), 0.1 * np.percentile(peaks, 85))
     z = peaks / np.maximum(baseline, 1e-12)
-    return track(np.column_stack((np.minimum(z, 7) - 3, np.full_like(z, -10))))
+    ticks = track(np.column_stack((np.minimum(z, 7) - 3, np.full_like(z, -10))))
+    return consistent_pulse(ticks, np.minimum(z, 7), 50)
 
 
 def presence(pair):

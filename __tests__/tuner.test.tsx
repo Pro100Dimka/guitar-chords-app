@@ -330,6 +330,66 @@ test("guitar strings expose accessible selection and throttled pitch readings", 
   }
 });
 
+test.each(["calibration", "reference", "octave", "tuning", "input octave"])(
+  "changing %s discards the previous pitch and confirmation before the next buffer",
+  async change => {
+    jest.useFakeTimers();
+    const previous = usePreferences.getState();
+    const guitar = change === "tuning";
+    usePreferences.setState({
+      instrument: guitar ? "guitar" : "chromatic",
+      tunerReference: 440, chromaticOctave: change === "input octave" ? 4 : null,
+      tuning: "standard", tunerSound: false
+    });
+    jest.spyOn(guitarAudio, "playGuitar").mockResolvedValue(undefined);
+    try {
+      await act(async () => { screen = Renderer.create(<Tuner active />); });
+      const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+      const dial = screen.root.findByType(guitar ? NoteIndicator :
+        require("../src/screens/tuner/chormatic-wheel").default);
+      const reading = () => screen.root.findAllByType(View)
+        .find(node => node.props.accessibilityLabel === "TunerMeasurement")!
+        .props.accessibilityValue.text;
+      const pitch = guitar ? 82.4069 : 440;
+      const input = {
+        note: guitar ? "E" : "A", octave: guitar ? 2 : 4, pitch, refFreq: pitch,
+        rms: 0.1, direction: "=" as const, diff: 0
+      };
+      for (let i = 0; i < 12; i++) {
+        await act(async () => { jest.advanceTimersByTime(100); receive(input); });
+      }
+      expect(dial.props.fill.value).toBe(1);
+      expect(reading()).toContain("TunerInTune");
+      if (change === "reference") {
+        await act(async () => screen.root.findByType(Buttons).props.onReference());
+      } else if (change === "calibration") {
+        await act(async () => screen.root.findByType(Buttons).props.onCalibration());
+        await act(async () => screen.root.findByType(TextInput).props.onChangeText("441"));
+        await act(async () => screen.root.findAllByType(Action)
+          .find(node => node.props.label === "ApplyCalibration")!.props.onPress());
+      } else if (change === "octave") {
+        await act(async () => usePreferences.setState({ chromaticOctave: 4 }));
+      } else if (change === "input octave") {
+        await act(async () => receive({ ...input, pitch: 880, octave: 5, refFreq: 880 }));
+      } else {
+        await act(async () => usePreferences.setState({ tuning: "dropD" }));
+      }
+      expect(reading()).toBe("TunerListening");
+      expect(dial.props.note.value).toBeNull();
+      expect(dial.props.fill.value).toBe(0);
+      if (change === "calibration" || change === "input octave") {
+        const nextPitch = change === "calibration" ? 441 : 440;
+        await act(async () => receive({ ...input, pitch: nextPitch }));
+        expect(reading()).toContain(nextPitch.toFixed(1));
+        expect(dial.props.fill.value).toBe(0);
+      }
+      expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => usePreferences.setState(previous));
+    }
+  }
+);
+
 test("calibration updates live readings and reference playback without restarting capture", async () => {
   jest.useFakeTimers();
   const previous = usePreferences.getState();
@@ -653,6 +713,43 @@ test("a synchronous microphone bridge error does not permanently lock recovery",
   for (let i = 0; i < 4; i++)
     await act(async () => jest.advanceTimersByTimeAsync(1500));
   expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(2);
+});
+
+test("a final microphone stall discards the briefly recovered tuning confirmation", async () => {
+  jest.useFakeTimers();
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  const { instrument, tunerSound } = usePreferences.getState();
+  usePreferences.setState({ instrument: "guitar", tunerSound: false });
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Tuner active />);
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(9000));
+    expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(3);
+    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const sample = {
+      note: "A", octave: 2, pitch: 110, refFreq: 110,
+      direction: "=" as const, rms: 0.1, diff: 0
+    };
+    const { note, fill } = screen.root.findByType(NoteIndicator).props;
+    await act(async () => {
+      for (let frame = 0; frame < 12; frame++) {
+        jest.advanceTimersByTime(100);
+        receive(sample);
+      }
+    });
+    expect(fill.value).toBe(1);
+    await act(async () => jest.advanceTimersByTimeAsync(4800));
+    expect(warn).toHaveBeenCalledWith("Microphone recovery exhausted");
+    expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(3);
+    expect(note.value).toBeNull();
+    expect(fill.value).toBe(0);
+    await act(async () => receive(sample));
+    expect(note.value.pitch).toBe(110);
+    expect(fill.value).toBe(0);
+  } finally {
+    await act(async () => usePreferences.setState({ instrument, tunerSound }));
+  }
 });
 
 test("late microphone buffers revive bounded recovery after an exhausted attempt", async () => {

@@ -79,8 +79,8 @@ def stems(x, net, labels, *, gaps=None):
     slots = [separate.LABELS.index(label) for label in labels]
     out = np.empty((len(labels), len(x), 2), "f")
     count = 1 + int(np.ceil(max(0, len(x) - n) / (n * 0.9)))
-    end = 0
-    for start in np.linspace(0, max(0, len(x) - n), count, dtype=int):
+
+    def predict(start):
         block = np.zeros((1, 2, n), "f")
         raw = x[start : start + n]
         block[0, :, : len(raw)] = raw.T
@@ -96,14 +96,29 @@ def stems(x, net, labels, *, gaps=None):
             ):
                 if offset < len(raw):
                     gaps.append((start + offset, clip[: len(raw) - offset]))
-        part = y[slots, :, : len(raw)].transpose(0, 2, 1)
-        overlap = end - start
-        if overlap:
-            a = np.linspace(0, 1, overlap, dtype="f")[:, None]
-            out[:, start:end] *= 1 - a
-            out[:, start:end] += a * part[:, :overlap]
-        end = start + len(raw)
-        out[:, start + overlap : end] = part[:, overlap:]
+        return y
+
+    # Only one inference at a time, including shifted gap checks. Crossfade
+    # the previous window while the network processes the next one.
+    starts = np.linspace(0, max(0, len(x) - n), count, dtype=int)
+    end = 0
+    with ThreadPoolExecutor(1) as worker:
+        pending = worker.submit(predict, starts[0])
+        for i, start in enumerate(starts):
+            y = pending.result()
+            if i + 1 < count:
+                pending = worker.submit(predict, starts[i + 1])
+            stop = min(start + n, len(x))
+            overlap = end - start
+            if overlap:
+                a = np.linspace(0, 1, overlap, dtype="f")[:, None]
+                out[:, start:end] *= 1 - a
+            for dst, slot in zip(out, slots, strict=True):
+                part = y[slot, :, : stop - start].T
+                if overlap:
+                    dst[start:end] += a * part[:overlap]
+                dst[start + overlap : stop] = part[overlap:]
+            end = stop
     return out
 
 
@@ -251,17 +266,24 @@ def main():
         links = []
 
         def start_shared(stereo):
-            from harmonic_line import masked_phrases, select, spans
+            from harmonic_line import LeadProfiles, masked_phrases, select, spans
 
             nonlocal mask, primary, phrases
             if separator is not None:
                 from lead_mask import separate_roles
 
-                mask = pool.submit(separate_roles, raw, *separator.result())
+                lead = LeadProfiles(pool)
+                mask = pool.submit(
+                    separate_roles, raw, *separator.result(), on_ready=lead.ready
+                )
             # Both contours can be traced while the note model is working.
             primary = pool.submit(lambda: select(spans(stereo)))
             if mask is not None:
-                phrases = pool.submit(lambda: masked_phrases(mask.result(), links=links))
+                phrases = pool.submit(
+                    lambda: masked_phrases(
+                        mask.result(), links=links, blocks=lead.blocks()
+                    )
+                )
 
         obs = observe(raw, model, on_shared=start_shared)
         if gaps and "sources" not in obs:

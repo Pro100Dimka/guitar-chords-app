@@ -10,8 +10,12 @@ import android.media.MediaExtractor
 fun checkRecordingFiles(directory: File) {
     val root=File(directory,"recording-file-regressions").apply { mkdirs() }
     val failures=mutableListOf<String>()
-    fun runCase(name: String, body: (File, RecordingStoreProbe)->Unit) {
-        val folder=File(root,name).apply { mkdirs() }
+    fun runCase(name: String, failScan: Int? = null, body: (File, RecordingStoreProbe)->Unit) {
+        val folder=object : File(root,name) {
+            var scans = 0
+            override fun listFiles(): Array<File>? =
+                if (++scans == failScan) null else super.listFiles()
+        }.apply { mkdirs() }
         val store=RecordingStoreProbe(folder)
         try { body(folder,store) }
         catch(error: Throwable) { failures.add("$name: ${error.message}") }
@@ -32,6 +36,12 @@ fun checkRecordingFiles(directory: File) {
         check(finished.await(5,TimeUnit.SECONDS)) { "List did not complete" }
         failure?.let { throw it }
         return result ?: error("List did not resolve")
+    }
+    for (scan in 1..2) runCase("unreadable-scan-$scan", scan) { folder,store ->
+        val take=File(folder,"song-1-100.wav").apply { writeText("saved take") }
+        val failure=runCatching { list(store) }.exceptionOrNull()
+        check(failure is java.io.IOException) { "Scan $scan did not report a directory read failure: $failure" }
+        check(list(store).maps.size == 1 && take.readText() == "saved take")
     }
     runCase("reserve-collision") { folder,_ ->
         val existing=File(folder,"song-1-100.m4a").apply { writeText("saved take") }

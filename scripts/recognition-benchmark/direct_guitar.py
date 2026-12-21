@@ -17,7 +17,14 @@ from note_comparison import (
 from note_comparison import (
     releases as frame_releases,
 )
-from playable_preview import Attack, plan, steady_positions, sustain, verify
+from playable_preview import (
+    Attack,
+    plan,
+    stable_octaves,
+    steady_positions,
+    sustain,
+    verify,
+)
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.signal import resample_poly
 
@@ -955,6 +962,20 @@ def arrange(obs, ctx, *, losses=None):
         from lead_grips import reachable_changes
 
         parts = reachable_changes(parts, obs.get("displaced", ()))
+    from chord_reattack import merge_sustains
+
+    sources = obs.get("sources", (obs, obs))
+    parts = [
+        merge_sustains(notes, sources[order[i]], parts[1 - i])
+        for i, notes in enumerate(parts)
+    ]
+    if "sources" not in obs and all(parts):
+        from lead_grips import octave_reach, parallel_octaves
+
+        parts = parallel_octaves(
+            parts, float(np.median(np.diff(ctx.ticks))), foreground
+        )
+        parts = octave_reach(parts, float(np.median(np.diff(ctx.ticks))), foreground)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):
@@ -995,11 +1016,13 @@ def arrange(obs, ctx, *, losses=None):
         steady_positions(played, setup)
         reattacks = {}
         if "paired_strokes" in obs:
-            from chord_reattack import apply_pairs
+            from chord_reattack import apply_pairs, keep_moving_string
 
             reattacks = apply_pairs(
                 played, obs["paired_strokes"][role], parts[1 - role]
             )
+            keep_moving_string(played)
+        stable_octaves(played, setup)
         verify(played, setup)
         if losses is not None:
             placed = {(t, p): end for t, end, p, *_ in played}

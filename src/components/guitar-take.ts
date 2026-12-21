@@ -28,7 +28,11 @@ export class GuitarTake {
     now = clock.performance.now(),
     gain = stringGain
   ) {
-    if (this.attacks.length >= maxAttacks) return;
+    if (
+      this.attacks.length >= maxAttacks ||
+      now - this.began >= GUITAR_TAKE_LIMIT_MS
+    )
+      return;
     this.release(string, now);
     const attack = { wave, at: Math.max(0, now - this.began), gain };
     this.strings.set(string, attack);

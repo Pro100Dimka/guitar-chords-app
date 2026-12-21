@@ -53,6 +53,24 @@ test.each([false, true])("concurrent WAV saves keep separate files (first write 
   }
 });
 
+test("a first attack at the recording limit cannot create a silent two-minute WAV", async () => {
+  const bytes = new Uint8Array(44 + 200 * 2);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(24, 1000, true);
+  view.setInt16(44, 12000, true);
+  const wave = fromByteArray(bytes);
+  const late = new GuitarTake(1000);
+  late.pluck(2, wave, 121000);
+  late.pluck(2, wave, 121050);
+  expect(await late.render(121100)).toBeUndefined();
+  const onTime = new GuitarTake(1000);
+  onTime.pluck(2, wave, 120950);
+  const output = toByteArray((await onTime.render(121100))!);
+  const pcm = new DataView(output.buffer, output.byteOffset, output.byteLength);
+  expect(pcm.getUint32(40, true)).toBe(240000);
+  expect(pcm.getInt16(44 + 119950 * 2, true)).toBeGreaterThan(0);
+});
+
 test("virtual guitar recording mixes simultaneous strings and preserves their attack timing", async () => {
   const bytes = new Uint8Array(44 + 200 * 2);
   const view = new DataView(bytes.buffer);

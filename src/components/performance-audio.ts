@@ -70,6 +70,12 @@ export const performanceAudio = {
   preparedBrush: (key: string) => decodedBrushes.get(key),
   sampleRate: native.sampleRate,
   hasMetronomeVoice: native.hasMetronomeVoice === true,
+  listenScoreDelay: (
+    listener: (event: { session: number; delayMs: number }) => void
+  ) =>
+    native.hasScorePresentationTime === true
+      ? emitter.addListener("onScorePresentation", listener)
+      : undefined,
   start: (songId: number): Promise<string> => native.startTake(String(songId)),
   stop: (): Promise<string | null> => native.stopTake(),
   list: async (songId: number): Promise<Take[]> => {

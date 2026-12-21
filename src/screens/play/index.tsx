@@ -414,7 +414,8 @@ export default function PlayGuitar() {
   const [recordMenu, setRecordMenu] = useState(false);
   const [audioSongId, setAudioSongId] = useState<number | null>(null);
   const [audioOpen, setAudioOpen] = useState(false);
-  const [guitarRecording, setGuitarRecording] = useState(false);
+  const [takeDeadline, setTakeDeadline] = useState<number | null>(null);
+  const guitarRecording = takeDeadline !== null;
   const guitarTake = useRef<GuitarTake | null>(null);
   const savingGuitar = useRef(false);
   const [openingAudio, setOpeningAudio] = useState(false);
@@ -739,20 +740,30 @@ export default function PlayGuitar() {
   );
   const landscape = screenSize.width > screenSize.height;
   const active = focused && foreground;
+  const recordingsVisit = useRef(0);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const visit = recordingsVisit.current;
+    return () => {
+      // Invalidate pending opens, but let an outgoing take finish saving.
+      recordingsVisit.current = visit + 1;
+    };
+  }, [active]);
   const finishGuitarTake = useCallback(
     async (showRecordings = true) => {
       const take = guitarTake.current;
       if (!take) return;
+      const visit = recordingsVisit.current;
       guitarTake.current = null;
       savingGuitar.current = true;
-      setGuitarRecording(false);
+      setTakeDeadline(null);
       setOpeningAudio(true);
       try {
         const wave = await take.render();
         if (!wave) return;
         const songId = await playRecordingsSong(t("PlayRecordingsTitle"));
         await saveGuitarTake(songId, wave);
-        if (showRecordings) {
+        if (showRecordings && visit === recordingsVisit.current) {
           setAudioSongId(songId);
           setAudioOpen(true);
         }
@@ -773,13 +784,13 @@ export default function PlayGuitar() {
     if (active) return () => saveOnExit();
   }, [active]);
   useEffect(() => {
-    if (!guitarRecording) return;
+    if (takeDeadline === null) return;
     const timeout = setTimeout(
       () => void finishGuitarTake(),
-      GUITAR_TAKE_LIMIT_MS
+      Math.max(0, Math.ceil(takeDeadline - playClockNow()))
     );
     return () => clearTimeout(timeout);
-  }, [finishGuitarTake, guitarRecording]);
+  }, [finishGuitarTake, takeDeadline]);
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
       if (!notes.length) {
@@ -1298,6 +1309,7 @@ export default function PlayGuitar() {
     return () => controller.abort();
   }, [
     active,
+    audioInterruption,
     pitchKey,
     upcomingPitches,
     tabPlayback,
@@ -3134,8 +3146,9 @@ export default function PlayGuitar() {
                 onPress={() => {
                   if (guitarTake.current || savingGuitar.current) return;
                   setRecordMenu(false);
-                  guitarTake.current = new GuitarTake();
-                  setGuitarRecording(true);
+                  const began = playClockNow();
+                  guitarTake.current = new GuitarTake(began);
+                  setTakeDeadline(began + GUITAR_TAKE_LIMIT_MS);
                 }}
               />
               <Action
@@ -3145,14 +3158,19 @@ export default function PlayGuitar() {
                 label={t("MyRecordings")}
                 disabled={openingAudio}
                 onPress={() => {
+                  const visit = recordingsVisit.current;
                   setRecordMenu(false);
                   setOpeningAudio(true);
                   void playRecordingsSong(t("PlayRecordingsTitle"))
                     .then((id) => {
+                      if (visit !== recordingsVisit.current) return;
                       setAudioSongId(id);
                       setAudioOpen(true);
                     })
-                    .catch(() => Alert.alert(t("RecordingError")))
+                    .catch(() => {
+                      if (visit === recordingsVisit.current)
+                        Alert.alert(t("RecordingError"));
+                    })
                     .finally(() => setOpeningAudio(false));
                 }}
               />

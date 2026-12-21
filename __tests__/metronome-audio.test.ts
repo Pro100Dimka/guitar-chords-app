@@ -19,6 +19,7 @@ import {
   yamahaPattern
 } from "../src/components/yamaha-groove";
 import { metronomeBeatMs } from "../src/components/metronome-settings";
+import { TAB_DRUMS } from "../src/components/tablature-drums";
 import recordedGrooves from "../assets/metronome/yamaha-groove-events.json";
 
 jest.mock("../src/components/performance-audio", () => ({
@@ -40,6 +41,17 @@ jest.mock("../src/components/performance-audio", () => ({
     stopGuitarString: jest.fn()
   }
 }));
+
+test("all score drums play the mono recordings equally on both channels", () => {
+  const waves = TAB_DRUMS.map(({ sample }) => yamahaHitWave(sample));
+  expect(new Set(waves).size).toBe(TAB_DRUMS.length);
+  for (const wave of waves) {
+    const data = toByteArray(wave);
+    const pcm = new Int16Array(data.buffer, data.byteOffset + 44);
+    expect(pcm.slice(0, 440).some(Boolean)).toBe(true);
+    expect(pcm.every((v, i) => i % 2 === 0 || pcm[i - 1] === v)).toBe(true);
+  }
+});
 
 test("ride has a distinct stereo sample with a sustained tail", () => {
   const ride = yamahaHitWave("ride");
@@ -1018,14 +1030,26 @@ test.each(["click", "wood", "electric"] as const)(
     performanceAudio.drumGrooveLoopSupported = true;
     const solo = { standalone: true };
     const play = {};
-    const settings = { ...defaultMetronome, sound, accentBeats: [1, 3] as (1 | 3)[] };
+    const settings = {
+      ...defaultMetronome,
+      sound,
+      accentBeats: [1, 3] as (1 | 3)[]
+    };
     try {
       preloadClick(settings, 4, 500);
       jest.advanceTimersByTime(150);
       playMetronomePulse(settings, 0, 4, solo, 500);
       playMetronomePulse(settings, 5, 4, solo, 500, 160);
       expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
-      const stop = startFreePlayMetronome(settings, 4, 500, Date.now(), true, play, Date.now);
+      const stop = startFreePlayMetronome(
+        settings,
+        4,
+        500,
+        Date.now(),
+        true,
+        play,
+        Date.now
+      );
       jest.advanceTimersByTime(8900);
       const calls = jest.mocked(performanceAudio.startDrumGroove).mock.calls;
       expect(calls).toHaveLength(2);
@@ -1034,12 +1058,21 @@ test.each(["click", "wood", "electric"] as const)(
       const wav = new DataView(bytes.buffer);
       const step = wav.getUint32(28, true) / 2;
       expect(bytes.length).toBe(44 + 4 * step);
-      const beat = (i: number) => bytes.slice(44 + i * step, 44 + (i + 1) * step);
+      const beat = (i: number) =>
+        bytes.slice(44 + i * step, 44 + (i + 1) * step);
       for (let i = 0; i < 4; i++) {
-        expect(beat(i).slice(0, step / 10).some(Boolean)).toBe(true);
-        expect(beat(i).slice(-wav.getUint16(32, true)).some(Boolean)).toBe(false);
+        expect(
+          beat(i)
+            .slice(0, step / 10)
+            .some(Boolean)
+        ).toBe(true);
+        expect(beat(i).slice(-wav.getUint16(32, true)).some(Boolean)).toBe(
+          false
+        );
       }
-      expect(beat(0).every((v, i) => v === bytes[44 + 2 * step + i])).toBe(true);
+      expect(beat(0).every((v, i) => v === bytes[44 + 2 * step + i])).toBe(
+        true
+      );
       expect(beat(0).some((v, i) => v !== bytes[44 + step + i])).toBe(true);
       expect(performanceAudio.dynamicGuitarString).not.toHaveBeenCalled();
       expect(performanceAudio.startGuitarClick).not.toHaveBeenCalled();

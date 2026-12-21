@@ -4,6 +4,8 @@ from collections import Counter
 import numpy as np
 from fretboard import STANDARD
 from lead_grips import (
+    octave_reach,
+    parallel_octaves,
     reachable_changes,
     restore_backing,
     separate_grips,
@@ -17,6 +19,109 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_crossed_octave_requires_continuity_in_both_parts(self):
+        def hit(t, *keys):
+            return [(t, t + 0.12, p, 0.7) for p in keys]
+
+        for bass, chord in ((47, 55), (48, 58)):
+            first = hit(0, bass, 52, chord)
+            last = hit(0.3, 41, bass, 52, chord)
+            low = first + hit(0.15, bass, 50, 52) + last
+            high = hit(0, 60, 62) + hit(0.15, chord, 60, 62) + hit(0.3, 60, 62)
+            a, b = reachable_changes((low, high))
+            self.assertEqual(Counter(a + b), Counter(low + high))
+            self.assertEqual(set(a) - set(low), set(hit(0.15, chord)))
+            self.assertEqual(set(b) - set(high), set(hit(0.15, 50)))
+            for other in (high[:-2], high[2:]):
+                self.assertEqual(reachable_changes((low, other)), [low, other])
+            self.assertEqual(
+                reachable_changes((low, high), hit(0.15, 50)), [low, high]
+            )
+
+    def test_doubled_melody_enters_only_with_a_reachable_answer(self):
+        low = shape(0, 41, 47) + shape(0.15, 50, 59, 60, 62)
+        high = shape(0.35, 65)
+        a, b = octave_reach((low, high), 0.5)
+        self.assertEqual(Counter(a + b), Counter(low + high))
+        self.assertEqual(b[0], low[-1])
+        ringing = shape(0, 55) + shape(0.27, 65)
+        _, result = octave_reach((low, ringing), 0.5)
+        self.assertIn(low[-1], result)
+        duplicate = shape(0, 62) + shape(0.27, 65)
+        self.assertEqual(octave_reach((low, duplicate), 0.5), (low, duplicate))
+        for other in (shape(0.8, 65), shape(0.35, 76), shape(0.15, 65)):
+            self.assertEqual(octave_reach((low, other), 0.5), (low, other))
+        self.assertEqual(octave_reach((low, high), 0.5, low), (low, high))
+
+    def test_repeated_octaves_need_joint_attacks_and_a_forced_shift(self):
+        times = (0.0, 0.2, 0.4)
+        low = [n for t in times for n in shape(t, 47, 50, 52)]
+        high = [n for t in times for n in shape(t, 62)]
+        self.assertEqual(octave_reach((low, high), 0.5), (low, high))
+        low.extend(shape(0.6, 41, 47))
+        a, b = octave_reach((low, high), 0.5)
+        self.assertEqual(Counter(a + b), Counter(low + high))
+        self.assertEqual([n[2] for n in b], [50, 62] * 3)
+        self.assertEqual(octave_reach((low, high), 0.5, low), (low, high))
+        late = [n for t in times for n in shape(t + 0.07, 62)]
+        self.assertEqual(octave_reach((low, late), 0.5), (low, late))
+
+    def test_repeated_grip_can_free_a_string_for_the_next_pick(self):
+        from playable_preview import stable_octaves, verify
+
+        setup = {"tuning": STANDARD, "capo": 0}
+        for shift in (0, 1):
+            notes = [
+                [0, 0.15, 53, 0.7, 1, 8],
+                [0, 0.15, 65, 0.7, 3, 10],
+                [0.15, 0.3, 53, 0.7, 1, 8],
+                [0.15, 0.4, 65, 0.7, 4, 6],
+                [0.3, 0.5, 55, 0.7, 3, 0],
+            ]
+            for n in notes:
+                n[2] += shift
+            setup["capo"] = shift
+            verify(notes, setup)
+            stable_octaves(notes, setup)
+            self.assertEqual(notes[3][4:], notes[1][4:])
+            self.assertEqual(notes[4][4:], [1, 10])
+            verify(notes, setup)
+    def test_repeated_octaves_use_a_movable_shape(self):
+        from playable_preview import Attack, plan
+
+        seq = []
+        for i, pitch in enumerate((55, 55, 54, 54)):
+            t = i * 0.15
+            notes = [(t, t + 0.14, q, 0.8) for q in (pitch, pitch + 12)]
+            score = np.ones(88)
+            seq.append(Attack(t, score, score, score, notes))
+        setup = {"tuning": STANDARD, "capo": 0, "cost": 0.0}
+        _, path = plan(seq, setup, preserve_ringing=True)
+        for (_, a, f), (_, b, h) in path:
+            self.assertEqual(abs(a - b), 2)
+            self.assertTrue(f and h)
+        self.assertEqual(len({(r[0][1], r[1][1]) for r in path}), 1)
+
+    def test_octaves_follow_the_moving_voice_above_repeated_bass(self):
+        for shift in (0, 3):
+            bass, top = [], []
+            for i, p in enumerate((54, 54, 56, 56)):
+                t = i * 0.2
+                bass.extend((t, t + 0.15, q + shift, 0.7) for q in (45, p))
+                top.append((t, t + 0.15, p + shift + 12, 0.8))
+            low, high = parallel_octaves((bass, top), 0.5)
+            self.assertEqual([n[2] for n in low], [45 + shift] * 4)
+            self.assertEqual(len(high), 8)
+            self.assertEqual(Counter(low + high), Counter(bass + top))
+            for variant in (
+                [(t, e, 66 + shift, v) for t, e, _, v in top],
+                [(t + 0.08, e, q, v) for t, e, q, v in top],
+            ):
+                self.assertEqual(parallel_octaves((bass, variant), 0.5), (bass, variant))
+            self.assertEqual(parallel_octaves((bass, top), 0.5, bass), (bass, top))
+            held = [(t, e + 0.4, q, v) for t, e, q, v in bass]
+            self.assertEqual(parallel_octaves((held, top), 0.5), (held, top))
+
     def test_forced_shift_reuses_a_string_without_changing_the_music(self):
         for transpose in (0, -2):
 

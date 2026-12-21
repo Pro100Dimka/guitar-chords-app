@@ -33,6 +33,7 @@ jest.mock("../src/components/performance-audio", () => ({
     scoreSchedulingSupported: false,
     multiTrackScoreSupported: false,
     scheduleScoreNotes: jest.fn(),
+    listenScoreDelay: jest.fn(),
     cancelScoreNotes: jest.fn(),
     releaseScoreString: jest.fn(),
     guitarString: jest.fn(),
@@ -1114,6 +1115,40 @@ test("seeking to an exact fractional onset preserves that position", () => {
   expect(transport.getSnapshot().tick).toBe(2.05);
   transport.setRange({ start: 0.6, end: 2.4 });
   expect(transport.getSnapshot().tick).toBe(0.6);
+});
+
+test("native presentation time shifts the playhead without rescheduling the music", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  const remove = jest.fn();
+  const listen = jest.mocked(performanceAudio.listenScoreDelay);
+  listen.mockReturnValueOnce({ remove });
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 24].map(tick => ({ string: 0, fret: 0, tick, duration: 12 }))
+  });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  const initial = transport.getPlaybackMotion(24)!;
+  expect(listen).toHaveBeenCalled();
+  const report = listen.mock.lastCall![0];
+  report({ session: session + 1, delayMs: 40 });
+  expect(transport.getPlaybackMotion(24)?.clock).toBe(initial.clock);
+  report({ session, delayMs: 75 });
+  const motion = transport.getPlaybackMotion(24)!;
+  expect(motion.clock).not.toBe(initial.clock);
+  expect(motion.until - initial.until).toBeCloseTo(75);
+  expect(motion.tickAt(performance.now())).toBe(0);
+  expect(motion.tickAt(performance.now() + 325)).toBeCloseTo(12);
+  await jest.advanceTimersByTimeAsync(325);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(12);
+  expect(transport.getPosition()).toBeCloseTo(12);
+  expect(schedule.mock.calls.flatMap(call => call[2]).map(event => event.atMs)).toEqual([0, 500]);
+  transport.pause();
+  expect(remove).toHaveBeenCalledTimes(1);
+  const paused = transport.getPosition();
+  report({ session, delayMs: 200 });
+  expect(transport.getPosition()).toBe(paused);
 });
 
 test("cursor motion follows the sound clock across a tempo change and stops at the row edge", async () => {

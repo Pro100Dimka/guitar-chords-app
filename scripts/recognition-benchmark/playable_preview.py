@@ -87,11 +87,33 @@ def plan(groups, setup_override=None, *, preserve_ringing=False):
     events = [{"midi": n[2], "strength": n[3]} for g in groups for n in g.notes]
     setups = tuning_options(events) if setup_override is None else [setup_override]
 
+    # Repeated octaves are easiest to move as one shape, with a single
+    # intervening string muted by the index finger. Leave isolated dyads alone.
+    octave_runs = set()
+    if preserve_ringing:
+        for left, right in pairwise(groups):
+            if right.time - left.time > 0.5:
+                continue
+            if all(
+                len(g.notes) == 2 and abs(g.notes[0][2] - g.notes[1][2]) == 12
+                for g in (left, right)
+            ):
+                octave_runs.update((left.time, right.time))
+
     # A single setup must cover the whole piece. Prefer tunings that allow
     # complete grips, not just each pitch in isolation.
     def evaluate(setup):
         tuning, capo = tuple(setup["tuning"]), setup["capo"]
         rows = [options(g, tuning, capo, compact=preserve_ringing) for g in groups]
+        for g, choices in zip(groups, rows, strict=True):
+            if g.time not in octave_runs:
+                continue
+            for i, (cost, low, shape) in enumerate(choices):
+                if len(shape) != 2:
+                    continue
+                (_, a, f), (_, b, h) = shape
+                penalty = 1.5 * abs(abs(a - b) - 2) + 0.8 * (not f or not h)
+                choices[i] = (cost + penalty, low, shape)
         missing = sum(
             len(g.notes) - (len(r[0][2]) if r else 0)
             for g, r in zip(groups, rows, strict=True)
@@ -124,6 +146,23 @@ def plan(groups, setup_override=None, *, preserve_ringing=False):
         )
         if preserve_ringing and last:
             cost += overlap_cost(g, last, choices, prev)
+            if g.time in octave_runs and last.time in octave_runs and dt <= 0.5:
+                # Sliding the same pair along the neck leaves the picking
+                # hand in place. Switching strings between identical rapid
+                # strokes also forces a new left-hand grip.
+                jump = abs(min(n[2] for n in g.notes) - min(n[2] for n in last.notes))
+                if jump <= 5:
+                    strings = [
+                        tuple(sorted(s for _, s, _ in shape))
+                        for _, _, shape in (*prev, *choices)
+                    ]
+                    changed = np.array(
+                        [
+                            [a != b for a in strings[: len(prev)]]
+                            for b in strings[len(prev) :]
+                        ]
+                    )
+                    cost += (1.5 if not jump else 0.65) * changed
         if preserve_ringing:
             # Follow each path back to the previous occurrence of this grip,
             # even if a bass note or a short fill intervened.
@@ -315,6 +354,44 @@ def steady_positions(notes, setup):
         if options:
             for n, (s, f) in zip(row, min(options)[-1], strict=True):
                 n[4], n[5] = 6 - s, f
+
+
+def stable_octaves(notes, setup):
+    """Keep the previous octave shape through a short overlapping fill."""
+    from itertools import groupby
+
+    rows = [
+        sorted(g, key=lambda n: n[2]) for _, g in groupby(notes, key=lambda n: n[0])
+    ]
+    for previous, current, following in zip(rows, rows[1:], rows[2:]):
+        if len(previous) != 2 or len(current) != 2 or len(following) != 1:
+            continue
+        a, b = previous
+        low, high = current
+        fill = following[0]
+        if (
+            b[2] - a[2] != 12
+            or b[4] - a[4] != 2
+            or (a[2], b[2]) != (low[2], high[2])
+            or low[4:] != a[4:]
+            or high[4] == b[4]
+            or fill[4] != b[4]
+            or not low[1] <= fill[0] < high[1]
+            or fill[0] - a[0] > 0.6
+        ):
+            continue
+        # The lower string is free. Use it for the nearby melody note
+        # instead of changing the octave grip early to make room for it.
+        fret = fill[2] - setup["tuning"][a[4]] - setup["capo"]
+        if not 0 <= fret <= 24 - setup["capo"] or abs(fret - a[5]) > 2:
+            continue
+        pos, other = high[4:], fill[4:]
+        high[4:] = b[4:]
+        fill[4:] = [a[4], fret]
+        try:
+            verify(notes, setup)
+        except ValueError:
+            high[4:], fill[4:] = pos, other
 
 
 def verify(notes, setup):

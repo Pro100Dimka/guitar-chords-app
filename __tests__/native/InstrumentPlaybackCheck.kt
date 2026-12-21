@@ -781,6 +781,24 @@ private fun checkGuitarMixer() {
         mix.render(block)
         check(block.indices.filter { block[it] != 0.toShort() } == listOf(300, 301)) { "Late batch shifted or replayed a note after a rest" }
     }
+    // A flushed AudioTrack restarts its frame counter, while mix.rendered
+    // keeps counting. Account for both origins and the elapsed score time.
+    run {
+        val mix = com.freetune.GuitarMix(48000) { 1_000_000_000L }
+        mix.render(ShortArray(9600))
+        mix.park()
+        mix.schedule(2.0, 10.0, listOf(com.freetune.GuitarScoreNote(0, 20.0, 100.0, wave())))
+        mix.render(ShortArray(1920))
+        val timestamp = android.media.AudioTimestamp().apply {
+            framePosition = 480L
+            nanoTime = 1_085_000_000L
+        }
+        check(mix.presentationDelay(2.0, 960L, timestamp) == 75.0)
+        check(mix.presentationDelay(1.0, 960L, timestamp) == null)
+        check(mix.presentationDelay(2.0, 240L, timestamp) == null)
+        mix.cancel(2.0)
+        check(mix.presentationDelay(2.0, 960L, timestamp) == null)
+    }
     // Retain all twelve lookahead notes without reserving twelve hardware slots.
     val mixer = com.freetune.GuitarMixer(48000, 256)
     val voices = (0 until 12).map { mixer.prepare(wave()) }

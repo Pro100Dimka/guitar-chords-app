@@ -67,7 +67,18 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         .takeIf { it in 8000..192000 } ?: 22050
     private val guitarMixer = GuitarMixer(instrumentSampleRate,
         (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
-            .getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull() ?: 256)
+            .getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull() ?: 256) { session, delayMs ->
+        context.runOnNativeModulesQueueThread {
+            if (!invalidated && context.hasActiveReactInstance()) {
+                val body = Arguments.createMap().apply {
+                    putDouble("session", session)
+                    putDouble("delayMs", delayMs)
+                }
+                context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("onScorePresentation", body)
+            }
+        }
+    }
     private val guitarPcm = linkedMapOf<String, ByteArray>()
     private val preparedGuitars = linkedMapOf<String, GuitarVoice>()
     private val preparingGuitars = mutableSetOf<String>()
@@ -100,6 +111,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         "sampleRate" to instrumentSampleRate,
         "hasMetronomeVoice" to true,
         "hasExtendedScoreQueue" to true,
+        "hasScorePresentationTime" to true,
         "hasMultiTrackScore" to true
     )
     private fun emit(state: String, uri: String? = null) {
@@ -198,9 +210,12 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private fun reserveActiveRecordingFile(songId: String): File = synchronized(recordingFilesLock) {
         reserveRecordingFile(directory, songId).also { activeRecordingFiles.add(it.absolutePath) }
     }
+    private fun File.recordingEntries(): Array<File> =
+        listFiles() ?: throw java.io.IOException("Cannot read recordings directory")
+
     private fun reconcileRecordings() {
         val folder = directory
-        val entries = folder.listFiles() ?: return
+        val entries = folder.recordingEntries()
         entries.filter { it.name.matches(Regex("song-[0-9]+-[0-9]+\\.processing\\.m4a")) }.forEach { partial ->
             val target = File(folder, partial.name.removeSuffix(".processing.m4a") + ".m4a")
             val recover = synchronized(recordingFilesLock) {
@@ -250,12 +265,12 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                 try {
                     reconcileRecordings()
                     val folder = directory
-                    val files = folder.listFiles()?.filter { it.name.startsWith("song-${songId}-") && it.name.matches(Regex("song-[0-9]+-[0-9]+\\.(m4a|wav)")) }
-                        ?.map { file -> Triple(file, file.lastModified(), file.length()) }
-                        ?.sortedByDescending { it.second }
+                    val files = folder.recordingEntries().filter { it.name.startsWith("song-${songId}-") && it.name.matches(Regex("song-[0-9]+-[0-9]+\\.(m4a|wav)")) }
+                        .map { file -> Triple(file, file.lastModified(), file.length()) }
+                        .sortedByDescending { it.second }
                     val currentTake = synchronized(this) { take }
                     val rows = Arguments.createArray()
-                    files?.filter { it.first != currentTake }?.forEach { (file, date, bytes) ->
+                    files.filter { it.first != currentTake }.forEach { (file, date, bytes) ->
                         rows.pushMap(Arguments.createMap().apply {
                             putString("path", file.absolutePath); putDouble("date", date.toDouble()); putDouble("bytes", bytes.toDouble())
                             putBoolean("processing", processing.contains(file.absolutePath))

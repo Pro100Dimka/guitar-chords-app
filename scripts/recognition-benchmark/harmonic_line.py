@@ -330,14 +330,14 @@ def profiles(stereo):
         ).astype("f")
 
 
-def spans(stereo):
+def spans(stereo, *, blocks=None):
     """Track the strongest harmonic series, allowing slides and changes of string."""
     from scipy.ndimage import median_filter, uniform_filter1d
 
     if len(stereo) < 1280:
         return []
     data = np.empty((1 + (len(stereo) - 1280) // 320, len(KEYS), 6), dtype="f")
-    for block, frames in enumerate(profiles(stereo)):
+    for block, frames in enumerate(profiles(stereo) if blocks is None else blocks):
         data[block * 128 : block * 128 + len(frames)] = frames
     score = uniform_filter1d(data[:, :, 0], 7, axis=0)
     steps = np.rint(KEYS[:, None] - KEYS).astype("f")
@@ -415,14 +415,38 @@ def select(events):
     ]
 
 
-def masked_phrases(wave, *, links=None):
+class LeadProfiles:
+    """Schedule complete spectral frames as the separated signal arrives."""
+
+    def __init__(self, pool):
+        self.pool = pool
+        self.next_frame = 0
+        self.jobs = []
+
+    def ready(self, wave, stop):
+        count = max(0, (stop - 1280) // 320 + 1)
+        if stop != len(wave):
+            count -= count % 128
+        if count > self.next_frame:
+            # The 80 ms windows overlap by 60 ms. Read only finalized samples.
+            clip = wave[self.next_frame * 320 : (count - 1) * 320 + 1280, 1]
+            self.jobs.append(self.pool.submit(list, profiles(clip)))
+            self.next_frame = count
+
+    def blocks(self):
+        for job in self.jobs:
+            yield from job.result()
+        self.jobs.clear()
+
+
+def masked_phrases(wave, *, links=None, blocks=None):
     """Use a separate lead contour when the chord masks its lower partials."""
     from lead_mask import role_ratios
 
     groups = []
     strict = []
     anchors = set()
-    for _, _, p, n, odd, fund, sub, t, end in spans(wave[:, 1]):
+    for _, _, p, n, odd, fund, sub, t, end in spans(wave[:, 1], blocks=blocks):
         if odd < 0.35 or n < 5 or fund < 0.05:
             continue
         k = round(t * 16000)

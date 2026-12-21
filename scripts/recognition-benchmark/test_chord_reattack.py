@@ -5,6 +5,10 @@ import numpy as np
 from chord_reattack import (
     apply_pairs,
     complete_brushes,
+    connected_sweep,
+    keep_moving_string,
+    merge_sustains,
+    pick_sustains,
     restore_strings,
     rising_partials,
     sustained_decay,
@@ -13,6 +17,192 @@ from direct_guitar import STANDARD
 
 
 class TestChordReattack(unittest.TestCase):
+    def test_ringing_bass_overtone_needs_its_own_attack(self):
+        notes = [(t, round(t + 0.2, 2), 57, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
+        notes.extend([(0.7, 0.9, 69, 0.6), (0.7, 0.9, 72, 0.8)])
+        time = np.arange(16000) / 16000
+        octave = np.sin(2 * np.pi * 440 * time)
+        bass = np.sin(2 * np.pi * 220 * time) + 0.4 * octave
+        pluck = np.sin(2 * np.pi * 523 * time) * (time >= 0.7)
+        obs = {"frame": np.ones((100, 88)), "offset": np.zeros((100, 88))}
+        for gain in (1.0, 0.01):
+            obs["stereo"] = np.repeat(((bass + pluck) * gain)[:, None], 2, axis=1)
+            merged = merge_sustains(notes, obs, [])
+            self.assertEqual(merged, notes[:2] + [(0.5, 0.9, 57, 0.8), notes[-1]])
+            obs["offset"][70, 57 - 21] = 0.5
+            self.assertEqual(merge_sustains(notes, obs, []), merged)
+            obs["offset"][70, 57 - 21] = 0.9
+            self.assertEqual(merge_sustains(notes, obs, []), notes)
+            obs["offset"].fill(0)
+            self.assertEqual(merge_sustains(notes, obs, [(0.7, 0.9, 76, 0.7)]), notes)
+            interrupted = list(notes)
+            interrupted[2] = (0.5, 0.6, 57, 0.8)
+            self.assertEqual(merge_sustains(interrupted, obs, []), interrupted)
+            obs["stereo"][11200:] += octave[11200:, None] * gain
+            self.assertIn(notes[-2], merge_sustains(notes, obs, []))
+
+    def test_picking_over_sustained_string_keeps_separate_attacks(self):
+        hand = [(t, 57, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
+        hand.append((0.7, 64, 0.8))
+        time = np.arange(16000) / 16000
+        held = np.sin(2 * np.pi * 220 * time)
+        pluck = np.sin(2 * np.pi * 330 * time) * (time >= 0.7)
+        obs = {"frame": np.ones((100, 88)), "offset": np.zeros((100, 88))}
+        for gain in (1.0, 0.01):
+            obs["stereo"] = np.repeat(((held + pluck) * gain)[:, None], 2, axis=1)
+            self.assertEqual(pick_sustains(hand, obs), hand[:3] + hand[4:])
+            notes = [(t, round(t + 0.2, 2), p, v) for t, p, v in hand]
+            merged = merge_sustains(notes, obs, [])
+            self.assertEqual(merged[2:], [(0.5, 0.9, 57, 0.8), (0.7, 0.9, 64, 0.8)])
+            notes[2] = (0.5, 0.65, 57, 0.8)
+            self.assertEqual(merge_sustains(notes, obs, []), notes)
+            self.assertEqual(pick_sustains(hand, obs, [(0.69, 69, 0.8)]), hand)
+            repeated = [*hand, (0.8, 57, 0.7), (0.8, 64, 0.7), (0.8, 68, 0.7)]
+            self.assertEqual(pick_sustains(repeated, obs), repeated)
+            pairs = [
+                (t, p, 0.8)
+                for t, high in ((0.1, 60), (0.3, 62), (0.5, 60), (0.7, 64))
+                for p in (57, high)
+            ]
+            self.assertEqual(pick_sustains(pairs, obs), pairs[:-2] + pairs[-1:])
+            obs["offset"][68, 57 - 21] = 0.8
+            self.assertEqual(pick_sustains(hand, obs), hand)
+            obs["offset"].fill(0)
+            obs["stereo"][11200:] += held[11200:, None] * gain
+            self.assertEqual(pick_sustains(hand, obs), hand)
+            # The sustained tone is wide and out of phase. A fresh centered
+            # attack on the same pitch can have lower overall stereo power.
+            stereo = held[:, None] * np.array([1.0, -1.0])
+            stereo[11200:] *= 0.5
+            stereo[11200:] += (0.4 * held[11200:] + pluck[11200:])[:, None]
+            obs["stereo"] = gain * stereo
+            self.assertEqual(pick_sustains(hand, obs), hand)
+
+    def test_resolution_does_not_ring_an_open_string_over_the_next_chord(self):
+        for step in (-1, 1, 3):
+            notes = [
+                [t, t + 0.2, p, 0.8, s, f]
+                for t in (0.0, 0.2, 0.4)
+                for p, s, f in ((59, 2, 9), (64, 3, 9), (68, 4, 9))
+            ]
+            notes[4][1] = 0.7
+            notes[4][4:] = [5, 0]
+            notes[7][2] += step
+            notes[7][5] += step
+            keep_moving_string(notes)
+            if abs(step) == 1:
+                self.assertEqual(notes[4], [0.2, 0.4, 64, 0.8, 3, 9])
+            else:
+                self.assertEqual(notes[4], [0.2, 0.7, 64, 0.8, 5, 0])
+
+    def test_distant_bass_is_not_part_of_the_treble_brush(self):
+        chord = {40, 59, 64, 68}
+        self.assertEqual(connected_sweep(chord, chord, 64, STANDARD), {59, 64, 68})
+
+    def test_split_outer_string_needs_one_raw_attack_cluster(self):
+        chord = (45, 52, 57, 60, 64)
+        hand = [
+            (t, p, 0.7)
+            for t, pitches in (
+                (0.2, chord),
+                (0.4, chord[:1]),
+                (0.47, chord[1:]),
+                (0.6, chord),
+            )
+            for p in pitches
+        ]
+        obs = dict(self.obs, frame=np.ones_like(self.on))
+        self.on.fill(0)
+        self.on[40, 45 - 21] = 0.75
+        self.on[47, np.array(chord[1:]) - 21] = 0.64
+        self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+        self.on[44, np.array(chord[1:]) - 21] = 0.8
+        for role in (0, 1):
+            hands = [[], []]
+            hands[role] = hand
+            out = complete_brushes(hands, obs, STANDARD)
+            self.assertEqual([p for t, p, _ in out[role] if t == 0.44], list(chord))
+            self.assertEqual(len(out[role]), len(hand))
+            hands[1 - role] = [(0.41, 71, 0.7)]
+            self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
+
+    def test_moving_note_selects_one_grip_without_blending_chords(self):
+        obs = dict(
+            self.obs,
+            frame=np.ones_like(self.on),
+            offset=np.zeros_like(self.on),
+            stereo=np.zeros((16000, 2)),
+        )
+        old = (45, 52, 57, 60, 64)
+        new = (48, 52, 55, 60, 64)
+        tone = np.sin(2 * np.pi * 330 * np.arange(1280) / 16000)[:, None]
+        for left, right in ((old, new), (new, old)):
+            hand = [
+                (t, p, 0.7)
+                for t, chord in ((0.2, left), (0.4, left), (0.6, (57,)), (0.8, right))
+                for p in chord
+            ]
+            self.on.fill(0)
+            self.on[60, np.array([52, 55, 57, 60, 64]) - 21] = 0.65
+            obs["stereo"][8320:9600] = tone
+            obs["stereo"][9600:10880] = 0.5 * tone
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+            obs["stereo"][9600:10880] = 1.5 * tone
+            out = complete_brushes([hand, []], obs, STANDARD)
+            self.assertEqual([p for t, p, _ in out[0] if t == 0.6], [52, 57, 60, 64])
+            other = [(0.61, 60, 0.7)]
+            self.assertEqual(complete_brushes([hand, other], obs, STANDARD)[0], hand)
+            self.on[60, 64 - 21] = 0
+            self.on[63, 64 - 21] = 0.65
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+
+    def test_compressed_sweep_requires_stable_grip_and_main_onset(self):
+        hand = [
+            (t, p, 0.7)
+            for t in (0.2, 0.4, 0.6, 0.8)
+            for p in ((57,) if t == 0.6 else (45, 52, 57, 60, 64))
+        ]
+        self.on.fill(0)
+        self.on[60, [52 - 21, 60 - 21, 64 - 21]] = 0.55
+        obs = dict(
+            self.obs,
+            frame=np.ones_like(self.on),
+            offset=np.zeros_like(self.on),
+            stereo=np.zeros((16000, 2)),
+        )
+        with patch("direct_guitar.phase_attack", return_value=False):
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+            self.on[60, 57 - 21] = 0.8
+            out = complete_brushes([hand, []], obs, STANDARD)
+            self.assertEqual([p for t, p, _ in out[0] if t == 0.6], [52, 57, 60, 64])
+            changed = [n for n in hand if n[:2] != (0.8, 45)]
+            self.assertEqual(complete_brushes([changed, []], obs, STANDARD)[0], changed)
+
+    def test_pick_noise_needs_tightly_aligned_string_peaks(self):
+        hand = [
+            (t, p, 0.7)
+            for t in (0.2, 0.4, 0.6, 0.8)
+            for p in ((57,) if t == 0.6 else (52, 57, 60))
+        ]
+        self.on.fill(0)
+        self.on[60, [52 - 21, 60 - 21]] = 0.62
+        obs = dict(
+            self.obs,
+            frame=np.ones_like(self.on),
+            offset=np.zeros_like(self.on),
+            stereo=np.zeros((16000, 2)),
+        )
+        with patch("direct_guitar.phase_attack", return_value=False):
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+            obs["stereo"][9600:9760] = np.random.default_rng(1).normal(size=(160, 2))
+            out = complete_brushes([hand, []], obs, STANDARD)
+            self.assertEqual([p for t, p, _ in out[0] if t == 0.6], [52, 57, 60])
+            other = [(0.6, 70, 0.8)]
+            self.assertEqual(complete_brushes([hand, other], obs, STANDARD)[0], hand)
+            self.on[60, 60 - 21] = 0
+            self.on[62, 60 - 21] = 0.62
+            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+
     def test_weak_sweep_needs_adjacent_strings_and_independent_attack(self):
         hand = [
             (t, p, 0.7)

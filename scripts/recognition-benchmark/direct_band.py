@@ -119,7 +119,9 @@ def sync_notation(axis, plans, events, hits):
         if len(shared) == 1:
             players[shared.pop()].append((strokes, i))
 
-    def retime(plan, beat, index, target):
+    band_times = {round(n["start"], 6) for n in hits} | players.keys()
+
+    def retime(plan, beat, index, target, *, refit=False):
         times, points, (count, slots) = plan[beat]
         ticks = [s * (PPQ // count) for s in slots]
         ticks[index] = target - beat * PPQ
@@ -129,6 +131,38 @@ def sync_notation(axis, plans, events, hits):
             step = PPQ // size
             if all(t % step == 0 for t in ticks):
                 return times, points, (size, [t // step for t in ticks])
+        # A different subdivision can also improve an independent pick on
+        # the same beat. Never disturb a shared attack to make it fit.
+        if refit:
+            for size, _ in DIVISIONS:
+                step = PPQ // size
+                if ticks[index] % step:
+                    continue
+                fitted = [
+                    old // step
+                    if old % step == 0
+                    else round((t - axis[beat]) * size / (axis[beat + 1] - axis[beat]))
+                    for t, old in zip(times, ticks, strict=True)
+                ]
+                if (
+                    fitted[0] < 0
+                    or fitted[-1] >= size
+                    or any(a >= b for a, b in pairwise(fitted))
+                ):
+                    continue
+                for t, old, slot in zip(times, ticks, fitted, strict=True):
+                    if old == slot * step:
+                        continue
+                    key = round(t, 6)
+                    if key in band_times or len(guitars[key]) != 1:
+                        break
+                    base = beat * PPQ
+                    if abs(seconds(base + slot * step) - t) >= abs(
+                        seconds(base + old) - t
+                    ):
+                        break
+                else:
+                    return times, points, (size, fitted)
         return None
 
     def seconds(tick):
@@ -137,7 +171,7 @@ def sync_notation(axis, plans, events, hits):
             return axis[-1]
         return axis[i] + (axis[i + 1] - axis[i]) * part / PPQ
 
-    def can_move(track, i, target):
+    def can_move(track, i, target, shared_grid):
         if track is strokes:
             chord = track[i]
             old = chord[0]["tick"]
@@ -150,6 +184,7 @@ def sync_notation(axis, plans, events, hits):
             return all(
                 abs(seconds(target) - n["start"])
                 <= abs(seconds(old) - n["start"]) + 0.010
+                or (shared_grid and abs(seconds(target) - n["start"]) <= 0.025)
                 for n in chord
             )
         note = track[i]
@@ -161,15 +196,53 @@ def sync_notation(axis, plans, events, hits):
             prev = track[i - 1]
             stop = prev["tick"] + prev["ticks"]
             if stop == old:
+                if target - prev["tick"] < PPQ // 12:
+                    return False
+                # In legato the previous release and the next attack are
+                # one measured boundary. Never extend across a real gap.
+                connected = shared_grid and abs(prev["end"] - note["start"]) < 1e-6
                 if (
-                    target - prev["tick"] < PPQ // 12
-                    or abs(seconds(target) - prev["end"])
+                    not connected
+                    and abs(seconds(target) - prev["end"])
                     > abs(seconds(old) - prev["end"]) + 0.010
                 ):
                     return False
-            elif target - stop < PPQ // 12:
+            elif target - stop < PPQ // 16:
                 return False
         return True
+
+    # A collapsed breath can look like a legato boundary and prevent
+    # alignment of the next syllable. Restore the release first.
+    restore_breaths(events, seconds)
+
+    # Two different guitarists may coincide with different instruments
+    # on one drum stem. Use the existing drum position only if it improves
+    # both attacks and does not merge two picks by the same player.
+    for chord in strokes:
+        times = {round(n["start"], 6) for n in chord} & guitars.keys()
+        if (
+            len(times) != 2
+            or max(times) - min(times) > 0.010001
+            or times & players.keys()
+        ):
+            continue
+        refs = [ref for t in sorted(times) for ref in guitars[t]]
+        if len(refs) != 2 or refs[0][0] is refs[1][0]:
+            continue
+        target = chord[0]["tick"]
+        changes = []
+        for plan, beat, j in refs:
+            starts, _, (count, slots) = plan[beat]
+            old = beat * PPQ + slots[j] * (PPQ // count)
+            if abs(seconds(target) - starts[j]) >= abs(seconds(old) - starts[j]):
+                break
+            change = retime(plan, beat, j, target, refit=True)
+            if change is None:
+                break
+            changes.append(change)
+        else:
+            for (plan, beat, _), change in zip(refs, changes, strict=True):
+                plan[beat] = change
 
     for t in sorted(guitars.keys() & players.keys()):
         refs = guitars[t]
@@ -188,19 +261,51 @@ def sync_notation(axis, plans, events, hits):
             continue
         options = {guitar, *(old for _, _, old in others)}
         for target in sorted(options, key=lambda tick: (abs(seconds(tick) - t), tick)):
+            # A common pick and syllable may straddle the beat boundary.
+            # Prefer a single written attack over a one-slot anticipation
+            # when the guitar is on a straight eighth and the voice alone
+            # would move. Keep real rests and syllable ends protected below.
+            shared_eighth = (
+                target == guitar
+                and target % (PPQ // 2) == 0
+                and abs(seconds(target) - t) <= 0.035
+                and all(
+                    old == target
+                    or (track is events and abs(old - target) <= PPQ // 16)
+                    for track, _, old in others
+                )
+            )
             # Don't invent a new subdivision across a beat or shorten a rest
             # to an interval the MusicXML writer cannot represent.
-            if any(
+            # An exact unison can fall on opposite sides of binary and
+            # triplet grids. Prefer the closer grid first. If that would
+            # disturb other picks, allow a small shift on the band part.
+            shared_grid = shared_eighth or (
+                target == guitar
+                and abs(seconds(target) - t) <= 0.025
+                and all(
+                    abs(old - target) <= PPQ // 16
+                    and old // PPQ == target // PPQ
+                    and (
+                        track is events
+                        or all(round(n["start"], 6) == t for n in track[i])
+                    )
+                    for track, i, old in others
+                )
+            )
+            if not shared_grid and any(
                 abs(seconds(target) - t) > abs(seconds(old) - t) + 0.010
                 for old in options
             ):
                 continue
             if not all(
-                old == target or can_move(track, i, target) for track, i, old in others
+                old == target or can_move(track, i, target, shared_grid)
+                for track, i, old in others
             ):
                 continue
             if target != guitar:
-                changes = [retime(*ref, target) for ref in refs]
+                improve = abs(seconds(target) - t) < abs(seconds(guitar) - t)
+                changes = [retime(*ref, target, refit=improve) for ref in refs]
                 if any(change is None for change in changes):
                     continue
                 for (plan, beat, _), change in zip(refs, changes, strict=True):
@@ -217,6 +322,31 @@ def sync_notation(axis, plans, events, hits):
                     track[i]["ticks"] += old - target
                     track[i]["tick"] = target
             break
+
+
+def restore_breaths(events, seconds):
+    """Separate rounded syllables only when the measured release improves."""
+    from itertools import pairwise
+
+    for previous, current in pairwise(events):
+        boundary = current["tick"]
+        if previous["tick"] + previous["ticks"] != boundary:
+            continue
+        gap = current["start"] - previous["end"]
+        if gap < 0.055 - 1e-6:
+            continue
+        step = PPQ // 16
+        if previous["tick"] % step or boundary % step:
+            step = PPQ // 12
+        before = seconds(boundary)
+        after = seconds(boundary - step)
+        if (
+            previous["ticks"] >= 2 * step
+            and (boundary - step) // PPQ == (boundary - 1) // PPQ
+            and before - after <= 1.5 * gap
+            and abs(after - previous["end"]) < abs(before - previous["end"])
+        ):
+            previous["ticks"] -= step
 
 
 def append_band(root, grid, events, hits, *, gp6):

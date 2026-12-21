@@ -16,6 +16,111 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_breath_precedes_alignment_to_a_shared_triplet(self):
+        axis = np.arange(4) * 0.9
+        plans = [{0: ([0.3, 0.595], [1 / 3, 0.66], (3, [1, 2]))}]
+        events = [
+            {"start": 0.28, "end": 0.51, "tick": 150, "ticks": 150},
+            {"start": 0.595, "end": 0.68, "tick": 300, "ticks": 60},
+        ]
+        sync_notation(axis, plans, events, [])
+        self.assertEqual(
+            [(n["tick"], n["ticks"]) for n in events], [(150, 120), (320, 40)]
+        )
+
+    def test_incompatible_subdivisions_keep_a_displaced_drum_voice(self):
+        axis = np.arange(4) * 0.5
+        for starts, expected in [([0.33], 300), ([0.33, 0.35], 320)]:
+            plans = [{0: ([0.0625, 0.33], [0.125, 0.66], (8, [1, 5]))}]
+            hits = [{"start": t, "tick": 320} for t in starts]
+            sync_notation(axis, plans, [], hits)
+            self.assertEqual([h["tick"] for h in hits], [expected] * len(starts))
+            self.assertEqual(plans[0][0][2], (8, [1, 5]))
+
+    def test_refit_a_neighbor_only_if_both_picks_get_closer(self):
+        axis = np.arange(4) * 0.5
+        plans = [{0: ([0.0, 0.186, 0.314], [0, 0.372, 0.628], (3, [0, 1, 2]))}]
+        hits = [{"start": 0.186, "tick": 180}]
+        sync_notation(axis, plans, [], hits)
+        self.assertEqual(plans[0][0][2], (8, [0, 3, 5]))
+
+    def test_short_breath_survives_rounding_without_moving_an_attack(self):
+        axis = np.arange(4) * 0.8
+        for tick, release, expected in [
+            (300, 0.75, 450),
+            (320, 0.74, 440),
+            (450, 0.75, 480),
+            (300, 0.82, 480),
+            (300, 0.79, 480),
+        ]:
+            events = [
+                {"start": 0.5, "end": release, "tick": tick, "ticks": 480 - tick},
+                {"start": 0.82, "end": 1.2, "tick": 480, "ticks": 240},
+            ]
+            for _ in range(2):
+                sync_notation(axis, [], events, [])
+                self.assertEqual(events[0]["tick"] + events[0]["ticks"], expected)
+                self.assertEqual(events[0]["end"], release)
+                self.assertEqual(events[1]["tick"], 480)
+
+    def test_drum_grid_refits_an_independent_pick_only_when_closer(self):
+        axis = np.arange(4) * 0.5
+        for last, shared, align in [
+            (0.456, False, True),
+            (0.456, True, False),
+            (0.438, False, False),
+        ]:
+            plans = [
+                {0: ([0.095, last], [0.19, last * 2], (8, [1, 7]))},
+                {0: ([0.103], [0.206], (4, [1]))},
+            ]
+            hits = [{"start": t, "tick": 80} for t in (0.095, 0.103)]
+            if shared:
+                hits.append({"start": last, "tick": 420})
+            sync_notation(axis, plans, [], hits)
+            self.assertEqual(plans[0][0][2], (12, [2, 11]) if align else (8, [1, 7]))
+            self.assertEqual(plans[1][0][2], (6, [1]) if align else (4, [1]))
+
+    def test_shared_beat_moves_only_a_connected_vocal_boundary(self):
+        axis = np.arange(4) * 0.5
+        for end, expected in [(0.47, 480), (0.45, 450)]:
+            plans = [{1: ([0.47], [0.0], (2, [0]))}]
+            events = [
+                {"start": 0.25, "end": end, "tick": 240, "ticks": 210},
+                {"start": 0.47, "end": 0.75, "tick": 450, "ticks": 270},
+            ]
+            hits = [{"start": 0.47, "tick": 480}]
+            sync_notation(axis, plans, events, hits)
+            self.assertEqual(events[0]["ticks"] + 240, expected)
+            self.assertEqual(events[1]["tick"], expected)
+            self.assertEqual(events[1]["ticks"] + expected, 720)
+            self.assertEqual(events[0]["end"], end)
+            self.assertEqual(hits[0]["tick"], 480)
+
+    def test_common_drum_stem_requires_a_better_tick_for_both_guitars(self):
+        for second, align in [(0.103, True), (0.105, False), (0.108, False)]:
+            axis = np.arange(4) * 0.5
+            plans = [
+                {0: ([0.095], [0.19], (8, [1]))},
+                {0: ([second], [second * 2], (4, [1]))},
+            ]
+            hits = [{"start": t, "tick": 80} for t in (0.095, second)]
+            sync_notation(axis, plans, [], hits)
+            ticks = [p[0][2][1][0] * 480 // p[0][2][0] for p in plans]
+            self.assertEqual(ticks, [80, 80] if align else [60, 120])
+            self.assertEqual([h["tick"] for h in hits], [80, 80])
+
+    def test_shared_syllable_just_before_a_beat_preserves_end_and_rest(self):
+        axis = np.arange(4) * 0.5
+        plans = [{1: ([0.47], [0.0], (2, [0]))}]
+        events = [{"start": 0.47, "end": 0.75, "tick": 450, "ticks": 270}]
+        sync_notation(axis, plans, events, [])
+        self.assertEqual((events[0]["tick"], events[0]["ticks"]), (480, 240))
+        self.assertEqual(events[0]["start"], 0.47)
+        events[0].update(tick=450, ticks=60)
+        sync_notation(axis, plans, events, [])
+        self.assertEqual(events[0]["tick"], 450)
+
     def test_common_attack_moves_the_entire_stroke_and_syllable_boundary(self):
         axis = np.arange(3) * 0.5
         plans = [{0: ([0.25], [0.5], (2, [1]))} for _ in range(2)]
@@ -176,6 +281,29 @@ class BandTest(unittest.TestCase):
         self.assertEqual(separate_singing(split, lead, quiet), events[3:])
         extra["midi"] = 62
         self.assertEqual(separate_singing(split, lead, quiet), [extra, events[3]])
+
+    def test_hat_candidates_on_one_rise_keep_the_best_aligned_stroke(self):
+        grid = {
+            "bars": [{"tick": 0, "ticks": 480, "beats": [0, 0.5]}],
+            "pulseTicks": 480,
+        }
+        top = np.ones(101)
+        hits = [
+            {"tick": tick, "lane": 3, "start": t, "velocity": 80}
+            for tick, t in [(180, 0.23), (240, 0.25), (300, 0.26)]
+        ]
+        self.assertEqual([h["tick"] for h in unique_hats(hits, grid, top)], [240])
+        top[51] = 0
+        self.assertEqual([h["tick"] for h in unique_hats(hits, grid, top)], [240, 300])
+        pair = [dict(hits[0], start=0.215), hits[1]]
+        top[43:51] = np.linspace(0.1, 1, 8)
+        self.assertEqual([h["tick"] for h in unique_hats(pair, grid, top)], [240])
+        early = dict(pair[0], tick=180, velocity=30, start=0.205)
+        late = dict(pair[1], tick=240, velocity=80, start=0.23)
+        rise = np.linspace(0, 1, len(top))
+        self.assertEqual(unique_hats([early, late], grid, rise)[0]["tick"], 240)
+        top[46] = 0.1
+        self.assertEqual(len(unique_hats(pair, grid, top)), 2)
 
     def test_single_hat_evidence_survives_once_but_real_roll_stays(self):
         grid = {

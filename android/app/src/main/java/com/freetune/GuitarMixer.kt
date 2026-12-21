@@ -3,6 +3,7 @@ package com.freetune
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.AudioTimestamp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.PriorityQueue
@@ -37,6 +38,21 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     private var originFrame = 0L
     private var receivedAt = 0L
     private var firstElapsed = 0.0
+    @Volatile var pendingPresentation = 0.0
+        private set
+
+    fun presentationDelay(id: Double, written: Long, stamp: AudioTimestamp): Double? = synchronized(lock) {
+        if (!anchored || session != id || id <= canceledThrough || stamp.framePosition !in 1..written)
+            return@synchronized null
+        // AudioTrack positions restart at flush. Translate the presented
+        // frame into the mixer's continuous frame count and score epoch.
+        val scoreFrame = rendered - written + stamp.framePosition - originFrame
+        val elapsed = firstElapsed + (stamp.nanoTime - receivedAt) / 1e6
+        val delay = elapsed - scoreFrame * 1000.0 / rate
+        if (delay <= 0) return@synchronized null
+        pendingPresentation = 0.0
+        delay
+    }
 
     fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
                    accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?): Boolean {
@@ -92,6 +108,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 session = id
                 receivedAt = received
                 firstElapsed = elapsed
+                pendingPresentation = id
                 anchored = false
             }
             val nativeElapsed = firstElapsed + (received - receivedAt) / 1e6
@@ -119,6 +136,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         if (id !in 0.0..9e15 || id % 1 != 0.0) return@synchronized
         canceledThrough = maxOf(canceledThrough, id)
         if (id != session) return@synchronized
+        pendingPresentation = 0.0
         events.clear()
         for (index in strings.keys.toList()) {
             val voice = strings[index] ?: continue
@@ -274,7 +292,8 @@ internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray, val sco
     fun fade() = synchronized(mix.lock) { if (!fading) fadeFrames = fadeLength }
 }
 
-internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
+internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
+                          private val onPresentation: ((Double, Double) -> Unit)? = null) {
     private val burst = requestedBurst.coerceIn(64, 4096)
     private var minimumFrames = burst * 2
     private var bufferFrames = minimumFrames
@@ -334,6 +353,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
     private fun pump() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val buffer = ShortArray(burst * 2)
+        val timestamp = AudioTimestamp()
         val steadyWindow = rate * 3
         var steadyFrames = 0
         var recoveryWindow = steadyWindow
@@ -349,6 +369,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                     output.play()
                     resizeBuffer(output)
                     var silentFrames = 0
+                    var writtenFrames = 0L
                     var underruns = output.underrunCount
                     while (!closed) {
                         mix.render(buffer)
@@ -365,15 +386,22 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                                 output.play()
                                 resizeBuffer(output)
                                 underruns = output.underrunCount
+                                writtenFrames = 0L
                                 steadyFrames = 0
                                 reduced = false
                                 recovered = true
                             } else {
                                 check(written > 0) { "Guitar output failed: $written" }
                                 offset += written
+                                writtenFrames += written / 2
                             }
                         }
                         if (closed) break
+                        val session = mix.pendingPresentation
+                        if (session > 0 && onPresentation != null && writtenFrames >= bufferFrames &&
+                            output.getTimestamp(timestamp)) {
+                            mix.presentationDelay(session, writtenFrames, timestamp)?.let { onPresentation(session, it) }
+                        }
                         // AudioTrack may restore itself after a route change without
                         // returning ERROR_DEAD_OBJECT, resetting its effective size.
                         if (output.bufferSizeInFrames != bufferFrames) resizeBuffer(output)

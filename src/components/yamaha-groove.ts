@@ -153,7 +153,7 @@ export function yamahaPattern(
   );
 }
 
-function stereoHit(instrument: Instrument) {
+function monoHit(instrument: Instrument) {
   const cached = decoded.get(instrument);
   if (cached) return cached;
   const bytes = decodeAudioAsset(hits[instrument]);
@@ -166,47 +166,15 @@ function stereoHit(instrument: Instrument) {
   return result;
 }
 
-// Build a score-only ride from the recorded cymbal wash and a short stick
-// strike. Keep the Yamaha metronome kit and its loop mixer unchanged.
-function ridePcm() {
-  const wash = stereoHit("cymbal");
-  const stick = stereoHit("hat");
-  const pcm = new Uint8Array(wash.length * 2);
-  const view = new DataView(pcm.buffer);
-  for (let i = 0; i < wash.length; i += 2) {
-    const t = i / (2 * rate);
-    const phase = 2 * Math.PI * t;
-    const ping =
-      380 *
-      Math.exp(-17 * t) *
-      (Math.sin(phase * 2263) +
-        0.68 * Math.sin(phase * 3491) +
-        0.4 * Math.sin(phase * 5147));
-    const decay = 0.82 * Math.exp(-1.1 * t);
-    const attack = 0.75 * Math.exp(-38 * t);
-    for (let c = i; c < i + 2; c++) {
-      const sample = wash[c] * decay + (stick[c] ?? 0) * attack + ping;
-      view.setInt16(
-        c * 2,
-        Math.max(-32768, Math.min(32767, Math.round(sample))),
-        true
-      );
-    }
-  }
-  return pcm;
-}
-
-type ScoreInstrument = Instrument | "ride";
 // Keep one mix level per instrument, even with the vocal track boosted.
 // A slider sweep must not retain a copy of the kit for every volume.
-const hitWaves = new Map<ScoreInstrument, { volume: number; wave: string }>();
+const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
 
-export function yamahaHitWave(instrument: ScoreInstrument, volume = 100) {
+export function yamahaHitWave(instrument: Instrument, volume = 100) {
   const cached = hitWaves.get(instrument);
   if (cached?.volume === volume) return cached.wave;
-  const pcm =
-    instrument === "ride" ? ridePcm() : decodeAudioAsset(hits[instrument]);
-  const bytes = new Uint8Array(44 + pcm.length);
+  const pcm = monoHit(instrument);
+  const bytes = new Uint8Array(44 + pcm.length * 4);
   const wav = new DataView(bytes.buffer);
   bytes.set([82, 73, 70, 70], 0); // RIFF
   bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
@@ -219,11 +187,15 @@ export function yamahaHitWave(instrument: ScoreInstrument, volume = 100) {
   wav.setUint32(28, rate * 4, true);
   wav.setUint16(32, 4, true);
   wav.setUint16(34, 16, true);
-  wav.setUint32(40, pcm.length, true);
-  bytes.set(pcm, 44);
-  if (volume !== 100)
-    for (let i = 44; i < bytes.length; i += 2)
-      wav.setInt16(i, Math.round((wav.getInt16(i, true) * volume) / 100), true);
+  wav.setUint32(40, bytes.length - 44, true);
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = Math.max(
+      -32768,
+      Math.min(32767, Math.round((pcm[i] * volume) / 100))
+    );
+    wav.setInt16(44 + i * 4, sample, true);
+    wav.setInt16(46 + i * 4, sample, true);
+  }
   const wave = fromByteArray(bytes);
   hitWaves.set(instrument, { volume, wave });
   return wave;
@@ -282,29 +254,26 @@ function* renderYamahaGroove(
   ) {
     return lastLoop.wave;
   }
-  const mix = new Float32Array(frames * 2);
+  const mix = new Float32Array(frames);
   for (const [beat, instrument, gain] of pattern.hits) {
     const start = Math.round((beat * frames) / pattern.beats);
-    const pcm = stereoHit(instrument);
+    const pcm = monoHit(instrument);
     if (outputRate === rate) {
-      let target = (start % frames) * 2;
+      let target = start % frames;
       for (let i = 0; i < pcm.length; i++) {
         if (target === mix.length) target = 0;
         mix[target++] += pcm[i] * gain;
       }
     } else {
       const stride = rate / outputRate;
-      const sourceFrames = pcm.length / 2;
+      const sourceFrames = pcm.length;
       for (let frame = 0; frame * stride < sourceFrames; frame++) {
         const source = frame * stride;
         const left = Math.floor(source);
         const right = Math.min(sourceFrames - 1, left + 1);
         const part = source - left;
-        const target = ((start + frame) % frames) * 2;
-        mix[target] +=
-          (pcm[left * 2] * (1 - part) + pcm[right * 2] * part) * gain;
-        mix[target + 1] +=
-          (pcm[left * 2 + 1] * (1 - part) + pcm[right * 2 + 1] * part) * gain;
+        const target = (start + frame) % frames;
+        mix[target] += (pcm[left] * (1 - part) + pcm[right] * part) * gain;
       }
     }
     yield;
@@ -321,9 +290,7 @@ function* renderYamahaGroove(
           (1 - i / markerFrames) *
           6400 *
           Math.sin(2 * Math.PI * 1800 * time);
-        const offset = ((start + i) % frames) * 2;
-        mix[offset] += level;
-        mix[offset + 1] += level;
+        mix[(start + i) % frames] += level;
       }
       yield;
     }
@@ -359,8 +326,8 @@ function* renderYamahaGroove(
   const lastBeat = legacy ? pattern.beats : firstBeat + pattern.beats;
   for (let step = firstBeat; step < lastBeat; step++) {
     const beat = step % pattern.beats;
-    const start = Math.round((beat * frames) / pattern.beats) * 2;
-    const end = Math.round(((beat + 1) * frames) / pattern.beats) * 2;
+    const start = Math.round((beat * frames) / pattern.beats);
+    const end = Math.round(((beat + 1) * frames) / pattern.beats);
     const accentGain =
       legacy?.accent &&
       (beat - legacy.offset + legacy.barPhase) % legacy.beatsPerBar !== 0
@@ -369,8 +336,10 @@ function* renderYamahaGroove(
     for (let chunk = start; chunk < end; chunk += samplesPerChunk) {
       const limit = Math.min(end, chunk + samplesPerChunk);
       for (let i = chunk; i < limit; i++) {
-        wav.setInt16(index, Math.round(mix[i] * scale * accentGain), true);
-        index += 2;
+        const sample = Math.round(mix[i] * scale * accentGain);
+        wav.setInt16(index, sample, true);
+        wav.setInt16(index + 2, sample, true);
+        index += 4;
       }
       yield;
     }

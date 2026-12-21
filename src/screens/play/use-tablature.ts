@@ -190,6 +190,8 @@ export class TablatureTransport {
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
   private scoreSession: { id: number; time: number } | undefined;
+  private presentation?: { delayMs: number; floor: number };
+  private presentationListener?: { remove(): void };
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
   private queuedUntil = 0;
   private tieHead = new WeakMap<TabNote, TabNote>();
@@ -330,21 +332,31 @@ export class TablatureTransport {
 
   getSnapshot = () => this.state;
   getControlsSnapshot = () => this.controls;
-  getPosition = () => this.state.tick;
+  getPosition = () =>
+    this.presentation && this.state.status === "playing"
+      ? roundTabTick(this.visualTick(this.timeAt(this.state.tick)))
+      : this.state.tick;
+  private visualTick(time: number) {
+    const presentation = this.presentation;
+    if (!presentation) return this.scoreTick(this.performedAt(time));
+    return Math.max(
+      presentation.floor,
+      this.scoreTick(this.performedAt(time - presentation.delayMs))
+    );
+  }
   getPlaybackMotion = (end: number) => {
     if (this.state.status !== "playing" || this.waitingForSamples) return;
     const boundary = Math.min(end, this.nextScoreBoundary());
-    const until = this.timeAt(boundary);
+    const until = this.timeAt(boundary) + (this.presentation?.delayMs ?? 0);
     return {
       clock: this.clock,
       until,
-      tickAt: (time: number) =>
-        Math.min(boundary, this.scoreTick(this.performedAt(time)))
+      tickAt: (time: number) => Math.min(boundary, this.visualTick(time))
     };
   };
   getPlaybackPosition = () =>
     this.state.status === "playing"
-      ? Math.min(this.currentPosition(), this.nextScoreBoundary())
+      ? Math.min(this.visualTick(now()), this.nextScoreBoundary())
       : this.state.tick;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -516,6 +528,9 @@ export class TablatureTransport {
     if (this.scoreSession)
       performanceAudio.cancelScoreNotes(this.scoreSession.id, keepAtMs);
     this.scoreSession = undefined;
+    this.presentationListener?.remove();
+    this.presentationListener = undefined;
+    this.presentation = undefined;
     this.queuedUntil = 0;
     this.queueRevision++;
     this.late.clear();
@@ -633,7 +648,24 @@ export class TablatureTransport {
       }
     }
     if (!events.length) return;
-    this.scoreSession ??= { id: ++scoreSessionId, time: epoch };
+    if (!this.scoreSession) {
+      this.scoreSession = { id: ++scoreSessionId, time: epoch };
+      this.presentationListener = performanceAudio.listenScoreDelay?.(
+        ({ session, delayMs }) => {
+          if (
+            session !== this.scoreSession?.id ||
+            !Number.isFinite(delayMs) ||
+            delayMs <= 0
+          )
+            return;
+          // Only the visual clock trails the mixer. Never move back if the
+          // first hardware timestamp arrives after animation has started.
+          this.presentation = { delayMs, floor: this.getPlaybackPosition() };
+          this.clock = { ...this.clock };
+          this.listeners.forEach((listener) => listener());
+        }
+      );
+    }
     performanceAudio.scheduleScoreNotes(
       this.scoreSession.id,
       now() - epoch,

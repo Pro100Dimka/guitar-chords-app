@@ -2830,6 +2830,53 @@ test("range context actions copy, cut and paste all selected pitches with pauses
   expect(base.setRange).toHaveBeenCalledWith({ start: 0, end: 48 });
 });
 
+test.each([false, true])(
+  "preparing playback keeps the mounted staff intact and locked (additional track: %s)",
+  async (multi) => {
+    const score = { ...example, barCount: 12 };
+    const transport = mockTransport(multi ? { ...score, tracks: [score] } : score);
+    const panel = (status: Transport["status"]) => (
+      <TablaturePanel {...props({ ...transport, status })} standalone />
+    );
+    await act(async () => { screen = Renderer.create(panel("idle")); });
+    const styles = () => screen!.root.findAllByType(TablatureBar)
+      .map(row => row.findAllByProps({ testID: "tablature-string-5" })[0].props.style);
+    const before = styles();
+    expect(before.length).toBeGreaterThan(0);
+    const checkRowWrapper = (pointerEvents: string) => {
+      for (const row of screen!.root.findAllByType(TablatureBar)) {
+        expect(row.parent!.props.pointerEvents).toBe(pointerEvents);
+        expect(row.parent!.props.collapsable).toBe(false);
+      }
+    };
+    checkRowWrapper("auto");
+    await act(async () => screen!.update(panel("preparing")));
+    checkRowWrapper("none");
+    const rows = screen!.root.findAllByType(TablatureBar);
+    const unselected = rows.flatMap((row, index) => row.props.selected ? [] : [index]);
+    expect(unselected.length).toBeGreaterThan(0);
+    await act(async () => {
+      rows[0].props.onSeek?.(24);
+      rows[0].props.onCell?.({ tick: 24, string: 2 });
+    });
+    expect(transport.seek).not.toHaveBeenCalled();
+    expect(styles().filter((style, i) => style !== before[i])).toHaveLength(0);
+    await act(async () => screen!.update(panel("playing")));
+    checkRowWrapper("auto");
+    for (const detector of screen!.root.findAllByType(TablatureBar)
+      .map(row => row.findByType(GestureDetector))) {
+      expect(detector.props.gesture.config.enabled).toBe(false);
+      expect(detector.props.gesture.config.runOnJS).toBe(true);
+    }
+    expect(styles()).toHaveLength(before.length);
+    for (const i of unselected) expect(styles()[i]).toBe(before[i]);
+    await act(async () => screen!.root.findAllByType(TablatureBar)[0].props.onSeek(24));
+    expect(transport.seek).toHaveBeenCalledWith(24, true);
+    await act(async () => screen!.update(panel("idle")));
+    for (const i of unselected) expect(styles()[i]).toBe(before[i]);
+  }
+);
+
 test("clock updates within and between columns move the playhead without rebuilding the string targets", async () => {
   let position = 0;
   const listeners = new Set<() => void>();
@@ -2875,6 +2922,83 @@ test("clock updates within and between columns move the playhead without rebuild
   expect(left()).toBeGreaterThan(approaching);
   expect(left() - approaching).toBeLessThan(2);
   expect(rowStyle()).toBe(row);
+});
+
+test.each([0, 24])("hiding an existing column selection at tick %i keeps the live cursor subscription", async tick => {
+  const listeners = new Set<() => void>();
+  const subscribe = jest.fn((listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  });
+  const positionSource = {
+    getSnapshot: () => tick,
+    getPlaybackPosition: () => tick,
+    getPlaybackMotion: () => undefined,
+    subscribe
+  };
+  const onCell = jest.fn();
+  const row = (selected: boolean) =>
+    <TablatureBar tab={example} bar={0} tick={tick} initialWidth={320} grid={24}
+      selected={selected ? { tick, string: 5 } : null} onCell={onCell}
+      positionSource={positionSource} />;
+  await act(async () => { screen = Renderer.create(row(true)); });
+  const current = [...listeners];
+  expect(current.length).toBeGreaterThan(0);
+  await act(async () => screen!.update(row(false)));
+  expect([...listeners]).toEqual(current);
+});
+
+test("the mounted editor cursor follows the audio clock before the playing controls render", async () => {
+  const listeners = new Set<() => void>();
+  let live = 0;
+  const positionSource = {
+    getSnapshot: () => 0,
+    getPlaybackPosition: () => live,
+    getPlaybackMotion: () => undefined,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    }
+  };
+  const moved = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar tab={example} bar={0} tick={0} initialWidth={320}
+        onCell={jest.fn()} positionSource={positionSource} onPlayheadPosition={moved} />
+    );
+  });
+  const start = moved.mock.lastCall![0];
+  await act(async () => {
+    live = 6;
+    listeners.forEach(listener => listener());
+  });
+  expect(moved.mock.lastCall![0]).toBeGreaterThan(start);
+});
+
+test.each([false, true])("editor cursor and frets share one constant-speed time axis (beat grid: %s)", async grid => {
+  const beats = grid ? [0, 1, 1.5, 2.5, 3] : [0, 0.75, 1.5, 2.25, 3];
+  const tab: Tablature = {
+    ...example,
+    grid: grid ? [{ tick: 0, numerator: 4, denominator: 4, beats }] : undefined,
+    notes: [0, 6, 24, 48, 72].map((tick, fret) => ({ tick, string: 0, fret, duration: 6 }))
+  };
+  const moved = jest.fn();
+  const select = jest.fn();
+  const row = (tick: number) => <TablatureBar tab={tab} bar={0} initialWidth={360} grid={24}
+    tick={tick} onCell={select} onNote={select} onPlayheadPosition={moved} />;
+  await act(async () => { screen = Renderer.create(row(0)); });
+  const start = moved.mock.lastCall![0];
+  const at = async (tick: number) => {
+    await act(async () => screen!.update(row(tick)));
+    return moved.mock.lastCall![0] as number;
+  };
+  const speed = ((await at(48)) - start) / beats[2];
+  const positions = [0, 6, 24, 48, 72];
+  for (const [index, seconds] of [0, beats[1] / 4, ...beats.slice(1, 4)].entries()) {
+    const x = await at(positions[index]);
+    expect(x).toBeCloseTo(start + seconds * speed, 4);
+  }
+  expect(await at(3)).toBeCloseTo(start + beats[1] * speed / 8, 4);
 });
 
 test("playback glides between exact attack centers across uneven durations and empty beats", async () => {
@@ -3097,6 +3221,48 @@ test("selecting and navigating from a late note does not search the entire score
   expect(base.seek).toHaveBeenLastCalledWith(16378);
   expect(reads).toBeLessThan(1000);
   expect(emptyReads).toBeLessThan(1000);
+});
+
+test("pausing far from the editing selection never scrolls back to the old row", async () => {
+  const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const transport = mockTransport({ ...example, barCount: 16 });
+    const panel = (status: Transport["status"]) =>
+      <TablaturePanel {...props({ ...transport, status, tick: 960 })} standalone />;
+    await act(async () => { screen = Renderer.create(panel("playing")); });
+    const row = scroll.mock.lastCall![0].index;
+    expect(row).toBeGreaterThan(0);
+    scroll.mockClear();
+    await act(async () => screen!.update(panel("idle")));
+    expect(scroll.mock.calls.map(([request]) => request.index)).not.toContain(0);
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("pausing and resuming keep the visible playback row in place", async () => {
+  const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const transport = mockTransport({ ...example, barCount: 16 });
+    const panel = (status: Transport["status"]) =>
+      <TablaturePanel {...props({ ...transport, status, tick: 960 })} standalone />;
+    await act(async () => { screen = Renderer.create(panel("playing")); });
+    const index = scroll.mock.lastCall![0].index;
+    expect(index).toBeGreaterThan(0);
+    const list = screen!.root.findByType(VirtualizedList);
+    list.props.onViewableItemsChanged({
+      viewableItems: [{ index, isViewable: true }], changed: []
+    });
+    scroll.mockClear();
+    for (const status of ["idle", "preparing", "playing"] as const) {
+      await act(async () => screen!.update(panel(status)));
+      expect(scroll).not.toHaveBeenCalled();
+    }
+  } finally {
+    scroll.mockRestore();
+  }
 });
 
 test("switching score mode realigns the same staff after its height changes", async () => {

@@ -27,11 +27,14 @@ def load_separator():
     return size, predict
 
 
-def separate_roles(stereo, size, predict):
+def separate_roles(stereo, size, predict, *, on_ready=None):
     """Estimate spectral evidence only. Never audition the unblended windows."""
     if not len(stereo) or stereo.ndim != 2 or stereo.shape[1] != 2:
         raise ValueError("Expected nonempty stereo audio at 44.1 kHz")
     roles = np.empty_like(stereo)
+    if on_ready is not None:
+        wave = np.empty(((len(stereo) * 160 + 440) // 441, 2), dtype=stereo.dtype)
+        written = 0
     for j in range(0, len(stereo), 4 * size):
         x = stereo[j : j + 4 * size]
         pad = -len(x) % size
@@ -47,6 +50,21 @@ def separate_roles(stereo, size, predict):
         target = roles[j : j + len(x)]
         target[:, 0] = ((x[:, 0] - y[:, 0]) + (x[:, 1] - y[:, 1])) * 0.5
         target[:, 1] = (y[:, 0] + y[:, 1]) * 0.5
+        if on_ready is not None:
+            # Keep the resampling phase anchored to the recording. A full
+            # 441-sample input period on either side covers the FIR tails.
+            end = j + len(x)
+            last = end == len(stereo)
+            stop = len(wave) if last else (end // 441 - 1) * 160
+            if stop <= written:
+                continue
+            start = max(0, written // 160 - 1)
+            block = resample_poly(roles[start * 441 : end], 160, 441, axis=0)
+            wave[written:stop] = block[written - start * 160 : stop - start * 160]
+            written = stop
+            on_ready(wave, stop)
+    if on_ready is not None:
+        return wave
     return resample_poly(roles, 160, 441, axis=0)
 
 
@@ -65,6 +83,7 @@ def role_ratios(clip, pitches):
 
 def join_single_lines(parts, wave, protected=()):
     from performance_passes import join_single_lines as join
+
     return join(parts, wave, protected)
 
 

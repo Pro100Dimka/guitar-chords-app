@@ -3,8 +3,8 @@ from itertools import groupby
 
 import numpy as np
 from drum_score import durations
-from pulse import PPQ
 from fretboard import STANDARD as TUNING
+from pulse import PPQ
 
 
 def refine_strokes(hits, grid):
@@ -59,19 +59,30 @@ def unique_hats(hits, grid, top):
     rejected = set()
     first = 0
     for i in range(1, len(hats) + 1):
-        if i < len(hats) and hats[i]["start"] - hats[first]["start"] <= 0.025:
+        if i < len(hats):
             # Two distinct peaks with a valley may be a real double stroke.
+            # Compare adjacent candidates in 5 ms frames. A third candidate
+            # can be close to the surviving second one but far from the first.
             a = max(0, round(hats[i - 1]["start"] * 200))
             b = min(len(top) - 1, round(hats[i]["start"] * 200))
-            if b - a < 2 or top[a + 1 : b].min() >= 0.6 * min(top[a], top[b]):
+            span = b - round(hats[first]["start"] * 200)
+            if span <= 8 and b - a <= 5 and (
+                b - a < 2 or top[a + 1 : b].min() >= 0.6 * min(top[a], top[b])
+            ):
+                continue
+            # Beyond 25 ms require a single uninterrupted rise from a weak
+            # precursor. Don't merge rolls across a dip or a sustained tail.
+            if (span <= 8 and 5 < b - a <= 8 and top[b] > 2 * top[a]
+                    and np.all(np.diff(top[a:b + 1]) > 0)):
                 continue
         if i - first > 1:
+            # Grid errors smaller than one envelope frame cannot reliably
+            # distinguish the attack from a weaker precursor.
+            errors = {j: abs(written[j] - hats[j]["start"]) for j in range(first, i)}
+            limit = min(errors.values()) + 1 / 200
             best = min(
-                range(first, i),
-                key=lambda j: (
-                    abs(written[j] - hats[j]["start"]),
-                    -hats[j]["velocity"],
-                ),
+                (j for j in errors if errors[j] <= limit),
+                key=lambda j: (-hats[j]["velocity"], errors[j]),
             )
             rejected.update(id(hats[j]) for j in range(first, i) if j != best)
         first = i

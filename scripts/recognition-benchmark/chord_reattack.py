@@ -95,6 +95,207 @@ def adjacent_strings(grip, chord, tuning):
     return False
 
 
+def pick_sustains(hand, source, other=(), *, shadows=None):
+    """Let previously picked strings ring under a fresh, independent pluck."""
+    if not hand or "stereo" not in source or "offset" not in source:
+        return hand
+    rows = [list(g) for _, g in itertools.groupby(hand, key=lambda n: n[0])]
+    kept = []
+    last = {}
+    concurrent = {round(t * 100) for t, *_ in other}
+    stereo = source["stereo"]
+    window = np.hanning(1280).astype("f")
+    for i, row in enumerate(rows):
+        t = row[0][0]
+        k = round(t * 100)
+        j = k * 160
+        pitches = [p for _, p, _ in row]
+        if 2 <= len(row) <= 4 and 1280 <= j <= len(stereo) - 1280:
+            nearby = [r for r in rows[max(0, i - 8) : i + 9] if abs(r[0][0] - t) < 2]
+            singles = [r[0][1] for r in nearby if len(r) == 1]
+            # Alternating pairs can be successive picks over one ringing
+            # string. A repeated block chord is a different gesture.
+            shapes = [{p for _, p, _ in r} for r in nearby]
+            pairs = {tuple(sorted(s)) for s in shapes if len(s) == 2}
+            varied = len(pairs) >= 3 and any(
+                len({q for pair in pairs if p in pair for q in pair}) >= 4
+                for p in pitches
+            )
+            neighbors = [
+                {p for _, p, _ in rows[h]}
+                for h in (i - 1, i + 1)
+                if 0 <= h < len(rows) and abs(rows[h][0][0] - t) <= 0.5
+            ]
+            if (
+                (varied or (len(singles) >= 3 and set(singles).intersection(pitches)))
+                and not any(jj in concurrent for jj in range(k - 6, k + 7))
+                and not any(
+                    len(s) >= 3 and len(s.intersection(pitches)) >= 2 for s in neighbors
+                )
+                and sum(len(r) >= 3 for r in nearby) * 2 < len(nearby)
+            ):
+                offsets = {
+                    p: source["offset"][k - 5 : k + 4, p - 21].max()
+                    for p in pitches
+                    if p in last
+                    and 8 <= k - last[p] <= 100
+                    and source["frame"][last[p] + 4 : k + 3, p - 21].min() >= 0.6
+                }
+                if offsets:
+                    echoes = set()
+                    stale = faint_strings(
+                        stereo[j - 1280 : j + 1280], window, pitches, echoes
+                    )
+                    drop = {p for p in stale if offsets.get(p, 1) < 0.4}
+                    if shadows is not None:
+                        for p in stale:
+                            # An ambiguous release is only overridden when
+                            # both the bass and its octave decay together.
+                            if (
+                                offsets.get(p, 1) < 0.6
+                                and p + 12 in echoes
+                                and p + 12 not in singles
+                            ):
+                                drop.add(p)
+                                shadows[t, p + 12] = p
+                    row = [n for n in row if n[1] not in drop]
+        kept.extend(row)
+        for _, p, _ in row:
+            last[p] = k
+    return kept
+
+
+def merge_sustains(notes, source, other):
+    """After routing, extend a held note instead of repeating it on a new pick."""
+    hand = [(t, p, v) for t, _, p, v in notes]
+    shadows = {}
+    keep = {(t, p) for t, p, _ in pick_sustains(hand, source, other, shadows=shadows)}
+    if not shadows and len(keep) == len(notes):
+        return notes
+    merged = set()
+    last = {}
+    result = []
+    for note in notes:
+        t, end, p, _ = note
+        if (t, p) not in keep and p in last:
+            i = last[p]
+            start, stop, _, velocity = result[i]
+            if stop >= t - 0.01:
+                result[i] = (start, max(end, stop), p, velocity)
+                merged.add((t, p))
+                continue
+        last[p] = len(result)
+        result.append(note)
+    if shadows:
+        result = [n for n in result if (n[0], shadows.get((n[0], n[2]))) not in merged]
+    return result
+
+
+def faint_strings(clip, window, pitches, echoes=None):
+    """Compare attack energy outside harmonics shared with the other strings."""
+    frames = clip.reshape(2, len(window), 2) * window[None, :, None]
+    channels = rfft(frames, 4096, axis=1)
+    spectrum = np.linalg.norm(channels, axis=2)
+    freq = 440 * 2 ** ((np.array(pitches) - 69) / 12)
+    partials = freq[:, None] * np.arange(1, 13)
+    bins = np.rint(partials * 4096 / 16000).astype(int)
+    indices = (bins[:, :, None] + np.arange(-2, 3)).clip(0, 2048)
+    mag = spectrum[:, indices].max(axis=3)
+    unique = partials < 7500
+    for i in range(len(freq)):
+        others = np.delete(freq, i)
+        nearest = np.maximum(1, np.rint(partials[i, :, None] / others)) * others
+        unique[i] &= np.all(
+            abs(partials[i, :, None] - nearest)
+            > np.maximum(16, 0.015 * partials[i, :, None]),
+            axis=1,
+        )
+    growth = np.linalg.norm(np.maximum(0, mag[1] - 1.1 * mag[0]) * unique, axis=1)
+    level = np.linalg.norm(mag * unique, axis=2)
+    if growth.max() < 0.15 * np.linalg.norm(mag[1]):
+        return set()
+    # A fresh fundamental can coincide with a decaying upper partial.
+    # A centered attack may also be masked by a ringing side component.
+    center = abs(channels[:, indices[:, 0]].mean(axis=-1)).max(axis=2)
+    center_pick = (center[1] > 1.35 * center[0]) & (center[1] > 0.2 * mag[1, :, 0])
+    faded = (
+        unique.any(axis=1)
+        & ~center_pick
+        & (growth < 0.25 * growth.max())
+        & (level[1] <= 1.35 * level[0])
+        & (mag[1, :, 0] <= 1.35 * mag[0, :, 0])
+    )
+    # All the octave's harmonics coincide with even partials of the bass.
+    # Require a pre-existing octave peak and check its own partials for
+    # renewed energy. A separate treble attack must survive this test.
+    if echoes is not None:
+        for i, p in enumerate(pitches):
+            if p - 12 not in pitches or center_pick[i] or unique[i].any():
+                continue
+            # Ignore partials also explained by the other new picks.
+            other = freq[~np.isin(pitches, [p, p - 12])]
+            targets = partials[i, :6, None]
+            nearest = np.maximum(1, np.rint(targets / other)) * other
+            distinct = np.all(
+                abs(targets - nearest) > np.maximum(16, 0.015 * targets), axis=1
+            )
+            if not distinct[0] or distinct.sum() < 2:
+                continue
+            before, after = mag[:, i, :6][:, distinct]
+            if (
+                before[0] > 0.05 * mag[0].max()
+                and after[0] <= 1.1 * before[0]
+                and np.linalg.norm(np.maximum(0, after - before))
+                < 0.15 * np.linalg.norm(before)
+            ):
+                echoes.add(p)
+    return {p for p, weak in zip(pitches, faded, strict=True) if weak}
+
+
+def strings_renewed(stereo, k, pitches):
+    """Compare each proposed fundamental with its own pre-pick level."""
+    window = 1280
+    start = k * 160
+    if start < window or start + window > len(stereo) or not pitches:
+        return False
+    frames = stereo[start - window : start + window].reshape(2, window, 2)
+    spec = rfft(frames * np.hanning(window).astype("f")[None, :, None], 8192, axis=1)
+    freq = 440 * 2 ** ((np.array(sorted(pitches)) - 69) / 12)
+    bins = np.rint(freq * 8192 / 16000).astype(int)
+    power = np.sum(abs(spec[:, bins[:, None] + np.arange(-2, 3)]) ** 2, axis=-1)
+    before, after = power.max(axis=-1)
+    return bool(np.any((after > before) & (after > 0.01 * after.max())))
+
+
+def connected_sweep(chord, peaks, main, tuning):
+    """Find the continuous stroke around the pick in a compact chord shape."""
+    from playable_preview import grip_cost
+
+    pitches = tuple(sorted(chord))
+    shapes = placements(pitches, tuning, 0)
+    if not shapes:
+        return set()
+
+    def effort(shape):
+        frets = [f for _, f in shape if f] or [0]
+        return (
+            grip_cost(pitches, shape)
+            + 0.025 * min(frets)
+            + 0.06 * (max(frets) - min(frets)) ** 2
+        )
+
+    shape = min(shapes, key=effort)
+    strings = {s: p for p, (s, _) in zip(pitches, shape, strict=True)}
+    anchor = shape[pitches.index(main)][0]
+    sweep = {main}
+    for step in (-1, 1):
+        s = anchor + step
+        while strings.get(s) in peaks:
+            sweep.add(strings[s])
+            s += step
+    return sweep
+
+
 def held_string(obs, u, t, pitch):
     """Reject a weak retrigger only when the previous string never stopped."""
     from direct_guitar import phase_attack
@@ -200,10 +401,89 @@ def pick_transient(stereo, k):
     )
 
 
+def keep_moving_string(played):
+    """Keep a semitone resolution on its fretted string across repeated strokes."""
+    from playable_preview import playable
+
+    rows = [list(g) for _, g in itertools.groupby(played, key=lambda n: n[0])]
+    held = []
+    for left, row, right in zip(rows, rows[1:], rows[2:]):
+        t, end = row[0][0], right[0][0]
+        held = [n for n in held + left if n[1] > t]
+        if min(len(left), len(row), len(right)) < 3 or end - left[0][0] > 0.75:
+            continue
+        before = {n[2]: n[4:] for n in left}
+        after = {n[4]: n[2] for n in right}
+        for note in row:
+            pitch = note[2]
+            if note[5] or pitch not in before or note[1] <= end:
+                continue
+            s, fret = before[pitch]
+            if not fret or abs(after.get(s, pitch) - pitch) != 1:
+                continue
+            rest = [n for n in row if n is not note]
+            if not all(
+                before.get(n[2]) == n[4:] and after.get(n[4]) == n[2] for n in rest
+            ):
+                continue
+            strings = {n[4] for n in rest}
+            if not min(strings) < s < max(strings) or max(strings) - min(
+                strings
+            ) + 1 != len(row):
+                continue
+            if playable([(n[2], *n[4:]) for n in held + rest] + [(pitch, s, fret)]):
+                note[1] = end
+                note[4:] = [s, fret]
+                break
+
+
+def join_split_brush(rows, onset, other, tuning):
+    """Rejoin an outer string separated from a repeated grip by onset grouping."""
+    joined = {}
+    for i in range(1, len(rows) - 2):
+        u, left = rows[i - 1]
+        a, first = rows[i]
+        b, second = rows[i + 1]
+        v, right = rows[i + 2]
+        if (
+            left != right
+            or min(len(first), len(second)) != 1
+            or max(len(first), len(second)) < 3
+            or first & second
+            or first | second != left
+            or b - a > 0.09
+            or b - a >= min(a - u, v - b)
+            or v - u > 1
+        ):
+            continue
+        single = first if len(first) == 1 else second
+        p = next(iter(single))
+        if p not in (min(left), max(left)) or any(
+            a - 0.075 < at < b + 0.075 for at, _ in other
+        ):
+            continue
+        if connected_sweep(left, left, p, tuning) != left:
+            continue
+        k, j = round(a * 100), round(b * 100)
+        if k < 3 or j + 3 >= len(onset):
+            continue
+        # A bass pick followed by a real chord has two distinct onset times.
+        # Require the dominant peaks to form one cluster in the raw model.
+        patch = onset[k - 2 : j + 3, np.array(sorted(left)) - 21]
+        peaks = patch.argmax(0) + k - 2
+        if patch.max(0).min() < 0.3 or np.ptp(peaks) > 4:
+            continue
+        at = round(float(np.median(peaks))) / 100
+        if a <= at <= b:
+            joined[a] = joined[b] = at
+    return joined
+
+
 def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
     """Check isolated strings inside a strummed phrase against both neighbors."""
     result = []
     ringing_by_hand = []
+    aligned = []
     sources = obs.get("sources", (obs, obs))
     for role, hand in enumerate(hands):
         # A peak in the other stereo part cannot complete this player's grip.
@@ -215,6 +495,14 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
         ]
         other = [(a, p) for a, p, _ in hands[1 - role]]
         other.extend((a, p) for a, _, p, _ in extra)
+        joined = join_split_brush(rows, onset, other, tuning)
+        if joined:
+            hand = sorted((joined.get(t, t), p, v) for t, p, v in hand)
+            rows = [
+                (t, {p for _, p, _ in group})
+                for t, group in itertools.groupby(hand, key=lambda n: n[0])
+            ]
+        aligned.append(hand)
         additions = []
         ringing = set()
         for i in range(1, len(rows) - 1):
@@ -246,7 +534,12 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
             # new local onset peak and pitch support after the pick.
             supported = {}
             together = {}
-            for p in sorted(common - keys - concurrent):
+            # The moving note identifies one side of a chord change. Only
+            # consider that side as a whole, never a union of two grips.
+            side = left if keys <= left else right
+            change = transition and not concurrent and "stereo" in obs
+            candidates = side if change else common
+            for p in sorted(candidates - keys - concurrent):
                 col = onset[:, p - 21]
                 h = k - 4 + int(col[k - 4 : k + 5].argmax())
                 peak = col[h]
@@ -260,6 +553,27 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
                     supported[p] = (h, peak)
                 if abs(h - k) <= 2 and peak - max(col[h - 4], col[h + 4]) >= 0.15:
                     together[p] = (h, peak)
+            if change:
+                main = next(iter(keys))
+                sweep = connected_sweep(side, together, main, tuning)
+                if (
+                    len(together) >= 3
+                    and len(sweep) >= 3
+                    and len(supported) >= 2
+                    and supported.keys() <= together.keys()
+                    and all(abs(h - k) <= 1 for h, _ in together.values())
+                    and onset[k - 1 : k + 2, main - 21].max() >= 0.5
+                    and len({p % 12 for p in sweep}) >= 3
+                ):
+                    if not strings_renewed(obs["stereo"], k, sweep - keys):
+                        continue
+                    additions.extend(
+                        (t, p, 0.3 + 0.55 * float(peak))
+                        for p, (_, peak) in together.items()
+                        if p in sweep
+                    )
+                    continue
+                supported = {p: hit for p, hit in supported.items() if p in common}
             # A compressed brush can produce several individually weak
             # peaks. Only restore a connected sweep in the unchanged grip.
             if (
@@ -290,7 +604,14 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
                             len(supported) >= 2
                             and len({p % 12 for p in sweep}) >= 3
                             and all(abs(h - k) <= 1 for h, _ in together.values())
-                            and pick_transient(obs["stereo"], k)
+                            and (
+                                pick_transient(obs["stereo"], k)
+                                or (
+                                    left == right
+                                    and len(together) >= 3
+                                    and onset[k - 1 : k + 2, main - 21].max() >= 0.5
+                                )
+                            )
                         )
                     )
                 ):
@@ -418,7 +739,7 @@ def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
             [n for n in hand if n[0] not in ringing_by_hand[role]]
             + [n for n in result[role] if n[0] not in conflicts[role]]
         )
-        for role, hand in enumerate(hands)
+        for role, hand in enumerate(aligned)
     ]
 
 

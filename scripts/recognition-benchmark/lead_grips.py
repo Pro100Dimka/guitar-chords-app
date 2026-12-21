@@ -6,6 +6,197 @@ import numpy as np
 from playing_position import placements
 
 
+def parallel_octaves(parts, pulse, protected=()):
+    """Follow a moving octave pair over a separately repeated bass string."""
+    if not all(parts) or pulse <= 0:
+        return parts
+    backing, lead = parts
+    chords = {
+        t: list(g) for t, g in itertools.groupby(sorted(backing), key=lambda n: n[0])
+    }
+    times = np.array(list(chords))
+    lines = [
+        (t, list(g)) for t, g in itertools.groupby(sorted(lead), key=lambda n: n[0])
+    ]
+    guarded = {(t, p) for t, _, p, _ in protected}
+    candidates = []
+    for i, (t, notes) in enumerate(lines):
+        if len(notes) != 1:
+            continue
+        j = times.searchsorted(t)
+        at = min(times[max(0, j - 1) : j + 1], key=lambda u: abs(u - t))
+        if abs(at - t) > min(0.035, pulse / 10):
+            continue
+        p = notes[0][2] - 12
+        keys = {n[2] for n in chords[at]}
+        if p not in keys or min(keys) >= p or (at, p) in guarded:
+            continue
+        lower = next(n for n in chords[at] if n[2] == p)
+        # A held pedal under short melody notes belongs to the backing.
+        if lower[1] - notes[0][1] > 0.06 or lower[1] - t < 0.055:
+            continue
+        candidates.append((i, t, lower, keys - {p}))
+    moved = set()
+    additions = []
+    for j, (i, t, lower, backing_keys) in enumerate(candidates):
+        p = lower[2]
+        nearby = [
+            (u, note[2], keys)
+            for index, u, note, keys in candidates[max(0, j - 6) : j + 7]
+            if abs(index - i) <= 5 and abs(u - t) <= 2 * pulse and abs(note[2] - p) <= 5
+        ]
+        # Require multiple attacks on two distinct octaves, with the same
+        # bass continuing through the change. Never infer a missing pitch.
+        supported = False
+        for bass in backing_keys:
+            phrase = [q for _, q, keys in nearby if bass < q and bass in keys]
+            if (
+                len(phrase) >= 4
+                and phrase.count(p) >= 2
+                and any(q != p and phrase.count(q) >= 2 for q in phrase)
+            ):
+                supported = True
+                break
+        if not supported or tuple(lower) in moved:
+            continue
+        end = min(lower[1], lines[i][1][0][1])
+        if i + 1 < len(lines):
+            end = min(end, lines[i + 1][0])
+        if end - t < 0.055 or any(u < t < e for u, e, *_ in lead):
+            continue
+        tuning = (40, 45, 50, 55, 59, 64)
+        if not any(
+            abs(a - b) == 2 and abs(f - g) <= 3
+            for (a, f), (b, g) in placements((p, p + 12), tuning, 0)
+        ):
+            continue
+        moved.add(tuple(lower))
+        additions.append((t, end, p, lower[3]))
+    if not additions:
+        return parts
+    return [n for n in backing if tuple(n) not in moved], sorted([*lead, *additions])
+
+
+def octave_reach(parts, pulse, protected=()):
+    """Split octave doublings that force the backing hand out of position."""
+    from bisect import bisect_left
+
+    from fretboard import STANDARD
+
+    if not all(parts) or pulse <= 0:
+        return parts
+    backing, lead = parts
+    guard = {(t, p) for t, _, p, _ in protected}
+    rows = {
+        t: list(g) for t, g in itertools.groupby(sorted(backing), key=lambda n: n[0])
+    }
+    lines = {t: list(g) for t, g in itertools.groupby(sorted(lead), key=lambda n: n[0])}
+    times, attacks = list(rows), list(lines)
+    tuning = (min(40, min(n[2] for n in backing)), *STANDARD[1:])
+
+    def positions(row):
+        return {
+            min((f for _, f in grip if f), default=0)
+            for grip in placements(tuple(sorted(n[2] for n in row)), tuning, 0)
+        }
+
+    def near(t):
+        j = bisect_left(attacks, t)
+        return min(attacks[max(0, j - 1) : j + 1], key=lambda u: abs(t - u))
+
+    moved = {}
+    for i, t in enumerate(times):
+        row = rows[t]
+        if len(row) < 3 or t in moved:
+            continue
+        high = min(positions(row), default=0)
+        if high < 7:
+            continue
+
+        # Require a genuinely low position nearby, not just an alternate
+        # way of playing an adjacent chord higher up the neck.
+        def low_neighbor(i, t, high=high):
+            return any(
+                abs(u - t) <= min(0.35, pulse * 0.65)
+                and max(positions(rows[u]), default=high) <= high - 6
+                for u in times[max(0, i - 3) : i + 4]
+                if u != t and len(rows[u]) >= 2
+            )
+
+        at = near(t)
+        keys = {n[2] for n in row}
+        if abs(at - t) > 0.035:
+            # An isolated high doubling can begin the next melodic phrase.
+            # Keep the lower octave and all other chord tones together.
+            p = max(keys)
+            if (
+                len(row) < 4
+                or p - 12 not in keys
+                or (t, p) in guard
+                or not low_neighbor(i, t)
+                or not 0 < at - t <= min(0.35, pulse * 0.6)
+                or abs(max(n[2] for n in lines[at]) - p) > 4
+                or min(positions([n for n in row if n[2] != p]), default=high)
+                > high - 5
+            ):
+                continue
+            note = next(n for n in row if n[2] == p)
+            # A ringing string need not prevent a melodic pickup. Require
+            # one fixed string for it throughout all overlapping lead grips.
+            overlap = [n for n in lead if n[0] < note[1] and n[1] > t]
+            if note[1] < at or any(n[2] == p for n in overlap):
+                continue
+            available = {s for (s,) in placements((p,), STANDARD, 0)}
+            for start in {t, *(n[0] for n in overlap if n[0] > t)}:
+                ringing = tuple(n[2] for n in overlap if n[0] <= start < n[1])
+                available.intersection_update(
+                    grip[0] for grip in placements((p, *ringing), STANDARD, 0)
+                )
+            if available:
+                moved[t] = (note, t)
+            continue
+        # A repeated octave with matching attacks and releases belongs
+        # together when its lower note forces a large shift on several grips.
+        p = max(n[2] for n in lines[at]) - 12
+        if p not in keys or p == min(keys):
+            continue
+        run = []
+        forced = 0
+        for u in times[i : i + 16]:
+            if u - t > 2 * pulse or u in moved or (u, p) in guard:
+                break
+            v = near(u)
+            chord = lines[v]
+            other = {n[2] for n in chord}
+            lower = next((n for n in rows[u] if n[2] == p), None)
+            if (
+                not lower
+                or lower[1] - v < 0.055
+                or len(rows[u]) < 2
+                or abs(u - v) > 0.025
+                or (run and (v <= run[-1][1] or v - run[-1][1] > pulse * 0.55))
+                or max(other) != p + 12
+                or min(other) <= p
+                or abs(lower[1] - max(n[1] for n in chord if n[2] == p + 12)) > 0.08
+                or not placements(tuple(sorted(other | {p})), STANDARD, 0)
+            ):
+                break
+            low = min(positions([n for n in rows[u] if n[2] != p]), default=high)
+            if low > high - 5:
+                break
+            forced += min(positions(rows[u]), default=0) >= high
+            run.append((lower, v))
+        if forced >= 3 and (
+            low_neighbor(i, t) or low_neighbor(i + len(run) - 1, run[-1][0][0])
+        ):
+            moved.update({n[0]: (n, v) for n, v in run})
+    if not moved:
+        return parts
+    keep = [n for n in backing if n[0] not in moved or n != moved[n[0]][0]]
+    added = [(v, n[1], n[2], n[3]) for n, v in moved.values()]
+    return keep, sorted([*lead, *added])
+
+
 def reachable_changes(parts, protected=()):
     """Resolve forced jumps using strings heard in the other player's phrase."""
     from bisect import bisect_left
@@ -103,7 +294,29 @@ def reachable_changes(parts, protected=()):
             base, top = map(pitches, groups)
             if base & top:
                 continue
-            # Move only tones already played by the destination nearby.
+            # A crossing can put the lower octave of a sustained melody
+            # into the backing and a recurring chord tone into the lead.
+            # Require both voices to continue on either side of the swap.
+            exchanges = []
+            if role == 0 and len(top) >= 2 and max(top) - 12 in base - {min(base)}:
+                continuing = []
+                for j in range(2):
+                    neighbors = nearby(j, t)
+                    before = max((u for u in neighbors if u < t), default=None)
+                    after = min((u for u in neighbors if u > t), default=None)
+                    if before is None or after is None:
+                        break
+                    continuing.append(
+                        pitches(hands[j][before]) & pitches(hands[j][after])
+                    )
+                octave = max(top) - 12
+                if len(continuing) == 2 and max(top) in continuing[1]:
+                    for p in sorted((top & continuing[0]) - continuing[1]):
+                        if top - {p} <= continuing[1] and not any(
+                            u < t < end and key == octave for u, end, key, _ in parts[1]
+                        ):
+                            exchanges.append(((octave,), (p,)))
+            # Otherwise move only tones already played by the destination nearby.
             # Retain the bass and the highest melody on an existing lead.
             choices = []
             for j, g in enumerate(groups):
@@ -121,7 +334,7 @@ def reachable_changes(parts, protected=()):
                     ]
                 )
             best = None
-            for up, down in itertools.product(*choices):
+            for up, down in itertools.chain(itertools.product(*choices), exchanges):
                 moved = set(up + down)
                 if not moved:
                     continue
@@ -139,6 +352,8 @@ def reachable_changes(parts, protected=()):
                         and len(pitches(hand[s]) & pitches(hand[t])) >= len(hand[t]) - 1
                     ]
                 )
+                if up not in choices[0] and len(run) != 1:
+                    continue
                 if any(
                     (s, p) in guard or p in pitches(hands[0][s]) & pitches(hands[1][s])
                     for s in run
