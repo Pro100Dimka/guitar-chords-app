@@ -5,12 +5,34 @@ from unittest.mock import patch
 
 import numpy as np
 from direct_band import append_band, finger
-from direct_voice import align
+from direct_voice import align, finish_analysis
 from vocal_score import LOW, melodic_phrases
 
 
 class VocalPart(unittest.TestCase):
     ctx = SimpleNamespace(ticks=np.arange(0, 5, 0.5), count=4, phase=0)
+
+    def test_retry_only_when_syllable_model_failed(self):
+        audio = np.zeros(16000)
+        fallback = (
+            np.zeros(100),
+            np.ones(100),
+            np.ones((100, 49)),
+            [0, 100],
+            None,
+            audio,
+        )
+        scores = np.zeros((50, 3))
+        with patch("direct_voice.boundaries", side_effect=[None, scores]) as predict:
+            self.assertIs(finish_analysis(fallback), fallback)
+            with patch("direct_voice.refine", return_value=[0, 45, 100]) as refine:
+                result = finish_analysis(fallback)
+                refine.assert_called_once()
+            self.assertIs(result[4], scores)
+            self.assertEqual(result[3], [0, 45, 100])
+            self.assertIs(result[5], audio)
+            self.assertIs(finish_analysis(result), result)
+            self.assertEqual(predict.call_count, 2)
 
     def test_short_returning_pitch_between_two_attacks(self):
         path = np.repeat([60, 62, 0, 60, 62], [25, 24, 5, 7, 35])
@@ -34,7 +56,7 @@ class VocalPart(unittest.TestCase):
 
         # A continuous glide with one late onset peak remains one vowel.
         self.assertNotIn((54, 61, 60), phrases())
-        levels[60:62] = .15
+        levels[60:62] = 0.15
         self.assertIn((54, 61, 60), phrases())
         probabilities[31, 0] = 0
         self.assertNotIn((54, 61, 60), phrases())

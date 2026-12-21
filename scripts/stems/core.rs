@@ -14,7 +14,10 @@ pub extern "C" fn stems_capacity(mode: i32, cores: i32, spare_mib: i32, pressure
     let limited = pressure >= 2;
     let parallel = !limited && cores >= 4;
     match mode {
-        0 => cores.clamp(1, if limited { 2 } else { 6 }), // HTDemucs threads
+        // Keep one core free for synthesis and the UI. Only use the
+        // seventh inference thread under the normal CPU arena budget.
+        0 if cores >= 8 && pressure == 0 && spare_mib >= 1792 => 7,
+        0 => cores.clamp(1, if limited { 2 } else { 6 }),
         1 => (parallel && spare_mib >= 2304) as i32, // overlap decode or prefetch in RAM
         2 if parallel && cores >= 6 && spare_mib >= 1536 => 3,
         2 if parallel && spare_mib >= 1024 => 2,

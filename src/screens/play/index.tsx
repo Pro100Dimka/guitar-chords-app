@@ -675,9 +675,12 @@ export default function PlayGuitar() {
   }, [progression, selected, selectedPart, shapeForChord]);
   const recordedStrokes = useRef(new Map<string, PreparedStroke>());
   const strokePlayback = useRef<AbortController | null>(null);
-  const soundingStroke = useRef<{ anchor: number; voicing: string } | null>(
-    null
-  );
+  const soundingStroke = useRef<{
+    anchor: number;
+    voicing: string;
+    sustain?: boolean;
+    overlap?: number;
+  } | null>(null);
   const releasingStrokes = useRef(
     new Map<number, ReturnType<typeof setTimeout>>()
   );
@@ -1137,8 +1140,14 @@ export default function PlayGuitar() {
       const silence = () => {
         if (!valid()) return;
         ringing.current.delete(index);
-        if (soundingStroke.current?.anchor === index)
+        if (soundingStroke.current?.anchor === index) {
+          const { overlap } = soundingStroke.current;
+          if (overlap !== undefined) {
+            performanceAudio.stopGuitarString(overlap);
+            guitarTake.current?.release(overlap);
+          }
           soundingStroke.current = null;
+        }
         performanceAudio.stopGuitarString(index);
         guitarTake.current?.release(index);
       };
@@ -1193,7 +1202,11 @@ export default function PlayGuitar() {
           releases.delete(next);
           ringing.current.delete(index);
           ringing.current.set(next, voice);
-          soundingStroke.current = { anchor: next, voicing: pitch };
+          soundingStroke.current = {
+            anchor: next,
+            voicing: pitch,
+            sustain: true
+          };
         }
         performanceAudio.dynamicGuitarString(tailKey, next, volume, 0);
         guitarTake.current?.pluck(next, tail, undefined, volume);
@@ -1389,8 +1402,11 @@ export default function PlayGuitar() {
       }
       const sounding = soundingStroke.current;
       if (sounding) {
-        performanceAudio.stopGuitarString(sounding.anchor);
-        guitarTake.current?.release(sounding.anchor);
+        for (const index of [sounding.anchor, sounding.overlap]) {
+          if (index === undefined) continue;
+          performanceAudio.stopGuitarString(index);
+          guitarTake.current?.release(index);
+        }
         soundingStroke.current = null;
       }
       for (const [anchor, timer] of releases) {
@@ -1594,7 +1610,13 @@ export default function PlayGuitar() {
           intensity
         );
         if (sample.wave) take?.pluck(anchor, sample.wave, undefined, volume);
-        soundingStroke.current = { anchor, voicing: sample.voicing };
+        // Native playback can start after a JS release timer has fired.
+        // Let the mixer replace the older of two matching strokes on reuse.
+        const overlap =
+          sounding && !sounding.sustain && sounding.voicing === sample.voicing
+            ? sounding.anchor
+            : undefined;
+        soundingStroke.current = { anchor, voicing: sample.voicing, overlap };
         const partial = attacks[0].frets.some(
           (fret, i) => fret !== null && !attacks.some((a) => a.index === i)
         );
@@ -1605,7 +1627,8 @@ export default function PlayGuitar() {
           direction: sample.key.endsWith(":up") ? "up" : "down",
           strings: partial ? attacks.map((a) => a.index) : undefined
         });
-        if (sounding) releaseStroke(sounding.anchor);
+        if (overlap !== undefined) ringing.current.delete(overlap);
+        else if (sounding) releaseStroke(sounding.anchor);
         for (const { index } of attacks) {
           lastSounded.current[index] = sequence;
           ringing.current.delete(index);
@@ -1645,6 +1668,7 @@ export default function PlayGuitar() {
           ) {
             soundingStroke.current = null;
             releaseStroke(previous.anchor);
+            if (previous.overlap !== undefined) releaseStroke(previous.overlap);
           }
           const currentTake = guitarTake.current;
           const recordingWave =

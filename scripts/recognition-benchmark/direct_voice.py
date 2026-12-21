@@ -4,11 +4,26 @@ import numpy as np
 from metrical_score import playback_grid, timeline
 from pulse import PPQ
 from scipy.signal import resample_poly
-from vocal_score import HOP, RATE, analyse_voice, quantize
+from vocal_score import HOP, RATE, analyse_voice, boundaries, quantize, refine
 
 
 def analyse(voice):
     return analyse_voice(resample_poly(voice, 160, 441), hybrid=True)
+
+
+def finish_analysis(analysis):
+    """Retry unavailable syllable timing once after the guitar GPU work."""
+    if len(analysis) != 6 or analysis[4] is not None:
+        return analysis
+    path, levels, scores, _, _, audio = analysis
+    probabilities = boundaries(audio)
+    if probabilities is None:
+        print("Границы слогов определены по звуку без нейросетевой модели.")
+        return analysis
+    print("Модель границ слогов сработала при повторной попытке.")
+    path = path.copy()
+    edges = refine(path, levels, scores, probabilities)
+    return path, levels, scores, edges, probabilities, audio
 
 
 def align(analysis, ctx, duration, origin):

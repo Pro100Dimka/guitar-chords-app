@@ -1207,6 +1207,31 @@ test("a ringing Am changes to the sustain of C on the downbeat without a second 
   expect(sound).toHaveBeenCalledTimes(count);
 });
 
+test("fast brushes on one chord keep both voices until reuse or unmount", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(2));
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  const stop = jest.mocked(performanceAudio.stopGuitarString);
+  stop.mockClear();
+  for (const down of [true, false, true, false]) {
+    await act(async () => {
+      mockDown(stringEvent(down ? 0.5 : 5.4), manager);
+      mockUp(stringEvent(down ? 5.4 : 0.5), manager);
+    });
+    expect(attacks.mock.lastCall?.slice(0, 2)).toEqual(
+      down ? ["live-brush:Am:down", 7] : ["live-brush:Am:up", 8]
+    );
+    await act(async () => jest.advanceTimersByTimeAsync(140));
+    expect(stop).not.toHaveBeenCalledWith(7);
+    expect(stop).not.toHaveBeenCalledWith(8);
+  }
+  await act(async () => screen!.unmount());
+  screen = undefined;
+  expect(stop).toHaveBeenCalledWith(7);
+  expect(stop).toHaveBeenCalledWith(8);
+});
+
 test("repeated and changed chords ring underneath the next pick attack", async () => {
   performanceAudio.preparedFingeringSupported = true;
   await render();

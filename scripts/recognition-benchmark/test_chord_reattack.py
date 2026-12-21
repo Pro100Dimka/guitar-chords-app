@@ -2,7 +2,12 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from chord_reattack import complete_brushes, restore_strings, rising_partials
+from chord_reattack import (
+    apply_pairs,
+    complete_brushes,
+    restore_strings,
+    rising_partials,
+)
 from direct_guitar import STANDARD
 
 
@@ -20,18 +25,36 @@ class TestChordReattack(unittest.TestCase):
             for role in (0, 1):
                 hands = [[], []]
                 hands[role] = hand
-                out = complete_brushes(hands, obs, STANDARD)
-                self.assertEqual([p for t, p, _ in out[role] if t == 0.6], [52, 57])
-                hands[1 - role] = [(0.6, 57, 0.8)]
-                self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
-                hands[1 - role] = [(0.6, 69, 0.8)]
-                self.assertEqual(complete_brushes(hands, obs, STANDARD), hands)
-            self.on.fill(0)
-            self.on[60, 60 - 21] = 0.74
-            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+                pending = [{}, {}]
+                self.assertEqual(
+                    complete_brushes(hands, obs, STANDARD, pairs=pending), hands
+                )
+                self.assertEqual(pending[role][0.6][:2], (52, 57))
+                for q in (57, 69):
+                    hands[1 - role] = [(0.6, q, 0.8)]
+                    pending = [{}, {}]
+                    complete_brushes(hands, obs, STANDARD, pairs=pending)
+                    self.assertEqual(pending, [{}, {}])
             self.on.fill(0)
             self.on[63, 57 - 21] = 0.74
-            self.assertEqual(complete_brushes([hand, []], obs, STANDARD)[0], hand)
+            pending = [{}, {}]
+            complete_brushes([hand, []], obs, STANDARD, pairs=pending)
+            self.assertEqual(pending, [{}, {}])
+
+    def test_pair_needs_the_same_adjacent_strings_after_fingering(self):
+        for target, expected in ((57, 1), (60, 0)):
+            played = [
+                [t, t + 0.4, p, 0.7, s, f]
+                for t in (0.4, 0.6, 0.8)
+                for p, s, f in ((52, 2, 2), (57, 3, 2), (60, 4, 1))
+                if t != 0.6 or p == 52
+            ]
+            played[0][1] = 0.6
+            apply_pairs(played, {0.6: (52, target, 0.7, 0.95)}, [])
+            self.assertEqual(len(played), 7 + expected)
+            self.assertEqual(played[1][1], 0.6 if expected else 0.8)
+            if expected:
+                self.assertEqual(played[4][:3], [0.6, 0.8, 57])
 
     def test_ambiguous_shared_strings_are_not_added_to_both_hands(self):
         def rhythm(solo):

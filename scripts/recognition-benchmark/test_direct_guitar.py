@@ -5,6 +5,21 @@ from direct_guitar import attacks, releases, separate
 
 
 class TestDirect(unittest.TestCase):
+    def test_accompaniment_brush_does_not_end_a_moved_solo(self):
+        from direct_guitar import restore_moved_releases
+
+        backing = [(0.4, 0.6, 62, 0.7)]
+        solo = [(0.2, 0.4, 62, 0.8), (0.7, 0.9, 62, 0.75)]
+        cuts = {(0, 0.2, 62, 0.4): 0.8}
+        out = restore_moved_releases([backing, solo], cuts)
+        self.assertEqual(out[1][0][1], 0.7)
+        self.assertEqual(out[0], backing)
+        self.assertEqual(solo[0][1], 0.4)
+        same = [sorted(backing + solo), []]
+        self.assertEqual(restore_moved_releases(same, cuts), same)
+        together = [[], sorted(backing + solo)]
+        self.assertEqual(restore_moved_releases(together, cuts), together)
+
     def test_short_detour_keeps_neighboring_position_and_all_releases(self):
         from playable_preview import steady_positions, verify
 

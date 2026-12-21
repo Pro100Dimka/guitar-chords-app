@@ -17,20 +17,11 @@ def adjacent_strings(grip, chord, tuning):
     return False
 
 
-def paired_stroke(obs, k, main, supported, left, right, concurrent, tuning):
+def paired_stroke(obs, k, main, supported, left, right, concurrent):
     """A short brush across two strings can leave the rest ringing."""
     if "stereo" not in obs or main not in left & right:
         return None
     from direct_guitar import phase_attack
-
-    # Require the same two adjacent strings to work in both neighboring
-    # grips. Independent feasible placements can still require a hand jump.
-    def positions(chord, pair):
-        pitches = tuple(sorted(chord))
-        for shape in placements(pitches, tuning, 0):
-            a, b = (shape[pitches.index(p)][0] for p in pair)
-            if a == b + 1:
-                yield a
 
     candidates = []
     for p, (h, peak) in supported.items():
@@ -38,9 +29,6 @@ def paired_stroke(obs, k, main, supported, left, right, concurrent, tuning):
             continue
         col = obs["onset"][:, p - 21]
         if peak - max(col[h - 4], col[h + 4]) < 0.15:
-            continue
-        pair = sorted((main, p))
-        if not set(positions(left, pair)).intersection(positions(right, pair)):
             continue
         if concurrent and not (
             phase_attack(obs["stereo"], h, p)
@@ -53,7 +41,49 @@ def paired_stroke(obs, k, main, supported, left, right, concurrent, tuning):
     return None
 
 
-def complete_brushes(hands, obs, tuning, *, extra=()):
+def apply_pairs(played, pairs, other):
+    """Re-strike a neighboring string only in the actual held position."""
+    from playable_preview import playable
+
+    if not pairs:
+        return {}
+    reattacks = {}
+    rows = [list(g) for _, g in itertools.groupby(played, key=lambda n: n[0])]
+    active = []
+    for i, row in enumerate(rows):
+        t = row[0][0]
+        active = [n for n in active if n[1] > t]
+        active.extend(row)
+        if t not in pairs or len(row) != 1 or i == 0 or i + 1 == len(rows):
+            continue
+        main, p, velocity, end = pairs[t]
+        if row[0][2] != main or any(
+            abs(t - a) < 0.075 and q == p for a, _, q, _ in other
+        ):
+            continue
+        left, right = [{n[2]: n for n in rows[j]} for j in (i - 1, i + 1)]
+        if any(
+            q not in left or q not in right or left[q][4:] != right[q][4:]
+            for q in (main, p)
+        ):
+            continue
+        s, fret = left[p][4:]
+        if row[0][4:] != left[main][4:] or abs(row[0][4] - s) != 1:
+            continue
+        held = [(n[2], n[4], n[5]) for n in active if n is not left[p]]
+        if not playable(held + [(p, s, fret)]):
+            continue
+        end = min(end, rows[i + 1][0][0])
+        if end - t < 0.055:
+            continue
+        left[p][1] = min(left[p][1], t)
+        reattacks[left[p][0], p] = t
+        played.append([t, end, p, velocity, s, fret])
+    played.sort(key=lambda n: n[0])
+    return reattacks
+
+
+def complete_brushes(hands, obs, tuning, *, extra=(), pairs=None):
     """Check isolated strings inside a strummed phrase against both neighbors."""
     onset, frame = obs["onset"], obs["frame"]
     result = []
@@ -172,12 +202,19 @@ def complete_brushes(hands, obs, tuning, *, extra=()):
                         )
                     )
             if not renewed:
+                if pairs is None:
+                    continue
                 second = paired_stroke(
-                    obs, k, next(iter(keys)), supported, left, right, concurrent, tuning
+                    obs, k, next(iter(keys)), supported, left, right, concurrent
                 )
                 if second is None:
                     continue
-                supported = {second: supported[second]}
+                pairs[role][t] = (
+                    next(iter(keys)),
+                    second,
+                    0.3 + 0.55 * float(supported[second][1]),
+                )
+                continue
             additions.extend(
                 (t, p, 0.3 + 0.55 * float(peak)) for p, (_, peak) in supported.items()
             )
@@ -185,6 +222,17 @@ def complete_brushes(hands, obs, tuning, *, extra=()):
     # Do not assign a newly inferred string to both hands. If both
     # proposed it, leave the two original attacks intact.
     conflicts = [set(), set()]
+    if pairs is not None:
+        for role, pending in enumerate(pairs):
+            for a, (_, p, _) in list(pending.items()):
+                if any(p == q and abs(a - b) < 0.075 for b, q, _ in result[1 - role]):
+                    del pending[a]
+                for b, (_, q, _) in pairs[1 - role].items():
+                    if p == q and abs(a - b) < 0.075:
+                        conflicts[role].add(a)
+        for role, times in enumerate(conflicts):
+            for t in times:
+                pairs[role].pop(t, None)
     for a, p, _ in result[0]:
         for b, q, _ in result[1]:
             if p == q and abs(a - b) < 0.075:

@@ -631,6 +631,25 @@ def restore_attacks(hands, obs, hits, clear, repeats, extra):
     return [sorted(hand) for hand in output]
 
 
+def restore_moved_releases(parts, cuts):
+    """A later brush in the accompaniment cannot stop a relocated solo note."""
+    if not cuts:
+        return parts
+    result = [list(part) for part in parts]
+    for role, part in enumerate(parts):
+        for i, (t, end, p, v) in enumerate(part):
+            intended = cuts.get((1 - role, t, p, end))
+            if intended is None or not any(
+                a == end and q == p for a, _, q, _ in parts[1 - role]
+            ):
+                continue
+            # Preserve the next articulation on the destination guitar.
+            stop = min((a for a, _, q, _ in part if a > t and q == p), default=intended)
+            if stop > end:
+                result[role][i] = (t, min(stop, intended), p, v)
+    return result
+
+
 def shared_parts(obs, ctx):
     from chord_reattack import complete_brushes, restore_strings
     from spatial_lead import (
@@ -681,14 +700,45 @@ def shared_parts(obs, ctx):
         route = separate_chords(rows, route, obs["role_wave"], extra)
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
-    hands = complete_brushes(hands, obs, STANDARD, extra=extra)
+    original = hands
+    pairs = [{}, {}]
+    hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)
+    obs["paired_strokes"] = pairs
     if obs.get("check_strings"):
         hands = restore_strings(hands, obs, pulse, STANDARD, extra=extra)
     for role, onsets in enumerate(hands):
         other = {(round(t * 100), p) for t, p, _ in hands[1 - role]}
+        pending = pairs[role]
+        if pending:
+            candidates = [(t, p, v) for t, (_, p, v) in pending.items()]
+            pairs[role] = {
+                t: (*pending[t], end)
+                for t, end, _, _ in releases(
+                    candidates,
+                    obs["frame"],
+                    obs["offset"],
+                    other_attacks=other,
+                    pulse=pulse,
+                )
+            }
         notes = releases(
             onsets, obs["frame"], obs["offset"], other_attacks=other, pulse=pulse
         )
+        added = {(t, p) for t, p, _ in onsets} - {(t, p) for t, p, _ in original[role]}
+        affected = {(t, p): e for t, e, p, _ in notes if (e, p) in added}
+        if affected:
+            pitches = {p for _, p in affected}
+            before = releases(
+                [n for n in original[role] if n[1] in pitches],
+                obs["frame"],
+                obs["offset"],
+                other_attacks=other,
+                pulse=pulse,
+            )
+            for t, end, p, _ in before:
+                cut = affected.get((t, p))
+                if cut is not None and end > cut:
+                    obs.setdefault("brush_cuts", {})[role, t, p, cut] = end
         if role == 1 and extra:
             notes.extend(extra)
             notes.sort()
@@ -876,6 +926,7 @@ def arrange(obs, ctx, *, losses=None):
                 )
             parts = join_single_lines(parts, obs["role_wave"], foreground)
             parts = uncross_phrase(parts, obs["role_wave"], foreground)
+        parts = restore_moved_releases(parts, obs.get("brush_cuts"))
     if obs.get("gap_notes"):
         parts = fill_gaps(parts, obs)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
@@ -916,11 +967,20 @@ def arrange(obs, ctx, *, losses=None):
                     note[1] = extended
                     obs.setdefault("ringing", {})[role, t, p] = end
         steady_positions(played, setup)
+        reattacks = {}
+        if "paired_strokes" in obs:
+            from chord_reattack import apply_pairs
+
+            reattacks = apply_pairs(
+                played, obs["paired_strokes"][role], parts[1 - role]
+            )
         verify(played, setup)
         if losses is not None:
             placed = {(t, p): end for t, end, p, *_ in played}
             for group in seq:
                 for t, end, p, _ in group.notes:
+                    # The new pick ends a sustain on the same string.
+                    end = min(end, reattacks.get((t, p), end))
                     actual = placed.get((t, p))
                     if actual is None or actual < end:
                         losses.append(
@@ -958,6 +1018,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
     origin = min(n[0] for _, notes in out for n in notes)
     if "singing" in obs:
         from direct_band import arrange_band
+        from direct_voice import finish_analysis
 
         displaced = {(t, p) for t, _, p, _ in obs.get("displaced", ())}
         played_lead = [
@@ -966,7 +1027,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None):
             for t, end, p, *_ in notes
             if (t, p) in displaced
         ]
-        singing = obs["singing"].result()
+        singing = finish_analysis(obs["singing"].result())
         if len(singing) == 6:
             obs["vocal_audio"] = singing[5]
         origin, obs["band"] = arrange_band(
