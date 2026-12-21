@@ -296,6 +296,27 @@ export class TablatureTransport {
     );
   }
   private noteEnd(note: TabNote) {
+    const lane = physicalScoreString(note.string);
+    if (lane >= 4 && isDrumScoreSlot(this.state.tab, note.string)) {
+      // Cymbals ring past their written duration. Only the same kit can choke a hat.
+      const strings = tabNotesByString(this.score.notes);
+      const nextHit = (slot: number) => {
+        const hits = strings[slot] ?? [];
+        return hits[tabEventOffset(hits, note.tick, true)]?.tick ?? Infinity;
+      };
+      const next = Math.min(
+        nextHit(note.string),
+        lane === 4 ? nextHit(note.string - 1) : Infinity
+      );
+      const tail = note.tick + this.rate() * (lane === 4 ? 6000 : 10000);
+      const end = Math.min(next, tail);
+      if (
+        performanceAudio.extendedScoreQueue ||
+        !performanceAudio.scoreSchedulingSupported
+      )
+        return end;
+      return Math.min(next, tabPlaybackEnd(this.score, note));
+    }
     note = tabRingingHead(this.score.notes, note);
     const score = this.state.tab;
     if (

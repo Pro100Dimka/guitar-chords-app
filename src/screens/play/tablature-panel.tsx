@@ -6071,7 +6071,7 @@ export function TablaturePanel({
                   keyExtractor={(row) => `${row.bar}:${row.start}`}
                   initialNumToRender={editorInitialRows}
                   windowSize={5}
-                  maxToRenderPerBatch={2}
+                  maxToRenderPerBatch={playingScore ? 1 : 2}
                   onContentSizeChange={alignEditorWindow}
                   viewabilityConfig={editorViewability}
                   onViewableItemsChanged={stopAlignmentAtVisibleRow}

@@ -42,23 +42,25 @@ jest.mock("../src/components/performance-audio", () => ({
   }
 }));
 
-test("all score drums play the mono recordings equally on both channels", () => {
+test("score drums retain mono PCM and the full cymbal sample rate", () => {
   const waves = TAB_DRUMS.map(({ sample }) => yamahaHitWave(sample));
   expect(new Set(waves).size).toBe(TAB_DRUMS.length);
-  for (const wave of waves) {
+  for (const [i, wave] of waves.entries()) {
     const data = toByteArray(wave);
     const pcm = new Int16Array(data.buffer, data.byteOffset + 44);
     expect(pcm.slice(0, 440).some(Boolean)).toBe(true);
-    expect(pcm.every((v, i) => i % 2 === 0 || pcm[i - 1] === v)).toBe(true);
+    const header = new DataView(data.buffer, data.byteOffset);
+    expect(header.getUint16(22, true)).toBe(1);
+    expect(header.getUint32(24, true)).toBe(i < 3 ? 22050 : 48000);
   }
 });
 
-test("ride has a distinct stereo sample with a sustained tail", () => {
+test("ride has a distinct recorded sample with a sustained tail", () => {
   const ride = yamahaHitWave("ride");
   expect(ride).not.toBe(yamahaHitWave("cymbal"));
   const data = toByteArray(ride);
   const wav = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  expect(wav.getUint16(22, true)).toBe(2);
+  expect(wav.getUint16(22, true)).toBe(1);
   expect(wav.getUint32(40, true)).toBe(data.length - 44);
   expect(data.slice(44 + wav.getUint32(28, true) / 5).some(Boolean)).toBe(true);
 });
@@ -82,8 +84,8 @@ test("Yamaha groove mixes one continuous loop and updates gain without restartin
       bytes.byteOffset,
       bytes.byteLength
     );
-    expect(header.getUint32(24, true)).toBe(22050);
-    expect(header.getUint32(40, true)).toBe(8 * 0.75 * 22050 * 4);
+    expect(header.getUint32(24, true)).toBe(48000);
+    expect(header.getUint32(40, true)).toBe(8 * 0.75 * 48000 * 2);
     expect(performanceAudio.updateDrumGroove).toHaveBeenLastCalledWith(
       settings.volume,
       0.82
@@ -134,7 +136,7 @@ test("drum arrangements follow each meter and changing meter restarts the loop",
     playMetronomePulse({ ...settings, meter: "7/8" }, 0, 7, voice, 500);
     const calls = jest.mocked(performanceAudio.startDrumGroove).mock.calls;
     expect(calls).toHaveLength(2);
-    expect(toByteArray(calls[1][0])).toHaveLength(44 + 14 * 0.5 * 22050 * 4);
+    expect(toByteArray(calls[1][0])).toHaveLength(44 + 14 * 0.5 * 48000 * 2);
   } finally {
     stopMetronomeSounds(voice);
     performanceAudio.drumGrooveLoopSupported = false;
@@ -204,7 +206,7 @@ test.each([
         bytes.byteOffset,
         bytes.byteLength
       );
-      const seconds = wav.getUint32(40, true) / (wav.getUint32(24, true) * 4);
+      const seconds = wav.getUint32(40, true) / (wav.getUint32(24, true) * 2);
       expect(seconds / eighths).toBeCloseTo(0.25, 5);
     } finally {
       stopMetronomeSounds(voice);
@@ -237,7 +239,7 @@ test.each(meters)(
         bytes.byteLength
       );
       const sampleRate = wav.getUint32(24, true);
-      const frames = wav.getUint32(40, true) / 4;
+      const frames = wav.getUint32(40, true) / 2;
       expect(frames).toBe(
         Math.round((bars * beats * beatMs * sampleRate) / 1000)
       );
@@ -248,7 +250,7 @@ test.each(meters)(
         let fingerprint = 0;
         let peak = 0;
         for (let frame = start; frame < end; frame += 97) {
-          const sample = wav.getInt16(44 + frame * 4, true);
+          const sample = wav.getInt16(44 + frame * 2, true);
           peak = Math.max(peak, Math.abs(sample));
           fingerprint = Math.imul(fingerprint, 31) + sample;
         }
@@ -280,7 +282,7 @@ test("starting drums at a score position preserves the phase of audio and drum l
       yamahaGrooveWave("original", 250, false, undefined, "6/8")
     );
     const restarted = toByteArray(wave);
-    const split = 44 + Math.round(3 * 0.25 * 22050) * 4;
+    const split = 44 + Math.round(3 * 0.25 * 48000) * 2;
     expect(restarted.length).toBe(standard.length);
     const expected = Buffer.concat([
       standard.subarray(split),
@@ -418,9 +420,9 @@ test.each(drumGrooves)(
         bytes.byteOffset,
         bytes.byteLength
       );
-      expect(header.getUint16(22, true)).toBe(2);
-      expect(header.getUint32(24, true)).toBe(22050);
-      expect(bytes.length).toBeGreaterThan(44 + 22050 * 4);
+      expect(header.getUint16(22, true)).toBe(1);
+      expect(header.getUint32(24, true)).toBe(48000);
+      expect(bytes.length).toBeGreaterThan(44 + 48000 * 2);
       expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
       expect(performanceAudio.metronomeBeat).not.toHaveBeenCalled();
       playMetronomePulse(settings, 1, 4, voice, 500);
@@ -463,7 +465,7 @@ test("older audio bridges play the remaining phrase and restart at its real loop
       bytes.byteOffset,
       bytes.byteLength
     );
-    expect(header.getUint32(40, true)).toBe(12 * 0.5 * 22050 * 4);
+    expect(header.getUint32(40, true)).toBe(12 * 0.5 * 48000 * 2);
     playMetronomePulse(settings, 15, 4, voice, 500);
     expect(
       jest.mocked(performanceAudio.dynamicGuitarString).mock.lastCall?.[0]
@@ -478,7 +480,7 @@ test("older audio bridges play the remaining phrase and restart at its real loop
     const [, suffix] = jest.mocked(performanceAudio.prepareGuitar).mock
       .lastCall!;
     const remaining = toByteArray(suffix);
-    expect(remaining.byteLength - 44).toBe(15 * 0.5 * 22050 * 4);
+    expect(remaining.byteLength - 44).toBe(15 * 0.5 * 48000 * 2);
   } finally {
     stopMetronomeSounds(voice);
     jest.useRealTimers();

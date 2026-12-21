@@ -972,10 +972,9 @@ def arrange(obs, ctx, *, losses=None):
     if "sources" not in obs and all(parts):
         from lead_grips import octave_reach, parallel_octaves
 
-        parts = parallel_octaves(
-            parts, float(np.median(np.diff(ctx.ticks))), foreground
-        )
-        parts = octave_reach(parts, float(np.median(np.diff(ctx.ticks))), foreground)
+        pulse = float(np.median(np.diff(ctx.ticks)))
+        parts = parallel_octaves(parts, pulse, foreground)
+        parts = octave_reach(parts, pulse, foreground)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):

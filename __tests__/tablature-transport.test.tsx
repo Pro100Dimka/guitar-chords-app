@@ -143,6 +143,26 @@ test.each([false, true])("song transposition follows pitched tracks only and res
   }
 });
 
+test("a closed hat cuts the ringing open hat on its own drum track", async () => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  const hit = { fret: 0, tick: 0, duration: 3 };
+  const drums = {
+    ...emptyTablature(120),
+    instrument: "drums" as const,
+    notes: [{ ...hit, string: 4 }, { ...hit, string: 3, tick: 6 }]
+  };
+  transport.replaceTab({ ...emptyTablature(120), tracks: [drums] });
+  await transport.play();
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes)
+    .mock.calls.flatMap(call => call[2]);
+  const open = events.find(e => e.key === "score:drum:hatOpen")!;
+  const close = events.find(e => e.key === "score:drum:hat")!;
+  expect(open.endMs).toBeCloseTo(close.atMs);
+  expect(open.endMs).toBeGreaterThan(open.atMs);
+});
+
 test("drum hits are prepared and scheduled on their own lanes alongside guitar", async () => {
   performanceAudio.multiTrackScoreSupported = true;
   performanceAudio.scoreSchedulingSupported = true;

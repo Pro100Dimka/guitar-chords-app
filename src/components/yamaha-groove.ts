@@ -20,7 +20,9 @@ type LegacyPlayback = {
 
 // The kit uses acoustic drum recordings made by the FreeTune author.
 // The event lists use the saved MIDI where available and transcribe the remaining mixes.
-const rate = 22050;
+// Keep the original cymbal bandwidth. The other recordings use the compact kit rate.
+const kitRate = (instrument: Instrument) =>
+  isCymbal(instrument) ? 48000 : 22050;
 const decoded = new Map<Instrument, Int16Array>();
 let lastLoop:
   | {
@@ -49,7 +51,10 @@ const meterAccents: Partial<
 };
 
 const isCymbal = (instrument: Instrument) =>
-  instrument === "hat" || instrument === "hatOpen" || instrument === "cymbal";
+  instrument === "hat" ||
+  instrument === "hatOpen" ||
+  instrument === "cymbal" ||
+  instrument === "ride";
 
 function fillEighthCymbals(
   pattern: Pattern,
@@ -166,6 +171,24 @@ function monoHit(instrument: Instrument) {
   return result;
 }
 
+function monoWave(frames: number, rate: number) {
+  const bytes = new Uint8Array(44 + frames * 2);
+  const wav = new DataView(bytes.buffer);
+  bytes.set([82, 73, 70, 70], 0); // RIFF
+  bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
+  bytes.set([100, 97, 116, 97], 36); // data
+  wav.setUint32(4, bytes.length - 8, true);
+  wav.setUint32(16, 16, true);
+  wav.setUint16(20, 1, true);
+  wav.setUint16(22, 1, true);
+  wav.setUint32(24, rate, true);
+  wav.setUint32(28, rate * 2, true);
+  wav.setUint16(32, 2, true);
+  wav.setUint16(34, 16, true);
+  wav.setUint32(40, bytes.length - 44, true);
+  return bytes;
+}
+
 // Keep one mix level per instrument, even with the vocal track boosted.
 // A slider sweep must not retain a copy of the kit for every volume.
 const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
@@ -174,27 +197,14 @@ export function yamahaHitWave(instrument: Instrument, volume = 100) {
   const cached = hitWaves.get(instrument);
   if (cached?.volume === volume) return cached.wave;
   const pcm = monoHit(instrument);
-  const bytes = new Uint8Array(44 + pcm.length * 4);
+  const bytes = monoWave(pcm.length, kitRate(instrument));
   const wav = new DataView(bytes.buffer);
-  bytes.set([82, 73, 70, 70], 0); // RIFF
-  bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
-  bytes.set([100, 97, 116, 97], 36); // data
-  wav.setUint32(4, bytes.length - 8, true);
-  wav.setUint32(16, 16, true);
-  wav.setUint16(20, 1, true);
-  wav.setUint16(22, 2, true);
-  wav.setUint32(24, rate, true);
-  wav.setUint32(28, rate * 4, true);
-  wav.setUint16(32, 4, true);
-  wav.setUint16(34, 16, true);
-  wav.setUint32(40, bytes.length - 44, true);
   for (let i = 0; i < pcm.length; i++) {
     const sample = Math.max(
       -32768,
       Math.min(32767, Math.round((pcm[i] * volume) / 100))
     );
-    wav.setInt16(44 + i * 4, sample, true);
-    wav.setInt16(46 + i * 4, sample, true);
+    wav.setInt16(44 + i * 2, sample, true);
   }
   const wave = fromByteArray(bytes);
   hitWaves.set(instrument, { volume, wave });
@@ -239,7 +249,7 @@ function* renderYamahaGroove(
   const pattern = yamahaPattern(groove, meter, beats);
   const seconds = (pattern.beats * beatMs) / 1000;
   // A full slow phrase can exceed the native bridge's 8 MB base64 limit.
-  const outputRate = Math.min(rate, Math.floor(1_480_000 / seconds));
+  const outputRate = Math.min(48000, Math.floor(2_990_000 / seconds));
   const frames = Math.round(seconds * outputRate);
   const playbackKey = legacy
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
@@ -255,26 +265,54 @@ function* renderYamahaGroove(
     return lastLoop.wave;
   }
   const mix = new Float32Array(frames);
+  const { floor, min, max, abs, round } = Math;
+  // Resample a recording once per loop, even when a groove repeats it hundreds of times.
+  const converted = new Map<Instrument, Float32Array>();
+  const closures = pattern.hits
+    .filter(([, name]) => name === "hat")
+    .map(([beat]) => beat)
+    .sort((a, b) => a - b);
+  const fade = Math.round(outputRate * 0.025);
   for (const [beat, instrument, gain] of pattern.hits) {
     const start = Math.round((beat * frames) / pattern.beats);
-    const pcm = monoHit(instrument);
-    if (outputRate === rate) {
-      let target = start % frames;
-      for (let i = 0; i < pcm.length; i++) {
-        if (target === mix.length) target = 0;
-        mix[target++] += pcm[i] * gain;
+    const original = monoHit(instrument);
+    const stride = kitRate(instrument) / outputRate;
+    let pcm: Float32Array | Int16Array = original;
+    if (stride !== 1) {
+      let buffer = converted.get(instrument);
+      if (!buffer) {
+        buffer = new Float32Array(Math.ceil(original.length / stride));
+        for (let frame = 0; frame < buffer.length; frame++) {
+          const source = frame * stride;
+          const left = floor(source);
+          const right = min(original.length - 1, left + 1);
+          buffer[frame] =
+            original[left] +
+            (original[right] - original[left]) * (source - left);
+          if ((frame & 32767) === 32767) yield;
+        }
+        converted.set(instrument, buffer);
       }
-    } else {
-      const stride = rate / outputRate;
-      const sourceFrames = pcm.length;
-      for (let frame = 0; frame * stride < sourceFrames; frame++) {
-        const source = frame * stride;
-        const left = Math.floor(source);
-        const right = Math.min(sourceFrames - 1, left + 1);
-        const part = source - left;
-        const target = (start + frame) % frames;
-        mix[target] += (pcm[left] * (1 - part) + pcm[right] * part) * gain;
-      }
+      pcm = buffer;
+    }
+    let length = pcm.length;
+    let close = length;
+    if (instrument === "hatOpen" && closures.length) {
+      // A closed hat on beat one also damps the previous cycle's open hat.
+      const next =
+        closures.find((position) => position > beat) ??
+        closures[0] + pattern.beats;
+      close = Math.round((next * frames) / pattern.beats) - start;
+      length = Math.min(length, close + fade);
+    }
+    let target = start % frames;
+    for (let frame = 0; frame < length; frame++) {
+      if (target === frames) target = 0;
+      let sample = pcm[frame];
+      if (frame >= close)
+        sample *= Math.cos(((frame - close) * Math.PI) / (2 * fade)) ** 2;
+      mix[target++] += sample * gain;
+      if ((frame & 65535) === 65535) yield;
     }
     yield;
   }
@@ -300,27 +338,15 @@ function* renderYamahaGroove(
   const samplesPerChunk = 16384;
   for (let start = 0; start < mix.length; start += samplesPerChunk) {
     const end = Math.min(mix.length, start + samplesPerChunk);
-    for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(mix[i]));
+    for (let i = start; i < end; i++) peak = max(peak, abs(mix[i]));
     yield;
   }
   const scale = 32767 / peak;
   const firstFrame = Math.round(
     ((legacy?.offset ?? 0) * frames) / pattern.beats
   );
-  const bytes = new Uint8Array(44 + (frames - firstFrame) * 4);
+  const bytes = monoWave(frames - firstFrame, outputRate);
   const wav = new DataView(bytes.buffer);
-  bytes.set([82, 73, 70, 70], 0);
-  bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8);
-  bytes.set([100, 97, 116, 97], 36);
-  wav.setUint32(4, bytes.length - 8, true);
-  wav.setUint32(16, 16, true);
-  wav.setUint16(20, 1, true);
-  wav.setUint16(22, 2, true);
-  wav.setUint32(24, outputRate, true);
-  wav.setUint32(28, outputRate * 4, true);
-  wav.setUint16(32, 4, true);
-  wav.setUint16(34, 16, true);
-  wav.setUint32(40, bytes.length - 44, true);
   let index = 44;
   const firstBeat = legacy?.offset ?? loopOffset;
   const lastBeat = legacy ? pattern.beats : firstBeat + pattern.beats;
@@ -336,10 +362,9 @@ function* renderYamahaGroove(
     for (let chunk = start; chunk < end; chunk += samplesPerChunk) {
       const limit = Math.min(end, chunk + samplesPerChunk);
       for (let i = chunk; i < limit; i++) {
-        const sample = Math.round(mix[i] * scale * accentGain);
+        const sample = round(mix[i] * scale * accentGain);
         wav.setInt16(index, sample, true);
-        wav.setInt16(index + 2, sample, true);
-        index += 4;
+        index += 2;
       }
       yield;
     }
