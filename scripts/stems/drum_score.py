@@ -1248,6 +1248,65 @@ def replayed_hits(hits, audio, clock):
             last = at
 
 
+def quiet_heads(hits, bands, clock, audio):
+    """Recover ghost notes whose wire noise is masked by cymbal decay."""
+    if sum(h["lane"] == 1 for h in hits) < 5:
+        return
+    low, body, mid = bands[:3]
+    scale = np.percentile(body, 99.5)
+    if scale < .001:
+        return
+    times = np.r_[-np.inf, np.sort([h["start"] for h in hits]), np.inf]
+    window_fn = np.hanning(640).astype("f")
+
+    def signature(at):
+        start = round(at*RATE)
+        clip = audio[start:start+960]
+        if len(clip) < 640:
+            return np.zeros(18)
+        frames = np.lib.stride_tricks.sliding_window_view(clip, 640)[::160]
+        profile = abs(np.fft.rfft(frames*window_fn))[:, 6:24].mean(0)
+        return profile/max(1e-7, np.linalg.norm(profile))
+
+    reference = np.median([signature(h["start"]) for h in hits if h["lane"] == 1], axis=0)
+    reference /= max(np.linalg.norm(reference), 1e-7)
+    peaks = ((body[1:-1] > body[:-2]) & (body[1:-1] >= body[2:])
+             & (body[1:-1] > .003*scale) & (body[1:-1] < .2*scale))
+    found = []
+    levels = {}
+    for i in np.flatnonzero(peaks)+1:
+        if i < 10 or i+10 >= len(body):
+            continue
+        at = i*.005
+        ix = times.searchsorted(at)
+        if min(at-times[ix-1], times[ix]-at) < .06:
+            continue
+        # A fresh head resonance must rise above the local decay with
+        # midrange contact noise and no dominant kick fundamental.
+        window = slice(i-2, i+3)
+        level = body[window].max()
+        if low[window].max() > level or mid[window].max() < .04*level:
+            continue
+        body_floor = body[i-10:i-4].mean()
+        contact = mid[window].max()
+        prior = mid[i-10:i-4].mean()
+        if body[i] < 2*body_floor:
+            continue
+        at -= .01
+        if contact < 2*prior:
+            if body[i] < 3*body_floor or signature(at) @ reference < .6:
+                continue
+        strength = float(body[i]/scale)
+        found.append((at, 2, .2+strength))
+        levels[at] = max(1, round(112*strength**.55))
+    taken = {h["tick"] for h in hits if h["lane"] in (1, 2)}
+    last = -1
+    for h in align(found, clock):
+        if h["tick"] not in taken and h["start"]-last > .05:
+            last = h["start"]
+            hits.append(dict(h, velocity=levels[last]))
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     quiet = []
     original = align(attacks, clock, quiet)
@@ -1280,6 +1339,8 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
     if audio is not None:
         ghost_strokes(hits, quiet, audio)
         replayed_hits(hits, audio, clock)
+        if bands is not None:
+            quiet_heads(hits, bands, clock, audio)
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]
     return durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])

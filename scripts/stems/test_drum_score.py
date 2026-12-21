@@ -8,7 +8,7 @@ import numpy as np
 from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed, hat_closures
-from drum_score import ride_attacks, replayed_hits
+from drum_score import ride_attacks, replayed_hits, quiet_heads
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -21,6 +21,23 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_quiet_head_with_masked_wires_needs_contact_or_matching_resonance(self):
+        audio = np.zeros(6*RATE, dtype="f")
+        bands = np.zeros((5, 1200))
+        hits = []
+        for i in range(1, 10):
+            at = i*RATE//2
+            freq = 500 if i == 8 else 200
+            audio[at:at+960] = np.sin(2*np.pi*freq*np.arange(960)/RATE)
+            bands[1, i*100:i*100+5] = 1 if i <= 5 else .05
+            if i <= 5:
+                hits.append(dict(tick=i*480, start=i/2, lane=1))
+        bands[2] = .01
+        bands[0, 900] = .5
+        bands[2, 600] = .1
+        quiet_heads(hits, bands, clock(), audio)
+        self.assertEqual([(h["tick"], h["lane"]) for h in hits[5:]], [(2880, 2), (3360, 2)])
+
     def test_repeated_waveform_recovers_a_second_voice_only_with_a_separate_attack(self):
         audio = np.zeros(6*RATE, dtype="f")
         stroke = np.random.default_rng(8).normal(size=640)
