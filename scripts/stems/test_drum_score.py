@@ -21,6 +21,40 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_damped_high_head_has_weak_upper_mode_but_little_wire_noise(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        for pitch in (146, 164):
+            audio = np.zeros(6*RATE, dtype="f")
+            head = (np.sin(2*np.pi*pitch*t)+.08*np.sin(2*np.pi*pitch*1.7*t))*np.exp(-12*t)
+            for i in range(1, 5):
+                audio[i*RATE:i*RATE+len(t)] = head
+            hits = tom_strokes(audio, envelopes(audio), clock())
+            self.assertEqual([h["lane"] for h in hits], [9]*4)
+
+    def test_repeated_snare_noise_is_not_a_damped_tom_reference(self):
+        from drum_score import tom_strokes
+        audio = np.zeros(6*RATE, dtype="f")
+        t = np.arange(RATE//4)/RATE
+        rng = np.random.default_rng(10)
+        for i in range(1, 5):
+            head = np.sin(2*np.pi*158*t)+.08*np.sin(2*np.pi*158*1.7*t)
+            hit = (head+.35*rng.normal(size=len(t)))*np.exp(-12*t)
+            audio[i*RATE:i*RATE+len(t)] = hit
+        self.assertEqual(tom_strokes(audio, envelopes(audio), clock()), [])
+
+    def test_tom_does_not_erase_snare_with_wire_noise_or_an_independent_attack(self):
+        from drum_score import merge_toms
+        bands = np.zeros((5, 1000))
+        bands[1] = 1
+        bands[3, 400] = .5
+        toms = [dict(tick=i*960, lane=9, start=i) for i in range(1, 5)]
+        hits = [dict(tick=i*960, lane=1, start=i+delay)
+                for i, delay in enumerate((0., 0., .04, 0.), 1)]
+        hits.append(dict(tick=960, lane=0, start=1.))
+        merge_toms(hits, toms, bands)
+        self.assertEqual([h["lane"] for h in hits], [0, 1, 9, 1, 9, 1, 9, 9])
+
     def test_quiet_tom_under_kick_requires_a_matching_resonance(self):
         from drum_score import tom_strokes
         t = np.arange(RATE//4)/RATE

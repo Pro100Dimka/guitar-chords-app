@@ -522,9 +522,8 @@ def arrange_band(
             crash_resonances(hits, audio, grid)
             snare_resonances(hits, audio, bands, grid)
     if include_toms:
-        from drum_score import tom_strokes
-        hits.extend(tom_strokes(audio, bands, grid))
-        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        from drum_score import merge_toms, tom_strokes
+        merge_toms(hits, tom_strokes(audio, bands, grid), bands)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)

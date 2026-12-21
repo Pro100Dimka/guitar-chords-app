@@ -23,6 +23,7 @@ def tom_strokes(audio, bands, clock):
     # The three desktop toms span G2 to D3. Allow a minor third of
     # detuning either way, avoiding the kick and high snare registers.
     lower, upper_limit = centers[0]/2**.25, centers[-1]*2**.25
+    high_start = np.sqrt(centers[1]*centers[2])
     window = np.hanning(1600).astype("f")
     candidates, refs = [], []
     for i, strength in peaks(power, 15, .35):
@@ -30,7 +31,7 @@ def tom_strokes(audio, bands, clock):
         if j < 1600 or j+2400 >= len(audio):
             continue
         frames = np.stack([audio[j+d:j+d+1600] for d in (-1600, -160, 640)])
-        base, onset, tail = abs(np.fft.rfft(frames*window, 4096))[:, :130]
+        base, onset, tail = abs(np.fft.rfft(frames*window, 4096))[:, :1024]
         rise = np.maximum(0, onset-base)
         k = int(rise[:70].argmax())
         if not lower <= k*RATE/4096 <= upper_limit or tail[k] < .25*onset[k] or rise[k] < .5*onset[k]:
@@ -39,10 +40,13 @@ def tom_strokes(audio, bands, clock):
         upper = rise[round(1.35*k):round(1.9*k)].max()
         if upper <= .04*rise[k]:
             continue
-        profile = rise/np.linalg.norm(rise)
+        profile = rise[:130]/np.linalg.norm(rise[:130])
         candidates.append(((i-2)*HOP/RATE, k, profile, strength))
+        # Muted high toms can have a weak second mode. Accept them as
+        # references only when there is little new snare-wire noise.
+        clean_high = k*RATE/4096 >= high_start and np.linalg.norm(rise[300:]) < .25*rise[k]
         if (rise[:16].max() <= .6*rise[k] and rise[k] >= .8*onset[k]
-                and upper >= .12*rise[k] and bands[3, i:i+10].mean() <= .15*power[i]):
+                and (upper >= .12*rise[k] or clean_high) and bands[3, i:i+10].mean() <= .15*power[i]):
             refs.append((k, profile))
     if len(refs) < 3:
         return []
@@ -63,9 +67,21 @@ def tom_strokes(audio, bands, clock):
     for at, _, _ in attacks:
         i = round(at*100)
         occupied[max(0, i-5):i+6] = True
-    for strength, i, k in sorted(_masked_toms(audio, keys, profiles), reverse=True):
+    masked = _masked_toms(audio, keys, profiles, round(lower*4096/RATE))
+    for strength, i, k in sorted(masked, reverse=True):
         if occupied[i]:
             continue
+        # A narrow-band match alone cannot distinguish the snare head
+        # from a high tom. Check the full attack before reserving the slot.
+        if k*RATE/4096 >= high_start:
+            j = i*160
+            if j < 1600 or j+1600 > len(audio):
+                continue
+            frames = audio[j-1600:j+1600].reshape(2, 1600)
+            base, onset = abs(np.fft.rfft(frames*window, 4096))[:, :1024]
+            rise = np.maximum(0, onset-base)
+            if np.linalg.norm(rise[300:]) > .25*rise[k] or rise[k] < .5*rise[:70].max() or rise[k] <= 0:
+                continue
         occupied[max(0, i-5):i+6] = True
         lane = len(KIT)+int(np.argmin(abs(np.log2(k*RATE/4096/centers))))
         attacks.append((i*.01, lane, max(.2, strength)))
@@ -73,7 +89,7 @@ def tom_strokes(audio, bands, clock):
     return align(sorted(attacks), clock)
 
 
-def _masked_toms(audio, keys, profiles):
+def _masked_toms(audio, keys, profiles, first_bin):
     """Check the rising spectrum above the kick, with 10 ms time resolution."""
     recurring = [key for key in np.unique(keys) if np.sum(abs(keys-key) <= 2) >= 3]
     if not recurring:
@@ -96,6 +112,10 @@ def _masked_toms(audio, keys, profiles):
             k = key-3+int(np.argmax(rise[key-3:key+4]))
             if abs(k-key) > 2 or rise[k] < .3*track[i] or rise[k] < .65*rise[lo:].max():
                 continue
+            # Ignore the kick but keep the lower head in the comparison.
+            # Its upper mode must not become a second, higher drum.
+            if k > first_bin+5 and rise[first_bin:k].max() > 2*rise[k]:
+                continue
             modes = slice(round(1.35*k), round(1.9*k))
             # Abrupt starts leak into adjacent bins. Require a membrane
             # mode in the decay too, after the window has cleared the onset.
@@ -105,6 +125,33 @@ def _masked_toms(audio, keys, profiles):
             v = rise[lo:]
             if np.sum(refs @ v > .85*np.linalg.norm(v)) >= 3:
                 yield strength, i+1, k
+
+
+def merge_toms(hits, toms, bands):
+    """Keep coincident snare hits when the wires support a second attack."""
+    if not toms:
+        return
+    heads = {h["tick"]: h["start"] for h in toms}
+    kicks = {h["tick"] for h in hits if h["lane"] == 0}
+
+    def masked_snare(hit):
+        # A simultaneous kick also contributes to body energy and makes
+        # the wire-to-body comparison unreliable.
+        if hit["lane"] not in (1, 2) or hit["tick"] in kicks:
+            return False
+        at = heads.get(hit["tick"])
+        if at is None or abs(hit["start"]-at) > .025:
+            return False
+        i = round(at*RATE/HOP)
+        contact = bands[:, max(0, i-2):i+12]
+        if not contact.size:
+            return False
+        body = contact[1].max()
+        return max(contact[2].max(), contact[3].max()) < .25*body
+
+    hits[:] = [h for h in hits if not masked_snare(h)]
+    hits.extend(toms)
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
 
 
 def envelopes(audio):
