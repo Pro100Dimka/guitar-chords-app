@@ -12,6 +12,7 @@ from direct_band import (
     cymbal_resonances,
     faint_cymbals,
     finger,
+    percussion,
     render_band,
     refine_slow_strokes,
     reject_snare_bleed,
@@ -19,6 +20,7 @@ from direct_band import (
     separate_singing,
     spatial_strokes,
     snare_decay,
+    song_drums,
     stereo_cymbals,
     sync_notation,
 )
@@ -26,6 +28,25 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_empty_drum_buffer_produces_no_part_or_preview(self):
+        grid = {"bars": [{"tick": 0, "ticks": 1920, "pickup": False}], "meter": [4, 4]}
+        self.assertEqual(percussion(np.zeros((44100, 2), "f"), include_decay=True)[0], [])
+        self.assertEqual(list(dict(render_band(16000, [], grid, [], []))), ["VocalGuitar"])
+        for gp6 in (True, False):
+            root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
+            append_band(root, grid, [], [], gp6=gp6)
+            self.assertEqual(len(root.findall("part")), 1)
+            self.assertEqual(len(root.findall("part-list/score-part")), 1)
+            self.assertIsNone(root.find(".//midi-unpitched"))
+
+    def test_drum_track_requires_more_than_eight_occupied_measures(self):
+        starts = [0] + [480 + i*1920 for i in range(20)]
+        grid = {"bars": [dict(tick=t) for t in starts]}
+        hits = [dict(tick=t+d) for t in starts[::2][:8] for d in (0, 120, 240)]
+        self.assertFalse(song_drums(grid, hits))
+        hits.append(dict(tick=starts[-1]))
+        self.assertEqual(song_drums(grid, hits), hits)
+
     def test_cymbal_vote_requires_agreement_after_contact(self):
         power = np.zeros((360, 130), dtype="f")
         hits = []

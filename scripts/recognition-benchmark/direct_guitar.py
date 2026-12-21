@@ -557,7 +557,7 @@ def separate(rows, pulse, *, strength=None, joint=None):
                 if solo in keys and solo >= 36:
                     confidence = joint["confidence"][j] * joint["ratio"][j, solo-36]
                     cost += confidence * (-1.5 if solo in high else 1)
-                if chord < 24 and joint["pattern"][j]:
+                if chord < 24 and joint["pattern"][j] and solo in keys:
                     cost += .35 * sum(CHORDS[chord, q % 12] for q in high if q != solo)
                     cost += .35 * sum(not CHORDS[chord, q % 12] for q in low)
             if not possible(low) or not possible(high):
@@ -818,9 +818,10 @@ def shared_parts(obs, ctx):
 
         route = separate_chords(rows, route, obs["role_wave"], extra)
     if joint is not None:
-        from lead_phrases import joint_hands
+        from lead_phrases import joint_hands, project_pairs
 
         route = joint_hands(rows, joint, route)
+        obs["joint_pairs"] = project_pairs(rows, route, joint["pairs"], attack_times, extra)
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)
@@ -1023,6 +1024,8 @@ def arrange(obs, ctx, *, losses=None):
 
         parts = shared_parts(obs, ctx)
         foreground = list(obs.get("displaced", ()))
+        if obs.get("joint_pairs"):
+            foreground.extend(n for n in parts[1] if n[2] in obs["joint_pairs"].get(n[0], ()))
         primary = obs.pop("primary_task", None)
         parts = recover_line(
             parts,
@@ -1188,7 +1191,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
     duration = len(obs["waveform"]) / 16000
     origin = min(n[0] for _, notes in out for n in notes)
     if "singing" in obs:
-        from direct_band import arrange_band
+        from direct_band import arrange_band, song_drums
         from direct_voice import finish_analysis
 
         displaced = {(t, p) for t, _, p, _ in obs.get("displaced", ())}
@@ -1208,7 +1211,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             bass_events = joint_bass_events(bass_events, obs["joint_bass"], obs["joint"])
         if bass_events:
             origin = min(origin, bass_events[0]["start"])
-        origin, obs["band"] = arrange_band(
+        origin, (grid, events, hits) = arrange_band(
             singing,
             obs["percussion"].result(),
             ctx,
@@ -1218,6 +1221,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             vocal_support=obs.get("vocal_support"),
             include_toms=on_score is None,
         )
+        obs["band"] = grid, events, song_drums(grid, hits)
         if bass_events:
             from bass_score import arrange as arrange_bass
 
@@ -1312,11 +1316,12 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
         if gp6:
             prepare_gp6(root, latin=True)
         if "band" in obs:
+            part_count = len(listing)
             append_band(root, *band, gp6=gp6, bass=obs.get("bass"))
         encoding = "utf-8" if "band" in obs else "us-ascii"
         (dest / name).write_bytes(HEADER + ET.tostring(root, encoding=encoding))
         if not gp6 and "band" in obs:
-            added = 3 if obs.get("bass") else 2
+            added = len(listing) - part_count
             del listing[-added:]
             del root[-added:]
     with (dest / "Technique.csv").open("w", encoding="utf-8-sig", newline="") as file:

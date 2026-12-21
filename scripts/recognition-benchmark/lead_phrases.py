@@ -163,6 +163,7 @@ def octave_evidence(stereo, times, keys):
 def octave_streams(stereo, times, pitches, pulse):
     """Track a repeated pitch pair independently of the backing's movement."""
     from collections import Counter
+
     from playing_position import placements
 
     if len(times) < 4 or pulse <= 0:
@@ -198,6 +199,40 @@ def octave_streams(stereo, times, pitches, pulse):
             if weight > result.get(i, (0, None))[0]:
                 result[i] = (weight, p)
     return {int(i): p for i, (_, p) in result.items()}
+
+
+def _polyphonic_states(obs, grid, pulse, keys, ratio, posterior):
+    """Propose two-string states from attacks, before assigning any hands."""
+    from collections import defaultdict
+    from itertools import combinations
+
+    from playing_position import placements
+    from scipy.signal import find_peaks
+
+    attack = obs["onset"][:, keys-21] * maximum_filter1d(
+        obs["frame"][:, keys-21], 9, axis=0
+    )
+    strength = attack.max(1)
+    peaks = find_peaks(strength, height=.15, distance=8)[0]
+    times = peaks / 100.
+    pitches = [set(keys[a >= max(.15, .32 * a.max())]) for a in attack[peaks]]
+    pairs = defaultdict(dict)
+    streams = octave_streams(obs["stereo"], times, pitches, pulse)
+    for i, t in enumerate(times):
+        j = int(np.argmin(abs(grid - t)))
+        if i in streams:
+            p = streams[i]
+            pairs[p, p+12][j] = t
+        # Other double stops must be independently present on the lead
+        # stem with simultaneous accompaniment on the rhythm stem.
+        if len(pitches[i]) < 3 or not any(ratio[j, p-36] < .35 for p in pitches[i]):
+            continue
+        strong = sorted(int(p) for p in pitches[i] if ratio[j, p-36] > .65
+                        and posterior[j, p-36] > .5)
+        for a, b in combinations(strong, 2):
+            if b-a != 12 and placements((a, b), (40, 45, 50, 55, 59, 64), 0):
+                pairs[a, b][j] = t
+    return {pair: hits for pair, hits in pairs.items() if len(hits) >= 3}
 
 
 def joint_score(obs, ctx):
@@ -258,6 +293,16 @@ def joint_score(obs, ctx):
     independent = posterior * outside * (keys >= 55)
     independent *= (backing.sum(1, keepdims=True) > 1)
     melody = np.maximum(posterior * ratio, independent * .7)
+    doubles = _polyphonic_states(obs, grid, step, keys, ratio, posterior)
+    if doubles:
+        upper = np.array([b for a, b in doubles])
+        lower = np.array([a for a, b in doubles])
+        pitches[1] = np.r_[keys, upper]
+        banks[1] = np.vstack([tones, (tones[lower-36] + tones[upper-36]) / 2])
+        support = np.zeros((len(grid), len(doubles)))
+        for col, hits in enumerate(doubles.values()):
+            support[list(hits), col] = 1
+        melody = np.column_stack([melody, support])
     fundamental = bass[:, low - 24]
     bass_score = fundamental + bass @ banks[2].T
     bass_score /= bass_score.max(1, keepdims=True) + 1e-8
@@ -266,6 +311,8 @@ def joint_score(obs, ctx):
     total = energy.sum(1, keepdims=True)
     activity = energy / (energy + .06 * np.percentile(total, 80) + 1e-8)
     activity[:, 1] = np.maximum(activity[:, 1], independent.max(1))
+    if doubles:
+        activity[:, 1] = np.maximum(activity[:, 1], support.max(1))
     templates, priors, transitions, lengths = [], [], [], []
     strums = (picked * (1-ratio)).sum(1)
     pattern = _strum_dictionary(strums, phase, width)
@@ -299,6 +346,9 @@ def joint_score(obs, ctx):
     history = [np.zeros_like(p) for p in priors]
     masks = [np.pad(CHORDS[:24, k % 12].astype(float), ((0, 1), (0, 1)))
              for k in pitches[1:]]
+    if doubles:
+        masks[0][:-1, len(keys):-1] = (masks[0][:-1, len(keys):-1]
+                                       + CHORDS[:24, lower % 12]) / 2
     for sweep in range(5):
         rates = [bases[r][paths[r]] * levels[:, r:r+1] + 1e-9 for r in range(3)]
         first = rng.binomial(observed, rates[0] / sum(rates))
@@ -307,6 +357,8 @@ def joint_score(obs, ctx):
             emission = counts @ np.log(bases[r]).T
             emission -= levels[:, r:r+1] * bases[r].sum(1)
             emission += 8 * priors[r]
+            if r == 1 and doubles:
+                emission[:, len(keys):-1][support == 0] = -1000
             if r == 0:
                 for other in (1, 2):
                     emission += masks[other-1][:, paths[other]].T
@@ -327,8 +379,14 @@ def joint_score(obs, ctx):
             bases[r] = np.maximum(bases[r], 1e-10)
             bases[r][-1] = templates[r][-1]
             levels[:, r] = rng.gamma(counts.sum(1) + 1.) / (bases[r][path].sum(1) + .05)
+    paired = {}
+    for col, (pair, hits) in enumerate(doubles.items()):
+        for j, t in hits.items():
+            if paths[1][j] == len(keys) + col:
+                paired[t] = pair
     return {
-        "time": grid, "chord": paths[0], "lead": np.r_[keys, -1][paths[1]],
+        "pairs": paired,
+        "time": grid, "chord": paths[0], "lead": np.r_[pitches[1], -1][paths[1]],
         "bass": np.r_[low, -1][paths[2]], "pattern": pattern, "ratio": ratio,
         "confidence": history[1][np.arange(len(grid)), paths[1]] / 4,
         "bass_confidence": history[2][np.arange(len(grid)), paths[2]] / 4,
@@ -371,6 +429,38 @@ def joint_attacks(obs, score):
             cols = np.flatnonzero(CHORDS[chord, (np.arange(88)+21) % 12])
             onset[start:stop, cols] *= 1.1
     return dict(obs, onset=np.minimum(onset, 1.))
+
+
+def project_pairs(rows, route, pairs, attack_times, extra):
+    """Keep both sounding strings on the same hand, including inner voices."""
+    from playing_position import placements
+
+    if not pairs or not rows:
+        return {}
+    times = np.array([t for t, _, _ in rows])
+    tuning = (min(40, min(min(keys) for _, keys, _ in rows)), 45, 50, 55, 59, 64)
+    assigned = {}
+    for start, pair in sorted(pairs.items()):
+        i = int(np.argmin(abs(times-start)))
+        t, keys, info = rows[i]
+        if abs(start-t) > .055 or t in assigned or any(abs(n[0]-t) < .06 for n in extra):
+            continue
+        other = sorted(set(keys).difference(pair))
+        if not other or not placements(tuple(other), tuning, 0):
+            continue
+        if not placements(pair, tuning, 0):
+            continue
+        if any(q not in pair for q in route[i][1]) and not set(keys).intersection(pair):
+            continue
+        # Only add a pitch for an explicitly observed double stop. The
+        # other hand may already include either or both of the strings.
+        score = float(np.median([info[q][0] for q in keys]))
+        for q in pair:
+            info.setdefault(q, (score, 0.))
+            attack_times[t][q] = round(start * 100)
+        route[i] = (other, list(pair))
+        assigned[round(start*100)/100] = pair
+    return assigned
 
 
 def joint_hands(rows, score, fallback):

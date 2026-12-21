@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
-from direct_cli import stems, write_bus
+from direct_cli import drum_activity, stems, write_bus
 from fretboard import STANDARD
 from gp6_titles import copy_for_gp6
 from metrical_score import chunks
@@ -14,6 +14,37 @@ from tonal_context import phrase_meter
 
 
 class UnifiedTest(unittest.TestCase):
+    def test_separator_suppresses_only_residual_drum_channel(self):
+        labels = ["Гитары", "Ударные", "Вокал"]
+        mix = np.random.default_rng(4).normal(0, .15, (4000, 2)).astype("f")
+        saved = mix.copy()
+        layers = np.stack([mix.T, .003*mix.T, .5*mix.T])
+        with (
+            patch("separate.N", len(mix)),
+            patch("separate.RATE", 1000),
+            patch("separate.LABELS", labels),
+            patch("direct_cli.predict_block", return_value=layers),
+        ):
+            result = stems(mix, None, labels)
+        np.testing.assert_array_equal(mix, saved)
+        np.testing.assert_array_equal(result[0], mix)
+        np.testing.assert_array_equal(result[2], .5*mix)
+        self.assertFalse(result[1].any())
+
+    def test_drum_activity_compares_against_the_mix_before_gain(self):
+        rate = 1000
+        mix = np.full((rate*60, 2), .3, dtype="f")
+        leakage = mix * .005
+        leakage[::rate*10] = .8
+        quiet = leakage.copy()
+        quiet[::500, 0] = .18
+        late = leakage.copy()
+        late[-10*rate::500] = .6
+        for gain in (.01, 1):
+            self.assertFalse(drum_activity(mix*gain, leakage*gain, rate))
+            self.assertTrue(drum_activity(mix*gain, quiet*gain, rate))
+            self.assertTrue(drum_activity(mix*gain, late*gain, rate))
+
     def test_global_pulse_requires_consistent_phase_across_phrases(self):
         from isolated_rhythm import consistent_pulse
 

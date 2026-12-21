@@ -71,6 +71,36 @@ def recover_gaps(block, layers, guitar, residual, net, rate):
     ]
 
 
+def drum_activity(mix, drums, rate):
+    """Reject quiet separator residue before normalizing the drum stem."""
+    import numpy as np
+
+    width = max(1, rate // 10)
+    count = min(len(mix), len(drums)) // width
+    if count < 10:
+        return True
+
+    def power(x):
+        frames = x[:count*width].reshape(count, -1)
+        return np.einsum("ij,ij->i", frames, frames) / frames.shape[1]
+
+    reference = power(mix)
+    drum = power(drums)
+    ratio = drum / np.maximum(reference, max(1e-12, .01*reference.mean()))
+    # Count separate pulses, not one sustained burst. Also accept quiet
+    # performances when energy is repeatedly present over a longer passage.
+    def occasions(mask):
+        last = -3
+        total = 0
+        for i in np.flatnonzero(mask):
+            if i-last >= 3:
+                last = i
+                total += 1
+        return total
+
+    return occasions(ratio >= .01) >= 9 or occasions(ratio >= .001) >= 36
+
+
 def stems(x, net, labels, *, gaps=None, progress=None):
     import numpy as np
     import separate
@@ -121,6 +151,12 @@ def stems(x, net, labels, *, gaps=None, progress=None):
             end = stop
             if progress is not None:
                 progress(i + 1, count)
+    # A separator always returns a drum channel, even for solo acoustic
+    # music. Only silence the internal buffer, never the mix or other parts.
+    if "Ударные" in labels:
+        drums = out[labels.index("Ударные")]
+        if not drum_activity(x, drums, separate.RATE):
+            drums.fill(0)
     return out
 
 

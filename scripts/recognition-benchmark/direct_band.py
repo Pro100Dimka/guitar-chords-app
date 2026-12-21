@@ -752,6 +752,8 @@ def compare_cymbal_contacts(hits, power):
 
 
 def percussion(raw, *, include_decay=False):
+    if not np.any(raw):
+        return [], None, None, np.empty(0, dtype="f")
     spatial = []
     if raw.ndim == 2:
         if raw.shape[1] == 2:
@@ -924,6 +926,8 @@ def arrange_band(
     origin, (grid, events) = align(analysis, ctx, duration, origin)
     events = separate_singing(events, played_lead, vocal_support)
     finger(events)
+    if bands is None:
+        return origin, (grid, events, [])
     hits = score_hits(attacks, grid, high, bands, audio) if attacks else []
     if hits and spatial:
         spatial_strokes(hits, spatial[0], grid)
@@ -956,6 +960,15 @@ def arrange_band(
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
+
+
+def song_drums(grid, hits):
+    """Count distinct occupied measures, including pickups and gaps."""
+    if not hits:
+        return []
+    starts = np.array([bar["tick"] for bar in grid["bars"]])
+    occupied = starts.searchsorted([h["tick"] for h in hits], side="right")
+    return hits if len(np.unique(occupied)) > 8 else []
 
 
 def sync_notation(axis, plans, events, hits):
@@ -1222,9 +1235,10 @@ def append_band(root, grid, events, hits, *, gp6, bass=None):
     attributes(first, {"tuning": TUNING, "capo": 0}, grid)
     first.insert(0, first[-1])
     del first[-1]
-    write_drums(root, listing, grid, hits, gp6)
-    if gp6:
-        listing[-1].find("part-name").text = "Drums"
+    if hits:
+        write_drums(root, listing, grid, hits, gp6)
+        if gp6:
+            listing[-1].find("part-name").text = "Drums"
     if bass:
         from score_xml import write_bass
         write_bass(root, listing, grid, bass, gp6)
@@ -1341,13 +1355,14 @@ def render_band(length, bank, grid, events, hits, *, vocal_audio=None, bass=None
             sound = lead_sustain(sound, vocal_audio[a:b])
         guitar[a:b] += sound * np.minimum(1, (b - a - j) / 160) * e["velocity"] / 127
     yield "VocalGuitar", guitar
-    sounds = kit()
-    drums = np.zeros(length, dtype="f")
-    for h in hits:
-        a = sample(h["start"])
-        sound = sounds[h["lane"]]
-        n = min(length - a, len(sound))
-        drums[a : a + n] += sound[:n] * h["velocity"] / 127
-    yield "Drums", drums
+    if hits:
+        sounds = kit()
+        drums = np.zeros(length, dtype="f")
+        for h in hits:
+            a = sample(h["start"])
+            sound = sounds[h["lane"]]
+            n = min(length - a, len(sound))
+            drums[a : a + n] += sound[:n] * h["velocity"] / 127
+        yield "Drums", drums
     if bass:
         yield "Bass", render_bass(length, bass)
