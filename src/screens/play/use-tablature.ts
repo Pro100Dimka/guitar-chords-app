@@ -181,6 +181,7 @@ export class TablatureTransport {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private controller: AbortController | undefined;
   private pressController: AbortController | undefined;
+  private preparationFrame?: number;
   private generation = 0;
   private position = 0;
   private clock = { time: 0, tick: 0, performed: 0 };
@@ -407,6 +408,10 @@ export class TablatureTransport {
     return () => this.listeners.delete(listener);
   };
   private update(patch: Partial<Snapshot>, beforeNotify?: () => void) {
+    if (this.preparationFrame !== undefined) {
+      cancelAnimationFrame(this.preparationFrame);
+      this.preparationFrame = undefined;
+    }
     if (patch.tab && patch.tab !== this.state.tab) {
       this.enabled = audibleParts(patch.tab);
       this.defaults = defaultTrackVolumes(patch.tab);
@@ -423,6 +428,18 @@ export class TablatureTransport {
     if (Object.keys(patch).some((key) => key !== "tick"))
       this.controls = this.state;
     beforeNotify?.();
+    if (patch.status === "preparing") {
+      // Keep the transport locked immediately, but give native cache probes
+      // one full frame to finish before rendering the score in a transient
+      // state. A pause, failure or new Play supersedes this snapshot.
+      this.preparationFrame = requestAnimationFrame(() => {
+        this.preparationFrame = requestAnimationFrame(() => {
+          this.preparationFrame = undefined;
+          this.listeners.forEach((listener) => listener());
+        });
+      });
+      return;
+    }
     this.listeners.forEach((listener) => listener());
   }
   private bounds(): TabRange {

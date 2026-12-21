@@ -349,6 +349,42 @@ test.each([false, true])(
   }
 );
 
+test("cached playback skips the transient preparation render", async () => {
+  transport.replaceTab(score([{ string: 0, fret: 3, tick: 0 }]));
+  const statuses: string[] = [];
+  const unsubscribe = transport.subscribe(() =>
+    statuses.push(transport.getSnapshot().status)
+  );
+  const playing = transport.play();
+  expect(transport.getSnapshot().status).toBe("preparing");
+  await playing;
+  await jest.advanceTimersByTimeAsync(64);
+  unsubscribe();
+  expect(statuses[0]).toBe("playing");
+  expect(statuses).not.toContain("preparing");
+});
+
+test("slow preparation remains visible and cancellable", async () => {
+  let ready!: () => void;
+  jest.mocked(warmGuitar).mockImplementationOnce(
+    () => new Promise<void>((resolve) => (ready = resolve))
+  );
+  transport.replaceTab(score([{ string: 0, fret: 3, tick: 0 }]));
+  const statuses: string[] = [];
+  const unsubscribe = transport.subscribe(() =>
+    statuses.push(transport.getSnapshot().status)
+  );
+  const playing = transport.play();
+  await jest.advanceTimersByTimeAsync(64);
+  expect(statuses).toEqual(["preparing"]);
+  transport.pause();
+  ready();
+  await playing;
+  unsubscribe();
+  expect(statuses).toEqual(["preparing", "idle"]);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
 test("the first native attacks are ready before Playing subscribers can block JS", async () => {
   let clock = 0;
   jest.spyOn(timerClock(), "now").mockImplementation(() => clock);

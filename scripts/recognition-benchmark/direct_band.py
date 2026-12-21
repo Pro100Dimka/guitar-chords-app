@@ -101,6 +101,68 @@ def spatial_strokes(hits, attacks, grid):
     durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
 
 
+def crash_resonances(hits, audio, grid):
+    """Recover crashes obscured by a kick using the kit's sustained partials."""
+    rate = 16000
+    metal = {}
+    doubles = set()
+    for hit in hits:
+        if hit["lane"] >= 3:
+            tick = hit["tick"]
+            if tick in metal:
+                doubles.add(tick)
+            metal[tick] = hit
+    kicks = [h for h in hits if h["lane"] == 0 and h["tick"] not in doubles
+             and .15 <= h["start"] <= len(audio)/rate-.45]
+    lanes = np.array([metal[h["tick"]]["lane"] if h["tick"] in metal else 0 for h in kicks])
+    refs = np.flatnonzero(lanes == 5)
+    if not len(refs):
+        return
+    others = np.flatnonzero((lanes != 5) & (lanes != 0))
+    window = np.hanning(1024).astype("f")
+    smooth = np.ones(17, dtype="f")/17
+    profiles = np.empty((len(kicks), 410), dtype="f")
+    for j, kick in enumerate(kicks):
+        i = round(kick["start"]*rate)
+        frames = np.lib.stride_tricks.sliding_window_view(audio[i-2400:i+7200], 1024)[::320]
+        spectrum = abs(np.fft.rfft(frames*window, axis=1))[:, 90:500]
+        # Ignore the beater. Require the new resonances to survive subsequent
+        # stick attacks in the quietest quarter of the 200–450 ms tail.
+        baseline = spectrum[:5].mean(0)
+        ring = spectrum[9:16].mean(0)
+        late = np.percentile(spectrum[16:], 25, axis=0)
+        rise = np.maximum(0, np.minimum(ring, 2*late)-baseline)
+        profiles[j] = np.maximum(0, rise-np.convolve(rise, smooth, "same"))
+    gains = np.linalg.norm(profiles, axis=1)
+    profiles /= np.maximum(gains[:, None], 1e-7)
+    examples = profiles[refs]
+    compared = others[::max(1, (len(others)+511)//512)]
+    alternatives = profiles[compared]
+    added = False
+    for j in np.flatnonzero((lanes != 5) & (lanes != 3)):
+        similarity = examples @ profiles[j]
+        match = (similarity > .55) & (gains[j] > .35*gains[refs])
+        if not match.any():
+            continue
+        if len(compared):
+            competing = alternatives @ profiles[j]
+            competing[compared == j] = 0
+            if similarity[match].max() < competing.max()+.05:
+                continue
+        kick = kicks[j]
+        if lanes[j]:
+            metal[kick["tick"]]["lane"] = 5
+        else:
+            relative = gains[j]/np.median(gains[refs[match]])
+            velocity = min(127, max(1, round(96*np.sqrt(relative))))
+            hits.append(dict(kick, lane=5, velocity=velocity))
+            added = True
+    if added:
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        last = grid["bars"][-1]
+        durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
+
+
 def cymbal_resonances(hits, audio):
     """Identify a surface by repeated spectral peaks after stick contact."""
     rate = 16000
@@ -424,6 +486,7 @@ def arrange_band(
             snare_decay(hits, spatial[1])
             faint_cymbals(hits, spatial[1], grid)
             cymbal_resonances(hits, audio)
+            crash_resonances(hits, audio, grid)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)

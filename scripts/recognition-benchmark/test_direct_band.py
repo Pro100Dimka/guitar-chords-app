@@ -7,6 +7,7 @@ from direct_band import (
     TUNING,
     append_band,
     crash_accents,
+    crash_resonances,
     cymbal_resonances,
     faint_cymbals,
     finger,
@@ -23,6 +24,25 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_kick_needs_new_sustained_crash_partials(self):
+        grid = dict(pulseTicks=480, bars=[dict(tick=0, ticks=2880, beats=list(range(7)))])
+        audio = np.zeros(6*16000, dtype="f")
+        t = np.arange(7200)/16000
+        hits = []
+        for i in range(1, 6):
+            tone = 3500 if i == 4 else 2400
+            rate = 80 if i == 3 else 3
+            audio[16000*i:16000*i+len(t)] = np.sin(2*np.pi*tone*t)*np.exp(-rate*t)
+            hits.append(dict(start=i, tick=i*480, lane=0, velocity=80))
+        crash_resonances(hits, audio, grid)
+        self.assertEqual(len(hits), 5)
+        hits.append(dict(start=1, tick=480, lane=5))
+        hits.extend(dict(start=5, tick=2400, lane=k) for k in (3, 6))
+        crash_resonances(hits, audio, grid)
+        self.assertEqual([(h["start"], h["lane"]) for h in hits if h["lane"]],
+                         [(1, 5), (2, 5), (5, 3), (5, 6)])
+        self.assertTrue(all(h["ticks"] > 0 for h in hits))
+
     def test_cymbal_resonance_needs_independent_matching_strokes(self):
         for lane in (4, 6):
             hits = []
