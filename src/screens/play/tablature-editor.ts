@@ -215,6 +215,20 @@ export function scoreChordFrets(
   tuning: readonly number[] = TAB_TUNING
 ) {
   let frets: (number | null)[] | undefined = selectedChordShape(name)?.frets;
+  if (tuning.length === 4 && frets) {
+    // Keep the lowest sounding pitch class of the selected chord shape.
+    const low = frets.findIndex((fret) => fret !== null);
+    if (low < 0) return undefined;
+    const root = TAB_TUNING[low] + frets[low]!;
+    const offset = (((root - tuning[0]) % 12) + 12) % 12;
+    const lane = tuning.reduce(
+      (last, open, i) => (open <= tuning[0] + offset ? i : last),
+      0
+    );
+    return tuning.map((open, index) =>
+      index === lane ? tuning[0] + offset - open : null
+    );
+  }
   if (name.endsWith("4") && !name.endsWith("sus4")) {
     const root = scoreRoot(name.slice(0, -1));
     const fret = (root - (tuning[0] % 12) + 12) % 12;
@@ -229,7 +243,7 @@ export function scoreChordFrets(
   }
   return frets?.some((fret) => fret !== null && (fret < 0 || fret > 24))
     ? undefined
-    : frets;
+    : frets?.slice(0, tuning.length);
 }
 
 export function putScoreEvents(

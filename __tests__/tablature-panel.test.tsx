@@ -4227,6 +4227,22 @@ test("adding a second guitar keeps the first part and edits the new part indepen
   ).toBe(true);
 });
 
+test("a new bass part uses four strings without changing the original guitar", async () => {
+  const first = { string: 5, fret: 4, tick: 0, duration: 24 };
+  const { updates } = await editable({ ...emptyTablature(), notes: [first] });
+  await press(screen!, "TabChooseTrack");
+  await press(screen!, "TabAddTrack");
+  await press(screen!, "TabBass");
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  await press(screen!, "TabFret: 7");
+  expect(updates.at(-1)?.notes).toEqual([first]);
+  expect(updates.at(-1)?.tracks?.[0]).toMatchObject({
+    instrument: "bass",
+    tuning: [28, 33, 38, 43],
+    notes: [{ string: 3, fret: 7, tick: 0, duration: 24 }]
+  });
+});
+
 test("the drum keypad toggles independent hits on the same beat", async () => {
   const guitar = { string: 5, fret: 4, tick: 0, duration: 24 };
   const { updates } = await editable({ ...emptyTablature(), notes: [guitar] });

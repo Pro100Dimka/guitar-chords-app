@@ -1,3 +1,4 @@
+import { pcmWave } from "./pcm-wave";
 import { fromByteArray } from "base64-js";
 import { decodeAudioAsset } from "./audio-asset-codec";
 import { finishParser, finishParserAsync } from "./cooperative-work";
@@ -171,24 +172,6 @@ function monoHit(instrument: Instrument) {
   return result;
 }
 
-function monoWave(frames: number, rate: number) {
-  const bytes = new Uint8Array(44 + frames * 2);
-  const wav = new DataView(bytes.buffer);
-  bytes.set([82, 73, 70, 70], 0); // RIFF
-  bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
-  bytes.set([100, 97, 116, 97], 36); // data
-  wav.setUint32(4, bytes.length - 8, true);
-  wav.setUint32(16, 16, true);
-  wav.setUint16(20, 1, true);
-  wav.setUint16(22, 1, true);
-  wav.setUint32(24, rate, true);
-  wav.setUint32(28, rate * 2, true);
-  wav.setUint16(32, 2, true);
-  wav.setUint16(34, 16, true);
-  wav.setUint32(40, bytes.length - 44, true);
-  return bytes;
-}
-
 // Keep one mix level per instrument, even with the vocal track boosted.
 // A slider sweep must not retain a copy of the kit for every volume.
 const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
@@ -197,7 +180,7 @@ export function yamahaHitWave(instrument: Instrument, volume = 100) {
   const cached = hitWaves.get(instrument);
   if (cached?.volume === volume) return cached.wave;
   const pcm = monoHit(instrument);
-  const bytes = monoWave(pcm.length, kitRate(instrument));
+  const bytes = pcmWave(pcm.length, kitRate(instrument));
   const wav = new DataView(bytes.buffer);
   for (let i = 0; i < pcm.length; i++) {
     const sample = Math.max(
@@ -345,7 +328,7 @@ function* renderYamahaGroove(
   const firstFrame = Math.round(
     ((legacy?.offset ?? 0) * frames) / pattern.beats
   );
-  const bytes = monoWave(frames - firstFrame, outputRate);
+  const bytes = pcmWave(frames - firstFrame, outputRate);
   const wav = new DataView(bytes.buffer);
   let index = 44;
   const firstBeat = legacy?.offset ?? loopOffset;

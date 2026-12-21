@@ -2,6 +2,7 @@ import { NativeModules } from "react-native";
 import { prioritizeGuitarTouch } from "../src/components/guitar-preparation";
 import { performanceAudio } from "../src/components/performance-audio";
 
+const mockAddListener = jest.fn();
 jest.unmock("../src/components/performance-audio");
 jest.mock("react-native", () => ({
   NativeModules: {
@@ -12,7 +13,9 @@ jest.mock("react-native", () => ({
       stopPlayback: jest.fn()
     }
   },
-  NativeEventEmitter: jest.fn(() => ({ addListener: jest.fn() }))
+  NativeEventEmitter: jest.fn(() => ({
+    addListener: (...args: unknown[]) => mockAddListener(...args)
+  }))
 }));
 
 const native = NativeModules.PerformanceAudio;
@@ -20,6 +23,21 @@ const native = NativeModules.PerformanceAudio;
 afterEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
+});
+
+test("Metro subscribes to score timing only when the installed app supports it", () => {
+  const listener = jest.fn();
+  expect(performanceAudio.listenScoreDelay(listener)).toBeUndefined();
+  expect(mockAddListener).not.toHaveBeenCalled();
+  const subscription = { remove: jest.fn() };
+  mockAddListener.mockReturnValueOnce(subscription);
+  native.hasScorePresentationTime = true;
+  try {
+    expect(performanceAudio.listenScoreDelay(listener)).toBe(subscription);
+    expect(mockAddListener).toHaveBeenCalledWith("onScorePresentation", listener);
+  } finally {
+    delete native.hasScorePresentationTime;
+  }
 });
 
 test.each([

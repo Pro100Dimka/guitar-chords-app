@@ -26,6 +26,7 @@ interface Props {
     onHit: (lane: number) => void;
   };
   pitchInput?: {
+    stringCount: number;
     octave: number;
     accidental: "flat" | "natural" | "sharp";
     onOctave: (octave: number) => void;
@@ -496,7 +497,10 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
             </View>
             {octavesOpen && (
               <View style={styles.pitchRow}>
-                {[3, 4, 5, 6, 7].map((octave) =>
+                {(pitchInput.stringCount === 4
+                  ? [2, 3, 4, 5]
+                  : [3, 4, 5, 6, 7]
+                ).map((octave) =>
                   pitchButton(
                     String(octave),
                     String(octave),
@@ -514,11 +518,11 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
                 {pitchInput.fingerings.map((fingering) =>
                   pitchButton(
                     String(fingering.string),
-                    `${6 - fingering.string} / ${fingering.fret}`,
+                    `${pitchInput.stringCount - fingering.string} / ${fingering.fret}`,
                     () => pitchInput.onFingering(fingering),
                     pitchInput.selectedString === fingering.string,
                     disabled,
-                    `${t("TabString")} ${6 - fingering.string}, ${t("TabFret")} ${fingering.fret}`
+                    `${t("TabString")} ${pitchInput.stringCount - fingering.string}, ${t("TabFret")} ${fingering.fret}`
                   )
                 )}
               </View>

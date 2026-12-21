@@ -11,6 +11,7 @@ import {
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
   TAB_TICKS_PER_BEAT,
+  BASS_TUNING,
   TAB_TUNING,
   type Tablature,
   type TabNote,
@@ -181,18 +182,28 @@ function readPart(
     : preferredStaff
       ? noteStaff(preferredStaff)
       : "1";
-  const tuning = [...TAB_TUNING] as number[];
+  const program = Number(
+    text(child(child(info, "midi-instrument"), "midi-program"))
+  );
+  let tuning: number[] = [
+    ...(program >= 33 && program <= 40 ? BASS_TUNING : TAB_TUNING)
+  ];
   let capo = 0;
   for (const row of attributes.flatMap((item) =>
     children(item, "staff-details")
   )) {
     if (staffNumber(row) !== staff) continue;
     const lines = child(row, "staff-lines");
-    if (lines && tabStaff && number(lines) !== 6) return invalid();
+    if (lines && tabStaff) {
+      if (number(lines) === 4) tuning = [...BASS_TUNING];
+      else if (number(lines) === 6) tuning = [...TAB_TUNING];
+      else return invalid();
+    }
     for (const entry of children(row, "staff-tuning")) {
       const line = Number(entry.attribs.line);
       const midi = pitch(entry, "tuning-");
-      if (!inRange(line, 1, 6) || !inRange(midi, 24, 88)) return invalid();
+      if (!inRange(line, 1, tuning.length) || !inRange(midi, 24, 88))
+        return invalid();
       tuning[line - 1] = midi;
     }
     if (child(row, "capo")) capo = number(child(row, "capo"));
@@ -416,8 +427,9 @@ function readPart(
       if (lane < 0) return invalid();
       position = drumPosition(lane);
     } else if (child(tech, "string") || child(tech, "fret")) {
-      if (!inRange(string, 1, 6) || !inRange(fret, 0, 24)) return invalid();
-      position = { string: 6 - string, fret };
+      if (!inRange(string, 1, tuning.length) || !inRange(fret, 0, 24))
+        return invalid();
+      position = { string: tuning.length - string, fret };
       midi = soundingTuning[position.string] + fret;
     } else if (!inRange(midi, 0, 127)) return invalid();
     const notations = child(element, "notations");
@@ -523,7 +535,7 @@ function assignPositions(
       if (duplicate) {
         if (note.tie) duplicate.note.tie = true;
       } else group.push(entry);
-      if (group.length > 6) return invalid();
+      if (group.length > tuning.length) return invalid();
     }
     const choices = group.map(({ position, note, midi, tiedFrom }) =>
       position
@@ -755,7 +767,13 @@ export function importMusicXml(xml: string, fileName: string) {
       trackName: part.trackName,
       ...(part.percussion
         ? { instrument: "drums" as const }
-        : { tuning: part.tuning, capo: part.capo }),
+        : {
+            ...(part.tuning.length === 4
+              ? { instrument: "bass" as const }
+              : {}),
+            tuning: part.tuning,
+            capo: part.capo
+          }),
       chords: [...part.chords]
         .sort(([a], [b]) => a - b)
         .map(([tick, name]) => ({ tick: roundTabTick(tick + lead), name }))

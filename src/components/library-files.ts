@@ -428,7 +428,9 @@ function backupSong(
     const value = song[key];
     if (
       typeof value !== "string" ||
-      value.length > (version === 1 ? maxBytes : limit)
+      value.length > (version === 1 ? maxBytes : limit) ||
+      // JSON escapes can introduce unpaired surrogates after UTF-8 validation.
+      /[\uD800-\uDFFF]/u.test(value)
     )
       throw new Error("BackupInvalid");
     strings[key] = value;

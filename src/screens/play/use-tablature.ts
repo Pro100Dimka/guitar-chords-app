@@ -8,6 +8,7 @@ import {
 import {
   audibleParts,
   defaultTrackVolumes,
+  isBassScoreSlot,
   isDrumScoreSlot,
   physicalScoreString,
   scorePartIndex,
@@ -17,6 +18,7 @@ import {
   tablatureTrack
 } from "../../components/tablature-tracks";
 import { drumLane, drumScoreKey } from "../../components/tablature-drums";
+import { bassNoteKey, prepareBassNote } from "../../components/bass-audio";
 import { prepareScoreDrum } from "../../components/yamaha-groove";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
@@ -282,6 +284,13 @@ export class TablatureTransport {
     if (isDrumScoreSlot(this.state.tab, note.string))
       return drumScoreKey(
         drumLane(physicalScoreString(note.string), note.fret),
+        volume
+      );
+    if (isBassScoreSlot(this.state.tab, note.string))
+      return bassNoteKey(
+        note,
+        physicalScoreString(note.string),
+        this.score.tuning![note.string],
         volume
       );
     if (note.string < 6)
@@ -1246,6 +1255,14 @@ export class TablatureTransport {
         signal,
         volume
       );
+    if (isBassScoreSlot(this.state.tab, note.string))
+      return prepareBassNote(
+        note,
+        physicalScoreString(note.string),
+        this.score.tuning![note.string],
+        volume,
+        signal
+      );
     return warmGuitar(
       [(this.score.tuning ?? TAB_TUNING)[note.string] + note.fret],
       440,
@@ -1945,10 +1962,7 @@ export class TablatureTransport {
       Number.isInteger(track) && track >= 0
         ? Math.min(track, this.state.tab.tracks?.length ?? 0)
         : 0;
-    if (
-      tablatureTrack(this.state.tab, this.recordTrackIndex).instrument ===
-      "drums"
-    )
+    if (tablatureTrack(this.state.tab, this.recordTrackIndex).instrument)
       return;
     this.cancel();
     if (this.state.practice.countInBars > 0) {

@@ -1,3 +1,4 @@
+import { bassNoteKey, prepareBassNote } from "../../components/bass-audio";
 import { playbackSpacing } from "./staff-spacing";
 import {
   barAt,
@@ -72,6 +73,7 @@ import {
   TAB_DYNAMICS,
   emptyTablature,
   TAB_METERS,
+  BASS_TUNING,
   TAB_TUNING,
   continuesTie,
   tabEventOffset,
@@ -164,7 +166,22 @@ type Transport = Omit<
 type Selection = Pick<TabNote, "string" | "tick">;
 const lineTechniques: TabTechnique[] = ["palmMute", "letRing"];
 const stringNames = ["E", "A", "D", "G", "B", "e"];
-const stringOrder = [5, 4, 3, 2, 1, 0];
+const bassOrder = [3, 2, 1, 0];
+const bassClef =
+  "M1 12 C1 -1 17 -1 17 10 Q17 21 1 26 Q13 19 13 10 C13 1 3 2 3 9 A3 3 0 1 1 1 12 M19 7 a1.5 1.5 0 1 0 3 0 a1.5 1.5 0 1 0 -3 0 M19 13 a1.5 1.5 0 1 0 3 0 a1.5 1.5 0 1 0 -3 0";
+const instrumentLabel = (instrument?: Tablature["instrument"] | "guitar") =>
+  instrument === "bass"
+    ? "TabBass"
+    : instrument === "drums"
+      ? "MetronomeDrums"
+      : "guitar";
+const instrumentIcon = (instrument?: Tablature["instrument"] | "guitar") =>
+  instrument === "bass"
+    ? "guitar-electric"
+    : instrument === "drums"
+      ? "music-circle-outline"
+      : "guitar-acoustic";
+const guitarOrder = [5, 4, 3, 2, 1, 0];
 const meterChoices = TAB_METERS;
 const editorPaperInset = 8;
 const editorInitialRows = 4;
@@ -370,7 +387,10 @@ const writtenPitch = (
     key,
     note.accidental
   );
-  return { ...pitch, step: (pitch.octave + 1) * 7 + pitch.letter };
+  return {
+    ...pitch,
+    step: (pitch.octave + 1) * 7 + pitch.letter + (tuning.length === 4 ? 12 : 0)
+  };
 };
 
 export function tablatureSystemLayout(
@@ -503,7 +523,7 @@ const RhythmNotation = React.memo(function RhythmNotation({
 }) {
   const staffHeight = notation
     ? notation.notationHeight - 32 * scale
-    : rowHeight * 6;
+    : rowHeight * (tuning?.length ?? 6);
   const accidentals = new Map<string, number>();
   const dynamicsByVoice = new Map<number, string>();
   const items = events.map((event) => {
@@ -549,7 +569,8 @@ const RhythmNotation = React.memo(function RhythmNotation({
       ? up
         ? Math.max(...ys)
         : Math.min(...ys)
-      : (5 - event.string + 0.5) * rowHeight + 6 * scale;
+      : ((tuning?.length ?? 6) - 1 - event.string + 0.5) * rowHeight +
+        6 * scale;
     const stemY = notation
       ? up
         ? Math.min(...ys) - 21 * scale
@@ -1423,6 +1444,7 @@ function useEditorEvent<Args extends unknown[]>(
 
 const EmptyStaffCell = React.memo(function EmptyStaffCell({
   left,
+  stringCount,
   drumLabel,
   string,
   tick,
@@ -1438,6 +1460,7 @@ const EmptyStaffCell = React.memo(function EmptyStaffCell({
   onRelease
 }: Selection & {
   left: number;
+  stringCount: number;
   drumLabel?: string;
   bar: number;
   beat: number;
@@ -1461,7 +1484,7 @@ const EmptyStaffCell = React.memo(function EmptyStaffCell({
       accessibilityLabel={
         drumLabel
           ? t("TabDrumPosition", { drum: drumLabel, bar, beat })
-          : t("TabEmptyCell", { string: 6 - string, bar, beat })
+          : t("TabEmptyCell", { string: stringCount - string, bar, beat })
       }
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
@@ -1564,6 +1587,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
 }) {
   const { t } = useTranslation();
   const drums = tab.instrument === "drums";
+  const bass = tab.instrument === "bass";
+  const stringOrder = bass ? bassOrder : guitarOrder;
   const notation = showNotation && !drums;
   const notesOnly = showNotesOnly && !drums;
   const plainPreview = durationPreview || drums;
@@ -1753,7 +1778,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
     availableHeight > 0 && width > height
       ? Math.max(
           14 * textScale,
-          Math.min(26 * textScale, (availableHeight - 70 * textScale) / 6)
+          Math.min(
+            26 * textScale,
+            (availableHeight - 70 * textScale) / stringOrder.length
+          )
         )
       : (width > height ? 26 : 44) * textScale;
   const bareFrets = notation || plainPreview;
@@ -1808,7 +1836,8 @@ const TablatureStaff = React.memo(function TablatureStaff({
     bareFrets,
     notes,
     readingScale,
-    rowHeight
+    rowHeight,
+    stringOrder
   ]);
   const effectRuns = useMemo(() => {
     return lineTechniques
@@ -1863,7 +1892,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
       readingScale
     : (dense ? 14 : 18) * textScale;
   const stringsTop = barLineTop + notationHeight + effectHeight;
-  const barLineHeight = notesOnly ? 0 : rowHeight * 6;
+  const barLineHeight = notesOnly ? 0 : rowHeight * stringOrder.length;
   const showRests =
     !bareFrets && (readOnly || notes.size > 0 || rests.size > 0);
   const rhythmScale = reading ? readingScale : textScale;
@@ -1947,7 +1976,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
     const index = columnAt(pageX - staffOrigin.current);
     const string = Math.max(
       0,
-      Math.min(5, drag.cell.string - Math.round((pageY - drag.y) / rowHeight))
+      Math.min(
+        stringOrder[0],
+        drag.cell.string - Math.round((pageY - drag.y) / rowHeight)
+      )
     );
     onCursorMove({ string, tick: columns[index] });
   };
@@ -2168,7 +2200,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
       !notesOnly && y >= stringsTop && y < stringsTop + barLineHeight;
     const string =
       stringOrder[
-        Math.max(0, Math.min(5, Math.floor((y - stringsTop) / rowHeight)))
+        Math.max(
+          0,
+          Math.min(stringOrder[0], Math.floor((y - stringsTop) / rowHeight))
+        )
       ];
     const cellTick = columns[nearestColumn(x)];
     let closest: TabNote | undefined;
@@ -2225,9 +2260,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
       cell: {
         string: inStrings
           ? string
-          : ([selected?.string ?? 5, ...stringOrder].find(
+          : ([selected?.string ?? stringOrder[0], ...stringOrder].find(
               (candidate) => !notes.has(`${candidate}:${cellTick}`)
-            ) ?? 5),
+            ) ?? stringOrder[0]),
         tick: cellTick
       }
     };
@@ -2346,9 +2381,13 @@ const TablatureStaff = React.memo(function TablatureStaff({
               />
             ))}
             <Path
-              d={musicGlyphs.trebleClef}
+              d={bass ? bassClef : musicGlyphs.trebleClef}
               fill={palette.glass.accent}
-              transform={`translate(2 ${systemLayout.top - 5.4 * readingScale}) scale(${0.65 * readingScale})`}
+              transform={
+                bass
+                  ? `translate(2 ${systemLayout.top - 4 * readingScale}) scale(${readingScale})`
+                  : `translate(2 ${systemLayout.top - 5.4 * readingScale}) scale(${0.65 * readingScale})`
+              }
             />
             <SvgText
               x={8 * readingScale}
@@ -2362,7 +2401,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
               <SvgText
                 key={step}
                 x={(27 + index * 7) * readingScale}
-                y={systemLayout.top + (27 - (step - 37) * 3) * readingScale}
+                y={
+                  systemLayout.top +
+                  (27 - (step - 37 - (bass ? 2 : 0)) * 3) * readingScale
+                }
                 fontSize={13 * readingScale}
                 fill={palette.glass.accent}
               >
@@ -2444,7 +2486,10 @@ const TablatureStaff = React.memo(function TablatureStaff({
             viewBox="0 0 24 72"
             accessible={false}
           >
-            <Path d={musicGlyphs.trebleClef} fill={palette.glass.accent} />
+            <Path
+              d={bass ? bassClef : musicGlyphs.trebleClef}
+              fill={palette.glass.accent}
+            />
           </Svg>
           <Pressable
             accessibilityRole="button"
@@ -2717,6 +2762,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                   if (!note && editable)
                     return (
                       <EmptyStaffCell
+                        stringCount={stringOrder.length}
                         key={position}
                         left={leftAt(index)}
                         drumLabel={
@@ -2778,7 +2824,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                                 beat: beatPosition(note.tick)
                               })
                             : t("TabNoteDescription", {
-                                string: 6 - string,
+                                string: stringOrder.length - string,
                                 fret: note.fret,
                                 bar: barAt(tab, note.tick) + 1,
                                 beat: Number(
@@ -3009,7 +3055,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
                                 implicit
                                   ? onCell?.({
                                       tick: position,
-                                      string: selected?.string ?? 5
+                                      string: selected?.string ?? stringOrder[0]
                                     })
                                   : onRest?.(rest)
                         }
@@ -3199,7 +3245,7 @@ const TablatureStaff = React.memo(function TablatureStaff({
               onCursorMove && !disabled && !choosingBarRange
                 ? (tick, y) => {
                     cursorDrag.current = {
-                      cell: selected ?? { string: 5, tick },
+                      cell: selected ?? { string: stringOrder[0], tick },
                       y
                     };
                   }
@@ -3460,6 +3506,8 @@ export function TablaturePanel({
     else playingParts.clear();
   }, [playingParts, scoreTransport.status, trackIndex, tab]);
   const drums = tab.instrument === "drums";
+  const bass = tab.instrument === "bass";
+  const stringOrder = bass ? bassOrder : guitarOrder;
   const transport = {
     ...scoreTransport,
     tab,
@@ -3516,7 +3564,7 @@ export function TablaturePanel({
   const barClipboard =
     copiedBars?.instrument === tab.instrument ? copiedBars : null;
   const [selection, setSelection] = useState<Selection | null>({
-    string: 5,
+    string: stringOrder[0],
     tick: 0
   });
   const [restSelection, setRestSelection] = useState<number | null>(null);
@@ -3672,36 +3720,53 @@ export function TablaturePanel({
     cancelPreview: cancelGuitar,
     primePreview
   } = useTablaturePreview(
-    visible && !readOnly && (full || expanded) && !drums,
+    visible && !readOnly && (full || expanded) && !drums && !bass,
     tab.tempo,
     tab.tuning
   );
-  const drumPreview = useRef<AbortController | null>(null);
+  const instrumentPreview = useRef<AbortController | null>(null);
   const cancelPreview = useCallback(() => {
     cancelGuitar();
-    drumPreview.current?.abort();
+    instrumentPreview.current?.abort();
   }, [cancelGuitar]);
   useEffect(() => {
-    if (!visible || readOnly) drumPreview.current?.abort();
-    return () => drumPreview.current?.abort();
-  }, [drums, visible, readOnly]);
+    if (!visible || readOnly) instrumentPreview.current?.abort();
+    return () => instrumentPreview.current?.abort();
+  }, [drums, bass, visible, readOnly]);
   const preview = (notes: TabNote[]) => {
-    if (!drums) return previewGuitar(notes);
+    if (!drums && !bass) return previewGuitar(notes);
     if (!visible || readOnly || !notes.length) return;
-    drumPreview.current?.abort();
+    instrumentPreview.current?.abort();
     const controller = new AbortController();
-    drumPreview.current = controller;
+    instrumentPreview.current = controller;
     void Promise.all(
-      notes.map(({ string, fret }) =>
-        prepareScoreDrum(drumLane(string, fret), controller.signal)
+      notes.map((note) =>
+        bass
+          ? prepareBassNote(
+              note,
+              note.string,
+              (tab.tuning ?? BASS_TUNING)[note.string],
+              100,
+              controller.signal
+            )
+          : prepareScoreDrum(
+              drumLane(note.string, note.fret),
+              controller.signal
+            )
       )
     )
       .then(() => {
         if (controller.signal.aborted) return;
-        notes.forEach(({ string, fret }) =>
+        notes.forEach((note) =>
           performanceAudio.guitarString(
-            drumScoreKey(drumLane(string, fret)),
-            string
+            bass
+              ? bassNoteKey(
+                  note,
+                  note.string,
+                  (tab.tuning ?? BASS_TUNING)[note.string]
+                )
+              : drumScoreKey(drumLane(note.string, note.fret)),
+            note.string
           )
         );
       })
@@ -3710,6 +3775,11 @@ export function TablaturePanel({
   useLayoutEffect(() => {
     if (selectedTrack === trackIndex) return;
     setSelectedTrack(trackIndex);
+    setSelection((prev) =>
+      prev && prev.string > stringOrder[0]
+        ? { ...prev, string: stringOrder[0] }
+        : prev
+    );
     setRestSelection(null);
     setNoteRange(null);
     setSelectedBar(null);
@@ -3718,7 +3788,7 @@ export function TablaturePanel({
     setKeypadExpanded(false);
     fretInput.current = null;
     cancelPreview();
-  }, [trackIndex, selectedTrack, cancelPreview]);
+  }, [trackIndex, selectedTrack, cancelPreview, stringOrder]);
   const moving = status === "playing" || recording;
   const wasMoving = useRef(false);
   const sounding = status === "playing" || status === "preparing" || countingIn;
@@ -3753,7 +3823,7 @@ export function TablaturePanel({
   const selectedRestEnd =
     selectedRest && tabTickEnd(selectedRest.tick, selectedRest.duration);
   const cursor = selection ?? {
-    string: 5,
+    string: stringOrder[0],
     tick: restSelection ?? barStart(tab, bar)
   };
   const emptyPositions = sortedEmptyPositions(tab.emptyPositions);
@@ -3796,10 +3866,13 @@ export function TablaturePanel({
       selectedAt !== null &&
       (selectedAt < start || selectedAt >= barStart(tab, bar + 1))
     ) {
-      setSelection({ string: selection?.string ?? 5, tick: start });
+      setSelection({
+        string: selection?.string ?? stringOrder[0],
+        tick: start
+      });
       setRestSelection(null);
     }
-  }, [bar, tab, moving, selection, restSelection]);
+  }, [bar, tab, moving, selection, restSelection, stringOrder]);
   // A loaded shorter document must never leave insertion aimed outside its page.
   useEffect(() => {
     if (selection && selection.tick >= length)
@@ -3959,7 +4032,8 @@ export function TablaturePanel({
   ) => {
     const tonic =
       (((7 * key.fifths + (key.mode === "minor" ? 9 : 0)) % 12) + 12) % 12;
-    const scaleStart = 45 + ((tonic - (45 % 12) + 12) % 12);
+    const base = bass ? 33 : 45;
+    const scaleStart = base + ((tonic - (base % 12) + 12) % 12);
     const tuning = tab.tuning ?? TAB_TUNING;
     const sequence = {
       major: [0, 2, 4, 5, 7, 9, 11, 12],
@@ -4665,6 +4739,7 @@ export function TablaturePanel({
       selected: recording || recordPending,
       disabled:
         drums ||
+        bass ||
         disabled ||
         (!recordPending && (countingIn || status === "preparing")),
       onPress: () => {
@@ -5129,13 +5204,10 @@ export function TablaturePanel({
   const tracks = score.tracks ?? [];
   const trackInstrument = (index: number) =>
     (index === 0 ? score : tracks[index - 1])?.instrument;
-  const trackIcon = (index: number) =>
-    trackInstrument(index) === "drums"
-      ? "music-circle-outline"
-      : "guitar-acoustic";
+  const trackIcon = (index: number) => instrumentIcon(trackInstrument(index));
   const trackLabel = (index: number) =>
     (index === 0 ? score.trackName : tracks[index - 1]?.trackName) ||
-    `${t(trackInstrument(index) === "drums" ? "MetronomeDrums" : "guitar")} ${index + 1}`;
+    `${t(instrumentLabel(trackInstrument(index)))} ${index + 1}`;
   const levels = useMemo(() => defaultTrackVolumes(score), [score]);
   const toggleTrackMix = (index: number, key: "muted" | "solo") => {
     if (scoreTransport.toggleTrackMix)
@@ -5155,6 +5227,7 @@ export function TablaturePanel({
           {
             ...emptyTablature(score.tempo, score.beatsPerBar, score.beatUnit),
             ...(instrument ? { instrument } : {}),
+            ...(instrument === "bass" ? { tuning: [...BASS_TUNING] } : {}),
             barCount: score.barCount
           }
         ]
@@ -5195,29 +5268,23 @@ export function TablaturePanel({
               />
               <Text style={styles.actionsMenuLabel}>{t("TabAddTrack")}</Text>
             </Pressable>
-            {(["guitar", "drums"] as const).map((instrument) => (
+            {(["guitar", "bass", "drums"] as const).map((instrument) => (
               <Pressable
                 key={instrument}
                 accessibilityRole="menuitem"
-                accessibilityLabel={t(
-                  instrument === "drums" ? "MetronomeDrums" : "guitar"
-                )}
+                accessibilityLabel={t(instrumentLabel(instrument))}
                 style={styles.actionsMenuItem}
                 onPress={() =>
-                  addTrack(instrument === "drums" ? instrument : undefined)
+                  addTrack(instrument === "guitar" ? undefined : instrument)
                 }
               >
                 <MaterialCommunityIcons
-                  name={
-                    instrument === "drums"
-                      ? "music-circle-outline"
-                      : "guitar-acoustic"
-                  }
+                  name={instrumentIcon(instrument)}
                   size={18}
                   color={palette.glass.accent}
                 />
                 <Text style={styles.actionsMenuLabel}>
-                  {t(instrument === "drums" ? "MetronomeDrums" : "guitar")}
+                  {t(instrumentLabel(instrument))}
                 </Text>
               </Pressable>
             ))}
@@ -6191,6 +6258,7 @@ export function TablaturePanel({
                 pitchInput={
                   !drums && scoreMode === "notes"
                     ? {
+                        stringCount: stringOrder.length,
                         octave: pitchOctave,
                         accidental: pitchAlter,
                         onOctave: setPitchOctave,
@@ -6252,7 +6320,7 @@ export function TablaturePanel({
                 navigationDisabled={{
                   left: position <= 0,
                   right: position + duration >= barStart(tab, TAB_MAX_BARS),
-                  up: cursor.string >= 5,
+                  up: cursor.string >= stringOrder[0],
                   down: cursor.string <= 0
                 }}
                 onNavigate={(direction) => {

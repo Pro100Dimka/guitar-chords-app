@@ -12,7 +12,7 @@ export function decodeAudioAsset(encoded: string): Uint8Array {
 }
 
 // Complete base64 quartets let input run between pieces of a recorded stroke.
-function* decodeAudioAssetInChunks(
+export function* decodeAudioAssetInChunks(
   encoded: string
 ): Generator<void, Uint8Array> {
   if (!encoded.startsWith(prefix)) return toByteArray(encoded);

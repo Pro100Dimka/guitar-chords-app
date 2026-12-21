@@ -28,7 +28,8 @@ import { type PositionSource, useTablaturePosition } from "./use-tablature";
 const { playPanel } = palette;
 const boardLeft = 31;
 const boardWidth = 317;
-const stringY = (string: number) => 13 + (5 - string) * 11;
+const stringY = (string: number, count: number) =>
+  13 + ((count - 1 - string) * 55) / (count - 1);
 
 export const TablatureFretboard = memo(function TablatureFretboard({
   notes: editNotes,
@@ -161,7 +162,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
           );
         })}
         {tuning.map((pitch, string) => {
-          const y = stringY(string);
+          const y = stringY(string, tuning.length);
           return (
             <React.Fragment key={string}>
               <SvgText
@@ -188,7 +189,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
     );
   }, [first, last, step, tuning]);
   const description = active
-    ? `${t("TabString")} ${6 - active.string} · ${t("TabFret")} ${active.fret}`
+    ? `${t("TabString")} ${tuning.length - active.string} · ${t("TabFret")} ${active.fret}`
     : undefined;
 
   if (!notes.length && !playingTab?.notes.length) return null;
@@ -221,7 +222,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
           accessibilityLabel={notes
             .map(
               ({ string, fret }) =>
-                `${t("TabString")} ${6 - string}, ${t("TabFret")} ${fret}`
+                `${t("TabString")} ${tuning.length - string}, ${t("TabFret")} ${fret}`
             )
             .join("; ")}
         >
@@ -232,7 +233,7 @@ export const TablatureFretboard = memo(function TablatureFretboard({
                 fret === 0
                   ? boardLeft - 6
                   : boardLeft + (fret - first + 0.5) * step;
-              const y = stringY(string);
+              const y = stringY(string, tuning.length);
               const focused = string === selectedString;
               const radius = fret === 0 ? 5.2 : Math.min(7, step * 0.44);
               return (

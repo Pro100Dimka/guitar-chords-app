@@ -12,6 +12,7 @@ export const TAB_TICKS_PER_BEAT = 24;
 export const TAB_DEFAULT_TEMPO = 80;
 export const TAB_MAX_NOTES = 32768;
 export const TAB_MAX_BARS = 1536;
+export const BASS_TUNING = [28, 33, 38, 43] as const;
 export const TAB_TUNING = [40, 45, 50, 55, 59, 64] as const;
 export const TAB_METERS = [
   [2, 2],
@@ -72,7 +73,7 @@ export type TabKey = { fifths: number; mode: "major" | "minor" };
 export type TabRepeat = { startBar: number; endBar: number; passes?: number };
 
 export interface TabNote {
-  /** Zero is the low E string; five is the high e string. */
+  /** Strings run low to high from zero. Guitar ends at 5, bass at 3. */
   string: number;
   fret: number;
   tick: number;
@@ -143,7 +144,7 @@ export interface Tablature {
   keySignature?: TabKey;
   repeats?: TabRepeat[];
   /** Optional identity and mix state for independent score parts. */
-  instrument?: "drums";
+  instrument?: "drums" | "bass";
   trackName?: string;
   muted?: boolean;
   solo?: boolean;
@@ -454,7 +455,7 @@ export function normalizeTablature(
     !Array.isArray(value.notes) ||
     (value.tuning !== undefined &&
       (!Array.isArray(value.tuning) ||
-        value.tuning.length !== 6 ||
+        value.tuning.length !== (value.instrument === "bass" ? 4 : 6) ||
         value.tuning.includes(undefined) ||
         !value.tuning.every((pitch) => integer(pitch, 24, 88)))) ||
     (value.capo !== undefined &&
@@ -529,7 +530,7 @@ export function normalizeTablature(
     for (const note of value.notes) {
       if (
         !record(note) ||
-        !integer(note.string, 0, 5) ||
+        !integer(note.string, 0, value.instrument === "bass" ? 3 : 5) ||
         !integer(note.fret, 0, 24) ||
         !musicalTick(note.tick, 0, end - (value.version === 3 ? 1 / 960 : 1)) ||
         (note.duration !== undefined &&
@@ -715,6 +716,12 @@ export function normalizeTablature(
     ...(key ? { keySignature: key as TabKey } : {}),
     ...(repeats.length ? { repeats } : {}),
     ...(chords.length ? { chords } : {}),
+    ...(value.instrument === "bass"
+      ? {
+          instrument: "bass" as const,
+          ...(!value.tuning ? { tuning: [...BASS_TUNING] } : {})
+        }
+      : {}),
     ...(value.instrument === "drums" ? { instrument: "drums" as const } : {}),
     ...(typeof value.trackName === "string" &&
     value.trackName.trim().length > 0 &&
@@ -816,7 +823,7 @@ export function normalizeTablature(
     for (const entry of value.emptyPositions.slice(0, TAB_MAX_NOTES)) {
       if (
         !record(entry) ||
-        !integer(entry.string, 0, 5) ||
+        !integer(entry.string, 0, value.instrument === "bass" ? 3 : 5) ||
         typeof entry.tick !== "number" ||
         !Number.isFinite(entry.tick) ||
         entry.tick < 0 ||
@@ -1039,7 +1046,11 @@ function formatTablatureText(tab: Tablature, showMeterReturn: boolean): string {
         ? `${bar + 1} · ${numerator}/${denominator}`
         : `${bar + 1}`
     );
-    for (let string = 5; string >= 0; string--) {
+    for (
+      let string = tab.instrument === "bass" ? 3 : 5;
+      string >= 0;
+      string--
+    ) {
       const line = columns
         .map((tick) => {
           const fret = strings[string].get(tick);
@@ -1225,7 +1236,11 @@ function normalizedLegacyText(tab: Tablature): string {
     }
     const columns = [...ticks].sort((a, b) => a - b);
     output.push(`${bar + 1}`);
-    for (let string = 5; string >= 0; string--) {
+    for (
+      let string = tab.instrument === "bass" ? 3 : 5;
+      string >= 0;
+      string--
+    ) {
       const line = columns
         .map((tick) => {
           const fret = notes.get(tick)?.get(string);

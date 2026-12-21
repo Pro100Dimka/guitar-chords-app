@@ -2076,6 +2076,29 @@ function largeBackup(version = 2) {
 }
 
 test.each([1, 2])(
+  "backup version %s rejects escaped lone surrogates before native text conversion",
+  async (version) => {
+    const source = largeBackup(version);
+    source.songs.length = 1;
+    const song = source.songs[0];
+    for (const field of ["title", "content", "band_name", "youtube_music", "youtobe_lesson"] as const) {
+      const original = song[field];
+      for (const broken of ["\ud800", "\udfff"]) {
+        song[field] = original + broken;
+        const text = JSON.stringify(source);
+        const reading = expect(parseLibraryBackupAsync(text)).rejects.toThrow("BackupInvalid");
+        await jest.advanceTimersByTimeAsync(100);
+        await reading;
+        expect(() => parseLibraryBackup(text)).toThrow("BackupInvalid");
+      }
+      song[field] = original;
+    }
+    const escaped = JSON.stringify(source).replace("🎵", "\\ud83c\\udfb5");
+    expect(parseLibraryBackup(escaped)[0].title).toBe(song.title);
+  }
+);
+
+test.each([1, 2])(
   "cooperative backup validation preserves all version %s songs",
   async (version) => {
     const source = largeBackup(version);

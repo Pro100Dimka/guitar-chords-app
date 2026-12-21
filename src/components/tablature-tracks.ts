@@ -1,4 +1,9 @@
-import { TAB_TUNING, type TabNote, type Tablature } from "./tablature";
+import {
+  BASS_TUNING,
+  TAB_TUNING,
+  type TabNote,
+  type Tablature
+} from "./tablature";
 
 export function tablatureTrack(tab: Tablature, index: number): Tablature {
   if (!index || !tab.tracks?.[index - 1]) {
@@ -55,6 +60,17 @@ export function isDrumScoreSlot(score: Tablature, slot: number) {
   return part?.instrument === "drums";
 }
 
+export function isBassScoreSlot(score: Tablature, slot: number) {
+  const part = slot < 6 ? score : score.tracks?.[scorePartIndex(slot) - 1];
+  return part?.instrument === "bass";
+}
+
+// Preserve six channel slots per part when a four-string bass precedes another track.
+const slotTuning = (part: Tablature) =>
+  part.instrument === "bass"
+    ? [...(part.tuning ?? BASS_TUNING), 0, 0]
+    : (part.tuning ?? TAB_TUNING);
+
 const vocal = (part: Tablature) =>
   part.instrument !== "drums" &&
   /^(?:вокал|vocals?|lead vocals?|voice)(?:\s+\d+)?$/i.test(
@@ -78,12 +94,12 @@ export function scorePlaybackTab(
   includeSilent = false
 ): Tablature {
   if (!tab.tracks?.length) return tab;
-  const tuning = [...(tab.tuning ?? TAB_TUNING), 0];
+  const tuning = [...slotTuning(tab), 0];
   const enabled = audibleParts(tab);
   const notes: TabNote[] = includeSilent || enabled[0] ? [...tab.notes] : [];
   tab.tracks.forEach((track, index) => {
     // Preserve physical string slot numbers even when a part is muted.
-    tuning.push(...(track.tuning ?? TAB_TUNING));
+    tuning.push(...slotTuning(track));
     if (!includeSilent && !enabled[index + 1]) return;
     for (const note of track.notes)
       notes.push({ ...note, string: scoreStringSlot(index + 1, note.string) });

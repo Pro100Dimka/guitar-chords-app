@@ -216,7 +216,7 @@ function tablatureMusicXmlMeasures(
   const clef = drums
     ? "<clef><sign>percussion</sign></clef>"
     : asTab
-      ? `<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines>${tuning
+      ? `<clef><sign>TAB</sign><line>${tuning.length - 1}</line></clef><staff-details><staff-lines>${tuning.length}</staff-lines>${tuning
           .map((midi, i) => {
             const { letter, alter, octave } = scorePitch(
               midi - capo,
@@ -225,7 +225,9 @@ function tablatureMusicXmlMeasures(
             return `<staff-tuning line="${i + 1}"><tuning-step>${pitchLetters[letter]}</tuning-step>${alter ? `<tuning-alter>${alter}</tuning-alter>` : ""}<tuning-octave>${octave}</tuning-octave></staff-tuning>`;
           })
           .join("")}${capo ? `<capo>${capo}</capo>` : ""}</staff-details>`
-      : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
+      : tab.instrument === "bass"
+        ? "<clef><sign>F</sign><line>4</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>"
+        : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
   const notesAt = new Map(
     tab.notes.map((note) => [`${note.string}:${note.tick}`, note])
   );
@@ -477,7 +479,7 @@ function tablatureMusicXmlMeasures(
                       ? "<other-technical>P.M.</other-technical>"
                       : "";
                   const position = asTab
-                    ? `<string>${6 - note.string}</string><fret>${note.fret}</fret>`
+                    ? `<string>${tuning.length - note.string}</string><fret>${note.fret}</fret>`
                     : "";
                   const fingers =
                     group.start === note.tick
@@ -498,7 +500,7 @@ function tablatureMusicXmlMeasures(
                     : `<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch>`;
                   const instrument = drum
                     ? `<instrument id="${partId}-I${lane + 1}"/>`
-                    : compatibility
+                    : compatibility || tab.instrument === "bass"
                       ? `<instrument id="${partId}-I1"/>`
                       : "";
                   const notehead = !drum
@@ -565,14 +567,17 @@ export function tablatureMusicXml(
   const parts = Array.from({ length: count }, (_, index) => {
     const id = `P${index + 1}`;
     const part = tablatureTrack(tab, index);
+    const bass = part.instrument === "bass";
     const drums = part.instrument === "drums";
     const name =
       part.trackName ||
       (drums
         ? `Drums ${index + 1}`
-        : count === 1
-          ? "Guitar"
-          : `Guitar ${index + 1}`);
+        : bass
+          ? `Bass ${index + 1}`
+          : count === 1
+            ? "Guitar"
+            : `Guitar ${index + 1}`);
     // MIDI channels are 1-based. Reserve channel 10 for percussion.
     const channel = (index % 15) + 1;
     const instruments = drums
@@ -585,8 +590,8 @@ export function tablatureMusicXml(
           (drum, lane) =>
             `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched><volume>100</volume></midi-instrument>`
         ).join("")
-      : compatibility
-        ? `<score-instrument id="${id}-I1"><instrument-name>Acoustic Guitar</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>26</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
+      : compatibility || bass
+        ? `<score-instrument id="${id}-I1"><instrument-name>${bass ? "Electric Bass" : "Acoustic Guitar"}</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>${bass ? 34 : 26}</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
         : "";
     return {
       id,

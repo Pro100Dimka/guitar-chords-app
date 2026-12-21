@@ -27,6 +27,29 @@ const guitar: Tablature = {
   repeats: [{ startBar: 0, endBar: 1, passes: 3 }]
 };
 
+test("bass strings survive MusicXML independently of embedded metadata", () => {
+  const bass: Tablature = {
+    ...guitar,
+    instrument: "bass",
+    trackName: "Low",
+    tuning: [28, 33, 38, 43],
+    capo: 0,
+    notes: [
+      { string: 0, fret: 0, tick: 0, duration: 24 },
+      { string: 3, fret: 5, tick: 24, duration: 24 }
+    ]
+  };
+  const xml = tablatureMusicXml({ ...guitar, tracks: [bass] }, "Band", true, true).split("<!--FreeTune")[0];
+  expect(xml).toContain("<staff-lines>4</staff-lines>");
+  expect(xml).toContain("<midi-program>34</midi-program>");
+  expect(importMusicXml(xml, "Band.xml").tab.tracks?.[0]).toMatchObject({
+    instrument: "bass",
+    tuning: bass.tuning,
+    notes: bass.notes
+  });
+  expect(normalizeTablature({ ...bass, notes: [{ ...bass.notes[0], string: 4 }] })).toBeUndefined();
+});
+
 test("GP6 output restores the original sweep, long note and explicit rests in FreeTune", () => {
   const original = normalizeTablature({
     ...guitar,
