@@ -755,6 +755,16 @@ def shared_parts(obs, ctx):
             center["frame"],
             center["offset"],
         )
+    from chord_reattack import picking_phrases
+
+    rows, picks, single = picking_phrases(
+        rows, obs, independent=bool(extra or obs.get("displaced"))
+    )
+    if single:
+        onsets = [(t, p, .3 + .55 * info[p][0])
+                  for t, keys, info in rows for p in keys]
+        notes = releases(onsets, obs["frame"], obs["offset"])
+        return [notes, []]
     pulse = float(np.median(np.diff(ctx.ticks)))
     route = separate(rows, pulse)
     if not extra:
@@ -783,9 +793,15 @@ def shared_parts(obs, ctx):
     hands = hand_onsets(rows, route, attack_times, extra)
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)
-    original = hands
+    original = list(hands)
     pairs = [{}, {}]
     hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)
+    if picks:
+        allowed = {(t, p) for t, keys, _ in rows if t in picks for p in keys}
+        hands = list(hands)
+        for role, hand in enumerate(hands):
+            hands[role] = [n for n in hand if n[0] not in picks or n[:2] in allowed]
+            original[role] = [n for n in original[role] if n[0] not in picks or n[:2] in allowed]
     obs["paired_strokes"] = pairs
     if obs.get("check_strings"):
         hands = restore_strings(hands, obs, pulse, STANDARD, extra=extra)
@@ -942,7 +958,7 @@ def arrange(obs, ctx, *, losses=None):
     from spatial_lead import balance_chords
 
     if "sources" in obs:
-        from chord_reattack import complete_brushes, sustained_decay
+        from chord_reattack import complete_brushes, picking_phrases, sustained_decay
 
         hands = []
         for index, source in enumerate(obs["sources"]):
@@ -951,6 +967,7 @@ def arrange(obs, ctx, *, losses=None):
                 from spatial_lead import remove_spill
 
                 rows = remove_spill(rows, source, obs["sources"][1 - index])
+            rows, _, _ = picking_phrases(rows, source)
             onsets = [
                 (t, p, 0.3 + 0.55 * info[p][0])
                 for t, pitches, info in rows
@@ -1055,10 +1072,6 @@ def arrange(obs, ctx, *, losses=None):
         pulse = float(np.median(np.diff(ctx.ticks)))
         parts = parallel_octaves(parts, pulse, foreground)
         parts = octave_reach(parts, pulse, foreground)
-    if "sources" not in obs and os.environ.get("FREETUNE_PICKING") == "1":
-        from chord_reattack import picking_phrases
-
-        parts = picking_phrases(parts, obs["stereo"], foreground)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):

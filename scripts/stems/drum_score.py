@@ -57,8 +57,54 @@ def tom_strokes(audio, bands, clock):
         hz = k*RATE/4096
         lane = len(KIT)+int(np.argmin(abs(np.log2(hz/centers))))
         attacks.append((at, lane, max(.2, strength)))
+    # A kick or a ringing drum can hide a second attack in broadband power.
+    # Look only for pitches learned from repeated clear strikes in this stem.
+    occupied = np.zeros(len(audio)//160+1, bool)
+    for at, _, _ in attacks:
+        i = round(at*100)
+        occupied[max(0, i-5):i+6] = True
+    for strength, i, k in sorted(_masked_toms(audio, keys, profiles), reverse=True):
+        if occupied[i]:
+            continue
+        occupied[max(0, i-5):i+6] = True
+        lane = len(KIT)+int(np.argmin(abs(np.log2(k*RATE/4096/centers))))
+        attacks.append((i*.01, lane, max(.2, strength)))
     # peaks() yields strongest first. Alignment groups chronological attacks.
     return align(sorted(attacks), clock)
+
+
+def _masked_toms(audio, keys, profiles):
+    """Check the rising spectrum above the kick, with 10 ms time resolution."""
+    recurring = [key for key in np.unique(keys) if np.sum(abs(keys-key) <= 2) >= 3]
+    if not recurring:
+        return
+    frames = np.lib.stride_tricks.sliding_window_view(audio, 1280)[::160]
+    window = np.hanning(1280).astype("f")
+    spectra = np.empty((len(frames), 80), dtype="f")
+    for start in range(0, len(frames), 256):
+        block = frames[start:start+256]*window
+        spectra[start:start+len(block)] = abs(np.fft.rfft(block, 4096))[:, :80]
+    for key in recurring:
+        track = spectra[:, key]
+        lo = key-5
+        refs = profiles[abs(keys-key) <= 2, lo:80]
+        refs = refs/np.maximum(np.linalg.norm(refs, axis=1, keepdims=True), 1e-8)
+        for i, strength in peaks(track, 7, .4):
+            if i < 7 or i+4 >= len(track) or track[i+4] < .35*track[i]:
+                continue
+            rise = np.maximum(0, spectra[i]-spectra[i-6])
+            k = key-3+int(np.argmax(rise[key-3:key+4]))
+            if abs(k-key) > 2 or rise[k] < .3*track[i] or rise[k] < .65*rise[lo:].max():
+                continue
+            modes = slice(round(1.35*k), round(1.9*k))
+            # Abrupt starts leak into adjacent bins. Require a membrane
+            # mode in the decay too, after the window has cleared the onset.
+            if (rise[modes].max() < .05*rise[k] or
+                    spectra[i+4, modes].max() < .04*track[i+4]):
+                continue
+            v = rise[lo:]
+            if np.sum(refs @ v > .85*np.linalg.norm(v)) >= 3:
+                yield strength, i+1, k
 
 
 def envelopes(audio):

@@ -21,6 +21,18 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_quiet_tom_under_kick_requires_a_matching_resonance(self):
+        from drum_score import tom_strokes
+        t = np.arange(RATE//4)/RATE
+        audio = np.zeros(6*RATE, dtype="f")
+        tom = (np.sin(2*np.pi*123*t)+.3*np.sin(2*np.pi*197*t))*np.exp(-10*t)
+        kick = np.sin(2*np.pi*55*t)*np.exp(-14*t)
+        for i, signal in enumerate((tom, tom, tom, kick+.3*tom, kick), 1):
+            audio[i*RATE:i*RATE+len(t)] = signal
+        hits = tom_strokes(audio, envelopes(audio), clock())
+        self.assertEqual([(h["lane"], h["tick"]) for h in hits],
+                         [(8, i*960) for i in range(1, 5)])
+
     def test_toms_require_repeated_membrane_modes(self):
         from drum_score import tom_strokes
         t = np.arange(RATE//4)/RATE

@@ -22,21 +22,26 @@ class TestChordReattack(unittest.TestCase):
         t = np.arange(160000) / 16000
         x = np.sin(2 * np.pi * 220 * t)
         base = []
-        other = []
         for i in range(40):
             start = .2 + i * .2
             base.append((start, start + .15, 64, .8))
-            if i % 3 == 0:
-                other.append((start, start + .15, 57, .6))
             x += np.sin(2 * np.pi * 329.63 * t) * ((t >= start) & (t < start + .1))
         audio = np.column_stack([x, x])
-        # A protected second player must never be swallowed by the picking run.
-        self.assertEqual(picking_phrases([base, other], audio, other), [base, other])
-        self.assertEqual(picking_phrases([base, other], audio), [base, other])
-        self.assertEqual(picking_phrases([base, other[:3]], audio), [base, []])
-        chords = [n for i in range(20) for n in
-                  [(i*.2, i*.2+.15, p, .8) for p in (40, 47, 55, 64)]]
-        self.assertEqual(picking_phrases([chords, []], audio), [chords, []])
+        rows = [(u, [57, 64] if i % 3 == 0 else [64],
+                 {57: (.8, 0.), 64: (.8, 0.)}) for i, (u, *_) in enumerate(base)]
+        obs = {"stereo": audio, "frame": np.zeros((1000, 88))}
+        self.assertEqual(picking_phrases(rows, obs, independent=True), (rows, set(), False))
+        selected, picks, single = picking_phrases(rows, obs)
+        self.assertTrue(single)
+        self.assertEqual(len(picks), len(rows))
+        self.assertTrue(all(keys == [64] for _, keys, _ in selected))
+        chords = [(u, [40, 47, 55, 64], {}) for u, *_ in base]
+        self.assertEqual(picking_phrases(chords, obs), (chords, set(), False))
+        for _, _, info in rows:
+            info[57] = (.8, -.7)
+        selected, _, single = picking_phrases(rows, obs)
+        self.assertFalse(single)
+        self.assertEqual(selected[0], rows[0])
 
     def test_ringing_bass_overtone_needs_its_own_attack(self):
         notes = [(t, round(t + 0.2, 2), 57, 0.8) for t in (0.1, 0.3, 0.5, 0.7)]
