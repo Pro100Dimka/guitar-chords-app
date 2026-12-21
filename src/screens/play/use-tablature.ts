@@ -190,7 +190,13 @@ export class TablatureTransport {
   private warming: Promise<void> | undefined;
   private gates = new Map<number, NoteGate>();
   private scoreSession: { id: number; time: number } | undefined;
-  private presentation?: { delayMs: number; floor: number; tick: number };
+  private presentation?: {
+    delayMs: number;
+    floor: number;
+    tick: number;
+    // Tempo changes still travelling through the output buffer.
+    pending: { time: number; performed: number; rate: number }[];
+  };
   private presentationListener?: { remove(): void };
   private queued = new Map<TabNote, { end: number; voice: ScoreVoice }>();
   private queuedUntil = 0;
@@ -357,15 +363,17 @@ export class TablatureTransport {
   private visualTick(time: number) {
     const presentation = this.presentation;
     if (!presentation) return this.scoreTick(this.performedAt(time));
-    return Math.max(
-      presentation.floor,
-      this.scoreTick(this.performedAt(time - presentation.delayMs))
-    );
+    const audible = time - presentation.delayMs;
+    const prior = presentation.pending.find((change) => audible < change.time);
+    const performed = prior
+      ? prior.performed + (audible - prior.time) * prior.rate
+      : this.performedAt(audible);
+    return Math.max(presentation.floor, this.scoreTick(performed));
   }
   getPlaybackMotion = (end: number) => {
     if (this.state.status !== "playing" || this.waitingForSamples) return;
     const boundary = Math.min(end, this.nextScoreBoundary());
-    const until = this.timeAt(boundary) + (this.presentation?.delayMs ?? 0);
+    const until = this.timeAt(boundary, this.presentation);
     return {
       clock: this.clock,
       until,
@@ -413,10 +421,16 @@ export class TablatureTransport {
   private rate() {
     return (this.state.practiceBpm * TAB_TICKS_PER_BEAT) / 60000;
   }
-  private timeAt(tick: number) {
+  private timeAt(tick: number, output?: TablatureTransport["presentation"]) {
+    const performed = this.performanceTick(tick);
+    const prior = output?.pending.find(
+      (change) => performed <= change.performed
+    );
+    const clock = prior ?? this.clock;
     return (
-      this.clock.time +
-      (this.performanceTick(tick) - this.clock.performed) / this.rate()
+      clock.time +
+      (performed - clock.performed) / (prior?.rate ?? this.rate()) +
+      (output?.delayMs ?? 0)
     );
   }
   private performedAt(time: number) {
@@ -551,7 +565,8 @@ export class TablatureTransport {
     this.scoreSession = undefined;
     this.presentationListener?.remove();
     this.presentationListener = undefined;
-    this.presentation = undefined;
+    // A live handoff changes future events, not the audio already buffered.
+    if (position === undefined) this.presentation = undefined;
     this.queuedUntil = 0;
     this.queueRevision++;
     this.late.clear();
@@ -689,13 +704,19 @@ export class TablatureTransport {
           if (
             session !== this.scoreSession?.id ||
             !Number.isFinite(delayMs) ||
-            delayMs <= 0
+            delayMs <= 0 ||
+            delayMs === this.presentation?.delayMs
           )
             return;
           // Only the visual clock trails the mixer. Never move back if the
           // first hardware timestamp arrives after animation has started.
           const floor = this.getPlaybackPosition();
-          this.presentation = { delayMs, floor, tick: roundTabTick(floor) };
+          this.presentation = {
+            delayMs,
+            floor,
+            tick: roundTabTick(floor),
+            pending: this.presentation?.pending ?? []
+          };
           this.clock = { ...this.clock };
           this.listeners.forEach((listener) => listener());
         }
@@ -929,6 +950,7 @@ export class TablatureTransport {
       // changes. Pausing here would lose the remainder of a sustained note.
       const time = now();
       const performed = this.performedAt(time);
+      const rate = this.rate();
       const position = this.scoreTick(performed);
       this.position = position;
       // The repeat search still starts where this pass began. A delayed
@@ -939,6 +961,8 @@ export class TablatureTransport {
         ...this.cancelScoreQueue(position)
       ];
       this.update({ ...patch, tick: roundTabTick(position) }, () => {
+        if (this.presentation && rate !== this.rate())
+          this.presentation.pending.push({ time, performed, rate });
         gates.forEach((gate) =>
           this.scheduleRelease(gate.note, gate.end, gate.voice)
         );
@@ -1887,8 +1911,13 @@ export class TablatureTransport {
     this.position = position;
     const tick = roundTabTick(position);
     const previous = this.getPosition();
-    if (this.presentation)
-      this.presentation.tick = roundTabTick(this.visualTick(now()));
+    if (this.presentation) {
+      const { pending, delayMs } = this.presentation;
+      const time = now();
+      while (pending.length && pending[0].time <= time - delayMs)
+        pending.shift();
+      this.presentation.tick = roundTabTick(this.visualTick(time));
+    }
     if (tick !== this.state.tick || previous !== this.getPosition())
       this.update({ tick });
     const controller = this.controller;

@@ -19,6 +19,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var guitarFades: [ObjectIdentifier: UInt64] = [:]
     // These voices and deadlines belong to the serial audio control queue.
     private var scoreSession = 0.0
+    private var reportedScoreDelay = false
     private var canceledScoreThrough = 0.0
     private var scoreAnchor: (time: DispatchTime, elapsedMs: Double)?
     private var scoreSerial: UInt64 = 0
@@ -197,6 +198,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             self?.control.async { [weak self] in self?.handleInterruption(notification) }
         })
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.control.async { [weak self] in self?.reportedScoreDelay = false }
+        })
     }
     private func handleForeground() {
         guard applicationActive else { return }
@@ -223,10 +227,11 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     deinit { recorder?.finish(interrupted: true) { _ in }; clearMetronomeBeats(); observers.forEach(NotificationCenter.default.removeObserver) }
     @objc override static func requiresMainQueueSetup() -> Bool { true }
     @objc override func constantsToExport() -> [AnyHashable: Any] {
-        ["hasMetronomeVoice": true, "hasMultiTrackScore": true, "hasExtendedScoreQueue": true]
+        ["hasMetronomeVoice": true, "hasMultiTrackScore": true, "hasExtendedScoreQueue": true,
+         "hasScorePresentationTime": true]
     }
     override var methodQueue: DispatchQueue! { control }
-    override func supportedEvents() -> [String]! { ["onPerformanceAudio"] }
+    override func supportedEvents() -> [String]! { ["onPerformanceAudio", "onScorePresentation"] }
     override func startObserving() { observing = true }
     override func stopObserving() { observing = false }
     private func emit(_ state: String, uri: String? = nil) {
@@ -841,6 +846,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard session > canceledScoreThrough else { return }
             if scoreAnchor != nil { cancelScoreNotes(scoreSession, keepAtMs: []) }
             scoreSession = session
+            reportedScoreDelay = false
             scoreAnchor = (received, elapsedMs)
         }
         // A canceled session cannot be reopened by an older bridge call.
@@ -965,7 +971,17 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             stringSessionActive = started
         }
         guard started else { guitarStrings.removeValue(forKey: index); return }
-        if let scheduled, let token { scoreGates[index] = (scoreSession, scheduled.atMs, token, false) }
+        if let scheduled, let token {
+            scoreGates[index] = (scoreSession, scheduled.atMs, token, false)
+            // Read the active route after playback starts, never during sample preparation.
+            if observing && !reportedScoreDelay {
+                let delayMs = AVAudioSession.sharedInstance().outputLatency * 1000
+                if delayMs.isFinite && delayMs > 0 {
+                    reportedScoreDelay = true
+                    sendEvent(withName: "onScorePresentation", body: ["session": scoreSession, "delayMs": delayMs])
+                }
+            }
+        }
         // Alternate on every attack so a repeated pluck can start at once while
         // its predecessor finishes its release. Paused players stay prepared.
         if preparedStrings[key] === primary, audio === primary, let alternate {

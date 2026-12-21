@@ -1171,6 +1171,43 @@ test("native presentation time shifts the playhead without rescheduling the musi
   expect(transport.getPosition()).toBe(paused);
 });
 
+test.each(["mute", "speed", "loop"])("a live %s change keeps the audible cursor continuous while replacing the queue", async change => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  performanceAudio.multiTrackScoreSupported = true;
+  const part = score([0, 24, 48, 72].map(tick => ({ string: 0, fret: 0, tick, duration: 24 })));
+  transport.replaceTab({ ...part, tempo: 120, tracks: [part] });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  const listen = jest.mocked(performanceAudio.listenScoreDelay);
+  const first = listen.mock.lastCall![0];
+  first({ session, delayMs: 100 });
+  await jest.advanceTimersByTimeAsync(550);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(21.6);
+  if (change === "mute") transport.toggleTrackMix(1, "muted");
+  else if (change === "speed") transport.setSpeed(0.5);
+  else transport.setLoop(true);
+  const replacement = schedule.mock.lastCall![0];
+  expect(replacement).not.toBe(session);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(21.6);
+  expect(transport.getPosition()).toBeCloseTo(21.6);
+  const edge = transport.getPlaybackMotion(24)!;
+  expect(edge.until - performance.now()).toBeCloseTo(50);
+  expect(edge.tickAt(edge.until)).toBeCloseTo(24);
+  await jest.advanceTimersByTimeAsync(25);
+  first({ session, delayMs: 250 });
+  listen.mock.lastCall![0]({ session: replacement, delayMs: 100 });
+  expect(transport.getPlaybackPosition()).toBeCloseTo(22.8);
+  if (change === "speed") transport.setSpeed(1.5);
+  await jest.advanceTimersByTimeAsync(75);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(26.4);
+  await jest.advanceTimersByTimeAsync(25);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(change === "speed" ? 27 : 27.6);
+  await jest.advanceTimersByTimeAsync(50);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(change === "speed" ? 30.6 : 30);
+});
+
 test("cursor motion follows the sound clock across a tempo change and stops at the row edge", async () => {
   transport.replaceTab({
     ...emptyTablature(120),

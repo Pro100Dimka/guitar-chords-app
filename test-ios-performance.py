@@ -205,6 +205,7 @@ final class AVAudioSession {
     var deny = false
     var activations = 0
     var bufferRequests: [Double] = []
+    var outputLatency: TimeInterval = 0
     func setPreferredIOBufferDuration(_ seconds: Double) throws {
         bufferRequests.append(seconds)
     }
@@ -245,6 +246,12 @@ final class StringPlayer {
     var stringSessionActive = false
     var instrumentInterrupted = false
     var events: [String] = []
+    var observing = true
+    var presentations: [[String: Double]] = []
+    func sendEvent(withName name: String, body: [String: Double]) {
+        precondition(name == "onScorePresentation" && observing)
+        presentations.append(body)
+    }
     var captureStops = 0
     var drumGroove: AVAudioPlayer?
     var drumGrooveGeneration: UInt64 = 0
@@ -271,6 +278,7 @@ func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     AVAudioSession.instance.deny = false
     AVAudioSession.instance.activations = 0
     AVAudioSession.instance.bufferRequests = []
+    AVAudioSession.instance.outputLatency = 0
     UIApplication.shared.applicationState = .active
     let player = StringPlayer()
     let first = AVAudioPlayer()
@@ -541,6 +549,24 @@ do {
 // 128th notes and simultaneous voices. JS sends no commands in between attacks.
 func score(_ key: String, _ string: Int, _ at: Double, _ end: Double) -> [String: Any] {
     ["key": key, "string": string, "atMs": at, "endMs": end]
+}
+do {
+    let (player, _, _) = fresh()
+    AVAudioSession.instance.outputLatency = 0.125
+    player.playGuitarString("second", index: 2)
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [score("first", 1, 20, 50), score("first", 1, 50, 80)])
+    precondition(player.presentations.isEmpty)
+    player.control.advance(0.09)
+    precondition(player.presentations == [["session": 1, "delayMs": 125]])
+    AVAudioSession.instance.outputLatency = .nan
+    player.scheduleScoreNotes(2, elapsedMs: 0, notes: [score("first", 1, 0, 30), score("first", 1, 30, 60)])
+    precondition(player.presentations.count == 1)
+    AVAudioSession.instance.outputLatency = 0.0625
+    player.control.advance(0.04)
+    precondition(player.presentations.count == 2 && player.presentations.last == ["session": 2, "delayMs": 62.5])
+    player.observing = false
+    player.scheduleScoreNotes(3, elapsedMs: 0, notes: [score("second", 2, 0, 50)])
+    precondition(player.presentations.count == 2)
 }
 do {
     let (player, first, second) = fresh()
