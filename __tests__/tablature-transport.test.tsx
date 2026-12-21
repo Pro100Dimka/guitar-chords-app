@@ -111,6 +111,37 @@ test("track levels follow score slots without shifting attacks or changing notes
   expect(transport.getSnapshot().tab).toBe(original);
 });
 
+test.each([false, true])("song transposition follows pitched tracks only and resets on a normal load (extended %s)", async (extended) => {
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = extended;
+  const part = score([{ tick: 0, string: 0, fret: 0, duration: 24 }]);
+  const tab = {
+    ...part,
+    tracks: [
+      { ...part, instrument: "drums" as const },
+      { ...part, tuning: [24, 33, 38, 43, 47, 52] }
+    ]
+  };
+  const queue = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const attacks = jest.mocked(performanceAudio.guitarString);
+  for (const shift of [-11, 11, undefined]) {
+    queue.mockClear();
+    attacks.mockClear();
+    expect(transport.replaceTab(tab, undefined, shift)).toBe(true);
+    await transport.play();
+    const keys = extended
+      ? queue.mock.calls.flatMap(call => call[2].map(event => event.key))
+      : attacks.mock.calls.map(call => call[0]);
+    expect(keys).toEqual([
+      `440:${40 + (shift ?? 0)}:string0`,
+      "score:drum:kick",
+      `440:${24 + (shift ?? 0)}:string0`
+    ]);
+    expect(transport.getSnapshot().tab.tracks?.[1].tuning?.[0]).toBe(24);
+  }
+});
+
 test("drum hits are prepared and scheduled on their own lanes alongside guitar", async () => {
   performanceAudio.multiTrackScoreSupported = true;
   performanceAudio.scoreSchedulingSupported = true;
@@ -843,6 +874,73 @@ test.each(["play", "record"])(
     }
   }
 );
+
+test.each([0, 24, 36, 54])("a tied ringing part lasts until its own rest from tick %i", async (start) => {
+  performanceAudio.multiTrackScoreSupported = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    rests: [{ tick: 48, duration: 24 }],
+    tracks: [{
+      ...emptyTablature(120),
+      version: 3,
+      notes: [
+        { string: 0, fret: 3, tick: 0, duration: 24, tie: true, techniques: ["letRing"] },
+        { string: 0, fret: 3, tick: 24, duration: 24 }
+      ],
+      rests: [{ tick: 72, duration: 24 }]
+    }]
+  });
+  if (start) transport.setRange({ start, end: 96 });
+  await transport.play();
+  const stop = jest.mocked(performanceAudio.stopGuitarString).mockClear();
+  await jest.advanceTimersByTimeAsync((72 - start) * 500 / 24 - 10);
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
+  expect(stop).not.toHaveBeenCalledWith(7);
+  await jest.advanceTimersByTimeAsync(20);
+  expect(stop).toHaveBeenCalledWith(7);
+});
+
+test.each([[24, 4], [30, 3]])("a fresh attack at tick %i fret %i ends a ringing tie", async (tick, fret) => {
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    notes: [
+      { string: 0, fret: 3, tick: 0, duration: 24, tie: true, techniques: ["letRing"] },
+      { string: 0, fret, tick, duration: 12 }
+    ]
+  });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(700);
+  expect(performanceAudio.guitarString).toHaveBeenCalledTimes(2);
+  jest.mocked(performanceAudio.stopGuitarString).mockClear();
+  await jest.advanceTimersByTimeAsync(200);
+  expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(0);
+});
+
+test.each([false, true])("a new voice and a dead note retain their attacks (native queue %s)", async (native) => {
+  performanceAudio.scoreSchedulingSupported = native;
+  performanceAudio.extendedScoreQueue = native;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    notes: [
+      { string: 0, fret: 3, tick: 0, duration: 12, tie: true },
+      { string: 0, fret: 3, tick: 12, duration: 12, voice: 2, tie: true },
+      { string: 0, fret: 3, tick: 24, duration: 12, voice: 2, accent: "dead" }
+    ]
+  });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(800);
+  const queued = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls
+    .flatMap(([, , events]) => events);
+  if (native) {
+    expect(queued.map(({ atMs, endMs }) => [atMs, endMs])).toEqual([
+      [0, 250], [250, 500], [500, 750]
+    ]);
+    expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  } else expect(performanceAudio.guitarString).toHaveBeenCalledTimes(3);
+});
 
 test("a tied note continues without a second string attack", async () => {
   transport.setTab(
@@ -2020,6 +2118,104 @@ test("drums follow the time signature and exact position of the score being play
   expect(performanceAudio.stopDrumGroove).toHaveBeenCalledTimes(1);
   expect(usePreferences.getState().metronome.meter).toBe("4/4");
 });
+
+test("count-in follows the selected measure after a change from 3/4 to 6/8", async () => {
+  expect(
+    transport.replaceTab({
+      ...emptyTablature(120, 3, 4),
+      version: 3,
+      grid: [
+        { tick: 0, numerator: 3, denominator: 4, beats: [0, 0.5, 1, 1.5] },
+        {
+          tick: 72,
+          numerator: 6,
+          denominator: 8,
+          beats: [1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
+        }
+      ],
+      notes: [{ string: 1, fret: 2, tick: 72, duration: 12 }]
+    })
+  ).toBe(true);
+  transport.seek(72);
+  transport.setPractice({ ...defaultTabPractice(), countInBars: 2 });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(1250);
+  expect(transport.getSnapshot().countIn).toMatchObject({ bar: 1, beat: 6 });
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(6);
+  await jest.advanceTimersByTimeAsync(250);
+  expect(transport.getSnapshot().countIn).toMatchObject({ bar: 2, beat: 1 });
+  expect(performanceAudio.metronomeBeat).toHaveBeenLastCalledWith(
+    2,
+    defaultMetronome.volume
+  );
+  await jest.advanceTimersByTimeAsync(1500);
+  expect(transport.getSnapshot()).toMatchObject({
+    status: "playing",
+    tick: 72
+  });
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(12);
+});
+
+test("drum playback starts at the selected score beat after a full count-in", async () => {
+  performanceAudio.hasMetronomeVoice = true;
+  performanceAudio.drumGrooveLoopSupported = true;
+  usePreferences.setState({
+    metronome: { ...defaultMetronome, sound: "drums" }
+  });
+  transport.replaceTab({
+    ...emptyTablature(120, 6, 8),
+    rests: [{ tick: 0, duration: 72 }]
+  });
+  transport.setPractice({
+    ...defaultTabPractice(),
+    metronome: true,
+    countInBars: 1
+  });
+  transport.seek(36);
+  await transport.play();
+  expect(transport.getSnapshot().status).toBe("countingIn");
+  expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1500);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(2);
+  expect(performanceAudio.startDrumGroove).toHaveBeenLastCalledWith(
+    yamahaGrooveWave("original", 250, false, undefined, "6/8", 6, 3),
+    defaultMetronome.volume * 0.85
+  );
+});
+
+test.each(["play", "record"])(
+  "drums used only for count-in stop when entering %s",
+  async (target) => {
+    performanceAudio.hasMetronomeVoice = true;
+    performanceAudio.drumGrooveLoopSupported = true;
+    usePreferences.setState({
+      metronome: { ...defaultMetronome, sound: "drums" }
+    });
+    transport.replaceTab({
+      ...emptyTablature(120, 4, 4),
+      rests: [{ tick: 0, duration: 96 }]
+    });
+    transport.setPractice({
+      ...defaultTabPractice(),
+      countInBars: 1,
+      metronome: false
+    });
+    if (target === "play") await transport.play();
+    else transport.startRecording();
+    expect(transport.getSnapshot().status).toBe("countingIn");
+    expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(performanceAudio.stopDrumGroove).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(transport.getSnapshot().status).toBe(
+      target === "play" ? "playing" : "recording"
+    );
+    expect(performanceAudio.stopDrumGroove).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(500);
+    expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("cancelled recording count-in retains the exact original document and history", async () => {
   const original = score([{ string: 5, fret: 7, tick: 24, duration: 48 }]);

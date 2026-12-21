@@ -6,12 +6,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 HELPER = Path(__file__).resolve().with_name("ios-build-cache.py")
@@ -260,6 +262,29 @@ class BuildInputCacheTests(unittest.TestCase):
         alias = self.base / "manifest-link.json"
         alias.symlink_to(self.manifest)
         self.assert_rejected_without_touching([existing, target], manifest=alias)
+
+    def test_unreadable_subtree_cannot_publish_or_restore_a_partial_inventory(self):
+        self.write("ios/App.swift")
+        self.save()
+        previous = self.manifest.read_bytes()
+        headers = self.write("ios/Headers/Song.h").parent
+        helper = runpy.run_path(str(HELPER))
+        scandir = os.scandir
+
+        def scan(path):
+            if Path(path) == headers:
+                raise PermissionError("Cannot list Headers")
+            return scandir(path)
+
+        # A hidden new header makes the incomplete inventory look identical
+        # to the cached one. Never reach the timestamp update in this case.
+        with patch("os.scandir", side_effect=scan), patch("os.utime") as utime:
+            for operation in ("save", "restore"):
+                with self.subTest(operation=operation):
+                    with self.assertRaisesRegex(PermissionError, "Cannot list Headers"):
+                        helper[operation](self.workspace, self.manifest)
+                    self.assertEqual(self.manifest.read_bytes(), previous)
+                    utime.assert_not_called()
 
     def test_unscanned_roots_and_cache_directories_are_untouched(self):
         self.write("ios/App.swift")

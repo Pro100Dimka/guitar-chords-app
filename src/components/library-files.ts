@@ -1,7 +1,7 @@
 import { Alert } from "react-native";
 import { t } from "../locales";
 import { performanceAudio } from "./performance-audio";
-import { songFieldLimits } from "@/@interfaces";
+import { fitsSongRow, songFieldLimits } from "@/@interfaces";
 import { transposeSong } from "../screens/song/chords";
 import { sourceArrangement } from "../screens/song/rhythms";
 import {
@@ -19,9 +19,11 @@ import { cooperativeWork } from "./cooperative-work";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
 import {
+  lostArrangementData,
   normalizeSongPreferences,
-  preserveSongPreferenceChanges,
+  preparePreferenceWrite,
   SongPreferences,
+  stableLibraryRevision,
   suspendPreferenceSaving,
   usePreferences,
   writePreferences
@@ -294,10 +296,17 @@ export function importedSong(text: string, name: string) {
       ?.trim() ?? name.replace(/\.[^.]+$/, "");
   if (title.length > songFieldLimits.title) throw new Error("FileTooLarge");
   const capoDirective =
-    /\{capo:[^\S\r\n\u2028\u2029]*(\d+)[^\S\r\n\u2028\u2029]*\}/i;
-  const capo = Math.min(12, Number(text.match(capoDirective)?.[1] ?? 0));
+    /^[^\S\r\n\u2028\u2029]*\{capo:[^\S\r\n\u2028\u2029]*(\d+)[^\S\r\n\u2028\u2029]*\}[^\S\r\n\u2028\u2029]*$/gim;
+  const capos = new Set(
+    [...text.matchAll(capoDirective)].map((match) => Number(match[1]))
+  );
+  const position = capos.size === 1 ? [...capos][0] : undefined;
+  const validCapo = position !== undefined && position <= 12;
+  const capo = validCapo ? position : 0;
   const sourceTuning = text
-    .match(/\{tuning:[^\S\r\n\u2028\u2029]*([^{}\r\n]+)\}/i)?.[1]
+    .match(
+      /^[^\S\r\n\u2028\u2029]*\{tuning:([^{}\r\n\u2028\u2029]+)\}[^\S\r\n\u2028\u2029]*$/im
+    )?.[1]
     ?.trim();
   const tempoDirective =
     /^[ \t]*\{(?:tempo:[ \t]*|meta:[ \t]*tempo[ \t]+)(\d+(?:\.\d+)?)[ \t]*\}[ \t]*$/gim;
@@ -313,15 +322,12 @@ export function importedSong(text: string, name: string) {
     tempos[0] <= 200
       ? Math.round(tempos[0])
       : undefined;
-  const content = (
-    tempo === undefined ? text : text.replace(tempoDirective, "")
-  )
+  let content = tempo === undefined ? text : text.replace(tempoDirective, "");
+  if (validCapo) content = content.replace(capoDirective, "");
+  content = content
     .replace(
-      /^[^\S\r\n\u2028\u2029]*\{(title|t|artist|a|capo|tuning):[^{}\r\n]+\}[^\S\r\n\u2028\u2029]*$/gim,
-      (line, directive: string) =>
-        directive.toLowerCase() === "capo" && !capoDirective.test(line)
-          ? line
-          : ""
+      /^[^\S\r\n\u2028\u2029]*\{(?:title|t|artist|a|tuning):[^{}\r\n]+\}[^\S\r\n\u2028\u2029]*$/gim,
+      ""
     )
     .trim();
   if (!content) throw new Error("FileFormatError");
@@ -359,9 +365,9 @@ interface BackupSong {
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 function backupPreferences(value: unknown): SongPreferences {
+  if (value !== undefined && !record(value)) throw new Error("BackupInvalid");
   const preferences = normalizeSongPreferences(value);
-  if (record(value) && value.tablature !== undefined && !preferences.tablature)
-    throw new Error("BackupInvalid");
+  if (lostArrangementData(value, preferences)) throw new Error("BackupInvalid");
   return preferences;
 }
 function backupData(text: string) {
@@ -426,11 +432,7 @@ function backupSong(
       throw new Error("BackupInvalid");
     strings[key] = value;
   }
-  if (
-    Object.values(strings).reduce((size, value) => size + value.length, 0) >
-    400000
-  )
-    throw new Error("BackupInvalid");
+  if (!fitsSongRow(strings)) throw new Error("BackupInvalid");
   if (!strings.title.trim() || !strings.content.trim())
     throw new Error("BackupInvalid");
   return {
@@ -476,6 +478,7 @@ export async function exportLibrary(signal?: AbortSignal) {
     if (signal?.aborted) throw cancelled();
   };
   checkCanceled();
+  const revision = stableLibraryRevision();
   const songs = await getAllItems<BackupSong & { id: number }>({
     tableName: "songs",
     fields:
@@ -502,8 +505,9 @@ export async function exportLibrary(signal?: AbortSignal) {
     const pause = checkpoint();
     if (pause) await pause;
   }
-  // Capture the export snapshot after yielding. A preference edited during
-  // preparation must not be overwritten with the earlier validation snapshot.
+  // Never pair stale rows with newer settings or assign IDs to deleted songs.
+  if (revision === undefined || revision !== stableLibraryRevision())
+    throw new Error("FileSaveError");
   const state = usePreferences.getState();
   const identities: Record<string, SongPreferences> = {};
   const exported: Record<string, SongPreferences> = {};
@@ -526,7 +530,7 @@ export async function exportLibrary(signal?: AbortSignal) {
     try {
       await new Promise<void>((resolve, reject) =>
         db.transaction(
-          (tx) => writePreferences(tx, { ...state, songs: preferences }),
+          preparePreferenceWrite({ ...state, songs: preferences }),
           reject,
           resolve
         )
@@ -614,9 +618,11 @@ export async function exportLibrary(signal?: AbortSignal) {
 }
 
 export async function restoreLibrary(songs: BackupSong[]) {
+  const identified = new Set(songs.filter((song) => song.preferences.backupId));
   const resumeSaving = suspendPreferenceSaving();
   const addedPreferences: Record<string, SongPreferences> = {};
-  let snapshot: Record<string, SongPreferences> = {};
+  // Matching songs runs asynchronously. Edits during those reads also win.
+  const snapshot = usePreferences.getState().songs;
   let added = 0;
   let committed = false;
   const matched = new Set<number>();
@@ -629,7 +635,6 @@ export async function restoreLibrary(songs: BackupSong[]) {
             const song = songs[index];
             if (!song) {
               const state = usePreferences.getState();
-              snapshot = state.songs;
               writePreferences(tx, {
                 ...state,
                 songs: { ...state.songs, ...addedPreferences }
@@ -647,18 +652,56 @@ export async function restoreLibrary(songs: BackupSong[]) {
                   (_, i) => existing.rows.item(i).id as number
                 ).filter((id) => !matched.has(id));
                 const current = usePreferences.getState().songs;
-                const match =
-                  candidates.find(
-                    (id) =>
-                      song.preferences.backupId &&
-                      current[id]?.backupId === song.preferences.backupId
-                  ) ??
-                  candidates.find(
-                    (id) => !song.preferences.backupId || !current[id]?.backupId
-                  );
+                identified.delete(song);
+                const backupId = song.preferences.backupId;
+                let match: number | undefined;
+                if (backupId) {
+                  match =
+                    candidates.find(
+                      (id) => current[id]?.backupId === backupId
+                    ) ?? candidates.find((id) => !current[id]?.backupId);
+                } else if (candidates.length) {
+                  // Reserve one matching row per later identified arrangement.
+                  const reserved = new Map<string, number>();
+                  let unmatched = 0;
+                  for (const entry of identified) {
+                    const id = entry.preferences.backupId;
+                    if (
+                      id &&
+                      entry.title === title &&
+                      entry.content === content &&
+                      entry.band_name === band_name &&
+                      entry.youtube_music === youtube_music &&
+                      entry.youtobe_lesson === youtobe_lesson
+                    ) {
+                      reserved.set(id, (reserved.get(id) ?? 0) + 1);
+                      unmatched++;
+                    }
+                  }
+                  const available = candidates.filter((id) => {
+                    const identity = current[id]?.backupId;
+                    if (!identity) return true;
+                    const count = reserved.get(identity);
+                    if (!count) return true;
+                    reserved.set(identity, count - 1);
+                    unmatched--;
+                    return false;
+                  });
+                  // Only untagged rows can accept a new identity.
+                  match = available.find((id) => {
+                    if (current[id]?.backupId || !unmatched) return true;
+                    unmatched--;
+                    return false;
+                  });
+                }
                 if (match !== undefined) {
                   matched.add(match);
-                  addedPreferences[match] = song.preferences;
+                  // Legacy backups contain settings but no arrangement identity.
+                  addedPreferences[match] = {
+                    ...song.preferences,
+                    backupId:
+                      song.preferences.backupId ?? current[match]?.backupId
+                  };
                   insertNext(index + 1);
                   return;
                 }
@@ -723,11 +766,7 @@ export async function restoreLibrary(songs: BackupSong[]) {
         // Keep a concurrent deletion in the store. The resumed save removes
         // the chunks just written by this transaction.
         if (!current && snapshot[id]) continue;
-        const merged = preserveSongPreferenceChanges(
-          persisted,
-          snapshot[id],
-          current
-        );
+        const merged = resumeSaving.merge(Number(id), persisted);
         songs[id] = merged;
         // The database contains these normalized values. Only edits that arrived
         // during the transaction need a separate write on the next flush.
@@ -795,8 +834,19 @@ export function finishPendingRecordingDeletions(): Promise<void> {
           }
           await new Promise<void>((resolve, reject) =>
             db.transaction(
-              (tx) =>
-                tx.executeSql("DELETE FROM settings WHERE key = ?", [item.key]),
+              (tx) => {
+                // A deletion can replace an aborted journal with identical
+                // names after the read. Recheck the song in the same write.
+                if (songs.length)
+                  tx.executeSql(
+                    "DELETE FROM settings WHERE key = ? AND EXISTS (SELECT 1 FROM songs WHERE id = ?)",
+                    [item.key, songId]
+                  );
+                else
+                  tx.executeSql("DELETE FROM settings WHERE key = ?", [
+                    item.key
+                  ]);
+              },
               reject,
               resolve
             )
@@ -830,21 +880,18 @@ export function requestSongDeletion(
     try {
       if (takes.some((take) => take.processing))
         throw new Error("RecordingBusy");
+      // WebSQL runs the transaction body asynchronously, outside this catch.
+      const names = takes.map((take) => recordingFileName(take.path, songId));
       performanceAudio.stopPlayback();
       const resumeSaving = suspendPreferenceSaving();
       try {
         await new Promise<void>((resolve, reject) =>
           db.transaction(
             (tx) => {
-              if (takes.length)
+              if (names.length)
                 tx.executeSql(
                   "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                  [
-                    `recording-delete:${songId}`,
-                    JSON.stringify(
-                      takes.map((take) => recordingFileName(take.path, songId))
-                    )
-                  ]
+                  [`recording-delete:${songId}`, JSON.stringify(names)]
                 );
               tx.executeSql(
                 "DELETE FROM songs WHERE id = ?",

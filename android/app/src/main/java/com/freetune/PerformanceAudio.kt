@@ -158,8 +158,10 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                         }
                         if (state == "error" && lastTake == file.absolutePath) lastTake = null
                     }
-                    processing.remove(file.absolutePath)
-                    if (began) emit(state, file.absolutePath)
+                    // A pause can publish "processing" before the microphone starts.
+                    // Close that event even if start failed and the file was removed.
+                    val wasProcessing = processing.remove(file.absolutePath)
+                    if (began || wasProcessing) emit(state, file.absolutePath)
                 }
             }
         } catch (error: Exception) {

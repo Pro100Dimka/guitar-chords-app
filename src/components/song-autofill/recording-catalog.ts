@@ -298,14 +298,14 @@ function artistKeys(value: string) {
   }
   return [...keys].filter((key) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key));
 }
-function sameArtist(a: string, b: string) {
+export function sameArtist(a: string, b: string) {
   return (
     normalize(a) === normalize(b) ||
     (cyrillic.test(a) !== cyrillic.test(b) &&
       artistKeys(a).some((key) => artistKeys(b).includes(key)))
   );
 }
-function sameTitle(a: string, b: string) {
+export function sameTitle(a: string, b: string) {
   return (
     edition(a) === edition(b) ||
     (cyrillic.test(a + b) && liveKey(a) === liveKey(b))
@@ -407,7 +407,9 @@ export async function findLiveMuzRecording(
         if (!sameTitle(t.title, title)) {
           const expected =
             liveKey(t.artist) + "-" + liveKey(mono ? base : title);
-          if (!search) return;
+          // The direct page can lose the same letters as the search results.
+          // On that page require both an exact URL slug and verified duration.
+          if (!search && (song.duration === undefined || id !== slug)) return;
           // The catalog sometimes drops Latin letters in display titles.
           // Reject extra words in the display title even if the URL matches.
           const display = normalize(t.title).replace(/ /g, "");

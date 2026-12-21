@@ -149,3 +149,17 @@ export const songFieldLimits = {
   youtube_music: 4000,
   youtobe_lesson: 4000
 };
+
+// Version 1 allows longer individual fields, but the whole row must fit.
+export function fitsSongRow(
+  song: Partial<Record<keyof typeof songFieldLimits, string | null>>
+) {
+  return (
+    (song.title?.length ?? 0) +
+      (song.content?.length ?? 0) +
+      (song.band_name?.length ?? 0) +
+      (song.youtube_music?.length ?? 0) +
+      (song.youtobe_lesson?.length ?? 0) <=
+    400000
+  );
+}

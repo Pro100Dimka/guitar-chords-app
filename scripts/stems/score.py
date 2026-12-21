@@ -49,9 +49,11 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
                     peaks = np.flatnonzero(abs(channel) > .04*abs(channel).max())
                     if len(peaks):
                         origin = min(origin, float(peaks[0])/RATE)
-    final = clock(features, duration, origin, attacks)
+    # normalizeTablature accepts measured scores up to 300 quarter notes/min.
+    max_bpm = 300 if mobile else None
+    final = clock(features, duration, origin, attacks, max_bpm=max_bpm)
     if mobile and not final:
-        initial = clock(features, duration, first)
+        initial = clock(features, duration, first, max_bpm=max_bpm)
     grid = final or initial
     for x, frames, track in zip(guitars, heads, tracks):
         notes = review_phrases(x, frames, track["notes"], grid)

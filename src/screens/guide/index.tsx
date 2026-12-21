@@ -13,6 +13,8 @@ import { TextInput } from "../../components/fields/themed-text-input";
 import { RouteProp, useNavigation, useRoute } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { songRecognitionAvailable } from "../../components/song-autofill/recognition";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import LinearGradient from "react-native-linear-gradient";
 import Text from "../../components/styled-text";
@@ -119,12 +121,20 @@ const allArticles: {
   { id: "noMic", section: "help", icon: "microphone-off" },
   { id: "noSound", section: "help", icon: "volume-off" }
 ];
-const articles = allArticles.filter((article) =>
-  article.id === "localImport"
-    ? Platform.OS === "ios"
-    : Platform.OS === "android" ||
-      !["recognize", "noLyrics"].includes(article.id)
-);
+const availableArticles = () =>
+  allArticles.filter(({ id }) => {
+    if (id === "recognize") return songRecognitionAvailable();
+    if (id === "localImport") return Platform.OS === "ios";
+    if (id === "noLyrics") return Platform.OS === "android";
+    return true;
+  });
+
+function guideSteps(t: TFunction, id: string) {
+  const steps = t(`GuideArticles.${id}.steps`, { returnObjects: true });
+  if (!Array.isArray(steps)) return [];
+  if (id !== "localImport") return steps;
+  return [`${t("library")} → + → ${t("LocalChordsTitle")}`, ...steps.slice(1)];
+}
 const normalize = (value: string) =>
   value
     .toLocaleLowerCase()
@@ -136,6 +146,7 @@ const normalize = (value: string) =>
 
 export default function Guide() {
   const { t } = useTranslation();
+  const articles = availableArticles();
   const navigation = useNavigation<NavigationProp>();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -147,11 +158,11 @@ export default function Guide() {
     return (id: string) => {
       const cached = byArticle.get(id);
       if (cached !== undefined) return cached;
-      const steps = t(`GuideArticles.${id}.steps`, { returnObjects: true });
+      const steps = guideSteps(t, id);
       const text = normalize(
         ["title", "summary", "tip", "keywords"]
           .map((field) => t(`GuideArticles.${id}.${field}`))
-          .concat(Array.isArray(steps) ? steps : [])
+          .concat(steps)
           .join(" ")
       );
       byArticle.set(id, text);
@@ -165,6 +176,7 @@ export default function Guide() {
     return words.every((word) => text.includes(word));
   });
   const open = (id: string) => {
+    if (!navigation.isFocused()) return;
     Keyboard.dismiss();
     navigation.navigate("GuideArticle", { id });
   };
@@ -388,6 +400,7 @@ export function GuideArticle() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [zoom, setZoom] = useState(false);
+  const articles = availableArticles();
   const article = articles.find((item) => item.id === params?.id);
   if (!article)
     return (
@@ -395,14 +408,18 @@ export function GuideArticle() {
         <Text style={styles.title}>{t("GuideNoResults")}</Text>
         <Action
           label={t("Back")}
-          onPress={() => navigation.popTo("Tabs", { screen: "guide" })}
+          onPress={() => {
+            if (!navigation.isFocused()) return;
+            navigation.popTo("Tabs", { screen: "guide" });
+          }}
         />
       </View>
     );
   const key = `GuideArticles.${article.id}`;
-  const steps = t(`${key}.steps`, { returnObjects: true });
+  const steps = guideSteps(t, article.id);
   const picture =
-    article.picture && !(Platform.OS === "ios" && article.picture === "add")
+    article.picture &&
+    !(Platform.OS === "ios" && ["add", "recognize"].includes(article.picture))
       ? pictures[article.picture]
       : undefined;
   const imageSize = picture ? Image.resolveAssetSource(picture) : undefined;
@@ -412,6 +429,7 @@ export function GuideArticle() {
     : 440;
   const opensPlay = article.id === "virtualGuitar";
   const openSection = () => {
+    if (!navigation.isFocused()) return;
     const target = {
       tuner: "tuner",
       library: "library",
@@ -444,7 +462,7 @@ export function GuideArticle() {
       </Text>
       <Text style={styles.intro}>{t(`${key}.summary`)}</Text>
       <View style={styles.steps}>
-        {(Array.isArray(steps) ? steps : []).map((text, step) => (
+        {steps.map((text, step) => (
           <View key={step} style={styles.step}>
             <View style={styles.number}>
               <Text style={styles.numberText}>{step + 1}</Text>
@@ -493,6 +511,7 @@ export function GuideArticle() {
         glass
         label={t("GuideTitle")}
         onPress={() => {
+          if (!navigation.isFocused()) return;
           if (navigation.canGoBack()) navigation.goBack();
           else navigation.popTo("Tabs", { screen: "guide" });
         }}
@@ -510,7 +529,10 @@ export function GuideArticle() {
             key={item.id}
             accessibilityRole="button"
             style={styles.related}
-            onPress={() => navigation.replace("GuideArticle", { id: item.id })}
+            onPress={() => {
+              if (!navigation.isFocused()) return;
+              navigation.replace("GuideArticle", { id: item.id });
+            }}
           >
             <Text style={styles.relatedText}>
               {t(`GuideArticles.${item.id}.title`)}

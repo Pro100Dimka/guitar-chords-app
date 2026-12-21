@@ -1,12 +1,29 @@
 """Quota and job tests with no Modal account or GPU."""
+import asyncio
 import gzip
+from queue import Empty
 import base64
 import hashlib
 import unittest
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from gateway import create_api, PER_INSTALL, TOTAL, PART
+
+
+def score_queue(data):
+    parts = {"receipt": data}
+
+    async def iterate(*, partition):
+        if partition in parts:
+            yield parts[partition]
+
+    queue = Mock()
+    queue.iterate.aio = iterate
+    queue.get.aio = AsyncMock(side_effect=lambda partition, block: parts.pop(partition, None))
+    queue.put.aio = AsyncMock(side_effect=OSError("queue write failed"))
+    return queue
 
 
 class GatewayTest(unittest.TestCase):
@@ -28,6 +45,7 @@ class GatewayTest(unittest.TestCase):
         backend.put.aio = AsyncMock(side_effect=put)
         backend.get.aio = AsyncMock(side_effect=self.store.get)
         backend.pop.aio = AsyncMock(side_effect=self.store.pop)
+        self.backend = backend
         self.worker = Mock()
         self.call = Mock(object_id="test")
         self.worker.spawn.aio = AsyncMock(return_value=self.call)
@@ -42,6 +60,59 @@ class GatewayTest(unittest.TestCase):
         return self.client.post("/v1", headers={"X-Install": f"{device:032x}"},
                                 files={"audio": ("audio", audio)})
 
+    @patch("gateway.recording", new_callable=AsyncMock)
+    def test_failed_job_registration_releases_partial_state(self, lookup):
+        lookup.return_value = ({"duration": 319}, b"ID3" + bytes(4096))
+        self.store["testing_without_daily_limits"] = True
+        put = self.backend.put.aio.side_effect
+        for failure in ("job", "busy", "ack"):
+            with self.subTest(failure=failure):
+                def fail_write(key, value):
+                    field = key[0] if isinstance(key, tuple) else key
+                    if field == failure:
+                        raise OSError("write failed")
+                    put(key, value)
+                    if failure == "ack" and key == "busy":
+                        raise OSError("write response lost")
+
+                self.backend.put.aio.side_effect = fail_write
+                self.call.cancel.aio.reset_mock()
+                with self.assertRaises(OSError):
+                    self.client.post("/v1/catalog", headers={"X-Install": "a"*32},
+                                     json={"artist": "Lumen", "title": "Гореть", "duration": 319})
+                self.call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+                self.assertEqual(self.store, {"testing_without_daily_limits": True})
+
+    @patch("gateway.recording", new_callable=AsyncMock)
+    def test_cancelled_registration_releases_worker_and_partial_state(self, lookup):
+        lookup.return_value = ({"duration": 319}, b"ID3" + bytes(4096))
+        self.store["testing_without_daily_limits"] = True
+        put = self.backend.put.aio.side_effect
+
+        async def submit(stage):
+            async with AsyncClient(transport=ASGITransport(app=self.client.app),
+                                   base_url="http://test") as client:
+                if stage == "catalog":
+                    return await client.post("/v1/catalog", headers={"X-Install": "a"*32},
+                                             json={"artist": "Artist", "title": "Track", "duration": 319})
+                return await client.post("/v1", headers={"X-Install": "a"*32},
+                                         files={"audio": ("audio", b"ID3" + bytes(4096))})
+
+        for stage in ("catalog", "job", "busy"):
+            with self.subTest(stage=stage):
+                async def cancel_after_write(key, value):
+                    put(key, value)
+                    if (key[0] if isinstance(key, tuple) else key) == stage:
+                        asyncio.current_task().cancel()
+                        await asyncio.sleep(0)
+
+                self.backend.put.aio.side_effect = cancel_after_write
+                self.call.cancel.aio.reset_mock()
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(submit(stage))
+                self.call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+                self.assertEqual(self.store, {"testing_without_daily_limits": True})
+
     def test_sleeping_phone_does_not_block_or_cancel_next_job(self):
         auth = {"X-Job": self.submit().json()["job"]}
         with patch.object(self.call.get, "aio", AsyncMock(return_value="receipt")):
@@ -54,7 +125,8 @@ class GatewayTest(unittest.TestCase):
     @patch("gateway.recording", new_callable=AsyncMock)
     def test_catalog_cache_and_quotas(self, lookup):
         source = {"name": "LiveMuz", "credit": "Artist", "url": "https://livemuz.com/song/test/"}
-        lookup.return_value = ({"duration": 319, "contentSource": source}, b"ID3" + bytes(4096))
+        lyrics = {"source": "LRCLIB", "lines": [{"start": 1, "text": "First line"}, {"start": 7, "text": "Next"}]}
+        lookup.return_value = ({"duration": 319, "contentSource": source, "catalogLyrics": lyrics}, b"ID3" + bytes(4096))
         song = {"artist": "Lumen", "title": "Гореть", "duration": 319}
         def search(device, **changes):
             return self.client.post("/v1/catalog", headers={"X-Install": f"{device:032x}"},
@@ -68,13 +140,13 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(search(2).status_code, 503)
         self.call.get.aio.side_effect = [TimeoutError(), "receipt", TimeoutError()]
         auth = {"X-Job": ticket.json()["job"]}
-        with patch("gateway.modal.Queue.from_name") as queue:
-            queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(
-                b'{"duration":319,"stemScore":{"notes":[{}]}}'))
-            queue.return_value.put.aio = AsyncMock()
+        scores = score_queue(gzip.compress(b'{"duration":319,"stemScore":{"notes":[{}]}}'))
+        with patch("gateway.modal.Queue.from_name", return_value=scores):
             self.assertEqual(self.client.get("/v1", headers=auth).status_code, 202)
             first = self.client.get("/v1", headers=auth)
             self.assertEqual(first.json()["contentSource"], source)
+            self.assertEqual(first.json()["lyricsSource"], "LRCLIB")
+            self.assertEqual([w["start"] for w in first.json()["lyricWords"]], [1, 2, 7])
             self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
         other = search(2, album="Studio", duration=319.2)
         self.assertEqual(other.headers["X-Score-Cache"], "audio-hit")
@@ -212,6 +284,62 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(start.json()["job"], tickets[h["X-Upload"]])
             self.worker.spawn.aio.assert_awaited_once_with(audio, ANY)
 
+    def test_cancel_during_long_poll(self):
+        with self.client as client, patch("gateway.modal.Queue.from_name") as queue:
+            for progress in ("1", "0"):
+                with self.subTest(progress=progress):
+                    auth = {"X-Job": self.submit().json()["job"]}
+                    deleted = []
+
+                    async def wait(**kwargs):
+                        response = await asyncio.to_thread(client.delete, "/v1", headers=auth)
+                        deleted.append(response.status_code)
+                        if progress == "0":
+                            raise TimeoutError()
+                        return 70
+
+                    queue.return_value.get.aio = wait
+                    self.call.get.aio = wait
+                    poll = client.get("/v1", headers={**auth, "X-Wait": "20", "X-Progress": progress})
+                    self.assertEqual(deleted, [204])
+                    self.assertEqual(poll.status_code, 404)
+                    self.assertNotIn("X-Progress", poll.headers)
+
+    def test_ready_score_without_final_progress(self):
+        auth = {"X-Job": self.submit().json()["job"]}
+        self.call.get.aio = AsyncMock(return_value="receipt")
+        progress = Mock()
+        progress.get.aio = AsyncMock(side_effect=Empty())
+        scores = score_queue(gzip.compress(b'{"tempo":67}'))
+        with patch("gateway.modal.Queue.from_name", side_effect=[progress, scores]):
+            poll = self.client.get("/v1", headers={**auth, "X-Wait": "20", "X-Progress": "1"})
+            self.assertEqual(poll.status_code, 200)
+            self.assertEqual(poll.json(), {"tempo": 67})
+            progress.get.aio.assert_awaited_once()
+
+    def test_score_survives_replay_when_queue_writes_are_unavailable(self):
+        self.call.get.aio = AsyncMock(return_value="receipt")
+        auth = {"X-Job": self.submit().json()["job"]}
+        scores = score_queue(gzip.compress(b'{"tempo":67}'))
+        with patch("gateway.modal.Queue.from_name", return_value=scores):
+            for _ in range(2):
+                self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo": 67})
+            scores.get.aio.assert_not_awaited()
+            scores.put.aio.assert_not_awaited()
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            scores.get.aio.assert_awaited_once_with(partition="receipt", block=False)
+            self.assertEqual(self.client.get("/v1", headers=auth).status_code, 404)
+            self.worker.spawn.aio.assert_awaited_once()
+
+    def test_missing_receipt_does_not_consume_another_score(self):
+        self.call.get.aio = AsyncMock(return_value="expired")
+        auth = {"X-Job": self.submit().json()["job"]}
+        scores = score_queue(gzip.compress(b'{"tempo":67}'))
+        with patch("gateway.modal.Queue.from_name", return_value=scores):
+            self.assertEqual(self.client.get("/v1", headers=auth).status_code, 410)
+            self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
+            scores.get.aio.assert_awaited_once_with(partition="expired", block=False)
+
     def test_result_is_private_and_retrievable_until_ack(self):
         self.call.get.aio.side_effect = [TimeoutError(), "receipt"]
         auth = {"X-Job": self.submit().json()["job"]}
@@ -223,11 +351,28 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.client.get("/v1", headers={"X-Job":"0"*64}).status_code, 404)
         self.assertEqual(self.client.get("/v1", headers={**auth,"X-Wait":"20"}).status_code, 202)
         self.call.get.aio.assert_awaited_once_with(timeout=20)
-        with patch("gateway.modal.Queue.from_name") as queue:
-            queue.return_value.get.aio = AsyncMock(return_value=gzip.compress(b'{"tempo":67}'))
-            queue.return_value.put.aio = AsyncMock()
+        scores = score_queue(gzip.compress(b'{"tempo":67}'))
+        with patch("gateway.modal.Queue.from_name", return_value=scores):
             self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
+            for encoding, expected in [("gzip;q=0", None), ("br, GZIP;q=0.5", "gzip"),
+                                       ("gzip; q=0.000", None), ("notgzip", None),
+                                       ("identity", None), ("gzip", "gzip")]:
+                with self.subTest(encoding=encoding):
+                    result = self.client.get("/v1", headers={**auth, "Accept-Encoding": encoding})
+                    self.assertEqual(result.headers.get("content-encoding"), expected)
+                    self.assertEqual(result.json(), {"tempo": 67})
             self.assertEqual(self.client.get("/v1", headers=auth).json(), {"tempo":67})
             self.assertEqual(self.client.delete("/v1", headers=auth).status_code, 204)
             self.call.cancel.aio.assert_not_awaited()
         self.assertEqual(self.client.get("/v1", headers=auth).status_code, 404)
+
+
+class CatalogTimingTest(unittest.TestCase):
+    def test_plain_text_uses_vocal_grid_when_available(self):
+        from catalog import lyric_words
+        lines = {"lines": [{"text": "First"}, {"text": "Second"}]}
+        vocal = {"trackName": "Вокал", "beatUnit": 4, "grid": [{"beats": [2, 3, 4]}],
+                 "notes": [{"tick": 0}, {"tick": 24}]}
+        result = lyric_words(lines, {"duration": 5, "stemScore": {"tracks": [vocal]}})
+        self.assertEqual([word["start"] for word in result], [2, 3])
+        self.assertTrue(all(w["timingEstimated"] and w["lineStart"] for w in result))

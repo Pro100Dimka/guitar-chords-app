@@ -9,6 +9,21 @@ import {
 } from "../src/components/song-autofill/lyrics";
 import { readGuitarPro } from "../src/components/song-autofill/guitar-pro";
 import * as chordTools from "../src/screens/song/chords";
+import { TAB_MAX_BARS } from "../src/components/tablature";
+
+test("a tab beyond the bar limit keeps the original text and independent rhythm metadata", () => {
+  const instructions = "Tempo: 96\nStrumming: six";
+  const chart = (notes: number) =>
+    instructions + "\nE|" + "0".repeat(notes) + "\nB|-\nG|-\nD|-\nA|-\nE|-";
+  const limit = TAB_MAX_BARS * 8;
+  expect(sourceSong(chart(limit)).tablature?.notes).toHaveLength(limit);
+  const text = chart(limit + 1);
+  const imported = sourceSong(text);
+  expect(imported.tablature).toBeUndefined();
+  expect(imported.content).toBe(text);
+  expect(imported.tempo).toBe(96);
+  expect(imported.rhythm?.strumPreset).toBe("six");
+});
 
 test("cancelled Guitar Pro imports never start the binary parser", async () => {
   const { importer }: typeof import("@coderline/alphatab") =

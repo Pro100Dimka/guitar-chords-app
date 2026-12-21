@@ -7,9 +7,10 @@ import hashlib
 import json
 import multiprocessing
 import os
-import resource
 import time
 from pathlib import Path
+
+from process_memory import peak_rss_mib
 
 os.environ.setdefault("RAYON_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -56,7 +57,7 @@ def analyze(item):
         core.freetune_chords_free(handle)
     elapsed = time.perf_counter() - elapsed
     cpu = time.process_time() - cpu
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    peak = peak_rss_mib()
     secs = len(pcm) / 32000
     raw = json.loads(native)
     if abs(raw["duration"] - secs) > 0.0005:

@@ -2,8 +2,8 @@
 https://github.com/facebookresearch/DeFormer at REV and its official checkpoint.
 """
 import hashlib
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -14,7 +14,7 @@ RATE = 44100
 WINDOW = 4*RATE
 
 
-def load():
+def load(*, compact=False):
     import torch
     sys.path.insert(0, str(CACHE/('DeFormer-'+REV)))
     import deformer
@@ -28,7 +28,27 @@ def load():
         torch.cuda.set_per_process_memory_fraction(.60)
     model = deformer.load_model(path, device)
     ids = [model.cfg.sources.index(name) for name in ('ac_guitar', 'e_guitar')]
-    # Retain all sources during joint attention. Decode only the two guitar slots.
+    if compact:
+        # Experimental approximation. Keep the core band context in attention,
+        # preserving original rotary positions. Only guitars reach the decoder.
+        core = ('drums', 'bass', 'vocals', 'piano', 'ac_guitar', 'e_guitar')
+        keep = [model.cfg.sources.index(name) for name in core]
+        ids = [keep.index(i) for i in ids]
+        body = model.bottleneck
+        count = body.n_slots
+        with torch.no_grad():
+            for param in (body.expand.weight, body.expand.bias):
+                rows = param.unflatten(0, (count, body.width))[keep]
+                param.set_(rows.flatten(0, 1))
+            body.expand.out_features = len(keep) * body.width
+            for param in (body.embed, body.affine_scale, body.affine_shift):
+                param.set_(param[keep])
+            for layer in body.blocks:
+                for attention in (layer.time_attn, layer.freq_attn):
+                    positions = attention.ids.unflatten(0, (count, -1))
+                    attention.ids = positions[keep].flatten(0, 1)
+            body.n_slots = len(keep)
+    # Decode only the two guitar slots.
     model.bottleneck.register_forward_hook(lambda module, args, output: output[:, ids])
     model.n_slots = len(ids)
     head = model.upsamplers[-1]
@@ -63,7 +83,7 @@ def load():
     return predict
 
 
-def split(x, predict):
+def split(x, predict, *, active=None):
     """Decode both waveforms directly. Blend only adjacent window overlaps."""
     n = len(x)
     if not n:
@@ -78,7 +98,11 @@ def split(x, predict):
     output = np.zeros((2, len(x), 2), dtype=np.float32)
     end = 0
     for start in starts:
-        a, e = predict(x[start:start+WINDOW])
+        block = x[start:start+WINDOW]
+        if active is None or active(start, start+WINDOW):
+            a, e = predict(block)
+        else:
+            a, e = np.zeros_like(block), block
         overlap = end-start
         if overlap:
             fade = np.sin(np.linspace(0, np.pi/2, overlap, dtype='f'))[:, None]**2

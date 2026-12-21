@@ -11,6 +11,7 @@ import android.system.Os
 import android.system.OsConstants
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.chaquo.python.PyException
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -93,6 +94,7 @@ class OfflineChordAnalysisModule(private val context: ReactApplicationContext) :
                     failure == null -> null
                     failure.message in ERROR_CODES -> failure.message
                     failure is SecurityException || failure is java.io.FileNotFoundException -> "FileUnavailable"
+                    failure is PyException -> "AudioAnalysisFailed"
                     else -> "AudioDecodeFailed"
                 }
                 if (code != null) {

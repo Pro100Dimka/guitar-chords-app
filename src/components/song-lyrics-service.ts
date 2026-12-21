@@ -46,6 +46,7 @@ export async function transcribeSelectedSong(
     fileName
   );
   duration = await duration;
+  if (signal.aborted) throw new Error("Cancelled");
   if (!leadingClip || duration < 30) return full.words;
   const windows: { start: number; from: number; to: number }[] = [];
   if (full.words.filter((word) => word.start < 15).length < 7)
@@ -101,8 +102,9 @@ export async function transcribeSelectedSong(
         })
       );
     }
+    const settled = (await pending!)[offset];
+    if (signal.aborted) throw new Error("Cancelled");
     try {
-      const settled = (await pending!)[offset];
       if (settled.status === "rejected") throw settled.reason;
       const retry = settled.value;
       if (!retry.reliable) continue;
@@ -153,7 +155,6 @@ export async function transcribeSelectedSong(
         )
       );
     } catch (error) {
-      if (signal.aborted) throw new Error("Cancelled");
       if (error instanceof Error && error.message === "LyricsQuota")
         quotaReached = true;
     }
@@ -190,6 +191,7 @@ export async function transcribeTimingClip(
     undefined,
     20000
   );
+  if (signal.aborted) throw new Error("Cancelled");
   if (!result.reliable) return [];
   return absoluteClipWords(result.words, start, duration);
 }

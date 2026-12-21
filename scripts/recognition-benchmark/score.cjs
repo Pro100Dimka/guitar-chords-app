@@ -40,6 +40,8 @@ if (baselineRevision) {
   };
 }
 require.extensions[".tsx"] = require.extensions[".ts"];
+// Match the release runtime and keep development logs out of the JSON stream.
+Object.assign(globalThis, { __DEV__: false });
 globalThis.fetch = async () => {
   throw Error("Network disabled in recognition benchmark");
 };
@@ -113,6 +115,7 @@ loader._load = function (id, parent, ...args) {
   if (id === "react-native")
     return {
       Alert: { alert() {} },
+      AppState: { currentState: "active" },
       Platform: { OS: "ios" },
       NativeModules: native
     };

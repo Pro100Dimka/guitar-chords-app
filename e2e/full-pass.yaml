@@ -50,7 +50,8 @@ name: FreeTune full application journey
     id: sheet-close
 - tapOn:
     id: play-tempo-wheel
-- tapOn: "Tempo, BPM"
+# The field selects its value on focus. A second tap moves the cursor into it.
+- assertVisible: "Tempo, BPM"
 - eraseText: 3
 - inputText: "104"
 - tapOn:
@@ -64,21 +65,24 @@ name: FreeTune full application journey
 - extendedWaitUntil:
     visible: "Tab actions"
     timeout: 15000
-- tapOn: "Show fret keypad"
+- tapOn: "Empty cell, string 1, bar 1, beat 1"
 - tapOn: "Fret: ${AUDIT_FRET}"
 - assertVisible: "String 1, fret ${AUDIT_FRET}, bar 1, beat 1.*"
 - tapOn: "Undo"
 - assertNotVisible: "String 1, fret ${AUDIT_FRET}, bar 1, beat 1.*"
 - tapOn: "Redo"
 - assertVisible: "String 1, fret ${AUDIT_FRET}, bar 1, beat 1.*"
-- tapOn: "Hide fret keypad"
+- tapOn: "Hide entry panel"
 - tapOn: "Tab actions"
 - tapOn: "Save"
 - tapOn:
     id: tab-library-title
 - inputText: "${AUDIT_TAB}"
-- hideKeyboard
-- tapOn: "Save"
+- assertVisible: "${AUDIT_TAB}"
+- tapOn:
+    text: "Save"
+    below:
+      id: tab-library-title
 - extendedWaitUntil:
     visible: "Tab actions"
     timeout: 15000
@@ -89,6 +93,7 @@ name: FreeTune full application journey
     timeout: 15000
 - tapOn: "Practice settings"
 - tapOn: "Close practice settings"
+- assertNotVisible: "Close practice settings"
 - tapOn: "Close practice"
 - extendedWaitUntil:
     visible:
@@ -195,21 +200,38 @@ name: FreeTune full application journey
     timeout: 15000
 - assertNotVisible:
     id: song-card-2
-# Recognition entry and native picker cancellation. Do not hammer external services.
+# Recognition starts listening immediately. Exercise denial without calling Shazam.
+- launchApp:
+    permissions:
+      microphone: deny
+- extendedWaitUntil:
+    visible:
+      id: tab-library
+    timeout: 30000
+- tapOn:
+    id: tab-library
 - tapOn: "Create Song"
-- tapOn: "Recognize with microphone"
-- assertVisible: "Discover your song"
+- tapOn: "^Recognize$"
+- runFlow:
+    when:
+      visible:
+        id: ".*permissioncontroller:id/permission_deny(_and_dont_ask_again)?_button"
+    commands:
+      - tapOn:
+          id: ".*permissioncontroller:id/permission_deny(_and_dont_ask_again)?_button"
+- assertVisible: "Microphone access denied."
+- assertVisible: "Tap to start"
 - tapOn: "Back"
+# Local analysis opens the native picker without upload consent.
 - tapOn: "Create Song"
-- tapOn: "Recognize phone audio"
-- assertVisible: "Listen to phone audio"
-- tapOn: "Back"
-- tapOn: "Create Song"
-- tapOn: "Recognize audio file"
+- tapOn: "Recognize chords"
+- tapOn: "Recognize on this device"
 - runFlow:
     when:
       platform: Android
     commands:
+      - assertVisible:
+          id: ".*documentsui:id/drawer_layout"
       - pressKey: back
 - runFlow:
     when:
@@ -217,9 +239,11 @@ name: FreeTune full application journey
     commands:
       - tapOn: "Cancel"
 - extendedWaitUntil:
-    visible: "Opening your song"
+    visible: "Recognize on this device"
     timeout: 15000
-- tapOn: "Back"
+- tapOn:
+    id: sheet-close
+- assertVisible: "Create Song"
 # Settings and guide: navigate through local content and file dialogs.
 - tapOn:
     id: tab-settings
@@ -228,15 +252,25 @@ name: FreeTune full application journey
 - assertVisible: "Open a backup"
 - tapOn:
     id: sheet-close
-- tapOn: "Sound credits"
-- assertVisible: "FreeTune acoustic recordings"
-- tapOn:
-    id: sheet-close
+- scrollUntilVisible:
+    element: "Guitar feel"
+    direction: UP
+- assertVisible: "Guitar feel"
+- assertVisible: ".*String tension.*"
+- assertVisible: ".*String sensitivity.*"
+- scrollUntilVisible:
+    element: "Privacy policy"
+    direction: DOWN
 - tapOn: "Privacy policy"
 - tapOn:
     id: sheet-close
+- scrollUntilVisible:
+    element: "Language.*"
+    direction: UP
 - tapOn: "Language.*"
-- assertVisible: "English.*"
+- tapOn: "Search for a language"
+- inputText: "English"
+- assertVisible: "English, English"
 - tapOn:
     id: sheet-close
 - tapOn:
@@ -252,15 +286,21 @@ name: FreeTune full application journey
     id: song-card-1
 - tapOn:
     id: song-card-1
-- tapOn: "Open tablature in Play"
-- extendedWaitUntil:
-    visible:
-      id: tab-play
-    timeout: 15000
-- tapOn: "Tablature"
+- assertVisible: "${AUDIT_TAB}"
+- assertVisible: "String 1, fret ${AUDIT_FRET}, bar 1, beat 1.*"
+- tapOn:
+    text: "Adjust"
+    below:
+      id: song-menu
+- tapOn: "Accompaniment"
+- scrollUntilVisible:
+    element: "Edit tabs"
+    direction: DOWN
+- tapOn: "Edit tabs"
 - extendedWaitUntil:
     visible: "Tab actions"
     timeout: 15000
+- assertVisible: "${AUDIT_TAB}"
 - assertVisible: "String 1, fret ${AUDIT_FRET}, bar 1, beat 1.*"
 - tapOn:
     id: tab-editor-close

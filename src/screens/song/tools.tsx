@@ -971,18 +971,23 @@ function SongTablature({
   const previewOffset = useRef({ bar: -1, x: 0 });
   const { replaceTab, setPlaybackTempo, play } = transport;
   const score = value.tablature;
-  const loaded = useRef<typeof score>(undefined);
+  const loaded = useRef<{
+    score: NonNullable<typeof score>;
+    transpose: number;
+  } | null>(null);
   const previewStatus = useRef(transport.status);
   previewStatus.current = transport.status;
   useEffect(() => {
-    const previous = loaded.current;
+    const previous = loaded.current?.score;
     if (!score) {
-      loaded.current = undefined;
+      loaded.current = null;
       return;
     }
     const next = songPlaybackTab(score, value.tempo);
     const sameMusic =
-      previous && sameTablature(previous, { ...next, tempo: previous.tempo });
+      previous &&
+      loaded.current?.transpose === value.transpose &&
+      sameTablature(previous, { ...next, tempo: previous.tempo });
     if (sameMusic) {
       if (previous.tempo === next.tempo) return;
       const resume = ["preparing", "countingIn"].includes(
@@ -990,9 +995,9 @@ function SongTablature({
       );
       setPlaybackTempo(next.tempo);
       if (resume) void play();
-    } else if (!replaceTab(next)) return;
-    loaded.current = next;
-  }, [score, value.tempo, replaceTab, setPlaybackTempo, play]);
+    } else if (!replaceTab(next, undefined, value.transpose)) return;
+    loaded.current = { score: next, transpose: value.transpose };
+  }, [score, value.tempo, value.transpose, replaceTab, setPlaybackTempo, play]);
   const tab = useMemo(
     () => songPlaybackTab(transport.tab, value.tempo),
     [transport.tab, value.tempo]
@@ -1208,6 +1213,7 @@ export function SongPlayback({
   const loaded = useRef<{
     score: NonNullable<typeof score>;
     start: number;
+    transpose: number;
   } | null>(null);
   const transport = useTablature(!!score, () => {}, false);
   useSongMix(transport, value);
@@ -1258,16 +1264,17 @@ export function SongPlayback({
       const sameMusic =
         previous &&
         previous.start === start &&
+        previous.transpose === value.transpose &&
         sameTablature(previous.score, { ...next, tempo: previous.score.tempo });
       if (sameMusic) {
         if (previous.score.tempo === next.tempo) return;
-        loaded.current = { score: next, start };
+        loaded.current = { ...previous, score: next };
         setPlaybackTempo(next.tempo);
         if (status === "preparing" || status === "countingIn") void play();
         return;
       }
-      if (!replaceTab(next)) return;
-      loaded.current = { score: next, start };
+      if (!replaceTab(next, undefined, value.transpose)) return;
+      loaded.current = { score: next, start, transpose: value.transpose };
       started.current = false;
       seek(start);
       void play();
@@ -1275,6 +1282,7 @@ export function SongPlayback({
   }, [
     score,
     value.tempo,
+    value.transpose,
     replaceTab,
     seek,
     play,
@@ -1480,8 +1488,17 @@ function TransitionPractice({
         : undefined,
     [timing, source]
   );
-  if (!sequence.length)
-    return <Text style={styles.description}>{t("NoSongChords")}</Text>;
+  const missingChords = !sequence.length ? t("NoSongChords") : undefined;
+  useEffect(() => {
+    if (autoplay && missingChords) {
+      onStopped?.();
+      Alert.alert(missingChords);
+    }
+  }, [autoplay, missingChords, onStopped]);
+  if (missingChords)
+    return autoplay ? null : (
+      <Text style={styles.description}>{missingChords}</Text>
+    );
   const player = (
     <RhythmPlayer
       pattern={value.strum}
@@ -1830,7 +1847,7 @@ function RhythmPlayer({
     const beatCounts=${JSON.stringify(rhythmCounts)};
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
-    function stop(){playToken++;playing=false;wantsPlay=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
+    function stop(){playToken++;playing=false;wantsPlay=false;button.disabled=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
     window.stopPlayer=()=>{
       stop();
       if(!${nativePreview}&&context&&context.state!=='closed')
@@ -1919,8 +1936,8 @@ function RhythmPlayer({
         step=0;bar=Math.min(initialBar,chords.length-1);slot=0;patternSlot=0;previousPattern=null;scheduled=[];lastChord=-1;lastPosition=-1;start=context.currentTime+.015;next=start;playing=true;
         if(timedPlayback){timedChord=bar;beatOffset=timedPlayback.starts[bar]??0;timedSlot=timedPlayback.slots.findIndex(event=>event.time>=beatOffset);if(timedSlot<0)timedSlot=timedPlayback.slots.length;}
         button.textContent=${compact ? JSON.stringify("❚❚") : "labels.stop"};button.setAttribute('aria-label',labels.stop);tick();window.ReactNativeWebView?.postMessage('started');
-      }catch(e){audioError(e);}
-      finally{if(token===playToken||!playing)button.disabled=false;}
+      }catch(e){if(token===playToken)audioError(e);}
+      finally{if(token===playToken)button.disabled=false;}
     }
     window.invalidateInstrument=()=>{
       const resume=playing||wantsPlay;stop();wantsPlay=resume;loading=true;
@@ -1941,7 +1958,9 @@ function RhythmPlayer({
       prepareAudio();preparing=engine.loadBank(data.bank);
       preparing.then(()=>{
         if(token!==instrumentToken)return;loading=false;
-        if(data.previewKeys.length)prepareFingerings(data,token).catch(audioError);
+        if(data.previewKeys.length)prepareFingerings(data,token).catch(error=>{
+          if(token===instrumentToken)audioError(error);
+        });
         if(wantsPlay)play();
       }).catch(error=>{if(token!==instrumentToken)return;loading=false;audioError(error);});
     };
@@ -1962,7 +1981,8 @@ function RhythmPlayer({
         window.ReactNativeWebView?.postMessage('stopped');
       });
     };
-    prepareAudio();window.ReactNativeWebView?.postMessage('ready');
+    try{prepareAudio();window.ReactNativeWebView?.postMessage('ready');}
+    catch(error){audioError(error);}
     document.addEventListener('visibilitychange',()=>{if(document.hidden){window.stopPlayer();window.ReactNativeWebView?.postMessage('stopped');}});
     window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});});
   </script></body></html>`,
@@ -2003,20 +2023,31 @@ function RhythmPlayer({
   const unavailable = [
     ...new Set(progression.filter((_, index) => !frequencies[index]?.length))
   ];
-  if (preparationError)
-    return <Text style={styles.description}>{t("RhythmAudioError")}</Text>;
-  if (unavailable.length)
-    return autoplay ? null : (
-      <Text style={styles.description}>
-        {t("NoFingering")}: {unavailable.join(", ")}
-      </Text>
-    );
+  const failure = preparationError
+    ? t("RhythmAudioError")
+    : unavailable.length
+      ? `${t("NoFingering")} ${unavailable.join(", ")}`
+      : undefined;
+  useEffect(() => {
+    // A hidden player cannot show an inline error or send a later stop event.
+    if (!failure || (autoplay && !autoStart)) return;
+    stopPlayback.current?.();
+    if (autoplay) Alert.alert(failure);
+  }, [autoplay, autoStart, failure]);
+  if (failure) {
+    if (autoplay && (autoStart || unavailable.length)) return null;
+    return <Text style={styles.description}>{failure}</Text>;
+  }
+  const playerFailed = () => setPreparationError(true);
   return (
     <View style={autoplay ? styles.hiddenPreview : undefined}>
       {active && (
         <WebView
           ref={web}
           onLoadStart={() => setReady(false)}
+          onError={playerFailed}
+          onRenderProcessGone={playerFailed}
+          onContentProcessDidTerminate={playerFailed}
           originWhitelist={["about:blank"]}
           source={source}
           style={
@@ -2049,8 +2080,7 @@ function RhythmPlayer({
                   );
                 if (message.type === "audioError") {
                   console.warn("Rhythm audio failed", message.message);
-                  setPreparationError(true);
-                  onStopped?.();
+                  playerFailed();
                 }
                 if (
                   message.type === "fingering" &&

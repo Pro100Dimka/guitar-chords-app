@@ -9,6 +9,8 @@ jest.mock("react-native-safe-area-context", () => ({
 }));
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
+import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import glyphs from "react-native-vector-icons/glyphmaps/MaterialCommunityIcons.json";
 import {
   Alert,
   AppState,
@@ -72,6 +74,21 @@ jest.mock("@react-navigation/native", () => ({
     require("react").useEffect(callback, [callback])
 }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+test.each(["auto", "mic", "result"])(
+  "recognition start icon exists for %s",
+  async (mode) => {
+    mockMode = mode;
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    const start = screen!.root.findByProps({
+      accessibilityLabel: "AddSongStart"
+    });
+    const icon = start.findByType(MaterialCommunityIcons);
+    expect(glyphs).toHaveProperty(icon.props.name);
+  }
+);
+
 test("recognition content clears landscape cutouts and the home indicator", async () => {
   jest
     .spyOn(require("react-native-safe-area-context"), "useSafeAreaInsets")

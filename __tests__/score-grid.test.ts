@@ -1,4 +1,5 @@
 import {
+  isTablaturePreview,
   normalizeTablature,
   tablatureLength,
   tablatureText
@@ -19,6 +20,7 @@ import {
 } from "../src/screens/play/tablature-editor";
 import { indexStaffRows } from "../src/screens/play/tablature-rows";
 import { tablatureMusicXml } from "../src/components/tablature-score";
+import { importMusicXml } from "../src/components/tablature-musicxml-import";
 import { localSongFragment } from "../src/components/local-song-fragment";
 
 const source = {
@@ -53,6 +55,63 @@ test("preserves a pickup, fractional tempo, long leading silence and changing me
     expect(musicalTick(tab, performedTick(tab, t))).toBeCloseTo(t, 8);
   }
 });
+test("portable XML and library preview agree when appended bars resume the base meter", () => {
+  const tab = normalizeTablature({
+    ...source,
+    barCount: 5,
+    notes: [{ tick: 180, duration: 24, string: 0, fret: 3, voice: 1 }],
+    tracks: [
+      {
+        ...source,
+        notes: [{ tick: 96, duration: 12, string: 1, fret: 2, voice: 1 }]
+      }
+    ]
+  })!;
+  const xml = tablatureMusicXml(tab, "Mixed", true).split("<!--FreeTune")[0];
+  const restored = importMusicXml(xml, "mixed.xml").tab;
+  expect(restored.tracks?.[0].notes).toEqual(tab.tracks?.[0].notes);
+  expect(restored.notes).toEqual(tab.notes);
+  expect(
+    restored.grid?.map((b) => [b.tick, b.numerator, b.denominator])
+  ).toEqual([
+    [0, 3, 4],
+    [24, 3, 4],
+    [96, 7, 8],
+    [180, 3, 4],
+    [252, 3, 4]
+  ]);
+  const preview = tablatureText(tab);
+  expect(preview.match(/^\d+.*$/gm)).toEqual([
+    "1 · 3/4",
+    "2",
+    "3 · 7/8",
+    "4 · 3/4",
+    "5"
+  ]);
+  const old = preview.replace("4 · 3/4", "4");
+  expect(isTablaturePreview(old, tab)).toBe(true);
+  const compact = old
+    .split("\n")
+    .filter((line) => !line.includes("|"))
+    .join("\n");
+  expect(isTablaturePreview(compact, tab)).toBe(true);
+  expect(isTablaturePreview(old + "\nMy lyrics", tab)).toBe(false);
+  expect(isTablaturePreview(preview.replace("4 · 3/4", "4 · 5/4"), tab)).toBe(
+    false
+  );
+});
+
+test("an unchanged meter is not printed again beyond the measured grid", () => {
+  const preview = tablatureText(
+    normalizeTablature({
+      ...source,
+      grid: source.grid.slice(0, 2),
+      barCount: 3
+    })!
+  );
+  expect(preview.match(/^\d+.*$/gm)).toEqual(["1 · 3/4", "2", "3"]);
+});
+
 test("rejects backwards, missing, non-finite and inconsistent beat anchors", () => {
   for (const beats of [
     [2, 2],
@@ -103,6 +162,104 @@ test("editor, virtualized staff and notation export use the same real measures",
   expect(restored.rests).toEqual(tab.rests);
   expect(audioTime(restored, 180)).toBeCloseTo(6.67);
 });
+test.each([
+  [0, 4, 4, 96],
+  [1, 4, 4, 96],
+  [1, 7, 8, 84]
+])(
+  "insert before an incomplete last bar at index %i in %i/%i",
+  (index, numerator, denominator, width) => {
+    const tick = index * 96;
+    const tab = normalizeTablature({
+      version: 3,
+      tempo: 120,
+      beatsPerBar: 4,
+      grid: [
+        ...Array.from({ length: index }, () => ({
+          numerator: 4,
+          denominator: 4,
+          beats: [0, 0.5, 1, 1.5, 2]
+        })),
+        { numerator, denominator, beats: [2, 2.4, 3], incomplete: true }
+      ],
+      notes: [{ tick, duration: 12, string: 0, fret: 3 }],
+      chords: [{ tick, name: "G" }],
+      rests: [{ tick: tick + 12, duration: 12 }]
+    })!;
+    const inserted = insertTabBar(tab, index).tab!;
+    expect(inserted).toBeDefined();
+    expect(barStart(inserted, index + 1)).toBe(tick + width);
+    expect(inserted.notes[0].tick).toBe(tick + width);
+    expect(inserted.chords?.[0].tick).toBe(tick + width);
+    expect(inserted.rests?.[0].tick).toBe(tick + width + 12);
+    expect(inserted.grid?.at(-1)?.incomplete).toBe(true);
+    const reopened = normalizeTablature(JSON.parse(JSON.stringify(inserted)))!;
+    expect(reopened).toEqual(inserted);
+    const restored = deleteTabBar(reopened, index).tab!;
+    expect(restored.notes).toEqual(tab.notes);
+    expect(restored.chords).toEqual(tab.chords);
+    expect(restored.rests).toEqual(tab.rests);
+    expect(insertTabBar(tab, index, copyTabBar(tab, index)).error).toBe(
+      "TabClipboardMeter"
+    );
+    if (index && width === 96)
+      expect(insertTabBar(tab, index, copyTabBar(tab, 0)).tab).toEqual(
+        inserted
+      );
+  }
+);
+
+test("duplicate retains the meter and pulse even when the next bar is equally long", () => {
+  const tab = normalizeTablature({
+    ...source,
+    grid: [
+      source.grid[1],
+      {
+        numerator: 6,
+        denominator: 8,
+        beats: [4.71, 5, 5.25, 5.5, 5.75, 6, 6.25]
+      }
+    ]
+  })!;
+  const duplicate = insertTabBar(
+    tab,
+    1,
+    copyTabBar(tab, 0),
+    undefined,
+    "duplicate"
+  ).tab!;
+  expect(duplicate.grid?.map((b) => b.denominator)).toEqual([4, 4, 8]);
+  expect(audioTime(duplicate, 96)).toBeCloseTo(4.71 + (3.73 - 3.2));
+  expect(insertTabBar(tab, 1).tab?.grid?.map((b) => b.denominator)).toEqual([
+    4, 8, 8
+  ]);
+});
+
+test("a fragment rebases percussion attacks without a measured release", () => {
+  const tab = normalizeTablature({
+    ...source,
+    tracks: [
+      {
+        ...source,
+        instrument: "drums",
+        notes: [
+          { string: 0, fret: 0, tick: 48, duration: 12, attackSeconds: 3.72 }
+        ]
+      }
+    ]
+  })!;
+  const fragment = localSongFragment(
+    { artist: "", title: "", segments: [], duration: 6.67, tablature: tab },
+    { start: 3.42, end: 5.11 }
+  ).tablature!;
+  const hit = fragment.tracks![0].notes[0];
+  expect(hit.attackSeconds).toBeCloseTo(3.72 - 3.42);
+  expect(hit.soundingSeconds).toBeUndefined();
+  expect(normalizeTablature(JSON.parse(JSON.stringify(fragment)))).toEqual(
+    fragment
+  );
+});
+
 test("cutting inside an opening beat preserves absolute alignment for every track", () => {
   const part = {
     ...source,

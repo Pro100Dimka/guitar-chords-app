@@ -32,6 +32,8 @@ module.exports = {
       /[/\\]\.local-signing(?:[/\\]|$)/,
       /[/\\]node_modules[/\\]\.cache(?:[/\\]|$)/,
       /[/\\]android[/\\]\.gradle(?:[/\\]|$)/,
+      // On Windows, watched subdirectories prevent Chaquopy from moving packages.
+      /[/\\]android[/\\]app[/\\]build(?:[/\\]|$)/,
       /[/\\][^/\\]+\.avd(?:[/\\]|$)/,
       /[/\\]android[/\\]song-fingerprint[/\\]target(?:[/\\]|$)/
     ],

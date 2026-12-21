@@ -3,6 +3,8 @@ import type { Element } from "domhandler";
 import { songFieldLimits } from "../@interfaces";
 import { drumPosition, TAB_DRUMS } from "./tablature-drums";
 import {
+  continuesTie,
+  isTabRightFinger,
   normalizeTablature,
   roundTabTick,
   TAB_DEFAULT_TEMPO,
@@ -12,6 +14,7 @@ import {
   TAB_TUNING,
   type Tablature,
   type TabNote,
+  type TabTechnique,
   type TabRest
 } from "./tablature";
 import { readGrid } from "./score-grid";
@@ -241,8 +244,10 @@ function readPart(
             };
           break;
         }
+        case "sound":
         case "direction":
         case "harmony": {
+          const sound = name(node) === "sound" ? node : child(node, "sound");
           const direction = child(node, "direction-type");
           const marking = child(direction, "metronome");
           const unit: Record<string, number> = {
@@ -253,17 +258,25 @@ function readPart(
             "16th": 0.25
           };
           const tempo =
-            Number(child(node, "sound")?.attribs.tempo) ||
+            Number(sound?.attribs.tempo) ||
             number(child(marking, "per-minute")) *
               (unit[text(child(marking, "beat-unit"))] ?? 1) *
               (child(marking, "beat-unit-dot") ? 1.5 : 1);
-          const at = roundTabTick(
-            tick +
-              cursor +
-              ((number(child(node, "offset")) || 0) * TAB_TICKS_PER_BEAT) /
-                divisions
-          );
-          if (tempo >= 30 && tempo <= 300) tempos.set(Math.max(0, at), tempo);
+          const offset = child(node, "offset");
+          const position = (value?: Element) =>
+            roundTabTick(
+              tick +
+                cursor +
+                ((number(value) || 0) * TAB_TICKS_PER_BEAT) / divisions
+            );
+          if (tempo >= 30 && tempo <= 300) {
+            // A sound's own offset overrides the direction's visual offset.
+            const playback =
+              child(sound, "offset") ??
+              (offset?.attribs.sound === "yes" ? offset : undefined);
+            tempos.set(Math.max(0, position(playback)), tempo);
+          }
+          const at = position(offset);
           const symbol =
             name(node) === "harmony"
               ? harmonyName(node)
@@ -393,6 +406,12 @@ function readPart(
     ].map((tie) => tie.attribs.type);
     const voice = number(child(element, "voice"));
     const finger = number(child(tech, "fingering"));
+    const pluck = text(child(tech, "pluck"));
+    const marks = children(tech, "other-technical").map(text);
+    const techniques: TabTechnique[] = [];
+    if (marks.includes("P.M.")) techniques.push("palmMute");
+    if (ties.includes("let-ring") || marks.includes("let ring"))
+      techniques.push("letRing");
     const accidental = text(
       child(element, "accidental")
     ) as TabNote["accidental"];
@@ -422,8 +441,9 @@ function readPart(
         ...(ties.includes("start") ? { tie: true } : {}),
         ...(inRange(voice, 1, 4) ? { voice } : {}),
         ...(inRange(finger, 1, 4) ? { leftFinger: finger } : {}),
+        ...(isTabRightFinger(pluck) ? { rightFinger: pluck } : {}),
         ...(child(notations, "fermata") ? { fermata: true } : {}),
-        ...(ties.includes("let-ring") ? { techniques: ["letRing"] } : {}),
+        ...(techniques.length ? { techniques } : {}),
         ...(["sharp", "flat", "natural", "double-sharp", "flat-flat"].includes(
           accidental ?? ""
         )
@@ -454,9 +474,13 @@ function assignPositions(
   notes: VoiceNote[],
   tuning: number[]
 ): (TabNote & TabRest)[] {
+  // Reserve explicit positions first, then let ties keep their strings
+  // before assigning new attacks at the same tick.
   notes.sort(
     (a, b) =>
-      a.note.tick - b.note.tick || Number(!!b.position) - Number(!!a.position)
+      a.note.tick - b.note.tick ||
+      Number(!!b.position) - Number(!!a.position) ||
+      Number(b.tiedFrom) - Number(a.tiedFrom)
   );
   const result: (TabNote & TabRest)[] = [];
   const last: ((TabNote & TabRest) | undefined)[] = Array(6);
@@ -489,7 +513,7 @@ function assignPositions(
       } else group.push(entry);
       if (group.length > 6) return invalid();
     }
-    const choices = group.map(({ position, note: { tick }, midi, tiedFrom }) =>
+    const choices = group.map(({ position, note, midi, tiedFrom }) =>
       position
         ? [position]
         : tuning
@@ -498,15 +522,15 @@ function assignPositions(
               const previous = last[string];
               return inRange(fret, 0, 24) &&
                 (!previous ||
-                  roundTabTick(previous.tick + previous.duration) <= tick)
+                  roundTabTick(previous.tick + previous.duration) <= note.tick)
                 ? [
                     {
                       string,
                       fret,
                       preferred: !!(
                         tiedFrom &&
-                        previous?.tie &&
-                        previous.fret === fret
+                        previous &&
+                        continuesTie(previous, { ...note, string, fret })
                       )
                     }
                   ]
@@ -649,7 +673,7 @@ export function importMusicXml(xml: string, fileName: string) {
         [tick === 0 ? 0 : roundTabTick(tick + lead), tempo] as const
     )
     .sort((a, b) => a[0] - b[0]);
-  const tempo = markings[0]?.[1] ?? TAB_DEFAULT_TEMPO;
+  const tempo = markings[0]?.[0] === 0 ? markings[0][1] : TAB_DEFAULT_TEMPO;
   const timed =
     measures.some(
       ({ numerator, denominator, length }) =>
@@ -657,7 +681,7 @@ export function importMusicXml(xml: string, fileName: string) {
         denominator !== beatUnit ||
         length !== (numerator * 96) / denominator
     ) ||
-    markings.length > 1 ||
+    markings.some(([, bpm]) => bpm !== tempo) ||
     tempo < 40 ||
     tempo > 200;
   let seconds = 0,

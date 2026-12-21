@@ -14,7 +14,7 @@ import modal
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import Response, JSONResponse
 from starlette.requests import ClientDisconnect
-from catalog import identity, recording
+from catalog import identity, recording, lyric_words
 
 MAX_BYTES = 128 * 1024 * 1024
 TOTAL = 15
@@ -103,8 +103,11 @@ def create_api(worker, store, engine="test"):
         headers = {"Cache-Control": "no-store"}
         if cache_status:
             headers["X-Score-Cache"] = cache_status
-        if "gzip" in request.headers.get("accept-encoding", ""):
-            headers["Content-Encoding"] = "gzip"
+        for item in request.headers.get("accept-encoding", "").split(","):
+            match = re.fullmatch(r"gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?", item.strip(), re.I)
+            if match and float(match.group(1) or "1") > 0:
+                headers["Content-Encoding"] = "gzip"
+                break
         else:
             data = gzip.decompress(data)
         return Response(data, media_type="application/json", headers=headers)
@@ -150,6 +153,17 @@ def create_api(worker, store, engine="test"):
         if not score.get("stemScore") or abs(score["duration"] - meta["duration"]) > 2:
             raise HTTPException(422)
         score["contentSource"] = meta["contentSource"]
+        # A matching audio digest can be cached under another edition's title.
+        score.pop("lyricWords", None)
+        score.pop("lyricsSource", None)
+        if meta.get("catalogLyrics"):
+            try:
+                words = lyric_words(meta["catalogLyrics"], score)
+                if words:
+                    score["lyricWords"] = words
+                    score["lyricsSource"] = meta["catalogLyrics"]["source"]
+            except (ValueError, TypeError, IndexError, KeyError, ArithmeticError):
+                pass  # A malformed optional reference must never discard the tabs.
         data = gzip.compress(json.dumps(score, separators=(",", ":")).encode(), compresslevel=1)
         if len(data) < 1_000_000:
             try:
@@ -220,6 +234,7 @@ def create_api(worker, store, engine="test"):
     @api.api_route("/v1", methods=["POST", "GET", "DELETE"])
     async def analyze(request: Request):
         # Wait outside the lock so cancellation and other clients remain responsive.
+        pending = None
         token = request.headers.get("x-job", "")
         if (request.method == "GET" and request.headers.get("x-wait") == "20"
                 and re.fullmatch("[a-f0-9]{64}", token)):
@@ -231,21 +246,27 @@ def create_api(worker, store, engine="test"):
                         amount = await progress.get.aio(
                             partition=hashlib.sha256(token.encode()).hexdigest(), timeout=20)
                         if isinstance(amount, int) and 0 < amount < 100:
-                            return Response(status_code=202, headers={
+                            pending = Response(status_code=202, headers={
                                 "X-Progress": str(amount), "Cache-Control": "no-store"})
-                        if amount == 100:
+                        elif amount == 100:
                             await modal.FunctionCall.from_id(entry[0]).get.aio(timeout=3)
                     else:
                         await modal.FunctionCall.from_id(entry[0]).get.aio(timeout=20)
                 except TimeoutError:
-                    return Response(status_code=202, headers={"Cache-Control": "no-store"})
+                    pending = Response(status_code=202, headers={"Cache-Control": "no-store"})
                 except Exception:
                     # Recheck the current job state under the lock.
                     pass
         async with admission:
-            return await handle(request)
+            return await handle(request, pending)
 
-    async def handle(request):
+    async def release(key, call_id):
+        await store.pop.aio(key, None)
+        await store.pop.aio(("catalog", key[1]), None)
+        if (await store.get.aio("busy") or (None,))[0] == call_id:
+            await store.pop.aio("busy", None)
+
+    async def handle(request, pending):
         token = request.headers.get("x-job")
         if token:
             if not re.fullmatch("[a-f0-9]{64}", token) or request.method == "POST":
@@ -254,25 +275,23 @@ def create_api(worker, store, engine="test"):
             entry = await store.get.aio(key)
             if not entry or entry[1] < time.time():
                 raise HTTPException(404)
-            async def release():
-                await store.pop.aio(key, None)
-                await store.pop.aio(("catalog", key[1]), None)
-                if (await store.get.aio("busy") or (None,))[0] == entry[0]:
-                    await store.pop.aio("busy", None)
+            # A concurrent DELETE or completed poll takes precedence over old progress.
+            if pending is not None and len(entry) == 2:
+                return pending
 
             scores = modal.Queue.from_name("freetune-scores-v1")
             if len(entry) == 3:
                 result = entry[2]
                 if request.method == "DELETE":
                     await scores.get.aio(partition=result, block=False)
-                    await release()
+                    await release(key, entry[0])
                     return Response(status_code=204)
             else:
                 call = modal.FunctionCall.from_id(entry[0])
             if request.method == "DELETE":
                 if (await store.get.aio("busy") or (None,))[0] == entry[0]:
                     await call.cancel.aio(terminate_containers=True)
-                await release()
+                await release(key, entry[0])
                 return Response(status_code=204)
             try:
                 if len(entry) == 2:
@@ -281,22 +300,19 @@ def create_api(worker, store, engine="test"):
                 return Response(status_code=202)
             except Exception as exc:
                 print("Job failed:", type(exc).__name__, flush=True)
-                await release()
+                await release(key, entry[0])
                 raise HTTPException(502)
             if not result:
-                await release()
+                await release(key, entry[0])
                 raise HTTPException(422)
             if len(entry) == 2:
                 await store.put.aio(key, (*entry, result))
                 if (await store.get.aio("busy") or (None,))[0] == entry[0]:
                     await store.pop.aio("busy", None)
-            data = await scores.get.aio(partition=result, block=False)
+            # Each receipt has one score. Only DELETE should consume it.
+            data = await anext(scores.iterate.aio(partition=result), None)
             if not data:
                 raise HTTPException(410)
-            # A mobile client or proxy can replay a GET after the response was lost.
-            # Keep the compressed score available until acknowledgement or expiry.
-            await scores.put.aio(data, partition=result, block=False,
-                                 partition_ttl=max(1, int(entry[1] - time.time())))
             catalog_job = await store.get.aio(("catalog", key[1]))
             if catalog_job:
                 score = json.loads(gzip.decompress(data))
@@ -367,8 +383,9 @@ def create_api(worker, store, engine="test"):
                 await store.put.aio(("catalog", key[1]), catalog_job)
             await store.put.aio(key, entry)
             await store.put.aio("busy", (call.object_id, time.time() + BUSY_SECONDS))
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await call.cancel.aio(terminate_containers=True)
+            await release(key, call.object_id)
             raise
         body = {"job": token}
         if catalog_job:

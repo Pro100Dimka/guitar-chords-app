@@ -1,7 +1,11 @@
 import { importMusicXml } from "../src/components/tablature-musicxml-import";
 import { tablatureMusicXml } from "../src/components/tablature-score";
+import { performedTick } from "../src/components/score-grid";
+import { importer, Settings } from "@coderline/alphatab";
 import {
   normalizeTablature,
+  tabNoteEnd,
+  TAB_DEFAULT_TEMPO,
   TAB_TUNING,
   type Tablature
 } from "../src/components/tablature";
@@ -130,6 +134,77 @@ test("edited scores and damaged snapshots fall back to the portable notes", () =
   );
 });
 
+test.each([false, true])(
+  "portable TAB keeps both hands and articulation without a snapshot (GP6 %s)",
+  (compatibility) => {
+    const notes: Tablature["notes"] = [
+      {
+        tick: 0,
+        duration: 24,
+        string: 1,
+        fret: 3,
+        leftFinger: 2,
+        rightFinger: "p",
+        techniques: ["palmMute"]
+      },
+      {
+        tick: 24,
+        duration: 12,
+        string: 4,
+        fret: 2,
+        rightFinger: "m",
+        techniques: ["letRing"]
+      }
+    ];
+    const xml = tablatureMusicXml(
+      { ...guitar, notes },
+      "Fingers",
+      true,
+      compatibility
+    ).split("<!--FreeTune")[0];
+    expect(xml).toContain("<pluck>p</pluck>");
+    expect(xml).toContain("<other-technical>P.M.</other-technical>");
+    expect(xml).toContain(
+      compatibility
+        ? "<other-technical>let ring</other-technical>"
+        : '<tied type="let-ring"/>'
+    );
+    expect(importMusicXml(xml, "portable.xml").tab.notes).toMatchObject(notes);
+  }
+);
+
+test("edited GP6 plucking and technique marks supersede the embedded copy", () => {
+  const tab: Tablature = {
+    ...guitar,
+    notes: [{ ...guitar.notes[0], rightFinger: "i", techniques: ["letRing"] }]
+  };
+  const xml = tablatureMusicXml(tab, "Edited", true, true)
+    .replace("<pluck>i</pluck>", "<pluck>a</pluck>")
+    .replace(">let ring<", ">P.M.<");
+  expect(importMusicXml(xml, "edited.xml").tab.notes[0]).toMatchObject({
+    rightFinger: "a",
+    techniques: ["palmMute"]
+  });
+});
+
+test("portable technique marks stay local to each note and ignore unsupported plucks", () => {
+  const xml = `<score-partwise><part id="P1"><measure number="1">
+    <attributes><divisions>24</divisions></attributes>
+    <note><duration>24</duration><notations><tied type="let-ring"/><technical>
+      <string>2</string><fret>1</fret><pluck>c</pluck>
+      <other-technical>let ring</other-technical>
+    </technical></notations></note>
+    <note><duration>24</duration><notations><technical>
+      <string>3</string><fret>2</fret><pluck>pick</pluck>
+      <other-technical>pick scrape</other-technical>
+    </technical></notations></note>
+  </measure></part></score-partwise>`;
+  const [ring, picked] = importMusicXml(xml, "handwritten.xml").tab.notes;
+  expect(ring.rightFinger).toBe("c");
+  expect(ring.techniques).toEqual(["letRing"]);
+  expect(picked).toEqual({ tick: 24, duration: 24, string: 3, fret: 2 });
+});
+
 test("opens exported TAB XML with its exact strings, frets, duration, capo, repeats and drum track", () => {
   const drums: Omit<Tablature, "tracks"> = {
     ...guitar,
@@ -201,6 +276,66 @@ test.each([12, 24])(
   }
 );
 
+test.each([false, true])(
+  "a unison attack leaves the tied string in its voice (continuation first %s)",
+  (first) => {
+    const pitch = "<pitch><step>E</step><octave>4</octave></pitch>";
+    const note = (voice: number, tie = "") =>
+      `<note>${pitch}<duration>1</duration>${tie}<voice>${voice}</voice></note>`;
+    const held = note(2, '<tie type="start"/>') + note(2, '<tie type="stop"/>');
+    const attack = "<forward><duration>1</duration></forward>" + note(1);
+    const xml = `<score-partwise><part id="P1"><measure number="1">
+      ${first ? held : attack}<backup><duration>2</duration></backup>${first ? attack : held}
+    </measure></part></score-partwise>`;
+    const { tab } = importMusicXml(xml, "unison.xml");
+    const [head, continuation] = tab.notes.filter((note) => note.voice === 2);
+    expect(continuation.string).toBe(head.string);
+    expect(tabNoteEnd(tab, head)).toBe(48);
+    expect(tab.notes.find((note) => note.voice === 1)?.string).not.toBe(
+      head.string
+    );
+  }
+);
+
+test("simultaneous tie stops follow the original voice even without repeated fingering", () => {
+  const voice = (n: number, string: number, fret: number) => `
+    <note><duration>1</duration><tie type="start"/><voice>${n}</voice>
+      <notations><technical><string>${string}</string><fret>${fret}</fret></technical></notations>
+    </note>
+    <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>
+      <tie type="stop"/><voice>${n}</voice></note>`;
+  const xml = `<score-partwise><part id="P1"><measure number="1">
+    ${voice(1, 2, 5)}<backup><duration>2</duration></backup>${voice(2, 1, 0)}
+  </measure></part></score-partwise>`;
+  const { tab } = importMusicXml(xml, "voices.xml");
+  expect(tab.notes.filter((note) => note.tick === 24)).toMatchObject([
+    { voice: 1, string: 4, fret: 5 },
+    { voice: 2, string: 5, fret: 0 }
+  ]);
+  expect(tab.notes.slice(0, 2).map((note) => tabNoteEnd(tab, note))).toEqual([
+    48, 48
+  ]);
+});
+
+test.each([
+  ["", 4, 5],
+  ["<forward><duration>1</duration></forward>", 5, 0]
+] as const)(
+  "only a contiguous tie retains the original fret (gap %s)",
+  (gap, string, fret) => {
+    const xml = `<score-partwise><part id="P1"><measure number="1">
+    <note><duration>1</duration><tie type="start"/>
+      <notations><technical><string>2</string><fret>5</fret></technical></notations>
+    </note>${gap}
+    <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>
+      <tie type="stop"/><voice>1</voice></note>
+  </measure></part></score-partwise>`;
+    const { tab } = importMusicXml(xml, "gap.xml");
+    expect(tab.notes[1]).toMatchObject({ string, fret });
+    expect(tabNoteEnd(tab, tab.notes[0])).toBe(gap ? 24 : 48);
+  }
+);
+
 test("GP6 rewind counts simultaneous notes but voice two still starts at zero", () => {
   const note = (string: number, chord = "") =>
     `<note>${chord}<duration>4</duration><voice>1</voice><notations><technical><string>${string}</string><fret>3</fret></technical></notations></note>`;
@@ -246,6 +381,95 @@ test.each([true, false])(
     ).toThrow("TabXmlInvalid");
   }
 );
+
+function tempoScore(first: string, second: string, timewise = false) {
+  const note = "<note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration></note>";
+  const bars = [first, second].map((mark, i) => {
+    const data = mark + note;
+    return `<measure number="${i + 1}">${timewise ? `<part id="P">${data}</part>` : data}</measure>`;
+  }).join("");
+  const xml = timewise
+    ? `<score-timewise>${bars}</score-timewise>`
+    : `<score-partwise><part id="P">${bars}</part></score-partwise>`;
+  return importMusicXml(xml, "tempo.xml").tab;
+}
+
+test.each([false, true])("standalone sound tempo changes (timewise %s)", timewise => {
+  const tab = tempoScore('<sound tempo="120"/>', '<sound tempo="60"/>', timewise);
+  expect(tab.tempo).toBe(120);
+  expect(tab.grid?.map(bar => bar.beats)).toEqual([[0, 0.5, 1, 1.5, 2], [2, 3, 4, 5, 6]]);
+  expect(tab.notes.map(note => note.tick)).toEqual([0, 96]);
+});
+
+test("repeating a constant tempo preserves cut time without requiring a timing grid", () => {
+  const cut = "<attributes><time><beats>2</beats><beat-type>2</beat-type></time></attributes>";
+  const mark = '<sound tempo="112.5"/>';
+  const tab = tempoScore(cut + mark, mark);
+  expect(tab).toMatchObject({ beatsPerBar: 2, beatUnit: 2, tempo: 112.5 });
+  expect(tab.grid).toBeUndefined();
+});
+
+test("the first tempo change in a later bar does not retime the opening", () => {
+  const tab = tempoScore("", '<direction><direction-type><words>Allegro</words></direction-type><sound tempo="120"/></direction>');
+  expect(tab.tempo).toBe(TAB_DEFAULT_TEMPO);
+  expect(tab.grid?.[0].beats.at(-1)).toBe(240 / TAB_DEFAULT_TEMPO);
+  expect(tab.grid?.[1].beats.at(-1)).toBe(240 / TAB_DEFAULT_TEMPO + 2);
+});
+
+test.each([
+  ['<offset sound="yes">1</offset>', '<offset>2</offset>', 5],
+  ['<offset sound="yes">1</offset>', "", 5.5],
+  ["<offset>1</offset>", "", 6]
+])("sound timing respects %s and %s independently of chord position", (offset, audio, end) => {
+  const tab = tempoScore('<sound tempo="120"/>',
+    `<direction><direction-type><words>Am</words></direction-type>${offset}<sound tempo="60">${audio}</sound></direction>`);
+  expect(tab.chords).toEqual([{ tick: 120, name: "Am" }]);
+  expect(tab.grid?.[1].beats.at(-1)).toBe(end);
+});
+
+test.each([false, true])("portable XML keeps a mid-bar tempo change after a tempo edit (GP6 %s)", compatibility => {
+  const source = tempoScore('<sound tempo="120"/>', '<sound tempo="60"><offset>2</offset></sound>');
+  const tab = { ...source, tempo: 90, tracks: [source] };
+  const xml = tablatureMusicXml(tab, "Tempo", true, compatibility).split("<!--FreeTune")[0];
+  const imported = importMusicXml(xml, "portable.xml").tab;
+  const score = importer.ScoreLoader.loadScoreFromBytes(Buffer.from(xml), new Settings());
+  expect(score.masterBars[1].tempoAutomations).toMatchObject([
+    { value: 45, ratioPosition: 0.5 }
+  ]);
+  expect(imported.tempo).toBe(90);
+  expect(imported.tracks).toHaveLength(1);
+  for (const tick of [0, 96, 144, 168, 192]) {
+    expect(performedTick(imported, tick) / imported.tempo).toBeCloseTo(
+      performedTick(tab, tick) / tab.tempo, 7
+    );
+  }
+});
+
+test("portable XML respects eighth-note beats and ignores the recording's start offset", () => {
+  const tab: Tablature = {
+    version: 3, tempo: 120, beatsPerBar: 6, beatUnit: 8,
+    grid: [{ tick: 0, numerator: 6, denominator: 8, beats: [5, 5.25, 5.5, 5.75, 6.25, 6.75, 7.25] }],
+    notes: [{ tick: 0, string: 2, fret: 3, duration: 12 }]
+  };
+  const xml = tablatureMusicXml(tab, "Compound", true);
+  expect(importMusicXml(xml, "compound.xml").tab.grid?.[0].beats).toEqual(
+    [0, 0.25, 0.5, 0.75, 1.25, 1.75, 2.25]
+  );
+});
+
+test("one opening tempo and a return to the score tempo after the measured bars", () => {
+  const tab: Tablature = {
+    ...guitar,
+    tempo: 120,
+    grid: [{ tick: 0, numerator: 4, denominator: 4, beats: [0, 1, 2, 3, 4] }]
+  };
+  const xml = tablatureMusicXml(tab, "Intro", true);
+  expect(xml.match(/<sound tempo="[^"]+"/g)).toEqual([
+    '<sound tempo="60"', '<sound tempo="120"'
+  ]);
+  const restored = importMusicXml(xml, "intro.xml").tab;
+  expect(restored.grid?.[1].beats).toEqual([4, 4.5, 5, 5.5, 6]);
+});
 
 test("rejects XML that is not a score", () => {
   expect(() => importMusicXml("<settings/>", "settings.xml")).toThrow(

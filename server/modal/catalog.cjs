@@ -1,11 +1,12 @@
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const catalog = require("./recording-catalog");
+const { discover, lyrics } = require("./discovery.cjs");
 const fetchRemote = globalThis.fetch;
 
 // Only the bundled catalog can construct URLs. Validate every redirect before
 // connecting, including redirects to media servers.
-async function read(input, options, limit) {
+async function read(input, options, limit, fixedHost) {
   let url = new URL(input);
   for (let redirects = 0; redirects <= 4; redirects++) {
     if (
@@ -13,9 +14,11 @@ async function read(input, options, limit) {
       url.username ||
       url.password ||
       url.port ||
-      !/^(?:(?:[a-z0-9-]+\.)*(?:archive\.org|audius\.co)|(?:cdn\.)?livemuz\.com|ua-zvuk\.net|api\.openverse\.org|upload\.wikimedia\.org|prod-\d+\.storage\.jamendo\.com)$/.test(
-        url.hostname
-      )
+      (fixedHost
+        ? url.hostname !== fixedHost
+        : !/^(?:(?:[a-z0-9-]+\.)*(?:archive\.org|audius\.co)|(?:cdn\.)?livemuz\.com|ua-zvuk\.net|api\.openverse\.org|upload\.wikimedia\.org|prod-\d+\.storage\.jamendo\.com)$/.test(
+            url.hostname
+          ))
     )
       throw Error("Invalid origin");
     const response = await fetchRemote(url, { ...options, redirect: "manual" });
@@ -52,25 +55,7 @@ globalThis.fetch = async (url, options) =>
     }
   );
 
-async function main() {
-  const song = JSON.parse(fs.readFileSync(0, "utf8"));
-  const signal = AbortSignal.timeout(32000);
-  const lookups = [
-    catalog.findArchiveRecording,
-    catalog.findAudiusRecording,
-    catalog.findLiveMuzRecording,
-    catalog.findUaZvukRecording
-  ];
-  const candidates = lookups.map(async (find) => {
-    const track = await find(song, signal);
-    if (!track) throw Error("No match");
-    return track;
-  });
-  // Fetch only one audio file. No URL supplied by the caller is ever used.
-  const track = await Promise.any(candidates).catch(() =>
-    catalog.findOpenRecording(song, signal)
-  );
-  if (!track) throw Error("No matching version");
+async function download(track, signal) {
   const data = await read(
     track.url,
     { signal, headers: catalog.catalogHeaders },
@@ -85,7 +70,37 @@ async function main() {
       !(data[0] === 255 && data[1] >= 224))
   )
     throw Error("Invalid recording");
+  return data;
+}
+
+async function main() {
+  const song = JSON.parse(fs.readFileSync(0, "utf8"));
+  const signal = AbortSignal.timeout(32000);
+  const lookup = async (host, path) => {
+    const data = await read(
+      "https://" + host + path,
+      {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+        headers: catalog.catalogHeaders
+      },
+      2000000,
+      host
+    );
+    return data.toString("utf8");
+  };
+  const requests = new Map();
+  function query(host, path) {
+    const id = host + path;
+    if (!requests.has(id)) requests.set(id, lookup(host, path));
+    return requests.get(id);
+  }
+  const { track, data } = await discover(song, signal, query, download);
+  const words = await Promise.race([
+    lyrics({ ...song, duration: track.duration }, query).catch(() => null),
+    new Promise((resolve) => setTimeout(resolve, 5500, null))
+  ]);
   const meta = JSON.stringify({
+    ...(words ? { catalogLyrics: words } : {}),
     duration: track.duration,
     contentSource: track.contentSource
   });

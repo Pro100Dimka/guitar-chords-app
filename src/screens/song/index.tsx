@@ -47,7 +47,7 @@ import SongModal from "./header-modal";
 import Header from "../../components/header";
 import palette from "../../theme/palette";
 import { NavigationProp, RootStackParamList } from "../../router";
-import { ISong } from "../../@interfaces";
+import { fitsSongRow, ISong } from "../../@interfaces";
 import { getAllItems } from "@/components/database/crud";
 import {
   defaultSongPreferences,
@@ -79,9 +79,10 @@ import {
   lookupChordPage,
   matchedSongArrangement
 } from "../../components/song-autofill/lyrics";
-import { db } from "../../components/database";
+import { refreshSongArrangement } from "../../components/tablature-library";
 import {
   TAB_TICKS_PER_BEAT,
+  sameTablature,
   tabEventOffset,
   tablatureLength,
   isTablaturePreview
@@ -304,7 +305,7 @@ const SongDetail: React.FC = () => {
         filters: "songs.id = ?",
         parameters: [songId],
         fields:
-          "songs.id, fk_band.name as band_name, fk_band.id as band_id, title, content",
+          "songs.id, fk_band.name as band_name, fk_band.id as band_id, title, content, youtube_music, youtobe_lesson",
         joins: ["LEFT JOIN bands fk_band ON songs.band_id = fk_band.id"],
         limit: 1
       })
@@ -315,6 +316,17 @@ const SongDetail: React.FC = () => {
               return;
             }
             const saved = usePreferences.getState().songs[songId];
+            const savedTab = saved?.tablature;
+            const matchesSavedTab = (parsed: ReturnType<typeof sourceSong>) =>
+              !!savedTab &&
+              !!parsed.tablature &&
+              sameTablature(
+                savedTab,
+                // Older imports did not retain the provider text.
+                savedTab.sourceText === undefined
+                  ? { ...parsed.tablature, sourceText: undefined }
+                  : parsed.tablature
+              );
             if (
               saved?.tablature &&
               isTablaturePreview(found.content ?? "", saved.tablature)
@@ -344,11 +356,9 @@ const SongDetail: React.FC = () => {
               ...((!saved?.tablature ||
                 (!saved.tablature.chords?.length &&
                   imported.tablature?.chords?.length &&
-                  JSON.stringify(saved.tablature.notes) ===
-                    JSON.stringify(
-                      sourceSong(found.content ?? "", saved.tempo, false)
-                        .tablature?.notes
-                    ))) &&
+                  matchesSavedTab(
+                    sourceSong(found.content ?? "", saved.tempo, false)
+                  ))) &&
               imported.tablature
                 ? { tablature: imported.tablature }
                 : {})
@@ -397,19 +407,16 @@ const SongDetail: React.FC = () => {
                 true,
                 arrangement
               );
+              // Spaces locate chord changes above the lyrics.
               const canonical = (text: string) =>
-                createSongEditorState(text).text.replace(/\s+/g, "");
+                createSongEditorState(text.replace(/\r\n?/g, "\n")).text;
               const current = usePreferences.getState().songs[songId];
-              const savedNotes = JSON.stringify(saved.tablature.notes);
               if (
                 !replacement.tablature?.chords?.length ||
+                !fitsSongRow({ ...found, content: replacement.content }) ||
                 current?.tablature !== saved.tablature ||
-                ![legacy, baseline, replacement].some(
-                  (parsed) =>
-                    JSON.stringify(parsed.tablature?.notes) === savedNotes
-                ) ||
-                JSON.stringify(replacement.tablature) ===
-                  JSON.stringify(saved.tablature) ||
+                sameTablature(replacement.tablature, saved.tablature) ||
+                ![legacy, baseline, replacement].some(matchesSavedTab) ||
                 ![
                   canonical(legacy.content),
                   canonical(baseline.content),
@@ -417,25 +424,19 @@ const SongDetail: React.FC = () => {
                 ].includes(canonical(found.content ?? ""))
               )
                 return;
-              await new Promise<void>((resolve, reject) =>
-                db.transaction(
-                  (tx) => {
-                    tx.executeSql(
-                      "UPDATE songs SET content = ? WHERE id = ? AND content = ?",
-                      [replacement.content, songId, found.content],
-                      (_, result) => {
-                        if (result.rowsAffected !== 1)
-                          throw new Error("SongMissing");
-                      }
-                    );
-                  },
-                  reject,
-                  resolve
-                )
+              await refreshSongArrangement(
+                songId,
+                found.content,
+                saved.tablature,
+                replacement.content,
+                replacement.tablature
               );
               if (!active || deletedSong.current === songId) return;
-              setAccompaniment(false);
-              updateSong(songId, { tablature: replacement.tablature });
+              if (
+                usePreferences.getState().songs[songId]?.tablature ===
+                replacement.tablature
+              )
+                setAccompaniment(false);
               setSong({ ...found, content: replacement.content });
             } catch (error) {
               if (!controller.signal.aborted)

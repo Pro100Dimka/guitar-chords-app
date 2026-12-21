@@ -1,4 +1,4 @@
-import { songFieldLimits } from "@/@interfaces";
+import { fitsSongRow, songFieldLimits } from "@/@interfaces";
 import type { FormValues } from "..";
 import * as Yup from "yup";
 import { validateYupSchema, yupToFormErrors } from "formik";
@@ -30,13 +30,14 @@ export const validationSchema = (
       fk_band: Yup.object({ name: field("band_name", previous?.fk_band.name) })
     })
     .test("compatibility-budget", t("FileTooLarge"), (value, context) => {
-      const size =
-        (value.title?.length ?? 0) +
-        (value.content?.length ?? 0) +
-        (value.fk_band?.name?.length ?? 0);
       return (
-        size <= 400000 ||
-        context.createError({ path: "title", message: t("FileTooLarge") })
+        fitsSongRow({
+          title: value.title,
+          content: value.content,
+          band_name: value.fk_band?.name,
+          youtube_music: previous?.youtube_music,
+          youtobe_lesson: previous?.youtobe_lesson
+        }) || context.createError({ path: "title", message: t("FileTooLarge") })
       );
     });
 };

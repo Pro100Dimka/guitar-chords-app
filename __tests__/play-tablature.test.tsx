@@ -2521,6 +2521,49 @@ test("restoring a clean draft does not overwrite newer library practice until th
   expect(usePreferences.getState().songs[7].tabPractice).toEqual(edited);
 });
 
+test.each(["active", "return", "unmount", "retry"])(
+  "a draft reset confirmation belongs to the original editor visit (%s)",
+  async (transition) => {
+    jest.mocked(readTablatureDraft).mockRejectedValueOnce(new Error("busy"));
+    await render();
+    const button = screen!.root
+      .findAllByType(Action)
+      .find((node) => node.props.label === "TabDraftStartNew")!;
+    await act(async () => button.props.onPress());
+    const reset = jest
+      .mocked(Alert.alert)
+      .mock.calls.at(-1)![2]!
+      .find((entry) => entry.text === "TabDraftStartNew")!.onPress!;
+    if (transition === "retry") {
+      let resolve!: (value: null) => void;
+      const reading = new Promise<null>((done) => {
+        resolve = done;
+      });
+      jest.mocked(readTablatureDraft).mockReturnValueOnce(reading);
+      const retry = screen!.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "TabDraftRetry")!;
+      await act(async () => retry.props.onPress());
+      await act(async () => reset());
+      await act(async () => resolve(null));
+      expect(writeTablatureDraft).not.toHaveBeenCalledWith(null);
+      return;
+    } else if (transition === "unmount") {
+      await act(async () => screen!.unmount());
+      screen = undefined;
+    } else if (transition === "return") {
+      mockFocused = false;
+      await act(async () => screen!.update(<PlayGuitar />));
+      mockFocused = true;
+      await act(async () => screen!.update(<PlayGuitar />));
+    }
+    await act(async () => reset());
+    if (transition === "active")
+      expect(writeTablatureDraft).toHaveBeenCalledWith(null);
+    else expect(writeTablatureDraft).not.toHaveBeenCalledWith(null);
+  }
+);
+
 test("a draft reset confirmation cannot erase a working copy restored by a later retry", async () => {
   jest
     .mocked(readTablatureDraft)

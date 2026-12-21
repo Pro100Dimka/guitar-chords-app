@@ -13,12 +13,14 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import { songFieldLimits } from "../../@interfaces";
 import Text from "../../components/styled-text";
 import type { Tablature } from "../../components/tablature";
+import { tablatureHasEvents } from "../../components/tablature-tracks";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import {
   getTablatureSong,
   listTablatureSongs,
   saveTablature,
-  TAB_LIBRARY_PAGE_SIZE
+  TAB_LIBRARY_PAGE_SIZE,
+  type TablatureSong
 } from "../../components/tablature-library";
 import palette from "../../theme/palette";
 import { Action, Sheet } from "../song/tools";
@@ -58,7 +60,8 @@ export function TablatureLibrary({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [reload, setReload] = useState(0);
-  const [items, setItems] = useState<TabSongLink[]>([]);
+  const [items, setItems] = useState<TablatureSong[]>([]);
+  const hasNext = items.length > TAB_LIBRARY_PAGE_SIZE;
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(mode === "save" && !!song);
@@ -117,13 +120,15 @@ export function TablatureLibrary({
   useEffect(() => {
     if (!choosing) return;
     let current = true;
+    setItems([]);
     setLoading(true);
     setError("");
     const load = () => {
       void listTablatureSongs(
         search,
         mode === "open",
-        page * TAB_LIBRARY_PAGE_SIZE
+        page * TAB_LIBRARY_PAGE_SIZE,
+        true
       )
         .then((rows) => {
           if (current) setItems(rows);
@@ -225,15 +230,13 @@ export function TablatureLibrary({
       if (mounted.current) setBusy(false);
     }
   };
+  const saveDisabled =
+    blocked ||
+    (refreshFailed && target !== undefined) ||
+    !title.trim() ||
+    !tablatureHasEvents(tab);
   const save = async () => {
-    if (
-      inFlight.current ||
-      refreshing ||
-      (refreshFailed && target !== undefined) ||
-      !title.trim() ||
-      (!tab.notes.length && !tab.rests?.length)
-    )
-      return;
+    if (inFlight.current || saveDisabled) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
@@ -339,11 +342,15 @@ export function TablatureLibrary({
           )}
           {!loading &&
             !error &&
-            items.map((item) => (
+            items.slice(0, TAB_LIBRARY_PAGE_SIZE).map((item) => (
               <Pressable
                 key={item.id}
                 accessibilityRole="button"
-                accessibilityLabel={item.title}
+                accessibilityLabel={
+                  item.band_name
+                    ? `${item.title} · ${item.band_name}`
+                    : item.title
+                }
                 disabled={busy}
                 onPress={() => void select(item.id)}
                 style={styles.item}
@@ -355,9 +362,16 @@ export function TablatureLibrary({
                     color={palette.glass.accent}
                   />
                 </View>
-                <Text numberOfLines={2} style={styles.itemTitle}>
-                  {item.title}
-                </Text>
+                <View style={styles.itemText}>
+                  <Text numberOfLines={2} style={styles.itemTitle}>
+                    {item.title}
+                  </Text>
+                  {!!item.band_name && (
+                    <Text numberOfLines={1} style={styles.hint}>
+                      {item.band_name}
+                    </Text>
+                  )}
+                </View>
                 <MaterialCommunityIcons
                   name="chevron-right"
                   size={20}
@@ -365,7 +379,7 @@ export function TablatureLibrary({
                 />
               </Pressable>
             ))}
-          {(page > 0 || items.length === TAB_LIBRARY_PAGE_SIZE) && (
+          {(page > 0 || hasNext) && (
             <View style={styles.actions}>
               <Action
                 glass
@@ -379,9 +393,7 @@ export function TablatureLibrary({
                 glass
                 label={t("TabLibraryNext")}
                 icon="chevron-right"
-                disabled={
-                  items.length < TAB_LIBRARY_PAGE_SIZE || busy || loading
-                }
+                disabled={!hasNext || busy || loading}
                 onPress={() => setPage(page + 1)}
               />
             </View>
@@ -462,12 +474,7 @@ export function TablatureLibrary({
             label={t(
               refreshing ? "TabLoading" : busy ? "TabSaving" : "TabSave"
             )}
-            disabled={
-              blocked ||
-              (refreshFailed && target !== undefined) ||
-              !title.trim() ||
-              (!tab.notes.length && !tab.rests?.length)
-            }
+            disabled={saveDisabled}
             onPress={() => void save()}
           />
         </>
@@ -571,8 +578,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center"
   },
+  itemText: { flex: 1 },
   itemTitle: {
-    flex: 1,
     color: palette.glass.ink,
     fontSize: 16,
     lineHeight: 22

@@ -17,6 +17,7 @@ import {
   tabEventOffset,
   tabNoteEnd,
   tabNotesByString,
+  tabRingingHead,
   type TabNote,
   type Tablature
 } from "../../components/tablature";
@@ -65,8 +66,9 @@ export const TablatureFretboard = memo(function TablatureFretboard({
       return strings
         .map((entries) => {
           const index = tabEventOffset(entries, position, true) - 1;
-          const note = entries[index];
-          if (!note) return "";
+          const entry = entries[index];
+          if (!entry) return "";
+          const note = tabRingingHead(playingTab.notes, entry);
           let end = releases.get(note);
           if (end === undefined) {
             end = tabNoteEnd(playingTab, note);

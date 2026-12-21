@@ -48,16 +48,19 @@ const Library: React.FC = () => {
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
+  const focused = useRef(false);
+  const selectSong = useCallback((song: ISong) => {
+    if (focused.current) setSelectedSong(song);
+  }, []);
   const renderSong = useCallback(
     ({ item }: ListRenderItemInfo<ISong>) => (
-      <LibraryItem song={item} onLongPress={setSelectedSong} />
+      <LibraryItem song={item} onLongPress={selectSong} />
     ),
-    []
+    [selectSong]
   );
   const [loading, setLoading] = useState(true); // для первой загрузки
   const [loadingMore, setLoadingMore] = useState(false); // для подгрузки
   const loadedQuery = useRef("");
-  const focused = useRef(false);
   const recentCursor = useRef<RecentSongsCursor>({ offset: 0, buffered: [] });
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
@@ -223,8 +226,12 @@ const Library: React.FC = () => {
       </Text>
       <SearchBar
         setFilters={setFilters}
-        onAdd={() => setAdding(true)}
-        onFilter={() => setFiltering(true)}
+        onAdd={() => {
+          if (focused.current) setAdding(true);
+        }}
+        onFilter={() => {
+          if (focused.current) setFiltering(true);
+        }}
         filtered={collection !== "AllSongs"}
       />
       {filtering && (
@@ -331,7 +338,7 @@ const Library: React.FC = () => {
                         Platform.OS === "android"
                           ? "LocalChordsAndroidAddHint"
                           : "LocalChordsAddHint",
-                      icon: "music-note-search",
+                      icon: "file-music-outline",
                       keepOpen: true,
                       onPress: () => setRecognizingChords(true)
                     }
@@ -342,7 +349,7 @@ const Library: React.FC = () => {
                     {
                       label: "AutofillRecognize",
                       hint: "AddSongRecognizeHint",
-                      icon: "music-note-search",
+                      icon: "microphone",
                       keepOpen: false,
                       onPress: () =>
                         navigation.navigate("recognizeSong", {

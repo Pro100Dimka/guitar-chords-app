@@ -5,6 +5,8 @@ import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
   Alert,
+  NativeModules,
+  Platform,
   TouchableOpacity,
   TextInput,
   StyleSheet,
@@ -85,7 +87,15 @@ jest.mock("@react-navigation/native", () => ({
 }));
 let mockGuideId: string | undefined = "reading";
 let mockGuideLocale = "";
-const mockNavigation = { popTo: jest.fn(), setParams: jest.fn() };
+const mockNavigation = {
+  replace: jest.fn(),
+  canGoBack: jest.fn(() => true),
+  goBack: jest.fn(),
+  popTo: jest.fn(),
+  setParams: jest.fn(),
+  navigate: jest.fn(),
+  isFocused: jest.fn(() => true)
+};
 beforeEach(() => {
   jest.clearAllMocks();
   jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -293,6 +303,9 @@ test("a guide link without article parameters remains usable and returns to the 
       screen = Renderer.create(<GuideArticle />);
     });
     expect(JSON.stringify(screen.toJSON())).toContain("GuideNoResults");
+    mockNavigation.isFocused.mockReturnValueOnce(false);
+    await act(async () => screen.root.findByType(Action).props.onPress());
+    expect(mockNavigation.popTo).not.toHaveBeenCalled();
     await act(async () => screen.root.findByType(Action).props.onPress());
     expect(mockNavigation.popTo).toHaveBeenCalledWith("Tabs", {
       screen: "guide"
@@ -300,6 +313,82 @@ test("a guide link without article parameters remains usable and returns to the 
   } finally {
     if (screen) await act(async () => screen.unmount());
     mockGuideId = "reading";
+  }
+});
+
+test.each(["ru", "en", "ua", "de"])("iOS import guide names the file action in %s", async locale => {
+  const platform = jest.replaceProperty(Platform, "OS", "ios");
+  mockGuideLocale = locale;
+  mockGuideId = "localImport";
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<GuideArticle />);
+    });
+    const labels = require(`../src/locales/${locale}.json`);
+    expect(JSON.stringify(screen.toJSON())).toContain(labels.LocalChordsTitle);
+  } finally {
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test.each([true, false])("iOS microphone guide follows recognition availability %s", async available => {
+  const platform = jest.replaceProperty(Platform, "OS", "ios");
+  const original = NativeModules.SongRecognition;
+  NativeModules.SongRecognition = available ? { recognizeMicrophone: jest.fn() } : undefined;
+  mockGuideLocale = "ru";
+  mockGuideId = "recognize";
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<GuideArticle />);
+    });
+    const { summary } = require("../src/locales/ru.json").GuideArticles.recognize;
+    expect(JSON.stringify(screen.toJSON()).includes(summary)).toBe(available);
+  } finally {
+    NativeModules.SongRecognition = original;
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test.each(["ios", "android"] as const)("guide search finds the Music import route only on iOS (%s)", async os => {
+  const platform = jest.replaceProperty(Platform, "OS", os);
+  mockGuideLocale = "de";
+  const labels = require("../src/locales/de.json");
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Guide />);
+    });
+    await act(async () =>
+      screen.root.findByType(TextInput).props.onChangeText(labels.LocalChordsTitle)
+    );
+    expect(JSON.stringify(screen.toJSON()).includes(labels.GuideArticles.localImport.title)).toBe(os === "ios");
+  } finally {
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test("a queued article press checks guide focus at dispatch time", async () => {
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<Guide />);
+  });
+  try {
+    const press = screen.root.findByProps({ testID: "guide-quick-start" }).props
+      .onPress;
+    mockNavigation.isFocused.mockReturnValueOnce(false);
+    await act(async () => press());
+    expect(mockNavigation.navigate).not.toHaveBeenCalled();
+    await act(async () => press());
+    expect(mockNavigation.navigate).toHaveBeenCalledWith("GuideArticle", {
+      id: "start"
+    });
+  } finally {
+    await act(async () => screen.unmount());
   }
 });
 
@@ -472,6 +561,38 @@ test("repeated root returns do not accumulate Tabs or resurrect deleted Song rou
     expect(
       router.getStateForAction(state, CommonActions.goBack(), options)
     ).toBeNull();
+  }
+});
+
+test("queued guide article actions cannot change a newer screen", async () => {
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<GuideArticle />);
+  });
+  try {
+    const actions = screen.root.findAllByType(Action);
+    const related = screen.root.find(
+      (button) =>
+        button.props.accessibilityRole === "button" &&
+        typeof button.props.onPress === "function" &&
+        button.findAllByProps({ children: "GuideArticles.chords.title" }).length > 0
+    );
+    mockNavigation.isFocused.mockReturnValue(false);
+    await act(async () => {
+      for (const action of actions) action.props.onPress();
+      related.props.onPress();
+    });
+    expect(mockNavigation.popTo).not.toHaveBeenCalled();
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    mockNavigation.isFocused.mockReturnValue(true);
+    await act(async () => related.props.onPress());
+    expect(mockNavigation.replace).toHaveBeenCalledWith("GuideArticle", { id: "chords" });
+    await act(async () => actions.find((a) => a.props.label === "GuideTitle")!.props.onPress());
+    expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    mockNavigation.isFocused.mockReturnValue(true);
+    await act(async () => screen.unmount());
   }
 });
 

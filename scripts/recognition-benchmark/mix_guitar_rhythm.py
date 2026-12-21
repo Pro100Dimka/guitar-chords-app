@@ -1,13 +1,31 @@
 """Track pulse and attacks exclusively on the separated stereo guitar."""
-from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import maximum_filter1d
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, uniform_filter1d
 from scipy.signal import find_peaks
 
-from guitar_pulse_preview import track
-from guitar_strokes import envelope
-from observations import pcm, observe, feature_binary
+
+def envelope(x):
+    frames = np.lib.stride_tricks.sliding_window_view(
+        np.pad(x, ((256,256),(0,0))),512,axis=0)[::64]
+    w = np.hanning(512).astype('f')
+    result = np.zeros((len(frames),2))
+    for a in range(0,len(frames),1024):
+        b = min(a+1024,len(frames))
+        y = frames[max(0,a-12):b]
+        z = np.fft.rfft(y*w,axis=2)[:,:,2:194]
+        spec = np.abs(np.stack([z[:,0]+z[:,1],z[:,0]-z[:,1]],axis=1))
+        if a == 0:
+            spec=np.pad(spec,((12,0),(0,0),(0,0)))
+        mag=np.log1p(spec*5)
+        prev=maximum_filter1d(mag,3,axis=2)
+        floor=np.maximum(prev[6:-6],prev[:-12])
+        rise=np.maximum(0,mag[12:]-floor)
+        result[a:b]=np.linalg.norm(rise,axis=2)
+    smooth=gaussian_filter1d(result,1.8,axis=0)
+    rel=np.maximum(0,smooth-uniform_filter1d(smooth,51,axis=0))
+    local=uniform_filter1d(maximum_filter1d(rel,91,axis=0),650,axis=0)
+    return rel/(local+.22*np.quantile(rel,.98,axis=0)+1e-7)
 
 
 def phase_support(times, ticks, confidence):
@@ -524,41 +542,3 @@ def rhythm(x, activation, ticks):
     weak = weak[loud & (contrast[weak] >= .12) & ~np.isin(weak, p[ring])]
     events = repeated_entries(x, ticks, weak*.004, strength[weak], events)
     return strum_runs(events, activation, ticks, strength, np.interp(k/64, p, floor), contrast)
-
-
-def analyze_guitar(guitar):
-    from concurrent.futures import ThreadPoolExecutor
-    import torch
-    import strum_detector
-
-    audio, stereo = pcm(guitar, keep_stereo=True)
-    gain = analysis_gain(stereo)
-    audio = audio * gain
-    stereo = stereo * gain
-    def guitar_pulse():
-        return track(observe(feature_binary(), 'beat', audio))
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        ticks = pool.submit(guitar_pulse)
-        detect = strum_detector.detector(
-            Path.home()/'.cache/freetune-stems/pc-ensemble-v1/strum.ckpt',
-            'cuda' if torch.cuda.is_available() else 'cpu', chords=False)
-        strokes = detect(audio)
-        return rhythm(stereo, strokes, ticks.result()), len(stereo)
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('guitar', type=Path)
-    parser.add_argument('output', type=Path)
-    parser.add_argument('--preview', action='store_true')
-    args = parser.parse_args()
-    events, samples = analyze_guitar(args.guitar)
-    if args.preview:
-        from rhythm_only import preview
-        preview(args.guitar, args.output, events, samples)
-        print(len(events), 'ударов', flush=True)
-    else:
-        from guitar_taps import render
-        render(args.guitar, args.output, events=events)

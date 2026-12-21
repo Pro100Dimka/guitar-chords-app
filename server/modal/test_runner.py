@@ -16,10 +16,22 @@ from runner import DESKTOP_DEFAULTS, export_mobile
 
 
 class ExportTest(unittest.TestCase):
-    def test_default_options_match_desktop(self):
-        cmd = (Path(__file__).resolve().parents[2] / "FreeTune-Tabs.cmd").read_text()
-        options = dict(line.split('"')[1].split("=", 1) for line in cmd.splitlines()
-                       if line.startswith("if not defined FREETUNE_") and " if exist " not in line)
+    def test_server_ensemble_defaults(self):
+        # Modal still runs the original ensemble independently of Direct.
+        options = {
+            "FREETUNE_GRIP_SYNTHESIS": "1",
+            "FREETUNE_POSITION_EDITION": "1",
+            "FREETUNE_EXPERIMENTAL_LEAD": "all",
+            "FREETUNE_RHYTHM_TRACK": "1",
+            "FREETUNE_DRIVE_STRUMS": "1",
+            "FREETUNE_PHRASE_VOICING": "1",
+            "FREETUNE_PHRASE_RANGES": "1",
+            "FREETUNE_CHORD_REGISTER": "1",
+            "FREETUNE_OUTER_VOICES": "1",
+            "FREETUNE_MUTED_STROKES": "1",
+            "FREETUNE_CHORD_RELEASE": "1",
+            "FREETUNE_HELD_VOICING": "1",
+        }
         self.assertEqual(options, DESKTOP_DEFAULTS)
 
     def test_only_mobile_result_with_all_parts(self):

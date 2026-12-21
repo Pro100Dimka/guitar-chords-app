@@ -433,10 +433,20 @@ export async function recognizeLocalSong(
   active = job;
   const stopInput = () => void cancelLocalSong().catch(() => {});
   input?.signal.addEventListener("abort", stopInput, { once: true });
+  // Revocation must also stop work already awaiting the picker, file or server.
+  const unsubscribe = usePreferences.subscribe((next, previous) => {
+    if (
+      (tryCloud &&
+        previous.modalAnalysis === "cloud" &&
+        next.modalAnalysis !== "cloud") ||
+      (uploadAudio && previous.lyricsCloudConsent && !next.lyricsCloudConsent)
+    )
+      stopInput();
+  });
   let selected: SelectedSong | undefined;
   let acknowledge: (() => Promise<void>) | undefined;
   let diagnostic: Awaited<ReturnType<typeof beginRecognitionDiagnostics>>;
-  let completed = false;
+  let completed: LocalSongChords | undefined;
   const temporaryClips: string[] = [];
   try {
     const remoteIdentity = resume ?? catalog;
@@ -477,6 +487,7 @@ export async function recognizeLocalSong(
     if (!tryCloud || usePreferences.getState().modalAnalysis !== "cloud")
       onPhase("analyzing");
     diagnostic = await beginRecognitionDiagnostics();
+    if (job.cancelled) throw new Error("Cancelled");
     const analysisUri =
       source && selected.analysisUri?.startsWith("file://")
         ? selected.analysisUri
@@ -579,6 +590,14 @@ export async function recognizeLocalSong(
     segments = refineGuitarHarmony(raw, segments, result.duration);
     let lyricWords: LyricWord[] | undefined;
     let lyricsError: LocalLyricsError | undefined;
+    if ((catalog || resume) && record(raw) && raw.lyricWords !== undefined) {
+      try {
+        lyricWords = decodeLyricWords(raw.lyricWords, result.duration);
+      } catch {
+        // The optional catalog text must not invalidate playable tabs.
+        lyricsError = "LyricsUnavailable";
+      }
+    }
     if (transcription) {
       onPhase("transcribing");
       try {
@@ -736,8 +755,7 @@ export async function recognizeLocalSong(
     );
     await waitForAnalysisForeground(job.controller.signal);
     if (job.cancelled) throw new Error("Cancelled");
-    completed = true;
-    return {
+    completed = {
       ...result,
       ...(record(raw) &&
       record(raw.contentSource) &&
@@ -775,21 +793,28 @@ export async function recognizeLocalSong(
     };
   } finally {
     input?.signal.removeEventListener("abort", stopInput);
-    await diagnostic?.finish(
-      completed ? "complete" : job.cancelled ? "cancelled" : "failed"
-    );
-    job.controller.abort();
     try {
-      await Promise.all(
-        temporaryClips.map((uri) => FileSystem.unlink(uri).catch(() => {}))
+      await diagnostic?.finish(
+        completed ? "complete" : job.cancelled ? "cancelled" : "failed"
       );
-      if (typeof selected?.token === "string")
-        source?.releaseSong(selected.token);
+      job.controller.abort();
+      try {
+        await Promise.all(
+          temporaryClips.map((uri) => FileSystem.unlink(uri).catch(() => {}))
+        );
+        if (typeof selected?.token === "string")
+          source?.releaseSong(selected.token);
+      } finally {
+        await acknowledge?.();
+      }
     } finally {
-      await acknowledge?.();
+      unsubscribe();
       if (active === job) active = undefined;
     }
   }
+  // Cleanup can outlive the caller's abort listener and the last progress event.
+  if (job.cancelled || input?.signal.aborted) throw new Error("Cancelled");
+  return completed;
 }
 
 export function cancelLocalSong(): Promise<void> {
@@ -1054,6 +1079,7 @@ export function localChordDraft(
     ...initialValues,
     title: result.title.trim() || fallbackTitle,
     content,
+    ...(result.contentSource ? { contentSource: result.contentSource } : {}),
     ...(rhythm ? { rhythm } : {}),
     ...(result.tablature ? { tablature: result.tablature } : {}),
     ...(chordTiming

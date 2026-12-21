@@ -293,6 +293,25 @@ test("late pending events cannot downgrade a completed purchase", async () => {
   expect(finishTransaction).toHaveBeenCalledTimes(1);
 });
 
+test("an empty store snapshot cannot erase a newer pending event", async () => {
+  let resolve!: (items: Purchase[]) => void;
+  jest.mocked(getAvailablePurchases).mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      })
+  );
+  await open();
+  expect(getAvailablePurchases).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    mockCallbacks.onPurchaseSuccess!({ ...purchase, purchaseState: "pending" })
+  );
+  await act(async () => resolve([]));
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+  expect(payButton().props.disabled).toBe(true);
+});
+
 test("a stale purchase refresh cannot resurrect a completed pending transaction", async () => {
   let resolve!: (items: Purchase[]) => void;
   jest.mocked(getAvailablePurchases).mockImplementation(
@@ -462,6 +481,43 @@ test("a synchronous native finalization failure releases the processing lock", a
   expect(finishTransaction).toHaveBeenCalledTimes(2);
   expect(payButton().props.disabled).toBe(false);
 });
+
+test.each(["pending", "deferred"])(
+  "retry preserves a repeated %s notification during the store query",
+  async (kind) => {
+    await open();
+    const notify = () =>
+      kind === "pending"
+        ? mockCallbacks.onPurchaseSuccess!({
+            ...purchase,
+            purchaseState: "pending"
+          })
+        : mockCallbacks.onPurchaseError!({
+            code: ErrorCode.DeferredPayment,
+            message: "Deferred"
+          });
+    await act(async () => notify());
+    let resolve!: (items: Purchase[]) => void;
+    jest.mocked(getAvailablePurchases).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        })
+    );
+    const retry = () =>
+      screen.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "Retry")!
+        .props.onPress();
+    await act(async () => retry());
+    expect(getAvailablePurchases).toHaveBeenCalledTimes(2);
+    await act(async () => notify());
+    await act(async () => resolve([]));
+    expect(payButton().props.disabled).toBe(true);
+    await act(async () => retry());
+    expect(payButton().props.disabled).toBe(false);
+  }
+);
 
 test("Android explicit retry unlocks a deferred request only after the store confirms no pending purchase", async () => {
   mockRequestPurchase.mockRejectedValueOnce({ code: ErrorCode.Pending });

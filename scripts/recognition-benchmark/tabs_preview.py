@@ -77,7 +77,8 @@ def performances(root):
                 if n.find('tie[@type="stop"]') is not None:
                     held[key][1] = stop
                 else:
-                    held[key] = [start, stop, string, midi, at in muted]
+                    held[key] = [start, stop, string, midi,
+                                 at in muted or n.findtext('play/mute') == 'palm']
                     notes.append(held[key])
             offset += end * scale
         yield sorted(notes, key=lambda x: x[0])

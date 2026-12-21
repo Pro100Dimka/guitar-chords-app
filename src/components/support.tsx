@@ -67,8 +67,8 @@ function SupportSession({ visible }: { visible: boolean }) {
   const unfinished = useRef(new Map<string, Purchase>());
   const refreshing = useRef(0);
   const requesting = useRef(false);
-  const deferred = useRef(false);
-  const pendingPurchases = useRef(new Set<string>());
+  const deferred = useRef<symbol | null>(null);
+  const pendingPurchases = useRef(new Map<string, symbol>());
   const refreshOperation = useRef<Promise<boolean> | null>(null);
   const previouslyConnected = useRef(false);
   const updateState = useCallback((message?: string) => {
@@ -77,7 +77,8 @@ function SupportSession({ visible }: { visible: boolean }) {
         requesting.current ||
         processing.current.size > 0
     );
-    const waiting = deferred.current || pendingPurchases.current.size > 0;
+    const waiting =
+      deferred.current !== null || pendingPurchases.current.size > 0;
     setPending(waiting || unfinished.current.size > 0);
     if (unfinished.current.size) setStatus("SupportFinishError");
     else if (waiting) setStatus("SupportPending");
@@ -92,11 +93,11 @@ function SupportSession({ visible }: { visible: boolean }) {
       if (current) return current;
       requesting.current = false;
       if (purchase.purchaseState !== "purchased") {
-        pendingPurchases.current.add(id);
+        pendingPurchases.current.set(id, Symbol());
         updateState();
         return;
       }
-      deferred.current = false;
+      deferred.current = null;
       pendingPurchases.current.delete(id);
       const task = Promise.resolve().then(async () => {
         try {
@@ -120,7 +121,7 @@ function SupportSession({ visible }: { visible: boolean }) {
   const showPurchaseError = (code: string) => {
     const message = purchaseErrors[code] ?? "SupportError";
     requesting.current = false;
-    deferred.current = message === "SupportPending";
+    deferred.current = message === "SupportPending" ? Symbol() : null;
     updateState(message);
   };
   const { connected, products, fetchProducts, requestPurchase, reconnect } =
@@ -146,6 +147,7 @@ function SupportSession({ visible }: { visible: boolean }) {
           return false;
         }
         await fetchProducts({ skus: supportProducts(), type: "in-app" });
+        const pendingAtQuery = new Map(pendingPurchases.current);
         const storePurchases = await (Platform.OS === "ios"
           ? getPendingTransactionsIOS()
           : getAvailablePurchases());
@@ -157,17 +159,11 @@ function SupportSession({ visible }: { visible: boolean }) {
             ])
           ).values()
         ];
-        pendingPurchases.current = new Set(
-          storePurchases
-            .filter(
-              (item) =>
-                supportProducts().includes(item.productId) &&
-                item.purchaseState !== "purchased" &&
-                !completed.current.has(purchaseKey(item)) &&
-                !processing.current.has(purchaseKey(item))
-            )
-            .map(purchaseKey)
-        );
+        // Preserve events received during the query, even for the same token.
+        pendingAtQuery.forEach((event, id) => {
+          if (pendingPurchases.current.get(id) === event)
+            pendingPurchases.current.delete(id);
+        });
         await Promise.all([
           ...processing.current.values(),
           ...purchases.map(complete)
@@ -216,16 +212,18 @@ function SupportSession({ visible }: { visible: boolean }) {
     return () => listener.remove();
   }, [refresh, visible]);
   const retry = async () => {
+    const deferredAtRetry = deferred.current;
     const checked = await refresh();
     if (
       checked &&
       deferred.current &&
+      deferred.current === deferredAtRetry &&
       !pendingPurchases.current.size &&
       !unfinished.current.size &&
       !processing.current.size &&
       !requesting.current
     ) {
-      deferred.current = false;
+      deferred.current = null;
       updateState(Platform.OS === "ios" ? "SupportRetryPermission" : "");
     }
   };

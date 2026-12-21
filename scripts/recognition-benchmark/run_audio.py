@@ -8,40 +8,41 @@ import contextlib
 import csv
 import io
 import json
-from itertools import zip_longest
-import multiprocessing
 import os
 import runpy
 import subprocess
 import time
 import traceback
 import zipfile
+from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 
 os.environ.setdefault("RAYON_NUM_THREADS", "1")
 os.environ["OMP_NUM_THREADS"] = "1"
 
 
-def tasks():
+def tasks(dataset=None):
     data = []
 
     def table(name):
         with open(name, encoding="utf-8") as metadata:
             return list(csv.DictReader(metadata, delimiter="\t"))
 
-    with zipfile.ZipFile("mono.zip") as z:
-        for f in sorted(z.namelist()):
-            if f.endswith("_mic.wav"):
-                key = f[:-8]
-                split = (
-                    "test" if key.split("_")[1].split("-")[0].endswith("3") else "train"
-                )
-                data.append((key, split, "GuitarSet"))
-    if Path("gaps.tsv").exists():
+    if dataset in (None, "GuitarSet"):
+        with zipfile.ZipFile("mono.zip") as z:
+            for f in sorted(z.namelist()):
+                if f.endswith("_mic.wav"):
+                    key = f[:-8]
+                    split = (
+                        "test" if key.split("_")[1].split("-")[0].endswith("3") else "train"
+                    )
+                    data.append((key, split, "GuitarSet"))
+    if dataset == "GAPS" or (dataset is None and Path("gaps.tsv").exists()):
         data.extend((x["id"], x["split"], "GAPS") for x in table("gaps.tsv"))
-    if Path("electric").exists():
+    if dataset == "EGSet12" or (dataset is None and Path("electric").exists()):
         data.extend((f"EG{i:02d}", "test", "EGSet12") for i in range(1, 13))
-    if Path("synth.tsv").exists():
+    if dataset == "synth" or (dataset is None and Path("synth.tsv").exists()):
         data.extend((x["id"], x["split"], "synth") for x in table("synth.tsv"))
     return data
 
@@ -105,7 +106,7 @@ def balanced_guitarset(items):
     return selected + sorted(leftovers)
 
 
-def run(item):
+def run(item, *, repo, out, library):
     key, _, ds = item
     try:
         file = out / (key + ".json")
@@ -148,6 +149,7 @@ def run(item):
             return key, "missing"
         tmp = file.with_suffix(".part")
         tmp.unlink(missing_ok=True)
+        analyze = runpy.run_path(str(repo / "scripts/analyze-local-song.py"))["analyze_pcm"]
         with contextlib.redirect_stdout(io.StringIO()):
             result = analyze(pcm.read_bytes(), library, raw_output=tmp)
         if abs(result["duration"] - pcm.stat().st_size / 32000) > 0.0005:
@@ -211,15 +213,11 @@ if __name__ == "__main__":
         or repo
         / "android/song-fingerprint/target/release/libfreetune_song_fingerprint.so"
     )
-    analyze = runpy.run_path(str(repo / "scripts/analyze-local-song.py"))["analyze_pcm"]
-    for d in (out, tab, Path("gset")):
+    for d in (out, tab):
         d.mkdir(parents=True, exist_ok=True)
-    items = [
-        x
-        for x in tasks()
-        if (not args.dataset or x[2] == args.dataset)
-        and (not args.split or x[1] == args.split)
-    ]
+    if args.dataset in (None, "GuitarSet"):
+        Path("gset").mkdir(exist_ok=True)
+    items = [x for x in tasks(args.dataset) if not args.split or x[1] == args.split]
     items.sort(
         key=lambda x: (x[1] != "train", x[2] != "GuitarSet", x[0].split("_")[0], x[0])
     )
@@ -233,10 +231,9 @@ if __name__ == "__main__":
         if not library.is_file():
             raise FileNotFoundError(library)
         failed = []
-        with concurrent.futures.ProcessPoolExecutor(
-            args.j, mp_context=multiprocessing.get_context("fork")
-        ) as pool:
-            for x in pool.map(run, items):
+        worker = partial(run, repo=repo, out=out, library=library)
+        with concurrent.futures.ProcessPoolExecutor(args.j) as pool:
+            for x in pool.map(worker, items):
                 print(round(time.monotonic() - started, 1), *x, flush=True)
                 if x[1] not in ("ok", "cached"):
                     failed.append(x[0])

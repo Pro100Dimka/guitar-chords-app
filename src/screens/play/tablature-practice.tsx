@@ -39,32 +39,51 @@ import type { useTablature } from "./use-tablature";
 type Transport = Omit<ReturnType<typeof useTablature>, "commitEditorTab">;
 const sizes = [0.85, 1, 1.2, 1.4];
 
+function practiceRows(tab: Tablature, bars: number, columns: number) {
+  const rows: number[][] = [];
+  const rowAt: number[] = [];
+  for (let bar = 0; bar < bars; bar++) {
+    const meter = tab.grid?.[bar];
+    const previous = tab.grid?.[bar - 1];
+    // Each staff draws its signature and groups beats using its first measure.
+    if (
+      !bar ||
+      rows[rows.length - 1].length === columns ||
+      (meter?.numerator ?? tab.beatsPerBar) !==
+        (previous?.numerator ?? tab.beatsPerBar) ||
+      (meter?.denominator ?? tab.beatUnit ?? 4) !==
+        (previous?.denominator ?? tab.beatUnit ?? 4)
+    )
+      rows.push([]);
+    rowAt.push(rows.length - 1);
+    rows[rows.length - 1].push(bar);
+  }
+  return { rows, rowAt };
+}
+
 /** Keep absolute ticks and include sustains in every system they cross. */
 export function splitPracticeScore(
   tab: Tablature,
   bars: number,
-  columns: number
+  columns: number,
+  { rows, rowAt } = practiceRows(tab, bars, columns)
 ) {
-  const systems = Array.from({ length: Math.ceil(bars / columns) }, () => ({
+  const systems = rows.map(() => ({
     ...tab,
     notes: [] as Tablature["notes"],
     rests: [] as NonNullable<Tablature["rests"]>
   }));
+  const lastRow = (end: number) =>
+    rowAt[Math.min(bars, measureCount(tab, end)) - 1];
   for (const note of tab.notes) {
-    const first = Math.floor(barAt(tab, note.tick) / columns);
-    const end = Math.min(
-      systems.length,
-      Math.ceil(measureCount(tab, note.tick + tabNoteDuration(note)) / columns)
-    );
-    for (let i = first; i < end; i++) systems[i].notes.push(note);
+    const first = rowAt[barAt(tab, note.tick)];
+    const last = lastRow(note.tick + tabNoteDuration(note));
+    for (let i = first; i <= last; i++) systems[i].notes.push(note);
   }
   for (const rest of tab.rests ?? []) {
-    const first = Math.floor(barAt(tab, rest.tick) / columns);
-    const end = Math.min(
-      systems.length,
-      Math.ceil(measureCount(tab, rest.tick + rest.duration) / columns)
-    );
-    for (let i = first; i < end; i++) systems[i].rests.push(rest);
+    const first = rowAt[barAt(tab, rest.tick)];
+    const last = lastRow(rest.tick + rest.duration);
+    for (let i = first; i <= last; i++) systems[i].rests.push(rest);
   }
   return systems;
 }
@@ -120,20 +139,19 @@ export function TablaturePractice({
     Math.min(4, Math.floor((width - (landscape ? 124 : 0) - 20) / barWidth))
   );
   const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
-  const currentRow = Math.floor(currentBar / columns);
-  const rows = useMemo(
-    () =>
-      Array.from({ length: Math.ceil(bars / columns) }, (_, row) =>
-        Array.from(
-          { length: Math.min(columns, bars - row * columns) },
-          (_, column) => row * columns + column
-        )
-      ),
-    [bars, columns]
+  const measure = tab.grid?.[countIn?.target === "record" ? 0 : currentBar];
+  const beatsPerBar = measure?.numerator ?? tab.beatsPerBar;
+  const beatUnit = measure?.denominator ?? tab.beatUnit ?? 4;
+  const layout = useMemo(
+    () => practiceRows(tab, bars, columns),
+    [tab, bars, columns]
   );
+  const { rows, rowAt } = layout;
+  const currentRow = rowAt[currentBar];
   const systems = useMemo(
-    () => (columns === 1 ? measures : splitPracticeScore(tab, bars, columns)),
-    [bars, columns, measures, tab]
+    () =>
+      columns === 1 ? measures : splitPracticeScore(tab, bars, columns, layout),
+    [bars, columns, layout, measures, tab]
   );
   const layouts = useMemo(() => {
     let offset = 0;
@@ -257,7 +275,7 @@ export function TablaturePractice({
                   ♩ {Math.round(transport.practiceBpm)} BPM
                 </Text>
                 <Text style={styles.caption}>
-                  {tab.beatsPerBar}/{tab.beatUnit ?? 4}
+                  {beatsPerBar}/{beatUnit}
                 </Text>
                 <Text style={styles.caption}>
                   {t("TabBarOf", { current: currentBar + 1, total: bars })}
@@ -275,7 +293,7 @@ export function TablaturePractice({
                   accessibilityLiveRegion="polite"
                   accessibilityLabel={t("TabCountInStatus", {
                     ...countIn,
-                    beats: tab.beatsPerBar
+                    beats: beatsPerBar
                   })}
                 >
                   <Text style={styles.caption}>
@@ -285,7 +303,7 @@ export function TablaturePractice({
                     })}
                   </Text>
                   <View style={styles.beats}>
-                    {Array.from({ length: tab.beatsPerBar }, (_, index) => (
+                    {Array.from({ length: beatsPerBar }, (_, index) => (
                       <View
                         key={index}
                         testID={`practice-count-beat-${index + 1}`}
@@ -295,8 +313,8 @@ export function TablaturePractice({
                             minWidth: Math.max(30, 24 * fontScale),
                             height: 34 * Math.max(1, fontScale)
                           },
-                          tab.beatsPerBar === 6 &&
-                            tab.beatUnit === 8 &&
+                          beatsPerBar === 6 &&
+                            beatUnit === 8 &&
                             index === 3 &&
                             styles.compoundBeat,
                           countIn.beat === index + 1 && styles.countBeatActive
@@ -458,7 +476,8 @@ export function TablaturePractice({
           <View style={styles.settingsOverlay} accessibilityViewIsModal>
             <Pressable
               style={StyleSheet.absoluteFill}
-              accessibilityLabel={t("TabPracticeCloseSettings")}
+              accessible={false}
+              importantForAccessibility="no"
               onPress={() => setSettingsOpen(false)}
             />
             <View

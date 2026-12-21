@@ -384,6 +384,28 @@ class TestScore(unittest.TestCase):
             self.assertEqual(len(grid["alternatives"]),3)
         self.assertIsNone(clock([np.zeros(180)]*4,3.6,0))
 
+    def test_exact_bar_end_does_not_create_an_empty_measure(self):
+        for step in (20, 25, 31):
+            for meter, pickup in ((4, 0), (3, 1), (5, 2)):
+                with self.subTest(step=step, meter=meter, pickup=pickup):
+                    frames = 10 + (16*meter + pickup)*step
+                    beat = np.zeros(frames)
+                    down = np.zeros_like(beat)
+                    beat[10::step] = 1
+                    down[10+pickup*step::meter*step] = 1
+                    features = (beat, down, beat, down)
+                    grid = clock(features, frames/50, .2)
+                    self.assertEqual(grid["meter"], [meter, 4])
+                    self.assertEqual(len(grid["bars"]), 16 + bool(pickup))
+                    self.assertAlmostEqual(grid["bars"][-1]["beats"][-1], frames/50)
+                    self.assertGreaterEqual(grid["bars"][-1]["beats"][-1], frames/50)
+
+                    # A real downbeat on the last frame starts a new measure.
+                    beat[-1] = down[-1] = 1
+                    grid = clock(features, frames/50, .2)
+                    self.assertEqual(len(grid["bars"]), 17 + bool(pickup))
+                    self.assertEqual(grid["bars"][-1]["beats"][0], (frames-1)/50)
+
     def test_quiet_lead_and_tempo_change(self):
         beat = np.zeros(1800)
         down = np.zeros_like(beat)

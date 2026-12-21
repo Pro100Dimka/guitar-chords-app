@@ -18,9 +18,12 @@ let failure;
 let observedQueries;
 const adapter = {
   exec(queries, readOnly, callback) {
+    // react-native-sqlite-2 delivers each batch through a Promise. Calling back
+    // inline makes WebSQL recurse for every dependent query in a transaction.
     if (observedQueries) observedQueries.push(...queries);
     if (queries.some(({ sql }) => sql === failure)) {
-      callback(new Error(`Injected failure: ${failure}`));
+      const error = new Error(`Injected failure: ${failure}`);
+      queueMicrotask(() => callback(error));
       return;
     }
     const results = queries.map(({ sql, args }) => {
@@ -37,7 +40,7 @@ const adapter = {
         return { error };
       }
     });
-    callback(null, results);
+    queueMicrotask(() => callback(null, results));
   }
 };
 const db = new WebSQLDatabase("1", adapter);
@@ -237,6 +240,21 @@ async function main() {
   const takeSong=await create({tableName:"songs",data:{title:"Recorded",content:"Am\nWords"}});
   const takePath=`/private/performances/song-${takeSong.insertId}-1.m4a`;
   recordingFiles.set(takePath,{path:takePath,date:1,bytes:100});
+  const nativeList = audio.list;
+  try {
+    audio.list=async id=>[...(await nativeList(id)),{path:`song-${id+1}-1.wav`,bytes:120,date:1}];
+    const invalidDelete=await new Promise(resolve=>{
+      deletionResult=resolve;
+      library.requestSongDeletion(takeSong.insertId,()=>resolve(true),()=>{});
+    });
+    assert.equal(invalidDelete,false,"An unrelated recording must reject the entire deletion");
+    assert.equal(recordingFiles.has(takePath),true);
+    assert.equal((await read({tableName:"songs",filters:"id = ?",parameters:[takeSong.insertId]})).length,1,"WebSQL still accepts queries after invalid recording metadata");
+    assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'recording-delete:%'").get().n,0);
+  } finally {
+    audio.list=nativeList;
+    deletionResult=undefined;
+  }
   failure="DELETE FROM songs WHERE id = ?";
   const deleted=await new Promise(resolve=>{deletionResult=resolve;library.requestSongDeletion(takeSong.insertId,()=>{deletionResult=undefined;resolve(true);},()=>{});});
   failure=undefined;
@@ -293,6 +311,42 @@ async function main() {
   assert.equal(recordingFiles.size,0,"Concurrent cleanup caller must process its newly committed journal");
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'recording-delete:%'").get().n,0);
   console.log("Concurrent recording cleanup passed against actual SQLite: new journals arriving during an active pass are drained before their caller completes.");
+  // Startup found a journal for a surviving song. A real deletion can replace
+  // it with exactly the same file names before the stale cleanup write runs.
+  {
+    const id=(await create({tableName:"songs",data:{title:"Pending deletion",content:"Am"}})).insertId;
+    const name=`song-${id}-100.m4a`;
+    const path=`/private/performances/${name}`;
+    const key=`recording-delete:${id}`;
+    recordingFiles.set(path,{path,date:100,bytes:100});
+    sqlite.prepare("INSERT INTO settings(key,value) VALUES (?,?)").run(key,JSON.stringify([name]));
+    await library.finishPendingRecordingDeletions();
+    assert.equal(recordingFiles.has(path),true,"A surviving song keeps its recordings");
+    assert.equal(sqlite.prepare("SELECT value FROM settings WHERE key=?").get(key),undefined);
+    sqlite.prepare("INSERT INTO settings(key,value) VALUES (?,?)").run(key,JSON.stringify([name]));
+    const write=db.transaction;
+    let release;
+    const pendingWrite=new Promise(resolve=>{
+      db.transaction=function(...args){
+        db.transaction=write;
+        release=()=>write.apply(db,args);
+        resolve();
+      };
+    });
+    const startup=library.finishPendingRecordingDeletions();
+    await pendingWrite;
+    const removed=await new Promise(resolve=>{
+      deletionResult=resolve;
+      library.requestSongDeletion(id,()=>{deletionResult=undefined;resolve(true);},()=>{});
+    });
+    assert.equal(removed,true);
+    assert.equal(sqlite.prepare("SELECT value FROM settings WHERE key=?").get(key).value,JSON.stringify([name]));
+    release();
+    await startup;
+    await library.finishPendingRecordingDeletions();
+    assert.equal(recordingFiles.has(path),false,"Stale startup cleanup must not erase a newly committed recording deletion");
+    assert.equal(sqlite.prepare("SELECT value FROM settings WHERE key=?").get(key),undefined);
+  }
   const arrangement=(tempo,capo)=>({title:"Two arrangements",content:"Am\nWords",band_name:"Updated",youtube_music:"",youtobe_lesson:"",preferences:{tempo,capo}});
   const backup=library.parseLibraryBackup(JSON.stringify({format:"freetune-library",version:1,songs:[arrangement(80,0),arrangement(120,2)]}));
   observedQueries=[];
@@ -319,10 +373,158 @@ async function main() {
   await library.restoreLibrary(identified);
   assert.equal((await library.restoreLibrary([identified[0]])).added,0);
   assert.equal((await library.restoreLibrary([identified[1]])).added,0);
+  // A corrupt second arrangement must not erase saved timing or partially apply the first.
+  const timing = {tempo: 96, cues: [{chord: "Am", beats: 2.5}]};
+  const timed = chordTiming => ({
+    ...identified[1], preferences: {...identified[1].preferences, chordTiming}
+  });
+  for (const version of [1, 2]) {
+    const encode = songs => JSON.stringify({format: "freetune-library", version, songs});
+    await library.restoreLibrary(await library.parseLibraryBackupAsync(encode([timed(timing)])));
+    const changed = {...identified[0], preferences: {...identified[0].preferences, tempo: 135}};
+    const damaged = encode([changed, timed({...timing, cues: [{chord: "Am", beats: 0}]})]);
+    await assert.rejects(library.parseLibraryBackupAsync(damaged).then(library.restoreLibrary), /BackupInvalid/);
+    assert.throws(() => library.parseLibraryBackup(damaged), /BackupInvalid/);
+    await preferences.loadPreferences();
+    const stored = preferences.usePreferences.getState().songs;
+    assert.equal(stored[copies[0].id].tempo, 80);
+    assert.deepEqual(structuredClone(stored[copies[1].id].chordTiming), timing);
+  }
+  // A damaged identity must not turn an arrangement into an anonymous match.
+  for (const version of [1, 2]) {
+    for (const invalid of [null, [], "lost", 0, {backupId: []}, {backupId: ""}, {backupId: "bad id"}]) {
+      const text = JSON.stringify({
+        format: "freetune-library", version,
+        songs: [identified[1], {...arrangement(145, 2), preferences: invalid}]
+      });
+      assert.throws(() => library.parseLibraryBackup(text), /BackupInvalid/);
+      await assert.rejects(library.parseLibraryBackupAsync(text).then(library.restoreLibrary), /BackupInvalid/);
+    }
+  }
+  assert.deepEqual(Array.from(copies, song => preferences.usePreferences.getState().songs[song.id].backupId), ["test-origin-0", "test-origin-1"]);
+  const legacyArrangements = library.parseLibraryBackup(JSON.stringify({
+    format: "freetune-library", version: 1,
+    songs: [arrangement(95, 1), arrangement(110, 3)]
+  }));
+  assert.equal((await library.restoreLibrary(legacyArrangements)).added, 0);
+  assert.deepEqual(Array.from(copies, song => preferences.usePreferences.getState().songs[song.id].tempo), [95, 110]);
+  await library.exportLibrary();
+  const exported = exportedBackups.splice(0).flatMap(text => library.parseLibraryBackup(text));
+  const restoredIds = exported.filter(song => song.title === "Two arrangements").map(song => song.preferences.backupId);
+  assert.deepEqual(restoredIds.sort(), ["test-origin-0", "test-origin-1"]);
+  const mixedArrangements = library.parseLibraryBackup(JSON.stringify({
+    format: "freetune-library", version: 2,
+    songs: [undefined, "test-origin-0"].map((backupId, index) => ({
+      ...arrangement(100, 0),
+      preferences: {backupId, tablature: {version:1, tempo:100, beatsPerBar:4,
+        notes:[{string:1, tick:0, fret:index ? 7 : 3}]}}
+    }))
+  }));
+  const restoreMixed = async entries => {
+    const result = await library.restoreLibrary(entries);
+    await preferences.loadPreferences();
+    const frets = Array.from(copies, song => preferences.usePreferences.getState().songs[song.id].tablature.notes[0].fret);
+    assert.deepEqual([result.added, result.skipped, ...frets], [0, 2, 7, 3],
+      "A legacy entry must leave the exact backup identity available regardless of file order");
+  };
+  failure = "END;";
+  try {
+    await assert.rejects(library.restoreLibrary(mixedArrangements), /Injected failure/);
+  } finally {
+    failure = undefined;
+  }
+  await preferences.loadPreferences();
+  assert.deepEqual(Array.from(copies, song => preferences.usePreferences.getState().songs[song.id].tempo), [95, 110]);
+  await restoreMixed([...mixedArrangements].reverse());
+  await restoreMixed(mixedArrangements);
+  await restoreMixed(mixedArrangements);
+  // Two local copies can share one origin. A single exact match needs only one row.
+  preferences.usePreferences.getState().updateSong(copies[1].id, {backupId:"test-origin-0"});
+  await preferences.flushPreferences();
+  await restoreMixed(mixedArrangements);
+  await restoreMixed([...mixedArrangements].reverse());
+  preferences.usePreferences.getState().updateSong(copies[1].id, {backupId:"test-origin-1"});
+  await preferences.flushPreferences();
+  // Only the first local row can accept the incoming identified arrangement.
+  for (const entries of [[...mixedArrangements].reverse(), mixedArrangements]) {
+    preferences.usePreferences.getState().removeSong(copies[0].id);
+    await preferences.flushPreferences();
+    await restoreMixed(entries);
+    assert.deepEqual(Array.from(copies, song => preferences.usePreferences.getState().songs[song.id].backupId), ["test-origin-0", "test-origin-1"]);
+    await restoreMixed(entries);
+  }
+  assert.equal((await library.restoreLibrary(identified)).added, 0);
   assert.equal((await read({tableName:"songs",filters:"title = ?",parameters:["Two arrangements"]})).length,2,"Numbered parts retain distinct record identities on reimport");
   for(const row of copies) { await remove({tableName:"songs",filters:"id = ?",parameters:[row.id]}); preferences.usePreferences.getState().removeSong(row.id); }
   await preferences.flushPreferences();
   await new Promise(resolve => db.transaction(()=>{},undefined,resolve));
+  const experience = () => sqlite.prepare("SELECT value FROM settings WHERE key = 'experience'").get().value;
+  const damagedRows = () => sqlite.prepare("SELECT value FROM settings WHERE key LIKE 'experience:damaged:%' ORDER BY rowid").all().map(row => row.value);
+  const originals = [];
+  for (const raw of ['{"songs":{"17":{"tempo":105}}', "null", "[]", "", '{"songs":[{"tempo":105}]}']) {
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('experience',?)").run(raw);
+    await preferences.loadPreferences();
+    await preferences.flushPreferences();
+    await preferences.flushPreferences();
+    assert.equal(experience(), raw);
+    assert.equal(preferences.usePreferences.getState().saveError, true);
+    if (!originals.length) {
+      failure = "END;";
+      await preferences.flushPreferences(true);
+      failure = undefined;
+      assert.equal(experience(), raw);
+      assert.deepEqual(damagedRows(), []);
+      assert.equal(preferences.usePreferences.getState().saveError, true);
+    } else {
+      preferences.usePreferences.getState().update({ tunerReference: 442 });
+    }
+    await preferences.flushPreferences();
+    assert.equal(JSON.parse(experience()).tunerReference, originals.length ? 442 : 440);
+    assert.equal(preferences.usePreferences.getState().saveError, false);
+    originals.push(raw);
+    assert.deepEqual(damagedRows(), originals);
+    await preferences.loadPreferences();
+    assert.equal(preferences.usePreferences.getState().saveError, false);
+  }
+  for (const invalidId of ["bad", "019", "0", "9007199254740993"]) {
+    const raw = JSON.stringify({tunerReference:441, songs:{19:{tempo:117}, [invalidId]:{tempo:88}}});
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('experience',?)").run(raw);
+    failure = "END;";
+    await assert.rejects(preferences.loadPreferences(), /Injected failure/);
+    failure = undefined;
+    assert.equal(experience(), raw);
+    assert.deepEqual(damagedRows(), originals);
+    assert.equal(preferences.usePreferences.getState().songs[19], undefined);
+    await preferences.loadPreferences();
+    const state = preferences.usePreferences.getState();
+    assert.equal(state.tunerReference, 441);
+    assert.equal(state.songs[19].tempo, 117);
+    assert.equal(state.songs[invalidId], undefined);
+    assert.equal(state.saveError, true);
+    originals.push(raw);
+    assert.deepEqual(damagedRows(), originals);
+    state.update({tunerReference:445});
+    await preferences.flushPreferences();
+    await preferences.loadPreferences();
+    assert.equal(preferences.usePreferences.getState().songs[19].tempo, 117);
+    assert.equal(preferences.usePreferences.getState().saveError, false);
+    assert.deepEqual(damagedRows(), originals);
+    preferences.usePreferences.getState().removeSong(19);
+    await preferences.flushPreferences();
+  }
+  const beforeMigration = preferences.usePreferences.getState().songs;
+  for (const invalid of [
+    null, [{ tempo: 70 }], 123, "unreadable",
+    { backupId: "invalid id" },
+    { chordTiming: { ...timing, cues: [...timing.cues, { chord: "F", beats: 0 }] } }
+  ]) {
+    const damaged = JSON.stringify({ songs: { 1: { tempo: 105 }, 17: invalid } });
+    sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)").run("experience", damaged);
+    await assert.rejects(preferences.loadPreferences(), /PreferenceReadFailed/);
+    assert.equal(sqlite.prepare("SELECT value FROM settings WHERE key = 'experience'").get().value, damaged);
+    assert.equal(preferences.usePreferences.getState().songs, beforeMigration);
+    assert.equal(preferences.usePreferences.getState().saveError, true);
+  }
   const legacy = JSON.stringify({instrument:"chromatic",songs:Object.fromEntries(Array.from({length:144},(_,i)=>[i+1,{cover:"data:image/jpeg;base64,"+"a".repeat(15000),favorite:true,capo:2}]))});
   sqlite.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)").run("experience",legacy);
   await assert.rejects(read({tableName:"settings",filters:"key = ?",parameters:["experience"]}), /CursorWindow/);
@@ -333,6 +535,7 @@ async function main() {
   assert.equal(Object.keys(preferences.usePreferences.getState().songs).length,0);
   await preferences.loadPreferences();
   assert.equal(Object.keys(preferences.usePreferences.getState().songs).length,144);
+  assert.equal(preferences.usePreferences.getState().saveError, false, "Successful reload clears the read error");
   assert.equal(preferences.usePreferences.getState().songs[144].capo,2);
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'song:%'").get().n,144);
   assert.ok(sqlite.prepare("SELECT length(value) AS n FROM settings WHERE key = 'experience'").get().n < 4096);
@@ -494,6 +697,42 @@ async function main() {
     assert.equal(current.capo,2,"Unchanged fields still restore from backup");
   }
   console.log("Concurrent backup restore preserves newer settings in state and actual SQLite after reload.");
+  const restoring = library.restoreLibrary(restoreSettings);
+  preferences.usePreferences.getState().updateSong(concurrentId,{tempo:165,favorite:true});
+  await restoring;
+  await preferences.flushPreferences();
+  for (const reload of [false,true]) {
+    if (reload) { preferences.usePreferences.setState({songs:{}}); await preferences.loadPreferences(); }
+    const current = preferences.usePreferences.getState().songs[concurrentId];
+    assert.equal(current.tempo,165,"Restore must retain edits made while matching songs");
+    assert.equal(current.favorite,true);
+    assert.equal(current.transpose,0,"Untouched fields must still come from backup");
+  }
+  db.transaction=function(body,error,success){
+    db.transaction=originalTransaction;
+    return originalTransaction.call(db,tx=>{
+      body(tx);
+      preferences.usePreferences.getState().updateSong(concurrentId,{tempo:175,transpose:5});
+    },error,success);
+  };
+  await submit({}, {id:concurrentId,tempo:100,capo:3,title:"Concurrent edited",content:"Am\nWords",youtube_music:"",youtobe_lesson:"",cover:"",fk_band:{id:"",name:"",search_text_lower:""}}, {replace(){}});
+  await preferences.flushPreferences();
+  for (const reload of [false,true]) {
+    if (reload) { preferences.usePreferences.setState({songs:{}}); await preferences.loadPreferences(); }
+    const current = preferences.usePreferences.getState().songs[concurrentId];
+    assert.equal(current.tempo,175,"Editor must retain edits made while updating the song");
+    assert.equal(current.transpose,5);
+    assert.equal(current.capo,3);
+  }
+  preferences.usePreferences.getState().removeSong(concurrentId);
+  await preferences.flushPreferences();
+  const firstRestore = library.restoreLibrary(restoreSettings);
+  preferences.usePreferences.getState().updateSong(concurrentId,{favorite:true});
+  await firstRestore;
+  await preferences.flushPreferences();
+  preferences.usePreferences.setState({songs:{}});await preferences.loadPreferences();
+  assert.equal(preferences.usePreferences.getState().songs[concurrentId].favorite,true);
+  assert.equal(preferences.usePreferences.getState().songs[concurrentId].tempo,90,"First favorite edit must not reset restored tempo");
   db.transaction=function(body,error,success){
     return originalTransaction.call(db,body,error,()=>{
       db.transaction=originalTransaction;
@@ -522,12 +761,96 @@ async function main() {
   console.log("Missing-row save regression passed: real SQLite zero-row update rejects and preserves the editor without orphan metadata.");
   sqlite.exec("DELETE FROM settings; DELETE FROM songs; DELETE FROM bands;");
   preferences.usePreferences.setState({songs:{}});
+  const exportId=(await create({tableName:"songs",data:{title:"Concurrent export",content:"Am\nWords"}})).insertId;
+  const originalReadTransaction=db.readTransaction;
+  let releaseSnapshot;
+  const snapshotReady=new Promise(resolve=>{
+    db.readTransaction=function(body,error,success){
+      db.readTransaction=originalReadTransaction;
+      return originalReadTransaction.call(db,body,error,()=>{releaseSnapshot=success;resolve();});
+    };
+  });
+  const editingExport=library.exportLibrary();
+  await snapshotReady;
+  await submit({}, {id:exportId,tempo:137,title:"New title",content:"G\nNew words",youtube_music:"",youtobe_lesson:"",cover:"",fk_band:{id:"",name:"",search_text_lower:""}}, {replace(){}});
+  assert.equal(preferences.usePreferences.getState().songs[exportId].tempo,137);
+  releaseSnapshot();
+  await assert.rejects(editingExport,/FileSaveError/);
+  assert.equal(exportedBackups.length,0);
+  await library.exportLibrary();
+  const [afterEdit]=library.parseLibraryBackup(exportedBackups.pop());
+  assert.equal(afterEdit.content,"G\nNew words");
+  assert.equal(afterEdit.preferences.tempo,137);
+  preferences.usePreferences.getState().removeSong(exportId);
+  await preferences.flushPreferences();
+  const exporting=library.exportLibrary().then(()=>true, error=>{
+    assert.equal(error.message,"FileSaveError");
+    return false;
+  });
+  const removedDuringExport=await new Promise(resolve=>{
+    deletionResult=resolve;
+    library.requestSongDeletion(exportId,()=>{deletionResult=undefined;resolve(true);},()=>{});
+  });
+  assert.equal(removedDuringExport,true);
+  const savedDuringDeletion=await exporting;
+  await preferences.flushPreferences();
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE ?").get(`song:${exportId}:%`).n,0,"Export must not recreate deleted settings");
+  assert.equal(preferences.usePreferences.getState().songs[exportId],undefined);
+  assert.equal(savedDuringDeletion,false);
+  assert.equal(exportedBackups.length,0);
+  await preferences.loadPreferences();
+  assert.equal(preferences.usePreferences.getState().songs[exportId],undefined);
+  {
+    const links={youtube_music:"https://youtu.be/dQw4w9WgXcQ",youtobe_lesson:"https://youtu.be/abcdefghijk"};
+    const boundary={title:"Am",content:"歌".repeat(400000-2-links.youtube_music.length-links.youtobe_lesson.length),band_name:"",...links};
+    await library.restoreLibrary(library.parseLibraryBackup(JSON.stringify({format:"freetune-library",version:1,songs:[boundary]})));
+    const songRow=sqlite.prepare("SELECT * FROM songs WHERE title='Am'").get();
+    const form={...songRow,cover:"",fk_band:{id:"",name:"",search_text_lower:""}};
+    const smallTab={version:1,tempo:90,beatsPerBar:4,notes:[{string:0,fret:0,tick:0}]};
+    const {songFormValidator}=load("src/screens/create-song-chords/formik/validation-schema.tsx");
+    const validate=songFormValidator(String,form);
+    assert.deepEqual(Object.keys(await validate({...form,title:"Dm"})),[]);
+    assert.equal((await validate({...form,title:"Am7"})).title,"FileTooLarge");
+    assert.equal(await submit({}, {...form,title:"Dm"},{replace(){}},undefined,form),true);
+    assert.equal(await submit({}, {...form,title:"Am7"},{replace(){}},undefined,form),false);
+    const tabApi=load("src/components/tablature-library.ts");
+    await assert.rejects(tabApi.saveTablature({id:form.id,title:"Am9",tablature:smallTab}),/FileTooLarge/);
+    assert.equal(sqlite.prepare("SELECT title FROM songs WHERE id=?").get(form.id).title,"Dm");
+    assert.equal(preferences.usePreferences.getState().songs[form.id].tablature,undefined);
+    await library.exportLibrary();
+    const [roundTrip]=library.parseLibraryBackup(exportedBackups.pop());
+    assert.equal(roundTrip.title,"Dm");
+    assert.equal(roundTrip.youtube_music,links.youtube_music);
+    assert.equal(roundTrip.youtobe_lesson,links.youtobe_lesson);
+    const ascii="E|---0---\nB|-------\nG|-------\nD|-------\nA|-------\nE|-------";
+    const scoreRow={...boundary,title:"Em",content:ascii,band_name:"界".repeat(boundary.content.length-ascii.length)};
+    await library.restoreLibrary(library.parseLibraryBackup(JSON.stringify({format:"freetune-library",version:1,songs:[scoreRow]})));
+    const scoreSong=sqlite.prepare("SELECT * FROM songs WHERE title='Em'").get();
+    const withScore={...scoreSong,cover:"",fk_band:{id:String(scoreSong.band_id),name:scoreRow.band_name,search_text_lower:scoreRow.band_name}};
+    assert.deepEqual(Object.keys(await songFormValidator(String,withScore)(withScore)),[]);
+    assert.equal(await submit({},withScore,{replace(){}},undefined,withScore),false,"Generated preview must still fit the backup row");
+    assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(scoreSong.id).content,ascii);
+    await remove({tableName:"songs",filters:"id = ?",parameters:[scoreSong.id]});
+    preferences.usePreferences.getState().removeSong(scoreSong.id);
+    await remove({tableName:"songs",filters:"id = ?",parameters:[form.id]});
+    preferences.usePreferences.getState().removeSong(form.id);
+    await preferences.flushPreferences();
+  }
   const largeTitle="界".repeat(399000);
   const legacyExport=library.parseLibraryBackup(JSON.stringify({format:"freetune-library",version:1,songs:[{title:largeTitle,content:"Am\nWords",band_name:"",youtube_music:"",youtobe_lesson:""}]}));
   await library.restoreLibrary(legacyExport);
   await library.exportLibrary();
   assert.equal(exportedBackups.length,1,"Legacy export must produce one valid backup");
   assert.equal(library.parseLibraryBackup(exportedBackups[0])[0].title.length,399000);
+  const legacyTabs=load("src/components/tablature-library.ts");
+  for(const term of [largeTitle.slice(0,16666),largeTitle.slice(0,16667),largeTitle]) {
+    const matches=await read(recent.libraryQuery(term));
+    assert.equal(matches.length,1);
+    assert.equal(matches[0].title,largeTitle);
+    assert.deepEqual(Array.from(await legacyTabs.listTablatureSongs(term,false),song=>song.id),[matches[0].id]);
+  }
+  assert.equal((await read(recent.libraryQuery("!".repeat(30000)))).length,0);
+  assert.equal((await legacyTabs.listTablatureSongs("%_".repeat(15000),false)).length,0);
   assert.equal(exportFiles.size,0,"Export must clean its temporary file");
   console.log("Legacy CJK export passed under the aggregate 2 MiB row budget; backup round trip preserves the title.");
   await preferences.flushPreferences();
@@ -535,22 +858,227 @@ async function main() {
   sqlite.prepare("INSERT INTO settings (key,value) VALUES (?,?)").run("experience",JSON.stringify({songs:{}}));
   await preferences.loadPreferences();
   const tabs = load("src/components/tablature-library.ts");
+  const pageIds = Array.from({length:31},(_,i)=>Number(sqlite.prepare(
+    "INSERT INTO songs(title,content,search_text_lower) VALUES (?,?,?)"
+  ).run(i===30?"Page B":"Page A","Am",i===30?"page b":"page a").lastInsertRowid));
+  assert.equal((await tabs.listTablatureSongs("Page",false)).length,30);
+  assert.equal((await tabs.listTablatureSongs("Page A",false,0,true)).length,30);
+  const withNext = await tabs.listTablatureSongs("Page",false,0,true);
+  assert.deepEqual(Array.from(withNext,row=>row.id),pageIds);
+  assert.deepEqual(Array.from(await tabs.listTablatureSongs("Page",false,30,true),row=>row.id),[pageIds[30]]);
+  for(const id of pageIds) sqlite.prepare("DELETE FROM songs WHERE id = ?").run(id);
   const tabModel = load("src/components/tablature.ts");
   const practice = {...load("src/components/tablature-practice.ts").defaultTabPractice(),metronome:true,countInBars:2,trainer:{enabled:true,startBpm:55,targetBpm:90,stepBpm:5,repeats:4}};
   const legacyTab = {version:1,tempo:90,beatsPerBar:4,notes:[{string:0,fret:0,tick:0},{string:5,fret:7,tick:24}]};
   const tab = tabModel.normalizeTablature(legacyTab);
+  const scoreForm = {title:"Мелодия 🎸",cover:"",fk_band:{id:"",name:"",search_text_lower:""}};
+  const scoreOnly = "E|---0---\nB|-------\nG|-------\nD|-------\nA|-------\nE|-------";
+  assert.equal(await submit({}, {...scoreForm,content:scoreOnly},{replace(){}}),true);
+  const importedRow = sqlite.prepare("SELECT id,content FROM songs WHERE title=?").get(scoreForm.title);
+  const importedScore = preferences.usePreferences.getState().songs[importedRow.id].tablature;
+  assert.equal(importedScore.sourceText,scoreOnly);
+  assert.equal(importedRow.content,tabModel.tablatureText(importedScore),"A score without lyrics needs a nonempty library preview");
+  sqlite.prepare("UPDATE songs SET content='' WHERE id=?").run(importedRow.id);
+  const beforeRepair = preferences.usePreferences.getState().songs;
+  failure="UPDATE songs SET content = ? WHERE id = ? AND content = ''";
+  try {
+    await assert.rejects(preferences.loadPreferences(),/Injected failure/);
+    assert.equal(preferences.usePreferences.getState().songs,beforeRepair);
+    assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(importedRow.id).content,"");
+  } finally {
+    failure=undefined;
+  }
+  await preferences.loadPreferences();
+  assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(importedRow.id).content,importedRow.content,"Recover empty text from an older score-only save");
+  exportedBackups.length=0;
+  await library.exportLibrary();
+  const scoreBackup = library.parseLibraryBackup(exportedBackups.pop());
+  assert.equal(scoreBackup[0].content,importedRow.content);
+  assert.equal(scoreBackup[0].preferences.tablature.sourceText,scoreOnly);
+  assert.equal((await library.restoreLibrary(scoreBackup)).added,0);
+  const words="Первая строка 🎵\n[Am]Приспів";
+  assert.equal(await submit({}, {...scoreForm,id:importedRow.id,content:words},{replace(){}}),true);
+  await preferences.loadPreferences();
+  assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(importedRow.id).content,words);
+  assert.equal(preferences.usePreferences.getState().songs[importedRow.id].tablature.sourceText,scoreOnly);
+  {
+    const id=importedRow.id;
+    const currentTab=()=>preferences.usePreferences.getState().songs[id].tablature;
+    const currentWords=()=>sqlite.prepare("SELECT content FROM songs WHERE id=?").get(id).content;
+    const before=currentTab();
+    const expanded="Am\n\n"+words;
+    failure="INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)";
+    try {
+      await assert.rejects(tabs.refreshSongArrangement(id,words,before,expanded,tab),/Injected failure/);
+    } finally {failure=undefined;}
+    assert.equal(currentTab(),before);
+    assert.equal(currentWords(),words,"Failed score write must roll back refreshed lyrics");
+    await assert.rejects(tabs.refreshSongArrangement(id,words,{...before,tempo:117},expanded,tab),/SongChanged/);
+    await assert.rejects(tabs.refreshSongArrangement(id,"Older lyrics",before,expanded,tab),/SongMissing/);
+    assert.equal(currentWords(),words);
+    await tabs.refreshSongArrangement(id,words,before,expanded,tab);
+    await preferences.loadPreferences();
+    assert.equal(currentWords(),expanded);
+    assert.equal(JSON.stringify(currentTab()),JSON.stringify(tab));
+  }
+  assert.equal(await submit({}, {...scoreForm,id:importedRow.id,content:scoreOnly,tablature:tab},{replace(){}}),true);
+  assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(importedRow.id).content,tabModel.tablatureText(tab),"The preview must use the explicitly supplied score when it overrides the ASCII notes");
+  await remove({tableName:"songs",filters:"id = ?",parameters:[importedRow.id]});
+  preferences.usePreferences.getState().removeSong(importedRow.id);
+  await preferences.flushPreferences();
   failure="INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)";
   await assert.rejects(tabs.saveTablature({title:"Riff",tablature:tab}),/Injected failure/);
   failure=undefined;
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM songs").get().n,0,"Failed tablature metadata must roll back the song insertion");
   assert.equal(Object.keys(preferences.usePreferences.getState().songs).length,0);
-  const tabId=await tabs.saveTablature({title:"100%_! Riff",tablature:legacyTab,practice});
+  const tabId=await tabs.saveTablature({title:"Original riff",tablature:legacyTab,practice});
+  const preview = tabModel.tablatureText(tab);
+  assert.equal(await submit({}, {...scoreForm,id:tabId,content:preview,title:"100%_! Riff"},{replace(){}}),true);
+  assert.equal(sqlite.prepare("SELECT title FROM songs WHERE id = ?").get(tabId).title,"100%_! Riff");
+  assert.equal(JSON.stringify((await tabs.getTablatureSong(tabId)).tablature),JSON.stringify(tab),"Renaming a preview must preserve exact tick positions and durations");
   assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id = ?").get(tabId).content,tabModel.tablatureText(tab));
   preferences.usePreferences.setState({songs:{}});await preferences.loadPreferences();
   assert.equal(JSON.stringify((await tabs.getTablatureSong(tabId)).tablature),JSON.stringify(tab));
   assert.equal(JSON.stringify((await tabs.getTablatureSong(tabId)).practice),JSON.stringify(practice),"Practice count-in and trainer settings survive SQLite reload");
   assert.equal((await tabs.listTablatureSongs("100%_! Riff"))[0].id,tabId,"Literal wildcard characters must stay searchable");
   assert.equal((await tabs.listTablatureSongs("100%_! Riff",true,30)).length,0);
+  const saveTempo = tempo => tabs.saveTablature({id:tabId,title:"100%_! Riff",tablature:{...tab,tempo}});
+  const savedTabRow = () => sqlite.prepare("SELECT value FROM settings WHERE key=?").get(`song:${tabId}:0`).value;
+  const intactTabRow = savedTabRow();
+  const brokenScore = {...tab, notes: [{string: 0, fret: 99, tick: 0, duration: 24}]};
+  // An orphan preference is absent from the export query but shares its write.
+  const orphanId = tabId + 100;
+  preferences.usePreferences.getState().updateSong(orphanId, {tablature: brokenScore});
+  await assert.rejects(library.exportLibrary(), /TablatureInvalid/);
+  assert.equal(savedTabRow(), intactTabRow);
+  preferences.usePreferences.getState().removeSong(orphanId);
+  await preferences.flushPreferences();
+  assert.equal(preferences.usePreferences.getState().saveError, false);
+  const invalidEdit = {
+    id: tabId, title: "Broken edit", content: "Am\nWords", tablature: brokenScore,
+    youtube_music: "", youtobe_lesson: "", cover: "",
+    fk_band: {id: "", name: "Rollback band", search_text_lower: "rollback band"}
+  };
+  const originalRow = sqlite.prepare("SELECT * FROM songs WHERE id=?").get(tabId);
+  assert.equal(await submit({}, invalidEdit, {replace(){}}), false);
+  const badTiming = {tempo: 110, cues: [{chord:"Am", beats:4}, {chord:"G", beats:0}]};
+  assert.equal(await submit({}, {...invalidEdit, tablature:undefined, chordTiming:badTiming}, {replace(){}}), false);
+  assert.deepEqual(sqlite.prepare("SELECT * FROM songs WHERE id=?").get(tabId), originalRow);
+  assert.equal(savedTabRow(), intactTabRow);
+  assert.equal(await submit({}, {...invalidEdit, id: 0}, {replace(){}}), false);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM songs WHERE title='Broken edit'").get().n, 0);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM bands WHERE name='Rollback band'").get().n, 0);
+  const savedArrangement = {backupId:"test:17", chordTiming:{tempo:300, cues:[{chord:"Am", beats:4500}]}};
+  preferences.usePreferences.getState().updateSong(tabId, savedArrangement);
+  await preferences.flushPreferences();
+  const arrangedRow = savedTabRow();
+  assert.deepEqual(JSON.parse(arrangedRow).chordTiming, savedArrangement.chordTiming);
+  const sparseCues = [{chord:"Am",beats:4}];
+  sparseCues[2] = {chord:"G",beats:3};
+  for (const patch of [
+    {backupId:"bad id"},
+    {chordTiming:badTiming},
+    {chordTiming:{tempo:110,cues:sparseCues}},
+    {chordTiming:{tempo:300,cues:[{chord:"Am",beats:4501}]}}
+  ]) {
+    preferences.usePreferences.getState().updateSong(tabId, {...savedArrangement, ...patch});
+    await preferences.flushPreferences();
+    assert.equal(preferences.usePreferences.getState().saveError, true);
+    assert.equal(savedTabRow(), arrangedRow);
+    await assert.rejects(tabs.saveTablature({id:tabId,title:"Rejected",tablature:tab}), /SongPreferencesInvalid/);
+    assert.equal(savedTabRow(), arrangedRow);
+    assert.deepEqual(sqlite.prepare("SELECT * FROM songs WHERE id=?").get(tabId), originalRow);
+  }
+  preferences.usePreferences.getState().updateSong(tabId, {backupId:undefined, chordTiming:undefined});
+  await preferences.flushPreferences();
+  assert.equal(savedTabRow(), intactTabRow);
+  for (const invalid of [null, {...tab, version: 4}, brokenScore]) {
+    preferences.usePreferences.getState().updateSong(tabId, {tablature: invalid, position: 321});
+    await preferences.flushPreferences();
+    assert.equal(preferences.usePreferences.getState().saveError, true, "Invalid score must fail the save");
+    assert.equal(savedTabRow(), intactTabRow, "Invalid score must not replace the last committed score with metadata alone");
+  }
+  preferences.usePreferences.getState().updateSong(tabId, {tablature: tab});
+  await preferences.flushPreferences();
+  assert.equal(preferences.usePreferences.getState().saveError, false);
+  assert.equal(JSON.parse(savedTabRow()).position, 321);
+  preferences.usePreferences.setState({songs:{}});
+  await preferences.loadPreferences();
+  assert.equal(JSON.stringify((await tabs.getTablatureSong(tabId)).tablature), JSON.stringify(tab));
+  const validSave = saveTempo(101);
+  preferences.usePreferences.getState().updateSong(tabId, {tablature: brokenScore});
+  await validSave;
+  await preferences.flushPreferences();
+  assert.equal(preferences.usePreferences.getState().saveError, true, "A queued invalid edit must not silently remove the committed score");
+  assert.equal(JSON.parse(savedTabRow()).tablature.tempo, 101);
+  preferences.usePreferences.setState({songs:{}});
+  await preferences.loadPreferences();
+  assert.equal((await tabs.getTablatureSong(tabId)).tablature.tempo, 101);
+  for (const [before, after] of [[true,true],[true,false],[false,true]]) {
+    const saveFret = (fret,unmetered) => tabs.saveTablature({
+      id:tabId,title:"100%_! Riff",
+      tablature:{...tab,unmetered,notes:[{...tab.notes[0],fret}]}
+    });
+    await saveFret(3,before);
+    const savingScore = saveFret(8,after);
+    preferences.usePreferences.getState().updateSong(tabId,{tempo:115});
+    preferences.usePreferences.getState().updateSong(tabId,{tempo:122});
+    await savingScore;
+    await preferences.flushPreferences();
+    for (const reload of [false,true]) {
+      if (reload) { preferences.usePreferences.setState({songs:{}}); await preferences.loadPreferences(); }
+      const current = preferences.usePreferences.getState().songs[tabId];
+      assert.equal(current.tablature.notes[0].fret,8,"A tempo edit must not restore the previous notes");
+      assert.equal(Boolean(current.tablature.unmetered),after);
+      assert.equal(current.tempo,122);
+      assert.equal(current.tablature.tempo,after ? 122 : tab.tempo);
+    }
+  }
+  const savingBeforeManualEdit = saveTempo(100);
+  preferences.usePreferences.getState().updateSong(tabId,{
+    tablature:{...tab,unmetered:true,notes:[{...tab.notes[0],fret:6}]}
+  });
+  preferences.usePreferences.getState().updateSong(tabId,{tempo:125});
+  await savingBeforeManualEdit;
+  await preferences.flushPreferences();
+  preferences.usePreferences.setState({songs:{}});
+  await preferences.loadPreferences();
+  const manualScore = preferences.usePreferences.getState().songs[tabId].tablature;
+  assert.equal(manualScore.notes[0].fret,6,"Explicit notes entered during the save still win");
+  assert.equal(manualScore.tempo,125);
+  const firstSave = saveTempo(105);
+  const secondSave = saveTempo(138);
+  preferences.usePreferences.getState().updateSong(tabId,{favorite:true});
+  await Promise.all([firstSave,secondSave]);
+  await preferences.flushPreferences();
+  for (const reload of [false,true]) {
+    if (reload) { preferences.usePreferences.setState({songs:{}}); await preferences.loadPreferences(); }
+    const current = preferences.usePreferences.getState().songs[tabId];
+    assert.equal(current.tablature.tempo,138,"Last queued score must win");
+    assert.equal(current.favorite,true,"A newer manual edit must survive both saves");
+  }
+  sqlite.exec("CREATE TEMP TRIGGER reject_save BEFORE UPDATE ON songs WHEN NEW.title='Rejected' BEGIN SELECT RAISE(ABORT,'Rejected save'); END");
+  try {
+    const accepted = saveTempo(112);
+    const rejected = tabs.saveTablature({id:tabId,title:"Rejected",tablature:tab});
+    preferences.usePreferences.getState().updateSong(tabId,{favorite:false});
+    await Promise.all([accepted,assert.rejects(rejected,/Rejected save/)]);
+    await preferences.flushPreferences();
+    preferences.usePreferences.setState({songs:{}});await preferences.loadPreferences();
+    const current = preferences.usePreferences.getState().songs[tabId];
+    assert.equal(current.tablature.tempo,112);
+    assert.equal(current.favorite,false,"Rollback must release the pending manual edit");
+  } finally {
+    sqlite.exec("DROP TRIGGER reject_save");
+  }
+  const savingTab = tabs.saveTablature({id:tabId,title:"100%_! Riff",tablature:tab,practice});
+  preferences.usePreferences.getState().updateSong(tabId,{tabPractice:{...practice,metronome:false}});
+  await savingTab;
+  await preferences.flushPreferences();
+  assert.equal((await tabs.getTablatureSong(tabId)).practice.metronome,false);
+  preferences.usePreferences.setState({songs:{}});await preferences.loadPreferences();
+  assert.equal((await tabs.getTablatureSong(tabId)).practice.metronome,false);
+  await tabs.saveTablature({id:tabId,title:"100%_! Riff",tablature:tab,practice});
   const nextTab=tabModel.normalizeTablature({version:3,tempo:90,beatsPerBar:6,beatUnit:8,barCount:3,notes:[{string:2,fret:5,tick:0,duration:18,velocity:82,techniques:["bend","vibrato"],bend:1.5,leftFinger:3,voice:2},{string:5,fret:7,tick:36.75,duration:1.5,accent:"ghost",fade:"out"}],rests:[{tick:24,duration:12}]});
   sqlite.prepare("UPDATE songs SET content = ? WHERE id = ?").run(tabModel.legacyTablatureText(tab),tabId);
   await tabs.saveTablature({id:tabId,title:"Edited riff",tablature:nextTab});
@@ -640,6 +1168,76 @@ async function main() {
   assert.equal(await drafts.readTablatureDraft(),null);
   assert.equal((await tabs.listTablatureSongs()).length,3,"Draft cleanup leaves library songs untouched");
   console.log("Tablature draft SQLite checks passed: canonical restore, legacy song titles, bounded Unicode chunks, atomic rollback, corrupt-data rejection and ordered save/clear.");
+  // Older ASCII imports could leave an empty song body. The surviving score
+  // can have been edited since then, including moving notes to another part.
+  const legacyScores = [
+    {...restTab, sourceText:scoreOnly},
+    {...tabModel.emptyTablature(), sourceText:scoreOnly, tracks:[tab,restTab]}
+  ].map(score => tabModel.normalizeTablature(score));
+  for (const [index, score] of legacyScores.entries()) {
+    const id = await tabs.saveTablature({title:`Legacy score ${index}`, tablature:score});
+    if (index === 1) {
+      const stored = await tabs.getTablatureSong(id);
+      assert.equal(stored.tablature.tracks[0].notes.length, 2);
+      const preview = sqlite.prepare("SELECT content FROM songs WHERE id=?").get(id).content;
+      assert.match(preview, /E0@1=.*e7@2=/);
+      const emptyPreview = tabModel.tablatureText({...score, tracks:undefined});
+      sqlite.prepare("UPDATE songs SET content=? WHERE id=?").run(emptyPreview, id);
+      await tabs.saveTablature({id, title:stored.title, tablature:score});
+      assert.equal(sqlite.prepare("SELECT content FROM songs WHERE id=?").get(id).content, preview);
+    }
+    sqlite.prepare("UPDATE songs SET content='' WHERE id=?").run(id);
+  }
+  await preferences.loadPreferences();
+  exportedBackups.length = 0;
+  await library.exportLibrary();
+  const recovered = exportedBackups.flatMap(text => library.parseLibraryBackup(text));
+  assert.equal(recovered.length, 5);
+  assert.equal(recovered.find(song => song.title === "Song with lyrics").content, "Am\nKeep my lyrics");
+  sqlite.exec("DELETE FROM settings; DELETE FROM songs; DELETE FROM bands;");
+  await preferences.loadPreferences();
+  assert.equal((await library.restoreLibrary(recovered)).added, 5);
+  await preferences.loadPreferences();
+  assert.equal((await library.restoreLibrary(recovered)).added, 0);
+  await preferences.loadPreferences();
+  const reloaded = await tabs.listTablatureSongs();
+  assert.equal(reloaded.length, 5);
+  for (const [index, score] of legacyScores.entries()) {
+    const row = recovered.find(song => song.title === `Legacy score ${index}`);
+    assert.equal(row.content, tabModel.tablatureText(score));
+    const {id} = reloaded.find(song => song.title === row.title);
+    assert.equal(JSON.stringify((await tabs.getTablatureSong(id)).tablature), JSON.stringify(score));
+  }
+  assert.equal(sqlite.prepare("SELECT content FROM songs WHERE title=?").get("Song with lyrics").content, "Am\nKeep my lyrics");
+  // Exercise both sides of the per-file song limit against the actual WebSQL queue.
+  sqlite.exec("DELETE FROM settings; DELETE FROM songs; DELETE FROM bands;");
+  await preferences.loadPreferences();
+  const addSong = sqlite.prepare("INSERT INTO songs(title,content,search_text_lower) VALUES(?,?,?)");
+  for (let i = 0; i < 2001; i++) addSong.run("Song " + i, "Am 🎸 世界 " + i, "song " + i);
+  exportedBackups.length = 0;
+  await library.exportLibrary();
+  const parts = exportedBackups.map(text => library.parseLibraryBackup(text));
+  assert.deepEqual(parts.map(part => part.length), [2000, 1]);
+  assert.equal(exportFiles.size, 0);
+  sqlite.exec("DELETE FROM settings; DELETE FROM songs;");
+  await preferences.loadPreferences();
+  for (const part of parts.reverse()) {
+    assert.equal((await library.restoreLibrary(part)).added, part.length);
+  }
+  await preferences.loadPreferences();
+  for (const part of parts) assert.equal((await library.restoreLibrary(part)).added, 0);
+  await preferences.loadPreferences();
+  const restoredRows = sqlite.prepare("SELECT id, title, content FROM songs").all();
+  assert.equal(restoredRows.length, 2001);
+  const identities = new Map(parts.flat().map(song => [song.title, song.preferences.backupId]));
+  assert.equal(new Set(identities.values()).size, 2001);
+  for (const row of restoredRows) {
+    assert.equal(row.content, "Am 🎸 世界 " + row.title.slice(5));
+    assert.equal(preferences.usePreferences.getState().songs[row.id].backupId, identities.get(row.title));
+    identities.delete(row.title);
+  }
+  assert.equal(identities.size, 0);
+  console.log("SQLite backup passed: 2,001 songs, reverse part order, reload and repeated import.");
   sqlite.exec("PRAGMA user_version = 99");
   await assert.rejects(migrate(db), /newer application version/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 99);

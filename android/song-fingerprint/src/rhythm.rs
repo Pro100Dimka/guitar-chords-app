@@ -903,14 +903,16 @@ fn learned_peaks(logits: &[[f32; 2]]) -> Vec<f64> {
     peaks
 }
 
+const BEAT_TOLERANCE: f64 = 0.07;
+
 fn beat_agreement(path: &[f64], peaks: &[f64]) -> f64 {
     let mut cursor = 0;
     let mut hits = 0;
     for &t in path {
-        while cursor < peaks.len() && peaks[cursor] < t - 0.07 {
+        while cursor < peaks.len() && peaks[cursor] < t - BEAT_TOLERANCE {
             cursor += 1;
         }
-        if cursor < peaks.len() && peaks[cursor] <= t + 0.07 {
+        if cursor < peaks.len() && peaks[cursor] <= t + BEAT_TOLERANCE {
             hits += 1;
             cursor += 1;
         }
@@ -1149,6 +1151,39 @@ pub(crate) fn learned_clock(
     if path.windows(2).any(|w| w[1] <= w[0]) {
         return None;
     }
+    // A dominant cycle can span a short meter change and resume in phase.
+    // If the original pulse matches the peaks at least as well, compare
+    // downbeat patterns on the learned pulse, excluding the end boundary.
+    let beats = &path[..path.len() - 1];
+    if let Some(grid) = original.filter(|g| {
+        g.bars.windows(2).any(|w| w[0].numerator != w[1].numerator)
+            && beat_agreement(&physical[..physical.len().saturating_sub(1)], &peaks)
+                >= beat_agreement(beats, &peaks)
+    }) {
+        // Correlation with a binary downbeat indicator, omitting factors
+        // common to both patterns. Keep the strength of secondary accents.
+        let values = &accents[..beats.len()];
+        let len = values.len() as f64;
+        let mean = values.iter().sum::<f64>() / len;
+        let agreement = |indices: &[usize]| {
+            let count = indices.len() as f64;
+            indices.iter().map(|&i| values[i] - mean).sum::<f64>() / (count * (len - count)).sqrt()
+        };
+        let mixed: Vec<_> = grid
+            .bars
+            .iter()
+            .filter(|bar| bar.beats.len() > bar.numerator)
+            .filter_map(|bar| {
+                let t = bar.beats[0];
+                let i = beats.partition_point(|&v| v < t - BEAT_TOLERANCE);
+                (i < beats.len() && beats[i] <= t + BEAT_TOLERANCE).then_some(i)
+            })
+            .collect();
+        let uniform: Vec<_> = (phase..beats.len()).step_by(n).collect();
+        if (1..beats.len()).contains(&mixed.len()) && agreement(&mixed) > agreement(&uniform) {
+            return None;
+        }
+    }
     let mut gaps: Vec<_> = path.windows(2).map(|w| w[1] - w[0]).collect();
     gaps.sort_by(f64::total_cmp);
     let tempo = 60.0 / gaps[gaps.len() / 2];
@@ -1190,6 +1225,55 @@ pub(crate) fn learned_clock(
 #[cfg(test)]
 mod learned_tests {
     use super::*;
+
+    #[test]
+    fn downbeats_decide_whether_to_keep_a_meter_change_on_the_same_pulse() {
+        for middle in [2, 3, 5] {
+            let mut bars = vec![];
+            let mut beat = 0;
+            for n in [4; 12].into_iter().chain([middle; 4]).chain([4; 12]) {
+                bars.push(Bar {
+                    numerator: n,
+                    denominator: 4,
+                    beats: (0..=n).map(|i| 0.3 + (beat + i) as f64 * 0.5).collect(),
+                });
+                beat += n;
+            }
+            // A beat may agree within the matcher tolerance but not snap.
+            bars[5].beats[2] += 0.061;
+            let original = Grid {
+                tempo: 120.,
+                confidence: 0.8,
+                bars,
+            };
+            let duration = 0.3 + beat as f64 * 0.5;
+            for uniform in [false, true] {
+                let mut logits = vec![[-8f32; 2]; 15 + beat * 25];
+                let mut index = 0;
+                for bar in &original.bars {
+                    for i in 0..bar.numerator {
+                        let downbeat = if uniform { index % 4 == 0 } else { i == 0 };
+                        let center = 15 + index * 25;
+                        logits[center][0] = 8.;
+                        if downbeat {
+                            logits[center][1] = 8.;
+                        } else if uniform && index % 4 == 2 {
+                            logits[center][1] = 3.;
+                        }
+                        index += 1;
+                    }
+                }
+                let result = learned_clock(&logits, Some(&original), duration);
+                if uniform {
+                    let grid = result.expect("correct a spurious meter change");
+                    assert_eq!(grid.bars.len(), beat / 4);
+                    assert!(grid.bars.iter().all(|bar| bar.numerator == 4));
+                } else {
+                    assert!(result.is_none(), "retain the supported {middle}/4 section");
+                }
+            }
+        }
+    }
 
     #[test]
     fn pulse_hypotheses_and_primitive_meter_are_selected_independently() {
@@ -1693,12 +1777,6 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
             }
             let mut cost = best[(start % ring) * states + j];
             let mut prev = j;
-            let (base, leader) = global[start];
-            let change = if choices[leader].n == m.n && choices[leader].d == m.d {
-                0.27
-            } else {
-                0.95
-            };
             // Switching division is cheap when the player changes
             // picking speed over the same underlying quarter. Discourage
             // a spurious tempo octave at a meter or texture change.
@@ -1711,11 +1789,26 @@ fn train_grid(pulses: &[Pulse], rate: f64) -> Option<Grid> {
             if cost.is_finite() {
                 cost += transition(m);
             }
-            if base + change < cost {
-                let switched = base + change + transition(choices[leader]);
-                if switched < cost {
-                    prev = leader;
-                    cost = switched;
+            // The cheapest prefix need not remain cheapest after a change
+            // of subdivision or tempo. Only prune by a lower bound.
+            let division_change = 0.27;
+            if global[start].0 + division_change < cost {
+                let row = (start % ring) * states;
+                for (i, &old) in choices.iter().enumerate() {
+                    let change = if old.n == m.n && old.d == m.d {
+                        division_change
+                    } else {
+                        0.95
+                    };
+                    let prefix = best[row + i] + change;
+                    if i == j || prefix >= cost {
+                        continue;
+                    }
+                    let switched = prefix + transition(old);
+                    if switched < cost {
+                        prev = i;
+                        cost = switched;
+                    }
                 }
             }
             let first = start as f64 * 0.05 + if start == 0 { 0.0 } else { 0.28 };
@@ -2228,6 +2321,34 @@ mod tests {
             for bar in grid.bars {
                 assert_eq!((bar.numerator, bar.denominator), (n, d), "{n}/{d} @ {bpm}");
                 assert_eq!(bar.beats.len(), n + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn doubling_the_picking_rate_keeps_the_previous_quarter_pulse() {
+        for n in [4, 5] {
+            let mut pulses = Vec::new();
+            let mut at = 0.;
+            for (division, bars) in [(1, 2), (2, 4)] {
+                for slot in 0..bars * n * division {
+                    let level = if slot % (n * division) == 0 {
+                        1.
+                    } else if slot % division == 0 {
+                        0.32
+                    } else {
+                        0.
+                    };
+                    pulses.push(Pulse { at, level });
+                    at += 0.5 / division as f64;
+                }
+            }
+            pulses.push(Pulse { at, level: 0. });
+            let grid = train_grid(&pulses, STEP.recip()).unwrap();
+            assert_eq!(grid.bars.len(), 6, "{n}/4");
+            for (i, bar) in grid.bars.iter().enumerate() {
+                assert_eq!((bar.numerator, bar.denominator), (n, 4));
+                assert_eq!(bar.beats[0], (i * n) as f64 * 0.5);
             }
         }
     }

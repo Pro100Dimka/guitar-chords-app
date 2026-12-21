@@ -168,6 +168,39 @@ class PitchSchedulingTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_fast_triplets_keep_pulse_and_bar_times_within_editor_tempo_range(self):
+        import score
+        for length in (2, 3, 4):
+            for step in (13, 14, 15, 16):
+                with self.subTest(length=length, step=step):
+                    frames = 10 + step*length*16
+                    beat = np.zeros(frames)
+                    down = np.zeros(frames)
+                    beat[10::step] = 1
+                    down[10::length*step] = 1
+                    attacks = beat.copy()
+                    for j in (1, 2):
+                        attacks[10+round(j*step/3)::step] = 1
+                    mix = np.zeros(frames*320)
+                    mix[0] = 1  # Pickup before the first downbeat at 0.2 s.
+                    args = (mix, None, None, [], np.column_stack((beat, down)), [])
+                    with patch('score.evidence', return_value=(beat, down, attacks, down)):
+                        desktop = score.decode_score(*args)['clock']
+                        mobile = score.decode_score(*args, mobile=True)['clock']
+                    self.assertEqual(desktop['meter'], [3*length, 8])
+                    self.assertLessEqual(mobile['bpm'], 300)
+                    self.assertEqual(mobile['meter'], [length, 4] if step < 15 else desktop['meter'])
+                    self.assertEqual(mobile['bpm'], round((3000 if step < 15 else 4500)/step))
+                    self.assertEqual([b['beats'] for b in mobile['bars']],
+                                     [b['beats'] for b in desktop['bars']])
+                    self.assertTrue(mobile['bars'][0]['pickup'])
+                    self.assertEqual(len(mobile['bars']), 17)
+                    tick = 0
+                    for i, bar in enumerate(mobile['bars']):
+                        self.assertEqual(bar['ticks'], (length if i else 1)*mobile['pulseTicks'])
+                        self.assertEqual(bar['tick'], tick)
+                        tick += bar['ticks']
+
     def test_mobile_score_matches_complete_export_and_retains_clock_fallback(self):
         import score
         import notation

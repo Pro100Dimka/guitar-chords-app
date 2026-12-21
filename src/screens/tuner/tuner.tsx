@@ -382,7 +382,15 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fill.value = 0;
     fillKey.value = "";
     if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
-  }, [strings, config.autoDetect, selectedString, isChromatic, fill, fillKey]);
+  }, [
+    active,
+    strings,
+    config.autoDetect,
+    selectedString,
+    isChromatic,
+    fill,
+    fillKey
+  ]);
   useEffect(() => {
     if (!active) return;
     MicrophoneStream.setTargetNotes(stringNotes ?? []);
@@ -407,6 +415,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       setAccessibleReading(null);
       note.value = null;
       rms.value = 0;
+      signal.value = [];
       plucks.value = [];
       return;
     }

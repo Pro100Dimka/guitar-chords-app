@@ -12,6 +12,8 @@ import {
   Text
 } from "react-native";
 import Library from "../src/screens/library";
+import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import glyphs from "react-native-vector-icons/glyphmaps/MaterialCommunityIcons.json";
 import SearchBar from "../src/screens/library/search";
 import { Action, Sheet } from "../src/screens/song/tools";
 import { getAllItems } from "../src/components/database/crud";
@@ -40,7 +42,10 @@ jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
 }));
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: mockNavigate }),
+  useNavigation: () => ({
+    navigate: mockNavigate,
+    isFocused: () => mockFocused
+  }),
   useFocusEffect: (callback: () => void) =>
     require("react").useEffect(
       () => (mockFocused ? callback() : undefined),
@@ -80,6 +85,23 @@ test("library search uses a short hint and keeps its descriptive accessibility l
   } finally {
     await act(async () => screen.unmount());
   }
+});
+
+test("a queued song press checks library focus at dispatch time", async () => {
+  const { default: LibraryItem } = jest.requireActual(
+    "../src/screens/library/library-item"
+  );
+  await act(async () => {
+    screen = Renderer.create(<LibraryItem song={{ id: 7, title: "Song" }} />);
+  });
+  const press = screen.root.findByProps({ testID: "song-card-7" }).props
+    .onPress;
+  mockFocused = false;
+  await act(async () => press());
+  expect(mockNavigate).not.toHaveBeenCalled();
+  mockFocused = true;
+  await act(async () => press());
+  expect(mockNavigate).toHaveBeenCalledWith("Song", { id: "7" });
 });
 
 test("library rows request image decoding sized for the cover", async () => {
@@ -297,6 +319,15 @@ test.each(["ios", "android"] as const)(
         )[0];
       expect(button("AddSongManual")).toBeDefined();
       expect(button("LocalChordsDevTitle")).toBeUndefined();
+      const icons = ["LocalChordsTitle", "AutofillRecognize"]
+        .map(button)
+        .filter(Boolean)
+        .map(
+          (option) => option.findAllByType(MaterialCommunityIcons)[0].props.name
+        );
+      expect(icons).toHaveLength(platform === "android" ? 2 : 1);
+      for (const name of icons) expect(glyphs).toHaveProperty(name);
+      expect(new Set(icons).size).toBe(icons.length);
       await act(async () => button("LocalChordsTitle").props.onPress());
       if (platform === "android") {
         expect(pick).toHaveBeenCalledWith({
@@ -388,7 +419,7 @@ test("deletion completion refreshes the current search instead of its captured f
   );
   await act(async () => deleted());
   expect(getAllItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ parameters: ["%match%"] })
+    expect.objectContaining({ parameters: ["match"] })
   );
 });
 afterEach(async () => {
@@ -420,7 +451,7 @@ test("failed new filter retries page zero without mixing old results", async () 
       .props.onPress()
   );
   expect(getAllItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ parameters: ["%new-filter%"] })
+    expect.objectContaining({ parameters: ["new-filter"] })
   );
   expect(screen.root.findByType(FlatList).props.data).toEqual([
     { id: 99, title: "New result" }
@@ -506,6 +537,32 @@ test("a queued scroll cannot retry a failed page or change its cursor", async ()
   expect(screen.root.findByType(FlatList).props.data).toEqual([...songs, last]);
 });
 
+test.each(["onFilter", "onAdd", "onLongPress"])(
+  "a queued %s press after library blur cannot open a sheet",
+  async (action) => {
+    jest.mocked(getAllItems).mockResolvedValue(songs);
+    await act(async () => {
+      screen = Renderer.create(<Library />);
+    });
+    const row = screen.root
+      .findByType(FlatList)
+      .props.renderItem({ item: songs[0] });
+    const press =
+      action === "onLongPress"
+        ? () => row.props.onLongPress(songs[0])
+        : screen.root.findByType(SearchBar).props[action];
+    mockFocused = false;
+    await act(async () => screen.update(<Library />));
+    await act(async () => press());
+    expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
+    mockFocused = true;
+    await act(async () => screen.update(<Library />));
+    expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
+    await act(async () => press());
+    expect(screen.root.findAllByType(Sheet)).toHaveLength(1);
+  }
+);
+
 test("empty search keeps the search bar and starts only one request", async () => {
   jest.mocked(getAllItems).mockResolvedValueOnce(songs).mockResolvedValue([]);
   await act(async () => {
@@ -549,7 +606,7 @@ test("submitting the keyboard searches the latest native text before debounce", 
       })
     );
     expect(fetch).toHaveBeenLastCalledWith(
-      expect.objectContaining({ parameters: ["%new song%"] })
+      expect.objectContaining({ parameters: ["new song"] })
     );
     const requests = fetch.mock.calls.length;
     await act(async () => jest.advanceTimersByTimeAsync(250));
@@ -574,7 +631,7 @@ test("live search joins bands and binds apostrophes as data", async () => {
   expect(getAllItems).toHaveBeenCalledWith(
     expect.objectContaining({
       joins: ["LEFT JOIN bands b ON s.band_id = b.id"],
-      parameters: ["%it's%"]
+      parameters: ["it's"]
     })
   );
 });
@@ -704,7 +761,7 @@ test("a queued end event from old search results cannot append to the new search
   expect(screen.root.findByType(FlatList).props.data).toEqual(newest);
   await act(async () => screen.root.findByType(FlatList).props.onEndReached());
   expect(getAllItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ parameters: ["%new%", "New 9", 29] })
+    expect.objectContaining({ parameters: ["new", "New 9", 29] })
   );
 });
 

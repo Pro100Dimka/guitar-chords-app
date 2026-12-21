@@ -1,8 +1,9 @@
 """Monophonic singing melody from the existing mono 16 kHz vocal stem."""
-from concurrent.futures import ThreadPoolExecutor
 import warnings
-import numpy as np
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
+import numpy as np
 from pulse import PPQ
 
 RATE = 16000
@@ -119,7 +120,7 @@ def melody(levels, scores):
     # A loud second harmonic can displace the last syllable by an octave.
     # Require evidence for the alternative and a much smaller melodic step.
     edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
-    for a, b in zip(edges, edges[1:]):
+    for a, b in pairwise(edges):
         if not path[a] or b-a > 100:
             continue
         before = path[max(0, a-35):a]
@@ -288,10 +289,11 @@ def refine(path, levels, scores, probabilities):
 
     # Reject isolated short bursts with neither singing nor stable periodicity.
     edges = np.r_[0, np.flatnonzero(np.diff(path))+1, len(path)]
-    for a, b in zip(edges, edges[1:]):
-        if path[a] and b-a <= 25 and activity[a:b].mean() < .16 and levels[a:b].mean() < .25*reference:
-            if scores[a:b, path[a]-LOW].mean() < .6:
-                path[a:b] = 0
+    for a, b in pairwise(edges):
+        if (path[a] and b-a <= 25 and activity[a:b].mean() < .16
+                and levels[a:b].mean() < .25*reference
+                and scores[a:b, path[a]-LOW].mean() < .6):
+            path[a:b] = 0
     edges = set(syllable_edges(path, levels))
     for start in cuts:
         if start >= 6 and start+6 <= len(path) and path[start] and all(
@@ -316,7 +318,8 @@ def boundaries(audio):
         return None
 
 
-def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
+def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks,
+                    *, fast_syllables=False):
     """Join pitch tracker fragments before rounding their edges to the score."""
     onsets = np.zeros(len(path))
     if probabilities is not None:
@@ -327,8 +330,49 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
     minimum = np.clip(np.interp(edges*HOP/RATE, seconds[:-1], quarters)*.29, 12, 19)
     sizes = dict(zip(edges, minimum))
     quiet = .06*np.percentile(levels, 95)
+    articulated = set()
+    if fast_syllables and probabilities is not None:
+        # Check the original voiced frames before gaps are joined. A short
+        # vowel can lead into a much louder syllable with its own onset.
+        for a, b in pairwise(edges):
+            key = path[a]
+            if not key or a < 5 or not 6 <= b-a < sizes[a]:
+                continue
+            if path[a-1] or b >= len(path) or not path[b] or path[b] == key:
+                continue
+            if onsets[b-3:b+6].max(initial=0) < .55:
+                continue
+            core = levels[a:b]
+            gap = a
+            while gap > max(0, a-14) and not path[gap-1]:
+                gap -= 1
+            if (core.mean() <= 3*quiet or levels[gap:a+1].min() >= .32*core.max()
+                    or scores[a:b, key-LOW].mean() < .7):
+                continue
+            # An onset detector can peak late during a continuous scoop.
+            # For a neighbouring pitch require a fresh energy attack,
+            # a break in periodicity, or a dip between two voiced cores.
+            if abs(int(path[b])-int(key)) <= 2:
+                landing_level = levels[b:b+8].max()
+                valley = levels[b-3:b+4].min()
+                if (valley > .6*min(core.max(), landing_level)
+                        and landing_level < 2*np.median(core[-4:])
+                        and scores[b-3:b+4].max(axis=1).min() > .5):
+                    continue
+            # A nearby stable occurrence supports this pitch independently
+            # of the brief excursion. A scoop alone is insufficient.
+            context = path[max(0, a-100):a-5]
+            if np.count_nonzero(context == key) >= sizes[a]:
+                articulated.add(a)
+                # Absorption is processed shortest first. Keep the following
+                # independently voiced pitch from being swallowed in turn.
+                landing = path[b:b+10]
+                if (np.count_nonzero(landing == path[b]) >= 8
+                        and scores[b:b+10, path[b]-LOW].mean() >= .5
+                        and probabilities[b//2:b//2+5, 2].mean() >= .5):
+                    articulated.add(b)
     runs = []
-    for a, b in zip(edges, edges[1:]):
+    for a, b in pairwise(edges):
         if not path[a] or b-a < 6:
             continue
         key = int(path[a])
@@ -351,7 +395,7 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
     # Absorb the least stable excursions first. Never join across a rest.
     for i in sorted(range(len(runs)), key=lambda j: runs[j][1]-runs[j][0]):
         a, b, key = runs[i]
-        if not key or b-a >= sizes[a]:
+        if not key or b-a >= sizes[a] or a in articulated:
             continue
         left = i-1
         while left >= 0 and not runs[left][2]:
@@ -415,7 +459,7 @@ def melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks):
     return phrases
 
 
-def notes(audio, clock, *, hybrid=False):
+def analyse_voice(audio, *, hybrid=False):
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(boundaries, audio) if hybrid else None
         levels, scores = evidence(audio)
@@ -423,7 +467,11 @@ def notes(audio, clock, *, hybrid=False):
         probabilities = job.result() if job else None
     edges = (refine(path, levels, scores, probabilities) if probabilities is not None
              else syllable_edges(path, levels))
-    return quantize(clock, path, levels, scores, edges, probabilities, audio)
+    return path, levels, scores, edges, probabilities, audio
+
+
+def notes(audio, clock, *, hybrid=False):
+    return quantize(clock, *analyse_voice(audio, hybrid=hybrid))
 
 
 def check_register(audio, path, scores, runs):
@@ -500,7 +548,7 @@ def articulated_runs(runs, probabilities):
     return result
 
 
-def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
+def rhythmic_bounds(bounds, seconds, ticks, probabilities=None, *, measured=None):
     """Snap shared edges once. Prefer regular subdivisions within timing tolerance."""
     if not bounds:
         return []
@@ -541,6 +589,8 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
                 if left <= target <= right and (not i or target-times[i-1] >= .055):
                     times[i] = target
                     attacks[i] = True
+    if measured is not None:
+        measured.extend(times[indices].reshape(-1, 2).tolist())
     raw = np.interp(times, seconds, ticks)
     step = PPQ//8
     fine = np.rint(raw/step)*step
@@ -583,20 +633,22 @@ def rhythmic_bounds(bounds, seconds, ticks, probabilities=None):
     return snapped[indices].reshape(-1, 2).astype(int)
 
 
-def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
+def quantize(clock, path, levels, scores, edges, probabilities, audio=None, *, performance=False):
     bars = clock["bars"]
     seconds = [t for bar in bars for t in bar["beats"][:-1]]+[bars[-1]["beats"][-1]]
     ticks = np.arange(len(seconds))*clock["pulseTicks"]
-    runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks)
+    runs = melodic_phrases(path, levels, scores, edges, probabilities, seconds, ticks,
+                           fast_syllables=performance)
     if audio is not None:
         check_register(audio, path, scores, runs)
     if probabilities is not None:
         runs = articulated_runs(runs, probabilities)
     bounds = [(a*HOP/RATE, b*HOP/RATE) for a, b, _ in runs]
-    quantized = rhythmic_bounds(bounds, seconds, ticks, probabilities)
+    measured = []
+    quantized = rhythmic_bounds(bounds, seconds, ticks, probabilities, measured=measured)
     reference = max(.002, np.percentile(levels, 95))
     result = []
-    for (a, b, key), pair in zip(runs, quantized):
+    for (a, b, key), pair, timing in zip(runs, quantized, measured, strict=True):
         start, end = map(int, pair)
         if b-a < 6 or end <= start:
             continue
@@ -606,8 +658,10 @@ def quantize(clock, path, levels, scores, edges, probabilities, audio=None):
             previous = scores[max(0, a-20):a, key-LOW]
             if np.count_nonzero(previous > .6) >= 10:
                 continue
-        result.append(dict(tick=start, ticks=end-start, midi=key,
-                           velocity=round(45+60*np.sqrt(level))))
+        result.append({"tick": start, "ticks": end-start, "midi": key,
+                       "velocity": round(45+60*np.sqrt(level))})
+        if performance:
+            result[-1].update(start=timing[0], end=timing[1])
     return result
 
 
@@ -708,8 +762,8 @@ def guitar_register(events):
         # Weight sustained notes more heavily than short slides.
         if max(n["midi"] for n in phrase)+12 > 84:
             continue
-        def cost(shift):
-            return sum(n["ticks"]*abs(n["midi"]+shift-67) for n in phrase)
+        def cost(shift, notes=phrase):
+            return sum(n["ticks"]*abs(n["midi"]+shift-67) for n in notes)
         if cost(12) < cost(0):
             for n in phrase:
                 n["midi"] += 12

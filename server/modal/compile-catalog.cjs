@@ -16,7 +16,6 @@ for (const name of ["recording-catalog", "transliteration"]) {
   });
   fs.writeFileSync(path.join(out, name + ".js"), outputText);
 }
-fs.copyFileSync(
-  path.join(__dirname, "catalog.cjs"),
-  path.join(out, "catalog.cjs")
-);
+for (const file of ["catalog.cjs", "discovery.cjs"]) {
+  fs.copyFileSync(path.join(__dirname, file), path.join(out, file));
+}

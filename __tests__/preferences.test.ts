@@ -1,7 +1,12 @@
+let mockSettingsFocused = true;
+jest.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ isFocused: () => mockSettingsFocused })
+}));
 jest.mock("../src/locales", () => ({
   t: String,
-  langs: [],
-  languages: [],
+  langs: ["en", "ru", "pl"],
+  languages: require("../src/locales/languages.json"),
+  changeLanguage: jest.fn(),
   languageName: String
 }));
 jest.mock("react-i18next", () => ({
@@ -19,6 +24,7 @@ import { execFileSync } from "node:child_process";
 import Renderer, { act } from "react-test-renderer";
 import { Alert } from "react-native";
 import Settings from "../src/screens/settings";
+import { changeLanguage } from "../src/locales";
 import { Action, Sheet } from "../src/screens/song/tools";
 import { db } from "../src/components/database";
 import { getAllItems } from "../src/components/database/crud";
@@ -276,13 +282,27 @@ test.each(["{broken", "null", "[]"])(
   }
 );
 
-test.each(["legacy", "chunk"])(
-  "a damaged stored score is never silently discarded during %s load",
-  async (kind) => {
-    const damaged = {
-      tempo: 123,
-      tablature: { ...tablature, notes: [{ tick: 0, string: 0, fret: 99 }] }
-    };
+test.each(
+  ["legacy", "chunk"].flatMap((kind) => [
+    {
+      kind,
+      field: "tablature",
+      value: { ...tablature, notes: [{ tick: 0, string: 0, fret: 99 }] }
+    },
+    { kind, field: "backupId", value: "invalid id" },
+    {
+      kind,
+      field: "chordTiming",
+      value: {
+        tempo: 96,
+        cues: [{ chord: "Am", beats: 2.5 }, { chord: "F", beats: 0 }]
+      }
+    }
+  ])
+)(
+  "damaged $field is never silently discarded during $kind load",
+  async ({ kind, field, value }) => {
+    const damaged = { tempo: 123, [field]: value };
     const legacy = JSON.stringify(
       kind === "legacy" ? { songs: { 17: damaged } } : {}
     );
@@ -514,6 +534,10 @@ test("a settled guitar size is serialized and restored", async () => {
 });
 
 test("exported backup retains artist, lyrics, cover and chord shapes", async () => {
+  const chordTiming = {
+    tempo: 112.5,
+    cues: [{ chord: "Am", beats: 1.5 }, { chord: "C", beats: 2.5 }]
+  };
   const contentSource = {
     name: "GuitareTab",
     url: "https://www.guitaretab.com/e/eagles/286856.html"
@@ -521,6 +545,7 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
   usePreferences.getState().updateSong(17, {
     cover,
     shapes: { Am: 2 },
+    chordTiming,
     contentSource,
     tablature,
     tabPractice
@@ -567,6 +592,7 @@ test("exported backup retains artist, lyrics, cover and chord shapes", async () 
     preferences: {
       cover,
       shapes: { Am: 2 },
+      chordTiming,
       contentSource,
       tablature,
       tabPractice
@@ -644,10 +670,11 @@ test.each([
   }
 );
 
-test("export refuses invalid tablature before reporting a successful backup", async () => {
-  usePreferences.getState().updateSong(17, {
-    tablature: { ...tablature, version: 4 } as unknown as Tablature
-  });
+test.each([
+  { tablature: { ...tablature, version: 4 } as unknown as Tablature },
+  { chordTiming: { tempo: 90, cues: [{ chord: "Am", beats: 0 }] } }
+])("export refuses invalid musical data before reporting a successful backup %#", async (patch) => {
+  usePreferences.getState().updateSong(17, patch);
   jest.mocked(getAllItems).mockResolvedValue([
     {
       id: 17,
@@ -1531,6 +1558,90 @@ test("valid UTF-8 boundaries, BOM, Unicode and line endings remain readable", as
     text: "[Am]" + words + "\nNext\nLine"
   });
 });
+
+test.each(["PrivacyPolicy", "LibraryBackup", "language"])(
+  "a queued %s press cannot open a sheet over another tab",
+  async (label) => {
+    let screen!: Renderer.ReactTestRenderer;
+    await act(async () => {
+      screen = Renderer.create(React.createElement(Settings));
+    });
+    try {
+      const press = screen.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.split(",")[0] === label
+      )[0].props.onPress;
+      mockSettingsFocused = false;
+      await act(async () => press());
+      expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
+      mockSettingsFocused = true;
+      await act(async () => press());
+      expect(screen.root.findAllByType(Sheet)).toHaveLength(1);
+    } finally {
+      mockSettingsFocused = true;
+      await act(async () => screen.unmount());
+    }
+  }
+);
+
+test.each(["double tap", "reopen", "retry"])(
+  "a pending language selection belongs to its own sheet (%s)",
+  async (action) => {
+    let finish!: () => void;
+    jest.mocked(changeLanguage).mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    let screen!: Renderer.ReactTestRenderer;
+    await act(async () => {
+      screen = Renderer.create(React.createElement(Settings));
+    });
+    const press = (label: string) =>
+      screen.root.findAll(
+        (node) =>
+          typeof node.props.onPress === "function" &&
+          node.props.accessibilityLabel?.startsWith(label)
+      )[0].props.onPress;
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    try {
+      await act(async () => press("language,")());
+      const russian = press("русский,");
+      const polish = press("polski,");
+      if (action === "retry") {
+        jest.mocked(changeLanguage).mockRejectedValueOnce(new Error("disk full"));
+        await act(async () => polish());
+        expect(alert).toHaveBeenCalledWith("ErrorSavingItem");
+        expect(screen.root.findAllByType(Sheet)).toHaveLength(1);
+        expect(changeLanguage).toHaveBeenCalledWith("pl");
+        jest.mocked(changeLanguage).mockClear();
+      }
+      await act(async () => {
+        void russian();
+        if (action === "double tap") void polish();
+      });
+      expect(changeLanguage).toHaveBeenCalledTimes(1);
+      expect(changeLanguage).toHaveBeenCalledWith("ru");
+      if (action === "reopen") {
+        await act(async () => screen.root.findByType(Sheet).props.onClose());
+        await act(async () => press("language,")());
+      }
+      await act(async () => finish());
+      expect(screen.root.findAllByType(Sheet)).toHaveLength(
+        action === "reopen" ? 1 : 0
+      );
+      if (action === "reopen") {
+        await act(async () => press("polski,")());
+        expect(changeLanguage).toHaveBeenLastCalledWith("pl");
+        expect(screen.root.findAllByType(Sheet)).toHaveLength(0);
+      }
+    } finally {
+      alert.mockRestore();
+      await act(async () => screen.unmount());
+    }
+  }
+);
 
 test("closing the backup sheet stays blocked during the restore transaction", async () => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});

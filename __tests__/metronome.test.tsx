@@ -11,6 +11,7 @@ import {
 import { useMetronome } from "../src/screens/metronome/use-metronome";
 import Metronome from "../src/screens/metronome";
 import { usePreferences } from "../src/components/preferences";
+import { performanceAudio } from "../src/components/performance-audio";
 import { DrumGroovePattern } from "../src/screens/metronome/drum-kit";
 import {
   playMetronomePulse,
@@ -134,6 +135,51 @@ test("backgrounding stops an active voice before React commits the stopped state
     act(() => renderer.unmount());
     jest.mocked(playMetronomePulse).mockClear();
     jest.mocked(stopMetronomeSounds).mockClear();
+  }
+});
+
+test("an immediate restart after an audio interruption owns a fresh beat clock", () => {
+  jest.useFakeTimers();
+  let interrupt!: () => void;
+  const subscription = performanceAudio.listen(() => {});
+  const listen = jest
+    .spyOn(performanceAudio, "listen")
+    .mockImplementation((callback) => {
+      interrupt = () => callback({ state: "playbackInterrupted" });
+      return subscription;
+    });
+  const play = jest.mocked(playMetronomePulse);
+  play.mockClear();
+  let transport!: ReturnType<typeof useMetronome>;
+  function Harness() {
+    transport = useMetronome(defaultMetronome);
+    return null;
+  }
+  let renderer!: Renderer.ReactTestRenderer;
+  try {
+    act(() => {
+      renderer = Renderer.create(<Harness />);
+    });
+    act(() => transport.setRunning(true));
+    act(() => jest.advanceTimersByTime(350));
+    act(() => {
+      interrupt();
+      transport.setRunning((value) => !value);
+    });
+    expect(transport.running).toBe(true);
+    act(() => transport.setRunning(true));
+    act(() => jest.advanceTimersByTime(1500));
+    expect(play.mock.calls.map((call) => call[1])).toEqual([0, 0, 1, 2]);
+    act(() => interrupt());
+    expect(transport.running).toBe(false);
+    act(() => jest.advanceTimersByTime(1500));
+    expect(play).toHaveBeenCalledTimes(4);
+  } finally {
+    if (renderer) act(() => renderer.unmount());
+    listen.mockRestore();
+    play.mockClear();
+    jest.mocked(stopMetronomeSounds).mockClear();
+    jest.useRealTimers();
   }
 });
 

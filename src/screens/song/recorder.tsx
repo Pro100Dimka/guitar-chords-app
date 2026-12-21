@@ -68,7 +68,11 @@ export default function SongRecorder({
   const mounted = useRef(true);
   const operation = useRef(false);
   const opening = useRef<AbortController | null>(null);
-  const pendingStart = useRef<AbortController | null>(null);
+  const pendingStart = useRef<{
+    controller: AbortController;
+    startingTake: boolean;
+  } | null>(null);
+  const recorderVisit = useRef({ songId });
   const listRequest = useRef(0);
   const listRead = useRef<{ request: number; result: Promise<void> } | null>(
     null
@@ -106,11 +110,16 @@ export default function SongRecorder({
       Alert.alert(t("RecordingError"));
   }, [t]);
   useEffect(() => {
+    recorderVisit.current = { songId };
+  }, [active, songId, visible]);
+  useEffect(() => {
     listRequest.current++;
     listDirty.current = true;
     setTakes([]);
   }, [songId]);
   const load = useCallback(() => {
+    // A stop or deletion can resolve after navigation and call the old loader.
+    if (recorderVisit.current.songId !== songId) return Promise.resolve();
     if (listRead.current?.request === listRequest.current) {
       listDirty.current = true;
       return listRead.current.result;
@@ -165,7 +174,7 @@ export default function SongRecorder({
         mounted.current &&
         activeRef.current &&
         foreground.current &&
-        !pendingStart.current?.signal.aborted
+        !pendingStart.current?.controller.signal.aborted
       )
         Alert.alert(t("RecordingError"), t("RecordingErrorHint"));
     } finally {
@@ -190,7 +199,7 @@ export default function SongRecorder({
       const owner = /^song-(\d+)-/.exec(file ?? "");
       if (owner && Number(owner[1]) !== songId) return;
       if (["processing", "error", "interrupted"].includes(event.state)) {
-        pendingStart.current?.abort();
+        pendingStart.current?.controller.abort();
         recordingRef.current = false;
         setRecording(false);
       }
@@ -225,6 +234,9 @@ export default function SongRecorder({
       foreground.current = state === "active";
       if (state !== "active") {
         opening.current?.abort();
+        // The permission dialog can temporarily take focus before capture.
+        if (pendingStart.current?.startingTake)
+          pendingStart.current.controller.abort();
         stopOwnedPlayback();
         void stopOwnedRecording().catch(() => undefined);
       } else if (activeRef.current && visibleRef.current && listDirty.current) {
@@ -234,7 +246,7 @@ export default function SongRecorder({
     return () => {
       mounted.current = false;
       opening.current?.abort();
-      pendingStart.current?.abort();
+      pendingStart.current?.controller.abort();
       listener.remove();
       background.remove();
       stopOwnedPlayback();
@@ -244,7 +256,7 @@ export default function SongRecorder({
   useEffect(() => {
     if (!active) {
       opening.current?.abort();
-      pendingStart.current?.abort();
+      pendingStart.current?.controller.abort();
       setVisible(false);
       stopOwnedPlayback();
       void stopOwnedRecording().catch(() => undefined);
@@ -269,6 +281,7 @@ export default function SongRecorder({
       const request = new AbortController();
       opening.current = request;
       await stopOwnedRecording();
+      if (request.signal.aborted) return;
       await load();
       if (mounted.current && activeRef.current && !request.signal.aborted)
         setVisible(true);
@@ -282,7 +295,7 @@ export default function SongRecorder({
       onPress={() =>
         void run(async () => {
           const controller = new AbortController();
-          pendingStart.current = controller;
+          pendingStart.current = { controller, startingTake: false };
           if (recordingStop.current) await recordingStop.current;
           if (controller.signal.aborted) return;
           const granted = await checkMicPermission(true);
@@ -306,6 +319,7 @@ export default function SongRecorder({
           )
             return;
           performanceAudio.stopPlayback();
+          pendingStart.current.startingTake = true;
           await performanceAudio.start(songId);
           recordingRef.current = true;
           if (
@@ -466,7 +480,8 @@ export default function SongRecorder({
                       icon="trash-can-outline"
                       accessibilityLabel={t("DeleteTake")}
                       disabled={busy || take.processing}
-                      onPress={() =>
+                      onPress={() => {
+                        const visit = recorderVisit.current;
                         Alert.alert(t("DeleteTake"), t("DeleteTakeHint"), [
                           { text: t("Cancel"), style: "cancel" },
                           {
@@ -474,13 +489,14 @@ export default function SongRecorder({
                             style: "destructive",
                             onPress: () =>
                               void run(async () => {
+                                if (visit !== recorderVisit.current) return;
                                 if (!(await performanceAudio.remove(take.path)))
                                   throw new Error("RecordingDeleteFailed");
-                                await load();
+                                if (mounted.current) await load();
                               })
                           }
-                        ])
-                      }
+                        ]);
+                      }}
                     />
                   </View>
                 </View>

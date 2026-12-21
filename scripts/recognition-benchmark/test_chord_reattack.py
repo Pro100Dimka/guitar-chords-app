@@ -1,0 +1,61 @@
+import unittest
+
+import numpy as np
+from chord_reattack import restore_strings, rising_partials
+from direct_guitar import STANDARD
+
+
+class TestChordReattack(unittest.TestCase):
+    def setUp(self):
+        self.hands = (
+            [
+                (0.2, 45, 0.8),
+                (0.2, 52, 0.8),
+                (0.2, 61, 0.7),
+                (0.6, 45, 0.7),
+                (0.6, 52, 0.7),
+            ],
+            [],
+        )
+        self.wave = np.zeros(16000, dtype="f")
+        self.on = np.zeros((100, 88))
+        self.on[60, 61 - 21] = 0.41
+        self.obs = {"waveform": self.wave, "onset": self.on}
+
+    def strike(self):
+        phase = 2 * np.pi * 440 * 2 ** ((61 - 69) / 12) * np.arange(1280) / 16000
+        self.wave[9600:10880] = sum(np.sin(h * phase) / h for h in range(1, 11))
+
+    def test_chord_needs_both_local_attack_and_harmonics(self):
+        self.assertEqual(
+            restore_strings(self.hands, self.obs, 0.5, STANDARD), list(self.hands)
+        )
+        self.strike()
+        hands = restore_strings(self.hands, self.obs, 0.5, STANDARD)
+        self.assertEqual([p for t, p, v in hands[0] if t == 0.6], [45, 52, 61])
+        self.assertEqual(len(self.hands[0]), 5)
+        self.on.fill(0)
+        self.assertEqual(
+            restore_strings(self.hands, self.obs, 0.5, STANDARD), list(self.hands)
+        )
+
+    def test_no_duplicate_of_other_guitar_or_center(self):
+        self.strike()
+        self.hands[1].append((0.63, 61, 0.6))
+        self.assertEqual(
+            restore_strings(self.hands, self.obs, 0.5, STANDARD), list(self.hands)
+        )
+        self.hands[1].clear()
+        self.assertEqual(
+            restore_strings(
+                self.hands, self.obs, 0.5, STANDARD, extra=[(0.6, 0.8, 61, 0.5)]
+            ),
+            list(self.hands),
+        )
+
+    def test_sustained_tone_and_shared_octave(self):
+        self.strike()
+        self.assertFalse(rising_partials(self.wave, 60, 61, {49}))
+        self.wave[8320:9600] = self.wave[9600:10880]
+        self.assertFalse(rising_partials(self.wave, 60, 61, {45, 52}))
+        self.assertFalse(rising_partials(self.wave, 1, 61, {45, 52}))

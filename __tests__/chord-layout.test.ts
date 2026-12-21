@@ -515,3 +515,32 @@ test("an unparsed capo directive stays in the imported text", () => {
   expect(song.capo).toBe(0);
   expect(song.content).toContain("{capo: two }");
 });
+
+test.each([
+  "Example {capo: 2} in lyrics",
+  "{capo: 13}",
+  "{capo: 2}\n{capo: 4}",
+  "{capo: 0}\n{capo: 1}"
+])("unsupported or ambiguous capo stays in the text without changing pitch: %s", (source) => {
+  const text = source + "\n[Am]Words";
+  const song = importedSong(text, "song.cho");
+  expect(songChordSequence(song.content)).toEqual(["Am"]);
+  expect(song.capo).toBe(0);
+  expect(song.content).toBe(text);
+});
+
+test("an inline tuning example cannot override the actual tuning directive", () => {
+  const words = "Example {tuning: E A D G B E} in lyrics";
+  const song = importedSong(words + "\n{tuning: D A D G B E}\n[Am]Words", "song.cho");
+  expect(song.sourceTuning).toBe("D A D G B E");
+  expect(song.content).toContain(words);
+});
+
+test.each([0, 2, 12])("consistent repeated capo %i transposes only once", (capo) => {
+  const song = importedSong(
+    `  {CAPO: ${capo}}\t\n{capo:${capo}}\n[Am]Words`,
+    "song.cho"
+  );
+  expect(song.capo).toBe(capo);
+  expect(transposeSong(song.content, -song.capo)).toBe("[Am]Words");
+});

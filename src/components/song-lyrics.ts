@@ -84,6 +84,8 @@ export function decodeLyricWords(
           throw new Error("InvalidLyrics");
         return {
           word: cleanTranscriptWord(item.word),
+          ...(item.lineStart === true ? { lineStart: true } : {}),
+          ...(item.timingEstimated === true ? { timingEstimated: true } : {}),
           start: Math.min(duration, item.start),
           end: Math.min(duration, item.end)
         };

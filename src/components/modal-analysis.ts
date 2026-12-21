@@ -8,7 +8,7 @@ import { Dirs, FileSystem } from "react-native-file-access";
 import { usePreferences } from "./preferences";
 import { chooseModal } from "./modal-consent";
 
-import { toByteArray } from "base64-js";
+import { byteLength, toByteArray } from "base64-js";
 
 const endpoint =
   "https://pro100dimka-and--freetune-analysis.us-east.modal.run/v1";
@@ -28,7 +28,14 @@ export type PendingAnalysis = {
 const checkpoint = () =>
   Dirs?.CacheDir && Dirs.CacheDir + "/freetune-analysis-v1.json";
 
-async function remember(task?: PendingAnalysis) {
+// Native writes and deletes can finish out of order on the same file.
+let checkpointWrite = Promise.resolve();
+function remember(task?: PendingAnalysis) {
+  checkpointWrite = checkpointWrite.then(() => writeCheckpoint(task));
+  return checkpointWrite;
+}
+
+async function writeCheckpoint(task?: PendingAnalysis) {
   try {
     const path = checkpoint();
     if (!path) return;
@@ -42,8 +49,18 @@ async function remember(task?: PendingAnalysis) {
 export async function pendingAnalysis(): Promise<PendingAnalysis | undefined> {
   const path = checkpoint();
   if (!path) return;
+  const revision = checkpointWrite;
+  await revision;
+  let data: string;
   try {
-    const task = JSON.parse(await FileSystem.readFile(path));
+    data = await FileSystem.readFile(path);
+  } catch {
+    return;
+  }
+  // Startup can finish reading after a new analysis has claimed the file.
+  if (revision !== checkpointWrite) return;
+  try {
+    const task = JSON.parse(data);
     if (
       usePreferences.getState().modalAnalysis === "cloud" &&
       typeof task?.job === "string" &&
@@ -60,8 +77,8 @@ export async function pendingAnalysis(): Promise<PendingAnalysis | undefined> {
       task.expires <= Date.now() + retention
     )
       return task;
-  } catch {
-    return;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
   }
   await remember();
 }
@@ -137,8 +154,7 @@ async function sendParts(
         length,
         "base64"
       );
-      if (body.length !== 4 * Math.ceil(length / 3))
-        throw new Error("ShortRead");
+      if (byteLength(body) !== length) throw new Error("ShortRead");
       for (let attempt = 0; ; attempt++) {
         if (
           signal.aborted ||
@@ -170,9 +186,22 @@ async function sendParts(
               headers: { ...headers, "X-Part-Encoding": "base64" },
               body
             });
-          const reply = direct
-            ? { status: await direct.send(id, upload, index, body) }
-            : native
+          let status: number | undefined;
+          if (direct) {
+            try {
+              status = await direct.send(id, upload, index, body);
+            } catch (error) {
+              // Android can lose the response after the server stored the part.
+              if (
+                !error ||
+                typeof error !== "object" ||
+                !("code" in error) ||
+                error.code !== "PartFailed"
+              )
+                throw error;
+            }
+          } else {
+            const reply = native
               ? await native.result
               : await fetch(endpoint + "/part", {
                   method: "PUT",
@@ -181,16 +210,23 @@ async function sendParts(
                   headers,
                   body: toByteArray(body).buffer as ArrayBuffer
                 });
-          if (reply.status === 204) break;
-          if (!Number.isFinite(reply.status) && direct) {
+            status = reply.status;
+          }
+          if (status === 204) break;
+          if (
+            direct &&
+            (status === undefined || status <= 0 || !Number.isFinite(status))
+          ) {
+            if (piece.signal.aborted) throw new Error("Cancelled");
             const ack = await fetch(endpoint + "/part", {
               headers,
               credentials: "omit",
               signal: piece.signal
             });
             if (ack.status === 204) break;
-          }
-          if (reply.status < 500) throw new Error("PartRejected");
+            if (ack.status === 410) throw new Error("PartRejected");
+          } else if (status !== undefined && status < 500)
+            throw new Error("PartRejected");
         } catch (error) {
           if (
             signal.aborted ||
@@ -215,6 +251,33 @@ async function sendParts(
   await Promise.all(
     Array.from({ length: Math.min(5, Math.ceil(size / partBytes)) }, worker)
   );
+}
+
+async function releaseCloudResources(transfer?: string, job?: string) {
+  const remove = async (url: string, headers: Record<string, string>) => {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 8000);
+    try {
+      const result = await fetch(url, {
+        method: "DELETE",
+        headers,
+        credentials: "omit",
+        signal: stop.signal
+      });
+      return result.status;
+    } catch {
+      console.warn("Cloud analysis cleanup request failed");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  // POST consumes the upload before its response reaches the client.
+  // Remove pending parts first so a late POST cannot start a new job.
+  if (transfer) {
+    const status = await remove(endpoint + "/part", { "X-Upload": transfer });
+    if (status === 204) return;
+  }
+  if (job) await remove(endpoint, { "X-Job": job });
 }
 
 // No account credential is compiled into the app. The public gateway bounds
@@ -378,17 +441,22 @@ export async function modalAnalysis(
         if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket))
           return;
         task = pending(ticket);
+        transfer = undefined;
       } catch {
         if (!task || controller.signal.aborted) return;
-        // Poll the pre-issued ticket without submitting the song twice.
+        // Keep the upload for cleanup until polling confirms the POST was accepted.
       }
-      transfer = undefined;
     }
     const { job: ticket, hash } = task;
     job = ticket;
-    await remember(task);
+    // Keep the ticket for cleanup even if the response arrived after cancellation.
+    if (controller.signal.aborted) return;
+    // A restored ticket is already on disk and may be close to expiry.
+    if (!context?.resume) await remember(task);
+    if (controller.signal.aborted) return;
     phase("cloud");
-    await waitForPoll(controller.signal);
+    if (!context?.resume) await waitForPoll(controller.signal);
+    if (controller.signal.aborted) return;
     if (task.percent)
       DeviceEventEmitter.emit("FreeTuneCloudProgress", task.percent);
     let failures = 0;
@@ -402,6 +470,8 @@ export async function modalAnalysis(
           { headers: { "X-Job": ticket, "X-Wait": "20", "X-Progress": "1" } },
           35000
         );
+        if (poll.status === 200 || poll.status === 202) transfer = undefined;
+        if (controller.signal.aborted) return;
         if (poll.status === 202) {
           const percent = Number(poll.headers?.get("X-Progress"));
           failures = 0;
@@ -410,7 +480,7 @@ export async function modalAnalysis(
             percent > task.percent &&
             percent < 100
           ) {
-            task.percent = percent;
+            task = { ...task, percent };
             DeviceEventEmitter.emit("FreeTuneCloudProgress", percent);
             await remember(task);
           }
@@ -442,17 +512,7 @@ export async function modalAnalysis(
     controller.abort();
     const release = async () => {
       if (job) await remember();
-      if (!job && !transfer) return;
-      const stop = new AbortController();
-      const timer = setTimeout(() => stop.abort(), 8000);
-      void fetch(transfer ? endpoint + "/part" : endpoint, {
-        method: "DELETE",
-        headers: transfer ? { "X-Upload": transfer } : { "X-Job": job! },
-        credentials: "omit",
-        signal: stop.signal
-      })
-        .catch(() => {})
-        .finally(() => clearTimeout(timer));
+      void releaseCloudResources(transfer, job);
     };
     if (received && context) context.deferAck(release);
     else await release();

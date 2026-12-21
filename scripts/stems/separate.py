@@ -76,7 +76,7 @@ class CpuNetwork:
         return [result[0], result[1]]
 
 
-def session(cpu=False, ort_only=False):
+def session(cpu=False, ort_only=False, *, deterministic=False):
     import urllib.request
     import onnxruntime as ort
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -92,6 +92,9 @@ def session(cpu=False, ort_only=False):
         raise ValueError(f"Invalid model: {path}")
     options = ort.SessionOptions()
     options.enable_mem_pattern = False
+    if deterministic:
+        # Tiny changes in stem samples can flip borderline note decisions.
+        options.use_deterministic_compute = True
     # Leave CPU capacity for inverse FFT, overlap-add and PCM packing.
     cores = os.cpu_count() or 4
     options.intra_op_num_threads = min(cores, max(10, cores-4), 16)

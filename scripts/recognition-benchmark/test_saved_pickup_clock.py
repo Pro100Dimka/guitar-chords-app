@@ -16,6 +16,10 @@ def run(events, bars, duration):
         "noteEvents": [{"start": t, "end": t + .1, "midi": [52, 55, 59][i % 3],
                         "noteEvidence": .9, "onsetEvidence": .9} for i, t in enumerate(events)],
     }
+    return import_packet(packet)
+
+
+def import_packet(packet):
     output = subprocess.run(
         ["node", str(ROOT / "scripts/recognition-benchmark/score.cjs"), str(ROOT)],
         input=json.dumps(packet)+"\n", text=True, capture_output=True, check=True, timeout=30,
@@ -27,6 +31,15 @@ def run(events, bars, duration):
 
 
 class SavedPickupClock(unittest.TestCase):
+    def test_mobile_stem_score_survives_import_and_reopen(self):
+        grid = [dict(tick=0, numerator=6, denominator=8, beats=[i/4 for i in range(7)])]
+        tab = dict(version=3, tempo=120, sourceTempo=120, grid=grid, barCount=1,
+                   beatsPerBar=6, beatUnit=8, notes=[dict(string=0, fret=0, tick=0, duration=12)])
+        result = import_packet(dict(engine="chroma-v2", duration=1.5, tempo=120,
+                                    segments=[], stemScore=tab))
+        self.assertEqual(result["tab"]["grid"], grid)
+        self.assertEqual(result["reopened"], result["tab"])
+
     def test_rejected_pickup_grid_stays_unmetered_through_save_and_reopen(self):
         for count in [3, 12]:
             with self.subTest(attacks=count):

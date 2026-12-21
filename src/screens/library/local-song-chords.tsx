@@ -157,6 +157,11 @@ export default function LocalSongChords({
       : listenForAnalysisProgress(setPercent);
     setError("");
     try {
+      if (!restore && (uploadAudio || tryCloud))
+        usePreferences.getState().update({
+          lyricsCloudConsent: uploadAudio ? LYRICS_CONSENT_VERSION : 0,
+          ...(tryCloud && { modalAnalysis: "cloud" as const })
+        });
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
         (nextPhase) => {
           if (request === generation.current) setPhase(nextPhase);
@@ -315,12 +320,7 @@ export default function LocalSongChords({
               <Action
                 glass
                 label={labels.localWithLyrics}
-                onPress={() => {
-                  usePreferences
-                    .getState()
-                    .update({ lyricsCloudConsent: LYRICS_CONSENT_VERSION });
-                  void start(true, false);
-                }}
+                onPress={() => void start(true, false)}
               />
             </>
           )}
@@ -328,23 +328,12 @@ export default function LocalSongChords({
             glass
             primary
             label={labels.withLyrics}
-            onPress={() => {
-              usePreferences.getState().update({
-                lyricsCloudConsent: LYRICS_CONSENT_VERSION,
-                modalAnalysis: "cloud"
-              });
-              void start(true, true);
-            }}
+            onPress={() => void start(true, true)}
           />
           <Action
             glass
             label={labels.tabs}
-            onPress={() => {
-              usePreferences
-                .getState()
-                .update({ modalAnalysis: "cloud", lyricsCloudConsent: 0 });
-              void start(false, true);
-            }}
+            onPress={() => void start(false, true)}
           />
           <Action
             glass

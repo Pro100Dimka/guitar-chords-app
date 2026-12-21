@@ -1,0 +1,24 @@
+diff --git a/node_modules/react-native-file-access/android/src/main/java/com/alpha0010/fs/FileAccessModule.kt b/node_modules/react-native-file-access/android/src/main/java/com/alpha0010/fs/FileAccessModule.kt
+--- a/node_modules/react-native-file-access/android/src/main/java/com/alpha0010/fs/FileAccessModule.kt
++++ b/node_modules/react-native-file-access/android/src/main/java/com/alpha0010/fs/FileAccessModule.kt
+@@ -421,7 +421,18 @@
+       try {
+         val data = openForReading(path).use { inputStream ->
+-          inputStream.skip(offset.toLong())
++          var remaining = offset.toLong()
++          while (remaining > 0) {
++            val skipped = inputStream.skip(remaining)
++            if (skipped > 0) remaining -= skipped
++            else if (inputStream.read() == -1) return@use ByteArray(0)
++            else remaining--
++          }
+           val data = ByteArray(length.toInt())
+-          inputStream.read(data)
++          var count = 0
++          while (count < data.size) {
++            val read = inputStream.read(data, count, data.size - count)
++            if (read < 0) return@use data.copyOf(count)
++            count += read
++          }
+           data
+         }

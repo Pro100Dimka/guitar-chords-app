@@ -57,7 +57,10 @@ jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
   stopRecording: jest.fn()
 }));
 jest.mock("../src/components/permissions", () => jest.fn());
-jest.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+let mockFocused = true;
+jest.mock("@react-navigation/native", () => ({
+  useIsFocused: () => mockFocused
+}));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
@@ -479,10 +482,15 @@ test("spectrum follows microphone samples and visual mode does not restart captu
     expect(visualize).toHaveBeenCalledTimes(3);
     expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(starts);
     expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
+    const { signal } = screen.root.findByType(
+      require("../src/screens/tuner/chormatic-wheel").default
+    ).props;
+    expect(signal.value.length).toBeGreaterThan(0);
     await act(async () => receive(sample));
     await act(async () => screen.update(<Tuner active={false} />));
     await act(async () => jest.advanceTimersByTimeAsync(16));
     expect(visualize).toHaveBeenCalledTimes(3);
+    expect(signal.value).toEqual([]);
   } finally {
     visualize.mockRestore();
     await act(async () =>
@@ -491,6 +499,7 @@ test("spectrum follows microphone samples and visual mode does not restart captu
   }
 });
 beforeEach(() => {
+  mockFocused = true;
   AppState.currentState = "active";
   jest
     .spyOn(AppState, "addEventListener")
@@ -547,6 +556,60 @@ test("a stalled microphone restarts after three seconds and stops recovery when 
   await act(async () => jest.advanceTimersByTime(6000));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(starts);
 });
+
+test.each([50, 1500])(
+  "a fresh tuner session can confirm the same string after a %i ms pause",
+  async (pause) => {
+    jest.useFakeTimers();
+    const { instrument, tunerSound } = usePreferences.getState();
+    usePreferences.setState({ instrument: "guitar", tunerSound: true });
+    const sample = {
+      note: "A",
+      octave: 2,
+      pitch: 110,
+      refFreq: 110,
+      direction: "=" as const,
+      rms: 0.1,
+      diff: 0
+    };
+    const receive = () =>
+      jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const hold = () => {
+      for (let frame = 0; frame <= 11; frame++) {
+        if (frame) jest.advanceTimersByTime(100);
+        receive()(sample);
+      }
+    };
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Tuner active />);
+      });
+      const oldListener = receive();
+      await act(async () => hold());
+      const { fill } = screen.root.findByType(
+        require("../src/screens/tuner/strings").default
+      ).props;
+      expect(fill.value).toBe(1);
+      await act(async () => screen.update(<Tuner active={false} />));
+      expect(fill.value).toBe(0);
+      await act(async () => jest.advanceTimersByTime(pause));
+      expect(performanceAudio.success).not.toHaveBeenCalled();
+      await act(async () => screen.update(<Tuner active />));
+      await act(async () => oldListener(sample));
+      await act(async () => receive()({ ...sample, pitch: 111 }));
+      const reading = screen.root
+        .findAllByType(View)
+        .find((node) => node.props.accessibilityLabel === "TunerMeasurement")!;
+      expect(reading.props.accessibilityValue.text).toContain("111.0");
+      await act(async () => hold());
+      expect(performanceAudio.success).not.toHaveBeenCalled();
+      await act(async () => jest.advanceTimersByTime(110));
+      expect(performanceAudio.success).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => usePreferences.setState({ instrument, tunerSound }));
+    }
+  }
+);
 
 test("microphone recovery clears a stale pitch and announces the first fresh sample", async () => {
   jest.useFakeTimers();
@@ -756,31 +819,65 @@ test("initial capture receives the selected tuning without an empty intermediate
   }
 });
 
-test("the first active event requests access when launch state was unavailable", async () => {
-  Object.defineProperty(AppState, "currentState", {
-    configurable: true,
-    writable: true,
-    value: null
-  });
-  jest
-    .mocked(checkMicPermission)
-    .mockResolvedValueOnce(false)
-    .mockResolvedValue(true);
-  const listener = jest.spyOn(AppState, "addEventListener");
-  await act(async () => {
-    screen = Renderer.create(<RequireMicAccess />);
-  });
-  expect(checkMicPermission).toHaveBeenLastCalledWith(false);
-  expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
-  const onChange = listener.mock.calls.find(
-    ([event]) => event === "change"
-  )?.[1];
-  await act(async () => onChange?.("active"));
-  expect(checkMicPermission).toHaveBeenLastCalledWith(true);
-  expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
-  await act(async () => onChange?.("active"));
-  expect(checkMicPermission).toHaveBeenLastCalledWith(false);
-});
+test.each([false, true])(
+  "the first active event requests access when launch state was unavailable (previous grant: %s)",
+  async (previousGrant) => {
+    Object.defineProperty(AppState, "currentState", {
+      configurable: true,
+      writable: true,
+      value: null
+    });
+    jest
+      .mocked(checkMicPermission)
+      .mockResolvedValueOnce(previousGrant)
+      .mockResolvedValue(true);
+    const listener = jest.spyOn(AppState, "addEventListener");
+    await act(async () => {
+      screen = Renderer.create(<RequireMicAccess />);
+    });
+    expect(checkMicPermission).toHaveBeenLastCalledWith(false);
+    expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
+    const onChange = listener.mock.calls.find(
+      ([event]) => event === "change"
+    )?.[1];
+    await act(async () => onChange?.("active"));
+    expect(checkMicPermission).toHaveBeenLastCalledWith(true);
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+    await act(async () => onChange?.("active"));
+    expect(checkMicPermission).toHaveBeenLastCalledWith(false);
+  }
+);
+
+test.each([true, false])(
+  "returning to the tuner waits for the current permission result (granted: %s)",
+  async (granted) => {
+    jest.mocked(checkMicPermission).mockResolvedValue(true);
+    await act(async () => {
+      screen = Renderer.create(<RequireMicAccess />);
+    });
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+    mockFocused = false;
+    await act(async () => screen.update(<RequireMicAccess />));
+    expect(checkMicPermission).toHaveBeenLastCalledWith(false);
+    expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
+
+    let finish!: (value: boolean) => void;
+    jest.mocked(checkMicPermission).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    mockFocused = true;
+    await act(async () => screen.update(<RequireMicAccess />));
+    expect(checkMicPermission).toHaveBeenLastCalledWith(true);
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+    await act(async () => finish(granted));
+    expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(
+      granted ? 2 : 1
+    );
+    expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("returning from settings refreshes microphone access without requesting it again", async () => {
   jest

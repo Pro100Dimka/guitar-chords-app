@@ -417,14 +417,20 @@ const clipRest = <T extends TabRest>(rest: T, end: number): T => ({
 function spliceMeasure(
   tab: Tablature,
   bar: number,
-  insert: boolean
+  operation: "insert" | "duplicate" | "delete"
 ): Partial<Tablature> {
-  if (!tab.grid || bar >= tab.grid.length) return {};
+  if (!tab.grid) return {};
+  // A duplicate inherits the preceding measure's timing on every track.
+  // Pickups and incomplete endings can only occur at the edges.
+  const previous = operation === "duplicate" ? tab.grid[bar - 1] : undefined;
+  const source =
+    previous && !previous.pickup && !previous.incomplete
+      ? previous
+      : tab.grid[bar];
+  if (!source) return {};
   const rows = tab.grid.slice();
-  if (insert) {
-    const source = rows[bar];
-    rows.splice(bar, 0, source);
-  } else rows.splice(bar, 1);
+  if (operation === "delete") rows.splice(bar, 1);
+  else rows.splice(bar, 0, source);
   if (!rows.length) return { grid: undefined, sourceTempo: undefined };
   let tick = 0,
     time = tab.grid[0].beats[0];
@@ -433,7 +439,7 @@ function spliceMeasure(
     const partial = source.beats.length <= numerator;
     const beats = source.beats.map((v) => time + (v - source.beats[0]));
     const incomplete = source.incomplete && index === rows.length - 1;
-    if (partial && index > 0 && !incomplete) {
+    if (partial && !(source.pickup && index === 0) && !incomplete) {
       const step = (beats.at(-1)! - beats[0]) / (beats.length - 1);
       while (beats.length <= numerator) beats.push(beats.at(-1)! + step);
     }
@@ -461,19 +467,23 @@ export function insertTabBar(
   tab: Tablature,
   bar: number,
   clipboard?: TabBarClipboard,
-  finish?: FinishTabEdit
+  finish?: FinishTabEdit,
+  operation: "insert" | "duplicate" = "insert"
 ): TabEditResult {
   if (bar === 0 && tab.grid?.[0].pickup) bar = 1;
   const count = scoreBars(tab, tablatureLength(tab));
-  const ticks = barStart(tab, bar + 1) - barStart(tab, bar);
   if (bar < 0 || bar > count || count >= TAB_MAX_BARS)
     return { error: "TabEditLimit" };
+  // Inserting before an incomplete ending creates a full measure.
+  const splice = spliceMeasure(tab, bar, operation);
+  const inserted = splice.grid?.[bar];
+  const ticks = inserted ? barWidth(inserted) : tabBarTicks(tab);
   if (clipboard && clipboard.ticks !== ticks)
     return { error: "TabClipboardMeter" };
   const start = barStart(tab, bar);
   return result(finish, {
     ...tab,
-    ...spliceMeasure(tab, bar, true),
+    ...splice,
     barCount: count + 1,
     emptyPositions: [
       ...(tab.emptyPositions ?? []).map((entry) =>
@@ -538,7 +548,7 @@ export function deleteTabBar(
   const end = start + ticks;
   return result(finish, {
     ...tab,
-    ...spliceMeasure(tab, bar, false),
+    ...spliceMeasure(tab, bar, "delete"),
     barCount: Math.max(1, count - 1),
     emptyPositions: tab.emptyPositions?.flatMap((entry) =>
       entry.tick < start

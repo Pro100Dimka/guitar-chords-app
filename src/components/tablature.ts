@@ -220,18 +220,47 @@ export function sortedEmptyPositions(entries?: EmptyPositions): EmptyPositions {
   return ordered;
 }
 
-const notesByString = new WeakMap<readonly TabNote[], TabNote[][]>();
+const noteIndexes = new WeakMap<
+  readonly TabNote[],
+  { strings: TabNote[][]; ringingHeads: WeakMap<TabNote, TabNote> }
+>();
 const normalizedNoteEnds = new WeakMap<readonly TabNote[], number>();
 const normalizedRestEnds = new WeakMap<readonly TabRest[], number>();
 
-export function tabNotesByString(notes: readonly TabNote[]) {
-  let strings = notesByString.get(notes);
-  if (!strings) {
-    strings = Array.from({ length: 6 }, () => []);
-    for (const note of notes) (strings[note.string] ??= []).push(note);
-    notesByString.set(notes, strings);
+export const continuesTie = (previous: TabNote, next: TabNote) =>
+  !!previous.tie &&
+  previous.string === next.string &&
+  previous.fret === next.fret &&
+  previous.accent !== "dead" &&
+  next.accent !== "dead" &&
+  (previous.voice ?? 1) === (next.voice ?? 1) &&
+  tabTickEnd(previous.tick, tabNoteDuration(previous)) === next.tick;
+
+function noteIndex(notes: readonly TabNote[]) {
+  const cached = noteIndexes.get(notes);
+  if (cached) return cached;
+  const strings: TabNote[][] = Array.from({ length: 6 }, () => []);
+  const ringingHeads = new WeakMap<TabNote, TabNote>();
+  for (const note of notes) {
+    const lane = (strings[note.string] ??= []);
+    const previous = lane.at(-1);
+    if (previous && continuesTie(previous, note)) {
+      const head = ringingHeads.get(previous) ?? previous;
+      if (head.techniques?.includes("letRing")) ringingHeads.set(note, head);
+    }
+    lane.push(note);
   }
-  return strings;
+  const index = { strings, ringingHeads };
+  noteIndexes.set(notes, index);
+  return index;
+}
+
+export function tabNotesByString(notes: readonly TabNote[]) {
+  return noteIndex(notes).strings;
+}
+
+export function tabRingingHead(notes: readonly TabNote[], note: TabNote) {
+  return noteIndex(notes).ringingHeads.get(note) ?? note;
 }
 
 export function tabNoteEnd(tab: Tablature, note: TabNote): number {
@@ -244,15 +273,17 @@ export function tabNoteEnd(tab: Tablature, note: TabNote): number {
       : Infinity;
   const notes = tabNotesByString(tab.notes)[note.string] ?? [];
   if (note.tie) {
+    let previous = note;
     for (
       let i = tabEventOffset(notes, note.tick, true);
       i < notes.length;
       i++
     ) {
       const next = notes[i];
-      if (next.tick !== end || next.fret !== note.fret) break;
+      if (!continuesTie(previous, next)) break;
       end = tabTickEnd(next.tick, tabNoteDuration(next));
       if (!next.tie) break;
+      previous = next;
     }
   }
   if (ringing)
@@ -308,6 +339,7 @@ const choice =
   <T extends string>(choices: readonly T[]) =>
   (entry: unknown): entry is T =>
     typeof entry === "string" && choices.includes(entry as T);
+export const isTabRightFinger = choice(["p", "i", "m", "a", "c"] as const);
 const noteFields = [
   optional(
     "attackKind",
@@ -376,7 +408,7 @@ const noteFields = [
     "pick",
     choice(["down", "up", "downBrush", "upBrush", "arpeggio"] as const)
   ),
-  optional("rightFinger", choice(["p", "i", "m", "a", "c"] as const)),
+  optional("rightFinger", isTabRightFinger),
   optional(
     "tuplet",
     (entry): entry is NonNullable<TabNote["tuplet"]> =>
@@ -939,6 +971,19 @@ export function tablatureText(value: Tablature): string {
 
 /** The caller has already validated and normalized all events. */
 export function normalizedTablatureText(tab: Tablature): string {
+  return formatTablatureText(previewPart(tab), true);
+}
+
+function previewPart(tab: Tablature): Tablature {
+  if (tab.notes.length || tab.rests?.length) return tab;
+  const part = tab.tracks?.find(
+    (track) => track.notes.length || track.rests?.length
+  );
+  // Keep the score's meter, tempo and trailing bars when the first part is empty.
+  return part ? { ...tab, notes: part.notes, rests: part.rests } : tab;
+}
+
+function formatTablatureText(tab: Tablature, showMeterReturn: boolean): string {
   const bars = scoreBars(tab, tablatureLength(tab));
   const output = [
     `TAB · ${tab.tempo} BPM · ${tab.beatsPerBar}/${tab.beatUnit}`,
@@ -981,12 +1026,14 @@ export function normalizedTablatureText(tab: Tablature): string {
     const columns = [...ticks].sort((a, b) => a - b);
     const strings = Array.from({ length: 6 }, () => new Map<number, number>());
     for (const note of notes) strings[note.string].set(note.tick, note.fret);
+    const previous = tab.grid?.[bar - 1];
+    const numerator = meter?.numerator ?? tab.beatsPerBar;
+    const denominator = meter?.denominator ?? tab.beatUnit;
     output.push(
-      meter &&
-        (meter.pickup ||
-          meter.numerator !== tab.grid?.[bar - 1]?.numerator ||
-          meter.denominator !== tab.grid?.[bar - 1]?.denominator)
-        ? `${bar + 1} · ${meter.numerator}/${meter.denominator}`
+      (meter || (showMeterReturn && previous)) &&
+        (numerator !== previous?.numerator ||
+          denominator !== previous?.denominator)
+        ? `${bar + 1} · ${numerator}/${denominator}`
         : `${bar + 1}`
     );
     for (let string = 5; string >= 0; string--) {
@@ -1059,14 +1106,22 @@ export function isTablaturePreview(text: string, value: Tablature): boolean {
     .replace(/\r\n/g, "\n")
     .replace(/[\t ]+$/gm, "")
     .trimEnd();
-  const expected = normalizedTablatureText(tab);
+  const part = previewPart(tab);
+  const expected = formatTablatureText(part, true);
   if (text === expected) return true;
   // Some saved previews contain the numbered rhythm summary without ASCII strings.
-  const compact = expected
-    .split("\n")
-    .filter((line) => !tabStringLine.test(line))
-    .join("\n")
-    .trimEnd();
+  const summary = (preview: string) =>
+    preview
+      .split("\n")
+      .filter((line) => !tabStringLine.test(line))
+      .join("\n")
+      .trimEnd();
+  const compact = summary(expected);
+  // Earlier versions always rendered the primary part, even if it was empty.
+  if (part !== tab) {
+    const old = formatTablatureText(tab, true);
+    if (text === old || text === summary(old)) return true;
+  }
   const matches = (content: string) =>
     content === expected || content === compact;
   if (
@@ -1074,6 +1129,18 @@ export function isTablaturePreview(text: string, value: Tablature): boolean {
     (!text.includes("♪ ") && text === normalizedLegacyText(tab))
   )
     return true;
+  // Older previews omitted the return to the base meter after the grid.
+  const grid = tab.grid;
+  const last = grid?.at(-1);
+  if (
+    grid &&
+    last &&
+    (last.numerator !== tab.beatsPerBar || last.denominator !== tab.beatUnit) &&
+    tablatureLength(tab) > barStart(tab, grid.length)
+  ) {
+    const old = formatTablatureText(tab, false);
+    if (text === old || text === summary(old)) return true;
+  }
   const barTicks = tabBarTicks(tab);
   const beatTicks = tabBeatTicks(tab);
   const clipped = new Map<string, TabNote>();

@@ -293,7 +293,8 @@ test("tab library uses literal bound search, stable pagination and more than 999
   expect(sql).toContain(
     "ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?"
   );
-  expect(args).toEqual(["%100!%!_!! love%", TAB_LIBRARY_PAGE_SIZE, 30]);
+  expect(sql).toContain("INSTR(");
+  expect(args).toEqual(["100%_! love", TAB_LIBRARY_PAGE_SIZE, 30]);
   expect(sql).not.toContain("100%_! Love");
 });
 

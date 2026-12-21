@@ -45,11 +45,12 @@ import {
   normalizeTablature,
   sameTablature,
   tabBarTicks,
-  tabBeatTicks,
   tabNoteDuration,
   tabPlaybackEnd,
   tabEventOffset,
   tabNotesByString,
+  tabRingingHead,
+  continuesTie,
   tabTickEnd,
   roundTabTick,
   tablatureLength,
@@ -124,7 +125,8 @@ type NoteGate = {
 };
 type CountInClock = {
   time: number;
-  bpm: number;
+  beatMs: number;
+  beatsPerBar: number;
   position: number;
   bars: number;
   target: "play" | "record";
@@ -155,6 +157,7 @@ export class TablatureTransport {
   private tabEnd = 0;
   private playbackSource: Tablature | undefined;
   private playbackDocument: Tablature | undefined;
+  private playbackTranspose = 0;
   private stringIndexTab: Tablature | undefined;
   private indexedTab: Tablature | undefined;
   private indexedBpm = 0;
@@ -220,10 +223,25 @@ export class TablatureTransport {
   }
   private get score() {
     const tab = this.state.tab;
-    if (!tab.tracks?.length || this.state.status === "recording") return tab;
+    if (
+      (!tab.tracks?.length && !this.playbackTranspose) ||
+      this.state.status === "recording"
+    )
+      return tab;
     if (this.playbackSource !== tab || !this.playbackDocument) {
       this.playbackSource = tab;
-      this.playbackDocument = scorePlaybackTab(tab, true);
+      const score = scorePlaybackTab(tab, true);
+      // Shift sounding pitches only. Keep the saved tuning and fret positions intact.
+      this.playbackDocument = this.playbackTranspose
+        ? {
+            ...score,
+            tuning: (score.tuning ?? TAB_TUNING).map((pitch, slot) =>
+              isDrumScoreSlot(tab, slot)
+                ? pitch
+                : pitch + this.playbackTranspose
+            )
+          }
+        : score;
     }
     return this.playbackDocument;
   }
@@ -276,6 +294,7 @@ export class TablatureTransport {
     );
   }
   private noteEnd(note: TabNote) {
+    note = tabRingingHead(this.score.notes, note);
     const score = this.state.tab;
     if (
       !score.tracks?.length ||
@@ -525,12 +544,7 @@ export class TablatureTransport {
         i++
       ) {
         const next = lane[i];
-        if (
-          !previous.tie ||
-          next.fret !== previous.fret ||
-          next.tick !== tabTickEnd(previous.tick, tabNoteDuration(previous))
-        )
-          return undefined;
+        if (!continuesTie(previous, next)) return undefined;
         this.tieHead.set(next, note);
         previous = next;
       }
@@ -673,8 +687,9 @@ export class TablatureTransport {
     this.active = active;
     if (!active) this.pause();
   };
-  private applyTab(tab: Tablature) {
+  private applyTab(tab: Tablature, transpose = 0) {
     this.cancel();
+    this.playbackTranspose = transpose;
     this.playbackTempo = undefined;
     this.playedRepeats.clear();
     this.position = 0;
@@ -752,7 +767,8 @@ export class TablatureTransport {
   };
   replaceTab = (
     value: Tablature,
-    onApplied?: (normalized: Tablature) => void
+    onApplied?: (normalized: Tablature) => void,
+    transpose = 0
   ): boolean => {
     const tab = normalizeTablature(value);
     if (!tab) {
@@ -761,7 +777,7 @@ export class TablatureTransport {
     }
     this.undoStack = [];
     this.redoStack = [];
-    this.applyTab(tab);
+    this.applyTab(tab, transpose);
     onApplied?.(tab);
     return true;
   };
@@ -1374,12 +1390,16 @@ export class TablatureTransport {
     time = now()
   ) {
     prepareMetronomeSounds();
+    const tab = this.state.tab;
+    const bpm = target === "record" ? tab.tempo : this.state.practiceBpm;
     this.countInClock = {
       time,
       position,
       target,
       bars: this.state.practice.countInBars,
-      bpm: target === "record" ? this.state.tab.tempo : this.state.practiceBpm,
+      beatMs: (beatAt(tab, position) * 60000) / (bpm * TAB_TICKS_PER_BEAT),
+      beatsPerBar:
+        tab.grid?.[barAt(tab, position)]?.numerator ?? tab.beatsPerBar,
       lastBeat: -1,
       lastClick: -1
     };
@@ -1398,13 +1418,14 @@ export class TablatureTransport {
   private advanceCountIn = () => {
     const count = this.countInClock;
     if (!this.active || this.state.status !== "countingIn" || !count) return;
-    const beatMs =
-      (tabBeatTicks(this.state.tab) * 60000) / (count.bpm * TAB_TICKS_PER_BEAT);
-    const beats = count.bars * this.state.tab.beatsPerBar;
+    const { beatMs, beatsPerBar } = count;
+    const beats = count.bars * beatsPerBar;
     const timestamp = now();
     const elapsed = Math.max(0, timestamp - count.time);
     if (elapsed >= beats * beatMs) {
       this.countInClock = undefined;
+      // The count-in loop has its own phase. The score may start mid-bar or muted.
+      stopMetronomeSounds(this.metronomeVoice);
       const expectedStart = count.time + beats * beatMs;
       // Normal timer jitter retains the beat phase. After a substantial stall,
       // start the requested passage now instead of silently skipping its entry.
@@ -1421,8 +1442,8 @@ export class TablatureTransport {
         countIn: {
           target: count.target,
           bars: count.bars,
-          bar: Math.floor(beat / this.state.tab.beatsPerBar) + 1,
-          beat: (beat % this.state.tab.beatsPerBar) + 1
+          bar: Math.floor(beat / beatsPerBar) + 1,
+          beat: (beat % beatsPerBar) + 1
         }
       });
     }
@@ -1434,7 +1455,7 @@ export class TablatureTransport {
       count.lastClick = at;
       if (
         elapsed - at <= MAX_LATENESS_MS &&
-        !this.click(settings, pulse, beatMs, elapsed - at)
+        !this.click(settings, pulse, beatMs, elapsed - at, count.position)
       )
         return;
     }
@@ -1825,7 +1846,7 @@ export class TablatureTransport {
     this.cancel();
     if (this.state.practice.countInBars > 0) {
       // Do not replace the document or touch history while the user counts in.
-      this.startCountIn("record", this.position);
+      this.startCountIn("record", 0);
       return;
     }
     this.beginRecording();

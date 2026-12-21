@@ -1,8 +1,43 @@
 """Selection tests: metadata only, no reference notes or model inference."""
+import json
 import random
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from run_audio import balanced_guitarset
+
+
+class TestDatasetSelection(unittest.TestCase):
+    def test_standalone_synth_worker_reads_only_selected_inputs(self):
+        runner = Path(__file__).resolve().with_name("run_audio.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "synth.tsv").write_text("id\tsplit\nexample\ttest\n")
+            (root / "synth").mkdir()
+            (root / "synth/example.pcm").write_bytes(bytes(32000))
+            (root / "scripts").mkdir()
+            analyzer = root / "scripts/analyze-local-song.py"
+            analyzer.write_text(
+                "import json\n"
+                "def analyze_pcm(pcm, library, raw_output):\n"
+                "    assert library.name == 'test.dll'\n"
+                "    result = {'duration': len(pcm)/32000, 'elapsedSeconds': 0}\n"
+                "    raw_output.write_text(json.dumps(result))\n"
+                "    return result\n"
+            )
+            (root / "test.dll").touch()
+            result = subprocess.run(
+                [sys.executable, str(runner), str(root), "results",
+                 "--library", "test.dll", "--dataset", "synth", "--stage", "raw", "-j", "1"],
+                cwd=root, capture_output=True, text=True, timeout=30, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((root / "gset").exists())
+            raw = json.loads((root / "results/raw/example.json").read_bytes())
+            self.assertEqual(raw["duration"], 1)
 
 
 class TestBalancedGuitarSet(unittest.TestCase):

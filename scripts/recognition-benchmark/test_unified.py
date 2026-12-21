@@ -1,0 +1,96 @@
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+from direct_cli import stems, write_bus
+from fretboard import STANDARD
+from gp6_titles import copy_for_gp6
+from metrical_score import chunks
+from score_cleanup import prune
+from tonal_context import phrase_meter
+
+
+class UnifiedTest(unittest.TestCase):
+    def test_long_progression_can_have_a_four_beat_accent(self):
+        idx = np.arange(129)
+        bands = np.zeros((len(idx), 2, 12))
+        # A chord lasts four pulses. No return within the recurrence search.
+        bands[idx, 0, (idx // 4) % 12] = 1
+        values = np.resize([3.0, 0.0, 2.0, 0.0], len(idx))
+        self.assertEqual(phrase_meter(2, 0, idx, bands, values), (4, 0))
+        # Identical harmonic changes every two beats lack this distinction.
+        bands[:] = 0
+        bands[idx, 0, (idx // 2) % 12] = 1
+        self.assertEqual(phrase_meter(2, 0, idx, bands, values), (2, 0))
+
+    def test_overlapping_windows_preserve_both_channels(self):
+        from unittest.mock import Mock
+
+        x = np.random.default_rng(8).normal(size=(100, 2)).astype("f")
+        net = Mock()
+        net.run.side_effect = lambda _, inputs: [inputs["mix"][:, None]]
+        with (
+            patch("separate.N", 32),
+            patch("separate.LABELS", ["Гитары"]),
+            patch("separate.validate_prediction"),
+        ):
+            result = stems(x, net, ["Гитары"])
+        np.testing.assert_allclose(result[0], x, atol=1e-6)
+
+    def test_band_bus_order_and_channel_count(self):
+        from io import BytesIO
+
+        layers = np.arange(24, dtype="f").reshape(3, 4, 2)
+        buf = BytesIO()
+        with (
+            patch("separate.decode"),
+            patch("separate.session"),
+            patch("direct_cli.stems", return_value=layers) as run,
+        ):
+            write_bus("--band", Path("mix"), buf)
+        self.assertEqual(run.call_args.args[2], ["Гитары", "Вокал", "Ударные"])
+        np.testing.assert_equal(
+            np.frombuffer(buf.getvalue(), "<f4"),
+            np.r_[layers[0].ravel(), layers[1:].mean(2).ravel()],
+        )
+
+    def test_three_eighths_need_no_tie(self):
+        self.assertEqual(list(chunks(120, 480, {})), [(120, 360, "1/8.")])
+
+    def test_duple_and_quadruple(self):
+        idx = np.arange(65)
+        p = np.zeros((65, 2, 12))
+        p[idx, 0, (idx // 2) % 4] = 1
+        self.assertEqual(
+            phrase_meter(2, 0, idx, p, np.resize([3.0, 0.0, 2.0, 0.0], 65)), (4, 0)
+        )
+        p[:] = 0
+        self.assertEqual(
+            phrase_meter(2, 0, idx, p, np.resize([3.0, 0.0, 3.0, 0.0], 65)), (2, 0)
+        )
+
+    def test_keep_phrase_and_remove_isolated_duplicate(self):
+        def note(t, p):
+            return {"tick": t, "ticks": 240, "midi": p, "string": 1, "fret": p - 64}
+
+        main = [note(0, 65), note(4000, 66)]
+        keep, move, drop = prune(
+            main, [note(0, 65), note(4000, 66), note(4300, 68)], STANDARD, {}, 1920
+        )
+        self.assertEqual((len(keep), move, drop), (2, 0, 1))
+
+    def test_title_round_trip(self):
+        with TemporaryDirectory() as tmp:
+            a, b, c = [Path(tmp) / s for s in ("original.xml", "ru.xml", "latin.xml")]
+            a.write_text(
+                "<score-partwise><movement-title>Весна</movement-title></score-partwise>",
+                encoding="utf8",
+            )
+            copy_for_gp6(a, b)
+            copy_for_gp6(a, c, latin=True)
+            self.assertTrue(b.read_bytes().isascii())
+            self.assertEqual(ET.parse(b).findtext("movement-title"), "Весна")
+            self.assertEqual(ET.parse(c).findtext("movement-title"), "Vesna")

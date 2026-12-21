@@ -9,6 +9,7 @@ import {
 import {
   defaultTrackVolumes,
   replaceTablatureTrack,
+  tablatureHasEvents,
   tablatureTrack
 } from "../../components/tablature-tracks";
 import {
@@ -37,11 +38,16 @@ import {
   type ViewToken,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   useWindowDimensions,
   View
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets
+} from "react-native-safe-area-context";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import Svg, {
   Circle,
@@ -67,6 +73,7 @@ import {
   emptyTablature,
   TAB_METERS,
   TAB_TUNING,
+  continuesTie,
   tabEventOffset,
   sortedEmptyPositions,
   tabBeatTicks,
@@ -445,14 +452,7 @@ const durationRailLayout = { top: 0, notationHeight: 32 };
 function tiedFromPrevious(tab: Tablature, note: TabNote) {
   const line = tabNotesByString(tab.notes)[note.string];
   const previous = line[tabEventOffset(line, note.tick) - 1];
-  return (
-    !!previous?.tie &&
-    previous.fret === note.fret &&
-    previous.accent !== "dead" &&
-    note.accent !== "dead" &&
-    (previous.voice ?? 1) === (note.voice ?? 1) &&
-    tabTickEnd(previous.tick, tabNoteDuration(previous)) === note.tick
-  );
+  return !!previous && continuesTie(previous, note);
 }
 
 const RhythmNotation = React.memo(function RhythmNotation({
@@ -1672,9 +1672,9 @@ const TablatureStaff = React.memo(function TablatureStaff({
     notation &&
     start === barStart(tab, bar) &&
     (!bar ||
-      (!!meter &&
-        (previousMeter?.numerator !== numerator ||
-          previousMeter?.denominator !== denominator)));
+      (!!previousMeter &&
+        (previousMeter.numerator !== numerator ||
+          previousMeter.denominator !== denominator)));
   const labelWidth = reading
     ? Math.max(
         32,
@@ -3380,6 +3380,7 @@ export function TablaturePanel({
 }) {
   const { t } = useTranslation();
   const { width, height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const narrow = width < 600;
   const dense = height < 700 || width > height;
   const score = scoreTransport.tab;
@@ -3689,10 +3690,7 @@ export function TablaturePanel({
   const wasMoving = useRef(false);
   const sounding = status === "playing" || status === "preparing" || countingIn;
   const hasEvents = tab.notes.length > 0 || !!tab.rests?.length;
-  const scoreHasEvents =
-    hasEvents ||
-    score.notes.length > 0 ||
-    !!score.tracks?.some((part) => part.notes.length || part.rests?.length);
+  const scoreHasEvents = tablatureHasEvents(score);
   const primePlay = transport.primePlay;
   useEffect(() => {
     if (!visible || !full || !scoreHasEvents || status !== "idle") return;
@@ -4364,14 +4362,15 @@ export function TablaturePanel({
   };
   const shiftScoreBars = (
     at: number,
-    operation: "insert" | "delete",
-    clipboard?: TabBarClipboard
+    operation: "insert" | "duplicate" | "delete"
   ) => {
+    const clipboard =
+      operation === "duplicate" ? copyTabBar(tab, at - 1) : undefined;
     const keepRepeatStart = (accepted?: Tablature) => {
       if (accepted)
         setRepeatStart((start) => {
           if (start === null) return null;
-          if (operation === "insert") return start + Number(at <= start);
+          if (operation !== "delete") return start + Number(at <= start);
           return at === start ? null : start - Number(at < start);
         });
       return accepted;
@@ -4381,9 +4380,9 @@ export function TablaturePanel({
       copied?: TabBarClipboard,
       finish?: FinishTabEdit
     ) =>
-      operation === "insert"
-        ? insertTabBar(part, at, copied, finish)
-        : deleteTabBar(part, at, finish);
+      operation === "delete"
+        ? deleteTabBar(part, at, finish)
+        : insertTabBar(part, at, copied, finish, operation);
     if (!score.tracks?.length)
       return keepRepeatStart(edit((finish) => change(tab, clipboard, finish)));
     const parts = Array.from({ length: score.tracks.length + 1 }, (_, index) =>
@@ -4432,7 +4431,7 @@ export function TablaturePanel({
         : action === "insert"
           ? shiftScoreBars(target, "insert")
           : action === "duplicate"
-            ? shiftScoreBars(target + 1, "insert", copyTabBar(tab, target))
+            ? shiftScoreBars(target + 1, "duplicate")
             : shiftScoreBars(target, "delete");
     if (!accepted) return;
     if (copied) setBarClipboard(copied);
@@ -4557,6 +4556,22 @@ export function TablaturePanel({
       setEditorSection("bars");
     }
   };
+  const practiceDisabled =
+    !hasEvents ||
+    (standalone
+      ? controlsLocked
+      : disabled || recording || recordPending || full);
+  const practiceAction = {
+    icon: "music-box-outline",
+    label: t("TabPractice"),
+    disabled: practiceDisabled,
+    onPress: () => {
+      if (practiceDisabled) return;
+      setActionsMenuOpen(false);
+      cancelPreview();
+      onPractice?.();
+    }
+  };
   const actionItems = [
     ...(["pdf", "musicxml"] as const).map((format) => ({
       key: `export-score-${format}`,
@@ -4635,7 +4650,10 @@ export function TablaturePanel({
         if (!standalone) setFull(false);
         onSave();
       }
-    }
+    },
+    ...(standalone && onPractice
+      ? [{ key: "practice", ...practiceAction }]
+      : [])
   ];
   const actions = (
     <View style={styles.actions}>
@@ -5454,29 +5472,7 @@ export function TablaturePanel({
               </Text>
             )}
           </Pressable>
-          {onPractice && (
-            <Action
-              glass
-              compact
-              icon="music-box-outline"
-              label={t("TabPractice")}
-              disabled={
-                disabled || recording || recordPending || !hasEvents || full
-              }
-              onPress={() => {
-                if (
-                  disabled ||
-                  recording ||
-                  recordPending ||
-                  !hasEvents ||
-                  full
-                )
-                  return;
-                cancelPreview();
-                onPractice();
-              }}
-            />
-          )}
+          {onPractice && <Action glass compact {...practiceAction} />}
           <Action
             glass
             compact
@@ -5533,7 +5529,12 @@ export function TablaturePanel({
                       bar: transport.countIn.bar,
                       bars: transport.countIn.bars,
                       beat: transport.countIn.beat,
-                      beats: tab.beatsPerBar
+                      beats:
+                        tab.grid?.[
+                          transport.countIn.target === "record"
+                            ? 0
+                            : barAt(tab, transport.tick)
+                        ]?.numerator ?? tab.beatsPerBar
                     })
                   : recording
                     ? t("TabRecording")
@@ -5681,10 +5682,15 @@ export function TablaturePanel({
               <View style={styles.scoreModeShelf}>{scoreModeSwitcher}</View>
             )}
             {actionsMenuOpen && (
-              <View
+              <ScrollView
                 accessibilityViewIsModal
                 accessibilityRole="menu"
-                style={[styles.actionsMenu, menuPosition]}
+                style={[
+                  styles.actionsMenu,
+                  menuPosition,
+                  { maxHeight: height - menuPosition.top - bottom }
+                ]}
+                contentContainerStyle={styles.actionsMenuContent}
               >
                 {[barsMenuItem, ...actionItems].map((item) => (
                   <Pressable
@@ -5708,7 +5714,7 @@ export function TablaturePanel({
                     <Text style={styles.actionsMenuLabel}>{item.label}</Text>
                   </Pressable>
                 ))}
-              </View>
+              </ScrollView>
             )}
             {actionsMenuOpen && (
               <Pressable
@@ -6497,7 +6503,7 @@ export function TablaturePanel({
                     />
                     {[
                       { label: "TabInsertBar", at: bar },
-                      { label: "TabAppendBar", at: bar + 1 }
+                      { label: "TabAppendBar", at: bars }
                     ].map((item) => (
                       <Action
                         key={item.label}
@@ -6764,13 +6770,13 @@ const styles = StyleSheet.create({
     position: "absolute",
     zIndex: 30,
     width: 210,
-    padding: 6,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: palette.glass.edge,
     backgroundColor: palette.glass.header,
     elevation: 12
   },
+  actionsMenuContent: { padding: 6 },
   actionsMenuItem: {
     minHeight: 44,
     paddingHorizontal: 12,

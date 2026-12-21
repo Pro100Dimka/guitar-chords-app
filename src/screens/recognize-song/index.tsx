@@ -274,7 +274,6 @@ export default function RecognizeSong() {
                 outro: t("SongSectionOutro")
               }
             ),
-            contentSource: analysis.contentSource,
             cover
           };
           draftReady.current = true;
@@ -404,11 +403,6 @@ export default function RecognizeSong() {
     handledLaunch.current = launchRequest;
     if (!running.current) void start();
   }, [autoStart, launchRequest, start]);
-  const icon = {
-    auto: "music-note-search",
-    mic: "microphone",
-    result: "music-note-search"
-  }[mode];
   return (
     <ScrollView
       contentContainerStyle={[
@@ -478,7 +472,7 @@ export default function RecognizeSong() {
               />
               <View style={styles.innerDisc}>
                 <MaterialCommunityIcons
-                  name={busy ? "stop" : icon}
+                  name={busy ? "stop" : "microphone"}
                   size={size * 0.3}
                   color={palette.glass.accent}
                 />

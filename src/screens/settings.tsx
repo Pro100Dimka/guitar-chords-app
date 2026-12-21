@@ -16,6 +16,7 @@ import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigation } from "@react-navigation/native";
 import { changeLanguage, langs, languageName, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
@@ -35,6 +36,7 @@ const normalizeSearch = (value: string) =>
 
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
+  const navigation = useNavigation();
   const { width, fontScale } = useWindowDimensions();
   const stackValues = width / fontScale < 250;
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
@@ -49,10 +51,12 @@ const Settings: React.FC = () => {
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
+  const languageSave = useRef<{ dismissed: boolean } | null>(null);
   useEffect(
     () => () => {
       operation.current?.controller?.abort();
       operation.current = null;
+      languageSave.current = null;
     },
     []
   );
@@ -148,15 +152,24 @@ const Settings: React.FC = () => {
         disabled={!available || savingLanguage}
         style={({ pressed }) => [styles.languageRow, pressed && styles.pressed]}
         onPress={async () => {
+          if (!available || languageSave.current || !navigation.isFocused())
+            return;
+          const save = { dismissed: false };
+          languageSave.current = save;
           setSavingLanguage(true);
           try {
             await changeLanguage(item.code);
+            if (languageSave.current !== save || save.dismissed) return;
             Keyboard.dismiss();
             setLanguage(false);
           } catch {
-            Alert.alert(t("ErrorSavingItem"));
+            if (languageSave.current === save && !save.dismissed)
+              Alert.alert(t("ErrorSavingItem"));
           } finally {
-            setSavingLanguage(false);
+            if (languageSave.current === save) {
+              languageSave.current = null;
+              setSavingLanguage(false);
+            }
           }
         }}
       >
@@ -324,7 +337,10 @@ const Settings: React.FC = () => {
                   .filter(Boolean)
                   .join(", ")}
                 accessibilityHint={item.hint}
-                onPress={item.onPress}
+                onPress={() => {
+                  // A queued press can arrive after the tab lost focus.
+                  if (navigation.isFocused()) item.onPress();
+                }}
                 style={({ pressed }) => [
                   styles.settingRow,
                   index > 0 && styles.rowDivider,
@@ -366,7 +382,9 @@ const Settings: React.FC = () => {
         accessibilityRole="button"
         accessibilityLabel={t("SupportDeveloper")}
         accessibilityHint={t("SettingsSupportHint")}
-        onPress={() => useSupport.setState({ visible: true })}
+        onPress={() => {
+          if (navigation.isFocused()) useSupport.setState({ visible: true });
+        }}
         style={({ pressed }) => [styles.supportCard, pressed && styles.pressed]}
       >
         <LinearGradient
@@ -390,7 +408,14 @@ const Settings: React.FC = () => {
         <Text style={styles.supportHint}>{t("SettingsSupportHint")}</Text>
       </Pressable>
       {language && (
-        <Sheet musical title={t("language")} onClose={() => setLanguage(false)}>
+        <Sheet
+          musical
+          title={t("language")}
+          onClose={() => {
+            if (languageSave.current) languageSave.current.dismissed = true;
+            setLanguage(false);
+          }}
+        >
           <View style={styles.languageSearch}>
             <MaterialCommunityIcons
               name="magnify"

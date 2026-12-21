@@ -17,7 +17,11 @@ import LocalSongChords from "../src/screens/library/local-song-chords";
 import MicrophoneStream from "../src/screens/tuner/MicrophoneStream";
 import { Action } from "../src/screens/song/tools";
 import * as lyricsService from "../src/components/song-lyrics-service";
-import { usePreferences } from "../src/components/preferences";
+import * as diagnostics from "../src/components/recognition-diagnostics";
+import {
+  normalizeSongPreferences,
+  usePreferences
+} from "../src/components/preferences";
 import {
   recordedGuitarScore,
   recordedGuitarTablature
@@ -1789,6 +1793,27 @@ test("timed lyrics are imported with chords and keep section rhythm settings", (
   expect(draft.rhythm!.rhythmSections["part 2"].strumPreset).toBe("pick-eight");
 });
 
+test.each([200, 240, 300])(
+  "a full-length chord survives storage at %i BPM",
+  (tempo) => {
+    const duration = 900;
+    const draft = localChordDraft(
+      {
+        title: "Test",
+        artist: "",
+        duration,
+        tempo,
+        segments: [{ start: 0, end: duration, chord: "Am", confidence: 0.9 }]
+      },
+      "Untitled"
+    );
+    expect(draft.chordTiming?.cues).toEqual([
+      { chord: "Am", beats: (duration * tempo) / 60 }
+    ]);
+    expect(normalizeSongPreferences(draft).chordTiming).toEqual(draft.chordTiming);
+  }
+);
+
 test("preserves the introductory chord timeline before the first measured vocal", () => {
   const song = {
     title: "Test",
@@ -1986,6 +2011,25 @@ test("analyzes the original stereo signal and uploads the compact copy only with
   expect(picker.releaseSong).toHaveBeenCalledTimes(2);
 });
 
+test.each([true, false])(
+  "withdrawing lyrics permission during file selection (upload: %s)",
+  async (uploadAudio) => {
+    usePreferences.setState({
+      modalAnalysis: "device",
+      lyricsCloudConsent: lyricsService.LYRICS_CONSENT_VERSION
+    });
+    const upload = jest
+      .spyOn(lyricsService, "transcribeSelectedSong")
+      .mockResolvedValue([]);
+    const task = recognizeLocalSong(jest.fn(), uploadAudio, undefined, false);
+    usePreferences.setState({ lyricsCloudConsent: 0 });
+    if (uploadAudio) await expect(task).rejects.toThrow("Cancelled");
+    else await expect(task).resolves.toMatchObject({ duration: 4 });
+    expect(upload).not.toHaveBeenCalled();
+    expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+  }
+);
+
 test("starts cloud transcription before local chord analysis finishes", async () => {
   let finish!: (value: typeof result) => void;
   analyzer.analyzeFile.mockReturnValue(
@@ -2053,6 +2097,31 @@ test.each(["ios", "android"] as const)("a previous device choice still offers Pr
   await act(async () => { buttons().find(b => b.props.label === "LocalChordsOnDeviceChoose")!.props.onPress(); });
   expect(chooseFile).toHaveBeenCalledTimes(1);
   expect(buttons().some(b => b.props.label === "Premium · with lyrics")).toBe(true);
+});
+
+test.each([
+  ["LocalChordsOnDeviceChoose", "Premium · with lyrics", "ask", 0],
+  ["Premium · chords and tabs", "Premium · with lyrics", "cloud", 0],
+  ["Premium · with lyrics", "Premium · chords and tabs", "cloud", lyricsService.LYRICS_CONSENT_VERSION]
+] as const)("only the accepted import choice %s can update consent before %s", async (first, second, mode, consent) => {
+  jest.spyOn(lyricsService, "lyricsServiceURL").mockReturnValue("https://example.test");
+  picker.pickSong.mockRejectedValueOnce(new Error("Cancelled"));
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords onEdit={jest.fn()} />);
+  });
+  const buttons = screen!.root.findAllByType(Action);
+  const press = (label: string) => buttons.find(b => b.props.label === label)!.props.onPress;
+  const choose = press(first);
+  const duplicate = press(second);
+  await act(async () => {
+    choose();
+    duplicate();
+  });
+  expect(picker.pickSong).toHaveBeenCalledTimes(1);
+  expect(usePreferences.getState()).toMatchObject({
+    modalAnalysis: mode,
+    lyricsCloudConsent: consent
+  });
 });
 
 test("allows import on device without giving audio-upload consent", async () => {
@@ -2299,6 +2368,29 @@ test.each([
 ])("rejects malformed analyzer output %#", (value) => {
   expect(() => decodeLocalChords(value)).toThrow("AudioAnalysisFailed");
 });
+test("cancel during diagnostic setup releases the file without starting native analysis", async () => {
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const settingUp = new Promise<void>((started) => {
+    jest.spyOn(diagnostics, "beginRecognitionDiagnostics").mockImplementationOnce(async () => {
+      started();
+      await pending;
+      return undefined;
+    });
+  });
+  const task = recognizeLocalSong(jest.fn());
+  await settingUp;
+  await cancelLocalSong();
+  resume();
+  await expect(task).rejects.toThrow("Cancelled");
+  expect(analyzer.analyzeFile).not.toHaveBeenCalled();
+  expect(picker.releaseSong).toHaveBeenCalledWith(selected.token);
+  await expect(recognizeLocalSong(jest.fn())).resolves.toMatchObject({ duration: 4 });
+  expect(analyzer.analyzeFile).toHaveBeenCalledTimes(1);
+});
+
 test("cancelled analysis cannot publish a late result or allow a concurrent request", async () => {
   let finish!: (value: unknown) => void;
   analyzer.analyzeFile.mockImplementation(

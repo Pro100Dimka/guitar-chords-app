@@ -1,0 +1,296 @@
+"""Fretboard constraints for live note comparisons. No reference tabs."""
+
+from dataclasses import dataclass
+from itertools import combinations, pairwise
+
+import numpy as np
+from fretboard import hand, tuning_options
+from playing_position import placements
+from tonal_context import harmonize
+
+
+@dataclass
+class Attack:
+    time: float
+    score: np.ndarray
+    onset: np.ndarray
+    post: np.ndarray
+    notes: list
+    fifth_root: int | None = None
+    pair: bool = False
+
+
+def grip_cost(tones, row):
+    """Prefer a compact, ordered voicing when the same notes have several grips."""
+    strings = [s for _, (s, _) in sorted(zip(tones, row, strict=True))]
+    crossings = sum(a < b for a, b in pairwise(strings))
+    skipped = max(strings) - min(strings) + 1 - len(strings)
+    high = max(f for _, f in row)
+    # Above the octave, moving to a thinner string usually avoids a long reach.
+    return crossings * 0.95 + skipped * 0.18 + 0.025 * max(0, high - 12) ** 2
+
+
+def options(group, tuning, capo, *, compact=False):
+    pitches = tuple(n[2] for n in group.notes)
+    for size in range(len(pitches), 0, -1):
+        choices = []
+        for ids in combinations(range(len(pitches)), size):
+            tones = tuple(pitches[i] for i in ids)
+            for row in placements(tones, tuning, capo):
+                frets = [f for _, f in row if f]
+                low = min(frets, default=0)
+                span = max(frets, default=0) - low
+                strength = sum(group.score[p - 21] for p in tones)
+                cost = 0.025 * low + 0.06 * span**2 - 3 * strength
+                if compact:
+                    cost += grip_cost(tones, row)
+                choices.append(
+                    (
+                        cost,
+                        low,
+                        tuple(
+                            (i, 6 - s, f) for i, (s, f) in zip(ids, row, strict=True)
+                        ),
+                    )
+                )
+        if choices:
+            return sorted(choices)[:24]
+    return []
+
+
+def overlap_cost(current, previous, choices, prior):
+    """Protect each still ringing pitch, including transitions into a chord."""
+    active = {n[2] for n in current.notes}
+    ringing = {
+        k: min(1.6, 4 * (n[1] - current.time))
+        for k, n in enumerate(previous.notes)
+        if n[1] > current.time + 0.06 and n[2] not in active
+    }
+    if not ringing:
+        return 0.0
+    penalty = np.zeros((len(choices), len(prior)))
+    for j, (_, _, old) in enumerate(prior):
+        held = sorted((r for r in old if r[0] in ringing), key=lambda r: -ringing[r[0]])
+        if not held:
+            continue
+        for i, (_, _, new) in enumerate(choices):
+            shape = list(new)
+            for r in held:
+                if playable([*shape, r]):
+                    shape.append(r)
+                else:
+                    penalty[i, j] += ringing[r[0]]
+    return penalty
+
+
+def plan(groups, setup_override=None, *, preserve_ringing=False):
+    events = [{"midi": n[2], "strength": n[3]} for g in groups for n in g.notes]
+    setups = tuning_options(events) if setup_override is None else [setup_override]
+
+    # A single setup must cover the whole piece. Prefer tunings that allow
+    # complete grips, not just each pitch in isolation.
+    def evaluate(setup):
+        tuning, capo = tuple(setup["tuning"]), setup["capo"]
+        rows = [options(g, tuning, capo, compact=preserve_ringing) for g in groups]
+        missing = sum(
+            len(g.notes) - (len(r[0][2]) if r else 0)
+            for g, r in zip(groups, rows, strict=True)
+        )
+        return setup["cost"] + 3 * missing / max(1, len(events)), rows
+
+    _, setup, rows = min(
+        ((cost, s, rows) for s in setups for cost, rows in [evaluate(s)]),
+        key=lambda x: x[0],
+    )
+    # Dynamic programming across attacks. Penalize fast shifts and changes
+    # of string for repeated notes. Open strings do not fix hand position.
+    prev = [(0, 0, ())]
+    scores = np.zeros(1)
+    back = []
+    last = None
+    anchors = np.zeros(1)
+    fretted_at = np.zeros(1)
+    recent = {}
+    for g, choices in zip(groups, rows, strict=True):
+        if not choices:
+            choices.append((0, 0, ()))
+        dt = g.time - last.time if last else 1
+        old = anchors if preserve_ringing else np.array([r[1] for r in prev])
+        new = np.array([r[1] for r in choices])[:, None]
+        distance = np.where((old > 0) & (new > 0), abs(new - old), 0)
+        elapsed = g.time - fretted_at if preserve_ringing else dt
+        cost = (
+            scores + 0.12 * distance + np.maximum(0, distance - 1 - 14 * elapsed) ** 2
+        )
+        if preserve_ringing and last:
+            cost += overlap_cost(g, last, choices, prev)
+        if preserve_ringing:
+            # Follow each path back to the previous occurrence of this grip,
+            # even if a bass note or a short fill intervened.
+            pitches = tuple(n[2] for n in g.notes)
+            at = recent.get(pitches)
+            if at is not None and g.time - groups[at].time < 3 and len(back) - at > 1:
+                ancestor = np.arange(len(prev))
+                for parent in reversed(back[at + 1 :]):
+                    ancestor = parent[ancestor]
+                same = {r[2]: j for j, r in enumerate(rows[at])}
+                index = np.array([same.get(r[2], -1) for r in choices])
+                cost += 0.45 * (index[:, None] != ancestor)
+            recent[pitches] = len(back)
+        if last and dt < 0.65:
+            prior = {n[2]: i for i, n in enumerate(last.notes)}
+            for i, n in enumerate(g.notes):
+                if n[2] not in prior:
+                    continue
+                j = prior[n[2]]
+                a = np.array(
+                    [next((s for k, s, _ in row if k == j), -1) for _, _, row in prev]
+                )
+                b = np.array(
+                    [
+                        next((s for k, s, _ in row if k == i), -1)
+                        for _, _, row in choices
+                    ]
+                )[:, None]
+                cost += 0.55 * ((a >= 0) & (b >= 0) & (a != b))
+        back.append(cost.argmin(1))
+        scores = cost.min(1) + [r[0] for r in choices]
+        if preserve_ringing:
+            # An open note leaves the hand free to travel, but cannot teleport it.
+            fretted = new[:, 0] > 0
+            anchors = np.where(fretted, new[:, 0], anchors[back[-1]])
+            fretted_at = np.where(fretted, g.time, fretted_at[back[-1]])
+        prev, last = choices, g
+    pos = scores.argmin()
+    path = []
+    for parent, choices in zip(reversed(back), reversed(rows), strict=True):
+        path.append(choices[pos][2])
+        pos = parent[pos]
+    return setup, path[::-1]
+
+
+def playable(rows):
+    shape = [-1] * 6
+    for _, s, f in rows:
+        if shape[s] != -1:
+            return False
+        shape[s] = f
+    return hand(tuple(shape)) is not None
+
+
+def sustain(groups, path, attacks=None):
+    out = []
+    held = []
+    cuts = 0
+    for g, row in zip(groups, path, strict=True):
+        if not row:
+            continue
+        start = min(g.notes[i][0] for i, _, _ in row)
+        shape = list(row)
+        active = []
+        for idx, s, f in sorted(held, key=lambda h: -out[h[0]][3]):
+            old = out[idx]
+            if old[1] <= start:
+                continue
+            if playable([*shape, (idx, s, f)]) and all(
+                g.notes[i][2] != old[2] for i, _, _ in row
+            ):
+                shape.append((idx, s, f))
+                active.append((idx, s, f))
+            else:
+                old[1] = start
+                cuts += 1
+        for i, s, f in row:
+            active.append((len(out), s, f))
+            out.append([*g.notes[i], s, f])
+            if attacks is not None:
+                attacks[id(out[-1])] = g.time
+        held = active
+    return [n for n in out if n[1] > n[0]], cuts
+
+
+def verify(notes, setup):
+    active = []
+    for start, end, pitch, _, string, fret in sorted(notes):
+        active = [a for a in active if a[0] > start]
+        active.append((end, string, fret))
+        if (
+            pitch != setup["tuning"][string] + setup["capo"] + fret
+            or not 0 <= fret <= 24 - setup["capo"]
+            or not playable(active)
+        ):
+            raise ValueError("Invalid overlapping fingering")
+
+
+def arrange(parts, ctx, *, written=None, routes=None):
+    plans = [plan(groups) for groups in parts]
+    # Only try a displaced pitch on a simultaneous, independently detected
+    # attack. Never create an attack in the other part or move its existing grip.
+    dropped = []
+    for owner, (groups, (_, path)) in enumerate(zip(parts, plans, strict=True)):
+        for g, row in zip(groups, path, strict=True):
+            for i, n in enumerate(g.notes):
+                if not any(j == i for j, _, _ in row):
+                    dropped.append((owner, g.time, n))
+    moved = 0
+    for owner, time, n in dropped:
+        if routes and time in routes[owner]:
+            continue
+        key = n[2] - 21
+        candidates = []
+        for dest, groups in enumerate(parts):
+            if dest == owner or not groups:
+                continue
+            index = min(range(len(groups)), key=lambda j: abs(groups[j].time - time))
+            g = groups[index]
+            if routes and g.time in routes[dest]:
+                continue
+            setup, path = plans[dest]
+            row = path[index]
+            if (
+                abs(g.time - time) > 0.04
+                or not row
+                or g.onset[key] < 0.18
+                or g.post[key] < 0.22
+            ):
+                continue
+            keys = [g.notes[j][2] - 21 for j, _, _ in row]
+            if (
+                key in keys
+                or len(harmonize(keys + [key], g.score, g.time, ctx)) != len(keys) + 1
+            ):
+                continue
+            for s, p in enumerate(setup["tuning"]):
+                f = n[2] - p - setup["capo"]
+                if not 0 <= f <= 24 - setup["capo"] or not playable(
+                    [*row, (len(g.notes), s, f)]
+                ):
+                    continue
+                anchors = [v for _, _, v in row if v]
+                if f and (not anchors or abs(f - min(anchors)) > 2):
+                    continue
+                candidates.append((g.score[key], dest, index, s, f))
+        if candidates:
+            _, dest, index, s, f = max(candidates)
+            g = parts[dest][index]
+            path = plans[dest][1]
+            path[index] = (*path[index], (len(g.notes), s, f))
+            g.notes.append(n)
+            moved += 1
+    print("unplaced", len(dropped), "reassigned", moved, flush=True)
+    for groups, (setup, path) in zip(parts, plans, strict=True):
+        attacks = {} if written is not None else None
+        notes, cuts = sustain(groups, path, attacks)
+        verify(notes, setup)
+        if written is not None:
+            written.append((setup, [(attacks[id(n)], *n[1:]) for n in notes]))
+        print(
+            "tuning",
+            setup["tuning"],
+            "capo",
+            setup["capo"],
+            "releases",
+            cuts,
+            flush=True,
+        )
+        yield notes
