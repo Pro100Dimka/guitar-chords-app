@@ -1182,6 +1182,72 @@ def ghost_strokes(hits, candidates, audio):
             hits.append(h)
 
 
+def replayed_hits(hits, audio, clock):
+    """Look for repeated stick waveforms, including overlapping cymbals."""
+    by_tick = defaultdict(list)
+    for h in hits:
+        by_tick[h["tick"]].append(h)
+    # Only use original strokes as references. Second differences reduce
+    # masking from kick and snare fundamentals in the 40 ms attack.
+    refs = [h for h in hits if len(by_tick[h["tick"]]) == 1]
+    y = np.diff(audio, n=2)
+    width, size = 640, 16384
+    for lane in (6, 3):
+        group = [h for h in refs if h["lane"] == lane]
+        if len(group) < 4:
+            continue
+        kernels, gains = [], []
+        for h in sorted(group, key=lambda h: -h["velocity"])[:12]:
+            i = round(h["start"]*RATE)
+            a = y[i:i+width]
+            level = np.linalg.norm(a)
+            if len(a) == width and level > 1e-6:
+                kernels.append(a/level)
+                gains.append(h["velocity"]/level)
+        if not kernels:
+            continue
+        kernels = np.fft.rfft(np.stack(kernels), size).conj()
+        candidates, velocities = [], {}
+        for start in range(0, len(y)-width, size-width):
+            block = y[start:start+size]
+            e = np.r_[0., np.cumsum(block**2, dtype=float)]
+            power = np.sqrt(e[width:]-e[:-width])
+            scores = np.fft.irfft(np.fft.rfft(block, size)*kernels)[:, :len(power)]
+            match = scores.max(0)
+            # A ringing partial also correlates at nearby delays. Require
+            # an isolated peak with a well-defined attack time.
+            # FFT rounding can leave a residual in a completely silent window.
+            for j in np.flatnonzero((power > 1e-6) & (match > .5*power) & (match <= 1.001*power)):
+                side = match[j-240:j-8] if j >= 240 else match[j+8:j+240]
+                if len(side) and match[j] > 1.6*side.max():
+                    at = (start+j)/RATE
+                    candidates.append((at, lane, float(match[j]/power[j])))
+                    gain = gains[scores[:, j].argmax()]
+                    velocities[at] = min(127, max(1, round(gain*match[j])))
+        existing = sorted(h["start"] for h in hits if h["lane"] == lane)
+        times = np.r_[-np.inf, existing, np.inf]
+        last = -1
+        for h in align(candidates, clock):
+            at = h["start"]
+            ix = times.searchsorted(at)
+            if min(at-times[ix-1], times[ix]-at, at-last) < .05:
+                continue
+            row = by_tick[h["tick"]]
+            if any(x["lane"] == lane for x in row):
+                continue
+            # One transient shared by two detectors is not a double.
+            same = next((x for x in row if x["lane"] >= 3 and abs(x["start"]-at) < .015), None)
+            if same:
+                if lane == 6 and same["lane"] == 3:
+                    same["lane"] = 6
+                    last = at
+                continue
+            h["velocity"] = velocities[at]
+            hits.append(h)
+            row.append(h)
+            last = at
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     quiet = []
     original = align(attacks, clock, quiet)
@@ -1213,6 +1279,7 @@ def score_hits(attacks, clock, high, bands=None, audio=None):
     hits.extend(metal.values())
     if audio is not None:
         ghost_strokes(hits, quiet, audio)
+        replayed_hits(hits, audio, clock)
     hits.sort(key=lambda hit: (hit["tick"], hit["lane"]))
     last = clock["bars"][-1]
     return durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])

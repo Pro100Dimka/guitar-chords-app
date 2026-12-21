@@ -8,7 +8,7 @@ import numpy as np
 from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed, hat_closures
-from drum_score import ride_attacks
+from drum_score import ride_attacks, replayed_hits
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -21,6 +21,20 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_repeated_waveform_recovers_a_second_voice_only_with_a_separate_attack(self):
+        audio = np.zeros(6*RATE, dtype="f")
+        stroke = np.random.default_rng(8).normal(size=640)
+        hits = []
+        for i in range(1, 7):
+            start = i*RATE//2
+            audio[start:start+640] = stroke
+            hits.append(dict(tick=i*480, start=i/2, lane=6 if i <= 4 else 3, velocity=80))
+        hits[-1]["start"] += .03
+        replayed_hits(hits, audio, clock())
+        self.assertEqual([h["lane"] for h in hits if h["tick"] == 2400], [6])
+        self.assertEqual([h["lane"] for h in hits if h["tick"] == 2880], [3, 6])
+        self.assertEqual(len(hits), 7)
+
     def test_ride_attack_requires_fresh_matching_partials(self):
         audio = np.zeros(5*RATE, dtype="f")
         high = np.zeros(500)
