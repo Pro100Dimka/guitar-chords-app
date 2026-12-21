@@ -1309,7 +1309,7 @@ def quiet_heads(hits, bands, clock, audio):
 
 def snare_resonances(hits, audio, bands, clock):
     """Recover soft snare attacks from two independent regions of the kit spectrum."""
-    low, body, mid, _, top = bands
+    low, body, mid, wires, top = bands
     signal = np.sqrt(body*mid)
     if len(signal) < 36:
         return
@@ -1319,6 +1319,14 @@ def snare_resonances(hits, audio, bands, clock):
     rise = signal-np.roll(signal, 6)
     peaks = np.flatnonzero((rise > scale*.005) & (rise > .45*signal)
                            & (rise >= np.roll(rise, 1)) & (rise > np.roll(rise, -1)))
+    # A sustained head can mask a soft stroke. Check the stick and wires
+    # for a second onset, still requiring a fresh rise from the head.
+    contact = np.sqrt(mid*wires)
+    delta = contact-np.roll(contact, 6)
+    extra = np.flatnonzero((delta > .005*np.percentile(contact, 99.5)) & (delta > .5*contact)
+                           & (delta >= np.roll(delta, 1)) & (delta > np.roll(delta, -1))
+                           & (rise > .001*scale) & (rise > .1*signal))
+    peaks = np.union1d(peaks, extra)
     peaks = peaks[(peaks >= 15) & (peaks < len(signal)-20)]
     times = (peaks-2)*HOP/RATE
 
@@ -1340,8 +1348,12 @@ def snare_resonances(hits, audio, bands, clock):
     # A ghost should be quieter than this kit's ordinary strokes. Strong
     # transients rejected by the main detector can be fills on other drums.
     quiet = rise[peaks] < .5*np.median(rise[peaks[refs]])
+    # A fading kick is not a fresh low attack. Demand the same strong
+    # spectral match under its tail as under a simultaneous cymbal.
+    low_rise = low[peaks]-np.minimum(low[peaks-6], low[peaks-3])
+    masked = layered | (low[peaks] >= body[peaks])
     candidates = np.flatnonzero((distance > .06) & (nearest((0,))[0] > .055)
-                                & quiet & (low[peaks] < body[peaks])
+                                & quiet & (low_rise < body[peaks])
                                 & (~layered | (body[peaks] >= .2*top[peaks])))
     if not len(candidates):
         return
@@ -1364,8 +1376,7 @@ def snare_resonances(hits, audio, bands, clock):
     for i in range(0, len(candidates), 128):
         batch = candidates[i:i+128]
         scores = profiles(batch) @ reference.T
-        # Under a cymbal require stronger agreement in both bands.
-        match = scores > np.where(layered[batch, None], 1.7, 1.5)
+        match = scores > np.where(masked[batch, None], 1.7, 1.5)
         for j in batch[match.sum(axis=1) >= 3]:
             at = float(times[j])
             strength = min(.4, float(rise[peaks[j]]/scale))

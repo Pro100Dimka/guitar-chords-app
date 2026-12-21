@@ -165,11 +165,52 @@ def pick_sustains(hand, source, other=(), *, shadows=None):
     return kept
 
 
+def continuous_string(stereo, sample, pitch):
+    """A ringing partial keeps rotating at the same rate across another pick."""
+    if sample < 1600 or sample + 1600 > len(stereo):
+        return False
+    clip = stereo[sample - 1600:sample + 1600]
+    frames = np.lib.stride_tricks.sliding_window_view(clip, 1280, axis=0)[::480]
+    bins = np.rint(440 * 2 ** ((pitch - 69) / 12) * np.arange(1, 6) * 2048 / 16000)
+    spectrum = rfft(frames * np.hanning(1280).astype("f"), 2048)
+    z = spectrum[:, :, bins.astype(int)]
+    level = np.linalg.norm(z, axis=1)
+    # Do not infer a sustain from silence, a lone overtone or another
+    # note's leakage into the analysis window.
+    active = level[0] > max(1e-8, .12 * level[0].max())
+    if not active[0] or active.sum() < 2:
+        return False
+    if level[0, 0] < .12 * abs(spectrum[0]).max():
+        return False
+    if np.any(level[1:] > 1.3 * level[0] + .06 * level[0].max()):
+        return False
+    z = z[:, :, active]
+    step = (z[1:] * z[:-1].conj()).sum(axis=1)
+    return bool(np.all(abs(np.angle(step[1:] * step[:-1].conj())) < .3))
+
+
 def merge_sustains(notes, source, other):
     """After routing, extend a held note instead of repeating it on a new pick."""
     hand = [(t, p, v) for t, _, p, v in notes]
     shadows = {}
     keep = {(t, p) for t, p, _ in pick_sustains(hand, source, other, shadows=shadows)}
+    if "stereo" in source and "frame" in source and "onset" in source:
+        last_seen = {}
+        simultaneous = {round(t * 100) for t, *_ in other}
+        for t, end, p, _ in notes:
+            k = round(t * 100)
+            prior = last_seen.get(p)
+            last_seen[p] = (k, end)
+            if prior is None or prior[1] < t - .01 or not 12 <= k - prior[0] <= 90:
+                continue
+            if not any(i in simultaneous for i in range(k - 4, k + 5)):
+                continue
+            if k + 4 >= len(source["frame"]) or source["onset"][k-3:k+4, p-21].max() > .75:
+                continue
+            if source["frame"][k-7:k+5, p-21].min() < .55:
+                continue
+            if continuous_string(source["stereo"], k * 160, p):
+                keep.discard((t, p))
     if not shadows and len(keep) == len(notes):
         return notes
     merged = set()

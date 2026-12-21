@@ -21,6 +21,22 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_soft_stroke_under_fading_kick_but_not_new_bass_attack(self):
+        audio = np.zeros(5*RATE, dtype="f")
+        t = np.arange(1200)/RATE
+        wave = (np.sin(2*np.pi*200*t)+.3*np.sin(2*np.pi*900*t))*np.exp(-30*t)
+        hits = []
+        for i in range(1, 8):
+            at = i*RATE//2
+            audio[at:at+len(t)] = wave*(1 if i <= 5 else .06)
+            if i <= 5:
+                hits.append(dict(start=i/2, tick=480*i, lane=1))
+        bands = envelopes(audio)
+        bands[0, 580:620] = np.linspace(.4, .1, 40)
+        bands[0, 698:720] = .4
+        snare_resonances(hits, audio, bands, clock())
+        self.assertEqual([h["tick"] for h in hits if h["lane"] == 2], [2880])
+
     def test_soft_snare_must_match_both_resonances_even_behind_hat(self):
         audio = np.zeros(6*RATE, dtype="f")
         t = np.arange(1200)/RATE

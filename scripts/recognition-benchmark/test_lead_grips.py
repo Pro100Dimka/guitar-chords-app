@@ -20,6 +20,25 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_moving_inner_voice_crosses_a_repeated_grip(self):
+        backing = shape(0, 40, 55, 64) + shape(.6, 40, 55, 60, 64) + shape(1.2, 40, 55, 64)
+        lead = shape(.25, 59) + shape(.95, 62)
+        wave = np.zeros((24000, 2))
+        result = phrase_roles([backing, lead], wave, .5)
+        self.assertEqual([n[2] for n in result[1]], [59, 60, 62])
+        self.assertEqual(Counter(result[0] + result[1]), Counter(backing + lead))
+
+    def test_repeated_chord_retains_an_independent_lead(self):
+        backing = shape(0, 40, 55, 64) + shape(.6, 40, 55) + shape(1.2, 40, 55, 64)
+        lead = shape(.6, 64)
+        t = np.arange(26000) / 16000
+        tone = np.sin(2 * np.pi * 329.63 * t)
+        wave = np.column_stack([np.zeros_like(t), tone])
+        self.assertEqual(phrase_roles([backing, lead], wave, .5), [backing, lead])
+        result = phrase_roles([backing, lead], wave[:, ::-1], .5)
+        self.assertFalse(result[1])
+        self.assertEqual(result[0], sorted(backing + lead))
+
     def test_one_ringing_arpeggio_and_independent_second_source(self):
         parts = [shape(0, 40) + shape(.6, 40) + shape(1.2, 40),
                  shape(.2, 55) + shape(.4, 59) + shape(.8, 55) + shape(1., 59)]

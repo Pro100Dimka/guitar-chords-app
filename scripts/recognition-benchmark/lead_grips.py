@@ -82,7 +82,7 @@ def phrase_roles(parts, wave, pulse, protected=()):
     shapes = [frozenset(n[2] for hand in row for n in hand) for row in rows]
     for i in anchors:
         low, high = rows[i]
-        if len(low) < 2 or len(high) != 1:
+        if not low or len(high) != 1:
             continue
         t, end, p, _ = high[0]
         if (t, p) in guard or not playable(low + high):
@@ -90,16 +90,26 @@ def phrase_roles(parts, wave, pulse, protected=()):
         # A top string that returns with the same grip, shares the decay
         # of its neighbours and has no distinct lead energy belongs to it.
         peers = [j for j in around(t, 6 * pulse)
-                 if j != i and shapes[j] == shapes[i] and not rows[j][1]]
-        if not peers or evidence(i)[p] > .35:
+                 if j != i and shapes[i] <= shapes[j] and not rows[j][1]]
+        if not peers:
             continue
-        if sum(abs(n[1] - end) < .06 for n in low) < 2:
+        if not any(abs(n[1] - end) < .06 for n in low):
             continue
-        if len(peers) >= 2 and abs(evidence(i)[p] - np.median(
-                [evidence(i)[n[2]] for n in low])) < .2:
+        if any(not rows[j][0] and any(abs(n[2] - p) <= 4 for n in rows[j][1])
+               for j in around(t, pulse)):
+            continue
+        if evidence(i)[p] < .5 and abs(evidence(i)[p] - np.median(
+                [evidence(i)[n[2]] for n in low])) < .25:
             returned.add(i)
     joined.update(returned)
     anchors = [i for i in anchors if i not in returned]
+    independent = [times[i] for i in anchors if not rows[i][0]]
+
+    def separate_voice(t):
+        return bisect_right(independent, t + 4 * pulse) - bisect_left(
+            independent, t - 4 * pulse
+        ) >= 2
+
     for left, right in itertools.pairwise(anchors):
         span = times[right] - times[left]
         if right == left + 1 or span > 3 * pulse or span < .14:
@@ -125,6 +135,8 @@ def phrase_roles(parts, wave, pulse, protected=()):
             repeated = sum(p in g and len(base & g) >= 1 for g in grips)
             tone = evidence(i)[p]
             contrast = tone - max((evidence(i)[q] for q in base), default=.5)
+            if not separate_voice(t):
+                continue
             if repeated and contrast < .4:
                 continue
             if rest:
@@ -149,6 +161,8 @@ def phrase_roles(parts, wave, pulse, protected=()):
         if i in moved or i in joined or high or len(low) < 3:
             continue
         t = times[i]
+        if not separate_voice(t):
+            continue
         near = around(t, 4 * pulse)
         if any(j != i and shapes[i] <= shapes[j] for j in near):
             continue
@@ -176,6 +190,31 @@ def phrase_roles(parts, wave, pulse, protected=()):
                 matches.append(n)
         if len(matches) == 1:
             moved[i] = matches[0]
+    # Off-beat single notes can form an independent phrase even when the
+    # original hand path put the entire run into the accompaniment.
+    for i, (low, high) in enumerate(rows):
+        if high or len(low) != 1 or i in joined or i in moved:
+            continue
+        t, end, p, _ = low[0]
+        near = around(t, 3 * pulse)
+        chords = [j for j in near if len(rows[j][0]) >= 3]
+        if len(chords) < 3 or not chords[0] < i < chords[-1]:
+            continue
+        if any(p in shapes[j] for j in chords):
+            continue
+        if any(abs(times[j] - t) < .07 for j in near if j != i):
+            continue
+        singles = [j for j in near if len(shapes[j]) == 1
+                   and abs(times[j] - t) <= 1.5 * pulse
+                   and abs(next(iter(shapes[j])) - p) <= 5]
+        if len(singles) < 3 or len({shapes[j] for j in singles}) < 2:
+            continue
+        if not separate_voice(t):
+            continue
+        if any(n[1] > t + .04 and n[0] < end - .04 for j in near for n in rows[j][1]):
+            continue
+        if p >= min(min(shapes[j]) for j in chords) + 5:
+            moved[i] = low[0]
     if not joined and not moved:
         return parts
     out = [[], []]
