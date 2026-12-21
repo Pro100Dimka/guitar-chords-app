@@ -1307,6 +1307,83 @@ def quiet_heads(hits, bands, clock, audio):
             hits.append(dict(h, velocity=levels[last]))
 
 
+def snare_resonances(hits, audio, bands, clock):
+    """Recover soft snare attacks from two independent regions of the kit spectrum."""
+    low, body, mid, _, top = bands
+    signal = np.sqrt(body*mid)
+    if len(signal) < 36:
+        return
+    scale = np.percentile(signal, 99.5)
+    if scale < 1e-5:
+        return
+    rise = signal-np.roll(signal, 6)
+    peaks = np.flatnonzero((rise > scale*.005) & (rise > .45*signal)
+                           & (rise >= np.roll(rise, 1)) & (rise > np.roll(rise, -1)))
+    peaks = peaks[(peaks >= 15) & (peaks < len(signal)-20)]
+    times = (peaks-2)*HOP/RATE
+
+    def nearest(lanes):
+        starts = np.r_[-np.inf, sorted(h["start"] for h in hits if h["lane"] in lanes), np.inf]
+        ix = starts.searchsorted(times)
+        ix -= times-starts[ix-1] <= starts[ix]-times
+        return abs(times-starts[ix]), ix
+
+    distance, stroke = nearest((1, 2))
+    refs = np.flatnonzero(distance < .025)
+    # Keep one reference per stroke, even when the wires peak after the head.
+    refs = refs[np.argsort(-rise[peaks[refs]])]
+    refs = refs[np.unique(stroke[refs], return_index=True)[1]]
+    if len(refs) < 5:
+        return
+    refs = refs[::max(1, (len(refs)+511)//512)]
+    layered = nearest((3, 4, 5, 6))[0] <= .055
+    # A ghost should be quieter than this kit's ordinary strokes. Strong
+    # transients rejected by the main detector can be fills on other drums.
+    quiet = rise[peaks] < .5*np.median(rise[peaks[refs]])
+    candidates = np.flatnonzero((distance > .06) & (nearest((0,))[0] > .055)
+                                & quiet & (low[peaks] < body[peaks])
+                                & (~layered | (body[peaks] >= .2*top[peaks])))
+    if not len(candidates):
+        return
+    window = np.hanning(640).astype("f")
+
+    def profiles(indices):
+        samples = peaks[indices, None]*HOP+np.arange(640)
+        # Subtract the pre-attack spectrum before normalizing the head
+        # and the upper partials separately. Limit FFT batches on long stems.
+        specs = [abs(np.fft.rfft(audio[samples+offset]*window, axis=1))[:, 6:86]
+                 for offset in (-960, -320, 0, 320)]
+        change = np.maximum(0, np.mean(specs[1:], axis=0)-specs[0])
+        for band in (change[:, :14], change[:, 14:]):
+            band /= np.maximum(np.linalg.norm(band, axis=1, keepdims=True), 1e-8)
+        return change
+
+    reference = np.vstack([profiles(refs[i:i+128]) for i in range(0, len(refs), 128)])
+    found = []
+    levels = {}
+    for i in range(0, len(candidates), 128):
+        batch = candidates[i:i+128]
+        scores = profiles(batch) @ reference.T
+        # Under a cymbal require stronger agreement in both bands.
+        match = scores > np.where(layered[batch, None], 1.7, 1.5)
+        for j in batch[match.sum(axis=1) >= 3]:
+            at = float(times[j])
+            strength = min(.4, float(rise[peaks[j]]/scale))
+            found.append((at, 2, max(.2, strength)))
+            levels[at] = max(1, round(112*strength**.55))
+
+    occupied = {h["tick"] for h in hits if h["lane"] < 3}
+    last = -1
+    for hit in align(found, clock):
+        if hit["tick"] not in occupied and hit["start"]-last > .055:
+            last = hit["start"]
+            hits.append(dict(hit, velocity=levels[last]))
+    if last >= 0:
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        bar = clock["bars"][-1]
+        durations(hits, clock["pulseTicks"], bar["tick"]+bar["ticks"])
+
+
 def score_hits(attacks, clock, high, bands=None, audio=None):
     quiet = []
     original = align(attacks, clock, quiet)

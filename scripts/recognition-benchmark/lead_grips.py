@@ -6,6 +6,131 @@ import numpy as np
 from playing_position import placements
 
 
+def phrase_roles(parts, wave, pulse, protected=()):
+    """Keep interleaved picking together and reconnect a melody across chord attacks."""
+    from bisect import bisect_left, bisect_right
+
+    from lead_mask import role_ratios
+
+    if not all(parts) or pulse <= 0:
+        return parts
+    guard = {(t, p) for t, _, p, _ in protected}
+    events = sorted((n[0], role, n) for role, part in enumerate(parts) for n in part)
+    rows = []
+    for t, group in itertools.groupby(events, key=lambda item: item[0]):
+        hands = [[], []]
+        for _, role, n in group:
+            hands[role].append(n)
+        rows.append(hands)
+    times = sorted({t for t, _, _ in events})
+    tuning = (min(40, min(n[2] for _, _, n in events)), 45, 50, 55, 59, 64)
+    ratios = {}
+
+    def evidence(i):
+        if i not in ratios:
+            k = round(times[i] * 16000)
+            keys = [n[2] for notes in rows[i] for n in notes]
+            clip = wave[k:k + 1920]
+            ratios[i] = (
+                dict(zip(keys, role_ratios(clip, keys), strict=True))
+                if len(clip) >= 960 and np.any(clip)
+                else dict.fromkeys(keys, 0.5)
+            )
+        return ratios[i]
+
+    def around(t, width):
+        return range(bisect_left(times, t - width), bisect_right(times, t + width))
+
+    def playable(notes):
+        keys = tuple(sorted(n[2] for n in notes))
+        return len(set(keys)) == len(keys) and bool(placements(keys, tuning, 0))
+
+    # Unlike a monophonic line, a picked chord has ringing strings and
+    # wide intervals. Require a playable grip and a common acoustic source.
+    joined = set()
+    for i, (low, high) in enumerate(rows):
+        if low or len(high) != 1 or i in joined:
+            continue
+        near = around(times[i], 2 * pulse)
+        if len(near) < 5 or sum(bool(rows[j][0]) for j in near) < 2:
+            continue
+        if any(len(rows[j][0]) + len(rows[j][1]) > 2 for j in near):
+            continue
+        if sum(bool(rows[j][0] and rows[j][1]) for j in near) > 1:
+            continue
+        if any((times[j], n[2]) in guard for j in near for n in rows[j][1]):
+            continue
+        if max(np.diff([times[j] for j in near])) > pulse:
+            continue
+        votes = [v for j in near for v in evidence(j).values()]
+        if np.median(votes) > .25 or max(votes) > .6:
+            continue
+        # Check the sounding notes, including strings picked before this window.
+        for j in near:
+            held = [n for h in around(times[j], 3 * pulse) if h <= j
+                    for hand in rows[h] for n in hand if n[1] > times[j] + .03]
+            if not playable(held):
+                break
+        else:
+            joined.update(near)
+
+    # Consider only original lead anchors. An inferred transfer must never
+    # provide support for another transfer farther along the phrase.
+    anchors = [i for i, (_, high) in enumerate(rows) if high and i not in joined]
+    moved = {}
+    for left, right in itertools.pairwise(anchors):
+        span = times[right] - times[left]
+        if right == left + 1 or span > 3 * pulse or span < .14:
+            continue
+        a, b = (max(n[2] for n in rows[j][1]) for j in (left, right))
+        for i in range(left + 1, right):
+            if i in joined:
+                continue
+            chord = rows[i][0]
+            top = max(chord, key=lambda n: n[2])
+            t, _, p, _ = top
+            if min(t - times[left], times[right] - t) < .065:
+                continue
+            if max(abs(p - a), abs(p - b)) > 5:
+                continue
+            near = around(t, 3 * pulse)
+            grips = [{n[2] for n in rows[j][0]} for j in near
+                     if j != i and len(rows[j][0]) >= 2]
+            if len(grips) < 2:
+                continue
+            rest = [n for n in chord if n is not top]
+            base = {n[2] for n in rest}
+            repeated = sum(p in g and len(base & g) >= 1 for g in grips)
+            tone = evidence(i)[p]
+            contrast = tone - max((evidence(i)[q] for q in base), default=.5)
+            if repeated and contrast < .4:
+                continue
+            if rest:
+                stable = sum(len(base & g) >= 2 for g in grips)
+                if not (contrast > .3 or (stable >= 2 and p - max(base) >= 5)):
+                    continue
+                if not playable(rest):
+                    continue
+            elif tone < .65 and any(p in g for g in grips):
+                continue
+            if any(n[1] > t + .06 for n in rows[left][1]):
+                continue
+            moved[i] = top
+    if not joined and not moved:
+        return parts
+    out = [[], []]
+    for i, (low, high) in enumerate(rows):
+        if i in joined:
+            out[0].extend(low + high)
+        elif i in moved:
+            out[0].extend(n for n in low if n is not moved[i])
+            out[1].append(moved[i])
+        else:
+            out[0].extend(low)
+            out[1].extend(high)
+    return [sorted(hand) for hand in out]
+
+
 def parallel_octaves(parts, pulse, protected=()):
     """Follow a moving octave pair over a separately repeated bass string."""
     if not all(parts) or pulse <= 0:

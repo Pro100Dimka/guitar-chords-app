@@ -8,7 +8,7 @@ import numpy as np
 from drum_score import RATE, align, attach, detect, envelopes, ghost_strokes, metal_runs, quiet_hats, score_hits, swelling_run
 from drum_score import cymbal_voices, phrase_cymbals, recover_metal, recurring_strokes, soft_subdivisions
 from drum_score import identify_metal, cymbal_edges, review_groove, separate_strokes, reject_bleed, hat_closures
-from drum_score import ride_attacks, replayed_hits, quiet_heads
+from drum_score import ride_attacks, replayed_hits, quiet_heads, snare_resonances
 from mobile_score import tablature
 from score_midi import midi
 from score_xml import musicxml
@@ -21,6 +21,25 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_soft_snare_must_match_both_resonances_even_behind_hat(self):
+        audio = np.zeros(6*RATE, dtype="f")
+        t = np.arange(1200)/RATE
+        hits = []
+        for i in range(1, 12):
+            head = 320 if i == 8 else 200
+            upper = 1700 if i == 9 else 900
+            wave = (np.sin(2*np.pi*head*t)+.3*np.sin(2*np.pi*upper*t))*np.exp(-30*t)
+            at = i*RATE//2
+            audio[at:at+len(t)] = wave*(1 if i <= 5 or i == 11 else .08)
+            if i <= 5 or i in (7, 10):
+                hits.append(dict(start=i/2, tick=480*i, lane={7: 3, 10: 0}.get(i, 1)))
+        for gain in (1, .01):
+            result = deepcopy(hits)
+            for _ in range(2):
+                snare_resonances(result, audio*gain, envelopes(audio*gain), clock())
+            self.assertEqual([h["tick"] for h in result if h["lane"] == 2], [2880, 3360])
+            self.assertTrue(all(h["ticks"] > 0 for h in result))
+
     def test_quiet_head_with_masked_wires_needs_contact_or_matching_resonance(self):
         audio = np.zeros(6*RATE, dtype="f")
         bands = np.zeros((5, 1200))

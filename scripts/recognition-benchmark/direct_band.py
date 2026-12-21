@@ -5,7 +5,7 @@ import csv
 import numpy as np
 from band_performance import refine_strokes, unique_hats
 from direct_voice import align
-from drum_score import align as align_drums, detect, durations, envelopes, score_hits
+from drum_score import align as align_drums, detect, durations, envelopes, score_hits, snare_resonances
 from performance_passes import TUNING, finger, separate_attacks
 from pulse import PPQ
 from scipy.signal import resample_poly
@@ -487,6 +487,7 @@ def arrange_band(
             faint_cymbals(hits, spatial[1], grid)
             cymbal_resonances(hits, audio)
             crash_resonances(hits, audio, grid)
+            snare_resonances(hits, audio, bands, grid)
     hits = unique_hats(hits, grid, bands[-1])
     hits = refine_strokes(hits, grid)
     hits = separate_attacks(hits, grid)
