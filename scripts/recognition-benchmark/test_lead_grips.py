@@ -6,6 +6,7 @@ from fretboard import STANDARD
 from lead_grips import (
     octave_reach,
     parallel_octaves,
+    phrase_roles,
     reachable_changes,
     restore_backing,
     separate_grips,
@@ -19,6 +20,19 @@ def shape(t, *keys):
 
 
 class TestLeadGrips(unittest.TestCase):
+    def test_one_ringing_arpeggio_and_independent_second_source(self):
+        parts = [shape(0, 40) + shape(.6, 40) + shape(1.2, 40),
+                 shape(.2, 55) + shape(.4, 59) + shape(.8, 55) + shape(1., 59)]
+        t = np.arange(25600) / 16000
+        base = np.sin(2 * np.pi * 82.41 * t)
+        top = np.sin(2 * np.pi * 196 * t) + np.sin(2 * np.pi * 246.94 * t)
+        one = np.column_stack([base + top, np.zeros_like(t)])
+        joined = phrase_roles(parts, one, .6)
+        self.assertEqual(joined[0], sorted(parts[0] + parts[1]))
+        self.assertFalse(joined[1])
+        self.assertEqual(phrase_roles(parts, np.column_stack([base, top]), .6), parts)
+        self.assertEqual(phrase_roles(parts, one, .6, parts[1]), parts)
+
     def test_crossed_octave_requires_continuity_in_both_parts(self):
         def hit(t, *keys):
             return [(t, t + 0.12, p, 0.7) for p in keys]

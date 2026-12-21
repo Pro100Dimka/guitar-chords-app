@@ -12,10 +12,24 @@ from test_score import pulse, note
 from fretboard import STANDARD
 from pulse import PPQ
 from notation import articulation, notate
-from runner import direct_result, export_mobile
+from runner import direct_result, export_mobile, split_direct
 
 
 class ExportTest(unittest.TestCase):
+    def test_split_preserves_drum_pan_for_the_desktop_analyzer(self):
+        from unittest.mock import patch
+
+        layers = np.arange(4*32*2, dtype="f").reshape(4, 32, 2)
+        with (patch("runner.separate.decode", return_value=layers[0]),
+              patch("runner.separate.session") as session,
+              patch("direct_cli.stems", return_value=layers)):
+            session.return_value.get_providers.return_value = ["CUDAExecutionProvider"]
+            guitar, voice, drums, bass = split_direct("song.wav", True, True, [])
+        np.testing.assert_array_equal(guitar, layers[0])
+        np.testing.assert_array_equal(voice, layers[1].mean(axis=1))
+        np.testing.assert_array_equal(drums, layers[2])
+        np.testing.assert_array_equal(bass, layers[3].mean(axis=1))
+
     def test_direct_joint_clock_and_drum_threshold(self):
         from types import SimpleNamespace
         from xml.etree.ElementTree import fromstring

@@ -2052,6 +2052,7 @@ test.each([false, true])(
 
 test("practice opens from Play, keeps the display awake and pauses when closed", async () => {
   await render();
+  const plucks = screen!.root.findByType(Strings).props.plucks;
   await act(async () => {
     transport().setTab(saved);
   });
@@ -2064,6 +2065,8 @@ test("practice opens from Play, keeps the display awake and pauses when closed",
   );
   await act(async () => transport().play());
   expect(transport().status).toBe("playing");
+  expect(performanceAudio.guitarString).toHaveBeenCalled();
+  expect(plucks.value).toEqual([]);
   await act(async () => practice().props.onClose());
   expect(screen!.root.findAllByType(TablaturePractice)).toHaveLength(0);
   expect(transport().status).toBe("idle");

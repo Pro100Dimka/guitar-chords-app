@@ -102,7 +102,9 @@ def split_direct(song, check_lead, vocals, gaps):
 
     guitar, voice, drums, bass = stems(mix, net, ["Гитары", "Вокал", "Ударные", "Бас"], gaps=gaps, progress=progress)
     print("Ритм и гитарные партии", flush=True)
-    return guitar, voice.mean(axis=1), drums.mean(axis=1), bass.mean(axis=1)
+    # Match the desktop band bus. Percussion needs the channels separately
+    # to distinguish simultaneous cymbals before forming its mono signal.
+    return guitar, voice.mean(axis=1), drums, bass.mean(axis=1)
 
 
 def check_direct():

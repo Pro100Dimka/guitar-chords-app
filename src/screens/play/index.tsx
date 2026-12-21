@@ -799,7 +799,7 @@ export default function PlayGuitar() {
       }
       // The score has its own fingering display. Updating the covered guitar
       // on every attack makes the whole Play screen render during playback.
-      if (tabToolsOpen) return;
+      if (tabToolsOpen || practiceOpen) return;
       setTabNotes([
         ...new Map(notes.map((entry) => [entry.string, entry])).values()
       ]);
@@ -809,7 +809,7 @@ export default function PlayGuitar() {
       });
       plucks.value = counts;
     },
-    [plucks, tabToolsOpen]
+    [plucks, practiceOpen, tabToolsOpen]
   );
   const tablature = useTablature(active, showTabNotes, false);
   const { capture: captureTabNotes, pause: pauseTabPlayback } = tablature;

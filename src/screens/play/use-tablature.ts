@@ -407,7 +407,11 @@ export class TablatureTransport {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  private update(patch: Partial<Snapshot>, beforeNotify?: () => void) {
+  private update(
+    patch: Partial<Snapshot>,
+    beforeNotify?: () => void,
+    primed = false
+  ) {
     if (this.preparationFrame !== undefined) {
       cancelAnimationFrame(this.preparationFrame);
       this.preparationFrame = undefined;
@@ -428,7 +432,7 @@ export class TablatureTransport {
     if (Object.keys(patch).some((key) => key !== "tick"))
       this.controls = this.state;
     beforeNotify?.();
-    if (patch.status === "preparing") {
+    if (patch.status === "preparing" && primed) {
       // Keep the transport locked immediately, but give native cache probes
       // one full frame to finish before rendering the score in a transient
       // state. A pause, failure or new Play supersedes this snapshot.
@@ -1680,12 +1684,16 @@ export class TablatureTransport {
       this.waitingForSamples = true;
       this.update({ tick: roundTabTick(position) });
     } else {
-      this.update({
-        status: "preparing",
-        tick: roundTabTick(position),
-        error: null,
-        countIn: null
-      });
+      this.update(
+        {
+          status: "preparing",
+          tick: roundTabTick(position),
+          error: null,
+          countIn: null
+        },
+        undefined,
+        !!pressed
+      );
     }
     try {
       await this.prepare(controller.signal, generation, true);

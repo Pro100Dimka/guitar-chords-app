@@ -78,6 +78,28 @@ def phrase_roles(parts, wave, pulse, protected=()):
     # provide support for another transfer farther along the phrase.
     anchors = [i for i, (_, high) in enumerate(rows) if high and i not in joined]
     moved = {}
+    returned = set()
+    shapes = [frozenset(n[2] for hand in row for n in hand) for row in rows]
+    for i in anchors:
+        low, high = rows[i]
+        if len(low) < 2 or len(high) != 1:
+            continue
+        t, end, p, _ = high[0]
+        if (t, p) in guard or not playable(low + high):
+            continue
+        # A top string that returns with the same grip, shares the decay
+        # of its neighbours and has no distinct lead energy belongs to it.
+        peers = [j for j in around(t, 6 * pulse)
+                 if j != i and shapes[j] == shapes[i] and not rows[j][1]]
+        if not peers or evidence(i)[p] > .35:
+            continue
+        if sum(abs(n[1] - end) < .06 for n in low) < 2:
+            continue
+        if len(peers) >= 2 and abs(evidence(i)[p] - np.median(
+                [evidence(i)[n[2]] for n in low])) < .2:
+            returned.add(i)
+    joined.update(returned)
+    anchors = [i for i in anchors if i not in returned]
     for left, right in itertools.pairwise(anchors):
         span = times[right] - times[left]
         if right == left + 1 or span > 3 * pulse or span < .14:
@@ -111,11 +133,49 @@ def phrase_roles(parts, wave, pulse, protected=()):
                     continue
                 if not playable(rest):
                     continue
-            elif tone < .65 and any(p in g for g in grips):
-                continue
+            else:
+                if tone < .65 and any(p in g for g in grips):
+                    continue
+                if not any(rows[j][0] for j in (left, right)) and not any(
+                    len(g) >= 3 for g in grips
+                ):
+                    continue
             if any(n[1] > t + .06 for n in rows[left][1]):
                 continue
             moved[i] = top
+    # The solo may cross below a ringing top string. Identify the changed
+    # member of an otherwise recurring grip instead of always taking its top.
+    for i, (low, high) in enumerate(rows):
+        if i in moved or i in joined or high or len(low) < 3:
+            continue
+        t = times[i]
+        near = around(t, 4 * pulse)
+        if any(j != i and shapes[i] <= shapes[j] for j in near):
+            continue
+        k = bisect_left(anchors, i)
+        if not k or k == len(anchors):
+            continue
+        left, right = anchors[k - 1], anchors[k]
+        if t - times[left] > 2 * pulse or times[right] - t > 2 * pulse:
+            continue
+        if min(t - times[left], times[right] - t) < .07:
+            continue
+        if any(n[1] > t + .06 for n in rows[left][1]):
+            continue
+        matches = []
+        for n in low:
+            p = n[2]
+            if any(min(abs(q[2] - p) for q in rows[j][1]) > 5 for j in (left, right)):
+                continue
+            base = shapes[i] - {p}
+            if sum(base <= shapes[j] and p not in shapes[j] for j in near) < 2:
+                continue
+            if any(p in shapes[j] and len(base & shapes[j]) >= 2 for j in near if j != i):
+                continue
+            if playable([q for q in low if q is not n]):
+                matches.append(n)
+        if len(matches) == 1:
+            moved[i] = matches[0]
     if not joined and not moved:
         return parts
     out = [[], []]

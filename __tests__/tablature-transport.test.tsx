@@ -351,6 +351,8 @@ test.each([false, true])(
 
 test("cached playback skips the transient preparation render", async () => {
   transport.replaceTab(score([{ string: 0, fret: 3, tick: 0 }]));
+  transport.primePlay();
+  transport.releasePlayPress();
   const statuses: string[] = [];
   const unsubscribe = transport.subscribe(() =>
     statuses.push(transport.getSnapshot().status)
@@ -365,11 +367,13 @@ test("cached playback skips the transient preparation render", async () => {
 });
 
 test("slow preparation remains visible and cancellable", async () => {
+  transport.replaceTab(score([{ string: 0, fret: 3, tick: 0 }]));
+  transport.primePlay();
+  transport.releasePlayPress();
   let ready!: () => void;
   jest.mocked(warmGuitar).mockImplementationOnce(
     () => new Promise<void>((resolve) => (ready = resolve))
   );
-  transport.replaceTab(score([{ string: 0, fret: 3, tick: 0 }]));
   const statuses: string[] = [];
   const unsubscribe = transport.subscribe(() =>
     statuses.push(transport.getSnapshot().status)
