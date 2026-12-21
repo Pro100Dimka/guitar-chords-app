@@ -33,10 +33,41 @@ class UnifiedTest(unittest.TestCase):
         for start, clip in clips:
             np.testing.assert_array_equal(clip, stereo.T[start : start + len(clip)])
         np.testing.assert_array_equal(layers, original)
-        with patch("direct_cli.predict_block", side_effect=[classify, None]) as check:
-            check.side_effect = lambda x, net: classify(x, net) if check.call_count == 1 else layers
+        with patch("direct_cli.predict_block") as check:
+            check.side_effect = lambda x, net: (
+                classify(x, net) if check.call_count == 1 else layers
+            )
             self.assertEqual(recover_gaps(block, layers, 0, 1, None, rate), [])
             self.assertEqual(check.call_count, 2)
+
+    def test_band_fragments_round_trip_without_moving_the_main_audio(self):
+        from io import BytesIO
+
+        from direct_cli import split_guitar
+
+        layers = np.arange(60, dtype="f").reshape(3, 10, 2)
+        fragments = [(1, layers[0, 1:4]), (6, layers[0, 6:8])]
+
+        def predict(mix, network, labels, *, gaps):
+            gaps.extend(fragments)
+            return layers
+
+        buf = BytesIO()
+        with (
+            patch("separate.decode"),
+            patch("separate.session"),
+            patch("direct_cli.stems", side_effect=predict),
+        ):
+            write_bus("--band-gaps", Path("mix"), buf)
+        result = []
+        with patch("direct_cli.subprocess.check_output", return_value=buf.getvalue()):
+            guitar, voice, drums = split_guitar(Path("mix"), band=True, gaps=result)
+        np.testing.assert_array_equal(guitar, layers[0])
+        np.testing.assert_array_equal(voice, layers[1].mean(1))
+        np.testing.assert_array_equal(drums, layers[2].mean(1))
+        for (a, x), (b, y) in zip(fragments, result, strict=True):
+            self.assertEqual(a, b)
+            np.testing.assert_array_equal(x, y)
 
     def test_long_progression_can_have_a_four_beat_accent(self):
         idx = np.arange(129)

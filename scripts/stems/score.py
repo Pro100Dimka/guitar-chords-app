@@ -59,6 +59,9 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
         notes = review_phrases(x, frames, track["notes"], grid)
         track["notes"] = review_picked_pairs(x, notes, frames)
     cross_partials(guitars, tracks)
+    if mobile and len(tracks) == 2:
+        from performance_passes import route_phrases
+        route_phrases(tracks, guitars)
     for x, track in zip(guitars, tracks):
         notes = track["notes"]
         articulation(x, notes, mobile=mobile)

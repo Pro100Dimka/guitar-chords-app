@@ -153,3 +153,163 @@ def guitar_accents(notes, audio):
             continue
         for note in group:
             note["accent"] = mark
+
+
+def align_unisons(hits, axis, beats):
+    """Reunite close kit voices quantized separately by the cymbal pass."""
+    families = (0, 1, 1, 2, 2, 3, 4)
+    previous = []
+    for tick, rows in groupby(hits, key=lambda h: h["tick"]):
+        current = list(rows)
+        pair = previous + current
+        times = [h["start"] for h in pair]
+        # A flam or a change of hi-hat state needs its own time slot.
+        if (
+            previous
+            and max(times) - min(times) <= 0.025
+            and len({families[h["lane"]] for h in pair}) == len(pair)
+        ):
+            left = previous[0]["tick"]
+            a, b = np.interp([left, tick], axis, beats)
+            for group, old, new, target in (
+                (current, b, a, left),
+                (previous, a, b, tick),
+            ):
+                if all(
+                    abs(h["start"] - new) + 0.012 < abs(h["start"] - old)
+                    for h in group
+                ):
+                    for h in group:
+                        h["tick"] = target
+                    current = []
+                    break
+        previous = current
+
+
+def separate_attacks(hits, grid):
+    """Recover distinct drum attacks collapsed onto one written subdivision."""
+    if not hits:
+        return hits
+    unit = grid["pulseTicks"]
+    bars = grid["bars"]
+    beats = np.r_[
+        np.concatenate([b["beats"][:-1] for b in bars]), bars[-1]["beats"][-1]
+    ]
+    axis = np.arange(len(beats)) * unit
+    groups = [(k, list(g)) for k, g in groupby(hits, key=lambda h: h["tick"])]
+    ternary = {k // unit for k, _ in groups if k % (unit // 8)}
+    previous = -unit
+    for i, (tick, group) in enumerate(groups):
+        following = groups[i + 1][0] if i + 1 < len(groups) else int(axis[-1])
+        ordered = sorted(group, key=lambda h: h["start"])
+        if ordered[-1]["start"] - ordered[0]["start"] >= 0.05:
+            starts = np.array([h["start"] for h in ordered])
+            gap = np.diff(starts)
+            cut = int(gap.argmax()) + 1
+            if gap[cut - 1] >= 0.05:
+                written = np.interp(tick, axis, beats)
+                positions = []
+                for cluster in (starts[:cut], starts[cut:]):
+                    raw = np.interp(np.median(cluster), beats, axis)
+                    step = unit // (6 if int(raw // unit) in ternary else 8)
+                    target = round(raw / step) * step
+                    # Keep a loose unison together. Only relocate a cluster
+                    # when every member is closer to the new grid point.
+                    moved = np.interp(target, axis, beats)
+                    if not np.all(
+                        abs(cluster - moved) + 0.012 < abs(cluster - written)
+                    ):
+                        target = tick
+                    positions.append(target)
+                left, right = positions
+                space = unit // 8
+                if (
+                    left >= 0
+                    and previous + space <= left <= right - space
+                    and right + space <= following
+                ):
+                    for j, h in enumerate(ordered):
+                        h["tick"] = left if j < cut else right
+        previous = max(h["tick"] for h in group)
+    hits.sort(key=lambda h: h["tick"])
+    align_unisons(hits, axis, beats)
+    hits.sort(key=lambda h: (h["tick"], h["lane"]))
+    return durations(hits, unit, int(axis[-1]))
+
+
+def join_single_lines(parts, wave, protected=()):
+    """Resolve a staff change inside an unaccompanied phrase from the audio."""
+
+    events = sorted((n[0], i, n) for i, part in enumerate(parts) for n in part)
+    runs = []
+    run = []
+    ringing = -1
+    for t, rows in groupby(events, key=lambda row: row[0]):
+        group = list(rows)
+        isolated = len(group) == 1 and ringing <= t + 0.01
+        ringing = max(ringing, *(n[1] for _, _, n in group))
+        _, _, note = group[0]
+        if not isolated:
+            if run and run[-1][2][1] > t + 0.01:
+                run.pop()
+            run = []
+            continue
+        if not run or t - run[-1][0] > 0.45 or abs(note[2] - run[-1][2][2]) > 5:
+            run = []
+            runs.append(run)
+        run.append(group[0])
+
+    reserved = {(n[0], n[2]) for n in protected}
+    routing = {}
+    for run in runs:
+        if len(run) < 4 or len({i for _, i, _ in run}) == 1:
+            continue
+        if any((t, n[2]) in reserved for t, _, n in run):
+            continue
+        votes = set()
+        for t, _, (_, end, p, _) in run:
+            k = round(t * 16000)
+            stop = min(k + 1920, round(end * 16000))
+            # Avoid stacking full-length stems for the mobile decoder.
+            clip = np.column_stack([x[k:stop] for x in wave]) if isinstance(wave, tuple) else wave[k:stop]
+            if len(clip) < 1120:
+                break
+            # Silence and leakage must not count as evidence for the backing.
+            z = abs(np.fft.rfft(clip * np.hanning(len(clip))[:, None], 4096, axis=0))
+            b = 440 * 2 ** ((p - 69) / 12) * 4096 / 16000
+            bins = np.rint(b * np.arange(1, 4)).astype(int)
+            power = np.linalg.norm(
+                z[(bins[:, None] + np.arange(-2, 3)).clip(0, len(z) - 1)].max(1), axis=0
+            )
+            if power.max() <= 0.35 * z.max() or power.min() > 0.25 * power.max():
+                break
+            votes.add(int(power.argmax()))
+            if len(votes) > 1:
+                break
+        else:
+            role = votes.pop()
+            if min(n[2] for _, _, n in run) >= min(40, min(n[2] for n in parts[role])):
+                routing.update((t, role) for t, _, _ in run)
+    if not routing:
+        return parts
+    result = ([], [])
+    for t, i, n in events:
+        result[routing.get(t, i)].append(n)
+    return result
+
+
+def route_phrases(tracks, guitars):
+    """Move whole monophonic lines only between identically tuned parts."""
+    if len(tracks) != 2 or not all(t["notes"] for t in tracks):
+        return
+    a, b = (t["setup"] for t in tracks)
+    if a["capo"] != b["capo"] or tuple(a["tuning"]) != tuple(b["tuning"]):
+        return
+    notes = [n for t in tracks for n in t["notes"]]
+    parts = ([], [])
+    for i, n in enumerate(notes):
+        parts[int(i >= len(tracks[0]["notes"]))].append((n["start"], n["end"], n["midi"], i))
+    moved = join_single_lines(parts, tuple(guitars))
+    if moved is not parts and all(moved):
+        for t, part in zip(tracks, moved):
+            t["notes"] = [notes[i] for _, _, _, i in part]

@@ -150,7 +150,7 @@ def upper_band(path):
             if not count:
                 break
             pcm = np.ndarray((count, 441, 2), "<i4", b"\0"+data, strides=(2646, 6, 3))
-            mono = (pcm >> 8).mean(axis=2, dtype="f")*2**-23
+            mono = np.add(pcm[:, :, 0] >> 8, pcm[:, :, 1] >> 8, dtype="f") * 2**-24
             high = np.fft.rfft(mono*window, axis=1)[:, 86:165]
             energy.extend(np.linalg.norm(high, axis=1))
     if len(energy) < 30:
@@ -907,8 +907,9 @@ def attach(score, audio, stem=None, *, performance=False):
     if not hits:
         return
     if performance:
-        from performance_passes import unique_hats, refine_strokes
+        from performance_passes import unique_hats, refine_strokes, separate_attacks
         hits = refine_strokes(unique_hats(hits, score["clock"], bands[-1]), score["clock"])
+        hits = separate_attacks(hits, score["clock"])
     # Count occupied measures once, including scattered hits and short pickups.
     starts = [bar["tick"] for bar in score["clock"]["bars"]]
     measures = np.searchsorted(starts, [hit["tick"] for hit in hits], side="right")

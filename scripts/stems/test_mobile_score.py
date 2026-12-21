@@ -636,3 +636,43 @@ class LocalPerformanceTest(unittest.TestCase):
             self.assertNotIn("import torch", (root/"vocal_score.py").read_text("utf8"))
             self.assertNotIn("def transcribe", (root/"score.py").read_text("utf8"))
             self.assertTrue((root/"performance_passes.py").exists())
+            self.assertIn("def separate_attacks", (root/"performance_passes.py").read_text("utf8"))
+            self.assertNotIn("def windows(", (root/"separate.py").read_text("utf8"))
+            self.assertNotIn("def _technique_hints", (root/"notation.py").read_text("utf8"))
+
+    def test_mobile_routing_preserves_notes_and_tuning(self):
+        from performance_passes import route_phrases
+        notes = [dict(start=i/4, end=i/4+.2, midi=m) for i,m in enumerate((60,62,64,62))]
+        wave = np.zeros(48000)
+        for n in notes:
+            k = round(n["start"]*16000)
+            hz = 440 * 2**((n["midi"]-69)/12)
+            wave[k:k+3200] = np.sin(2*np.pi*hz*np.arange(3200)/16000)
+        other = dict(start=2., end=2.25, midi=56)
+        tracks = [dict(notes=part, setup=dict(tuning=[64,59], capo=i))
+                  for i,part in enumerate((notes[:2], notes[2:]+[other]))]
+        channels = (wave, np.zeros_like(wave))
+        route_phrases(tracks, channels)
+        self.assertEqual(tracks[0]["notes"], notes[:2])
+        tracks[1]["setup"]["capo"] = 0
+        route_phrases(tracks, channels)
+        self.assertEqual([t["notes"] for t in tracks], [notes, [other]])
+
+    def test_parallel_wav_matches_serial_even_under_pressure(self):
+        import hashlib
+        import separate
+        lib = separate.library()
+        stride, size = lib.stems_stride(), separate.N
+        rng = np.random.default_rng(42)
+        mix = rng.normal(0,.1,(size+2*stride+2000,2)).astype("f")
+        y = rng.normal(0,.1,(1,6,2,size)).astype("f")
+
+        def render(allowed):
+            chunks = ((i, mix[i:i+size], y, i+size>=len(mix)) for i in range(0,4*stride,stride))
+            with tempfile.TemporaryDirectory() as tmp:
+                separate.render_stems(lib, Path(tmp), chunks, keep_all=True, allow_prefetch=allowed)
+                return [hashlib.sha256((Path(tmp)/(label+".wav")).read_bytes()).digest()
+                        for label in separate.LABELS]
+        serial = render(None)
+        self.assertEqual(render(lambda: True), serial)
+        self.assertEqual(render(iter([True, False, True, False]).__next__), serial)

@@ -166,7 +166,7 @@ def phrase_masks(z, offset, spans, primary):
     return np.stack([1-weight, weight], axis=2)
 
 
-def split(lib, x, folder, mix_spectrum=None, report=None):
+def split(lib, x, folder, mix_spectrum=None, report=None, *, diagnostics=True):
     from separate import pack_pcm24
     from profiles import learn, observe
     if report is None:
@@ -176,6 +176,8 @@ def split(lib, x, folder, mix_spectrum=None, report=None):
         mix_spectrum = z_guitar
 
     def single():
+        if not diagnostics:
+            return 1
         level = abs(z_guitar)**2
         l, r = np.sqrt(level.sum((0, 1)))
         axis = (r-l)/(r+l+1e-15)

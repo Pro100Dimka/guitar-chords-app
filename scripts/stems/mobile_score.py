@@ -332,12 +332,12 @@ def _pitch_frames(lib, guitars, parallel):
         yield from pool.map(lambda audio: observe(lib, audio, True), guitars)
 
 
-def vocal_part(audio, score):
+def vocal_part(audio, score, analysis=None):
     if audio is None or not score.get("clock") or abs(len(audio)-16000*score["duration"]) > 2:
         return
     import vocal_score
     from performance_passes import finger
-    events = vocal_score.quantize(score["clock"], *vocal_score.analyse_cpu(audio), performance=True)
+    events = vocal_score.quantize(score["clock"], *(analysis or vocal_score.analyse_cpu(audio)), performance=True)
     if events:
         vocal_score.refine_intonation(events, audio, score["clock"], score["tracks"])
         vocal_score.guitar_register(events)
@@ -449,6 +449,11 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         path = folder/name
         return mono(resample(read_stem(path), RATE, 16000, lib)) if path.exists() else None
 
+    def prepare_voice():
+        import vocal_score
+        audio = optional("Вокал.wav")
+        return vocal_score.analyse_cpu(audio) if audio is not None else None
+
     def rhythm_stems():
         return optional("Ударные.wav"), optional("Бас.wav")
 
@@ -488,7 +493,8 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                     backing = worker.submit(rhythm_stems)
 
             if rendered is None:
-                export(mix, folder, blocks, diagnostics=False, on_cleaned=cleaned)
+                export(mix, folder, blocks, diagnostics=False, on_cleaned=cleaned,
+                       allow_prefetch=model.canContinueParallel)
             else:
                 from profiles import observe as panorama
                 from separate import refine
@@ -508,7 +514,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         guitars = [mono(x) for x in stereo]
         # Reuse the beat worker after its model exits. Only one full-rate
         # stem is decoded at once, and constrained devices stay sequential.
-        if backing is None and width > 1:
+        if backing is None and model.canContinueParallel():
             backing = worker.submit(rhythm_stems)
         # Recheck pressure after loading the tracks. Reserve a worker for rhythm.
         parallel = len(guitars) > 1 and width >= 3 and model.canContinueParallel()
@@ -526,22 +532,24 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         # finishes. On devices with headroom overlap the independent vocal pass.
         mark("rhythm_wait")
         model.progress("Decoding score")
-        parallel_voice = width > 1 and model.canContinueParallel() and (folder/"Вокал.wav").is_file()
-        pending = worker.submit(optional, "Вокал.wav") if parallel_voice else None
+        # The pitch contour does not depend on meter. Only quantization and
+        # intonation need the finished guitar score. Reuse the rhythm worker.
+        parallel_voice = model.canContinueParallel() and (folder/"Вокал.wav").is_file()
+        pending = worker.submit(prepare_voice) if parallel_voice else None
         score = decode_score(rhythm, drums, bass, guitars, beats, frames,
                              stereo_parts=stereo, mobile=True)
         from performance_passes import guitar_accents
         for track, channel in zip(score.get("tracks", []), guitars):
             guitar_accents(track["notes"], channel)
         del stereo, guitars, frames, bass, rhythm, beats, backing, beat_job, mix, original
-        voice = pending.result() if pending else optional("Вокал.wav")
-        pending = worker.submit(vocal_part, voice, score) if parallel_voice else None
         import drum_score
         drum_score.attach(score, drums, folder/"Ударные.wav", performance=True)
         if pending:
-            pending.result()
+            analysis = pending.result()
+            if analysis:
+                vocal_part(analysis[-1], score, analysis)
         else:
-            vocal_part(voice, score)
+            vocal_part(optional("Вокал.wav"), score)
     tab = tablature(score)
     if not tab:
         raise ValueError("No score")

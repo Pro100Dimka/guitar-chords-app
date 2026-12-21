@@ -8,11 +8,60 @@ MODULES = ("mobile_score score separate cleanup guitar_parts profiles polish "
            "reflections pulse notation phrases fretboard drum_score vocal_score performance_passes").split()
 DESKTOP = {
     "separate": {"optimized", "CpuNetwork", "session", "decode", "split_types",
-                 "digest", "cache_key", "previous", "compact_tracks", "main"},
+                 "digest", "cache_key", "previous", "compact_tracks", "main", "windows"},
+    "notation": {"trajectory", "_technique_hints"},
+    "profiles": {"scene", "effects", "save_scene"},
     "score": {"validate", "play_times", "render", "save_wav", "view",
               "_json_scalar", "save", "transcribe"},
-    "vocal_score": {"boundaries", "attach", "notes", "analyse_voice", "refine"},
+    "vocal_score": {"boundaries", "attach", "notes", "analyse_voice", "refine", "boundary_peaks", "articulated_runs"},
 }
+
+
+class PhoneBranches(ast.NodeTransformer):
+    """Specialize the shipped decoder for its fixed entry points only."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def visit_If(self, node):
+        test = ast.unparse(node.test)
+        if self.name == "notation" and test == "not mobile":
+            return None
+        if self.name == "vocal_score" and "probabilities is not None" in test.split(" and "):
+            # analyse_cpu supplies no phoneme model.
+            return node.orelse
+        if self.name == "separate":
+            if test in ("diagnostics", "diagnostics and prepared is not original", "guitar_types"):
+                return None
+            if test == "not diagnostics":
+                return node.body
+        return self.generic_visit(node)
+
+    def visit_IfExp(self, node):
+        if self.name == "separate" and ast.unparse(node.test) == "diagnostics":
+            return node.orelse
+        return self.generic_visit(node)
+
+    def visit_ImportFrom(self, node):
+        if self.name == "separate" and node.module == "profiles":
+            node.names = [a for a in node.names if a.name not in DESKTOP["profiles"]]
+        return node if node.names else None
+
+    def visit_FunctionDef(self, node):
+        if self.name == "separate" and node.name == "export":
+            # mobile_score always supplies the native window producer.
+            assert ast.unparse(node.args.defaults[0]) == "windows"
+            node.args.defaults.pop(0)
+        self.generic_visit(node)
+        if self.name == "separate" and node.name == "refine":
+            # The remainder exports desktop reports and example excerpts.
+            end = next(i for i, child in enumerate(node.body)
+                       if isinstance(child, ast.If) and ast.unparse(child.test) == "guitar.exists()")
+            node.body = node.body[:end+1]
+            statements = node.body[end].body
+            stop = next(i for i, child in enumerate(statements) if isinstance(child, ast.Return))
+            del statements[stop+1:]
+        return node
 
 
 def mobile_source(name):
@@ -23,6 +72,7 @@ def mobile_source(name):
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
             node.body.pop(0)
+    PhoneBranches(name).visit(tree)
     code = ast.unparse(tree) + "\n"
     compile(code, name+".py", "exec")
     return code

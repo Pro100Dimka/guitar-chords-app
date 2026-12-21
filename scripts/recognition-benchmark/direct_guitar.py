@@ -786,7 +786,9 @@ def fill_gaps(parts, obs):
         for a, b, p, v in notes:
             t = round(start + a, 4)
             end = min(start + b, start + len(wave) / 16000)
-            if end - t < 0.06 or any(u < end + 0.06 and e > t - 0.06 for u, e in occupied):
+            if end - t < 0.06 or any(
+                u < end + 0.06 and e > t - 0.06 for u, e in occupied
+            ):
                 continue
             free.append((t, end, p, v))
         if len({n[0] for n in free}) < 3:
@@ -795,7 +797,7 @@ def fill_gaps(parts, obs):
             k = round(a * 16000)
             j = k - round(start * 16000)
             size = min(round(b * 16000) - k, len(wave) - j, len(obs["waveform"]) - k)
-            obs["waveform"][k:k+size] = wave[j:j+size]
+            obs["waveform"][k : k + size] = wave[j : j + size]
             occupied.append((a, b))
         added.extend(free)
     return (sorted([*parts[0], *added]), parts[1]) if added else parts
@@ -1116,7 +1118,7 @@ def performance(obs, out, dest, samples=None, gestures=None):
     from tabs_preview import RATE, recordings
 
     bank = []
-    for pitch, x in (samples if samples is not None else recordings()):
+    for pitch, x in samples if samples is not None else recordings():
         sample = align_pick(np.asarray(x, dtype=float), RATE)
         bank.append((pitch, np.arange(len(sample), dtype=float), sample))
     mix = np.zeros((len(obs["waveform"]), 2), dtype=np.float32)

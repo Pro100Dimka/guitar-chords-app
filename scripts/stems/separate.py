@@ -246,7 +246,7 @@ def pack_pcm24(pcm):
 
 
 def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True, single_bus=False,
-           guitar_types=False):
+           guitar_types=False, allow_prefetch=None):
     lib = library()
     stride = lib.stems_stride()
     if x.dtype != np.float32 or not x.flags.c_contiguous or x.shape != (len(x), 2):
@@ -258,14 +258,14 @@ def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagno
         for start, y in blocks(x, stride):
             yield start, x[start:start+N], y, start+N >= len(x)
 
-    written, active = render_stems(lib, folder, chunks(), keep_all)
+    written, active = render_stems(lib, folder, chunks(), keep_all, allow_prefetch=allow_prefetch)
     if written != len(x):
         raise ValueError("Incomplete audio")
     refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics,
            single_bus=single_bus, guitar_types=guitar_types)
 
 
-def render_stems(lib, folder, chunks, keep_all=False):
+def render_stems(lib, folder, chunks, keep_all=False, *, allow_prefetch=None):
     """Commit windows once, in order. The producer confirms the final window."""
     from contextlib import ExitStack
     stride = lib.stems_stride()
@@ -278,6 +278,17 @@ def render_stems(lib, folder, chunks, keep_all=False):
             w = stack.enter_context(wave.open(str(folder / (label + ".wav")), "wb"))
             w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
             writers.append(w)
+        def write(block, size):
+            for w, stem in zip(writers, block, strict=True):
+                pcm = stem[:size]
+                np.multiply(pcm, 8388608, out=pcm)
+                np.rint(pcm, out=pcm)
+                np.clip(pcm, -8388608, 8388607, out=pcm)
+                w.writeframesraw(pack_pcm24(pcm.astype("<i4")))
+
+        # Only the renderer owns output. A single writer can pack the
+        # previous block during inference without copying model tensors.
+        spare = writer = pending = None
         written = 0
         last = False
         for start, mix, y, final in chunks:
@@ -291,9 +302,19 @@ def render_stems(lib, folder, chunks, keep_all=False):
             count = lib.stems_render(state, mix.ctypes.data, y.ctypes.data, valid, last, output.ctypes.data)
             if count != (valid if last else stride):
                 raise ValueError("Renderer length error")
-            for w, stem in zip(writers, output, strict=True):
-                pcm = np.clip(np.rint(stem[:count]*8388608), -8388608, 8388607).astype("<i4")
-                w.writeframesraw(pack_pcm24(pcm))
+            if pending is not None:
+                pending.result()
+                pending = None
+            if not last and allow_prefetch and allow_prefetch():
+                if writer is None:
+                    writer = stack.enter_context(ThreadPoolExecutor(1))
+                if spare is None:
+                    spare = np.empty_like(output)
+                pending = writer.submit(write, output, count)
+                output, spare = spare, output
+            else:
+                spare = None
+                write(output, count)
             written += count
         if not last:
             raise ValueError("Incomplete audio")
@@ -400,7 +421,7 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
             n = 1
         else:
             from guitar_parts import split
-            n = split(lib, prepared, folder, panorama, report)
+            n = split(lib, prepared, folder, panorama, report, diagnostics=diagnostics)
             print("Гитарные партии:", n, flush=True)
         if n > 1 or prepared is not original:
             backup = folder / "Общая дорожка"

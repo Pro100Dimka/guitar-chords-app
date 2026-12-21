@@ -1,7 +1,7 @@
 """Overlap CPU-only work with GPU source separation."""
 
-import subprocess
 import struct
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -66,7 +66,8 @@ def recover_gaps(block, layers, guitar, residual, net, rate):
     edges = np.flatnonzero(np.diff(np.r_[False, accepted, False]))
     return [
         (a * width, layers[residual, :, a * width : b * width].T.copy())
-        for a, b in edges.reshape(-1, 2) if b - a >= 3
+        for a, b in edges.reshape(-1, 2)
+        if b - a >= 3
     ]
 
 
@@ -86,11 +87,15 @@ def stems(x, net, labels, *, gaps=None):
         y = predict_block(block, net)
         if gaps is not None:
             for offset, clip in recover_gaps(
-                block, y, separate.LABELS.index("Гитары"),
-                separate.LABELS.index("Прочие звуки"), net, separate.RATE,
+                block,
+                y,
+                separate.LABELS.index("Гитары"),
+                separate.LABELS.index("Прочие звуки"),
+                net,
+                separate.RATE,
             ):
                 if offset < len(raw):
-                    gaps.append((start + offset, clip[:len(raw) - offset]))
+                    gaps.append((start + offset, clip[: len(raw) - offset]))
         part = y[slots, :, : len(raw)].transpose(0, 2, 1)
         overlap = end - start
         if overlap:
@@ -143,7 +148,7 @@ def split_guitar(song, with_voice=False, band=False, gaps=None):
 
     pos = 0
     if mode == "--band-gaps":
-        count, = struct.unpack_from("<I", data)
+        (count,) = struct.unpack_from("<I", data)
         pos = 4
         for _ in range(count):
             offset, length = struct.unpack_from("<QI", data, pos)
@@ -253,6 +258,7 @@ def main():
         obs = observe(raw, model, on_shared=start_mask)
         if gaps and "sources" not in obs:
             from direct_guitar import gap_notes
+
             obs["gap_notes"] = gap_notes(gaps, model)
         if args.vocals:
             obs["singing"] = singing
@@ -306,7 +312,12 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("--bus", "--bus-with-voice", "--band", "--band-gaps"):
+    if len(sys.argv) == 3 and sys.argv[1] in (
+        "--bus",
+        "--bus-with-voice",
+        "--band",
+        "--band-gaps",
+    ):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stems"))
         write_bus(sys.argv[1], Path(sys.argv[2]), sys.stdout.buffer)
     else:

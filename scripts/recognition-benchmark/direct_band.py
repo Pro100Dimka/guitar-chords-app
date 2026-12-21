@@ -1,13 +1,12 @@
 """Guitar arrangement of the sung line and transcribed percussion."""
 
 import csv
-from itertools import groupby
 
 import numpy as np
 from band_performance import refine_strokes, unique_hats
 from direct_voice import align
-from drum_score import detect, durations, envelopes, score_hits
-from performance_passes import TUNING, finger
+from drum_score import detect, envelopes, score_hits
+from performance_passes import TUNING, finger, separate_attacks
 from pulse import PPQ
 from scipy.signal import resample_poly
 from score_xml import attributes, write_drums, write_vocals
@@ -76,88 +75,6 @@ def separate_singing(events, lead, vocal_support):
             inside = slice(group[0], group[-1] + 1)
             keep[inside] &= ~held[inside]
     return [n for n, retain in zip(events, keep, strict=True) if retain]
-
-
-def align_unisons(hits, axis, beats):
-    """Reunite close kit voices quantized separately by the cymbal pass."""
-    families = (0, 1, 1, 2, 2, 3, 4)
-    previous = []
-    for tick, rows in groupby(hits, key=lambda h: h["tick"]):
-        current = list(rows)
-        pair = previous + current
-        times = [h["start"] for h in pair]
-        # A flam or a change of hi-hat state needs its own time slot.
-        if (
-            previous
-            and max(times) - min(times) <= 0.025
-            and len({families[h["lane"]] for h in pair}) == len(pair)
-        ):
-            left = previous[0]["tick"]
-            a, b = np.interp([left, tick], axis, beats)
-            for group, old, new, target in (
-                (current, b, a, left),
-                (previous, a, b, tick),
-            ):
-                if all(
-                    abs(h["start"] - new) + 0.012 < abs(h["start"] - old)
-                    for h in group
-                ):
-                    for h in group:
-                        h["tick"] = target
-                    current = []
-                    break
-        previous = current
-
-
-def separate_attacks(hits, grid):
-    """Recover distinct drum attacks collapsed onto one written subdivision."""
-    if not hits:
-        return hits
-    unit = grid["pulseTicks"]
-    bars = grid["bars"]
-    beats = np.r_[
-        np.concatenate([b["beats"][:-1] for b in bars]), bars[-1]["beats"][-1]
-    ]
-    axis = np.arange(len(beats)) * unit
-    groups = [(k, list(g)) for k, g in groupby(hits, key=lambda h: h["tick"])]
-    ternary = {k // unit for k, _ in groups if k % (unit // 8)}
-    previous = -unit
-    for i, (tick, group) in enumerate(groups):
-        following = groups[i + 1][0] if i + 1 < len(groups) else int(axis[-1])
-        ordered = sorted(group, key=lambda h: h["start"])
-        if ordered[-1]["start"] - ordered[0]["start"] >= 0.05:
-            starts = np.array([h["start"] for h in ordered])
-            gap = np.diff(starts)
-            cut = int(gap.argmax()) + 1
-            if gap[cut - 1] >= 0.05:
-                written = np.interp(tick, axis, beats)
-                positions = []
-                for cluster in (starts[:cut], starts[cut:]):
-                    raw = np.interp(np.median(cluster), beats, axis)
-                    step = unit // (6 if int(raw // unit) in ternary else 8)
-                    target = round(raw / step) * step
-                    # Keep a loose unison together. Only relocate a cluster
-                    # when every member is closer to the new grid point.
-                    moved = np.interp(target, axis, beats)
-                    if not np.all(
-                        abs(cluster - moved) + 0.012 < abs(cluster - written)
-                    ):
-                        target = tick
-                    positions.append(target)
-                left, right = positions
-                space = unit // 8
-                if (
-                    left >= 0
-                    and previous + space <= left <= right - space
-                    and right + space <= following
-                ):
-                    for j, h in enumerate(ordered):
-                        h["tick"] = left if j < cut else right
-        previous = max(h["tick"] for h in group)
-    hits.sort(key=lambda h: h["tick"])
-    align_unisons(hits, axis, beats)
-    hits.sort(key=lambda h: (h["tick"], h["lane"]))
-    return durations(hits, unit, int(axis[-1]))
 
 
 def arrange_band(
