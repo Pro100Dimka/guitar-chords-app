@@ -602,7 +602,7 @@ export class TablatureTransport {
     }
     return end;
   }
-  private fillScoreQueue(position: number, boundary: number) {
+  private fillScoreQueue(position: number, boundary: number, held?: TabNote[]) {
     if (!performanceAudio.scoreSchedulingSupported || position >= boundary)
       return;
     for (const [note, { end }] of this.queued) {
@@ -616,9 +616,10 @@ export class TablatureTransport {
     const horizon = time + scoreLookahead();
     const maxGate = performanceAudio.extendedScoreQueue ? 60000 : 250;
     if (
-      index >= notes.length ||
-      notes[index].tick >= boundary ||
-      this.timeAt(notes[index].tick) > horizon
+      !held &&
+      (index >= notes.length ||
+        notes[index].tick >= boundary ||
+        this.timeAt(notes[index].tick) > horizon)
     )
       return;
     const latestDue = notes[this.noteOffset(position, true) - 1]?.tick;
@@ -627,6 +628,31 @@ export class TablatureTransport {
     const tied = new Set<TabNote>();
     const entries: { note: TabNote; end: number }[] = [];
     const capacity = MAX_QUEUED_NOTES - this.queued.size;
+    const append = (i: number, attack: number) => {
+      const note = notes[i];
+      const end = this.scoreGate(i, boundary);
+      if (end === undefined) return false;
+      const release = this.timeAt(end);
+      if (release <= time || release - attack > maxGate) return false;
+      const key = this.keyFor(note);
+      if (!this.ready.has(key)) return false;
+      events.push({
+        key,
+        string: note.string,
+        atMs: Math.max(time, attack) - epoch,
+        endMs: release - epoch
+      });
+      if (note.tie) tied.add(note);
+      entries.push({ note, end });
+      return true;
+    };
+    // A JS stop timer would block the next attack on this string and every
+    // later group. Give the queue the remaining sustain at the new origin.
+    held?.forEach((note) => {
+      const i = notes.indexOf(note, this.noteOffset(note.tick));
+      if (events.length >= capacity || !append(i, time))
+        this.sound(note, position, boundary);
+    });
     while (index < notes.length && events.length < capacity) {
       const tick = notes[index].tick;
       if (tick >= boundary || (latestDue !== undefined && tick < latestDue))
@@ -646,20 +672,7 @@ export class TablatureTransport {
           this.scheduled(note, tied)
         )
           continue;
-        const end = this.scoreGate(index, boundary);
-        if (end === undefined) break;
-        const release = this.timeAt(end);
-        if (release <= time || release - attack > maxGate) break;
-        const key = this.keyFor(note);
-        if (!this.ready.has(key)) break;
-        events.push({
-          key,
-          string: note.string,
-          atMs: Math.max(time, attack) - epoch,
-          endMs: release - epoch
-        });
-        if (note.tie) tied.add(note);
-        entries.push({ note, end });
+        if (!append(index, attack)) break;
       }
       if (index < group) {
         events.length = groupOffset;
@@ -1097,7 +1110,14 @@ export class TablatureTransport {
     try {
       // The native sampler cannot seek into a note. Rearticulate only voices
       // that are still sustained, and release them after their remaining time.
-      notes.forEach((note) => this.sound(note, position, this.bounds().end));
+      if (
+        notes.length &&
+        performanceAudio.scoreSchedulingSupported &&
+        performanceAudio.extendedScoreQueue
+      )
+        this.fillScoreQueue(position, this.nextScoreBoundary(), notes);
+      else
+        notes.forEach((note) => this.sound(note, position, this.bounds().end));
       if (notes.length) this.showNotes(notes);
     } catch {
       this.fail();

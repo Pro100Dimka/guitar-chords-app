@@ -40,9 +40,10 @@ def export_mobile(score, target):
                                  default=scoring._json_scalar, separators=(",", ":")))
 
 
-def direct_result(ctx, duration, arranged, analyses, root, band):
+def direct_result(ctx, duration, arranged, analyses, root, band, waveform=None):
     """Use Direct's final joint notation with the performed attacks and releases."""
     import numpy as np
+    from notation import articulation
     from pulse import PPQ
     from score_cleanup import unpack
     from tonal_context import LABELS
@@ -73,6 +74,12 @@ def direct_result(ctx, duration, arranged, analyses, root, band):
                         techniques=["palmMute"] if "PM" in marks else [])
             if "Accent" in marks:
                 note["accent"] = True
+        if waveform is not None:
+            articulation(waveform, notes, mobile=True)
+            for note in notes:
+                if "palmMute" in note["techniques"]:
+                    note["techniques"] = ["palmMute"]
+                    note["kind"] = "muted"
         tracks.append(dict(notes=notes, setup=setup, bars=[dict(chords=row) for row in harmony]))
     occupied = {h["tick"] // (PPQ * ctx.count) for h in hits}
     return mobile_result(dict(clock=grid, duration=duration, tracks=tracks,
@@ -90,8 +97,10 @@ def split_direct(song, check_lead, vocals, gaps):
             raise RuntimeError("CUDA unavailable")
         net.disable_fallback()
         mix = decoding.result()
-    print("10%", flush=True)
-    guitar, voice, drums = stems(mix, net, ["Гитары", "Вокал", "Ударные"], gaps=gaps)
+    def progress(done, total):
+        print(f"{100 * done // total}%", flush=True)
+
+    guitar, voice, drums = stems(mix, net, ["Гитары", "Вокал", "Ударные"], gaps=gaps, progress=progress)
     print("Ритм и гитарные партии", flush=True)
     return guitar, voice.mean(axis=1), drums.mean(axis=1)
 

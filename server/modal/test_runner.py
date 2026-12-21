@@ -16,6 +16,30 @@ from runner import direct_result, export_mobile
 
 
 class ExportTest(unittest.TestCase):
+    def test_direct_joint_clock_and_drum_threshold(self):
+        from types import SimpleNamespace
+        from xml.etree.ElementTree import fromstring
+
+        ctx = SimpleNamespace(ticks=np.arange(36) / 2, count=4,
+                              times=np.arange(36) / 2, chords=np.repeat([0, 1], 18))
+        grid = dict(meter=[4, 4], bars=[
+            dict(tick=i * 4 * PPQ, pickup=False, beats=np.arange(5) / 2 + i * 2)
+            for i in range(9)])
+        root = fromstring("""<score-partwise><part><measure><note>
+            <duration>480</duration><pitch><step>E</step><octave>4</octave></pitch>
+            <notations><technical><string>1</string><fret>0</fret></technical></notations>
+            </note></measure></part></score-partwise>""")
+        arranged = [(dict(tuning=STANDARD, capo=0), [(.01, .5, 64, 1, 5, 0)])]
+        marks = [[(.01, 0, ["PM", "Accent"], [])]]
+        hits = [dict(tick=i*4*PPQ, start=2*i, lane=0, velocity=90, ticks=PPQ) for i in range(9)]
+        for count in (8, 9):
+            data = direct_result(ctx, 18, arranged, marks, root, (grid, [], hits[:count]))
+            tab = data["stemScore"]
+            self.assertEqual(tab["notes"][0]["attackSeconds"], .01)
+            self.assertEqual(tab["notes"][0]["techniques"], ["palmMute"])
+            self.assertEqual([s["start"] for s in data["segments"]], [0, 9])
+            self.assertEqual(bool(tab.get("tracks")), count > 8)
+
     def test_only_mobile_result_with_all_parts(self):
         grid = pulse(4)
 

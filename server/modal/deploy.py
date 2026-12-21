@@ -25,7 +25,8 @@ def direct_snapshot(snapshot, revision):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         modules = {Path(f).stem: f for f in archive.namelist()
                    if f.endswith(".py") and str(Path(f).parent.as_posix()) in (*folders, "scripts")}
-        pending = ["direct_cli", "mobile_score", "separate", "vocal_boundaries"]
+        # prepare_gtp injects the frontend import into the upstream model at runtime.
+        pending = ["gtp_frontend", "direct_cli", "mobile_score", "separate", "vocal_boundaries"]
         files = {"scripts/stems/core.rs", "scripts/stems/guitars.rs"}
         while pending:
             path = modules.get(pending.pop())

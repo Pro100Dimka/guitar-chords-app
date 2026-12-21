@@ -71,7 +71,7 @@ def recover_gaps(block, layers, guitar, residual, net, rate):
     ]
 
 
-def stems(x, net, labels, *, gaps=None):
+def stems(x, net, labels, *, gaps=None, progress=None):
     import numpy as np
     import separate
 
@@ -119,6 +119,8 @@ def stems(x, net, labels, *, gaps=None):
                     dst[start:end] += a * part[:overlap]
                 dst[start + overlap : stop] = part[overlap:]
             end = stop
+            if progress is not None:
+                progress(i + 1, count)
     return out
 
 
