@@ -774,12 +774,22 @@ private fun checkGuitarMixer() {
         fun note(at: Double) = com.freetune.GuitarScoreNote(2, at, at + 5, pcm)
         mix.schedule(1.0, 0.0, listOf(note(0.0)))
         mix.render(ShortArray(960))
+        val stamp = android.media.AudioTimestamp().apply {
+            framePosition = 240L
+            nanoTime = 30_000_000L
+        }
+        check(mix.presentationDelay(1.0, 480L, stamp) == 25.0)
+        check(mix.pendingPresentation == 0.0)
         mix.park()
         nanos = 1_020_000_000L
         mix.schedule(1.0, 990.0, listOf(note(1000.0), note(1023.125)))
+        check(mix.pendingPresentation == 1.0) { "Missing timestamp request after same-session rest" }
         val block = ShortArray(960)
         mix.render(block)
         check(block.indices.filter { block[it] != 0.toShort() } == listOf(300, 301)) { "Late batch shifted or replayed a note after a rest" }
+        stamp.nanoTime = 1_100_000_000L
+        check(mix.presentationDelay(1.0, 480L, stamp) == 75.0)
+        check(mix.pendingPresentation == 0.0)
     }
     // A flushed AudioTrack restarts its frame counter, while mix.rendered
     // keeps counting. Account for both origins and the elapsed score time.

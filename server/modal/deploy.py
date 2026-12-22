@@ -71,7 +71,9 @@ def gpu_image(snapshot):
                  "pc-ensemble-v1/guitar-fl.pth", "pc-ensemble-v1/guitar-gaps-paper-version-12200_iterations.pth",
                  "pc-ensemble-v1/strum.ckpt", "lead-roformer/lead-3.2232.ckpt", "yamnet.onnx"):
         image = image.add_local_file(CACHE/name, "/opt/ft/cache/" + name, copy=True)
-    return (image.add_local_file(ROOT/".local-models/phoneme.pt", "/opt/ft/.local-models/phoneme.pt", copy=True)
+    return (image.pip_install("torchcrepe==0.0.24", "torchaudio==2.11.0", "torch==2.11.0",
+                              "numpy==2.5.3", "scipy==1.18.1")
+            .add_local_file(ROOT/".local-models/phoneme.pt", "/opt/ft/.local-models/phoneme.pt", copy=True)
             .add_local_dir(snapshot, "/opt/ft", copy=True)
             .add_local_file(HERE/"runner.py", "/opt/ft/runner.py", copy=True)
             .run_commands("cd /opt/ft && rustc --edition=2021 --crate-type cdylib -O scripts/stems/core.rs "
@@ -116,6 +118,9 @@ def process_song(audio: bytes, progress_key: str = ""):
                     last = 0
                     for event in child.stdout:
                         event = event.strip()
+                        if event.startswith("FT_FAILURE "):
+                            print(event, flush=True)
+                            continue
                         # Weight the actual separation windows and the subsequent
                         # guitar/score milestones, never elapsed time.
                         if event.endswith("%") and event[:-1].isdigit():
@@ -134,6 +139,7 @@ def process_song(audio: bytes, progress_key: str = ""):
                             report(value)
                             last = value
                     if child.wait() != 0:
+                        print("Analysis exit", child.returncode, "progress", last, flush=True)
                         return None
                 finally:
                     watchdog.cancel()

@@ -109,6 +109,8 @@ def split_direct(song, check_lead, vocals, gaps):
 
 def check_direct():
     import hashlib
+    import numpy as np
+    from solo_contour import activations
     import direct_band, direct_cli, direct_guitar, harmonic_line, misplaced_lead
     import lead_inference, lead_mask, guitar_roformer, vocal_boundaries, guitar_expression
     with vocal_boundaries.WEIGHTS.open("rb") as weights:
@@ -117,6 +119,9 @@ def check_direct():
     direct_guitar.load_model()
     guitar_roformer.load("lead", separate.CACHE / "lead-roformer/lead-3.2232.ckpt", "cpu")
     separate.library()
+    pitch = activations(np.sin(np.arange(1600)*.1).astype("f"))
+    if pitch.shape[1:] != (360,) or not np.isfinite(pitch).all():
+        raise ValueError("Solo model failed its inference check")
     print("Direct models and renderer verified")
 
 
@@ -147,8 +152,21 @@ def run():
                     splitter=split_direct, on_score=save_direct)
 
 
+def failure_location(error):
+    # Omit exception text, source lines, absolute paths and all user input.
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    locations = [f"{Path(f.filename).name}:{f.lineno}" for f in frames
+                 if Path(f.filename).is_relative_to(ROOT)]
+    return "FT_FAILURE " + type(error).__name__ + " " + " ".join(locations[-6:])
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         check_direct()
     else:
-        run()
+        try:
+            run()
+        except Exception as error:
+            print(failure_location(error), flush=True)
+            sys.exit(1)

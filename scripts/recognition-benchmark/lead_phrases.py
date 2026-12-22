@@ -465,6 +465,59 @@ def project_pairs(rows, route, pairs, attack_times, extra):
     return assigned
 
 
+def _octave_continuity(result, peaks, roots, grips, strengths, upper, spectrum, pulse):
+    """Check octave runs across chord changes without copying a rhythm pattern."""
+    from playing_position import placements
+
+    anchors = defaultdict(list)
+    for k, (voice, _, _) in result.items():
+        if len(voice) == 2:
+            anchors[voice[0]].append(k)
+    # Use only the original detections as neighbours. A weak attack cannot
+    # recursively provide evidence for the next one.
+    options = {}
+    for p, hits in anchors.items():
+        if len(hits) < 2:
+            continue
+        j = p - 36
+        hits = np.asarray(sorted(hits))
+        tuning = (40, 45, 50, 55, 59, 64)
+        if not placements((p, p+12), tuning, 0):
+            continue
+        for i in np.flatnonzero(strengths[:, j] >= .28):
+            k = int(peaks[i])
+            r = int(roots[i])
+            if grips[i, r] < .18 or r >= j:
+                continue
+            local = hits[(hits != k) & (abs(hits-k) <= 300*pulse)]
+            if len(local) < 2:
+                continue
+            current = result.get(k)
+            shared = (j-r) % 12 in (0, 7)
+            # For an ambiguous chord tone, require the same independent
+            # line on both sides and an audible upper attack outside the grip.
+            if shared and not local[0] < k < local[-1]:
+                continue
+            if current and current[0][0] != p:
+                continue
+            band = p+12-24
+            level = spectrum[i, band]
+            neighbours = max(spectrum[i, band-1], spectrum[i, band+1])
+            if level <= neighbours or level < .10 * spectrum[i].max():
+                continue
+            # A harmonic peak alone also occurs for a single plucked string.
+            # Demand independent onset support at the upper pitch.
+            attack = upper[i, j+12]
+            if attack <= 0 or attack < .5 * np.median(upper[peaks.searchsorted(local), j+12]):
+                continue
+            if shared and attack < .1:
+                continue
+            score = strengths[i, j] * attack * level / (spectrum[i].max() + 1e-8)
+            if score > options.get(k, (0,))[0]:
+                options[k] = (score, (p, p+12), r+36, strengths[i])
+    result.update({k: entry[1:] for k, entry in options.items()})
+
+
 def parallel_voice(obs, pulse):
     """Follow an inner voice across changing fifths when the separator drops it."""
     from playing_position import placements
@@ -517,6 +570,11 @@ def parallel_voice(obs, pulse):
         voice = (p, p+12) if reinforced else (p,)
         if placements(voice, tuning, 0):
             result[int(peaks[i])] = (voice, int(keys[r]), strengths[i])
+    # Pool a shorter post-attack interval for delayed upper strings.
+    if any(len(v[0]) == 2 for v in result.values()):
+        later = _pitch_spectrum(obs["stereo"], peaks*160 + 1440)
+        _octave_continuity(result, peaks, roots, grips, strengths, upper,
+                           np.maximum(spectrum, later), pulse)
     return result
 
 
@@ -531,8 +589,16 @@ def recover_parallel_voice(hands, extra, obs, pulse):
             continue
         group = [[n for n in hand if abs(t-n[0]) < .055] for hand in hands]
         grip = (root, root+7, root+12)
-        if any(n[1] not in grip + voice for n in group[1]):
-            continue
+        conflict = {n[1] for n in group[1]} - set(grip + voice)
+        if conflict:
+            # A spurious upper harmonic can be paired with a grip note.
+            # Keep independently supported notes and unrelated solo lines.
+            old_voice = {n[1] for n in group[1]}
+            if (len(voice) != 2 or len(old_voice) != 2 or len(conflict) != 1
+                    or max(old_voice)-min(old_voice) != 12 or min(old_voice) not in grip
+                    or max(old_voice) not in conflict or not 36 <= max(old_voice) <= 88
+                    or strengths[max(old_voice)-36] >= .18):
+                continue
         backing = sorted({n[1] for n in group[0] if n[1] not in voice} | set(grip))
         tuning = (min(40, backing[0]), 45, 50, 55, 59, 64)
         if not placements(tuple(backing), tuning, 0):

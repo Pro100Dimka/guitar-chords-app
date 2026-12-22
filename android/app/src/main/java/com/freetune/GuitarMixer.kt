@@ -120,7 +120,6 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 receivedAt = received
                 firstElapsed = elapsed
                 reportedDelayMs = 0.0
-                pendingPresentation = id
                 anchored = false
             }
             val nativeElapsed = firstElapsed + (received - receivedAt) / 1e6
@@ -143,6 +142,8 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 events.add(Event(end, false, note.string, voice))
             }
             if (events.isNotEmpty()) {
+                // A flushed AudioTrack needs a fresh timestamp even within the same session.
+                if (!anchored) pendingPresentation = id
                 anchored = true
                 lock.notifyAll()
             }

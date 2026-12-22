@@ -16,6 +16,17 @@ from runner import direct_result, export_mobile, split_direct
 
 
 class ExportTest(unittest.TestCase):
+    def test_failure_log_excludes_input_and_absolute_paths(self):
+        from runner import failure_location
+        try:
+            raise ValueError("private upload")
+        except ValueError as exc:
+            line = failure_location(exc)
+        self.assertIn("ValueError", line)
+        self.assertIn("test_runner.py:", line)
+        self.assertNotIn("private upload", line)
+        self.assertNotIn(str(Path(__file__).parent), line)
+
     def test_modal_uses_desktop_analysis_options_without_mp3_rendering(self):
         import re
         from unittest.mock import patch
