@@ -539,6 +539,10 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         model.progress("Waiting for Beat This")
         rhythm, beats = beat_job.result()
         drums, bass = backing.result() if backing is not None else rhythm_stems()
+        if bass is not None:
+            import bass_score
+            if not bass_score.bass_activity(rhythm, bass, 16000):
+                bass = None
         model.completed(windows+5., total)
         # Release the stems and frame inputs as soon as the guitar decoder
         # finishes. On devices with headroom overlap the independent vocal pass.
@@ -555,7 +559,6 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
             guitar_accents(track["notes"], channel)
         del stereo, guitars, frames, rhythm, beats, backing, beat_job, mix, original
         if bass is not None and score.get("clock"):
-            import bass_score
             score["bass"] = bass_score.arrange(bass_score.detect(bass), score["clock"])
         del bass
         import drum_score

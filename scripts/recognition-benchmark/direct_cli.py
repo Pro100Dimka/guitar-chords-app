@@ -157,6 +157,11 @@ def stems(x, net, labels, *, gaps=None, progress=None):
         drums = out[labels.index("Ударные")]
         if not drum_activity(x, drums, separate.RATE):
             drums.fill(0)
+    if "Бас" in labels:
+        from bass_score import bass_activity
+        bass = out[labels.index("Бас")]
+        if not bass_activity(x, bass, separate.RATE):
+            bass.fill(0)
     return out
 
 

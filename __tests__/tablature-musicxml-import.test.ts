@@ -191,6 +191,22 @@ test.each([
   }
 });
 
+test("Direct joins a held string across an intervening attack but keeps re-plucks", () => {
+  const note = (string: number, tie: string, chord = "") =>
+    `<note>${chord}<pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>
+     ${tie}<notations><technical><string>${string}</string><fret>0</fret></technical></notations></note>`;
+  const xml = `<score-partwise><identification><encoding><software>FreeTune Direct</software></encoding></identification>
+    <part id="P1"><measure><attributes><divisions>4</divisions></attributes>
+    ${note(1, '<tie type="start"/>')}${note(1, '<tie type="stop"/>')}
+    ${note(2, "", "<chord/>")}${note(1, "")}</measure></part></score-partwise>`;
+  const { tab } = importMusicXml(xml, "FreeTune.xml");
+  expect(tab.notes.map((n) => [n.tick, n.duration, n.string])).toEqual([
+    [0, 12, 5],
+    [6, 6, 4],
+    [12, 6, 5]
+  ]);
+});
+
 test("edited scores and damaged snapshots fall back to the portable notes", () => {
   const xml = tablatureMusicXml(guitar, "Riff", true, true);
   const edited = xml.replace("<fret>3</fret>", "<fret>5</fret>");

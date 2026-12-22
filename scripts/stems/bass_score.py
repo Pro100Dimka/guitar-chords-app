@@ -5,6 +5,43 @@ STANDARD = (28, 33, 38, 43)
 HOP = .01
 
 
+def bass_activity(mix, bass, rate):
+    """Check the separator's output against the mix before relative note gating."""
+    width = rate // 10
+    count = min(len(mix), len(bass)) // width
+    if not count:
+        return False
+
+    def power(samples):
+        frames = samples[:count*width].reshape(count, -1)
+        return np.einsum("ij,ij->i", frames, frames) / frames.shape[1]
+
+    reference = power(mix)
+    # Don't amplify separator noise in rests. Count locally audible frames
+    # rather than diluting a short solo across the duration of the song.
+    ratio = power(bass) / np.maximum(reference, max(1e-12, .01*reference.mean()))
+    # A brief clear line (-30 dB), or sustained quiet playing (-40 dB).
+    def sustained(floor, length):
+        # Permit brief spaces between plucks, but don't pool unrelated leaks.
+        active = np.flatnonzero(ratio >= floor)
+        size = min(length, count)
+        return bool(len(active) >= size and
+                    np.any(active[size-1:]-active[:len(active)-size+1] < size*1.5))
+
+    return sustained(.001, 3) or sustained(.0001, 10)
+
+
+def _tuning(pitch, confidence, level, valid):
+    # Average on the semitone circle so +49 and -49 cents stay neighbours.
+    stable = valid & (confidence >= .90)
+    if np.count_nonzero(stable) < 100:
+        return 0.
+    center = np.average(np.exp(2j*np.pi*pitch[stable]), weights=level[stable])
+    offset = np.angle(center)/(2*np.pi)
+    # Avoid shifting expressive bends or an ambiguous half-semitone.
+    return offset if abs(center) >= .65 and .10 <= abs(offset) <= .45 else 0.
+
+
 def _contour(audio):
     # Anti-alias before decimating. At 4 kHz a 100 ms window still covers
     # three cycles of C1. Bound FFT scratch space independently of song length.
@@ -78,7 +115,7 @@ def _lower_partials(audio, start, stop, key):
     return partials[0] > .09*scale and max(partials[2], partials[4]) > .09*scale
 
 
-def _recover_changes(notes, audio, level, ref, flux, threshold):
+def _recover_changes(notes, audio, level, ref, flux, threshold, tuning):
     """Check short unvoiced gaps for a resolved harmonic pair under the old string."""
     recovered = []
     for note in notes:
@@ -86,7 +123,7 @@ def _recover_changes(notes, audio, level, ref, flux, threshold):
             prev = recovered[-1]
             a, b = round(prev["end"]/HOP), round(note["start"]/HOP)
             if 9 <= b-a <= 32 and np.min(level[a:b]) > .085*ref:
-                key = _gap_pitch(audio[160*a:160*b])
+                key = _gap_pitch(audio[160*a:160*b], tuning)
                 if key == note["midi"]:
                     note["start"] = prev["end"]
                 elif key == prev["midi"]:
@@ -99,7 +136,7 @@ def _recover_changes(notes, audio, level, ref, flux, threshold):
     return recovered
 
 
-def _gap_pitch(y):
+def _gap_pitch(y, tuning=0.):
     # The strongest low peak can be the second harmonic. Require two
     # resolved peaks and a common tuning, not just energy in adjacent bins.
     v = abs(np.fft.rfft(y*np.hanning(len(y)), 8192))[:360]
@@ -108,7 +145,7 @@ def _gap_pitch(y):
     if len(peaks) < 2:
         return None
     delta = (v[peaks+1]-v[peaks-1])/(2*(2*v[peaks]-v[peaks-1]-v[peaks+1]))
-    midi = 69+12*np.log2((peaks+delta)*16000/(8192*440))
+    midi = 69+12*np.log2((peaks+delta)*16000/(8192*440))-tuning
     strongest = peaks[v[peaks].argmax()]
     for i, p in enumerate(midi):
         if not 23.5 <= p < 67.5:
@@ -120,14 +157,15 @@ def _gap_pitch(y):
 
 
 def detect(audio):
-    if audio is None or len(audio) < 1600:
+    if audio is None or len(audio) < 1600 or not np.any(audio):
         return []
     pitch, confidence, level, flux, support = _contour(audio)
     ref = np.percentile(level, 98)
     if ref < 1e-9:
         return []
     valid = (confidence >= .60) & (level > .045*ref) & (pitch >= 23.5) & (pitch < 67.5)
-    keys = np.where(valid, np.rint(pitch), 0).astype(int)
+    tuning = _tuning(pitch, confidence, level, valid)
+    keys = np.where(valid, np.rint(pitch-tuning), 0).astype(int)
     # Suppress short octave glitches and passing pitches in slides.
     keys = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(keys, 3), 7), axis=1)
     edges = np.flatnonzero(np.diff(np.r_[0, keys, 0]))
@@ -154,7 +192,7 @@ def detect(audio):
             continue
         fading = (level[b-1] < .5*level[a-1] and level[a:b].max() <= level[a-1]
                   and not pick[a-3:a+4].any())
-        if fading or _lower_partials(audio, a, b, keys[a]):
+        if fading or _lower_partials(audio, a, b, keys[a]+tuning):
             keys[a:b] = keys[a-1]
     edges = np.flatnonzero(np.diff(np.r_[0, keys, 0]))
     notes = []
@@ -203,7 +241,7 @@ def detect(audio):
                         notes[-1]["end"] = float(start*HOP)
             notes.append(dict(start=float(start*HOP), end=float(stop*HOP), midi=key,
                               velocity=min(100, round(32+44*strength**.5))))
-    return _recover_changes(notes, audio, level, ref, flux, threshold)
+    return _recover_changes(notes, audio, level, ref, flux, threshold, tuning)
 
 
 def arrange(events, clock):

@@ -43,11 +43,11 @@ class UnifiedTest(unittest.TestCase):
             self.assertEqual(notes[2].find("notehead").get("parentheses"), "yes")
             self.assertLess(float(notes[2].get("dynamics")), float(notes[1].get("dynamics")))
 
-    def test_separator_suppresses_only_residual_drum_channel(self):
-        labels = ["Гитары", "Ударные", "Вокал"]
+    def test_separator_suppresses_only_residual_drum_and_bass_channels(self):
+        labels = ["Гитары", "Ударные", "Вокал", "Бас"]
         mix = np.random.default_rng(4).normal(0, .15, (4000, 2)).astype("f")
         saved = mix.copy()
-        layers = np.stack([mix.T, .003*mix.T, .5*mix.T])
+        layers = np.stack([mix.T, .003*mix.T, .5*mix.T, .002*mix.T])
         with (
             patch("separate.N", len(mix)),
             patch("separate.RATE", 1000),
@@ -59,6 +59,7 @@ class UnifiedTest(unittest.TestCase):
         np.testing.assert_array_equal(result[0], mix)
         np.testing.assert_array_equal(result[2], .5*mix)
         self.assertFalse(result[1].any())
+        self.assertFalse(result[3].any())
 
     def test_drum_activity_compares_against_the_mix_before_gain(self):
         rate = 1000

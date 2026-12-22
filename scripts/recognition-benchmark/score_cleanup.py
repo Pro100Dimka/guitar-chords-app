@@ -200,3 +200,97 @@ def finish(source, dest):
     root = ET.parse(source).getroot()
     clean(root)
     dest.write_bytes(HEADER + ET.tostring(root, encoding="utf-8"))
+
+
+def editor_score(root):
+    """Prepare Direct's single-voice parts for editing, keeping raw GP6 intact."""
+    from bisect import bisect_left
+    from copy import deepcopy
+    from fractions import Fraction
+    from math import gcd
+
+    from music21 import note, stream, tie
+
+    result = deepcopy(root)
+    identification = ET.Element("identification")
+    tag(tag(identification, "encoding"), "software", "FreeTune Direct")
+    result.insert(list(result).index(result.find("part-list")), identification)
+    for part in result.findall("part"):
+        if part.find(".//unpitched") is not None or part.find(".//pitch") is None:
+            continue
+        events, steps, bars = unpack(part)
+        steps = {beat: gcd(size, PPQ) for beat, size in steps.items()}
+        lanes = defaultdict(stream.Stream)
+        originals = {}
+        directions = defaultdict(list)
+        tick = 0
+        for m in part.findall("measure"):
+            for n in m:
+                if n.tag == "direction" and n.find("direction-type/words") is not None:
+                    directions[tick].append(n)
+                if n.tag != "note":
+                    continue
+                length = int(n.findtext("duration"))
+                if n.find("chord") is None:
+                    at = tick
+                    tick += length
+                if n.find("pitch") is None:
+                    continue
+                string = int(n.findtext("notations/technical/string"))
+                value = note.Note(midi(n.find("pitch")), quarterLength=Fraction(length, PPQ))
+                start = n.find("tie[@type='start']") is not None
+                stop = n.find("tie[@type='stop']") is not None
+                if start or stop:
+                    value.tie = tie.Tie("continue" if start and stop else "start" if start else "stop")
+                if not stop:
+                    originals[at, string] = n
+                lanes[string].insert(Fraction(at, PPQ), value)
+        ends = {}
+        for string, lane in lanes.items():
+            lane.stripTies(inPlace=True)
+            for value in lane.notes:
+                ends[round(value.offset*PPQ), string] = round(value.quarterLength*PPQ)
+        if any(ends.get((e["tick"], e["string"])) != e["ticks"] for e in events):
+            raise ValueError("String tie mismatch")
+        # The vocal writer can combine binary and ternary subdivisions in
+        # one beat. Keep its exact notation when the guitar grid cannot.
+        if any(PPQ // size not in (3, 6, 12) for size in steps.values()):
+            continue
+        attacks = sorted({e["tick"] for e in events})
+        edges = set(attacks) | {b["tick"]+b["ticks"] for b in bars}
+        # Never shift an attack. Give nearly simultaneous releases one edge,
+        # without extending a string through its next pluck.
+        ordered = sorted(edges)
+        for e in events:
+            t = e["tick"]
+            end = t + ends[t, e["string"]]
+            i = bisect_left(ordered, end)
+            nearby = [v for v in ordered[max(0, i-1):i+1] if v > t]
+            if nearby:
+                best = min(nearby, key=lambda v: abs(v-end))
+                if abs(best-end) <= PPQ//8:
+                    e["ticks"] = best-t
+        for m in part.findall("measure"):
+            for d in m.findall("direction"):
+                if d.find('direction-type/words') is not None:
+                    m.remove(d)
+        rewrite(part, events, steps, bars)
+        tick = 0
+        for m in part.findall("measure"):
+            for n in m.findall("note"):
+                if n.find("chord") is None:
+                    at = tick
+                    for direction in directions.pop(at, []):
+                        m.insert(list(m).index(n), direction)
+                    tick += int(n.findtext("duration"))
+                if n.find("pitch") is None or n.find("tie[@type='stop']") is not None:
+                    continue
+                src = originals[at, int(n.findtext("notations/technical/string"))]
+                for art in src.findall("notations/articulations"):
+                    n.find("notations").append(deepcopy(art))
+                for play in src.findall("play"):
+                    n.append(deepcopy(play))
+        check, _, new_bars = unpack(part)
+        if check != events or bars != new_bars:
+            raise ValueError("Editor score changed attacks or measures")
+    return result

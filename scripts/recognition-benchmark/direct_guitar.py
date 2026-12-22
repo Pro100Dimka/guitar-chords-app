@@ -1340,6 +1340,17 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             append_band(root, *band, gp6=gp6, bass=obs.get("bass"))
         encoding = "utf-8" if "band" in obs else "us-ascii"
         (dest / name).write_bytes(HEADER + ET.tostring(root, encoding=encoding))
+        if not gp6 and os.environ.get("FREETUNE_EDITOR_XML") == "1":
+            from score_cleanup import editor_score
+
+            try:
+                editable = editor_score(root)
+            except (ImportError, ValueError, KeyError) as error:
+                print(f"FreeTune.xml пропущен, сохранён {name} — {error}")
+            else:
+                (dest / "FreeTune.xml").write_bytes(
+                    HEADER + ET.tostring(editable, encoding="utf-8")
+                )
         if not gp6 and "band" in obs:
             added = len(listing) - part_count
             del listing[-added:]

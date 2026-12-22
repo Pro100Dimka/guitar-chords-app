@@ -454,7 +454,11 @@ function readPart(
     const pluck = text(child(tech, "pluck"));
     const marks = children(tech, "other-technical").map(text);
     const techniques: TabTechnique[] = [];
-    if (marks.includes("P.M.")) techniques.push("palmMute");
+    if (
+      marks.includes("P.M.") ||
+      text(child(child(element, "play"), "mute")) === "palm"
+    )
+      techniques.push("palmMute");
     if (ties.includes("let-ring") || marks.includes("let ring"))
       techniques.push("letRing");
     const accidental = text(
@@ -516,6 +520,23 @@ function readPart(
     percussion,
     trackName: text(child(info, "part-name")).slice(0, 80)
   };
+}
+
+function compactDirectNotes(notes: (TabNote & TabRest)[]) {
+  const attacks: (TabNote & TabRest)[] = [];
+  const last = new Map<number, TabNote & TabRest>();
+  for (const note of notes) {
+    const head = last.get(note.string);
+    if (head && continuesTie(head, note)) {
+      head.duration = roundTabTick(note.tick + note.duration - head.tick);
+      delete head.tuplet;
+      if (!note.tie) delete head.tie;
+    } else {
+      attacks.push(note);
+      last.set(note.string, note);
+    }
+  }
+  return attacks;
 }
 
 function assignPositions(
@@ -772,8 +793,13 @@ export function importMusicXml(xml: string, fileName: string) {
       )
     : undefined;
   if (timed && !grid) return invalid();
+  const direct = children(encoding, "software").some(
+    (entry) => text(entry) === "FreeTune Direct"
+  );
   const tracks = parts.map((part) => {
-    const notes = assignPositions(part.notes, part.tuning);
+    const positioned = assignPositions(part.notes, part.tuning);
+    const notes =
+      direct && !part.percussion ? compactDirectNotes(positioned) : positioned;
     const rests = silentRests(part.rests, notes);
     if (lead)
       for (const event of [...notes, ...rests])

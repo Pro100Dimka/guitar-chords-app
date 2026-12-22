@@ -2,12 +2,37 @@ import unittest
 from xml.etree import ElementTree as ET
 
 import numpy as np
-from bass_score import _gap_pitch, arrange, detect
+from bass_score import _gap_pitch, arrange, bass_activity, detect
 from mobile_score import tablature
 from score_xml import write_bass
 
 
 class BassTest(unittest.TestCase):
+    def test_residue_and_brief_quiet_solo_at_different_mix_levels(self):
+        for rate, stereo in ((16000, False), (44100, True)):
+            t = np.arange(8*rate)/rate
+            tone = np.sin(2*np.pi*110*t)
+            if stereo:
+                tone = np.column_stack([tone, .7*tone])
+            for gain in (.001, .4):
+                mix = gain*tone
+                leak = .002*mix
+                for second in (1, 4, 7):
+                    leak[second*rate:second*rate+rate//3] *= 10
+                self.assertFalse(bass_activity(mix, leak, rate))
+                leak[2*rate:4*rate] = .02*mix[2*rate:4*rate]
+                self.assertTrue(bass_activity(mix, leak, rate))
+
+    def test_detuned_line_with_pitch_drift_at_attack(self):
+        keys = [33, 36, 38, 40, 43]
+        for offset in (-.36, 0., .36):
+            line = []
+            for key in keys:
+                pitch = key+offset+np.where(np.arange(6400)<1600, np.sign(offset)*.23, 0)
+                phase = np.cumsum(2*np.pi*440*2**((pitch-69)/12)/16000)
+                line.append(np.r_[np.sin(phase), np.zeros(1600)])
+            self.assertEqual([n["midi"] for n in detect(np.concatenate(line))], keys)
+
     def test_octave_requires_loss_of_lower_partials(self):
         t = np.arange(19200)/16000
         phase = 2*np.pi*55*t

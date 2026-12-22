@@ -3,3 +3,4 @@ mir_eval==0.8.2
 numpy==2.3.5
 scipy==1.17.0
 torchcrepe==0.0.24
+music21==9.9.1
