@@ -611,6 +611,8 @@ export class TablatureTransport {
     if (position === undefined) this.presentation = undefined;
     this.queuedUntil = 0;
     this.queueRevision++;
+    // The replacement queue must not wait on a discarded preload window.
+    if (performanceAudio.extendedScoreQueue) this.warming = undefined;
     this.late.clear();
     this.preparedWindow = undefined;
     return held;
@@ -1468,7 +1470,9 @@ export class TablatureTransport {
         );
       else await warmNext();
       if (!startup && !obsolete()) this.preparedWindow = requested;
-    })();
+    })().catch((error) => {
+      if (!obsolete()) throw error;
+    });
     this.warming = work;
     void work
       .finally(() => {

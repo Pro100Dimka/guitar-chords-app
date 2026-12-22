@@ -142,7 +142,8 @@ def run():
     import direct_cli
     separate.ACCELERATE = True
     separate.FAST_CPU = False
-    direct_cli.main(["song.wav", "out", "--check-lead", "--lead-mask", "--vocals"],
+    direct_cli.main(["song.wav", "out", "--check-lead", "--lead-mask", "--vocals",
+                     "--joint-guitars", "--joint-double-stops", "--verify-solo"],
                     splitter=split_direct, on_score=save_direct)
 
 

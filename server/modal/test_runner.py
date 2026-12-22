@@ -16,6 +16,23 @@ from runner import direct_result, export_mobile, split_direct
 
 
 class ExportTest(unittest.TestCase):
+    def test_modal_uses_desktop_analysis_options_without_mp3_rendering(self):
+        import re
+        from unittest.mock import patch
+        import runner
+
+        launcher = Path(__file__).resolve().parents[2] / "FreeTune-Direct-Vocals.cmd"
+        command, = (line for line in launcher.read_text(encoding="utf-8").splitlines()
+                    if "direct_cli.py" in line)
+        expected = set(re.findall(r"--[a-z-]+", command)) - {"--audio"}
+        with (patch("runner.subprocess.run"), patch("runner.Path.stat") as stat,
+              patch("runner.separate.ACCELERATE", False), patch("runner.separate.FAST_CPU", False),
+              patch("direct_cli.main") as main):
+            stat.return_value.st_size = 44100 * 8 * 60
+            runner.run()
+        self.assertEqual(set(main.call_args.args[0][2:]), expected)
+        self.assertIs(main.call_args.kwargs["on_score"], runner.save_direct)
+
     def test_split_preserves_drum_pan_for_the_desktop_analyzer(self):
         from unittest.mock import patch
 

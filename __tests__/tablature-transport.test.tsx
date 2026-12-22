@@ -1908,6 +1908,56 @@ test("long looping scores rewarm evicted samples without exceeding native capaci
   jest.mocked(performanceAudio.guitarString).mockReset();
 });
 
+test.each(["current", "replaced", "replaced past attack"])(
+  "a failed background sample only stops its own queue (%s)",
+  async (queue) => {
+    performanceAudio.scoreSchedulingSupported = true;
+    performanceAudio.extendedScoreQueue = true;
+    transport.replaceTab({
+      ...emptyTablature(120),
+      notes: [
+        { string: 0, fret: 0, tick: 0, duration: 24 },
+        { string: 0, fret: 2, tick: 216, duration: 24 }
+      ]
+    });
+    let rejectSample!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => {
+      rejectSample = reject;
+    });
+    const warm = jest.mocked(warmGuitar);
+    warm.mockImplementation((...args) =>
+      args[0][0] === 42 && args[7] === 100 ? pending : Promise.resolve()
+    );
+    await transport.play();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(warm.mock.calls.some(([notes]) => notes[0] === 42)).toBe(true);
+    if (queue !== "current")
+      transport.setPractice({ ...defaultTabPractice(), trackVolumes: [50] });
+    if (queue === "replaced past attack") {
+      await jest.advanceTimersByTimeAsync(4500);
+      expect(transport.getPlaybackPosition()).toBeCloseTo(220.8);
+      const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+      expect(schedule.mock.calls.flatMap((call) => call[2].map((note) => note.key)))
+        .toEqual(["440:40:string0", "440:42:string0:v50"]);
+    }
+    rejectSample(new Error("Guitar preparation failed"));
+    await jest.advanceTimersByTimeAsync(100);
+    if (queue === "current") {
+      expect(transport.getSnapshot()).toMatchObject({
+        status: "idle",
+        error: "TabPlaybackFailed"
+      });
+      return;
+    }
+    expect(transport.getSnapshot()).toMatchObject({
+      status: "playing",
+      error: null
+    });
+    expect(warm.mock.calls.some((call) => call[0][0] === 42 && call[7] === 50))
+      .toBe(true);
+  }
+);
+
 test("preparation failures remain recoverable and leave no running timer", async () => {
   transport.setTab(score([{ string: 5, fret: 2, tick: 0 }]));
   jest.mocked(warmGuitar).mockRejectedValueOnce(new Error("audio"));
