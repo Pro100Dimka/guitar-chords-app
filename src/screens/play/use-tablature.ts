@@ -202,7 +202,7 @@ export class TablatureTransport {
       time: number;
       performed: number;
       rate: number;
-      loop?: TabRange;
+      loop?: TabRange & { repeatBar?: number };
     }[];
   };
   private presentationListener?: { remove(): void };
@@ -386,8 +386,10 @@ export class TablatureTransport {
     return Math.max(presentation.floor, this.scoreTick(performed));
   }
   private visualBoundary() {
-    return this.presentation?.pending.find((change) => change.loop)?.loop?.end ??
-      this.nextScoreBoundary();
+    return (
+      this.presentation?.pending.find((change) => change.loop)?.loop?.end ??
+      this.nextScoreBoundary()
+    );
   }
   getPlaybackMotion = (end: number) => {
     if (this.state.status !== "playing" || this.waitingForSamples) return;
@@ -941,6 +943,15 @@ export class TablatureTransport {
       return;
     }
     const bounds = this.bounds();
+    if (this.presentation) {
+      this.advancePresentation();
+      // A queued repeat is only heard once its downbeat leaves the buffer.
+      for (const { loop } of this.presentation.pending) {
+        if (loop?.repeatBar === undefined) continue;
+        const passes = this.playedRepeats.get(loop.repeatBar);
+        if (passes) this.playedRepeats.set(loop.repeatBar, passes - 1);
+      }
+    }
     let position = this.presentation
       ? this.visualTick(now())
       : this.currentPosition();
@@ -1676,7 +1687,7 @@ export class TablatureTransport {
     position: number,
     countIn = false,
     continuePlayback = false,
-    repeatEnd?: number
+    repeat?: { startBar: number; end: number }
   ) => {
     const pressed = this.pressController;
     this.pressController = undefined;
@@ -1684,12 +1695,12 @@ export class TablatureTransport {
     this.cancel();
     // Restart the note queue, but let the previous pass finish on the
     // presentation clock before moving the cursor to the repeat sign.
-    if (output && repeatEnd !== undefined) {
+    if (output && repeat) {
       output.pending.push({
-        time: this.timeAt(repeatEnd),
-        performed: this.performanceTick(repeatEnd),
+        time: this.timeAt(repeat.end),
+        performed: this.performanceTick(repeat.end),
         rate: this.rate(),
-        loop: { start: position, end: repeatEnd }
+        loop: { start: position, end: repeat.end, repeatBar: repeat.startBar }
       });
       this.presentation = output;
     }
@@ -1939,7 +1950,15 @@ export class TablatureTransport {
       : bounds.end;
     if (!this.soundUntil(position, boundary)) return;
     if (repeat && position >= boundary) {
-      void this.begin(this.consumeRepeat(repeat.startBar), false, !!this.presentation, boundary);
+      void this.begin(
+        this.consumeRepeat(repeat.startBar),
+        false,
+        !!this.presentation,
+        {
+          startBar: repeat.startBar,
+          end: boundary
+        }
+      );
       return;
     }
     // At a loop boundary only the new downbeat may sound. A late old beat

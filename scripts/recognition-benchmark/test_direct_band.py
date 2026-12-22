@@ -13,6 +13,7 @@ from direct_band import (
     faint_cymbals,
     finger,
     percussion,
+    recover_layered_snares,
     render_band,
     refine_slow_strokes,
     reject_duplicate_hats,
@@ -34,6 +35,33 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_layered_snare_needs_both_head_and_wires_over_kick(self):
+        audio = np.zeros(16000*7, dtype="f")
+        hits = []
+        t = np.arange(960)/16000
+        decay = np.exp(-40*t)
+        head = np.sin(2*np.pi*225*t)*decay
+        wires = np.sin(2*np.pi*1200*t)*decay
+        kick = np.sin(2*np.pi*55*t)*decay
+        for j in range(24):
+            start = (j+1)*.25
+            i = round(start*16000)
+            hits.append(dict(start=start, lane=1 if j < 8 else 0, tick=j*240, ticks=120, velocity=90))
+            sound = head+wires if j < 8 else kick
+            if j == 14:
+                sound = sound+.35*(head+wires)
+            elif j == 17:
+                sound = sound+head
+            elif j == 20:
+                sound = sound+wires
+            audio[i:i+len(t)] = sound
+        for _ in range(2):
+            recover_layered_snares(hits, audio)
+            added = [n for n in hits if n["tick"] >= 8*240 and n["lane"] in (1, 2)]
+            self.assertEqual([n["tick"] for n in added], [14*240])
+            self.assertEqual(added[0]["ticks"], 120)
+            self.assertLess(added[0]["velocity"], 90)
+
     def test_matching_drum_tails_require_both_spectra_and_same_onset(self):
         power = np.zeros((400, 130), dtype="f")
         hits = []

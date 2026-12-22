@@ -688,6 +688,32 @@ test.each([0, 1])("a written repeat at bar %i wraps the cursor on the audible do
   expect(transport.getPlaybackPosition()).toBeCloseTo(start + 24);
 });
 
+test("pausing before a buffered written repeat preserves the unheard pass on resume", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120, 1, 4),
+    version: 3,
+    barCount: 2,
+    repeats: [{ startBar: 0, endBar: 0 }],
+    notes: [
+      { string: 0, fret: 1, tick: 0, duration: 12 },
+      { string: 0, fret: 2, tick: 24, duration: 12 }
+    ]
+  });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 85 });
+  await jest.advanceTimersByTimeAsync(525);
+  transport.pause();
+  expect(transport.getPosition()).toBeCloseTo(21.12);
+  schedule.mockClear();
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(61);
+  expect(schedule.mock.calls[0][2][0].key).toBe("440:41:string0");
+});
+
 test("native lookahead ends at a written repeat and starts a fresh session for its second pass", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   transport.replaceTab({

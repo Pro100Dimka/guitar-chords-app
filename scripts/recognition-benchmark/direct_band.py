@@ -768,6 +768,73 @@ def _unit_profiles(x):
     return x / np.maximum(1e-8, np.linalg.norm(x, axis=1, keepdims=True))
 
 
+def recover_layered_snares(hits, audio):
+    """Find a snare hidden by a kick or cymbal using this kit's head and wire noise."""
+    from itertools import groupby
+
+    if len(hits) < 20 or len(audio) < 1600:
+        return
+    groups = [list(row) for _, row in groupby(hits, key=lambda h: h["tick"])]
+    if len(groups) < 20:
+        return
+    lanes = np.zeros((len(groups), 10), dtype=bool)
+    for i, row in enumerate(groups):
+        for note in row:
+            lanes[i, note["lane"]] = True
+    kick = lanes[:, 0]
+    snare = lanes[:, 1] | lanes[:, 2]
+    tom = lanes[:, 7:].any(1)
+    refs = snare & ~kick & ~tom
+    if refs.sum() < 6:
+        return
+    times = np.array([min(n["start"] for n in row) for row in groups])
+    frames = np.rint(times*16000).astype(int)
+    window = np.hanning(640).astype("f")
+    # Remove the previous wash before comparing 150–550 Hz and
+    # 600–2475 Hz independently. Bound memory on long recordings.
+    signal = np.empty((len(groups), 100), dtype="f")
+    for start in range(0, len(groups), 128):
+        ix = frames[start:start+128, None]+np.arange(640)
+
+        def spectrum(offset):
+            data = audio[(ix+offset).clip(0, len(audio)-1)]
+            return abs(np.fft.rfft(data*window))[:, :100]
+
+        signal[start:start+len(ix)] = np.maximum(0, (spectrum(-80)+spectrum(240))*.5-spectrum(-720))
+
+    def compare(part):
+        profile = _unit_profiles(part)
+        center = _unit_profiles(np.median(profile[refs], axis=0, keepdims=True))[0]
+        power = np.linalg.norm(part, axis=1)
+        return profile @ center, power/max(1e-8, np.median(power[refs]))
+
+    body, head = compare(signal[:, 6:23])
+    wire, buzz = compare(signal[:, 24:100])
+    existing = np.r_[-np.inf, sorted(n["start"] for n in hits if n["lane"] in (1, 2)), np.inf]
+    pos = existing.searchsorted(times)
+    away = np.minimum(times-existing[pos-1], existing[pos]-times) > .065
+    candidates = (~snare & ~tom & away & (body > .85) & (wire > .72)
+                  & (head > .15) & (buzz > .12) & (kick | ((buzz > .2) & (body > .9))))
+    # Compare against strokes on the masking instrument. A kit's usual
+    # kick click or cymbal transient must not become another drum.
+    for other in (kick & ~snare, lanes[:, 3:7].any(1) & ~snare & ~kick):
+        if other.sum() >= 5:
+            candidates &= ~other | ((body > np.median(body[other])+.12)
+                                    & (head > 1.5*np.median(head[other])))
+    reference = np.median([n["velocity"] for i in np.flatnonzero(refs)
+                           for n in groups[i] if n["lane"] in (1, 2)])
+    last = -np.inf
+    for i in np.flatnonzero(candidates):
+        if times[i]-last <= .065:
+            continue
+        last = times[i]
+        velocity = int(np.clip(round(reference*np.sqrt(min(head[i], buzz[i]))), 1, 127))
+        hits.append(dict(tick=groups[i][0]["tick"], ticks=groups[i][0]["ticks"], start=float(last), lane=2 if velocity < 60 else 1,
+                         velocity=velocity))
+    if last > -np.inf:
+        hits.sort(key=lambda n: (n["tick"], n["lane"]))
+
+
 def resolve_soft_snares(hits, power):
     """Compare isolated hat-like attacks with exposed snares in this recording."""
     if len(hits) < 25 or len(power) < 20:
@@ -1456,6 +1523,7 @@ def arrange_band(
         reject_drum_overtones(hits, spatial[1])
         if len(spatial) > 2:
             reject_matching_drum_tails(hits, spatial[2])
+        recover_layered_snares(hits, audio)
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 
