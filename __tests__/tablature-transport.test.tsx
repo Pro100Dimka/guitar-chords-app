@@ -4149,6 +4149,26 @@ test.each([8, 16])("all %i six-string tracks play without missing or double atta
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
 });
 
+test.each([10, 11, 16, 21])("queues two full chords on %i tracks before a 200 ms JS stall", async count => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  let clock = 0;
+  jest.spyOn(timerClock(), "now").mockImplementation(() => clock);
+  const part = () => score(Array.from({ length: 12 }, (_, n) => ({
+    string: n % 6, tick: Math.floor(n / 6) * 6, duration: 3, fret: 0
+  })));
+  transport.replaceTab({ ...part(), tempo: 120, tracks: Array.from({ length: count - 1 }, part) });
+  await transport.play();
+  clock = 200;
+  await jest.advanceTimersByTimeAsync(30);
+  const events = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls.flatMap(call => call[2]);
+  const slots = Array.from({ length: count * 6 }, (_, i) => i < 6 ? i : i + 1);
+  expect(events.filter(e => e.atMs === 0).map(e => e.string)).toEqual(slots);
+  expect(events.filter(e => e.atMs === 125).map(e => e.string)).toEqual(slots);
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+});
+
 test("dense mix keeps one clock as the native cache rolls over", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   performanceAudio.multiTrackScoreSupported = true;

@@ -109,7 +109,10 @@ const openingLookahead = () =>
     ? scoreLookahead()
     : STARTUP_LOOKAHEAD_MS;
 const PRELOAD_LOOKAHEAD_MS = 1000;
-const MAX_QUEUED_NOTES = 128;
+const MAX_SCORE_KEYS = 128;
+// Repeated notes share samples. Both extended schedulers accept 256 notes
+// per batch, with two native events per note (attack and release).
+const MAX_QUEUED_NOTES = 256;
 let scoreSessionId = 0;
 const HISTORY_LIMIT = 50;
 const MAX_LATENESS_MS = 100;
@@ -719,8 +722,9 @@ export class TablatureTransport {
     const events: ScheduledScoreNote[] = [];
     const tied = new Set<TabNote>();
     const entries: { note: TabNote; end: number }[] = [];
+    const limit = performanceAudio.extendedScoreQueue ? MAX_QUEUED_NOTES : 128;
     const capacity =
-      MAX_QUEUED_NOTES - this.queued.size - (this.nextPass?.notes.size ?? 0);
+      limit - this.queued.size - (this.nextPass?.notes.size ?? 0);
     const append = (i: number, attack: number) => {
       const note = notes[i];
       const end = this.scoreGate(i, boundary);
@@ -1274,7 +1278,7 @@ export class TablatureTransport {
     const bounds = this.bounds();
     const desired = new Map<string, TabNote>();
     const chordKeys = performanceAudio.setScoreSampleCount
-      ? MAX_QUEUED_NOTES
+      ? MAX_SCORE_KEYS
       : SCORE_CACHE_KEYS;
     if (
       latestAttack === undefined &&
@@ -1442,7 +1446,7 @@ export class TablatureTransport {
   private reserveSamples(count: number) {
     const capacity = Math.max(
       SCORE_CACHE_KEYS,
-      Math.min(MAX_QUEUED_NOTES, count)
+      Math.min(MAX_SCORE_KEYS, count)
     );
     if (
       capacity === this.sampleCapacity ||

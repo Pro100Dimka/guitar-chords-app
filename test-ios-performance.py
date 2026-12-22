@@ -33,6 +33,10 @@ def main():
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "startDrumGroove", "updateDrumGroove", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
     production += "\n" + method(source, "activateInstrumentSession", "private")
+    production += "\n" + method(source, "emit", "private")
+    if "override func invalidate()" in source:
+        production += "\n" + next(line for line in source.splitlines() if "private var invalidated =" in line)
+        production += "\n    override " + method(source, "invalidate", "override").strip()
     production += "\n" + method(source, "startTake") + "\n" + method(source, "playTake")
     production += "\n" + method(source, "playDrumGroove", "private")
     production += "\n" + method(source, "attackGuitarString", "private")
@@ -250,7 +254,12 @@ final class StreamingTake {
     func start() throws {}
     func cancelStartup() {}
 }
-final class StringPlayer {
+class Emitter {
+    var emitterInvalidated = false
+    var observing = true
+    func invalidate() { observing = false; emitterInvalidated = true }
+}
+final class StringPlayer: Emitter {
     var recorder: StreamingTake?
     var processing = Set<String>()
     var lastTake: URL?
@@ -281,7 +290,6 @@ final class StringPlayer {
     var stringSessionActive = false
     var instrumentInterrupted = false
     var events: [String] = []
-    var observing = true
     var presentations: [[String: Double]] = []
     func sendEvent(withName name: String, body: [String: Double]) {
         precondition(name == "onScorePresentation" && observing)
@@ -304,7 +312,10 @@ final class StringPlayer {
         precondition(DispatchQueue.current === DispatchQueue.main)
         impacts.append(intensity)
     }
-    func emit(_ state: String) { events.append(state) }
+    func sendEvent(withName name: String, body: [String: String]) {
+        precondition(name == "onPerformanceAudio")
+        events.append(body["state"]!)
+    }
 ''' + bridge_queue + "\n" + eligibility + "\n" + production + "\n" + interruption + "\n" + foreground + r'''
 }
 
@@ -738,6 +749,33 @@ for step in [250.0, 300.0] {
     }
     precondition(player.presentations == [["session": 1, "delayMs": 62.5]])
 }
+// A bridge reload can happen without a JS stop, including without listeners.
+for listening in [false, true] {
+    let (player, first, second) = fresh()
+    player.observing = listening
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [
+        score("first", 0, 0, 300), score("second", 7, 100, 300)
+    ])
+    precondition(first.isPlaying && second.plays == 0)
+    player.invalidate()
+    player.control.advance(0.15)
+    print("Bridge reload: active", player.guitarStrings.count, "queued attacks fired", second.plays)
+    precondition(player.emitterInvalidated && !first.isPlaying && second.plays == 0 && player.guitarStrings.isEmpty)
+    UIApplication.shared.applicationState = .active
+    player.handleForeground()
+    player.scheduleScoreNotes(2, elapsedMs: 0, notes: [score("second", 7, 0, 300)])
+    player.playGuitarString("first", index: 0)
+    player.control.advance(0.15)
+    precondition(first.plays == 1 && second.plays == 0)
+}
+do {
+    let (player, _, _) = fresh()
+    player.playTake("song-1-1.m4a", resolver: { _ in }, rejecter: { _, _, _ in preconditionFailure() })
+    precondition(player.player?.isPlaying == true)
+    player.invalidate()
+    player.emit("saved", uri: "song-1-1.m4a")
+    precondition(player.player == nil && player.events.isEmpty, "Events during teardown: \(player.events)")
+}
 // A wide chord needs distinct samples until the score queue owns them.
 for count in [29, 36, 60] {
     let (player, _, _) = fresh()
@@ -865,6 +903,49 @@ for evict in [false, true] {
     precondition(!previous.isPlaying && current.isPlaying && held.isPlaying)
     player.control.advance(0.2)
     precondition(!current.isPlaying && !held.isPlaying)
+}
+// Refill a full transport window on either side of the release timer callback.
+for refillMs in [100, 62, 63] {
+    let (player, _, _) = fresh()
+    player.prepareFingering("shared", wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                            rejecter: { _, _, _ in preconditionFailure() })
+    func chord(_ at: Double) -> [[String: Any]] {
+        (0..<128).map { score("shared", $0 < 6 ? $0 : $0 + 1, at, at + 62.5) }
+    }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: chord(0) + chord(125))
+    for beat in 0..<3 {
+        if beat > 0 { player.control.advance(0.025) }
+        let voices = player.guitarStrings
+        precondition(voices.count == 128 && voices[6] == nil,
+                     "Refill at \(refillMs) ms, beat \(beat): \(voices.count) voices")
+        precondition(voices.values.allSatisfy { $0.isPlaying && $0.attackTimes.last == Double(beat) * 0.125 })
+        if beat == 0 && refillMs != 100 {
+            // JS has retired the first chord. Its native release is either
+            // 0.5 ms away (bridge jitter) or 0.5 ms overdue (late timer).
+            let delay = Double(refillMs) / 1000
+            player.control.stall(delay)
+            player.scheduleScoreNotes(1, elapsedMs: 63, notes: chord(250))
+            if refillMs == 62 { precondition(player.guitarStrings.count == 128) }
+            player.control.advance(0.1 - delay)
+        } else {
+            player.control.advance(0.1)
+        }
+        precondition(player.guitarStrings.isEmpty)
+        if beat == 0 && refillMs == 100 { player.scheduleScoreNotes(1, elapsedMs: 100, notes: chord(250)) }
+    }
+}
+// A blocked control queue can still contain both events for every expired
+// note. The new window must fit without replaying the missed attacks.
+do {
+    let (player, first, _) = fresh()
+    let expired = (0..<256).map { score("first", 0, Double($0), Double($0 + 1)) }
+    let next = (0..<256).map { score("first", 0, 300 + Double($0), 301 + Double($0)) }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: Array(expired.dropFirst()) + [score("first", 0, 256, 257)])
+    player.control.stall(0.26)
+    player.scheduleScoreNotes(1, elapsedMs: 260, notes: next)
+    precondition(first.plays == 0)
+    player.control.advance(0.35)
+    precondition(first.plays == 256 && player.guitarStrings.isEmpty)
 }
 // A large unison arrangement shares six sample keys but needs independent
 // players and releases for every track, even after native cache eviction.

@@ -167,7 +167,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var observing = false
     private var instrumentInterrupted = false
     private var applicationActive = false
-    private var canPlayInstrument: Bool { !instrumentInterrupted && applicationActive }
+    private var invalidated = false
+    private var canPlayInstrument: Bool { !invalidated && !instrumentInterrupted && applicationActive }
     private var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("performances", isDirectory: true)
     }
@@ -236,7 +237,16 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     override func supportedEvents() -> [String]! { ["onPerformanceAudio", "onScorePresentation"] }
     override func startObserving() { observing = true }
     override func stopObserving() { observing = false }
+    override func invalidate() {
+        invalidated = true
+        observing = false
+        instrumentInterrupted = true
+        finishTake()
+        stopPlayback()
+        super.invalidate()
+    }
     private func emit(_ state: String, uri: String? = nil) {
+        guard !invalidated else { return }
         if state == "playbackInterrupted" && !observing { return }
         sendEvent(withName: "onPerformanceAudio", body: ["state": state, "uri": uri ?? ""])
     }
@@ -862,8 +872,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         stopGuitarString(string)
     }
     @objc func scheduleScoreNotes(_ session: Double, elapsedMs: Double, notes: [[String: Any]]) {
+        let batchLimit = 256
+        // Like Android, allow two transport windows to overlap. JS can retire
+        // notes before the native timer drains their attacks and releases.
+        let eventLimit = 2 * batchLimit * 2
         guard (1...9e15).contains(session), session.rounded() == session, session >= scoreSession,
-              (0...9e10).contains(elapsedMs), notes.count <= 256 else { return }
+              (0...9e10).contains(elapsedMs), notes.count <= batchLimit else { return }
         guard canPlayInstrument, recorder == nil, player == nil else {
             cancelScoreNotes(session, keepAtMs: [])
             return
@@ -880,7 +894,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         guard let anchor = scoreAnchor else { return }
         let positionMs = anchor.elapsedMs + Double(received.uptimeNanoseconds - anchor.time.uptimeNanoseconds) / 1_000_000
         for note in notes {
-            guard scoreEvents.count <= 510, let key = note["key"] as? String, key.utf8.count <= 256,
+            guard scoreEvents.count + 2 <= eventLimit, let key = note["key"] as? String, key.utf8.count <= 256,
                   let index = note["string"] as? Int, index >= 0, index != 6,
                   let at = note["atMs"] as? Double, let end = note["endMs"] as? Double,
                   at.isFinite, at >= 0, end.isFinite, end > at, end - at <= 60000,
