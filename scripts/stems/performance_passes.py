@@ -95,7 +95,7 @@ def unique_hats(hits, grid, top):
     )
 
 
-def finger(events):
+def finger(events, *, tuning=TUNING):
     first = 0
     for i, n in enumerate(events, 1):
         if i < len(events) and events[i]["tick"] - n["tick"] - n["ticks"] < 2 * PPQ:
@@ -104,20 +104,20 @@ def finger(events):
         first = i
         shift = (
             12
-            if min(x["midi"] for x in phrase) < 40
-            and max(x["midi"] for x in phrase) <= 76
+            if min(x["midi"] for x in phrase) < tuning[0]
+            and max(x["midi"] for x in phrase) <= tuning[-1] + 12
             else 0
         )
         costs = {(0, 0): 0}
         history = []
         for x in phrase:
             p = x["midi"] + shift
-            if p < 40:
+            if p < tuning[0]:
                 p += 12
             x["midi"] = p
             nxt = {}
             links = {}
-            for j, base in enumerate(TUNING):
+            for j, base in enumerate(tuning):
                 f = p - base
                 if not 0 <= f <= 24:
                     continue

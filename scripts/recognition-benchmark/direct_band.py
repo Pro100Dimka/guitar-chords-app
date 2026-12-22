@@ -12,6 +12,12 @@ from scipy.signal import resample_poly
 from score_xml import attributes, write_drums, write_vocals
 
 
+def vocal_tuning(events):
+    """Keep the sung register by lowering only the virtual guitar's sixth string."""
+    low = min((e["midi"] for e in events), default=TUNING[0])
+    return (min(low, TUNING[0]), *TUNING[1:])
+
+
 def transcribe_bass(raw):
     from bass_score import detect as bass_notes
     return bass_notes(resample_poly(raw, 160, 441))
@@ -1483,7 +1489,7 @@ def arrange_band(
         origin = min(origin, attacks[0][0])
     origin, (grid, events) = align(analysis, ctx, duration, origin)
     events = separate_singing(events, played_lead, vocal_support)
-    finger(events)
+    finger(events, tuning=vocal_tuning(events))
     if bands is None:
         return origin, (grid, events, [])
     hits = score_hits(attacks, grid, high, bands, audio) if attacks else []
@@ -1799,7 +1805,7 @@ def append_band(root, grid, events, hits, *, gp6, bass=None):
     listing[-1].find("part-name").text = "Vocal Guitar" if gp6 else "Гитара — вокал"
     first = root[-1][0]
     first.remove(first.find("attributes"))
-    attributes(first, {"tuning": TUNING, "capo": 0}, grid)
+    attributes(first, {"tuning": vocal_tuning(events), "capo": 0}, grid)
     first.insert(0, first[-1])
     del first[-1]
     if hits:

@@ -416,6 +416,7 @@ def build_score(
     origin=None,
     chord_names=None,
     band=None,
+    quantized=False,
 ):
     axis, bars = timeline(ctx, duration, origin)
     axis, tempos = playback_grid(axis, ctx.count)
@@ -423,10 +424,10 @@ def build_score(
     tag(root, "movement-title", title)
     listing = tag(root, "part-list")
     fifths = ((ctx.key % 12 + (3 if ctx.key >= 12 else 0)) * 7 + 5) % 12 - 5
-    plans = [attack_plan(axis, notes) for _, notes in written]
+    plans = [] if quantized else [attack_plan(axis, notes) for _, notes in written]
     if len(plans) == 2:
         align_attacks(axis, *plans)
-    if band is not None:
+    if band is not None and not quantized:
         from direct_band import sync_notation
 
         sync_notation(axis, plans, band[1], band[2])
@@ -440,7 +441,7 @@ def build_score(
         )
         guitar_sound(p, ident + "-I1", i)
         part = tag(root, "part", id=ident)
-        events, steps = quantize(axis, notes, plans[i - 1])
+        events, steps = (notes, {}) if quantized else quantize(axis, notes, plans[i - 1])
         tempo = None
         for j, bar in enumerate(bars):
             measure = tag(part, "measure", number=str(j + 1))
@@ -479,6 +480,8 @@ def build_score(
             )
             if total != bar["ticks"]:
                 raise ValueError("Incomplete measure")
+    if quantized:
+        return root
     if chord_names is not None:
         # Already separated by technique. Reassigning isolated attacks here
         # would merge the picked voice back into the chord shapes.

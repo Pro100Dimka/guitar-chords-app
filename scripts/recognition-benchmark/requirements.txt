@@ -8,3 +8,5 @@ librosa>=0.10
 nnAudio==0.3.2
 wquantiles==0.6
 torchaudio
+PyYAML
+tqdm

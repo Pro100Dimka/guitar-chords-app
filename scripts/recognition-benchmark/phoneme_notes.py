@@ -3,7 +3,35 @@ from dataclasses import dataclass
 import hashlib
 
 import numpy as np
-from vocal_score import RATE, rhythmic_bounds
+from vocal_score import PPQ, RATE, rhythmic_bounds
+
+
+def _singing_bounds(bounds, seconds, ticks):
+    """Keep distinct note and rest edges at least one MusicXML 64th apart."""
+    pairs = rhythmic_bounds(bounds, seconds, ticks)
+    if not bounds:
+        return pairs
+    times, first, inverse = np.unique(np.ravel(bounds), return_index=True, return_inverse=True)
+    edges = pairs.ravel()[first]
+    collapsed = np.diff(edges) <= 0
+    if not collapsed.any():
+        return pairs
+
+    from scipy.optimize import isotonic_regression
+
+    # Use measured timing to break ties, keeping other snapped edges as targets.
+    step = PPQ // 16
+    affected = np.r_[collapsed, False] | np.r_[False, collapsed]
+    targets = np.where(affected, np.interp(times, seconds, ticks), edges) / step
+    # Subtracting the required spacing turns strict order into nondecreasing
+    # order. Fit whole runs together so moving one edge cannot erase its neighbour.
+    offsets = np.arange(len(times))
+    room = ticks[-1] // step - offsets[-1]
+    if room < 0:
+        raise ValueError("Vocal boundaries exceed the available 64th-note grid")
+    fitted = isotonic_regression(targets - offsets).x
+    slots = np.rint(np.clip(fitted, 0, room)).astype(int) + offsets
+    return (slots[inverse] * step).reshape(-1, 2)
 
 
 @dataclass
@@ -15,11 +43,10 @@ class Singing:
         times = [t for bar in grid["bars"] for t in bar["beats"][:-1]]
         times.append(grid["bars"][-1]["beats"][-1])
         ticks = np.arange(len(times))*grid["pulseTicks"]
-        pairs = rhythmic_bounds([(a, b) for a, b, _ in self.notes], times, ticks)
+        notes = [(a, b, key) for a, b, key in self.notes if b > a]
+        pairs = _singing_bounds([(a, b) for a, b, _ in notes], times, ticks)
         events = []
-        for (a, b, key), (start, end) in zip(self.notes, pairs, strict=True):
-            if end <= start or b <= a:
-                continue
+        for (a, b, key), (start, end) in zip(notes, pairs, strict=True):
             # Only transpose when the melody exceeds the guitar's fretboard.
             while key > 88:
                 key -= 12

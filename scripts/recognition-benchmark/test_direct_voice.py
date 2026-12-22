@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from direct_band import append_band, finger
+from direct_band import append_band, finger, vocal_tuning
 from direct_voice import Singing, align, analyse, finish_analysis
 from vocal_score import LOW, melodic_phrases
 
@@ -15,20 +15,77 @@ class VocalPart(unittest.TestCase):
     def test_direct_uses_only_upstream_notes_including_repeated_syllables(self):
         audio = np.zeros(44100*4, dtype="f")
         singing = Singing(np.zeros(16000*4), [(0., .5, 60), (.5, .9, 60), (1.5, 2.5, 62)])
-        with (patch.dict("os.environ", FREETUNE_PHONEME_AST="1"),
+        mix = np.full((len(audio), 2), .25, dtype="f")
+        with (patch.dict("os.environ", FREETUNE_DIRECT_VOICE="ctc-ce"),
+              patch("separate.decode", return_value=mix) as decode,
               patch("direct_voice.transcribe", return_value=singing) as transcribe,
               patch("direct_voice.analyse_voice", side_effect=AssertionError),
               patch("direct_voice.quantize", side_effect=AssertionError)):
-            result = finish_analysis(analyse(audio))
-            transcribe.assert_called_once_with(audio)
+            result = finish_analysis(analyse(audio, "source.mp3"))
+            decode.assert_called_once_with("source.mp3")
+            transcribe.assert_called_once()
+            self.assertIs(transcribe.call_args.args[0], audio)
+            np.testing.assert_array_equal(transcribe.call_args.args[1], mix[:, 0])
             origin, (_, events) = align(result, self.ctx, 4, 1.)
         self.assertEqual(origin, 0.)
         self.assertEqual([(e["start"], e["end"], e["midi"]) for e in events], singing.notes)
         self.assertLess(events[1]["tick"]+events[1]["ticks"], events[2]["tick"])
 
-    def test_silent_phoneme_output(self):
+    def test_silent_singing_output(self):
         _, (_, events) = align(Singing(np.zeros(64000), []), self.ctx, 4, .5)
         self.assertEqual(events, [])
+
+    def test_vocal_guitar_preserves_low_phrase_and_high_notes(self):
+        for low, step in ((36, "C"), (38, "D"), (40, "E")):
+            with self.subTest(low=low):
+                notes = [(0., .5, low), (.5, 1., 57), (3., 3.5, 83)]
+                _, (grid, events) = align(Singing(None, notes), self.ctx, 4, 0.)
+                finger(events, tuning=vocal_tuning(events))
+                self.assertEqual([e["midi"] for e in events], [low, 57, 83])
+                self.assertEqual((events[0]["string"], events[0]["fret"]), (6, 0))
+                root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
+                append_band(root, grid, events, [], gp6=True)
+                self.assertEqual(root.findtext('.//staff-tuning[@line="1"]/tuning-step'), step)
+                self.assertEqual(root.findtext(".//note/pitch/step"), step)
+
+    def test_ctc_requires_aligned_mix_and_never_retries_with_old_engine(self):
+        from ctc_notes import transcribe
+
+        voice = np.zeros(44100, dtype="f")
+        with patch.dict("os.environ", FREETUNE_DIRECT_VOICE="ctc-ce"):
+            with self.assertRaisesRegex(ValueError, "source song"):
+                analyse(voice)
+            with self.assertRaisesRegex(ValueError, "aligned"):
+                transcribe(voice, voice[:-1])
+            self.assertEqual(transcribe(voice, np.ones_like(voice)).notes, [])
+            with (patch("separate.decode", return_value=np.zeros((len(voice), 2))),
+                  patch("direct_voice.transcribe", side_effect=FileNotFoundError),
+                  self.assertRaises(FileNotFoundError)):
+                analyse(voice, "source.mp3")
+
+    def test_short_repeats_and_rest_survive_rounding_and_xml(self):
+        for bpm in (50, 80, 120, 180):
+            with self.subTest(bpm=bpm):
+                beat = 60 / bpm
+                grid = dict(pulseTicks=480, meter=[4, 4], bars=[
+                    dict(tick=0, ticks=1920, pickup=False, beats=np.arange(5)*beat)
+                ])
+                notes = [(0, .02, 60), (beat-.02, beat, 61), (beat, beat+.02, 61),
+                         (beat+.04, beat+.06, 62), (4*beat-.02, 4*beat, 63)]
+                events = Singing(np.zeros(0), notes).events(grid)
+                self.assertEqual([e["midi"] for e in events], [60, 61, 61, 62, 63])
+                self.assertTrue(all(e["ticks"] >= 30 for e in events))
+                self.assertEqual(events[0]["tick"], 0)
+                self.assertEqual(events[-1]["tick"]+events[-1]["ticks"], 1920)
+                gaps = [b["tick"]-a["tick"]-a["ticks"] for a, b in zip(events, events[1:])]
+                self.assertEqual(gaps[1], 0)
+                self.assertGreaterEqual(gaps[2], 30)
+                finger(events)
+                root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
+                append_band(root, grid, events, [], gp6=True)
+                self.assertEqual(sum(int(d.text) for d in root.findall(".//note/duration")), 1920)
+                attacks = [n for n in root.findall(".//note[pitch]") if n.find('tie[@type="stop"]') is None]
+                self.assertEqual(len(attacks), len(notes))
 
     def test_retry_only_when_syllable_model_failed(self):
         audio = np.zeros(16000)

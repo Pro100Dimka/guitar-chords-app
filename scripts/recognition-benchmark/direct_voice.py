@@ -2,16 +2,21 @@
 
 import os
 import numpy as np
-from phoneme_notes import Singing, transcribe
+from phoneme_notes import Singing
+from ctc_notes import transcribe
 from metrical_score import playback_grid, timeline
 from pulse import PPQ
 from scipy.signal import resample_poly
 from vocal_score import HOP, RATE, analyse_voice, boundaries, quantize, refine
 
 
-def analyse(voice):
-    if os.getenv("FREETUNE_PHONEME_AST") == "1":
-        return transcribe(voice)
+def analyse(voice, song=None):
+    if os.getenv("FREETUNE_DIRECT_VOICE") == "ctc-ce":
+        if song is None:
+            raise ValueError("CTC-CE requires the source song")
+        from separate import decode
+
+        return transcribe(voice, decode(song).mean(axis=1))
     return analyse_voice(resample_poly(voice, 160, 441), hybrid=True)
 
 

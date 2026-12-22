@@ -5,5 +5,5 @@ FreeTune Direct passes mono PCM to `phoneme_notes.transcribe` instead of
 round-tripping through WAV and MIDI. It uses the original TranscriptionModel,
 feature extraction and FramewiseDecoder with the published checkpoint
 at `.local-models/phoneme.pt`. The checkpoint is verified before loading.
-Install torchaudio matching the installed PyTorch build. The desktop launcher
-sets `FREETUNE_PHONEME_AST=1`. The legacy decoder remains available to other callers.
+Install torchaudio matching the installed PyTorch build for comparisons.
+The desktop launcher now uses CTC-CE instead.

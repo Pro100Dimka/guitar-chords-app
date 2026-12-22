@@ -39,7 +39,7 @@ def independent_parts(roles, sources):
     return np.count_nonzero(both) > max(30, .01 * np.count_nonzero(active))
 
 
-def split_roles(stereo, size, predict, *, on_ready=None):
+def split_roles(stereo, size, predict, *, on_ready=None, native_rate=False):
     """Sound Razor guitar_split.py overlap/add, batched in memory for CUDA.
 
     https://github.com/pedromtcosta/sound-razor/blob/master/sound_razor/guitar_split.py
@@ -64,6 +64,8 @@ def split_roles(stereo, size, predict, *, on_ready=None):
     if not np.isfinite(solo).all():
         raise ValueError("Invalid separated guitar")
     pair = np.column_stack(((stereo - solo).mean(1), solo.mean(1)))
+    if native_rate:
+        return pair
     wave = resample_poly(pair, 160, 441, axis=0)
     if on_ready is not None:
         on_ready(wave, len(wave))

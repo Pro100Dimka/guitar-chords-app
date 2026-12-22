@@ -27,15 +27,14 @@ class ExportTest(unittest.TestCase):
         self.assertNotIn("private upload", line)
         self.assertNotIn(str(Path(__file__).parent), line)
 
-    def test_modal_uses_desktop_analysis_options_without_mp3_rendering(self):
-        import re
+    def test_modal_keeps_callback_analysis_options_without_mp3_rendering(self):
         from unittest.mock import patch
         import runner
 
-        launcher = Path(__file__).resolve().parents[2] / "FreeTune-Direct-Vocals.cmd"
-        command, = (line for line in launcher.read_text(encoding="utf-8").splitlines()
-                    if "direct_cli.py" in line)
-        expected = set(re.findall(r"--[a-z-]+", command)) - {"--audio"}
+        # Desktop now writes Guitab MusicXML directly. Modal still needs
+        # the original analysis objects for save_direct.
+        expected = {"--check-lead", "--lead-mask", "--vocals",
+                    "--joint-guitars", "--joint-double-stops", "--verify-solo"}
         with (patch("runner.subprocess.run"), patch("runner.Path.stat") as stat,
               patch("runner.separate.ACCELERATE", False), patch("runner.separate.FAST_CPU", False),
               patch("direct_cli.main") as main):
