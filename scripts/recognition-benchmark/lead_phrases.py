@@ -465,7 +465,62 @@ def project_pairs(rows, route, pairs, attack_times, extra):
     return assigned
 
 
-def _octave_continuity(result, peaks, roots, grips, strengths, upper, spectrum, pulse):
+def reunite_grips(parts, pulse, protected=()):
+    """Return octave doublings to a repeated playable grip, retaining every pitch."""
+    from itertools import groupby
+
+    from playing_position import placements
+
+    if not all(parts) or pulse <= 0:
+        return parts
+    rhythm, solo = parts
+    tuning = (min(40, min(n[2] for n in rhythm)), 45, 50, 55, 59, 64)
+    guard = {(t, p) for t, _, p, _ in protected}
+    rows = [(t, {n[2] for n in g}) for t, g in groupby(sorted(rhythm), key=lambda n: n[0])]
+    times = np.array([t for t, _ in rows])
+    runs = []
+    run = []
+    for t, group in groupby(sorted(solo), key=lambda n: n[0]):
+        notes = list(group)
+        i = int(np.argmin(abs(times-t)))
+        start, chord = rows[i]
+        line = {n[2] for n in notes}
+        keys = tuple(sorted(chord | line))
+        if (abs(start-t) > .035 or len(keys) < 3 or chord & line
+                or any((t, p) in guard for p in line)
+                or any(p-12 not in chord and p+12 not in chord for p in line)
+                or any(end-t > 1.5*pulse for _, end, _, _ in notes)):
+            run = []
+            continue
+        positions = {min((f for _, f in grip if f), default=0)
+                     for grip in placements(keys, tuning, 0)}
+        if not positions:
+            run = []
+            continue
+        if (not run or i != run[-1][0]+1 or t-run[-1][1] > pulse
+                or not positions.intersection(run[-1][4])):
+            run = []
+            runs.append(run)
+        run.append((i, t, notes, keys, positions))
+    moved = {}
+    for run in runs:
+        if len(run) < 3:
+            continue
+        # An octave passing through changing harmonies can be a real melody.
+        # Only reunite a line inside a common, playable hand shape.
+        union = tuple(sorted({p for _, _, _, keys, _ in run for p in keys}))
+        if not placements(union, tuning, 0):
+            continue
+        for i, t, notes, _, _ in run:
+            for _, end, p, velocity in notes:
+                moved[t, p] = (rows[i][0], end, p, velocity)
+    if not moved:
+        return parts
+    return sorted([*rhythm, *moved.values()]), [n for n in solo if (n[0], n[2]) not in moved]
+
+
+def _octave_continuity(result, peaks, roots, grips, strengths, upper, spectrum, pulse,
+                       partials=None):
     """Check octave runs across chord changes without copying a rhythm pattern."""
     from playing_position import placements
 
@@ -496,9 +551,12 @@ def _octave_continuity(result, peaks, roots, grips, strengths, upper, spectrum, 
             shared = (j-r) % 12 in (0, 7)
             # For an ambiguous chord tone, require the same independent
             # line on both sides and an audible upper attack outside the grip.
-            if shared and not local[0] < k < local[-1]:
+            excess = partials is not None and partials[i, j] > 0
+            between = local[0] < k < local[-1]
+            if shared and not between and not excess:
                 continue
-            if current and current[0][0] != p:
+            if current and current[0][0] != p and not (
+                    excess and strengths[i, j] > strengths[i, current[0][0]-36]):
                 continue
             band = p+12-24
             level = spectrum[i, band]
@@ -508,11 +566,12 @@ def _octave_continuity(result, peaks, roots, grips, strengths, upper, spectrum, 
             # A harmonic peak alone also occurs for a single plucked string.
             # Demand independent onset support at the upper pitch.
             attack = upper[i, j+12]
-            if attack <= 0 or attack < .5 * np.median(upper[peaks.searchsorted(local), j+12]):
+            if not excess and attack < .5 * np.median(upper[peaks.searchsorted(local), j+12]):
                 continue
-            if shared and attack < .1:
+            if shared and not excess and attack < .1:
                 continue
-            score = strengths[i, j] * attack * level / (spectrum[i].max() + 1e-8)
+            support = max(attack, partials[i, j] if excess else 0.)
+            score = strengths[i, j] * support * level / (spectrum[i].max() + 1e-8)
             if score > options.get(k, (0,))[0]:
                 options[k] = (score, (p, p+12), r+36, strengths[i])
     result.update({k: entry[1:] for k, entry in options.items()})
@@ -570,11 +629,13 @@ def parallel_voice(obs, pulse):
         voice = (p, p+12) if reinforced else (p,)
         if placements(voice, tuning, 0):
             result[int(peaks[i])] = (voice, int(keys[r]), strengths[i])
-    # Pool a shorter post-attack interval for delayed upper strings.
+    # Shift the window for delayed upper strings. A new attack on multiple
+    # reinforced even partials can survive a weak neural octave activation.
     if any(len(v[0]) == 2 for v in result.values()):
         later = _pitch_spectrum(obs["stereo"], peaks*160 + 1440)
+        partials = octave_evidence(obs["stereo"], times, keys[:-12])
         _octave_continuity(result, peaks, roots, grips, strengths, upper,
-                           np.maximum(spectrum, later), pulse)
+                           np.maximum(spectrum, later), pulse, partials)
     return result
 
 
@@ -599,7 +660,8 @@ def recover_parallel_voice(hands, extra, obs, pulse):
                     or max(old_voice) not in conflict or not 36 <= max(old_voice) <= 88
                     or strengths[max(old_voice)-36] >= .18):
                 continue
-        backing = sorted({n[1] for n in group[0] if n[1] not in voice} | set(grip))
+        # A pitch shared by both shapes needs only one attack in the score.
+        backing = sorted(({n[1] for n in group[0]} | set(grip)) - set(voice))
         tuning = (min(40, backing[0]), 45, 50, 55, 59, 64)
         if not placements(tuple(backing), tuning, 0):
             continue

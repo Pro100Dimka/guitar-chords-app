@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 from lead_phrases import (
+    _octave_continuity,
     _segment_path,
     collect_strums,
     follow,
@@ -16,6 +17,7 @@ from lead_phrases import (
     project_pairs,
     recover_parallel_voice,
     recover_solo_attacks,
+    reunite_grips,
     ridges,
     verify_solo,
 )
@@ -30,6 +32,38 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_reunite_playable_doubling_keeps_notes_and_independent_lead(self):
+        times = [.1, .3, .5, .7]
+        rhythm = [(t, t+.15, p, .6) for t in times for p in (43, 50, 55)]
+        solo = [(t+.01, t+.15, 62, .5) for t in times]
+        independent = (.9, 1.2, 64, .65)
+        merged, remaining = reunite_grips((rhythm, [*solo, independent]), .5)
+        self.assertEqual(remaining, [independent])
+        self.assertEqual([n[0] for n in merged if n[2] == 62], times)
+        self.assertEqual(len(merged), len(rhythm)+len(solo))
+        self.assertEqual(reunite_grips((rhythm, solo), .5, [solo[1]])[1], solo)
+        displaced = [(t+.08, end, p, v) for t, end, p, v in solo]
+        self.assertEqual(reunite_grips((rhythm, displaced), .5)[1], displaced)
+
+    def test_shared_chord_pitch_requires_upper_attack(self):
+        peaks = np.arange(10, 110, 20)
+        roots = np.array([9, 9, 12, 9, 9])
+        strengths = np.ones((5, 53))
+        upper = np.ones((5, 53))
+        spectrum = np.zeros((5, 87))
+        spectrum[:, 67-24] = 1
+        anchors = {int(k): ((55, 67), 45, strengths[i])
+                   for i, k in enumerate(peaks) if i != 2}
+        def check():
+            _octave_continuity(anchors, peaks, roots, np.ones((5, 41)),
+                               strengths, upper, spectrum, .5)
+        upper[2, 67-36] = 0
+        check()
+        self.assertNotIn(50, anchors)
+        upper[2, 67-36] = 1
+        check()
+        self.assertEqual(anchors[50][0], (55, 67))
+
     def test_inner_voice_requires_measured_attacks_and_independent_motion(self):
         obs = {"stereo": np.zeros((32000, 2)), "onset": np.zeros((200, 88)),
                "frame": np.zeros((200, 88))}

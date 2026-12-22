@@ -17,6 +17,7 @@ from direct_band import (
     refine_slow_strokes,
     reject_duplicate_hats,
     reject_drum_overtones,
+    reject_matching_drum_tails,
     reject_snare_bleed,
     resolve_ride_contacts,
     resolve_soft_snares,
@@ -33,6 +34,29 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_matching_drum_tails_require_both_spectra_and_same_onset(self):
+        power = np.zeros((400, 130), dtype="f")
+        hits = []
+        for tick in range(11):
+            frame = 10+tick*32
+            hits.append(dict(start=frame/100, tick=tick, lane=1))
+            power[frame:frame+10, 20] = 50
+            power[frame:frame+10, 80] = 1
+            if tick < 6:
+                continue
+            hits.append(dict(start=frame/100+(.04 if tick == 8 else 0),
+                             tick=tick, lane=6 if tick == 9 else 3))
+            if tick == 7:
+                # Distinct treble tail despite a similar snare transient.
+                power[frame:frame+10, 80] = 0
+                power[frame:frame+10, 95] = 1
+            if tick == 10:
+                power[frame:frame+10, 80] = 4
+        reject_matching_drum_tails(hits, power)
+        self.assertEqual([h["tick"] for h in hits if h["lane"] == 3], [7, 8, 10])
+        self.assertEqual(sum(h["lane"] == 6 for h in hits), 1)
+        self.assertEqual(sum(h["lane"] == 1 for h in hits), 11)
+
     def test_drum_overtones_require_a_matching_drum_and_no_regular_hat_run(self):
         for lane, offset, keep in [(1, 0, True), (1, .1, False), (8, .1, False),
                                    (0, .1, True), (2, .1, False)]:

@@ -207,7 +207,11 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         lock.notifyAll()
     }
 
-    fun sounding() = synchronized(lock) { voices.isNotEmpty() || events.isNotEmpty() || click != null }
+    fun sounding() = synchronized(lock) {
+        // A rest may span two score batches. Flushing here would add another
+        // device startup delay to the next attack. The transport cancels at end.
+        voices.isNotEmpty() || events.isNotEmpty() || click != null || (anchored && session > canceledThrough)
+    }
 
     fun clear() = synchronized(lock) {
         voices.forEach { it.finished = true }

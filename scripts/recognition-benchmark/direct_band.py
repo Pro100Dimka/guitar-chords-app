@@ -1197,6 +1197,45 @@ def review_phrase_cymbals(hits, energy, grid):
         durations(hits, unit, end)
 
 
+def reject_matching_drum_tails(hits, power):
+    """Check an overlapping hat against isolated hits of the same drum."""
+    if power is None or len(power) < 20:
+        return
+    groups = {}
+    for note in hits:
+        groups.setdefault(note["tick"], []).append(note)
+    discard = set()
+    for lane in (1, 2, 7, 8, 9):
+        refs = [row[0] for row in groups.values() if len(row) == 1 and row[0]["lane"] == lane]
+        if len(refs) < 6:
+            continue
+        hats = [hat for row in groups.values() if len(row) > 1 for hat in row
+                if hat["lane"] == 3 and any(d["lane"] == lane and
+                    abs(d["start"]-hat["start"]) <= .025 for d in row)]
+        if not hats:
+            continue
+        # Bound the reference bank for long songs. A weak hat may resemble
+        # the drum at contact, but should leave distinct high-frequency decay.
+        refs = refs[::(len(refs)+255)//256]
+        times = np.array([n["start"] for n in refs+hats])
+        windows = _contact_spectra(times, power, [(-1, 3), (3, 7), (7, 12), (12, 18)])
+        treble = np.hstack([w[:, 60:] for w in windows])
+        level = np.linalg.norm(treble, axis=1)
+        count = len(refs)
+        limit = 1.05*np.median(level[:count])
+        if limit <= 1e-8:
+            continue
+        full = _unit_profiles(np.hstack(windows))
+        high = _unit_profiles(treble)
+        for start in range(count, len(times), 128):
+            stop = start+128
+            match = np.minimum(full[start:stop] @ full[:count].T, high[start:stop] @ high[:count].T)
+            duplicate = ((match > .85).sum(1) >= 3) & (level[start:stop] < limit)
+            discard.update(id(hats[start-count+k]) for k in np.flatnonzero(duplicate))
+    if discard:
+        hits[:] = [h for h in hits if id(h) not in discard]
+
+
 def reject_drum_overtones(hits, energy):
     """Reject weak hat labels explained by a simultaneous snare or tom."""
     if energy is None or len(energy) < 10:
@@ -1415,6 +1454,8 @@ def arrange_band(
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
         review_phrase_cymbals(hits, spatial[1], grid)
         reject_drum_overtones(hits, spatial[1])
+        if len(spatial) > 2:
+            reject_matching_drum_tails(hits, spatial[2])
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 

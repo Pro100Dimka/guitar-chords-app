@@ -839,6 +839,38 @@ private fun checkGuitarMixer() {
         mix.cancel(1.0)
         check(mix.pendingPresentation == 0.0)
     }
+    // A rest can outlast the transport's lookahead. Keep the frame clock
+    // running between batches, then park when the transport cancels.
+    run {
+        val player = com.freetune.GuitarMixer(48000, 240)
+        val pcm = wave(frames = 3)
+        player.prepare(pcm)
+        val output = android.media.AudioTrack.instances.last()
+        val timeout = java.util.concurrent.TimeUnit.SECONDS
+        fun queue(at: Double, elapsed: Double) = player.scheduleScoreNotes(
+            1.0, elapsed, listOf(com.freetune.GuitarScoreNote(0, at, at + 250, pcm))
+        )
+        try {
+            queue(0.0, 0.0)
+            output.permits.release(100)
+            repeat(101) { block ->
+                val chunk = output.chunks.poll(2, timeout) ?: error("Output parked during a score rest at block $block")
+                check(chunk.any { it != 0.toShort() } == (block == 0))
+            }
+            queue(4500.0, 500.0)
+            output.permits.release(800)
+            for (block in 101..900) {
+                val chunk = output.chunks.poll(2, timeout) ?: error("Missing score block $block")
+                check(chunk.any { it != 0.toShort() } == (block == 900)) { "Attack shifted at block $block" }
+            }
+            player.cancelScoreNotes(1.0)
+            output.permits.release(20)
+            check(output.parks.tryAcquire(2, timeout)) { "Output streamed silence after cancellation" }
+        } finally {
+            player.close()
+            check(output.released.await(2, timeout))
+        }
+    }
     // A stalled output must report the new presentation time before the
     // transport cancels the remaining notes at the old end of the score.
     run {
