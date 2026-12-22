@@ -104,7 +104,8 @@ def tom_strokes(audio, bands, clock):
     for at, _, _ in attacks:
         i = round(at*100)
         occupied[max(0, i-5):i+6] = True
-    masked = _masked_toms(audio, keys, profiles, round(lower*4096/RATE))
+    spectra = _tom_spectra(audio)
+    masked = _masked_toms(spectra, keys, profiles, round(lower*4096/RATE))
     for strength, i, k in sorted(masked, reverse=True):
         if occupied[i]:
             continue
@@ -128,7 +129,15 @@ def tom_strokes(audio, bands, clock):
             attacks.append((at, lane, strength))
             occupied[max(0, i-5):i+6] = True
     # peaks() yields strongest first. Alignment groups chronological attacks.
-    return align(sorted(attacks), clock)
+    hits = align(sorted(attacks), clock)
+    extra = _floor_contacts(hits, spectra)
+    if extra:
+        occupied = {h["tick"] for h in hits if h["lane"] == 7}
+        hits.extend(h for h in align(extra, clock) if h["tick"] not in occupied)
+        hits.sort(key=lambda h: (h["tick"], h["lane"]))
+        last = clock["bars"][-1]
+        durations(hits, clock["pulseTicks"], last["tick"]+last["ticks"])
+    return hits
 
 
 def _short_tom_fills(exposed, centers):
@@ -160,17 +169,67 @@ def _short_tom_fills(exposed, centers):
     return hits
 
 
-def _masked_toms(audio, keys, profiles, first_bin):
-    """Check the rising spectrum above the kick, with 10 ms time resolution."""
-    recurring = [key for key in np.unique(keys) if np.sum(abs(keys-key) <= 2) >= 3]
-    if not recurring:
-        return
+def _tom_spectra(audio):
     frames = np.lib.stride_tricks.sliding_window_view(audio, 1280)[::160]
     window = np.hanning(1280).astype("f")
-    spectra = np.empty((len(frames), 80), dtype="f")
+    spectra = np.empty((len(frames), 90), dtype="f")
     for start in range(0, len(frames), 256):
         block = frames[start:start+256]*window
-        spectra[start:start+len(block)] = abs(np.fft.rfft(block, 4096))[:, :80]
+        spectra[start:start+len(block)] = abs(np.fft.rfft(block, 4096))[:, :90]
+    return spectra
+
+
+def _floor_contacts(hits, spectra):
+    """Look for a second head under a kick or another tom, using this kit's resonances."""
+    times = np.array(sorted(h["start"]*100 for h in hits if h["lane"] == 7))
+    refs = np.rint(times).astype(int)
+    refs = refs[(refs > 9) & (refs < len(spectra)-10)]-1
+    if len(refs) < 3:
+        return []
+    refs = refs[::(len(refs)+255)//256]
+    # 82–109 Hz fundamental. Leave the other toms' fundamentals out of
+    # the comparison and check the upper resonances independently.
+    track = spectra[:, 21:29].max(1)
+    rise = track-np.roll(track, 6)
+    peaks = np.flatnonzero((rise > .3*track) & (rise >= np.roll(rise, 1)) & (rise > np.roll(rise, -1)))
+    peaks = peaks[(peaks > 8) & (peaks < len(track)-10)]
+    edges = np.r_[-np.inf, times, np.inf]
+    j = times.searchsorted(peaks+1)
+    peaks = peaks[np.minimum(peaks+1-edges[j], edges[j+1]-peaks-1) > 6]
+    if not len(peaks):
+        return []
+    ix = np.r_[refs, peaks]
+    delta = np.maximum(0, spectra[ix]-spectra[ix-6])
+    head = delta[:, 21:29].max(1)
+    n = len(refs)
+    scale = np.median(head[:n])
+    if scale <= 1e-8:
+        return []
+    strong = ((head[n:] > .15*scale) & (delta[n:, 32:48].max(1) > .08*head[n:])
+              & (track[peaks+4] > .4*track[peaks]) & (head[n:] > .85*delta[n:, 18:32].max(1)))
+    matches = np.flatnonzero(strong)
+    low, high = delta[:, 18:32], delta[:, 48:90]
+    for band in (low, high):
+        band /= np.maximum(1e-8, np.linalg.norm(band, axis=1, keepdims=True))
+    blocked = np.zeros(len(track), bool)
+    found = []
+    for start in range(0, len(matches), 128):
+        batch = matches[start:start+128]
+        same = ((low[n+batch] @ low[:n].T > .92) & (high[n+batch] @ high[:n].T > .7))
+        found.extend(batch[same.sum(1) >= 3])
+    added = []
+    for k in sorted(found, key=lambda k: -rise[peaks[k]]):
+        i = peaks[k]
+        if not blocked[i]:
+            blocked[i-6:i+7] = True
+            added.append(((i+1)*.01, 7, float(np.clip(.55*head[n+k]/scale, .2, 1))))
+    return sorted(added)
+
+
+def _masked_toms(spectra, keys, profiles, first_bin):
+    """Check the rising spectrum above the kick, with 10 ms time resolution."""
+    spectra = spectra[:, :80]
+    recurring = [key for key in np.unique(keys) if np.sum(abs(keys-key) <= 2) >= 3]
     for key in recurring:
         track = spectra[:, key]
         lo = key-5

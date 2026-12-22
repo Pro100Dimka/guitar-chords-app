@@ -202,7 +202,7 @@ export class TablatureTransport {
       time: number;
       performed: number;
       rate: number;
-      loop?: boolean;
+      loop?: TabRange;
     }[];
   };
   private presentationListener?: { remove(): void };
@@ -385,9 +385,13 @@ export class TablatureTransport {
       : this.performedAt(audible);
     return Math.max(presentation.floor, this.scoreTick(performed));
   }
+  private visualBoundary() {
+    return this.presentation?.pending.find((change) => change.loop)?.loop?.end ??
+      this.nextScoreBoundary();
+  }
   getPlaybackMotion = (end: number) => {
     if (this.state.status !== "playing" || this.waitingForSamples) return;
-    const boundary = Math.min(end, this.nextScoreBoundary());
+    const boundary = Math.min(end, this.visualBoundary());
     const until = this.timeAt(boundary, this.presentation);
     return {
       clock: this.clock,
@@ -400,7 +404,7 @@ export class TablatureTransport {
     this.state.status === "playing"
       ? Math.min(
           this.presentation ? this.visualTick(now()) : this.currentPosition(),
-          this.nextScoreBoundary()
+          this.visualBoundary()
         )
       : this.state.tick;
   subscribe = (listener: () => void) => {
@@ -1671,11 +1675,24 @@ export class TablatureTransport {
   private begin = async (
     position: number,
     countIn = false,
-    continuePlayback = false
+    continuePlayback = false,
+    repeatEnd?: number
   ) => {
     const pressed = this.pressController;
     this.pressController = undefined;
+    const output = this.presentation;
     this.cancel();
+    // Restart the note queue, but let the previous pass finish on the
+    // presentation clock before moving the cursor to the repeat sign.
+    if (output && repeatEnd !== undefined) {
+      output.pending.push({
+        time: this.timeAt(repeatEnd),
+        performed: this.performanceTick(repeatEnd),
+        rate: this.rate(),
+        loop: { start: position, end: repeatEnd }
+      });
+      this.presentation = output;
+    }
     const generation = this.generation;
     const controller = pressed ?? new AbortController();
     this.controller = controller;
@@ -1898,11 +1915,12 @@ export class TablatureTransport {
     this.lastClickTick = start - 1 / 960;
     return start;
   }
-  private advancePresentation(start: number, time = now()) {
+  private advancePresentation(time = now()) {
     if (!this.presentation) return;
     const { pending, delayMs } = this.presentation;
     while (pending.length && pending[0].time <= time - delayMs) {
-      if (pending.shift()?.loop) this.presentation.floor = start;
+      const loop = pending.shift()?.loop;
+      if (loop) this.presentation.floor = loop.start;
     }
     this.presentation.tick = roundTabTick(this.visualTick(time));
   }
@@ -1921,7 +1939,7 @@ export class TablatureTransport {
       : bounds.end;
     if (!this.soundUntil(position, boundary)) return;
     if (repeat && position >= boundary) {
-      void this.begin(this.consumeRepeat(repeat.startBar));
+      void this.begin(this.consumeRepeat(repeat.startBar), false, !!this.presentation, boundary);
       return;
     }
     // At a loop boundary only the new downbeat may sound. A late old beat
@@ -1936,7 +1954,7 @@ export class TablatureTransport {
           const time = now();
           // A short loop can still have earlier passes in the output buffer.
           // Consume their boundaries before looking up the final end time.
-          this.advancePresentation(bounds.start, time);
+          this.advancePresentation(time);
           const remaining = this.timeAt(bounds.end, this.presentation) - time;
           if (remaining > 0) {
             this.timer = setTimeout(
@@ -1993,7 +2011,7 @@ export class TablatureTransport {
           time: boundaryTime,
           performed: this.performanceTick(bounds.end),
           rate,
-          loop: true
+          loop: bounds
         });
         this.presentation = output;
       }
@@ -2015,7 +2033,7 @@ export class TablatureTransport {
     this.position = position;
     const tick = roundTabTick(position);
     const previous = this.getPosition();
-    this.advancePresentation(bounds.start);
+    this.advancePresentation();
     if (tick !== this.state.tick || previous !== this.getPosition())
       this.update({ tick });
     const controller = this.controller;

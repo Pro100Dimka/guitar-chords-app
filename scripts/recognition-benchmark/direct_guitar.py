@@ -1117,6 +1117,10 @@ def arrange(obs, ctx, *, losses=None):
         pulse = float(np.median(np.diff(ctx.ticks)))
         parts = parallel_octaves(parts, pulse, foreground)
         parts = octave_reach(parts, pulse, foreground)
+        if obs.get("solo_contour"):
+            from lead_phrases import reunite_grips
+
+            parts = reunite_grips(parts, pulse, foreground)
     attacks_at = np.unique([t for part in parts for t, *_ in part])
     out = []
     for role, notes in enumerate(parts):

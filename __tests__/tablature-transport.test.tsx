@@ -654,6 +654,40 @@ test("a tempo change preserves an already sounding queued note and replaces futu
   );
 });
 
+test.each([0, 1])("a written repeat at bar %i wraps the cursor on the audible downbeat", async startBar => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  const start = startBar * 24;
+  transport.replaceTab({
+    ...emptyTablature(120, 1, 4),
+    version: 3,
+    barCount: startBar + 2,
+    repeats: [{ startBar, endBar: startBar }],
+    notes: [
+      { string: 0, fret: 1, tick: start, duration: 12 },
+      { string: 0, fret: 2, tick: start + 24, duration: 12 }
+    ]
+  });
+  transport.seek(start);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 85 });
+  await jest.advanceTimersByTimeAsync(500);
+  expect(schedule).toHaveBeenCalledTimes(2);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(start + 19.92);
+  // A single staff can show the repeated bar and the following one.
+  const motion = transport.getPlaybackMotion(start + 48)!;
+  expect(motion.until - performance.now()).toBeCloseTo(85);
+  expect(motion.tickAt(motion.until)).toBeCloseTo(start + 24);
+  await jest.advanceTimersByTimeAsync(85);
+  expect(transport.getPosition()).toBeCloseTo(start);
+  await jest.advanceTimersByTimeAsync(125);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(start + 6);
+  await jest.advanceTimersByTimeAsync(375);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(start + 24);
+});
+
 test("native lookahead ends at a written repeat and starts a fresh session for its second pass", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   transport.replaceTab({

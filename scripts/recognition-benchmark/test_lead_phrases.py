@@ -63,6 +63,18 @@ class TestLeadPhrases(unittest.TestCase):
         upper[2, 67-36] = 1
         check()
         self.assertEqual(anchors[50][0], (55, 67))
+        del anchors[50]
+        upper[2, 67-36] = 0
+        partials = np.zeros((5, 41))
+        partials[2, 55-36] = .6
+        _octave_continuity(anchors, peaks, roots, np.ones((5, 41)),
+                           strengths, upper, spectrum, .5, partials)
+        self.assertEqual(anchors[50][0], (55, 67))
+        hands = ([(.5, 55, .7)], [])
+        with patch("lead_phrases.parallel_voice", return_value={50: anchors[50]}):
+            recover_parallel_voice(hands, [], {}, .5)
+        self.assertEqual([n[1] for n in hands[0]], [48, 60])
+        self.assertEqual([n[1] for n in hands[1]], [55, 67])
 
     def test_inner_voice_requires_measured_attacks_and_independent_motion(self):
         obs = {"stereo": np.zeros((32000, 2)), "onset": np.zeros((200, 88)),

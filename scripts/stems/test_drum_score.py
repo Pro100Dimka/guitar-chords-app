@@ -21,6 +21,26 @@ def clock(count=3):
 
 
 class Drums(unittest.TestCase):
+    def test_floor_tom_under_another_head_needs_matching_upper_modes(self):
+        from drum_score import _floor_contacts
+
+        spectra = np.zeros((300, 90), dtype="f")
+        hits = [dict(start=(i+1)/100, lane=7) for i in (20, 60, 100)]
+        hits.append(dict(start=1.41, lane=9))
+        for i in (20, 60, 100, 140, 180, 220):
+            spectra[i:i+5, 24] = np.linspace(1, .6, 5)
+            spectra[i:i+5, 37] = .2
+            spectra[i:i+5, 55 if i != 180 else 79] = .1
+        spectra[140:145, 37] = 2
+        spectra[220:225, 24] = .05
+        self.assertEqual(_floor_contacts(hits[1:], spectra), [])
+        added = _floor_contacts(hits, spectra)
+        self.assertEqual(len(added), 1)
+        self.assertAlmostEqual(added[0][0], 1.41)
+        self.assertEqual(added[0][1], 7)
+        hits.append(dict(start=1.41, lane=7))
+        self.assertEqual(_floor_contacts(hits, spectra), [])
+
     def test_single_octave_coincidence_preserves_independent_tom(self):
         from drum_score import tom_strokes
         audio = np.zeros(6*RATE, dtype="f")
