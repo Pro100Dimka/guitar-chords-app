@@ -1332,7 +1332,7 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
     # Keep the annotated guitars in memory. Only the final two versions
     # are serialized. The drum channel uses different keys in GP6.
     listing = root.find("part-list")
-    for gp6, name in ((False, "Score.xml"), (True, "GP6.xml")):
+    for gp6, name in ((False, "Score.musicxml"), (True, "GP6.xml")):
         if gp6:
             prepare_gp6(root, latin=True)
         if "band" in obs:

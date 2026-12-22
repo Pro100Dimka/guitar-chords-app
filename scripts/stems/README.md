@@ -5,8 +5,9 @@
 для вокальной мелодии, басом и ударными. По умолчанию включены совместный
 анализ гитар и баса, двухзвучия и проверка соло через CREPE (torchcrepe 0.0.24).
 Для проверки пропущенных атак соло можно добавить параметр `--solo-contour`.
-В папке результата находятся GP6.xml,
-Score.xml, общий Performance.mp3, отдельные MP3 и отчёты CSV.
+Для Guitar Pro 6 открывай `GP6.xml`. Для FreeTune и других редакторов
+с обычной нумерацией MusicXML используй `Score.musicxml`.
+В папке результата также находятся общий Performance.mp3, отдельные MP3 и отчёты CSV.
 
 Нужны FFmpeg, CUDA, окружение разделения в `~/.cache/freetune-stems/venv`
 и Python с PyTorch, NumPy и SciPy. Переменная `FREETUNE_TORCH_PYTHON`

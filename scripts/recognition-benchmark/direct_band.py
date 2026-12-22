@@ -1529,7 +1529,8 @@ def arrange_band(
 
 
 def song_drums(grid, hits):
-    """Count distinct occupied measures, including pickups and gaps."""
+    """Exclude ghost snares before counting bars or synchronizing the other parts."""
+    hits = [h for h in hits if h.get("lane") != 2]
     if not hits:
         return []
     starts = np.array([bar["tick"] for bar in grid["bars"]])

@@ -167,6 +167,30 @@ test.each([
   ]);
 });
 
+test.each([
+  ["floorTom", 43],
+  ["midTom", 45],
+  ["highTom", 48],
+  ["Low floor tom", 42]
+] as const)("imports %s alongside snare and hat in either order", (sample, key) => {
+  const drum = (id: string, chord: boolean) =>
+    `<note>${chord ? "<chord/>" : ""}<unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched><duration>1</duration><instrument id="${id}"/></note>`;
+  for (const ids of [["tom", "hat", "snare"], ["snare", "hat", "tom"]]) {
+    const xml = `<score-partwise><part-list><score-part id="D"><part-name>Kit</part-name>
+      <score-instrument id="tom"><instrument-name>${sample}</instrument-name></score-instrument>
+      <midi-instrument id="tom"><midi-unpitched>${key}</midi-unpitched></midi-instrument>
+      <midi-instrument id="hat"><midi-unpitched>43</midi-unpitched></midi-instrument>
+      <midi-instrument id="snare"><midi-unpitched>39</midi-unpitched></midi-instrument>
+      </score-part></part-list><part id="D"><measure><attributes><divisions>1</divisions></attributes>
+      ${ids.map((id, i) => drum(id, i > 0)).join("")}
+      </measure></part></score-partwise>`;
+    const { tab } = importMusicXml(xml, "kit.xml");
+    expect(tab.instrument).toBe("drums");
+    expect(tab.notes.map((n) => n.string).sort()).toEqual([1, 2, 3]);
+    expect(new Set(tab.notes.map((n) => n.tick)).size).toBe(1);
+  }
+});
+
 test("edited scores and damaged snapshots fall back to the portable notes", () => {
   const xml = tablatureMusicXml(guitar, "Riff", true, true);
   const edited = xml.replace("<fret>3</fret>", "<fret>5</fret>");

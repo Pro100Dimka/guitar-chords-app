@@ -151,6 +151,7 @@ function partMeasures(root: Element) {
 }
 
 // Alternate General MIDI keys for instruments represented by the editor.
+const tomKeys = new Set([41, 43, 45, 47, 48, 50]);
 const drumAliases = new Map([
   [35, 36], // acoustic bass drum
   [40, 38], // electric snare
@@ -405,6 +406,8 @@ function readPart(
   );
   const notes: VoiceNote[] = [];
   const rests: TabRest[] = [];
+  const toms: VoiceNote[] = [];
+  const drumRows = new Map<number, Set<number>>();
   for (const { tick, duration, element, transpose } of events) {
     if (child(element, "rest")) {
       rests.push({ tick, duration });
@@ -415,17 +418,26 @@ function readPart(
     const string = number(child(tech, "string"));
     const fret = number(child(tech, "fret"));
     let position: Position | undefined;
+    let tom = false;
     if (percussion) {
       const id = child(element, "instrument")?.attribs.id;
-      const named = TAB_DRUMS.findIndex(
-        (drum) => drum.sample === instrumentNames.get(id ?? "")
-      );
+      const sample = instrumentNames.get(id ?? "");
+      const named = TAB_DRUMS.findIndex((drum) => drum.sample === sample);
       midi = midiDrums.get(id ?? "") ?? NaN;
+      // Some writers use raw MIDI keys even without a GP6 software tag.
+      tom =
+        named < 0 &&
+        (tomKeys.has(midi) || /^(floor|low|mid|high)Tom$/i.test(sample ?? ""));
       const key = drumAliases.get(midi) ?? midi;
       const lane =
         named < 0 ? TAB_DRUMS.findIndex((drum) => drum.midi === key) : named;
-      if (lane < 0) return invalid();
-      position = drumPosition(lane);
+      if (!tom) {
+        if (lane < 0) return invalid();
+        position = drumPosition(lane);
+        const used = drumRows.get(tick) ?? new Set<number>();
+        used.add(position.string);
+        drumRows.set(tick, used);
+      }
     } else if (child(tech, "string") || child(tech, "fret")) {
       if (!inRange(string, 1, tuning.length) || !inRange(fret, 0, 24))
         return invalid();
@@ -455,7 +467,7 @@ function readPart(
       tupletUnits[
         text(child(modification, "normal-type")) || text(child(element, "type"))
       ];
-    notes.push({
+    (tom ? toms : notes).push({
       midi,
       position,
       tiedFrom: ties.includes("stop"),
@@ -478,6 +490,18 @@ function readPart(
           : {})
       }
     });
+  }
+  // The mobile kit has no tom samples. Reserve the real hits first, then
+  // approximate toms on a free drum head, independent of XML voice order.
+  for (const entry of toms) {
+    const { tick } = entry.note;
+    const used = drumRows.get(tick) ?? new Set<number>();
+    const lane = [2, 1, 0].find((row) => !used.has(row));
+    if (lane === undefined) continue;
+    entry.position = drumPosition(lane);
+    used.add(lane);
+    drumRows.set(tick, used);
+    notes.push(entry);
   }
   return {
     measures,

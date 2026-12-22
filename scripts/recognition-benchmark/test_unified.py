@@ -14,6 +14,35 @@ from tonal_context import phrase_meter
 
 
 class UnifiedTest(unittest.TestCase):
+    def test_gp6_conversion_keeps_one_kit_and_one_snare_with_two_dynamics(self):
+        from gp6_titles import prepare_gp6
+        from score_xml import write_drums
+
+        grid = dict(meter=(4, 4), bars=[dict(tick=0, ticks=1920, pickup=False)])
+        hits = [dict(tick=120*i, lane=i, velocity=30 if i == 2 else 90) for i in range(10)]
+        for native in (True, False):
+            root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
+            write_drums(root, root.find("part-list"), grid, hits, native)
+            if not native:
+                self.assertEqual(root.findall(".//midi-unpitched")[1].text, "39")
+                prepare_gp6(root)
+            before = ET.tostring(root)
+            prepare_gp6(root)
+            self.assertEqual(ET.tostring(root), before)
+            part, = root.findall("part-list/score-part")
+            body, = root.findall("part")
+            keys = {m.get("id"): int(m.findtext("midi-unpitched")) for m in part.findall("midi-instrument")}
+            self.assertEqual(set(keys), {i.get("id") for i in part.findall("score-instrument")})
+            self.assertEqual(len(keys), 9)
+            notes = body.findall(".//note[unpitched]")
+            self.assertEqual([keys[n.find("instrument").get("id")] for n in notes],
+                             [35, 38, 38, 42, 46, 49, 51, 43, 45, 48])
+            for n in notes[1:3]:
+                self.assertEqual(n.findtext("unpitched/display-step"), "C")
+                self.assertEqual(n.findtext("unpitched/display-octave"), "5")
+            self.assertEqual(notes[2].find("notehead").get("parentheses"), "yes")
+            self.assertLess(float(notes[2].get("dynamics")), float(notes[1].get("dynamics")))
+
     def test_separator_suppresses_only_residual_drum_channel(self):
         labels = ["Гитары", "Ударные", "Вокал"]
         mix = np.random.default_rng(4).normal(0, .15, (4000, 2)).astype("f")

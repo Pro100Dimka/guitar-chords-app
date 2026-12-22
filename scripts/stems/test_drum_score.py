@@ -582,7 +582,7 @@ class Drums(unittest.TestCase):
         score["drums"] = align([(0, 0, 1), (0, 3, .8), (.5, 1, .75)], score["clock"])
         doc = ET.fromstring(musicxml(score))
         self.assertEqual([int(e.text) for e in doc.iter("midi-unpitched")],
-                         [36, 38, 38, 42, 46, 49, 51])
+                         [35, 38, 42, 46, 49, 51])
         standard = ET.fromstring(musicxml(score, gp6=False))
         self.assertEqual([int(e.text) for e in standard.iter("midi-unpitched")],
                          [37, 39, 39, 43, 47, 50, 52])

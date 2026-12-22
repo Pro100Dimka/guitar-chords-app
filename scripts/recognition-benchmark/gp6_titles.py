@@ -3,7 +3,7 @@
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from score_xml import HEADER
+from score_xml import HEADER, prepare_gp6_drums
 
 CYRILLIC = dict(
     zip(
@@ -55,6 +55,7 @@ TRANSLIT = str.maketrans(CYRILLIC)
 
 
 def prepare_gp6(root, *, latin=False):
+    prepare_gp6_drums(root)
     # The GP6 importer maps this note attribute to its PalmMuted property.
     for note in root.iter("note"):
         if note.findtext("play/mute") == "palm":

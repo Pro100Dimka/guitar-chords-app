@@ -289,6 +289,13 @@ class BandTest(unittest.TestCase):
         hits.append(dict(tick=starts[-1]))
         self.assertEqual(song_drums(grid, hits), hits)
 
+    def test_ghost_snares_do_not_create_a_track_or_move_the_backbeat(self):
+        grid = {"bars": [dict(tick=i*1920) for i in range(10)]}
+        main = [dict(tick=i*1920, lane=i % 2, velocity=45) for i in range(9)]
+        soft = [dict(tick=1920*i+step, lane=2, velocity=55) for i in range(10) for step in (0, 240)]
+        self.assertFalse(song_drums(grid, main[:8]+soft))
+        self.assertEqual(song_drums(grid, main+soft), main)
+
     def test_cymbal_vote_requires_agreement_after_contact(self):
         power = np.zeros((360, 130), dtype="f")
         hits = []
@@ -935,7 +942,7 @@ class BandTest(unittest.TestCase):
         for gp6 in (True, False):
             root = ET.fromstring("<score-partwise><part-list/></score-partwise>")
             append_band(root, grid, [], hits, gp6=gp6)
-            self.assertEqual(int(root.findtext(".//midi-unpitched")), 36 if gp6 else 37)
+            self.assertEqual(int(root.findtext(".//midi-unpitched")), 35 if gp6 else 37)
             self.assertEqual(len(root.findall(".//staff-tuning")), 6)
             for part in root.findall("part"):
                 self.assertEqual(

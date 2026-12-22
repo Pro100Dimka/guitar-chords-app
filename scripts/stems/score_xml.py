@@ -259,6 +259,49 @@ def drum_offsets(bars, hits, tempos=None):
     return offsets
 
 
+def prepare_gp6_drums(root):
+    """Convert FreeTune kit definitions, including existing standard exports, exactly once."""
+    from drum_score import DESKTOP_KIT
+
+    # GP6 reads raw GM numbers and exports acoustic kick as 35. Standard
+    # MusicXML's 39 for snare would create a separate Hand Clap track.
+    keys = {sample: midi for sample, midi, _ in DESKTOP_KIT}
+    keys["kick"] = 35
+    for part in root.findall("part-list/score-part"):
+        instruments = {s.get("id"): s for s in part.findall("score-instrument")}
+        samples = {i: s.findtext("instrument-name") for i, s in instruments.items()}
+        channels = [m for m in part.findall("midi-instrument")
+                    if m.findtext("midi-channel") == "10" and m.find("midi-unpitched") is not None]
+        if not channels or not all(samples.get(m.get("id")) in keys for m in channels):
+            continue
+        body = next(p for p in root.findall("part") if p.get("id") == part.get("id"))
+        snare = next((m.get("id") for m in channels if samples[m.get("id")] == "snare"), None)
+        for channel in channels:
+            ident = channel.get("id")
+            sample = samples[ident]
+            if sample == "snareSoft" and snare:
+                part.remove(instruments[ident])
+                part.remove(channel)
+            else:
+                channel.find("midi-unpitched").text = str(keys[sample])
+        for note in body.iter("note"):
+            instrument = note.find("instrument")
+            if instrument is None or samples.get(instrument.get("id")) != "snareSoft":
+                continue
+            if snare:
+                instrument.set("id", snare)
+            note.find("unpitched/display-step").text = "C"
+            note.find("unpitched/display-octave").text = "5"
+            head = note.find("notehead")
+            if head is None:
+                head = ET.Element("notehead")
+                index = next((i for i, child in enumerate(note)
+                              if child.tag in ("staff", "beam", "notations", "play")), len(note))
+                note.insert(index, head)
+            head.text = "normal"
+            head.set("parentheses", "yes")
+
+
 def write_drums(root, parts, grid, hits, gp6, *, tempos=None):
     from drum_score import KIT, TOMS
     kit = KIT + TOMS if any(h["lane"] >= len(KIT) for h in hits) else KIT
@@ -271,8 +314,7 @@ def write_drums(root, parts, grid, hits, gp6, *, tempos=None):
     for inst, (_, midi, _) in zip(ids, kit):
         channel = tag(part, "midi-instrument", id=inst)
         tag(channel, "midi-channel", 10)
-        # GP6 reads the raw GM key. Standard MusicXML starts at 1.
-        tag(channel, "midi-unpitched", midi if gp6 else midi+1)
+        tag(channel, "midi-unpitched", midi+1)
         tag(channel, "volume", 100)
     body = tag(root, "part", id=name)
     offsets = drum_offsets(grid["bars"], hits, tempos)
@@ -295,7 +337,8 @@ def write_drums(root, parts, grid, hits, gp6, *, tempos=None):
             _, size, value = next(chunks(tick, limit))
             for k in range(first, index):
                 lane = hits[k]["lane"]
-                drum = ids[lane], kit[lane][2], hits[k]["velocity"], kit[lane][0]
+                position = "C5" if kit[lane][0] == "snareSoft" else kit[lane][2]
+                drum = ids[lane], position, hits[k]["velocity"], kit[lane][0]
                 note = write_note(measure, tick, size, value, 1, chord=k > first, drum=drum)
                 if offsets[k]:
                     # Shift both endpoints, preserving the written note and
@@ -305,6 +348,8 @@ def write_drums(root, parts, grid, hits, gp6, *, tempos=None):
             cursor = tick+size
         for at, size, value in chunks(cursor, end):
             write_note(measure, at, size, value, 1)
+    if gp6:
+        prepare_gp6_drums(root)
 
 
 def playback_tempos(bars):
