@@ -4,7 +4,6 @@ import os
 
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import argparse
-import bisect
 import collections
 import csv
 import functools
@@ -19,8 +18,8 @@ import mido
 from mir_eval import chord
 from run_audio import tasks
 from scipy.optimize import linear_sum_assignment
+from score_metrics import compare_bar_lines, match, note_stats, to_music
 from slakh_holdout import manifest
-from score_metrics import match, note_stats, to_music, compare_bar_lines
 
 
 @functools.lru_cache(None)
@@ -419,9 +418,11 @@ def main():
         meta = {}
         items = [(r["id"], "test", "Slakh") for r in manifest()]
     else:
-        with open("gaps.tsv", encoding="utf-8") as metadata:
-            meta = {r["id"]: r for r in csv.DictReader(metadata, delimiter="\t")}
-        items = tasks()
+        meta = {}
+        if args.dataset in (None, "GAPS"):
+            with open("gaps.tsv", encoding="utf-8") as metadata:
+                meta = {r["id"]: r for r in csv.DictReader(metadata, delimiter="\t")}
+        items = tasks(args.dataset)
     diagnostics = {"barlines": [], "tracks": []}
     rows = []
     parts = []

@@ -20,11 +20,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
+import { sourceSong } from "../src/components/song-autofill/source-metadata";
+import * as songLyrics from "../src/components/song-autofill/lyrics";
 import { TablatureBar } from "../src/screens/play/tablature-panel";
 import {
   emptyTablature,
   isTablaturePreview,
   tabBarTicks,
+  type Tablature,
   tablatureText
 } from "../src/components/tablature";
 import Editor from "../src/screens/create-song-chords";
@@ -33,6 +36,7 @@ import SongRecorder from "../src/screens/song/recorder";
 import SongTabStrip from "../src/screens/song/tab-strip";
 import {
   Action,
+  Sheet,
   SongTools,
   RhythmGrid,
   SongPlayback,
@@ -243,6 +247,31 @@ test("a missing song is distinguished from a failed read", async () => {
   ).toBe(false);
 });
 
+test.each([
+  ["Words only", "NoSongChords"],
+  ["Am C6/9 G\nWords", "NoFingering"]
+])("unplayable accompaniment releases the song controls for %s", async (content, reason) => {
+  jest.useFakeTimers();
+  mockSongSave(1);
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  usePreferences.setState({
+    songs: { 1: { ...defaultSongPreferences, strum: "D-D-D-D-" } }
+  });
+  jest.mocked(crud.getAllItems).mockResolvedValue([{ id: 1, title: "Song", content }]);
+  await act(async () => { screen = Renderer.create(<Song />); });
+  const action = () => screen!.root.findAllByType(Action)
+    .find(node => node.props.label === "SongAccompaniment")!;
+  for (let i = 1; i <= 2; i++) {
+    await act(async () => action().props.onPress());
+    expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+    expect(action().props.accessibilityLabel).toBe("SongAccompaniment");
+    expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+    expect(alert).toHaveBeenCalledTimes(i);
+    expect(alert.mock.lastCall?.[0]).toContain(reason);
+    if (reason === "NoFingering") expect(alert.mock.lastCall?.join(" ")).toContain("C6/9");
+  }
+});
+
 test("disabled line autoplay selects a position and the note button starts there", async () => {
   jest.useFakeTimers();
   const { usePreferences } = require("../src/components/preferences");
@@ -366,6 +395,263 @@ test.each([false, true])(
         .some((node) => node.props.label === "TabEditSongScore")
     ).toBe(true);
     await flushPreferences();
+  }
+);
+
+const sourceChart = [
+  "E|-[Em]--------0-",
+  "B|-------0---",
+  "G|-----0-----",
+  "D|---2-------",
+  "A|--2--------",
+  "E|-0---------",
+  "[Verse]",
+  "[Em]Example words [A]for this song"
+].join("\n");
+test.each([
+  ["raw", "tempo"],
+  ["cleaned", "tempo"],
+  ["raw", "tuning"],
+  ["cleaned", "chords"],
+  ["raw", "unchanged"],
+  ["cleaned", "unchanged"],
+  ["raw", "no source marker"]
+] as const)(
+  "opening a song with %s text only upgrades unedited tabs (%s)",
+  async (kind, change) => {
+    jest.useFakeTimers();
+    const writes = mockSongSave(1);
+    const original = sourceSong(sourceChart, 80, false);
+    expect(original.tablature?.notes.length).toBeGreaterThan(0);
+    const expanded = sourceSong(sourceChart, 80).tablature!;
+    expect(expanded.chords?.length).toBeGreaterThan(0);
+    const edited: Tablature = { ...original.tablature! };
+    if (change === "tempo") edited.tempo = 117;
+    if (change === "tuning") edited.tuning = [38, 45, 50, 55, 59, 64];
+    if (change === "chords") edited.chords = [{ name: "C", tick: 0 }];
+    if (change === "no source marker") delete edited.sourceText;
+    usePreferences.setState({
+      songs: { 1: { ...defaultSongPreferences, tempo: 80, tablature: edited } }
+    });
+    jest.mocked(crud.getAllItems).mockResolvedValue([
+      {
+        id: 1,
+        title: "Imported",
+        content: kind === "raw" ? sourceChart : original.content
+      }
+    ]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    const upgrade = change === "unchanged" || change === "no source marker";
+    expect(usePreferences.getState().songs[1].tablature).toEqual(
+      upgrade ? expanded : edited
+    );
+    if (!upgrade)
+      expect(writes.some((sql) => sql.startsWith("UPDATE songs"))).toBe(false);
+  }
+);
+
+test.each([
+  "[Em]Example [A]words for this song",
+  "[Em]Example words\n[A]for this song",
+  "\n[Em]Example words [A]for this song"
+])(
+  "automatic arrangement refresh preserves manual lyric layout: %s",
+  async (line) => {
+    jest.useFakeTimers();
+    const writes = mockSongSave(1);
+    const original = sourceSong(sourceChart, 80, false);
+    const content = original.content.replace(
+      "[Em]Example words [A]for this song",
+      line
+    );
+    expect(content).not.toBe(original.content);
+    usePreferences.setState({
+      songs: { 1: { ...defaultSongPreferences, tablature: original.tablature } }
+    });
+    jest
+      .mocked(crud.getAllItems)
+      .mockResolvedValue([{ id: 1, title: "Imported", content }]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    expect(writes.some((sql) => sql.startsWith("UPDATE songs"))).toBe(false);
+    expect(usePreferences.getState().songs[1].tablature).toEqual(
+      original.tablature
+    );
+  }
+);
+
+test.each(["unchanged", "edit", "unmount"])(
+  "a delayed provider response only upgrades the original open score (%s)",
+  async (action) => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, "OS", "android");
+    const writes = mockSongSave(1);
+    const original = sourceSong(sourceChart, 80, false);
+    const tab: Tablature = { ...original.tablature! };
+    delete tab.sourceText;
+    const url = "https://www.guitaretab.com/a/artist/123.html";
+    usePreferences.setState({
+      songs: {
+        1: {
+          ...defaultSongPreferences,
+          tablature: tab,
+          contentSource: { name: "GuitareTab", url }
+        }
+      }
+    });
+    jest.mocked(crud.getAllItems).mockResolvedValue([
+      {
+        id: 1,
+        title: "Imported",
+        content: original.content.replace(/\n/g, "\r\n")
+      }
+    ]);
+    let finish!: (options: songLyrics.LyricsOption[]) => void;
+    const lookup = jest
+      .spyOn(songLyrics, "lookupChordPage")
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    if (action === "edit")
+      await act(async () =>
+        usePreferences.getState().updateSong(1, {
+          tablature: { ...tab, tempo: 117 }
+        })
+      );
+    if (action === "unmount") {
+      await act(async () => screen!.unmount());
+      screen = undefined;
+      expect(lookup.mock.calls[0][3]?.aborted).toBe(true);
+    }
+    await act(async () =>
+      finish([
+        {
+          id: 1,
+          title: "Imported",
+          artist: "Artist",
+          album: "",
+          duration: null,
+          source: "GuitareTab",
+          url,
+          content: sourceChart
+        }
+      ])
+    );
+    expect(writes.some((sql) => sql.startsWith("UPDATE songs"))).toBe(
+      action === "unchanged"
+    );
+    expect(usePreferences.getState().songs[1].tablature).toEqual(
+      action === "unchanged"
+        ? sourceSong(sourceChart, 80).tablature
+        : action === "edit"
+          ? { ...tab, tempo: 117 }
+          : tab
+    );
+  }
+);
+
+test.each([400000, 400001])(
+  "automatic arrangement refresh keeps legacy songs exportable (expanded size %i)",
+  async (size) => {
+    jest.useFakeTimers();
+    const writes = mockSongSave(1);
+    const original = sourceSong(sourceChart, 80, false);
+    const expanded = sourceSong(sourceChart, 80);
+    expect(expanded.content.length).toBeGreaterThan(original.content.length);
+    const title = "Imported";
+    const row = {
+      id: 1,
+      title,
+      content: original.content,
+      band_name: "",
+      youtube_music: "x".repeat(size - title.length - expanded.content.length),
+      youtobe_lesson: ""
+    };
+    const { parseLibraryBackup } = require("../src/components/library-files");
+    const parse = (content: string) =>
+      parseLibraryBackup(
+        JSON.stringify({
+          format: "freetune-library",
+          version: 1,
+          songs: [{ ...row, content }]
+        })
+      );
+    expect(parse(row.content)).toHaveLength(1);
+    if (size > 400000)
+      expect(() => parse(expanded.content)).toThrow("BackupInvalid");
+    else expect(parse(expanded.content)).toHaveLength(1);
+    usePreferences.setState({
+      songs: { 1: { ...defaultSongPreferences, tablature: original.tablature } }
+    });
+    jest.mocked(crud.getAllItems).mockResolvedValue([row]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    expect(writes.some((sql) => sql.startsWith("UPDATE songs"))).toBe(
+      size <= 400000
+    );
+    expect(usePreferences.getState().songs[1].tablature).toEqual(
+      size <= 400000 ? expanded.tablature : original.tablature
+    );
+  }
+);
+
+test.each(["edit", "unmount"])(
+  "a source refresh commits text and score together during %s",
+  async (action) => {
+    jest.useFakeTimers();
+    const writes = mockSongSave(1);
+    const transaction = jest.mocked(db.transaction).getMockImplementation()!;
+    let commit: (() => void) | undefined;
+    let refresh: string[] = [];
+    jest.mocked(db.transaction).mockImplementation((body, failure, success) => {
+      const start = writes.length;
+      transaction(body, failure, () => {
+        const batch = writes.slice(start);
+        if (batch.some((sql) => sql.startsWith("UPDATE songs"))) {
+          refresh = batch;
+          commit = success;
+        } else success?.();
+      });
+    });
+    const original = sourceSong(sourceChart, 80, false);
+    usePreferences.setState({
+      songs: { 1: { ...defaultSongPreferences, tablature: original.tablature } }
+    });
+    jest
+      .mocked(crud.getAllItems)
+      .mockResolvedValue([
+        { id: 1, title: "Imported", content: original.content }
+      ]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    expect(commit).toBeDefined();
+    const edited = { ...original.tablature!, tempo: 117 };
+    await act(async () => {
+      if (action === "edit")
+        usePreferences.getState().updateSong(1, { tablature: edited });
+      else {
+        screen!.unmount();
+        screen = undefined;
+      }
+    });
+    await act(async () => {
+      commit!();
+    });
+    expect(usePreferences.getState().songs[1].tablature).toEqual(
+      action === "edit" ? edited : sourceSong(sourceChart, 80).tablature
+    );
+    expect(refresh.some((sql) => sql.includes("INTO settings"))).toBe(true);
   }
 );
 
@@ -1376,8 +1662,8 @@ test("each rhythm can be selected once through its full pattern and applied", as
   schedule();
   expect(sources).toHaveLength(beforeStop.length);
 });
-test.each(["saved", "interrupted"] as const)(
-  "processing recordings unlock after %s and interrupted takes remain visible",
+test.each(["saved", "interrupted", "error"] as const)(
+  "processing recordings reflect the native list after %s",
   async (state) => {
     jest.spyOn(Alert, "alert").mockImplementation(() => {});
     let listener!: (event: PerformanceEvent) => void;
@@ -1414,12 +1700,20 @@ test.each(["saved", "interrupted"] as const)(
         );
     expect(controls()).toHaveLength(3);
     expect(controls().every((node) => node.props.disabled)).toBe(true);
+    if (state === "error") {
+      // Android can stop before the microphone starts and discard the file.
+      jest.mocked(performanceAudio.list).mockResolvedValue([]);
+      await act(async () => listener({ state, uri: take.path }));
+      expect(controls()).toHaveLength(0);
+      return;
+    }
     jest
       .mocked(performanceAudio.list)
       .mockResolvedValue([
         { ...take, processing: false, interrupted: state === "interrupted" }
       ]);
     await act(async () => listener({ state, uri: take.path }));
+    expect(controls()).toHaveLength(3);
     expect(controls().every((node) => !node.props.disabled)).toBe(true);
     if (state === "interrupted") {
       expect(Alert.alert).toHaveBeenCalledWith("RecordingInterrupted");
@@ -2778,6 +3072,51 @@ test.each([false, true])(
   }
 );
 
+test("finishing a stop after switching songs cannot reload the old recordings", async () => {
+  jest
+    .spyOn(require("../src/components/permissions"), "default")
+    .mockResolvedValue(true);
+  jest.mocked(performanceAudio.list).mockResolvedValue([]);
+  jest.mocked(performanceAudio.start).mockResolvedValue("song-1-123.m4a");
+  let finish!: (path: string | null) => void;
+  jest.mocked(performanceAudio.stop).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const onStart = jest.fn();
+  const previous = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <SongRecorder songId={1} active open onStart={onStart} />
+      );
+    });
+    const press = (label: string) =>
+      screen!.root
+        .find(
+          (node) =>
+            node.props.accessibilityLabel === label &&
+            typeof node.props.onPress === "function"
+        )
+        .props.onPress();
+    await act(async () => press("StartRecording"));
+    expect(onStart).toHaveBeenCalledTimes(1);
+    await act(async () => press("StopRecording"));
+    expect(performanceAudio.stop).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      screen!.update(<SongRecorder songId={2} active open onStart={onStart} />)
+    );
+    expect(performanceAudio.list).toHaveBeenLastCalledWith(2);
+    await act(async () => finish("song-1-123.m4a"));
+    expect(performanceAudio.list).toHaveBeenLastCalledWith(2);
+  } finally {
+    AppState.currentState = previous;
+  }
+});
+
 test("backgrounding and leaving the song share one pending recording stop", async () => {
   const previous = AppState.currentState;
   AppState.currentState = "active";
@@ -2830,11 +3169,18 @@ test("backgrounding and leaving the song share one pending recording stop", asyn
   }
 });
 
-test.each(["return", "song"])(
-  "cancelled native recording startup cannot resume after a navigation change: %s",
+test.each(["return", "song", "inactive", "background"])(
+  "cancelled native recording startup cannot resume after losing focus: %s",
   async (change) => {
     const previous = AppState.currentState;
     AppState.currentState = "active";
+    const listeners = new Set<(state: AppStateStatus) => void>();
+    jest
+      .mocked(AppState.addEventListener)
+      .mockImplementation((_event, callback) => {
+        listeners.add(callback);
+        return { remove: () => listeners.delete(callback) };
+      });
     jest.mocked(performanceAudio.list).mockResolvedValue([]);
     jest.mocked(performanceAudio.stop).mockResolvedValue(null);
     jest
@@ -2853,7 +3199,7 @@ test.each(["return", "song"])(
           <SongRecorder songId={1} active open onStart={onStart} />
         );
       });
-      await act(async () => {
+      const start = () =>
         screen!.root
           .find(
             (node) =>
@@ -2861,23 +3207,31 @@ test.each(["return", "song"])(
               typeof node.props.onPress === "function"
           )
           .props.onPress();
-      });
+      await act(async () => start());
       expect(performanceAudio.start).toHaveBeenCalledWith(1);
+      if (change === "inactive" || change === "background") {
+        for (const state of [change, "active"] as const)
+          await act(async () => {
+            AppState.currentState = state;
+            listeners.forEach((listener) => listener(state));
+          });
+      }
       if (change === "return")
         await act(async () =>
           screen!.update(
             <SongRecorder songId={1} active={false} onStart={onStart} />
           )
         );
-      await act(async () =>
-        screen!.update(
-          <SongRecorder
-            songId={change === "song" ? 2 : 1}
-            active
-            onStart={onStart}
-          />
-        )
-      );
+      if (change === "song" || change === "return")
+        await act(async () =>
+          screen!.update(
+            <SongRecorder
+              songId={change === "song" ? 2 : 1}
+              active
+              onStart={onStart}
+            />
+          )
+        );
       await act(async () => finish("/performances/song-1-123.m4a"));
       expect(onStart).not.toHaveBeenCalled();
       expect(performanceAudio.stop).toHaveBeenCalledTimes(1);
@@ -2886,6 +3240,14 @@ test.each(["return", "song"])(
           .findAllByType(Action)
           .some((node) => node.props.accessibilityLabel === "StopRecording")
       ).toBe(false);
+      if (change === "inactive" || change === "background") {
+        jest
+          .mocked(performanceAudio.start)
+          .mockResolvedValueOnce("song-1-124.m4a");
+        await act(async () => start());
+        expect(performanceAudio.start).toHaveBeenCalledTimes(2);
+        expect(onStart).toHaveBeenCalledTimes(1);
+      }
     } finally {
       AppState.currentState = previous;
     }
@@ -3200,6 +3562,91 @@ test.each(["[C]Am", "A[C]m", "[C]Am[Dm]", "[C]Am [G]Dm"])(
       expect(saved).toBe(content + "\nWords!");
       expect(songChordSequence(saved)).toEqual(expected);
       expect(transposeSong(saved, 0)).toBe(saved);
+    }
+  }
+);
+
+test.each([
+  "before confirmation",
+  "during deletion",
+  "return during deletion",
+  "close and reopen",
+  "failed removal",
+  "same song"
+])(
+  "recording deletion stays with its song (%s)",
+  async (transition) => {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const take = (id: number) => ({
+      path: `/performances/song-${id}-123.m4a`,
+      date: 123,
+      bytes: 1000
+    });
+    let deleted = false;
+    jest.mocked(performanceAudio.list).mockImplementation(async (id) =>
+      id === 1 && deleted ? [] : [take(id)]
+    );
+    let finish!: (result: boolean) => void;
+    jest.mocked(performanceAudio.remove).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const onStart = jest.fn();
+    await act(async () => {
+      screen = Renderer.create(
+        <SongRecorder songId={1} active open onStart={onStart} />
+      );
+    });
+    const control = (label: string) =>
+      screen!.root
+        .findAllByType(Action)
+        .find((node) => node.props.accessibilityLabel === label);
+    await act(async () => control("DeleteTake")!.props.onPress());
+    const confirm = alert.mock.calls.at(-1)![2]!
+      .find((entry) => entry.style === "destructive")!.onPress!;
+    const switchSong = () =>
+      screen!.update(<SongRecorder songId={2} active onStart={onStart} />);
+    if (transition === "close and reopen") {
+      await act(async () => screen!.root.findByType(Sheet).props.onClose());
+      await act(async () => control("RecordPerformance")!.props.onPress());
+      await act(async () => confirm());
+      expect(performanceAudio.remove).not.toHaveBeenCalled();
+      expect(control("ListenTake")).toBeDefined();
+      return;
+    }
+    if (transition === "before confirmation")
+      await act(async () => switchSong());
+    await act(async () => confirm());
+    if (transition === "before confirmation") {
+      expect(performanceAudio.remove).not.toHaveBeenCalled();
+    } else {
+      expect(performanceAudio.remove).toHaveBeenCalledWith(take(1).path);
+      if (transition === "failed removal") {
+        await act(async () => finish(false));
+        expect(alert).toHaveBeenLastCalledWith(
+          "RecordingError",
+          "RecordingErrorHint"
+        );
+        expect(control("ListenTake")!.props.disabled).toBeFalsy();
+        return;
+      }
+      if (transition === "during deletion" || transition === "return during deletion")
+        await act(async () => switchSong());
+      if (transition === "return during deletion")
+        await act(async () =>
+          screen!.update(<SongRecorder songId={1} active onStart={onStart} />)
+        );
+      deleted = true;
+      await act(async () => finish(true));
+    }
+    if (transition === "same song" || transition === "return during deletion") {
+      expect(control("ListenTake")).toBeUndefined();
+    } else {
+      expect(performanceAudio.list).toHaveBeenLastCalledWith(2);
+      await act(async () => control("ListenTake")!.props.onPress());
+      expect(performanceAudio.play).toHaveBeenCalledWith(take(2).path);
     }
   }
 );

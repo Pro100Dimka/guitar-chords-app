@@ -14,7 +14,10 @@ pub extern "C" fn stems_capacity(mode: i32, cores: i32, spare_mib: i32, pressure
     let limited = pressure >= 2;
     let parallel = !limited && cores >= 4;
     match mode {
-        0 => cores.clamp(1, if limited { 2 } else { 6 }), // HTDemucs threads
+        // Keep one core free for synthesis and the UI. Only use the
+        // seventh inference thread under the normal CPU arena budget.
+        0 if cores >= 8 && pressure == 0 && spare_mib >= 1792 => 7,
+        0 => cores.clamp(1, if limited { 2 } else { 6 }),
         1 => (parallel && spare_mib >= 2304) as i32, // overlap decode or prefetch in RAM
         2 if parallel && cores >= 6 && spare_mib >= 1536 => 3,
         2 if parallel && spare_mib >= 1024 => 2,
@@ -133,20 +136,27 @@ pub unsafe extern "C" fn stems_add_spectrum(input: *const f32, output: *mut f32)
     const LANES: usize = 4;
     let mut x = vec![[[0f32; LANES]; 2]; SIZE];
     for frame in (0..FRAMES).step_by(LANES) {
-        for (i, sample) in x.iter_mut().enumerate() {
-            let k = i.reverse_bits() >> (usize::BITS - 12);
-            let bin = k.min(SIZE - k);
-            let re = bin * FRAMES + frame;
-            let im = re + (HALF + 1) * FRAMES;
-            sample[0].copy_from_slice(&z[re..re + LANES]);
-            sample[1].copy_from_slice(&z[im..im + LANES]);
-            if k > HALF {
-                for value in &mut sample[1] {
-                    *value = -*value;
-                }
+        // In bit-reversed order the first pair is k and HALF+k. Both
+        // come from the positive spectrum, with a conjugate for HALF+k
+        // except at Nyquist. The first twiddle is exactly (1, 0).
+        for (i, pair) in x.chunks_exact_mut(2).enumerate() {
+            let bin = i.reverse_bits() >> (usize::BITS - 11);
+            let a = bin * FRAMES + frame;
+            let b = (HALF - bin) * FRAMES + frame;
+            let imag = (HALF + 1) * FRAMES;
+            for lane in 0..LANES {
+                let ar = z[a + lane];
+                let ai = z[imag + a + lane];
+                let br = z[b + lane];
+                let bi = z[imag + b + lane];
+                let bi = if bin == 0 { bi } else { -bi };
+                pair[0][0][lane] = ar + br;
+                pair[0][1][lane] = ai + bi;
+                pair[1][0][lane] = ar - br;
+                pair[1][1][lane] = ai - bi;
             }
         }
-        for stage in 0..12 {
+        for stage in 1..12 {
             let half = 1 << stage;
             let factors = &roots[half - 1..2 * half - 1];
             for group in x.chunks_exact_mut(2 * half) {
@@ -253,21 +263,27 @@ pub unsafe extern "C" fn stems_render(
     }
     for j in 0..6 {
         let stereo = &mut out[2 * N * j..2 * N * (j + 1)];
-        for c in 0..2 {
-            let plane = 2 * j + c;
-            let src = &y[plane * N..(plane + 1) * N];
-            let prev = &mut s.tail[plane * OVERLAP..(plane + 1) * OVERLAP];
-            for i in 0..count {
-                stereo[2 * i + c] = if s.started && i < OVERLAP {
-                    let a = i as f32 / (OVERLAP - 1) as f32;
-                    prev[i] + a * (src[i] - prev[i])
-                } else {
-                    src[i]
-                };
-            }
-            if last == 0 {
-                prev.copy_from_slice(&src[STEP..]);
-            }
+        let src = &y[2 * j * N..2 * (j + 1) * N];
+        let (left, right) = src.split_at(N);
+        let tail = &mut s.tail[2 * j * OVERLAP..2 * (j + 1) * OVERLAP];
+        let (lprev, rprev) = tail.split_at_mut(OVERLAP);
+        // Finish the overlap first, then interleave the unaffected samples
+        // in one contiguous pass with no per-sample edge checks.
+        let blend = if s.started { OVERLAP } else { 0 };
+        for i in 0..blend {
+            let a = i as f32 / (OVERLAP - 1) as f32;
+            stereo[2 * i] = lprev[i] + a * (left[i] - lprev[i]);
+            stereo[2 * i + 1] = rprev[i] + a * (right[i] - rprev[i]);
+        }
+        for (pair, (&l, &r)) in stereo[2 * blend..2 * count]
+            .chunks_exact_mut(2)
+            .zip(left[blend..count].iter().zip(&right[blend..count]))
+        {
+            pair.copy_from_slice(&[l, r]);
+        }
+        if last == 0 {
+            lprev.copy_from_slice(&left[STEP..]);
+            rprev.copy_from_slice(&right[STEP..]);
         }
         for pair in stereo[..2 * count].chunks_exact(2) {
             s.activity[j].add(pair[0], pair[1]);

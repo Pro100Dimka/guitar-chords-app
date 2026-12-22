@@ -13,7 +13,6 @@ Timing includes decode, inference and encoding, but excludes model loading.
 import argparse
 import hashlib
 import json
-import resource
 import subprocess
 import tempfile
 import time
@@ -25,6 +24,7 @@ import torch
 from demucs.apply import TensorChunk
 from demucs.htdemucs import HTDemucs
 from demucs.states import load_model
+from process_memory import peak_rss_mib
 
 CHECKSUM = "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd"
 FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-n"]
@@ -127,9 +127,7 @@ def run(model, path, out, mp3):
             raise RuntimeError(f"Output duration changed: {prefix}")
         profile[label + "_gain"] = 1 / gain
     profile["elapsed"] = time.monotonic() - start
-    profile["process_peak_mib"] = (
-        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    )
+    profile["process_peak_mib"] = peak_rss_mib()
     print(json.dumps(profile, ensure_ascii=False), flush=True)
 
 
@@ -270,9 +268,7 @@ def run_low_memory(model, path, out, mp3):
     # frame or MP3 channel. Peak RSS is a process high-water mark on Linux.
     profile["real_time_factor"] = profile["elapsed"] / duration
     profile["audio_seconds_per_wall_second"] = duration / profile["elapsed"]
-    profile["process_peak_mib"] = (
-        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    )
+    profile["process_peak_mib"] = peak_rss_mib()
     print(json.dumps(profile, ensure_ascii=False), flush=True)
     return profile
 

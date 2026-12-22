@@ -3,12 +3,12 @@
 import argparse
 import ctypes as ct
 import json
-import resource
 import subprocess
 import time
 from pathlib import Path
 
 from stereo_probe import channels, analyze, infer
+from process_memory import peak_rss_mib
 
 
 def run(audio, output, checkout, library, renderer, variants, dry=None, desktop=None):
@@ -54,7 +54,7 @@ def run(audio, output, checkout, library, renderer, variants, dry=None, desktop=
         else:
             raw = infer(lib, path.read_bytes(), view="plain")
         metrics = {"cpu": time.process_time() - before,
-                   "rss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                   "rss": peak_rss_mib(),
                    "duration": raw["duration"]}
         target.write_text(json.dumps(raw, separators=(",", ":")))
         (output / (letter + "-perf.json")).write_text(json.dumps(metrics))

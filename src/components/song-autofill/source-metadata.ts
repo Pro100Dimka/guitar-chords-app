@@ -471,7 +471,8 @@ export function sourceSong(
       events.some((event) => !Number.isInteger(event.fret) || event.fret > 24)
     )
       continue;
-    if (notes.length + events.length > TAB_MAX_NOTES) return { content: text };
+    if (notes.length + events.length > TAB_MAX_NOTES)
+      return { content: text, ...metadata };
     const columnCounts = new Map<number, number>();
     for (const event of events)
       columnCounts.set(event.column, (columnCounts.get(event.column) ?? 0) + 1);
@@ -582,7 +583,7 @@ export function sourceSong(
         notes
       })
     : undefined;
-  if (notes.length && !tablature) return { content: text };
+  if (notes.length && !tablature) return { content: text, ...metadata };
   const lyrics =
     firstTab < 0
       ? -1

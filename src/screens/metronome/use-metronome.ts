@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type SetStateAction,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState
+} from "react";
 import { Animated, AppState, Easing } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { performanceAudio } from "../../components/performance-audio";
@@ -33,7 +40,17 @@ type DrumPreload = {
 
 export function useMetronome(settings: MetronomeSettings) {
   const focused = useIsFocused();
-  const [running, setRunning] = useState(false);
+  // An interruption aborts the clock immediately. A batched stop and restart
+  // must create a new run even when the final button state is unchanged.
+  const [run, setRunning] = useReducer(
+    (state: { running: boolean }, action: SetStateAction<boolean>) => {
+      const next =
+        typeof action === "function" ? action(state.running) : action;
+      return next === state.running ? state : { running: next };
+    },
+    { running: false }
+  );
+  const { running } = run;
   const [foreground, setForeground] = useState(() => !appInBackground());
   const activeRun = useRef<AbortController | null>(null);
   const drumPreload = useRef<DrumPreload | null>(null);
@@ -143,7 +160,7 @@ export function useMetronome(settings: MetronomeSettings) {
   }, [voice]);
 
   useLayoutEffect(() => {
-    if (!running || !focused) return;
+    if (!run.running || !focused) return;
     const canStart = () => {
       if (!appInBackground()) return true;
       setRunning(false);
@@ -274,7 +291,7 @@ export function useMetronome(settings: MetronomeSettings) {
     drumsSelected,
     focused,
     meter,
-    running,
+    run,
     selectedGroove,
     swing,
     voice

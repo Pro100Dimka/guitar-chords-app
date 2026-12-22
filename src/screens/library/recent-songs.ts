@@ -1,5 +1,6 @@
 import { ISong } from "../../@interfaces";
 import { getAllItems } from "../../components/database/crud";
+import { songSearchFilter } from "../../components/database/crud/query";
 
 export function libraryQuery(
   search: string,
@@ -8,10 +9,8 @@ export function libraryQuery(
   const filters: string[] = [];
   const parameters: (string | number)[] = [];
   if (search) {
-    filters.push(
-      "LOWER(COALESCE(b.search_text_lower, '') || ' ' || s.search_text_lower) LIKE ? ESCAPE '!' COLLATE NOCASE"
-    );
-    parameters.push(`%${search.toLowerCase().replace(/[!%_]/g, "!$&")}%`);
+    filters.push(songSearchFilter);
+    parameters.push(search.toLowerCase());
   }
   if (after) {
     // Put the collation on the bound value so SQLite seeks the title index.

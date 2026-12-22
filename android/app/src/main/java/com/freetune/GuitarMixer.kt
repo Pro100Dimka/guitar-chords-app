@@ -3,14 +3,20 @@ package com.freetune
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.AudioTimestamp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.PriorityQueue
+import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlin.math.tanh
 
 internal const val GUITAR_STRING_VOLUME = 0.22f
 // Bound simultaneous PCM cursors, not the number of notated instruments.
 private const val MAX_GUITAR_VOICES = 96
+// Live brush samples are normalized to 88% of full scale before PCM rounding.
+private const val BRUSH_PEAK = 0.88 * Short.MAX_VALUE + 0.5
+private const val HEADROOM = Short.MAX_VALUE - BRUSH_PEAK
 
 internal data class GuitarScoreNote(val string: Int, val atMs: Double, val endMs: Double, val pcm: ByteArray)
 
@@ -37,6 +43,27 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
     private var originFrame = 0L
     private var receivedAt = 0L
     private var firstElapsed = 0.0
+    private var reportedDelayMs = 0.0
+    @Volatile var pendingPresentation = 0.0
+        private set
+
+    fun refreshPresentation() = synchronized(lock) {
+        if (anchored && session > canceledThrough) pendingPresentation = session
+    }
+
+    fun presentationDelay(id: Double, written: Long, stamp: AudioTimestamp): Double? = synchronized(lock) {
+        if (!anchored || session != id || id <= canceledThrough || stamp.framePosition !in 1..written)
+            return@synchronized null
+        // AudioTrack positions restart at flush. Translate the presented
+        // frame into the mixer's continuous frame count and score epoch.
+        val scoreFrame = rendered - written + stamp.framePosition - originFrame
+        val elapsed = firstElapsed + (stamp.nanoTime - receivedAt) / 1e6
+        val delay = elapsed - scoreFrame * 1000.0 / rate
+        if (delay <= 0) return@synchronized null
+        reportedDelayMs = delay
+        pendingPresentation = 0.0
+        delay
+    }
 
     fun startClick(samples: Array<ByteArray>, gains: FloatArray, beatMs: Double, division: Int, beats: Int,
                    accent: Boolean, pulse: Double, delayMs: Double, impact: ((Float) -> Unit)?): Boolean {
@@ -92,6 +119,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 session = id
                 receivedAt = received
                 firstElapsed = elapsed
+                reportedDelayMs = 0.0
                 anchored = false
             }
             val nativeElapsed = firstElapsed + (received - receivedAt) / 1e6
@@ -99,6 +127,11 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 // Rendered frames stop advancing when AudioTrack parks during a
                 // rest. Restore the same session clock on wake-up.
                 originFrame = rendered - (nativeElapsed * rate / 1000).roundToLong()
+            } else if (reportedDelayMs > 0 &&
+                nativeElapsed - reportedDelayMs > (rendered - originFrame) * 1000.0 / rate) {
+                // A blocked write can leave the track full. The last timestamp
+                // cannot still be valid if it predicts audio not yet rendered.
+                pendingPresentation = id
             }
             for ((note, voice) in prepared) {
                 if (events.size >= 1024) break
@@ -109,6 +142,8 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 events.add(Event(end, false, note.string, voice))
             }
             if (events.isNotEmpty()) {
+                // A flushed AudioTrack needs a fresh timestamp even within the same session.
+                if (!anchored) pendingPresentation = id
                 anchored = true
                 lock.notifyAll()
             }
@@ -119,6 +154,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         if (id !in 0.0..9e15 || id % 1 != 0.0) return@synchronized
         canceledThrough = maxOf(canceledThrough, id)
         if (id != session) return@synchronized
+        pendingPresentation = 0.0
         events.clear()
         for (index in strings.keys.toList()) {
             val voice = strings[index] ?: continue
@@ -157,10 +193,13 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
 
     fun play(voice: GuitarVoice) = synchronized(lock) {
         voices.remove(voice)
-        // Large arrangements share a bounded pool of active voices.
-        val limit = minOf(MAX_GUITAR_VOICES, maxOf(14, 2 * strings.size))
+        // Released strings leave the map before their fades finish. A sparse
+        // attack after a dense chord must not shrink the score pool mid-fade.
+        val limit = if (anchored && session > canceledThrough) MAX_GUITAR_VOICES
+                    else minOf(MAX_GUITAR_VOICES, maxOf(14, 2 * strings.size))
         while (voices.size >= limit) {
-            val tail = voices.firstOrNull { it.fading } ?: voices.first()
+            // A sample can finish between events in the same render block.
+            val tail = voices.firstOrNull { it.finished } ?: voices.firstOrNull { it.fading } ?: voices.first()
             voices.remove(tail)
             tail.finished = true
         }
@@ -171,7 +210,11 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         lock.notifyAll()
     }
 
-    fun sounding() = synchronized(lock) { voices.isNotEmpty() || events.isNotEmpty() || click != null }
+    fun sounding() = synchronized(lock) {
+        // A rest may span two score batches. Flushing here would add another
+        // device startup delay to the next attack. The transport cancels at end.
+        voices.isNotEmpty() || events.isNotEmpty() || click != null || (anchored && session > canceledThrough)
+    }
 
     fun clear() = synchronized(lock) {
         voices.forEach { it.finished = true }
@@ -214,6 +257,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
         for (frame in start until end) {
             var left = 0.0
             var right = 0.0
+            var activeVoices = 0
             for (voiceIndex in voices.indices) {
                 val voice = voices[voiceIndex]
                 if (voice.finished) continue
@@ -222,6 +266,7 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                     voice.finished = true
                     continue
                 }
+                activeVoices++
                 val fraction = voice.position - at
                 val gain = voice.gain * if (voice.fading) voice.fadeFrames.toDouble() / voice.fadeLength else 1.0
                 fun sample(channel: Int): Double {
@@ -236,6 +281,13 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
                 right += if (voice.channels == 1) first else sample(1)
                 voice.position += voice.step
                 if (voice.fading) voice.fadeFrames--
+            }
+            // Roll off overlapping peaks before conversion, keeping stereo ratios intact.
+            val peak = maxOf(abs(left), abs(right))
+            if (activeVoices > 1 && peak > BRUSH_PEAK) {
+                val gain = (BRUSH_PEAK + HEADROOM * tanh((peak - BRUSH_PEAK) / HEADROOM)) / peak
+                left *= gain
+                right *= gain
             }
             output[frame * 2] = left.toInt().coerceIn(-32768, 32767).toShort()
             output[frame * 2 + 1] = right.toInt().coerceIn(-32768, 32767).toShort()
@@ -274,7 +326,8 @@ internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray, val sco
     fun fade() = synchronized(mix.lock) { if (!fading) fadeFrames = fadeLength }
 }
 
-internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
+internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
+                          private val onPresentation: ((Double, Double) -> Unit)? = null) {
     private val burst = requestedBurst.coerceIn(64, 4096)
     private var minimumFrames = burst * 2
     private var bufferFrames = minimumFrames
@@ -334,6 +387,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
     private fun pump() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
         val buffer = ShortArray(burst * 2)
+        val timestamp = AudioTimestamp()
         val steadyWindow = rate * 3
         var steadyFrames = 0
         var recoveryWindow = steadyWindow
@@ -349,6 +403,8 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                     output.play()
                     resizeBuffer(output)
                     var silentFrames = 0
+                    var writtenFrames = 0L
+                    var timestampAfter = 0L
                     var underruns = output.underrunCount
                     while (!closed) {
                         mix.render(buffer)
@@ -365,12 +421,16 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                                 output.play()
                                 resizeBuffer(output)
                                 underruns = output.underrunCount
+                                writtenFrames = 0L
+                                timestampAfter = 0L
+                                mix.refreshPresentation()
                                 steadyFrames = 0
                                 reduced = false
                                 recovered = true
                             } else {
                                 check(written > 0) { "Guitar output failed: $written" }
                                 offset += written
+                                writtenFrames += written / 2
                             }
                         }
                         if (closed) break
@@ -380,6 +440,10 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                         val currentUnderruns = output.underrunCount
                         val sounding = mix.sounding()
                         if (currentUnderruns > underruns) {
+                            // Playback stopped advancing while the score clock kept running.
+                            // Wait for a frame from the refilled output, not a stale timestamp.
+                            timestampAfter = writtenFrames
+                            mix.refreshPresentation()
                             if (reduced && steadyFrames < steadyWindow)
                                 recoveryWindow = minOf(rate * 60, recoveryWindow * 2)
                             reduced = false
@@ -388,6 +452,11 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int) {
                             underruns = currentUnderruns
                         } else if (sounding && steadyFrames < recoveryWindow) {
                             steadyFrames += burst
+                        }
+                        val session = mix.pendingPresentation
+                        if (session > 0 && onPresentation != null && writtenFrames >= bufferFrames &&
+                            output.getTimestamp(timestamp) && timestamp.framePosition > timestampAfter) {
+                            mix.presentationDelay(session, writtenFrames, timestamp)?.let { onPresentation(session, it) }
                         }
                         silentFrames = if (sounding) 0 else silentFrames + burst
                         // Drain the last audible block before parking the worker.

@@ -137,6 +137,143 @@ test("song playback does not use the repeating strum step as lyric progress", as
   expect(onPosition.mock.calls).toEqual([[0.2], [0.5], [0.8]]);
 });
 
+test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderProcessGone", "onContentProcessDidTerminate"])("song playback reports a %s failure and stops once", async (stage) => {
+  const failure = new Error("audio unavailable");
+  const onStopped = jest.fn();
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  jest.spyOn(console, "warn").mockImplementation(() => {});
+  const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument);
+  if (stage === "prepare") prepare.mockRejectedValueOnce(failure);
+  if (stage === "transfer") {
+    prepare.mockResolvedValueOnce(["{}"]);
+    jest.spyOn(acousticInstrument, "transferAcousticInstrument").mockRejectedValueOnce(failure);
+  }
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback content="[Am]Words" value={settings} onPosition={jest.fn()} onStopped={onStopped} />,
+      { createNodeMock: () => ({ injectJavaScript: jest.fn() }) }
+    );
+  });
+  if (stage === "context") {
+    const player = screen!.root.findByType(WebView);
+    const script = player.props.source.html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const postMessage = jest.fn();
+    require("node:vm").runInNewContext(script, {
+      window: {
+        AudioContext: class { constructor() { throw failure; } },
+        ReactNativeWebView: { postMessage },
+        addEventListener: jest.fn()
+      },
+      document: {
+        getElementById: () => ({ setAttribute: jest.fn() }),
+        addEventListener: jest.fn()
+      },
+      clearTimeout
+    });
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    const data = postMessage.mock.calls[0][0];
+    expect(JSON.parse(data)).toEqual({ type: "audioError", message: String(failure) });
+    await act(async () => player.props.onMessage({ nativeEvent: { data } }));
+  } else if (stage.startsWith("on")) {
+    const player = screen!.root.findByType(WebView);
+    await act(async () => player.props[stage]({ nativeEvent: {} }));
+  } else if (stage !== "prepare") {
+    const data = stage === "transfer" ? "ready" : JSON.stringify({ type: "audioError", message: failure.message });
+    await act(async () => screen!.root.findByType(WebView).props.onMessage({ nativeEvent: { data } }));
+  }
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+  expect(onStopped).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert.mock.calls[0][0]).toBe("RhythmAudioError");
+});
+
+test.each([
+  ["resume", "replaced"],
+  ["renderPreview", "replaced"],
+  ["resume", "current"],
+  ["renderPreview", "current"],
+  ["resume", "restarting"]
+])("%s completion only affects its own playback request (%s)", async (stage, state) => {
+  let fail!: (error: Error) => void;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+  const operation = jest.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
+  const postMessage = jest.fn();
+  const button = { disabled: false, setAttribute: jest.fn() };
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback content="[Am]Words" value={settings} onPosition={jest.fn()} onStopped={jest.fn()} />
+    );
+  });
+  const script = screen!.root.findByType(WebView).props.source.html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const player = {
+    AudioContext: class {
+      currentTime = 0;
+      resume = stage === "resume" ? operation : jest.fn().mockResolvedValue(undefined);
+      createGain = () => ({ gain: {}, connect: jest.fn() });
+      createConvolver = () => ({ connect: jest.fn() });
+      createDynamicsCompressor = () => ({
+        threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}, connect: jest.fn()
+      });
+    },
+    ReactNativeWebView: { postMessage },
+    addEventListener: jest.fn()
+  };
+  const vm = require("node:vm");
+  const context = vm.createContext({
+    window: player, operation,
+    document: { getElementById: () => button, addEventListener: jest.fn() },
+    setTimeout: jest.fn(), clearTimeout: jest.fn()
+  });
+  vm.runInContext(script, context);
+  if (stage === "renderPreview") vm.runInContext("engine.renderPreview = operation", context);
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const run = async (code: string) => {
+    vm.runInContext(code, context);
+    await settle();
+  };
+  const load = "window.loadInstrument({chords:['Am'], frequencies:[[]], previewKeys:[], bank:{samples:[]}})";
+  const play = "window.configurePlayer({requested:true, pattern:'--', meter:4, division:2, tempo:80, stroke:null})";
+  if (stage === "resume") {
+    await run(load);
+    await run(play);
+  } else {
+    await run("window.loadInstrument({chords:['C'], frequencies:[[]], previewKeys:['old'], bank:{samples:[]}})");
+    if (state === "replaced") await run(load);
+  }
+  expect(operation).toHaveBeenCalledTimes(1);
+  if (state === "current") {
+    fail(new Error("audio failure"));
+    await settle();
+    expect(postMessage).toHaveBeenLastCalledWith(JSON.stringify({
+      type: "audioError", message: "Error: audio failure"
+    }));
+    expect(button.disabled).toBe(false);
+    return;
+  }
+  if (state === "restarting") {
+    let start!: () => void;
+    operation.mockReturnValueOnce(new Promise<void>(resolve => { start = resolve; }));
+    await run(play);
+    expect(button.disabled).toBe(true);
+    finish();
+    await settle();
+    expect(button.disabled).toBe(true);
+    start();
+    await settle();
+    expect(button.disabled).toBe(false);
+    expect(postMessage).toHaveBeenLastCalledWith("started");
+    return;
+  }
+  await run(play);
+  expect(postMessage).toHaveBeenLastCalledWith("started");
+  postMessage.mockClear();
+  fail(new Error("obsolete operation"));
+  await settle();
+  expect(postMessage).not.toHaveBeenCalled();
+  expect(vm.runInContext("playing", context)).toBe(true);
+});
+
 test("backgrounding stops the rhythm player before it is removed and ignores late positions", async () => {
   const injectJavaScript = jest.fn();
   const onPosition = jest.fn();
@@ -199,6 +336,32 @@ test("the lyric cursor follows elapsed score time across unequal chord durations
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.25, 2);
   await act(async () => jest.advanceTimersByTimeAsync(2000));
   expect(position.mock.calls.at(-1)?.[1]).toBeCloseTo(0.75, 2);
+});
+
+test.each([
+  [0, 3, 40],
+  [2, 0, 42],
+  [2, 2, 42],
+  [-3, 4, 37]
+])("song tabs sound in the selected key (transpose %i, capo %i)", async (transpose, capo, pitch) => {
+  jest.useFakeTimers();
+  const warm = jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
+  const attack = jest.spyOn(performanceAudio, "guitarString");
+  const note = { tick: 0, string: 0, fret: 0, duration: 24 };
+  const tablature = { ...emptyTablature(80), notes: [note] };
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback
+        content="[Em]Words"
+        value={{ ...settings, transpose, capo, tablature }}
+        onPosition={jest.fn()}
+        onStopped={jest.fn()}
+      />
+    );
+  });
+  expect(warm.mock.calls[0][0]).toEqual([pitch]);
+  expect(attack).toHaveBeenCalledWith(guitarAudio.guitarNoteKey(note, 80, [pitch]), 0);
+  expect(tablature).toEqual({ ...emptyTablature(80), notes: [note] });
 });
 
 test("song tabs release sounding notes immediately on background without restarting", async () => {
@@ -314,6 +477,30 @@ test("the song playhead advances without re-rendering the player or recalculatin
   expect(position.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
   expect(rendered).not.toHaveBeenCalled();
   expect(length).not.toHaveBeenCalled();
+});
+
+test("tab preview follows key changes without retuning the displayed guitar", async () => {
+  jest.useFakeTimers();
+  jest.spyOn(guitarAudio, "warmGuitar").mockResolvedValue(undefined);
+  const sound = jest.spyOn(performanceAudio, "guitarString");
+  const tablature = {
+    ...emptyTablature(),
+    tuning: [38, 45, 50, 55, 59, 64],
+    notes: [{ tick: 0, string: 0, fret: 0, duration: 24 }]
+  };
+  for (const transpose of [2, -1, 0]) {
+    const tools = <SongTools initialTab="rhythm" content="[D]Words"
+      value={{ ...settings, tablature, transpose, capo: 2 }}
+      onChange={onChange} onClose={onClose} />;
+    await act(async () => {
+      if (screen) screen.update(tools);
+      else screen = Renderer.create(tools);
+    });
+    expect(screen!.root.findByType(TablatureBar).props.tab.tuning).toEqual(tablature.tuning);
+    await act(async () => screen!.root.findAllByType(Action)
+      .find(node => node.props.label === "TabPlay")!.props.onPress());
+    expect(sound).toHaveBeenLastCalledWith(`440:${38 + transpose}:string0`, 0);
+  }
 });
 
 test.each(["rhythm", "reading"])(

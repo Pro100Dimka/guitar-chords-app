@@ -35,6 +35,10 @@ def valid_relative_path(value):
 
 
 def input_inventory(workspace):
+    def scan_failed(error):
+        # A partial walk can hide new headers from both save and restore.
+        raise error
+
     regular = {}
     symlinks = {}
     for relative_root in ROOTS:
@@ -48,7 +52,7 @@ def input_inventory(workspace):
             continue
         if not root.is_dir():
             continue
-        for directory, dirs, files in os.walk(root, followlinks=False):
+        for directory, dirs, files in os.walk(root, onerror=scan_failed, followlinks=False):
             for name in (*dirs, *files):
                 path = Path(directory) / name
                 if name not in SKIP_DIRS and path.is_symlink():

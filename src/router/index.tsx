@@ -31,6 +31,7 @@ export type RootStackParamList = {
     | undefined;
   recognizeSong: {
     mode: "auto" | "mic" | "playback" | "result";
+    fromLibrary?: boolean;
     autoStart?: boolean;
     requestId?: string;
   };
@@ -56,6 +57,7 @@ const guideOptions: NativeStackNavigationOptions = {
       icon="book-open-page-variant-outline"
       showBack
       onBack={() => {
+        if (!navigation.isFocused()) return;
         if (navigation.canGoBack()) navigation.goBack();
         else navigation.replace("Tabs", { screen: "guide" });
       }}

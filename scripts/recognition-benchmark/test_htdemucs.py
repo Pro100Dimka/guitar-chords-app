@@ -58,6 +58,7 @@ class WindowTests(unittest.TestCase):
             signal = (amplitude * np.sin(samples * 0.11)).astype("<i2")
             signal.tofile(source)
             report = run_low_memory(Loud(), source, root, mp3=True)
+            self.assertGreater(report["process_peak_mib"], 0)
             self.assertGreater(report["windows"], 1)
             self.assertGreater(report["separation_and_spool_elapsed"], 0)
             self.assertGreater(report["elapsed"], report["separation_and_spool_elapsed"])

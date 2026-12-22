@@ -60,6 +60,14 @@ $dispatch
     $annotations = @(Get-ChildItem -LiteralPath $KotlinLib -Filter 'annotations-*.jar')[0].FullName
     if (!$standardLibrary -or !$annotations) { throw 'Kotlin runtime or annotations JAR not found' }
     $sources = @(Get-ChildItem -LiteralPath "$PSScriptRoot/__tests__/native" -Filter '*.kt' | ForEach-Object FullName)
+    $fileAccess = Get-Content -LiteralPath "$PSScriptRoot/node_modules/react-native-file-access/android/src/main/java/com/alpha0010/fs/FileAccessModule.kt" -Raw
+    $chunk = [regex]::Match($fileAccess, '(?ms)override fun readFileChunk\(.*?val data = openForReading\(path\)(\.use \{ inputStream ->.*?^        \})').Groups[1].Value
+    if (!$chunk) { throw 'Production file chunk reader not found' }
+    $chunkProbe = Join-Path $OutputDirectory 'ChunkProbe.kt'
+    Set-Content -LiteralPath $chunkProbe -Encoding ascii -Value @"
+fun readChunk(source: java.io.InputStream, offset: Double, length: Double): ByteArray = source$chunk
+"@
+    $sources += $chunkProbe
     $artifact = Join-Path $OutputDirectory 'native-check.jar'
     $recorder = Get-Content -LiteralPath $RecorderSource -Raw
     $start = $recorder.IndexOf('private class PolishedRecorder')
@@ -95,6 +103,7 @@ $dispatch
     if (!$instrumentLimit) { throw 'Production instrument cache limit missing' }
     $instrumentProbe = Join-Path $OutputDirectory 'InstrumentPlaybackProbe.kt'
     $instrumentMethods = @('onHostResume', 'onHostPause', 'onHostDestroy', 'invalidate', 'clearGuitars', 'stopPlayback', 'finishTakePlayback', 'playMetronomeBeat', 'stopMetronomeBeats', 'startGuitarClick', 'stopGuitarClick', 'guitarImpact', 'playDynamicGuitarString', 'playGuitarString', 'attackGuitarString', 'playRecordedMetronome', 'stopRecordedMetronome', 'stopDrumGroove', 'stopGuitarString', 'playPreparedGuitar', 'replenishGuitar', 'prepareFingering', 'scheduleScoreNotes', 'cancelScoreNotes', 'releaseScoreString') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
+    $instrumentMethods += @('setScoreSampleCount', 'trimGuitarCache') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
     $recordedMetronomePredicate = [regex]::Match($recorder, '(?m)^    private fun isRecordedMetronome[^\r\n]+\r?\n[^\r\n]+').Value
     if (!$recordedMetronomePredicate) { throw 'Production recorded metronome predicate missing' }
     Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ("import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport android.os.Build`nimport com.facebook.react.bridge.Promise`nimport com.facebook.react.bridge.ReadableArray`nimport com.freetune.GuitarScoreNote`nimport com.freetune.GUITAR_STRING_VOLUME`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`nimport InstrumentTrack as GuitarVoice`n$instrumentLimit`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n$recordedMetronomePredicate`n" + ($instrumentMethods -join "`n") + "`n}")
@@ -105,6 +114,8 @@ $dispatch
     $separator = [IO.Path]::PathSeparator
     & java -cp "$KotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$standardLibrary$separator$annotations" -d $artifact @sources (Join-Path $OutputDirectory 'RecognitionSession.kt') $filesProbe $instrumentProbe $recorderFile "$PSScriptRoot/android/app/src/main/java/com/freetune/GuitarMixer.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/MicrophoneStreamModule.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/RecordingPolish.kt" "$PSScriptRoot/android/app/src/main/java/com/freetune/ChordPcmStream.kt"
     if ($LASTEXITCODE -ne 0) { throw 'Kotlin compilation failed' }
+    & java -cp "$artifact$separator$standardLibrary" ChunkCheckKt
+    if ($LASTEXITCODE -ne 0) { throw 'Android file chunk checks failed' }
     & java -cp "$artifact$separator$standardLibrary" CheckKt "$PSScriptRoot/assets/notebooks" $OutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Native regression checks failed' }
     & java -cp "$artifact$separator$standardLibrary" InstrumentPlaybackCheckKt

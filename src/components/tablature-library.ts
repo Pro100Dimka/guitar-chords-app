@@ -1,10 +1,10 @@
 import { tablatureHasEvents } from "./tablature-tracks";
-import { songFieldLimits } from "../@interfaces";
+import { fitsSongRow, songFieldLimits } from "../@interfaces";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
+import { songSearchFilter } from "./database/crud/query";
 import {
-  normalizeSongPreferences,
-  preserveSongPreferenceChanges,
+  songPreferencesForWrite,
   SongPreferences,
   suspendPreferenceSaving,
   usePreferences,
@@ -33,7 +33,8 @@ const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 export async function listTablatureSongs(
   search = "",
   onlyTabs = true,
-  offset = 0
+  offset = 0,
+  includeNext = false
 ): Promise<TablatureSong[]> {
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new Error("Invalid pagination");
@@ -42,17 +43,14 @@ export async function listTablatureSongs(
     .map(([id]) => Number(id))
     .filter(validId);
   if (onlyTabs && !ids.length) return [];
-  const term = search
-    .trim()
-    .toLowerCase()
-    .replace(/[!%_]/g, (character) => `!${character}`);
+  const term = search.trim().toLowerCase();
   const rows: TablatureSong[] = [];
   await new Promise<void>((resolve, reject) =>
     db.transaction(
       (tx) =>
         tx.executeSql(
-          `SELECT s.id, s.title, b.name AS band_name FROM songs s LEFT JOIN bands b ON s.band_id = b.id WHERE LOWER(COALESCE(b.search_text_lower, '') || ' ' || COALESCE(s.search_text_lower, s.title)) LIKE ? ESCAPE '!'${onlyTabs ? ` AND s.id IN (${ids.join(",")})` : ""} ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?`,
-          [`%${term}%`, TAB_LIBRARY_PAGE_SIZE, offset],
+          `SELECT s.id, s.title, b.name AS band_name FROM songs s LEFT JOIN bands b ON s.band_id = b.id WHERE ${songSearchFilter}${onlyTabs ? ` AND s.id IN (${ids.join(",")})` : ""} ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?`,
+          [term, TAB_LIBRARY_PAGE_SIZE + (includeNext ? 1 : 0), offset],
           (_, result) => {
             for (let index = 0; index < result.rows.length; index++)
               rows.push(result.rows.item(index));
@@ -97,6 +95,56 @@ export async function getTablatureSong(
     : undefined;
 }
 
+export async function refreshSongArrangement(
+  id: number,
+  originalContent: string,
+  originalTab: Tablature,
+  content: string,
+  tablature: Tablature
+) {
+  const resume = suspendPreferenceSaving();
+  let snapshot: SongPreferences | undefined;
+  let persisted: SongPreferences | undefined;
+  let committed = false;
+  try {
+    await new Promise<void>((resolve, reject) =>
+      db.transaction(
+        (tx) => {
+          tx.executeSql(
+            "UPDATE songs SET content = ? WHERE id = ? AND content = ?",
+            [content, id, originalContent],
+            (_, result) => {
+              if (result.rowsAffected !== 1) throw new Error("SongMissing");
+              const state = usePreferences.getState();
+              snapshot = state.songs[id];
+              if (snapshot?.tablature !== originalTab)
+                throw new Error("SongChanged");
+              persisted = { ...snapshot, tablature };
+              writePreferences(tx, {
+                ...state,
+                songs: { ...state.songs, [id]: persisted }
+              });
+            }
+          );
+        },
+        reject,
+        resolve
+      )
+    );
+    committed = true;
+    // The screen can close before commit. Keep later user edits in the store.
+    const { songs } = usePreferences.getState();
+    const latest = songs[id];
+    if (persisted && latest?.tablature === originalTab) {
+      const updated =
+        latest === snapshot ? persisted : { ...latest, tablature };
+      usePreferences.setState({ songs: { ...songs, [id]: updated } });
+    }
+  } finally {
+    resume(committed && persisted ? { [id]: persisted } : undefined);
+  }
+}
+
 export async function saveTablature({
   id,
   title,
@@ -119,7 +167,6 @@ export async function saveTablature({
   const resume = suspendPreferenceSaving();
   let savedId = id ?? 0;
   let persisted: Record<string, SongPreferences> | undefined;
-  let snapshot: SongPreferences | undefined;
   let committed = false;
   try {
     await new Promise<void>((resolve, reject) =>
@@ -128,10 +175,9 @@ export async function saveTablature({
           const savePreferences = (songId: number) => {
             savedId = songId;
             const state = usePreferences.getState();
-            snapshot = state.songs[songId];
             persisted = {
-              [songId]: normalizeSongPreferences({
-                ...snapshot,
+              [songId]: songPreferencesForWrite({
+                ...state.songs[songId],
                 tablature: tab,
                 ...(practice === undefined
                   ? {}
@@ -152,16 +198,19 @@ export async function saveTablature({
             return;
           }
           tx.executeSql(
-            "SELECT content FROM songs WHERE id = ?",
+            "SELECT content, bands.name AS band_name, youtube_music, youtobe_lesson FROM songs LEFT JOIN bands ON bands.id = songs.band_id WHERE songs.id = ?",
             [id],
             (_, result) => {
               if (result.rows.length !== 1) throw new Error("SongMissing");
-              const original = result.rows.item(0).content as string;
+              const row = result.rows.item(0);
+              const original = row.content as string;
               const previous = usePreferences.getState().songs[id]?.tablature;
               const content =
                 previous && isTablaturePreview(original, previous)
                   ? preview
                   : original;
+              if (!fitsSongRow({ ...row, title: name, content }))
+                throw new Error("FileTooLarge");
               tx.executeSql(
                 "UPDATE songs SET title = ?, content = ?, search_text_lower = ? WHERE id = ?",
                 [name, content, name.toLowerCase(), id],
@@ -181,11 +230,7 @@ export async function saveTablature({
     usePreferences.setState((state) => ({
       songs: {
         ...state.songs,
-        [savedId]: preserveSongPreferenceChanges(
-          persisted?.[savedId],
-          snapshot,
-          state.songs[savedId]
-        )
+        [savedId]: resume.merge(savedId, persisted?.[savedId])
       }
     }));
     return savedId;

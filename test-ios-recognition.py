@@ -416,6 +416,20 @@ MainActor.assumeIsolated {
   RecognitionLaunch.open(secondID)
   UserDefaults.standard.set(Date().addingTimeInterval(-180), forKey: RecognitionLaunch.createdKey)
   precondition(RecognitionLaunch.consume() == nil, "An expired shortcut auto-started recognition")
+  RecognitionLaunch.pending?.date = Date().addingTimeInterval(-180)
+  RecognitionLaunch.open(secondID)
+  precondition(UserDefaults.standard.string(forKey: RecognitionLaunch.key) == nil)
+  let lost = RecognitionLaunch.save(["title": "Lost"])
+  RecognitionLaunch.open(lost)
+  RecognitionLaunch.pending = nil
+  precondition(RecognitionLaunch.consume() == nil, "Relaunched without the song")
+  let previous = RecognitionLaunch.save(["title": "Old"])
+  RecognitionLaunch.open(previous)
+  let current = RecognitionLaunch.save(["title": "Current"])
+  precondition(RecognitionLaunch.consume() == nil, "Opened a replaced result")
+  RecognitionLaunch.open(current)
+  precondition(RecognitionLaunch.consume()?.hasSuffix(current) == true)
+  precondition(RecognitionLaunch.take(current)?["title"] as? String == "Current")
 }
 print("Production iOS recognition passed: microphone mixing, PCM rates, metadata/cache/HTTP 429, cancellation/cleanup, WAV decoding, ReplayKit background lifecycle, bounded stereo PCM handoff across 18 format/rate combinations, silence/private buffer rejection, stale session cancellation, and Control Center launch consumption.")
 

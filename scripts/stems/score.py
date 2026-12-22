@@ -49,14 +49,25 @@ def decode_score(mix, drums, bass, guitars, beats, heads, *, stereo_parts=None, 
                     peaks = np.flatnonzero(abs(channel) > .04*abs(channel).max())
                     if len(peaks):
                         origin = min(origin, float(peaks[0])/RATE)
-    final = clock(features, duration, origin, attacks)
+    # normalizeTablature accepts measured scores up to 300 quarter notes/min.
+    max_bpm = 300 if mobile else None
+    final = clock(features, duration, origin, attacks, max_bpm=max_bpm)
     if mobile and not final:
-        initial = clock(features, duration, first)
+        initial = clock(features, duration, first, max_bpm=max_bpm)
     grid = final or initial
     for x, frames, track in zip(guitars, heads, tracks):
         notes = review_phrases(x, frames, track["notes"], grid)
         track["notes"] = review_picked_pairs(x, notes, frames)
     cross_partials(guitars, tracks)
+    if mobile:
+        from fretboard import follow_strings
+        starts = np.sort([n["start"] for t in tracks for n in t["notes"]])
+        for track, stereo in zip(tracks, stereo_parts):
+            if stereo is not None:
+                follow_strings(track["notes"], stereo, starts, duration)
+    if mobile and len(tracks) == 2:
+        from performance_passes import route_phrases
+        route_phrases(tracks, guitars)
     for x, track in zip(guitars, tracks):
         notes = track["notes"]
         articulation(x, notes, mobile=mobile)
@@ -245,7 +256,8 @@ def save(score, target):
         folder.rename(target)
 
 
-def transcribe(song, folder, target, *, decoder=decode_score):
+def transcribe(song, folder, target, *, decoder=decode_score, include_vocals=False,
+               hybrid_vocals=False, before_pitch=None):
     import drum_score
     from observations import feature_binary, observe, pcm
     paths = sorted(folder.glob("Гитар*.wav"))
@@ -263,11 +275,16 @@ def transcribe(song, folder, target, *, decoder=decode_score):
         guitars, channels = zip(*(pcm(p, keep_stereo=True) for p in paths))
         if any(abs(len(x)-len(mix)) > 2 for x in guitars):
             raise ValueError("Длительность партий отличается от исходной записи")
+        if before_pitch is not None:
+            decoder = before_pitch(decoder, guitars, channels)
         jobs = [pool.submit(observe, binary, "pitch", x) for x in guitars]
         drums = optional("Ударные.wav")
         data = decoder(mix, drums, optional("Бас.wav"), guitars,
                        beat_job.result(), [job.result() for job in jobs], stereo_parts=channels)
     drum_score.attach(data, drums, folder/"Ударные.wav")
+    if include_vocals:
+        import vocal_score
+        vocal_score.attach(data, optional("Вокал.wav"), hybrid=hybrid_vocals)
     save(data, target)
     print("Ноты по партиям", [len(t["notes"]) for t in data["tracks"]], flush=True)
 
@@ -277,4 +294,4 @@ if __name__ == "__main__":
     parser.add_argument("song", type=Path)
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    transcribe(args.song, args.folder, args.folder/"Партитура")
+    transcribe(args.song, args.folder, args.folder/"Партитура", include_vocals=True)

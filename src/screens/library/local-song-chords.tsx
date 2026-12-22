@@ -1,4 +1,7 @@
-import type { PendingAnalysis } from "../../components/modal-analysis";
+import {
+  premiumAvailable,
+  type PendingAnalysis
+} from "../../components/modal-analysis";
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, Linking, Platform, StyleSheet, View } from "react-native";
 import { TextInput } from "../../components/fields/themed-text-input";
@@ -34,9 +37,6 @@ import {
   tabTickEnd,
   type Tablature
 } from "../../components/tablature";
-import notices from "../../../assets/offline-chords-notices.json";
-import { lyricsServiceURL } from "../../components/song-lyrics-service";
-import { LYRICS_CONSENT_VERSION } from "../../components/song-lyrics-service";
 import { usePreferences } from "../../components/preferences";
 import { modalCopy } from "../../components/modal-consent";
 
@@ -88,20 +88,12 @@ export default function LocalSongChords({
   selectFragment?: boolean;
 }) {
   const { t } = useTranslation();
-  const cloudConsent = usePreferences((state) => state.lyricsCloudConsent);
-  const modal = usePreferences((state) => state.modalAnalysis);
   const labels = modalCopy();
-  const cloudAvailable = !previewOnPC && !!lyricsServiceURL();
+  const cloudAvailable = !previewOnPC && premiumAvailable();
   const [phase, setPhase] = useState<AnalysisPhase | null>(null);
   const [awaitingChoice, setAwaitingChoice] = useState(
-    !resume &&
-      cloudAvailable &&
-      (cloudConsent !== LYRICS_CONSENT_VERSION || modal === "ask")
+    !resume && cloudAvailable
   );
-  const uploadChoice = useRef(
-    cloudAvailable && cloudConsent === LYRICS_CONSENT_VERSION
-  );
-  const cloudChoice = useRef(modal === "cloud");
   const [error, setError] = useState("");
   const [result, setResult] = useState<LocalSongResult | null>(null);
   const [startText, setStartText] = useState("0:00");
@@ -140,7 +132,6 @@ export default function LocalSongChords({
       ),
       next.lyricsError
     );
-  const [legal, setLegal] = useState(false);
   const [showCloudDetails, setShowCloudDetails] = useState(false);
   const generation = useRef(0);
   const [percent, setPercent] = useState<number | null>(null);
@@ -149,14 +140,8 @@ export default function LocalSongChords({
   );
   const pending = useRef(false);
   const mounts = useRef({ count: 0 });
-  const start = async (
-    uploadAudio = uploadChoice.current,
-    tryCloud = cloudChoice.current,
-    restore?: PendingAnalysis
-  ) => {
+  const start = async (tryCloud = false, restore?: PendingAnalysis) => {
     if (pending.current) return;
-    uploadChoice.current = uploadAudio;
-    cloudChoice.current = tryCloud;
     setAwaitingChoice(false);
     pending.current = true;
     const request = ++generation.current;
@@ -167,11 +152,15 @@ export default function LocalSongChords({
       : listenForAnalysisProgress(setPercent);
     setError("");
     try {
+      if (!restore && cloudAvailable)
+        usePreferences.getState().update({
+          lyricsCloudConsent: 0,
+          modalAnalysis: tryCloud ? "cloud" : "device"
+        });
       const next = await (previewOnPC ? recognizeDevSong : recognizeLocalSong)(
         (nextPhase) => {
           if (request === generation.current) setPhase(nextPhase);
         },
-        uploadAudio,
         undefined,
         tryCloud,
         restore
@@ -199,7 +188,10 @@ export default function LocalSongChords({
     } finally {
       progress?.remove();
       pending.current = false;
-      if (request === generation.current) setPhase(null);
+      if (request === generation.current) {
+        setPhase(null);
+        setAwaitingChoice(cloudAvailable);
+      }
     }
   };
   const initialPicker = useRef({ awaitingChoice, start, resume });
@@ -208,7 +200,7 @@ export default function LocalSongChords({
     const mount = ++session.count;
     const initial = initialPicker.current;
     if (mount === 1 && !initial.awaitingChoice) {
-      if (initial.resume) void initial.start(false, true, initial.resume);
+      if (initial.resume) void initial.start(true, initial.resume);
       else void initial.start();
     }
     return () => {
@@ -284,29 +276,12 @@ export default function LocalSongChords({
         />
       </>
     );
-  if (legal)
-    return (
-      <>
-        <Action glass label={t("Back")} onPress={() => setLegal(false)} />
-        {notices.components.map((component) => (
-          <Text key={component.id} style={s.detail}>
-            {component.name} · {component.license}
-          </Text>
-        ))}
-        {notices.documents.map((document) => (
-          <Text key={document.sha256} style={s.license}>
-            {document.text}
-          </Text>
-        ))}
-      </>
-    );
   return (
     <>
       {awaitingChoice && (
         <>
-          <Text style={s.detail}>
-            {modal === "device" ? t("LocalChordsCloudSummary") : labels.summary}
-          </Text>
+          <Text style={s.premium}>{labels.pricing}</Text>
+          <Text style={s.detail}>{labels.summary}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: showCloudDetails }}
@@ -315,41 +290,17 @@ export default function LocalSongChords({
           >
             <Text style={s.detailsLabel}>{t("LocalChordsCloudDetails")}</Text>
           </Pressable>
-          {showCloudDetails && (
-            <Text style={s.detail}>
-              {modal === "device"
-                ? t("LocalChordsCloudHint")
-                : labels.details + " " + labels.lyrics}
-            </Text>
-          )}
+          {showCloudDetails && <Text style={s.detail}>{labels.details}</Text>}
           <Action
             glass
             primary
-            label={t("LocalChordsCloudChoose")}
-            onPress={() => {
-              usePreferences.getState().update({
-                lyricsCloudConsent: LYRICS_CONSENT_VERSION,
-                modalAnalysis: modal === "device" ? "device" : "cloud"
-              });
-              void start(true, modal !== "device");
-            }}
+            label={labels.title}
+            onPress={() => void start(true)}
           />
-          {modal !== "device" && (
-            <Action
-              glass
-              label={labels.tabs}
-              onPress={() => {
-                usePreferences
-                  .getState()
-                  .update({ modalAnalysis: "cloud", lyricsCloudConsent: 0 });
-                void start(false, true);
-              }}
-            />
-          )}
           <Action
             glass
-            label={t("LocalChordsOnDeviceChoose")}
-            onPress={() => void start(false, false)}
+            label={labels.local}
+            onPress={() => void start(false)}
           />
         </>
       )}
@@ -389,14 +340,6 @@ export default function LocalSongChords({
           onPress={() => void start()}
         />
       )}
-      {!phase && (
-        <Action
-          glass
-          compact
-          label={t("LocalChordsLicenses")}
-          onPress={() => setLegal(true)}
-        />
-      )}
     </>
   );
 }
@@ -419,15 +362,14 @@ const s = StyleSheet.create({
     minHeight: 44,
     paddingHorizontal: 12
   },
+  premium: {
+    color: palette.playPanel.highlight,
+    fontSize: 14,
+    fontWeight: "600"
+  },
   detail: {
     color: palette.glass.muted,
     fontSize: 14,
     lineHeight: 21
-  },
-  license: {
-    color: palette.glass.muted,
-    fontSize: 12,
-    lineHeight: 18,
-    marginBottom: 20
   }
 });

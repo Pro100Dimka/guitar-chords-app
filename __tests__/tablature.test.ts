@@ -10,6 +10,7 @@ import {
   tabBarTicks,
   tabBeatTicks,
   tabNoteEnd,
+  tabRingingHead,
   type TabNote,
   tablatureLength,
   tablatureText
@@ -257,6 +258,45 @@ test("MusicXML uses the same pitch spelling across an explicit tie", () => {
     ["G", "-1"]
   ]);
   expect(xml).toContain('<tie type="stop"/>');
+});
+
+test.each([
+  [{ voice: 1 }, { voice: 2 }],
+  [{ accent: "dead" }, {}],
+  [{}, { accent: "dead" }]
+])("MusicXML and playback keep separate attacks for %j followed by %j", (first, second) => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      { string: 0, fret: 2, tick: 0, duration: 24, tie: true, accidental: "sharp", ...first },
+      { string: 0, fret: 2, tick: 24, duration: 24, accidental: "flat", ...second }
+    ]
+  })!;
+  const xml = tablatureMusicXml(tab, "Separate attacks");
+  expect(xml.match(/<tie type="(start|stop)"\/>/g)).toBeNull();
+  expect(xml).toContain("<step>G</step><alter>-1</alter>");
+  expect(tabNoteEnd(tab, tab.notes[0])).toBe(24);
+});
+
+test("a ringing tie crosses the bar into voice one but stops at a voice change", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      { string: 2, fret: 7, tick: 84, duration: 12, tie: true, techniques: ["letRing"] },
+      { string: 2, fret: 7, tick: 96, duration: 12, voice: 1, tie: true },
+      { string: 2, fret: 7, tick: 108, duration: 12, voice: 2 }
+    ]
+  })!;
+  const [head, continuation, attack] = tab.notes;
+  expect(tabNoteEnd(tab, head)).toBe(108);
+  expect(tabRingingHead(tab.notes, continuation)).toBe(head);
+  expect(tabRingingHead(tab.notes, attack)).toBe(attack);
+  const xml = tablatureMusicXml(tab, "Cross-bar tie");
+  expect(xml.match(/<tie type="(start|stop)"\/>/g)).toEqual([
+    '<tie type="start"/>', '<tie type="stop"/>'
+  ]);
 });
 
 test("MusicXML preserves an explicit second voice when the first is silent", () => {
@@ -803,6 +843,28 @@ test("preview keeps aligned strings and prints exact dotted, triplet and rest va
   expect(text).toContain("e12@1=1/6");
   expect(text).toContain("D7@2+1/2=1/8");
   expect(text).toContain("R@3=1/4");
+});
+
+test("preview follows the first occupied part while retaining the score meter and bars", () => {
+  const root = { ...emptyTablature(112, 3), barCount: 4 };
+  const part = {
+    ...emptyTablature(),
+    notes: [{ string: 2, fret: 8, tick: 72, duration: 24 }]
+  };
+  const score = { ...root, tracks: [emptyTablature(), part] };
+  const text = tablatureText(score);
+  expect(text).toBe(tablatureText({ ...root, notes: part.notes }));
+  expect(text).toContain("D8@1=1/4");
+  expect(isTablaturePreview(text, score)).toBe(true);
+  const old = tablatureText(root);
+  expect(isTablaturePreview(old, score)).toBe(true);
+  expect(isTablaturePreview(old + "\nMy lyrics", score)).toBe(false);
+  const rests = [{ tick: 0, duration: 24 }];
+  const restText = tablatureText({ ...root, rests });
+  expect(tablatureText({ ...score, rests })).toBe(restText);
+  expect(
+    tablatureText({ ...root, tracks: [{ ...part, notes: [], rests }] })
+  ).toBe(restText);
 });
 
 test("preview includes empty bars and remains within song content bounds at capacity", () => {

@@ -93,6 +93,32 @@ test("restores the working document and saved baseline without overwriting disk"
   expect(writeTablatureDraft).not.toHaveBeenCalled();
 });
 
+test.each(["background", "unmount"])(
+  "%s between reading and rendering the restored draft never saves the empty editor",
+  async (event) => {
+    let resolve!: (value: TablatureDraft) => void;
+    const reading = new Promise<TablatureDraft>((done) => {
+      resolve = done;
+    });
+    jest.mocked(readTablatureDraft).mockReturnValueOnce(reading);
+    await render();
+    const stored = riff();
+    await act(async () => {
+      resolve(stored);
+      await reading;
+      expect(restored).toHaveBeenCalledWith(stored);
+      expect(document).toEqual(empty());
+      if (event === "background") onAppState("background");
+      else screen?.unmount();
+    });
+    expect(writeTablatureDraft).not.toHaveBeenCalled();
+    if (event === "background") {
+      expect(document).toEqual(stored);
+      expect(state.status).toBe("restored");
+    }
+  }
+);
+
 test("typing is debounced and saves the most recent complete document", async () => {
   await render();
   await act(async () => edit(riff()));

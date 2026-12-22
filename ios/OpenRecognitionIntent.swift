@@ -23,9 +23,13 @@ enum RecognitionLaunch {
     return Date().timeIntervalSince(value.date) < 120 ? value.song : nil
   }
 
+  private static var pendingURL: String? {
+    guard let value = pending, Date().timeIntervalSince(value.date) < 120 else { return nil }
+    return "freetune://recognize/result?autoStart=true&requestId=\(value.id)"
+  }
+
   static func open(_ id: String) {
-    guard pending?.id == id else { return }
-    let url = "freetune://recognize/result?autoStart=true&requestId=\(id)"
+    guard pending?.id == id, let url = pendingURL else { return }
     UserDefaults.standard.set(url, forKey: key)
     UserDefaults.standard.set(Date(), forKey: createdKey)
     NotificationCenter.default.post(name: notification, object: url)
@@ -36,6 +40,8 @@ enum RecognitionLaunch {
     let created = UserDefaults.standard.object(forKey: createdKey) as? Date
     UserDefaults.standard.removeObject(forKey: key)
     UserDefaults.standard.removeObject(forKey: createdKey)
+    // The URL survives process restarts, but the recognized song lives in memory.
+    guard let url, url == pendingURL else { return nil }
     return created.map { Date().timeIntervalSince($0) < 120 } == true ? url : nil
   }
 }

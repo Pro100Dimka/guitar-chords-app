@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from functools import lru_cache
-from itertools import pairwise, product
+from itertools import pairwise
 
 from fretboard import STANDARD, hand
 
@@ -18,14 +18,31 @@ def placements(pitches, tuning, capo):
         for m in pitches
     ]
     out = []
-    for row in product(*options):
-        if len({s for s, _ in row}) != len(row):
-            continue
-        frets = [-1] * 6
-        for s, f in row:
-            frets[6 - s] = f
-        if hand(tuple(frets)):
-            out.append(row)
+    frets = [-1] * 6
+    row = []
+
+    def visit(index, low, high):
+        if index == len(options):
+            if hand(tuple(frets)):
+                out.append(tuple(row))
+            return
+        for position in options[index]:
+            string, fret = position
+            if frets[6 - string] != -1:
+                continue
+            # Adding another note cannot narrow a stretch already ruled
+            # out by fretboard.hand. Open strings do not count toward it.
+            lo = min(low, fret) if fret else low
+            hi = max(high, fret)
+            if hi - lo > (4 if lo < 7 else 5):
+                continue
+            frets[6 - string] = fret
+            row.append(position)
+            visit(index + 1, lo, hi)
+            row.pop()
+            frets[6 - string] = -1
+
+    visit(0, 25, 0)
     return tuple(out)
 
 

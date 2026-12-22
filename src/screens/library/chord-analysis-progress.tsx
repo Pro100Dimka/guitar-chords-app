@@ -99,9 +99,9 @@ export function ChordAnalysisProgress({
 
   const caption =
     phase === "uploading" || phase === "verifying" || phase === "searching"
-      ? modalCopy()[phase] + " · Modal"
+      ? modalCopy()[phase] + " · Premium"
       : phase === "cloud"
-        ? t(status) + " · Modal"
+        ? t(status) + " · Premium"
         : t(status);
   return (
     <View style={s.progress} accessibilityLiveRegion="polite">

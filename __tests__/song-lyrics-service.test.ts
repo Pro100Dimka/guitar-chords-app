@@ -113,6 +113,82 @@ test("cancellation aborts the upload", async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+test("a timing clip cannot return words after cancellation during decoding", async () => {
+  const controller = new AbortController();
+  jest.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => {
+      controller.abort();
+      return {
+        words: [{ word: "late", start: 1, end: 2 }],
+        segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }]
+      };
+    }
+  } as Response);
+  await expect(
+    transcribeTimingClip("file:///clip.wav", 10, 30, controller.signal)
+  ).rejects.toThrow("Cancelled");
+});
+
+test("cancellation while waiting for the duration discards uploaded words", async () => {
+  const controller = new AbortController();
+  let finish!: (seconds: number) => void;
+  const duration = new Promise<number>((resolve) => {
+    finish = resolve;
+  });
+  const parsed = new Promise<void>((resolve) => {
+    jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => {
+        resolve();
+        return { words: [{ word: "late", start: 1, end: 2 }] };
+      }
+    } as Response);
+  });
+  const task = transcribeSelectedSong(
+    "file:///song.m4a",
+    duration,
+    controller.signal
+  );
+  await parsed;
+  await Promise.resolve();
+  controller.abort();
+  finish(4);
+  await expect(task).rejects.toThrow("Cancelled");
+});
+
+test("cancellation of a clip batch suppresses already completed timing evidence", async () => {
+  const controller = new AbortController();
+  const evidence = jest.fn();
+  const response = {
+    ok: true,
+    json: async () => ({
+      words: [{ word: "clip", start: 1, end: 2 }],
+      segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }]
+    })
+  } as Response;
+  const upload = jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(response)
+    .mockResolvedValueOnce(response)
+    .mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error("aborted");
+    });
+  const task = transcribeSelectedSong(
+    "file:///song.m4a",
+    30,
+    controller.signal,
+    async (start) => `file:///clip-${start}.wav`,
+    undefined,
+    undefined,
+    evidence
+  );
+  await expect(task).rejects.toThrow("Cancelled");
+  expect(upload).toHaveBeenCalledTimes(3);
+  expect(evidence).not.toHaveBeenCalled();
+});
+
 test("automatically repairs a sparse beginning from original PCM clips using the detected language", async () => {
   const seven = Array.from({ length: 7 }, (_, i) => ({
     word: `word${i}`,

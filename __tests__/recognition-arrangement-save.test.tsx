@@ -16,19 +16,20 @@ import type { SQLTransaction } from "react-native-sqlite-2";
 import * as localChords from "../src/components/local-song-chords";
 import { db } from "../src/components/database";
 import checkMicPermission from "../src/components/permissions";
-import { usePreferences } from "../src/components/preferences";
+import { defaultSongPreferences, normalizeSongPreferences, usePreferences } from "../src/components/preferences";
 import { analyzeOnlineRecording } from "../src/components/song-autofill/online-recording";
 import {
   lookupSongContent,
   lookupSongTempo
 } from "../src/components/song-autofill/lyrics";
 import RecognizeSong from "../src/screens/recognize-song";
+import LocalSongChords from "../src/screens/library/local-song-chords";
 import CreateChordSong, {
   type FormValues
 } from "../src/screens/create-song-chords";
 import { sourceArrangement } from "../src/screens/song/rhythms";
 import { Action } from "../src/screens/song/tools";
-import { emptyTablature } from "../src/components/tablature";
+import { emptyTablature, TAB_MAX_NOTES } from "../src/components/tablature";
 
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: require("react-native").View,
@@ -229,13 +230,24 @@ async function openEditor(
   return draft;
 }
 
-async function save() {
+async function editContent(content: string) {
+  const form = screen!.root.findAll(
+    node => node.props.formik && node.props.name === "title"
+  )[0].props.formik;
+  await act(async () => { await form.setFieldValue("content", content); });
+}
+
+async function submit() {
   await act(async () =>
     screen!.root
       .findAllByType(Action)
       .find((node) => node.props.label === "SaveSong")!
       .props.onPress()
   );
+}
+
+async function save() {
+  await submit();
   expect(mockNavigation.replace).toHaveBeenLastCalledWith("Song", {
     id: "73"
   });
@@ -256,7 +268,7 @@ beforeEach(() => {
   jest
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected unit-test network request"));
-  jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[0].onPress?.());
   jest
     .spyOn(AccessibilityInfo, "isReduceMotionEnabled")
     .mockResolvedValue(true);
@@ -320,6 +332,47 @@ test("a local analysis failure offers retry without switching to a published cha
   expect(mockNavigation.replace).not.toHaveBeenCalled();
 });
 
+const recordingSource = {
+  name: "LiveMuz",
+  url: "https://livemuz.com/song/test/",
+  credit: "Artist — Track"
+};
+
+test("a resumed catalog analysis keeps its source through editing and saving", async () => {
+  const resume = {
+    job: "1".repeat(64), hash: "b".repeat(64), title: "Track", artist: "Artist",
+    percent: 70, expires: Date.now() + 60000
+  };
+  jest.spyOn(localChords, "recognizeLocalSong").mockResolvedValueOnce({
+    title: resume.title, artist: resume.artist, duration: 4, tempo: 120,
+    segments: [{ start: 0, end: 4, chord: "Am", confidence: 1 }],
+    contentSource: recordingSource
+  });
+  const edit = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(<LocalSongChords resume={resume} onEdit={edit} />);
+  });
+  expect(edit).toHaveBeenCalledTimes(1);
+  mockParams = { draft: edit.mock.calls[0][0] };
+  expect(mockParams.draft?.contentSource).toEqual(recordingSource);
+  await act(async () => screen!.update(<CreateChordSong />));
+  expect(screen!.root.findByProps({ accessibilityLabel: "SongContentSource" })).toBeDefined();
+  expect(JSON.stringify(screen!.toJSON())).toContain(recordingSource.credit);
+  const persisted = await save();
+  expect(persisted).toMatchObject({
+    contentSource: recordingSource, tempo: 120,
+    chordTiming: { tempo: 120, cues: [{ chord: "Am", beats: 8 }] }
+  });
+  const song = { id: 73, title: resume.title, content: mockParams.draft!.content };
+  mockParams = {};
+  await act(async () => {
+    usePreferences.setState({ songs: { 73: normalizeSongPreferences(persisted) } });
+    screen!.update(<CreateChordSong key="reopened" song={song} />);
+  });
+  expect(screen!.root.findByProps({ accessibilityLabel: "SongContentSource" })).toBeDefined();
+  expect(JSON.stringify(screen!.toJSON())).toContain(recordingSource.credit);
+});
+
 test.each(["mic", "auto"] as const)(
   "recognition in %s mode opens the analyzed recording without a chart lookup",
   async (mode) => {
@@ -329,6 +382,7 @@ test.each(["mic", "auto"] as const)(
       notes: [{ string: 0, fret: 5, tick: 0, duration: 24 }]
     };
     jest.mocked(analyzeOnlineRecording).mockResolvedValueOnce({
+      contentSource: recordingSource,
       title: "Track",
       artist: "Artist",
       duration: 4,
@@ -360,6 +414,7 @@ test.each(["mic", "auto"] as const)(
       expect.objectContaining({
         draft: expect.objectContaining({
           content: expect.stringContaining("Am"),
+          contentSource: recordingSource,
           tablature,
           tempo: 92
         })
@@ -376,6 +431,95 @@ afterEach(async () => {
   AppState.currentState = previousAppState;
   jest.restoreAllMocks();
   jest.clearAllMocks();
+});
+
+test.each([
+  ["title", undefined, "six", "pick-eight"],
+  ["lyrics", arrangementText.replace("First example", "Edited"), "six", "pick-eight"],
+  ["general rhythm", arrangementText.replace("Picking: eight", "Strumming: four"), "four", "pick-eight"],
+  ["verse rhythm", arrangementText.replace("Strumming: four", "Strumming: six"), "six", "six"],
+  ["first verse instruction", "[Verse]\nStrumming: six\n[Am]Words", "six", "six", "[Verse]\n[Am]Words"],
+  ["removed verse instruction", arrangementText.replace("Strumming: four\n", ""), "six", undefined],
+  ["last verse instruction", "[Verse]\n[Am]Words", "six", undefined, "[Verse]\nPicking: eight\n[Am]Words"],
+  ["last general instruction", "[Am]Words", "", "pick-eight", "Strumming: six\n[Am]Words"],
+  ["oversized tab with unchanged instructions",
+    "Picking: eight\n[Am]Words\n" + [..."EBGDAE"].map(
+      string => string + "|" + "0".repeat(Math.floor(TAB_MAX_NOTES / 6) + 1)
+    ).join("\n"), "six", "pick-eight", "Picking: eight\n[Am]Words"],
+  ["plain lyrics", "[Am]New words", "six", "pick-eight", "[Am]Words"]
+] as const)(
+  "editing the %s of a saved chart only imports changed rhythm instructions",
+  async (change, content, general, verse, original: string = arrangementText) => {
+    const manual = sourceArrangement("Strumming: six\n[Verse]\nPicking: eight\n[Chorus]\nStrumming: four")!;
+    usePreferences.setState({ songs: { 73: { ...defaultSongPreferences, ...manual } } });
+    const song = { id: 73, title: "Track", content: original };
+    const finish = jest.fn();
+    await act(async () => {
+      screen = Renderer.create(<CreateChordSong song={song} setIsEdit={finish} />);
+    });
+    const form = screen!.root.findAll(node => node.props.formik && node.props.name === "title")[0].props.formik;
+    await act(async () => {
+      if (change === "title") await form.setFieldValue("title", "New title");
+      else await form.setFieldValue("content", content);
+    });
+    await submit();
+    expect(finish).toHaveBeenCalledWith(false);
+    const saved = writes.find(write => write.args[0] === "song:73:0");
+    const persisted = JSON.parse(String(saved!.args[1]));
+    const expected = sourceArrangement([
+      ...(general ? ["Strumming: " + general] : []),
+      ...(verse ? ["[Verse]", verse === "six" ? "Strumming: six" : "Picking: eight"] : []),
+      "[Chorus]", "Strumming: four"
+    ].join("\n"))!;
+    expect(persisted).toMatchObject(expected);
+    expect(persisted.rhythmSections).toEqual(expected.rhythmSections);
+    expect(persisted.strumPreset).toBe(general);
+    expect(persisted.rhythmSections.verse?.strumPreset).toBe(verse);
+    expect(persisted.rhythmSections.chorus).toEqual(manual.rhythmSections.chorus);
+    expect(usePreferences.getState().songs[73]).toEqual(persisted);
+  }
+);
+
+test.each([
+  ["new tempo", "[Am]Words", "Tempo: 118\n[Am]Words", 118],
+  ["changed tempo", "Tempo: 92\n[Am]Words", "Tempo: 126\n[Am]Words", 126],
+  ["unchanged tempo", "Tempo: 92\n[Am]Words", "Tempo: 92\n[Am]Edited", 103],
+  ["conflict", "Tempo: 92\n[Am]Words", "Tempo: 92\nTempo: 118\n[Am]Words", 103]
+] as const)("saving a song with %s respects explicit edits", async (_, original, content, expected) => {
+  usePreferences.setState({ songs: { 73: { ...defaultSongPreferences, tempo: 103 } } });
+  const song = { id: 73, title: "Track", content: original };
+  await act(async () => {
+    screen = Renderer.create(<CreateChordSong song={song} setIsEdit={jest.fn()} />);
+  });
+  await editContent(content);
+  await submit();
+  expect(writes.find(write => write.sql.startsWith("UPDATE songs"))?.args[1]).toBe(content);
+  const saved = writes.find(write => write.args[0] === "song:73:0");
+  expect(JSON.parse(String(saved!.args[1])).tempo).toBe(expected);
+  expect(usePreferences.getState().songs[73].tempo).toBe(expected);
+});
+
+test.each([
+  ["changed", arrangementText.replace("Strumming: four", "Strumming: six")],
+  ["removed", arrangementText.replace("Strumming: four\n", "")]
+])("first save of an imported draft includes %s rhythm instructions", async (_, content) => {
+  await openEditor(pickedChart);
+  await editContent(content);
+  const persisted = await save();
+  expect(writes.find(write => write.sql.startsWith("INSERT INTO songs"))?.args[1]).toBe(content);
+  expect(persisted.rhythmSections).toEqual(sourceArrangement(content)!.rhythmSections);
+  expect(usePreferences.getState().songs[73]).toEqual(persisted);
+});
+
+test("a new tempo applies to pasted tabs and preserves provider rhythms outside the lyrics", async () => {
+  await openEditor({ ...pickedChart, content: plainChart.content });
+  await editContent(["Tempo: 121", "E|-0-", "B|---", "G|---", "D|---", "A|---", "E|---", plainChart.content].join("\n"));
+  const persisted = await save();
+  expect(persisted).toMatchObject({
+    ...pickedChart.rhythm,
+    tempo: 121,
+    tablature: { tempo: 121 }
+  });
 });
 
 test("imported chart saves picking plus section rhythms", async () => {

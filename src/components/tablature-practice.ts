@@ -3,6 +3,8 @@ export interface TabPracticeSettings {
   metronome: boolean;
   /** Retained for older saved practice settings. Playback uses the app-wide volume. */
   volume: number;
+  /** Percent by score part, including the primary part at index zero. */
+  trackVolumes?: number[];
   countInBars: 0 | 1 | 2;
   countInBetweenLoops: boolean;
   trainer: {
@@ -50,8 +52,13 @@ export function normalizeTabPractice(value: unknown): TabPracticeSettings {
   const defaults = defaultTabPractice();
   const input = object(value);
   const trainer = object(input.trainer);
+  const volumes = Array.isArray(input.trackVolumes)
+    ? Array.from(input.trackVolumes, (v) => number(v, 100, 0, 100))
+    : [];
+  // Explicit 100 is a user override when the vocal mix lowers backing parts.
   const startBpm = number(trainer.startBpm, defaults.trainer.startBpm, 20, 300);
   return {
+    ...(volumes.length ? { trackVolumes: volumes } : {}),
     metronome: input.metronome === true,
     volume: number(input.volume, defaults.volume, 0, 1, false),
     countInBars:

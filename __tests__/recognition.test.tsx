@@ -1,10 +1,18 @@
+jest.mock("../src/components/database", () => ({
+  db: {
+    transaction: (_write: unknown, _error: unknown, done: () => void) => done()
+  }
+}));
 jest.mock("react-native-safe-area-context", () => ({
   SafeAreaView: require("react-native").View,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
 }));
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
+import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import glyphs from "react-native-vector-icons/glyphmaps/MaterialCommunityIcons.json";
 import {
+  Alert,
   AppState,
   type AppStateStatus,
   AccessibilityInfo,
@@ -57,6 +65,7 @@ jest.mock("@react-navigation/native", () => ({
         : {
             mode: mockMode,
             autoStart: mockAutoStart,
+            fromLibrary: mockFromLibrary,
             requestId: mockRequestId
           }
   }),
@@ -65,6 +74,21 @@ jest.mock("@react-navigation/native", () => ({
     require("react").useEffect(callback, [callback])
 }));
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
+test.each(["auto", "mic", "result"])(
+  "recognition start icon exists for %s",
+  async (mode) => {
+    mockMode = mode;
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    const start = screen!.root.findByProps({
+      accessibilityLabel: "AddSongStart"
+    });
+    const icon = start.findByType(MaterialCommunityIcons);
+    expect(glyphs).toHaveProperty(icon.props.name);
+  }
+);
+
 test("recognition content clears landscape cutouts and the home indicator", async () => {
   jest
     .spyOn(require("react-native-safe-area-context"), "useSafeAreaInsets")
@@ -82,6 +106,7 @@ test("recognition content clears landscape cutouts and the home indicator", asyn
 
 let mockMode: string | undefined = "mic";
 let mockAutoStart = false;
+let mockFromLibrary = false;
 let mockRequestId: string | undefined;
 const mockNavigate = jest.fn();
 const mockNavigation = { replace: mockNavigate, navigate: mockNavigate };
@@ -654,7 +679,12 @@ test("aborting from the capture-ready callback never starts capture or leaks a r
 });
 const previousAppState = AppState.currentState;
 beforeEach(() => {
-  usePreferences.setState({ modalAnalysis: "device" });
+  jest.spyOn(Alert, "alert").mockImplementation((_title, _message, buttons) => buttons?.[0].onPress?.());
+  mockFromLibrary = false;
+  usePreferences.setState({
+    modalAnalysis: "device",
+    controlCenterTipSeen: false
+  });
   jest
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected unit-test network request"));
@@ -695,6 +725,63 @@ afterEach(async () => {
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
+test("iOS offers Control Center once without delaying the first capture", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  jest.spyOn(Platform, "Version", "get").mockReturnValue(18);
+  mockFromLibrary = true;
+  mockAutoStart = true;
+  mockMode = "auto";
+  NativeModules.SongRecognition.recognizeMicrophone.mockReturnValue(
+    new Promise(() => {})
+  );
+  const renderScreen = async () => {
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+  };
+  const button = (accessibilityLabel: string) =>
+    screen!.root.findByProps({ accessibilityLabel });
+  await renderScreen();
+  expect(
+    NativeModules.SongRecognition.recognizeMicrophone
+  ).toHaveBeenCalledTimes(1);
+  await act(async () => button("AddSongControlCenter").props.onPress());
+  expect(JSON.stringify(screen!.toJSON())).toContain(
+    "AddSongControlCenterSteps"
+  );
+  await act(async () => button("Close").props.onPress());
+  expect(JSON.stringify(screen!.toJSON())).not.toContain(
+    "AddSongControlCenter"
+  );
+  await act(async () => screen!.unmount());
+  await renderScreen();
+  expect(JSON.stringify(screen!.toJSON())).not.toContain(
+    "AddSongControlCenter"
+  );
+});
+
+test.each([
+  ["ios", 17, true],
+  ["ios", 18, false],
+  ["android", 36, true]
+] as const)(
+  "no first-use card on %s %s with library entry %s",
+  async (platform, version, library) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    jest.spyOn(Platform, "Version", "get").mockReturnValue(version);
+    mockFromLibrary = library;
+    await act(async () => {
+      screen = Renderer.create(<RecognizeSong />);
+    });
+    expect(
+      screen!.root.findAllByProps({
+        accessibilityLabel: "AddSongControlCenter"
+      })
+    ).toHaveLength(0);
+    expect(usePreferences.getState().controlCenterTipSeen).toBe(false);
+  }
+);
+
 test("cancelling while microphone permission is pending prevents native capture", async () => {
   const permission = deferred<boolean>();
   jest.mocked(checkMicPermission).mockReturnValue(permission.promise);

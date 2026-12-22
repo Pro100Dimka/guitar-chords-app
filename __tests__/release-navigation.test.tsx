@@ -5,6 +5,8 @@ import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
   Alert,
+  NativeModules,
+  Platform,
   TouchableOpacity,
   TextInput,
   StyleSheet,
@@ -85,7 +87,15 @@ jest.mock("@react-navigation/native", () => ({
 }));
 let mockGuideId: string | undefined = "reading";
 let mockGuideLocale = "";
-const mockNavigation = { popTo: jest.fn(), setParams: jest.fn() };
+const mockNavigation = {
+  replace: jest.fn(),
+  canGoBack: jest.fn(() => true),
+  goBack: jest.fn(),
+  popTo: jest.fn(),
+  setParams: jest.fn(),
+  navigate: jest.fn(),
+  isFocused: jest.fn(() => true)
+};
 beforeEach(() => {
   jest.clearAllMocks();
   jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -293,6 +303,9 @@ test("a guide link without article parameters remains usable and returns to the 
       screen = Renderer.create(<GuideArticle />);
     });
     expect(JSON.stringify(screen.toJSON())).toContain("GuideNoResults");
+    mockNavigation.isFocused.mockReturnValueOnce(false);
+    await act(async () => screen.root.findByType(Action).props.onPress());
+    expect(mockNavigation.popTo).not.toHaveBeenCalled();
     await act(async () => screen.root.findByType(Action).props.onPress());
     expect(mockNavigation.popTo).toHaveBeenCalledWith("Tabs", {
       screen: "guide"
@@ -300,6 +313,82 @@ test("a guide link without article parameters remains usable and returns to the 
   } finally {
     if (screen) await act(async () => screen.unmount());
     mockGuideId = "reading";
+  }
+});
+
+test.each(["ru", "en", "ua", "de"])("iOS import guide names the file action in %s", async locale => {
+  const platform = jest.replaceProperty(Platform, "OS", "ios");
+  mockGuideLocale = locale;
+  mockGuideId = "localImport";
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<GuideArticle />);
+    });
+    const labels = require(`../src/locales/${locale}.json`);
+    expect(JSON.stringify(screen.toJSON())).toContain(labels.LocalChordsTitle);
+  } finally {
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test.each([true, false])("iOS microphone guide follows recognition availability %s", async available => {
+  const platform = jest.replaceProperty(Platform, "OS", "ios");
+  const original = NativeModules.SongRecognition;
+  NativeModules.SongRecognition = available ? { recognizeMicrophone: jest.fn() } : undefined;
+  mockGuideLocale = "ru";
+  mockGuideId = "recognize";
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<GuideArticle />);
+    });
+    const { summary } = require("../src/locales/ru.json").GuideArticles.recognize;
+    expect(JSON.stringify(screen.toJSON()).includes(summary)).toBe(available);
+  } finally {
+    NativeModules.SongRecognition = original;
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test.each(["ios", "android"] as const)("guide search finds the Music import route only on iOS (%s)", async os => {
+  const platform = jest.replaceProperty(Platform, "OS", os);
+  mockGuideLocale = "de";
+  const labels = require("../src/locales/de.json");
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Guide />);
+    });
+    await act(async () =>
+      screen.root.findByType(TextInput).props.onChangeText(labels.LocalChordsTitle)
+    );
+    expect(JSON.stringify(screen.toJSON()).includes(labels.GuideArticles.localImport.title)).toBe(os === "ios");
+  } finally {
+    platform.restore();
+    await act(async () => screen.unmount());
+  }
+});
+
+test("a queued article press checks guide focus at dispatch time", async () => {
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<Guide />);
+  });
+  try {
+    const press = screen.root.findByProps({ testID: "guide-quick-start" }).props
+      .onPress;
+    mockNavigation.isFocused.mockReturnValueOnce(false);
+    await act(async () => press());
+    expect(mockNavigation.navigate).not.toHaveBeenCalled();
+    await act(async () => press());
+    expect(mockNavigation.navigate).toHaveBeenCalledWith("GuideArticle", {
+      id: "start"
+    });
+  } finally {
+    await act(async () => screen.unmount());
   }
 });
 
@@ -331,7 +420,7 @@ const pressAlert = async (text: string) => {
       .find((x) => x.text === text)!.onPress!();
   });
 };
-test("the song menu confirms deletion and returns to the existing library route", async () => {
+async function openSongDeletion() {
   let screen!: Renderer.ReactTestRenderer;
   await act(async () => {
     screen = Renderer.create(<SongModal songId={7} setIsEdit={() => {}} />);
@@ -349,6 +438,10 @@ test("the song menu confirms deletion and returns to the existing library route"
     screen.root.findAllByType(TouchableOpacity)[1].props.onPress()
   );
   expect(deleteItem).not.toHaveBeenCalled();
+  return screen;
+}
+test("the song menu confirms deletion and returns to the existing library route", async () => {
+  const screen = await openSongDeletion();
   await pressAlert("Delete");
   expect(await getAllItems({ tableName: "songs" })).toEqual([]);
   expect(mockNavigation.popTo).toHaveBeenCalledWith("Tabs", {
@@ -356,6 +449,50 @@ test("the song menu confirms deletion and returns to the existing library route"
   });
   await act(async () => screen.unmount());
 });
+test.each(["blur", "another song", "unmount"])(
+  "a confirmed deletion cannot navigate away after %s",
+  async (change) => {
+    let finish!: () => void;
+    jest.mocked(performanceAudio.list).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      })
+    );
+    const screen = await openSongDeletion();
+    await pressAlert("Delete");
+    expect(performanceAudio.list).toHaveBeenCalledWith(7);
+    try {
+      if (change === "blur") mockNavigation.isFocused.mockReturnValue(false);
+      if (change === "another song")
+        await act(async () =>
+          screen.update(<SongModal songId={8} setIsEdit={() => {}} />)
+        );
+      if (change === "unmount") await act(async () => screen.unmount());
+      await act(async () => finish());
+      expect(await getAllItems({ tableName: "songs" })).toEqual([]);
+      expect(mockNavigation.popTo).not.toHaveBeenCalled();
+    } finally {
+      mockNavigation.isFocused.mockReturnValue(true);
+      await act(async () => screen.unmount());
+    }
+  }
+);
+test.each([7, 8])(
+  "a recording shortcut from song 7 respects the currently displayed song %i",
+  async (id) => {
+    jest.mocked(performanceAudio.list).mockResolvedValueOnce([
+      { path: "song-7-123.m4a", bytes: 100, date: 123 }
+    ]);
+    const screen = await openSongDeletion();
+    await pressAlert("Delete");
+    await act(async () =>
+      screen.update(<SongModal songId={id} setIsEdit={() => {}} />)
+    );
+    await pressAlert("MyRecordings");
+    expect(mockNavigation.setParams).toHaveBeenCalledTimes(id === 7 ? 1 : 0);
+    await act(async () => screen.unmount());
+  }
+);
 test("recordings remain accessible until the owner explicitly deletes both", async () => {
   const takes = [{ path: "song-7-123.m4a", bytes: 100, date: 123 }];
   jest.mocked(performanceAudio.list).mockResolvedValue(takes);
@@ -376,6 +513,55 @@ test("recordings remain accessible until the owner explicitly deletes both", asy
   expect(done).toHaveBeenCalledTimes(1);
   expect(usePreferences.getState().songs[7]).toBeUndefined();
 });
+test.each(["replaced", "modified", "resized", "processing", "missing", "unreadable"])(
+  "song deletion stops when the confirmed recording is %s",
+  async (change) => {
+    const take = { path: "song-7-123.wav", bytes: 100, date: 123 };
+    const list = jest.mocked(performanceAudio.list);
+    list.mockResolvedValueOnce([take]);
+    const done = jest.fn();
+    requestSongDeletion(7, done, jest.fn());
+    await pressAlert("Delete");
+    if (change === "unreadable") list.mockRejectedValueOnce(new Error("read failed"));
+    else list.mockResolvedValueOnce(change === "missing" ? [] : [{
+      path: change === "replaced" ? "song-7-456.wav" : take.path,
+      bytes: change === "resized" ? 200 : take.bytes,
+      date: change === "modified" ? 456 : take.date,
+      processing: change === "processing"
+    }]);
+    await pressAlert("DeleteSongAndRecordings");
+    expect(done).not.toHaveBeenCalled();
+    expect(performanceAudio.remove).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenLastCalledWith("DeleteSongError");
+  }
+);
+
+test("a fresh confirmation accepts the same recordings in a different order", async () => {
+  const first = { path: "song-7-123.wav", bytes: 100, date: 123 };
+  const second = { path: "song-7-456.m4a", bytes: 200, date: 123 };
+  jest.mocked(performanceAudio.list)
+    .mockResolvedValueOnce([first])
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValueOnce([second, first])
+    .mockResolvedValueOnce([second, first])
+    .mockResolvedValueOnce([]);
+  const done = jest.fn();
+  const confirm = async () => {
+    requestSongDeletion(7, done, jest.fn());
+    await pressAlert("Delete");
+    await pressAlert("DeleteSongAndRecordings");
+  };
+  await confirm();
+  expect(done).not.toHaveBeenCalled();
+  expect(performanceAudio.remove).not.toHaveBeenCalled();
+  await confirm();
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.remove).toHaveBeenCalledTimes(2);
+  expect(performanceAudio.remove).toHaveBeenCalledWith(first.path);
+  expect(performanceAudio.remove).toHaveBeenCalledWith(second.path);
+});
+
 test("deleting a recording file does not block unrelated preference writes", async () => {
   const takes = [{ path: "song-7-123.m4a", bytes: 100, date: 123 }];
   jest.mocked(performanceAudio.list).mockResolvedValue(takes);
@@ -472,6 +658,38 @@ test("repeated root returns do not accumulate Tabs or resurrect deleted Song rou
     expect(
       router.getStateForAction(state, CommonActions.goBack(), options)
     ).toBeNull();
+  }
+});
+
+test("queued guide article actions cannot change a newer screen", async () => {
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<GuideArticle />);
+  });
+  try {
+    const actions = screen.root.findAllByType(Action);
+    const related = screen.root.find(
+      (button) =>
+        button.props.accessibilityRole === "button" &&
+        typeof button.props.onPress === "function" &&
+        button.findAllByProps({ children: "GuideArticles.chords.title" }).length > 0
+    );
+    mockNavigation.isFocused.mockReturnValue(false);
+    await act(async () => {
+      for (const action of actions) action.props.onPress();
+      related.props.onPress();
+    });
+    expect(mockNavigation.popTo).not.toHaveBeenCalled();
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    mockNavigation.isFocused.mockReturnValue(true);
+    await act(async () => related.props.onPress());
+    expect(mockNavigation.replace).toHaveBeenCalledWith("GuideArticle", { id: "chords" });
+    await act(async () => actions.find((a) => a.props.label === "GuideTitle")!.props.onPress());
+    expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    mockNavigation.isFocused.mockReturnValue(true);
+    await act(async () => screen.unmount());
   }
 });
 

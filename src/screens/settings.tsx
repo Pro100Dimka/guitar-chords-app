@@ -16,12 +16,13 @@ import LinearGradient from "react-native-linear-gradient";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigation } from "@react-navigation/native";
 import { changeLanguage, langs, languageName, languages } from "../locales";
 import { Action, Sheet } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
 import { usePreferences } from "../components/preferences";
-import { chooseModal, modalCopy } from "../components/modal-consent";
+import { modalCopy } from "../components/modal-consent";
 import { clearCloudResults } from "../components/modal-analysis";
 import {
   exportLibrary,
@@ -35,6 +36,7 @@ const normalizeSearch = (value: string) =>
 
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
+  const navigation = useNavigation();
   const { width, fontScale } = useWindowDimensions();
   const stackValues = width / fontScale < 250;
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
@@ -49,16 +51,25 @@ const Settings: React.FC = () => {
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
   const operation = useRef<{ controller?: AbortController } | null>(null);
+  const [pending, setPending] = useState<Awaited<
+    ReturnType<typeof parseLibraryBackupAsync>
+  > | null>(null);
+  const activePreview = useRef<typeof pending>(null);
+  const updatePreview = (songs: typeof pending) => {
+    activePreview.current = songs;
+    setPending(songs);
+  };
+  const languageSheet = useRef({ id: 0, saving: false });
   useEffect(
     () => () => {
       operation.current?.controller?.abort();
       operation.current = null;
+      activePreview.current = null;
+      languageSheet.current.id++;
+      languageSheet.current.saving = false;
     },
     []
   );
-  const [pending, setPending] = useState<Awaited<
-    ReturnType<typeof parseLibraryBackupAsync>
-  > | null>(null);
   const fileAction = async (
     action: (signal?: AbortSignal) => Promise<void>,
     cancelable = false
@@ -96,8 +107,14 @@ const Settings: React.FC = () => {
       }
     }
   };
+  const [licenses, setLicenses] = useState(false);
   const [privacy, setPrivacy] = useState(false);
-  const [language, setLanguage] = useState(false);
+  const [language, setLanguage] = useState<number | null>(null);
+  const closeLanguage = () => {
+    if (language !== languageSheet.current.id) return;
+    languageSheet.current.id++;
+    setLanguage(null);
+  };
   const [languageQuery, setLanguageQuery] = useState("");
   const [showPlanned, setShowPlanned] = useState(false);
   const [savingLanguage, setSavingLanguage] = useState(false);
@@ -148,15 +165,28 @@ const Settings: React.FC = () => {
         disabled={!available || savingLanguage}
         style={({ pressed }) => [styles.languageRow, pressed && styles.pressed]}
         onPress={async () => {
+          if (
+            !available ||
+            language !== languageSheet.current.id ||
+            languageSheet.current.saving ||
+            !navigation.isFocused()
+          )
+            return;
+          languageSheet.current.saving = true;
           setSavingLanguage(true);
           try {
             await changeLanguage(item.code);
+            if (language !== languageSheet.current.id) return;
             Keyboard.dismiss();
-            setLanguage(false);
+            closeLanguage();
           } catch {
-            Alert.alert(t("ErrorSavingItem"));
+            if (language === languageSheet.current.id)
+              Alert.alert(t("ErrorSavingItem"));
           } finally {
-            setSavingLanguage(false);
+            if (languageSheet.current.saving) {
+              languageSheet.current.saving = false;
+              setSavingLanguage(false);
+            }
           }
         }}
       >
@@ -270,7 +300,7 @@ const Settings: React.FC = () => {
               onPress: () => {
                 setLanguageQuery("");
                 setShowPlanned(false);
-                setLanguage(true);
+                setLanguage(++languageSheet.current.id);
               }
             },
             {
@@ -302,6 +332,13 @@ const Settings: React.FC = () => {
               }
             },
             {
+              icon: "license",
+              title: t("LocalChordsLicenses"),
+              hint: "",
+              value: "",
+              onPress: () => setLicenses(true)
+            },
+            {
               icon: "shield-lock-outline",
               title: t("PrivacyPolicy"),
               hint: t("SettingsPrivacyHint"),
@@ -324,7 +361,10 @@ const Settings: React.FC = () => {
                   .filter(Boolean)
                   .join(", ")}
                 accessibilityHint={item.hint}
-                onPress={item.onPress}
+                onPress={() => {
+                  // A queued press can arrive after the tab lost focus.
+                  if (navigation.isFocused()) item.onPress();
+                }}
                 style={({ pressed }) => [
                   styles.settingRow,
                   index > 0 && styles.rowDivider,
@@ -366,7 +406,9 @@ const Settings: React.FC = () => {
         accessibilityRole="button"
         accessibilityLabel={t("SupportDeveloper")}
         accessibilityHint={t("SettingsSupportHint")}
-        onPress={() => useSupport.setState({ visible: true })}
+        onPress={() => {
+          if (navigation.isFocused()) useSupport.setState({ visible: true });
+        }}
         style={({ pressed }) => [styles.supportCard, pressed && styles.pressed]}
       >
         <LinearGradient
@@ -390,7 +432,7 @@ const Settings: React.FC = () => {
         <Text style={styles.supportHint}>{t("SettingsSupportHint")}</Text>
       </Pressable>
       {language && (
-        <Sheet musical title={t("language")} onClose={() => setLanguage(false)}>
+        <Sheet musical title={t("language")} onClose={closeLanguage}>
           <View style={styles.languageSearch}>
             <MaterialCommunityIcons
               name="magnify"
@@ -472,10 +514,11 @@ const Settings: React.FC = () => {
           compact
           title={t("LibraryBackup")}
           onClose={() => {
-            if (busy && !operation.current?.controller) return;
-            operation.current?.controller?.abort();
+            const task = operation.current;
+            if (task && !task.controller) return;
+            task?.controller?.abort();
             setBackup(false);
-            setPending(null);
+            updatePreview(null);
           }}
         >
           {pending ? (
@@ -489,19 +532,24 @@ const Settings: React.FC = () => {
                 primary
                 label={t(busy ? "FileLoading" : "RestoreConfirm")}
                 disabled={busy}
-                onPress={() =>
+                onPress={() => {
+                  if (activePreview.current !== pending) return;
                   void fileAction(async () => {
                     const result = await restoreLibrary(pending);
-                    setPending(null);
+                    if (activePreview.current !== pending) return;
+                    updatePreview(null);
                     Alert.alert(t("RestoreDone"), t("RestoreResult", result));
-                  })
-                }
+                  });
+                }}
               />
               <Action
                 glass
                 label={t("Cancel")}
                 disabled={busy}
-                onPress={() => setPending(null)}
+                onPress={() => {
+                  if (!operation.current && activePreview.current === pending)
+                    updatePreview(null);
+                }}
               />
             </>
           ) : (
@@ -531,7 +579,7 @@ const Settings: React.FC = () => {
                       file.text,
                       signal
                     );
-                    if (!signal?.aborted) setPending(songs);
+                    if (!signal?.aborted) updatePreview(songs);
                   }, true)
                 }
               />
@@ -539,6 +587,7 @@ const Settings: React.FC = () => {
           )}
         </Sheet>
       )}
+      {licenses && <ComponentLicenses onClose={() => setLicenses(false)} />}
       {privacy && (
         <Sheet
           musical
@@ -559,14 +608,6 @@ const Settings: React.FC = () => {
                 </Text>
               ))}
           </View>
-          <Action
-            glass
-            label={modalCopy().reset}
-            onPress={() => {
-              clearCloudResults();
-              void chooseModal();
-            }}
-          />
           {(lyricsConsent !== 0 || modal === "cloud") && (
             <Action
               glass
@@ -640,6 +681,7 @@ const styles = StyleSheet.create({
     borderColor: palette.glass.surfaceEdge,
     gap: 24
   },
+  licenseText: { color: palette.glass.ink, fontSize: 14, lineHeight: 21 },
   privacyText: { color: palette.glass.ink, fontSize: 16, lineHeight: 27 },
   footer: {
     paddingVertical: 12,
@@ -732,4 +774,51 @@ const styles = StyleSheet.create({
   title: { color: palette.glass.ink, fontSize: 21, fontWeight: "600" },
   body: { color: palette.glass.muted, fontSize: 15, lineHeight: 24 }
 });
+function ComponentLicenses({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState<string>();
+  const notices: typeof import("../../assets/offline-chords-notices.json") = require("../../assets/offline-chords-notices.json");
+  return (
+    <Sheet musical title={t("LocalChordsLicenses")} onClose={onClose}>
+      {notices.components.map((component) => {
+        const open = expanded === component.id;
+        return (
+          <View key={component.id}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: open }}
+              onPress={() => setExpanded(open ? undefined : component.id)}
+              style={styles.settingRow}
+            >
+              <View style={styles.rowWords}>
+                <Text style={styles.rowLabel}>{component.name}</Text>
+                <Text style={styles.rowHint}>{component.license}</Text>
+              </View>
+              <MaterialCommunityIcons
+                name={open ? "chevron-up" : "chevron-down"}
+                size={20}
+                color={palette.glass.muted}
+              />
+            </Pressable>
+            {open && (
+              <View style={styles.privacyPaper}>
+                {component.documents.map(({ sha256, name }, index) => (
+                  <Text key={index} selectable style={styles.licenseText}>
+                    {name}
+                    {"\n"}
+                    {
+                      notices.documents.find((doc) => doc.sha256 === sha256)
+                        ?.text
+                    }
+                  </Text>
+                ))}
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </Sheet>
+  );
+}
+
 export default Settings;

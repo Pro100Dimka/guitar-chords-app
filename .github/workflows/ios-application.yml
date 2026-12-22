@@ -186,6 +186,12 @@ jobs:
           ruby-version: '3.3.13'
           bundler: '2.5.23'
           bundler-cache: ${{ !inputs.source_ref }}
+      # setup-ruby only runs bundle install when its cache is enabled.
+      - name: Install locked Ruby dependencies for isolated Dev builds
+        if: ${{ inputs.source_ref }}
+        run: BUNDLE_FROZEN=true bundle install
+      - name: Check locked Ruby dependencies before native setup
+        run: BUNDLE_FROZEN=true bundle check
       - name: Identify compatible native build caches
         id: native-context
         env:

@@ -4,8 +4,10 @@ import { barStart, scoreBars } from "./score-grid";
 import { tablatureTrack } from "./tablature-tracks";
 import { drumLane, TAB_DRUMS } from "./tablature-drums";
 import {
+  BASS_TUNING,
   TAB_TICKS_PER_BEAT,
   TAB_TUNING,
+  continuesTie,
   tabEventOffset,
   tabNoteDuration,
   tabTickEnd,
@@ -140,6 +142,11 @@ const durationTypes = [
   "128th"
 ];
 const xmlDuration = (ticks: number) => Math.round(ticks * 960);
+
+// A direction carries playback timing in readers that ignore standalone sound.
+// Leave its text empty so measured beat changes don't fill the printed score.
+const playbackTempo = (bpm: number, offset = 0) =>
+  `<direction><direction-type><words/></direction-type>${offset ? `<offset sound="yes">${xmlDuration(offset)}</offset>` : ""}<sound tempo="${bpm}"/></direction>`;
 const ordinaryLengths = durationTypes.map(
   (_, index) => (TAB_TICKS_PER_BEAT * 4) / 2 ** index
 );
@@ -203,14 +210,15 @@ function tablatureMusicXmlMeasures(
 ): string {
   const drums = tab.instrument === "drums";
   asTab &&= !drums;
-  const tuning = tab.tuning ?? TAB_TUNING;
+  const tuning =
+    tab.tuning ?? (tab.instrument === "bass" ? BASS_TUNING : TAB_TUNING);
   // MusicXML staff-tuning describes the strings before fitting the capo.
   // The sounding pitches below already include it.
   const capo = tab.capo ?? 0;
   const clef = drums
     ? "<clef><sign>percussion</sign></clef>"
     : asTab
-      ? `<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines>${tuning
+      ? `<clef><sign>TAB</sign><line>${tuning.length - 1}</line></clef><staff-details><staff-lines>${tuning.length}</staff-lines>${tuning
           .map((midi, i) => {
             const { letter, alter, octave } = scorePitch(
               midi - capo,
@@ -219,7 +227,9 @@ function tablatureMusicXmlMeasures(
             return `<staff-tuning line="${i + 1}"><tuning-step>${pitchLetters[letter]}</tuning-step>${alter ? `<tuning-alter>${alter}</tuning-alter>` : ""}<tuning-octave>${octave}</tuning-octave></staff-tuning>`;
           })
           .join("")}${capo ? `<capo>${capo}</capo>` : ""}</staff-details>`
-      : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
+      : tab.instrument === "bass"
+        ? "<clef><sign>F</sign><line>4</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>"
+        : "<clef><sign>G</sign><line>2</line></clef><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
   const notesAt = new Map(
     tab.notes.map((note) => [`${note.string}:${note.tick}`, note])
   );
@@ -235,7 +245,7 @@ function tablatureMusicXmlMeasures(
   for (const note of tab.notes) {
     const previous = endsAt.get(`${note.string}:${note.tick}`);
     const tiedPitch =
-      previous?.tie && previous.fret === note.fret
+      previous && continuesTie(previous, note)
         ? writtenPitches.get(previous)
         : undefined;
     writtenPitches.set(
@@ -329,12 +339,38 @@ function tablatureMusicXmlMeasures(
   const groupOffsets = voices.map(() => 0);
   const rests = tab.rests ?? [];
   let restOffset = 0;
+  let lastTempo = tab.tempo;
   const bars = Array.from({ length: barCount }, (_, bar) => {
     const start = barStart(tab, bar),
       end = barStart(tab, bar + 1),
       barTicks = end - start;
     const measure = tab.grid?.[bar],
       previous = tab.grid?.[bar - 1];
+    let openingTempo = tab.tempo;
+    let playback = "";
+    // The grid is shared by all parts. Export changes once, in quarter BPM.
+    if (partId === "P1" && measure) {
+      const { beats, denominator } = measure;
+      const scale = tab.tempo / (tab.sourceTempo ?? tab.tempo);
+      for (let i = 0; i + 1 < beats.length; i++) {
+        const bpm = Number(
+          ((240 * scale) / (denominator * (beats[i + 1] - beats[i]))).toFixed(6)
+        );
+        if (bpm === lastTempo) continue;
+        lastTempo = bpm;
+        if (bar === 0 && i === 0) {
+          openingTempo = bpm;
+          continue;
+        }
+        playback += playbackTempo(
+          bpm,
+          (i * 4 * TAB_TICKS_PER_BEAT) / denominator
+        );
+      }
+    } else if (partId === "P1" && lastTempo !== tab.tempo) {
+      playback = playbackTempo(tab.tempo);
+      lastTempo = tab.tempo;
+    }
     const meter = `<time><beats>${measure?.numerator ?? tab.beatsPerBar}</beats><beat-type>${measure?.denominator ?? tab.beatUnit ?? 4}</beat-type></time>`;
     const data = voices
       .map((voice, index) => {
@@ -422,10 +458,9 @@ function tablatureMusicXmlMeasures(
                   const next = notesAt.get(`${note.string}:${noteEnd}`);
                   const tiedFrom =
                     note.tick < group.start ||
-                    (prev?.tie && prev.fret === note.fret);
+                    (prev && continuesTie(prev, note));
                   const tiedTo =
-                    noteEnd > group.end ||
-                    (note.tie && next?.fret === note.fret);
+                    noteEnd > group.end || (next && continuesTie(note, next));
                   const ties = [
                     ...(tiedFrom ? ["stop"] : []),
                     ...(tiedTo ? ["start"] : [])
@@ -446,7 +481,7 @@ function tablatureMusicXmlMeasures(
                       ? "<other-technical>P.M.</other-technical>"
                       : "";
                   const position = asTab
-                    ? `<string>${6 - note.string}</string><fret>${note.fret}</fret>`
+                    ? `<string>${tuning.length - note.string}</string><fret>${note.fret}</fret>`
                     : "";
                   const fingers =
                     group.start === note.tick
@@ -467,7 +502,7 @@ function tablatureMusicXmlMeasures(
                     : `<pitch><step>${pitchLetters[pitch.letter]}</step>${pitch.alter ? `<alter>${pitch.alter}</alter>` : ""}<octave>${pitch.octave}</octave></pitch>`;
                   const instrument = drum
                     ? `<instrument id="${partId}-I${lane + 1}"/>`
-                    : compatibility
+                    : compatibility || tab.instrument === "bass"
                       ? `<instrument id="${partId}-I1"/>`
                       : "";
                   const notehead = !drum
@@ -514,7 +549,11 @@ function tablatureMusicXmlMeasures(
             `<direction placement="above"><direction-type><words>${escapeXml(name)}</words></direction-type><offset>${xmlDuration(tick - start)}</offset></direction>`
         )
         .join("") ?? "";
-    return `<measure number="${bar + 1}"${measure?.pickup || measure?.incomplete ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${bar === 0 ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tab.tempo}</per-minute></metronome></direction-type><sound tempo="${tab.tempo}"/></direction>` : ""}${symbols}${data}${endRepeat ? `<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${endRepeat.passes ?? 2}"/></barline>` : ""}</measure>`;
+    const initialTempo =
+      bar === 0 && (!tab.grid || partId === "P1")
+        ? `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${openingTempo}</per-minute></metronome></direction-type><sound tempo="${openingTempo}"/></direction>`
+        : "";
+    return `<measure number="${bar + 1}"${measure?.pickup || measure?.incomplete ? ' implicit="yes"' : ""}>${attributes}${startRepeat ? '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>' : ""}${initialTempo}${playback}${symbols}${data}${endRepeat ? `<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${endRepeat.passes ?? 2}"/></barline>` : ""}</measure>`;
   });
   return bars.join("\n");
 }
@@ -530,14 +569,17 @@ export function tablatureMusicXml(
   const parts = Array.from({ length: count }, (_, index) => {
     const id = `P${index + 1}`;
     const part = tablatureTrack(tab, index);
+    const bass = part.instrument === "bass";
     const drums = part.instrument === "drums";
     const name =
       part.trackName ||
       (drums
         ? `Drums ${index + 1}`
-        : count === 1
-          ? "Guitar"
-          : `Guitar ${index + 1}`);
+        : bass
+          ? `Bass ${index + 1}`
+          : count === 1
+            ? "Guitar"
+            : `Guitar ${index + 1}`);
     // MIDI channels are 1-based. Reserve channel 10 for percussion.
     const channel = (index % 15) + 1;
     const instruments = drums
@@ -548,10 +590,10 @@ export function tablatureMusicXml(
         // GP6 reads raw GM keys. MusicXML uses 1-based numbers elsewhere.
         TAB_DRUMS.map(
           (drum, lane) =>
-            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched></midi-instrument>`
+            `<midi-instrument id="${id}-I${lane + 1}"><midi-channel>10</midi-channel><midi-unpitched>${compatibility ? drum.midi : drum.midi + 1}</midi-unpitched><volume>100</volume></midi-instrument>`
         ).join("")
-      : compatibility
-        ? `<score-instrument id="${id}-I1"><instrument-name>Acoustic Guitar</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>26</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
+      : compatibility || bass
+        ? `<score-instrument id="${id}-I1"><instrument-name>${bass ? "Electric Bass" : "Acoustic Guitar"}</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel >= 10 ? channel + 1 : channel}</midi-channel><midi-program>${bass ? 34 : 26}</midi-program><volume>85</volume><pan>0</pan></midi-instrument>`
         : "";
     return {
       id,
@@ -570,14 +612,15 @@ export function tablatureMusicXml(
   if (!compatibility) return xml;
   // Scale the entire score together, including backups and chord offsets.
   // Keep full resolution when 480 divisions would move any event.
-  const units = /<(duration|offset|divisions)>(-?\d+)<\/\1>/g;
+  const units = /<(duration|offset|divisions)( sound="yes")?>(-?\d+)<\/\1>/g;
   const exact = Array.from(xml.matchAll(units)).every(
-    (m) => Number(m[2]) % 48 === 0
+    (m) => Number(m[3]) % 48 === 0
   );
   const scaled = exact
     ? xml.replace(
         units,
-        (_, tag, value) => `<${tag}>${Number(value) / 48}</${tag}>`
+        (_, tag, sound, value) =>
+          `<${tag}${sound ?? ""}>${Number(value) / 48}</${tag}>`
       )
     : xml;
   const score = scaled

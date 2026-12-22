@@ -67,7 +67,8 @@ def candidates(audio, frames, stereo=None):
         uncertain = ((midi in recent and rise < .17 and gain < 1.35)
                      or (gain < 1.1 and (rise < .18 or onset < .55)))
         reset = (uncertain and dt >= .12 and onset >= .67 and level >= .6
-                 and phase_reset(audio, midi, start))
+                 and (phase_reset(audio, midi, start) or
+                      (stereo is not None and harmonic_attack(stereo, start, midi))))
         if uncertain and not reset and not (dt >= .15 and onset >= .7 and level >= .65 and
                                             rearticulated(audio, midi, start)):
             continue
@@ -86,7 +87,8 @@ def candidates(audio, frames, stereo=None):
     picks = ringing_strokes(audio, frames, repeat_strokes(audio, frames, picks))
     picks = rescore_strokes(audio, frames, picks)
     picks = recover_picking_gaps(audio, frames, quiet_picks(audio, frames, picks))
-    return reject_locked_partials(audio, review_onsets(audio, frames, picks), stereo)
+    picks = reject_locked_partials(audio, review_onsets(audio, frames, picks), stereo)
+    return decay_picks(picks, frames, stereo) if stereo is not None else picks
 
 
 # Logistic model fitted on separate GuitarSet accompaniment recordings.
@@ -1525,6 +1527,154 @@ def recurring_picks(audio, frames, events):
             candidates[0] = forward_bass_pick(audio, frames, groups, times, i, candidates[0])
         result.extend(candidates)
     return result
+
+
+def harmonic_attack(stereo, time, pitch):
+    """Look for a local break in phase prediction on the string's harmonics."""
+    from numpy.fft import rfft
+
+    start = round(time * RATE) - 1792
+    if start < 0 or start + 3584 > len(stereo):
+        return False
+    windows = np.lib.stride_tricks.sliding_window_view(
+        stereo[start : start + 3584], 1024, axis=0
+    )[::160]
+    bins = np.rint(
+        440 * 2 ** ((pitch - 69) / 12) * 2048 / 16000 * np.arange(1, 9)
+    ).astype(int)
+    bins = bins[bins < 1024]
+    z = rfft(windows * np.hanning(1024).astype("f"), 2048)[:, :, bins]
+    prev = z[1:-1]
+    step = prev * z[:-2].conj()
+    predicted = prev * step / (abs(step) + 1e-10)
+    change = abs(z[2:] - predicted) * (abs(z[2:]) > abs(prev))
+    novelty = np.linalg.norm(change, axis=1)
+    local = novelty[5:11].sum(1)
+    background = np.concatenate([novelty[:5], novelty[11:]]).mean(0)
+    peak = novelty[5 + local.argmax()]
+    # Tiny periodic FFT leakage on a stable string can also exceed
+    # its own near-zero background. Compare to the local partials too.
+    floor = 0.01 * np.linalg.norm(z, axis=1).max()
+    return bool(
+        peak.sum() > 2 * background.sum()
+        and np.count_nonzero(peak > np.maximum(2 * background, floor)) >= 3
+    )
+
+
+def ringing_end(stereo, start, end, pitch, limit):
+    """Follow a decaying string into an attack-free interval."""
+    if min(end - start, limit - end) < 0.4:
+        return end
+    rate = 16000
+    hop = 800
+    width = 3200
+    stop = round(end * rate)
+    # Include the last 250 ms as the reference for this release.
+    clip = stereo[stop - 5 * hop : round(limit * rate)]
+    if len(clip) < width + hop:
+        return end
+    windows = np.lib.stride_tricks.sliding_window_view(clip, width, axis=0)[::hop]
+    hz = 440 * 2 ** ((pitch - 69) / 12)
+    bins = np.rint(hz * np.arange(1, 6) * 4096 / rate).astype(int)
+    bins = bins[bins < 2040]
+    if len(bins) < 2:
+        return end
+    from numpy.fft import rfft
+
+    taper = np.hanning(width).astype("f")
+    for i in range(0, len(windows), 32):
+        spec = abs(rfft(windows[i : i + 32] * taper, 4096)).max(axis=1)
+        partials = spec[:, bins[:, None] + np.arange(-2, 3)].max(2)
+        sides = spec[:, bins[:, None] + np.array([-6, 6])].max(2)
+        peak = spec.max(1)
+        if i == 0:
+            ref = partials[:2].mean(0)
+            # Two clear peaks must already be present before the release.
+            keep = (ref > 0.07 * peak[:2].max()) & (ref > 2 * sides[:2].mean(0))
+            if keep.sum() < 2:
+                return end
+            prior = np.linalg.norm(ref[keep])
+        for j, row in enumerate(partials):
+            at = end + (i + j - 3) * hop / rate
+            active = (
+                keep
+                & (row > 0.02 * ref)
+                & (row > 2 * sides[j])
+                & (row > 0.06 * peak[j])
+            )
+            energy = np.linalg.norm(row[keep])
+            if active.sum() < 2 or energy > 1.5 * prior:
+                return max(end, at) if at - end >= 0.15 else end
+            prior = 0.75 * prior + 0.25 * energy
+    return min(limit, at + hop / rate)
+
+
+def decay_picks(events, frames, stereo):
+    """Check sustained chords on a 50 ms clock independent of the pitch model hop."""
+    n = min(len(stereo)//800, int(frames[-1, 0]*20))
+    if n < 40 or not events:
+        return events
+    edges = np.searchsorted(frames[:, 0], np.arange(n+1)/20)
+    floor = np.minimum.reduceat(frames[:edges[-1], 1:89], edges[:-1], axis=0)
+    # Only scan windows with three continuous strings. Avoid a full 3-D rolling array.
+    runs = np.zeros(88, int)
+    starts = []
+    for j, row in enumerate(floor):
+        runs = (runs+1)*(row >= .65)
+        if np.count_nonzero(runs >= 40) >= 3:
+            starts.append(j-39)
+    if not starts:
+        return events
+    strokes = {int(g[0]["start"]*20) for g in group(events) if len(g) >= 3}
+    energy = np.zeros((n, 2))
+    blocks = stereo[:800*n].reshape(n, 800, -1)
+    ids = np.unique(np.array(starts)[:, None]+np.arange(40))
+    for k in range(0, len(ids), 64):
+        ix = ids[k:k+64]
+        x = blocks[ix]
+        energy[ix, 0] = np.linalg.norm(x, axis=(1, 2))
+        energy[ix, 1] = np.linalg.norm(np.diff(x, axis=1), axis=(1, 2))
+    decay = np.zeros(n, bool)
+    for j in starts:
+        if not strokes.isdisjoint(range(j, j+40)):
+            continue
+        voices = floor[j:j+40]
+        if np.any((voices.max(0) > .75) & (voices.min(0) < .2)):
+            continue
+        level = energy[j:j+40]
+        smooth = level[1:]+level[:-1]
+        if (np.all(level[-5:].mean(0) < .72*level[:5].mean(0))
+                and np.all(smooth[2:] <= 1.28*smooth[:-2])):
+            decay[j+2:j+38] = True
+    last, kept = {}, []
+    for e in events:
+        k, pitch = e["frame"], e["midi"]
+        j = int(e["start"]*20)
+        prev = last.get(pitch)
+        if (j < n and decay[j] and prev is not None and k-prev >= 8
+                and frames[prev+5:k+4, pitch-20].min() >= .62
+                and frames[k-3:k+4, pitch+68].max() < .7
+                and np.all(energy[j:j+2].mean(0) <= 1.15*energy[j-2:j].mean(0))
+                and not harmonic_attack(stereo, e["start"], pitch)):
+            continue
+        last[pitch] = k
+        kept.append(e)
+    return kept
+
+
+def follow_strings(notes, stereo, attacks, duration):
+    """A detected release may be early. Never extend through another attack."""
+    for note in notes:
+        start, end = note["start"], note["end"]
+        if end-start < .4:
+            continue
+        i = attacks.searchsorted(end)
+        limit = min(duration, attacks[i]) if i < len(attacks) else duration
+        stop = ringing_end(stereo, start, end, note["midi"], limit)
+        if stop > end:
+            extension = dict(note, start=end, end=float(stop))
+            if fits_sustain(extension, notes, []):
+                note["end"] = float(stop)
 
 
 def phase_reset(audio, midi, start):

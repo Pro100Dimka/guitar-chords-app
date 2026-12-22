@@ -1,5 +1,9 @@
 import models from "../models";
 
+// Literal substrings can exceed SQLite's LIKE pattern limit in legacy libraries.
+export const songSearchFilter =
+  "INSTR(LOWER(COALESCE(b.search_text_lower, '') || ' ' || COALESCE(s.search_text_lower, s.title)), ?) > 0";
+
 const identifier = "[a-zA-Z_][a-zA-Z_0-9]*";
 const reference = `${identifier}(?:\\.${identifier})?`;
 const invalid = () => {
@@ -67,17 +71,16 @@ export function queryScope(table: string, joins: string[] = []) {
     }
   };
   const where = (value: string, parameters: (string | number | null)[]) => {
-    const search =
-      "LOWER(COALESCE(b.search_text_lower, '') || ' ' || s.search_text_lower) LIKE ? ESCAPE '!' COLLATE NOCASE";
     for (const part of value ? value.split(" AND ") : []) {
       if (part === "(s.title, s.id) > (? COLLATE NOCASE, ?)") {
         column("s.title");
         column("s.id");
         continue;
       }
-      if (part === search) {
+      if (part === songSearchFilter) {
         column("b.search_text_lower");
         column("s.search_text_lower");
+        column("s.title");
         continue;
       }
       const bound = part.match(new RegExp(`^(${reference}) (?:>=|>|<) \\?$`));

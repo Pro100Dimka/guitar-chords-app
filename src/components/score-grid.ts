@@ -5,7 +5,7 @@ import type { Tablature } from "./tablature";
 export interface ScoreBar {
   tick: number;
   numerator: number;
-  denominator: 4 | 8;
+  denominator: 2 | 4 | 8;
   beats: number[];
   pickup?: true;
   /** A selection may end within its last measure. */
@@ -21,7 +21,8 @@ const width = (tab: Timeline) => (tab.beatsPerBar * 96) / (tab.beatUnit ?? 4);
 
 export function readGrid(
   value: unknown,
-  limit: number
+  limit: number,
+  source: "recording" | "tablature" = "recording"
 ): ScoreBar[] | undefined {
   if (!Array.isArray(value) || !value.length || value.length > limit) return;
   const grid: ScoreBar[] = [];
@@ -30,14 +31,16 @@ export function readGrid(
   for (const row of value) {
     if (!row || typeof row !== "object") return;
     const { numerator, denominator, beats, pickup, incomplete } = row;
+    const validMeter =
+      source === "tablature"
+        ? Number.isInteger(numerator) &&
+          numerator >= 1 &&
+          numerator <= 32 &&
+          [2, 4, 8].includes(denominator)
+        : (denominator === 4 && [2, 3, 4, 5, 6, 7].includes(numerator)) ||
+          (denominator === 8 && [6, 7, 9, 12].includes(numerator));
     if (
-      !(
-        denominator === 4
-          ? [2, 3, 4, 5, 6, 7]
-          : denominator === 8
-            ? [6, 7, 9, 12]
-            : []
-      ).includes(numerator) ||
+      !validMeter ||
       (pickup !== undefined && (pickup !== true || grid.length !== 0)) ||
       (incomplete !== undefined &&
         (incomplete !== true || grid.length !== value.length - 1)) ||
@@ -46,6 +49,7 @@ export function readGrid(
       beats.length > numerator + 1 ||
       (!pickup && !incomplete && beats.length !== numerator + 1) ||
       (row.tick !== undefined && row.tick !== tick) ||
+      beats.includes(undefined) ||
       !beats.every(
         (b: unknown, i: number) =>
           typeof b === "number" &&

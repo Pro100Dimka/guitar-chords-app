@@ -45,19 +45,30 @@ const Library: React.FC = () => {
   const [recognizingChords, setRecognizingChords] = useState(false);
   const [importedDraft, setImportedDraft] =
     useState<RootStackParamList["createSong"]>();
+  useFocusEffect(
+    useCallback(() => {
+      // iOS keeps the import sheet mounted until its dismissal completes.
+      if (!importedDraft || recognizingChords) return;
+      setImportedDraft(undefined);
+      navigation.navigate("createSong", importedDraft);
+    }, [importedDraft, navigation, recognizingChords])
+  );
   const [filtering, setFiltering] = useState(false);
   const [selectedSong, setSelectedSong] = useState<ISong | null>(null);
   const [songs, setSongs] = useState<ISong[]>([]);
+  const focused = useRef(false);
+  const selectSong = useCallback((song: ISong) => {
+    if (focused.current) setSelectedSong(song);
+  }, []);
   const renderSong = useCallback(
     ({ item }: ListRenderItemInfo<ISong>) => (
-      <LibraryItem song={item} onLongPress={setSelectedSong} />
+      <LibraryItem song={item} onLongPress={selectSong} />
     ),
-    []
+    [selectSong]
   );
   const [loading, setLoading] = useState(true); // для первой загрузки
   const [loadingMore, setLoadingMore] = useState(false); // для подгрузки
   const loadedQuery = useRef("");
-  const focused = useRef(false);
   const recentCursor = useRef<RecentSongsCursor>({ offset: 0, buffered: [] });
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
@@ -223,8 +234,12 @@ const Library: React.FC = () => {
       </Text>
       <SearchBar
         setFilters={setFilters}
-        onAdd={() => setAdding(true)}
-        onFilter={() => setFiltering(true)}
+        onAdd={() => {
+          if (focused.current) setAdding(true);
+        }}
+        onFilter={() => {
+          if (focused.current) setFiltering(true);
+        }}
         filtered={collection !== "AllSongs"}
       />
       {filtering && (
@@ -276,17 +291,19 @@ const Library: React.FC = () => {
                 () => {
                   void latestLoadSongs.current(0);
                 },
-                () =>
+                () => {
+                  if (!focused.current) return;
                   navigation.navigate("Song", {
                     id: String(song.id),
                     recordings: true
-                  })
+                  });
+                }
               );
             }}
           />
         </Sheet>
       )}
-      {(adding || importedDraft) && (
+      {(adding || (importedDraft && recognizingChords)) && (
         <Sheet
           visible={adding}
           compact
@@ -296,22 +313,15 @@ const Library: React.FC = () => {
             setRecognizingChords(false);
           }}
           onDismiss={() => {
-            if (!importedDraft) return;
-            navigation.navigate("createSong", importedDraft);
-            setImportedDraft(undefined);
-            setRecognizingChords(false);
+            if (importedDraft) setRecognizingChords(false);
           }}
         >
           {recognizingChords ? (
             <LocalSongChords
               onEdit={(draft, notice) => {
                 setAdding(false);
-                if (Platform.OS === "ios") {
-                  setImportedDraft({ draft, notice });
-                } else {
-                  setRecognizingChords(false);
-                  navigation.navigate("createSong", { draft, notice });
-                }
+                setImportedDraft({ draft, notice });
+                if (Platform.OS !== "ios") setRecognizingChords(false);
               }}
             />
           ) : (
@@ -331,7 +341,7 @@ const Library: React.FC = () => {
                         Platform.OS === "android"
                           ? "LocalChordsAndroidAddHint"
                           : "LocalChordsAddHint",
-                      icon: "music-note-search",
+                      icon: "file-music-outline",
                       keepOpen: true,
                       onPress: () => setRecognizingChords(true)
                     }
@@ -342,11 +352,12 @@ const Library: React.FC = () => {
                     {
                       label: "AutofillRecognize",
                       hint: "AddSongRecognizeHint",
-                      icon: "music-note-search",
+                      icon: "microphone",
                       keepOpen: false,
                       onPress: () =>
                         navigation.navigate("recognizeSong", {
                           mode: "auto",
+                          fromLibrary: true,
                           autoStart: true,
                           requestId: String(Date.now())
                         })

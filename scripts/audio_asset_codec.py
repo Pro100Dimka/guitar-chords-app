@@ -84,13 +84,13 @@ def pack_audio(encoded, channels=None):
     return packed
 
 
-def pack_document(value, stereo_pcm=False, key=None):
+def pack_document(value, mono_pcm=False, key=None):
     if isinstance(value, str):
-        return pack_audio(value, channels=2 if stereo_pcm else 1 if key == "pcm" else None)
+        return pack_audio(value, channels=1 if mono_pcm or key == "pcm" else None)
     if isinstance(value, list):
-        return [pack_document(item, stereo_pcm, key) for item in value]
+        return [pack_document(item, mono_pcm, key) for item in value]
     if isinstance(value, dict):
-        return {name: pack_document(item, stereo_pcm, name) for name, item in value.items()}
+        return {name: pack_document(item, mono_pcm, name) for name, item in value.items()}
     return value
 
 
@@ -102,7 +102,7 @@ def main():
     for path in args.assets:
         source = path.read_bytes()
         value = json.loads(source)
-        packed = pack_document(value, stereo_pcm=path.name == "yamaha-kit-hits.json")
+        packed = pack_document(value, mono_pcm=path.name == "yamaha-kit-hits.json")
         old_total += len(source)
         if packed == value:
             new_total += len(source)

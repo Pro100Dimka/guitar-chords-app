@@ -13,13 +13,16 @@ def check_capacity():
     budget = library().stems_capacity
     budget.argtypes = [ct.c_int32] * 4
     budget.restype = ct.c_int32
-    for cores in (0, 1, 2, 3, 4, 5, 6, 8, 16):
+    for cores in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16):
         for spare in (0, 767, 768, 1023, 1024, 1535, 1536, 1791, 1792, 2303, 2304, 2815, 2816, 3583, 3584, 8192):
             for pressure in (0, 1, 2):
                 threads, overlap, workers, arena, spin, mapped = [
                     budget(mode, cores, spare, pressure) for mode in range(6)]
                 parallel = cores >= 4 and pressure < 2
-                assert threads == max(1, min(cores, 2 if pressure == 2 else 6))
+                cap = 2 if pressure == 2 else 6
+                if cores >= 8 and pressure == 0 and arena:
+                    cap = 7
+                assert threads == max(1, min(cores, cap))
                 assert overlap == (parallel and spare >= 2304)
                 assert mapped == (parallel and spare >= 1024)
                 assert workers == (3 if mapped and cores >= 6 and spare >= 1536 else 2 if mapped else 1)
@@ -55,6 +58,36 @@ def check_inverse():
 
 
 check_inverse()
+
+
+def check_stereo_seams():
+    """Keep both planes distinct, including a one-sample final suffix."""
+    lib = library()
+    step = lib.stems_stride()
+    overlap = N-step
+    rng = np.random.default_rng(42)
+    mix = np.zeros((N, 2), dtype="f")
+    output = np.empty((6, N, 2), dtype="f")
+    state = lib.stems_new()
+    try:
+        prev = None
+        for size in (N, N, overlap+1):
+            block = rng.standard_normal((6, 2, N), dtype="f")
+            last = size < N
+            count = lib.stems_render(state, mix.ctypes.data, block.ctypes.data,
+                                     size, last, output.ctypes.data)
+            assert count == (size if last else step)
+            expected = block[:, :, :count].copy()
+            if prev is not None:
+                alpha = np.arange(overlap, dtype="f") / np.float32(overlap-1)
+                expected[:, :, :overlap] = prev + alpha * (block[:, :, :overlap] - prev)
+            np.testing.assert_array_equal(output[:, :count], expected.transpose(0, 2, 1))
+            prev = block[:, :, step:].copy()
+    finally:
+        lib.stems_free(state)
+
+
+check_stereo_seams()
 
 
 def check_mobile_pcm():

@@ -20,6 +20,9 @@ class MicrophoneStream: RCTEventEmitter {
     private var audioEngine: AVAudioEngine?
     private var inputNode: AVAudioInputNode?
     private var isRecording = false
+    private var captureSessionRequested = false
+    private var captureGeneration: UInt64 = 0
+    private var captureInvalidated = false
     private var tapInstalled = false
     private var restoreRecordingHaptics = false
 
@@ -91,13 +94,15 @@ class MicrophoneStream: RCTEventEmitter {
 
     @objc
     func startRecording() {
-        if isRecording { return }
+        if isRecording || captureInvalidated { return }
 
         let session = AVAudioSession.sharedInstance()
         do {
             // The tuner plays reference notes while listening. Measurement mode
             // reduces playback level for the whole app's shared audio session.
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            // Activation can partially succeed before throwing. Balance it once.
+            captureSessionRequested = true
             try session.setActive(true)
         } catch {
             print("Audio session start error: \(error)")
@@ -133,12 +138,14 @@ class MicrophoneStream: RCTEventEmitter {
         sampleRate = format.sampleRate
         let bufferSize = AVAudioFrameCount(max(sampleRate / Double(Self.BUF_PER_SEC), 2048))
 
+        let generation = captureGeneration
         inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: format) {
             [weak self] buffer, _ in
             guard let self = self else { return }
             guard let channelData = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             self.processingLock.lock()
             defer { self.processingLock.unlock() }
+            guard generation == self.captureGeneration else { return }
             let floatData = UnsafeBufferPointer(start: channelData, count: Int(buffer.frameLength))
 
             let rms = sqrt(floatData.reduce(0) { $0 + $1 * $1 } / Float(floatData.count))
@@ -190,15 +197,20 @@ class MicrophoneStream: RCTEventEmitter {
 
     @objc
     func stopRecording() {
+        guard captureSessionRequested else { return }
+        captureSessionRequested = false
         isRecording = false
+        // Retire callbacks before removing the tap. A new capture may already
+        // be running when an old buffer reaches the processing lock.
+        processingLock.lock()
+        captureGeneration &+= 1
+        resetPitch()
+        processingLock.unlock()
         if tapInstalled { inputNode?.removeTap(onBus: 0) }
         tapInstalled = false
         inputNode = nil
         audioEngine?.stop()
         audioEngine = nil
-        processingLock.lock()
-        resetPitch()
-        processingLock.unlock()
         let session = AVAudioSession.sharedInstance()
         if #available(iOS 13.0, *), restoreRecordingHaptics {
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
@@ -209,6 +221,12 @@ class MicrophoneStream: RCTEventEmitter {
         } catch {
             print("Audio session stop error: \(error)")
         }
+    }
+
+    override func invalidate() {
+        captureInvalidated = true
+        stopRecording()
+        super.invalidate()
     }
 
     @objc

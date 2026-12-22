@@ -11,9 +11,7 @@ chaquopy {
     }
     sourceSets {
         main {
-            srcDir("../../scripts/stems")
-            include("score.py", "pulse.py", "fretboard.py", "notation.py", "phrases.py", "mobile_score.py", "drum_score.py")
-            include("profiles.py", "cleanup.py", "polish.py", "reflections.py", "guitar_parts.py", "separate.py")
+            srcDir(layout.buildDirectory.dir("generated/stem-python"))
         }
     }
 }
@@ -64,8 +62,8 @@ android {
         ndk { abiFilters.addAll(providers.gradleProperty("reactNativeArchitectures").get().split(",").toList()) }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 35
-        versionName "1.0.6"
+        versionCode 36
+        versionName "1.0.7"
     }
     signingConfigs {
         release {
@@ -144,6 +142,18 @@ tasks.named("preBuild").configure { dependsOn("buildSongFingerprintNative") }
 def stemPython = providers.gradleProperty("freeTuneStemPython").orElse(
     System.getProperty("user.home") + "/.cache/freetune-stems/venv/" +
         (System.getProperty("os.name").startsWith("Windows") ? "Scripts/python.exe" : "bin/python"))
+def phoneScripts = tasks.register("prepareStemPython", Exec) {
+    def output = layout.buildDirectory.dir("generated/stem-python")
+    inputs.files(fileTree("../../scripts/stems") { include("*.py") })
+    outputs.dir(output)
+    commandLine stemPython.get(), "-B", file("../../scripts/stems/mobile_bundle.py"), output.get().asFile
+}
+tasks.configureEach { task ->
+    if (task.name.startsWith("merge") && task.name.endsWith("PythonSources")) {
+        task.dependsOn(phoneScripts)
+    }
+}
+tasks.named("preBuild").configure { dependsOn(phoneScripts) }
 tasks.register("prepareStemModel", Exec) {
     def model = layout.buildDirectory.file("generated/stem-model/htdemucs.onnx")
     inputs.files(file("../../scripts/stems/android_graph.py"), file("../../scripts/stems/fast_graph.py"),

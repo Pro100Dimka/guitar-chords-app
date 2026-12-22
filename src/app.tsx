@@ -330,7 +330,10 @@ const App: FC = () => {
               </Sheet>
             )}
             {ready && saveError && (
-              <Pressable onPress={flushPreferences} style={styles.saveError}>
+              <Pressable
+                onPress={() => flushPreferences(true)}
+                style={styles.saveError}
+              >
                 <Text style={styles.statusText}>
                   {t("PreferencesSaveError")}
                 </Text>

@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -413,7 +414,8 @@ export default function PlayGuitar() {
   const [recordMenu, setRecordMenu] = useState(false);
   const [audioSongId, setAudioSongId] = useState<number | null>(null);
   const [audioOpen, setAudioOpen] = useState(false);
-  const [guitarRecording, setGuitarRecording] = useState(false);
+  const [takeDeadline, setTakeDeadline] = useState<number | null>(null);
+  const guitarRecording = takeDeadline !== null;
   const guitarTake = useRef<GuitarTake | null>(null);
   const savingGuitar = useRef(false);
   const [openingAudio, setOpeningAudio] = useState(false);
@@ -675,9 +677,12 @@ export default function PlayGuitar() {
   }, [progression, selected, selectedPart, shapeForChord]);
   const recordedStrokes = useRef(new Map<string, PreparedStroke>());
   const strokePlayback = useRef<AbortController | null>(null);
-  const soundingStroke = useRef<{ anchor: number; voicing: string } | null>(
-    null
-  );
+  const soundingStroke = useRef<{
+    anchor: number;
+    voicing: string;
+    sustain?: boolean;
+    overlap?: number;
+  } | null>(null);
   const releasingStrokes = useRef(
     new Map<number, ReturnType<typeof setTimeout>>()
   );
@@ -690,7 +695,7 @@ export default function PlayGuitar() {
   } | null>(null);
   const currentPitches = useRef(pitches);
   const previousPitches = useRef(pitches);
-  const prepared = useRef(new Set<string>());
+  const prepared = useRef(new Map<string, number | undefined>());
   const warmingChord = useSharedValue(false);
   const pendingPlucks = useRef(
     new Map<
@@ -735,20 +740,30 @@ export default function PlayGuitar() {
   );
   const landscape = screenSize.width > screenSize.height;
   const active = focused && foreground;
+  const recordingsVisit = useRef(0);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const visit = recordingsVisit.current;
+    return () => {
+      // Invalidate pending opens, but let an outgoing take finish saving.
+      recordingsVisit.current = visit + 1;
+    };
+  }, [active]);
   const finishGuitarTake = useCallback(
     async (showRecordings = true) => {
       const take = guitarTake.current;
       if (!take) return;
+      const visit = recordingsVisit.current;
       guitarTake.current = null;
       savingGuitar.current = true;
-      setGuitarRecording(false);
+      setTakeDeadline(null);
       setOpeningAudio(true);
       try {
         const wave = await take.render();
         if (!wave) return;
         const songId = await playRecordingsSong(t("PlayRecordingsTitle"));
         await saveGuitarTake(songId, wave);
-        if (showRecordings) {
+        if (showRecordings && visit === recordingsVisit.current) {
           setAudioSongId(songId);
           setAudioOpen(true);
         }
@@ -761,17 +776,21 @@ export default function PlayGuitar() {
     },
     [t]
   );
+  const saveOnExit = useEffectEvent(() => {
+    void finishGuitarTake(false);
+  });
   useEffect(() => {
-    if (!active) void finishGuitarTake(false);
-  }, [active, finishGuitarTake]);
+    // A screen can unmount without rendering an inactive state first.
+    if (active) return () => saveOnExit();
+  }, [active]);
   useEffect(() => {
-    if (!guitarRecording) return;
+    if (takeDeadline === null) return;
     const timeout = setTimeout(
       () => void finishGuitarTake(),
-      GUITAR_TAKE_LIMIT_MS
+      Math.max(0, Math.ceil(takeDeadline - playClockNow()))
     );
     return () => clearTimeout(timeout);
-  }, [finishGuitarTake, guitarRecording]);
+  }, [finishGuitarTake, takeDeadline]);
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
       if (!notes.length) {
@@ -780,7 +799,7 @@ export default function PlayGuitar() {
       }
       // The score has its own fingering display. Updating the covered guitar
       // on every attack makes the whole Play screen render during playback.
-      if (tabToolsOpen) return;
+      if (tabToolsOpen || practiceOpen) return;
       setTabNotes([
         ...new Map(notes.map((entry) => [entry.string, entry])).values()
       ]);
@@ -790,7 +809,7 @@ export default function PlayGuitar() {
       });
       plucks.value = counts;
     },
-    [plucks, tabToolsOpen]
+    [plucks, practiceOpen, tabToolsOpen]
   );
   const tablature = useTablature(active, showTabNotes, false);
   const { capture: captureTabNotes, pause: pauseTabPlayback } = tablature;
@@ -1137,8 +1156,14 @@ export default function PlayGuitar() {
       const silence = () => {
         if (!valid()) return;
         ringing.current.delete(index);
-        if (soundingStroke.current?.anchor === index)
+        if (soundingStroke.current?.anchor === index) {
+          const { overlap } = soundingStroke.current;
+          if (overlap !== undefined) {
+            performanceAudio.stopGuitarString(overlap);
+            guitarTake.current?.release(overlap);
+          }
           soundingStroke.current = null;
+        }
         performanceAudio.stopGuitarString(index);
         guitarTake.current?.release(index);
       };
@@ -1193,7 +1218,11 @@ export default function PlayGuitar() {
           releases.delete(next);
           ringing.current.delete(index);
           ringing.current.set(next, voice);
-          soundingStroke.current = { anchor: next, voicing: pitch };
+          soundingStroke.current = {
+            anchor: next,
+            voicing: pitch,
+            sustain: true
+          };
         }
         performanceAudio.dynamicGuitarString(tailKey, next, volume, 0);
         guitarTake.current?.pluck(next, tail, undefined, volume);
@@ -1226,7 +1255,7 @@ export default function PlayGuitar() {
         if (midi !== null) wanted.add(`440:${midi}:string${index}`);
       });
     }
-    for (const key of prepared.current)
+    for (const key of prepared.current.keys())
       if (!wanted.has(key)) prepared.current.delete(key);
     warmingChord.value = true;
     notes.forEach((midi, index) => {
@@ -1257,6 +1286,7 @@ export default function PlayGuitar() {
             )
               continue;
             try {
+              const revision = performanceAudio.guitarCacheRevision;
               await warmGuitar(
                 [midi],
                 440,
@@ -1267,7 +1297,7 @@ export default function PlayGuitar() {
                 !guitarTake.current
               );
               if (!controller.signal.aborted)
-                prepared.current.add(`440:${midi}:string${index}`);
+                prepared.current.set(`440:${midi}:string${index}`, revision);
             } catch {
               // A later touch can retry this string. Keep warming the other ones.
             }
@@ -1280,6 +1310,7 @@ export default function PlayGuitar() {
     return () => controller.abort();
   }, [
     active,
+    audioInterruption,
     pitchKey,
     upcomingPitches,
     tabPlayback,
@@ -1389,8 +1420,11 @@ export default function PlayGuitar() {
       }
       const sounding = soundingStroke.current;
       if (sounding) {
-        performanceAudio.stopGuitarString(sounding.anchor);
-        guitarTake.current?.release(sounding.anchor);
+        for (const index of [sounding.anchor, sounding.overlap]) {
+          if (index === undefined) continue;
+          performanceAudio.stopGuitarString(index);
+          guitarTake.current?.release(index);
+        }
         soundingStroke.current = null;
       }
       for (const [anchor, timer] of releases) {
@@ -1425,6 +1459,7 @@ export default function PlayGuitar() {
         needsWave
       };
       pendingPlucks.current.set(index, request);
+      const revision = performanceAudio.guitarCacheRevision;
       void warmGuitar(
         [midi],
         440,
@@ -1443,7 +1478,7 @@ export default function PlayGuitar() {
           )
             return;
           if (currentPitches.current[index] === midi)
-            prepared.current.add(`440:${midi}:string${index}`);
+            prepared.current.set(`440:${midi}:string${index}`, revision);
           request.attack?.();
         })
         .catch(() => {})
@@ -1594,7 +1629,13 @@ export default function PlayGuitar() {
           intensity
         );
         if (sample.wave) take?.pluck(anchor, sample.wave, undefined, volume);
-        soundingStroke.current = { anchor, voicing: sample.voicing };
+        // Native playback can start after a JS release timer has fired.
+        // Let the mixer replace the older of two matching strokes on reuse.
+        const overlap =
+          sounding && !sounding.sustain && sounding.voicing === sample.voicing
+            ? sounding.anchor
+            : undefined;
+        soundingStroke.current = { anchor, voicing: sample.voicing, overlap };
         const partial = attacks[0].frets.some(
           (fret, i) => fret !== null && !attacks.some((a) => a.index === i)
         );
@@ -1605,7 +1646,8 @@ export default function PlayGuitar() {
           direction: sample.key.endsWith(":up") ? "up" : "down",
           strings: partial ? attacks.map((a) => a.index) : undefined
         });
-        if (sounding) releaseStroke(sounding.anchor);
+        if (overlap !== undefined) ringing.current.delete(overlap);
+        else if (sounding) releaseStroke(sounding.anchor);
         for (const { index } of attacks) {
           lastSounded.current[index] = sequence;
           ringing.current.delete(index);
@@ -1645,6 +1687,7 @@ export default function PlayGuitar() {
           ) {
             soundingStroke.current = null;
             releaseStroke(previous.anchor);
+            if (previous.overlap !== undefined) releaseStroke(previous.overlap);
           }
           const currentTake = guitarTake.current;
           const recordingWave =
@@ -1652,7 +1695,15 @@ export default function PlayGuitar() {
           if (recordingWave)
             currentTake?.pluck(index, recordingWave, undefined, volume);
         };
-        if (prepared.current.has(key) && (!take || wave)) sound();
+        // Reuse a confirmed hit until another sample could have evicted it.
+        const revision = performanceAudio.guitarCacheRevision;
+        if (
+          (performanceAudio.preparedFingeringSupported
+            ? revision !== undefined && prepared.current.get(key) === revision
+            : prepared.current.has(key)) &&
+          (!take || wave)
+        )
+          sound();
         else prepareTouchedString(index, midi, sound);
       });
     },
@@ -3105,8 +3156,9 @@ export default function PlayGuitar() {
                 onPress={() => {
                   if (guitarTake.current || savingGuitar.current) return;
                   setRecordMenu(false);
-                  guitarTake.current = new GuitarTake();
-                  setGuitarRecording(true);
+                  const began = playClockNow();
+                  guitarTake.current = new GuitarTake(began);
+                  setTakeDeadline(began + GUITAR_TAKE_LIMIT_MS);
                 }}
               />
               <Action
@@ -3116,14 +3168,19 @@ export default function PlayGuitar() {
                 label={t("MyRecordings")}
                 disabled={openingAudio}
                 onPress={() => {
+                  const visit = recordingsVisit.current;
                   setRecordMenu(false);
                   setOpeningAudio(true);
                   void playRecordingsSong(t("PlayRecordingsTitle"))
                     .then((id) => {
+                      if (visit !== recordingsVisit.current) return;
                       setAudioSongId(id);
                       setAudioOpen(true);
                     })
-                    .catch(() => Alert.alert(t("RecordingError")))
+                    .catch(() => {
+                      if (visit === recordingsVisit.current)
+                        Alert.alert(t("RecordingError"));
+                    })
                     .finally(() => setOpeningAudio(false));
                 }}
               />

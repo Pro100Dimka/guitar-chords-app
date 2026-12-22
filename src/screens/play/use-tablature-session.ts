@@ -267,14 +267,17 @@ export function useTablatureSession(
     },
     draftReady: workingCopy.ready,
     draftStatus: workingCopy.status,
-    retryDraft: workingCopy.retry,
+    retryDraft: () => {
+      if (!workingCopy.ready) confirmationEpoch.current++;
+      workingCopy.retry();
+    },
     resetDraft: () =>
       Alert.alert(t("TabDraftResetTitle"), t("TabDraftResetMessage"), [
         { text: t("Cancel"), style: "cancel" },
         {
           text: t("TabDraftStartNew"),
           style: "destructive",
-          onPress: () => void workingCopy.startNew()
+          onPress: scopedConfirmation(() => void workingCopy.startNew())
         }
       ]),
     close: () => {

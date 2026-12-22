@@ -55,6 +55,7 @@ jest.mock("@react-navigation/native", () => ({
 }));
 let mockParams: { id?: string } = {};
 const mockNavigation = {
+  isFocused: () => true,
   dispatch: jest.fn(),
   replace: jest.fn(),
   popTo: jest.fn(),

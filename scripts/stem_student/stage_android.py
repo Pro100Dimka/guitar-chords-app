@@ -54,7 +54,7 @@ def stage(checkpoint, original, dest):
     python.mkdir()
     shutil.copyfile(checkpoint/'student.onnx', assets/'htdemucs.onnx')
     shutil.copyfile(original/'beat.onnx', assets/'beat.onnx')
-    for name in ('score pulse fretboard notation phrases mobile_score drum_score profiles cleanup '
+    for name in ('score pulse fretboard notation phrases mobile_score bass_score drum_score profiles cleanup '
                  'polish reflections guitar_parts separate').split():
         shutil.copyfile(HERE.parent/'stems'/f'{name}.py', python/f'{name}.py')
     shutil.copyfile(HERE/'student_stream.py', python/'student_stream.py')

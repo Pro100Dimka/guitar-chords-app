@@ -121,6 +121,26 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+test.each<[string, Tablature]>([
+  ["notes", tab],
+  ["rests", { ...tab, notes: [], rests: [{ tick: 0, duration: 24 }] }]
+])(
+  "saves the whole score with %s only on track two",
+  async (_, part) => {
+    const score = { ...tab, notes: [], tracks: [part] };
+    await render({ tab: score });
+    await act(async () => titleInput().props.onChangeText("Second part"));
+    const save = action("TabSave");
+    await act(async () => save.props.onPress());
+    expect(saveTablature).toHaveBeenCalledWith({
+      id: undefined,
+      title: "Second part",
+      tablature: score
+    });
+    expect(save.props.disabled).toBe(false);
+  }
+);
+
 test("a composed rest-only part can be saved from the library dialog", async () => {
   const silence = {
     ...tab,
@@ -142,7 +162,7 @@ test.each([false, true])(
   "opens a saved tab from the library (StrictMode: %s)",
   async (strict) => {
     await render({ mode: "open" }, strict);
-    expect(listTablatureSongs).toHaveBeenCalledWith("", true, 0);
+    expect(listTablatureSongs).toHaveBeenCalledWith("", true, 0, true);
     await act(async () => item("Saved riff").props.onPress());
     expect(getTablatureSong).toHaveBeenCalledWith(7);
     expect(callbacks.onLoad).toHaveBeenCalledTimes(1);
@@ -179,6 +199,48 @@ test("a canceled XML pick leaves the score and library alone", async () => {
   expect(item("Saved riff")).toBeDefined();
 });
 
+test("identifies equal titles by artist when attaching a score", async () => {
+  const songs = [
+    { id: 7, title: "Весна", band_name: "Первая группа" },
+    { id: 8, title: "Весна", band_name: "Вторая группа" }
+  ];
+  jest.mocked(listTablatureSongs).mockResolvedValue(songs);
+  jest.mocked(getTablatureSong).mockResolvedValue(songs[1]);
+  await render();
+  await act(async () => action("TabAttachSong").props.onPress());
+  expect(item("Весна · Первая группа")).toBeDefined();
+  await act(async () => item("Весна · Вторая группа").props.onPress());
+  expect(getTablatureSong).toHaveBeenCalledWith(8);
+  await act(async () => action("TabSave").props.onPress());
+  expect(saveTablature).toHaveBeenCalledWith({
+    id: 8,
+    title: "Весна",
+    tablature: tab
+  });
+});
+
+test("a failed search cannot page through the preceding results", async () => {
+  const songs = Array.from({ length: 31 }, (_, id) => ({
+    id: id + 1,
+    title: `Song ${id}`
+  }));
+  jest
+    .mocked(listTablatureSongs)
+    .mockResolvedValueOnce(songs)
+    .mockRejectedValueOnce(new Error("read failed"))
+    .mockResolvedValueOnce(songs.slice(0, 1));
+  await render({ mode: "open" });
+  expect(action("TabLibraryNext").props.disabled).toBe(false);
+  await act(async () =>
+    screen!.root.findByType(TextInput).props.onChangeText("Song 0")
+  );
+  await loadList();
+  expect(action("TabLibraryNext")).toBeUndefined();
+  await act(async () => action("Retry").props.onPress());
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("Song 0", true, 0, true);
+  expect(item("Song 0")).toBeDefined();
+});
+
 test("lists immediately on open and clearing, and debounces typed searches", async () => {
   await render({ mode: "open" });
   expect(item("Saved riff")).toBeDefined();
@@ -187,11 +249,40 @@ test("lists immediately on open and clearing, and debounces typed searches", asy
   await act(async () => search.props.onChangeText("ab"));
   expect(listTablatureSongs).toHaveBeenCalledTimes(1);
   await loadList();
-  expect(listTablatureSongs).toHaveBeenLastCalledWith("ab", true, 0);
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("ab", true, 0, true);
   await act(async () => search.props.onChangeText(""));
-  expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, 0);
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, 0, true);
   expect(item("Saved riff")).toBeDefined();
 });
+
+test.each([29, 30, 31, 60])(
+  "pagination offers only nonempty pages for %i songs",
+  async (count) => {
+    const songs = Array.from({ length: count }, (_, i) => ({
+      id: i + 1,
+      title: `Riff ${i + 1}`
+    }));
+    jest
+      .mocked(listTablatureSongs)
+      .mockImplementation(
+        async (_search, _onlyTabs, offset = 0, includeNext = false) =>
+          songs.slice(offset, offset + (includeNext ? 31 : 30))
+      );
+    await render({ mode: "open" });
+    expect(item("Riff 1")).toBeDefined();
+    expect(item("Riff 31")).toBeUndefined();
+    if (count <= 30) {
+      expect(action("TabLibraryNext")).toBeUndefined();
+      return;
+    }
+    await act(async () => action("TabLibraryNext").props.onPress());
+    expect(item("Riff 31")).toBeDefined();
+    expect(item(`Riff ${count}`)).toBeDefined();
+    expect(action("TabLibraryNext").props.disabled).toBe(true);
+    await act(async () => action("TabLibraryPrevious").props.onPress());
+    expect(item("Riff 30")).toBeDefined();
+  }
+);
 
 test("failed save keeps the name and dialog available for retry", async () => {
   jest
@@ -251,7 +342,7 @@ test("cancelling replacement leaves the previously linked song selected", async 
   await render({ song: original });
   await act(async () => action("TabAttachSong").props.onPress());
   await loadList();
-  expect(listTablatureSongs).toHaveBeenCalledWith("", false, 0);
+  expect(listTablatureSongs).toHaveBeenCalledWith("", false, 0, true);
   await act(async () => item("Saved riff").props.onPress());
   const confirmation = jest.mocked(Alert.alert).mock.calls.at(-1)!;
   expect(confirmation[1]).toBe("TabReplaceAttached");

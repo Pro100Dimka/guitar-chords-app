@@ -1,4 +1,6 @@
 """Shared 50 Hz acoustic clock. Beat times remain independent of notation."""
+import math
+
 import numpy as np
 
 HZ = 50
@@ -60,14 +62,17 @@ def path(signal, base, reference):
     width = int(intervals[0])
     rows = np.arange(width)
     offsets = rows[:, None] - intervals
+    continuity = .02
     for i in range(0, n, width):
         size = min(width, n-i)
         scores = values[i+offsets[:size]] - cost[i:i+size]
         best = scores.argmax(axis=1)
         prev[i:i+size] = i+rows[:size]-intervals[best]
-        values[i:i+size] = signal[i:i+size]+np.maximum(0., scores[rows[:size], best])+.02
+        values[i:i+size] = signal[i:i+size]+np.maximum(0., scores[rows[:size], best])+continuity
     end = max(0, n-round(base))
-    i = end+np.argmax(values[end:n])
+    # If the preceding beat can already end the path, require evidence
+    # beyond the continuity bonus to extend it into the final frame.
+    i = end+np.argmax(values[end:n] - continuity*(prev[end:n] >= end))
     indices = []
     while i >= 0:
         indices.append(i)
@@ -79,7 +84,7 @@ def close_values(x, ticks):
     return np.maximum.reduce([x[np.clip(ticks+k, 0, len(x)-1)] for k in (-1, 0, 1)])
 
 
-def clock(features, seconds, first, notes=()):
+def clock(features, seconds, first, notes=(), *, max_bpm=None):
     beat, down, novelty, bass = features
     plucks = np.zeros(len(beat))
     for note in notes:
@@ -135,8 +140,6 @@ def clock(features, seconds, first, notes=()):
                              for k in range(1, parts)])
         return close_values(novelty+plucks, at).mean()
     compound = length in (2, 3, 4) and subdivision(3) > 1.45*subdivision(2)+.05
-    unit = PPQ*3//2 if compound else PPQ
-    num, den = (length*3, 8) if compound else (length, 4)
     step = np.median(np.diff(beats))
     # Remove unsupported leading silence without rephasing the first bar.
     skip = max(0, np.searchsorted(beats, first+.035, side="right")-1)
@@ -147,21 +150,39 @@ def clock(features, seconds, first, notes=()):
         beats = np.r_[beats[0]-step, beats]
         phase = (phase+1) % length
     while beats[-1] < seconds:
+        # Rounding a projected boundary just below EOF must not add a bar.
+        if math.isclose(beats[-1], seconds):
+            beats[-1] = seconds
+            break
         beats = np.r_[beats, beats[-1]+np.median(np.diff(beats[-5:]))]
     # Report tempo per measure while retaining the measured beat times.
-    bars = []
+    measures = []
     i = 0
     while i < len(beats)-1:
         count = phase if i == 0 and phase else length
         end = i+count
         while end >= len(beats):
             beats = np.r_[beats, beats[-1]+np.median(np.diff(beats[-5:]))]
-        times = beats[i:end+1]
-        bpm = 60*count*unit/PPQ/(times[-1]-times[0])
-        bars.append(dict(number=len(bars)+1, tick=i*unit, ticks=count*unit,
-                         beats=times.tolist(), bpm=round(bpm), pickup=count < length))
+        measures.append((i, count, beats[i:end+1]))
         i = end
-    return dict(bpm=round(float(np.median([b["bpm"] for b in bars]))), meter=[num, den], pulseTicks=unit, bars=bars,
+
+    def tempos(unit):
+        rates = [round(60*count*unit/PPQ/(times[-1]-times[0])) for _, count, times in measures]
+        return rates, round(float(np.median(rates)))
+
+    unit = PPQ*3//2 if compound else PPQ
+    rates, bpm = tempos(unit)
+    # The same three subdivisions can be written as eighth-note triplets
+    # when dotted-quarter pulses exceed the editor's quarter-note BPM range.
+    if compound and max_bpm is not None and bpm > max_bpm:
+        compound = False
+        unit = PPQ
+        rates, bpm = tempos(unit)
+    num, den = (length*3, 8) if compound else (length, 4)
+    bars = [dict(number=j+1, tick=start*unit, ticks=count*unit, beats=times.tolist(),
+                 bpm=rates[j], pickup=count < length)
+            for j, (start, count, times) in enumerate(measures)]
+    return dict(bpm=bpm, meter=[num, den], pulseTicks=unit, bars=bars,
                 meterContrast=meter, margin=score-options[1][0],
                 alternatives=[dict(factor=f, score=round(v, 4),
                                    bpm=round(3000/np.median(np.diff(seq))))

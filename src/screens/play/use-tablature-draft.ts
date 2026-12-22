@@ -123,7 +123,6 @@ export function useTablatureDraft(
         if (!mounted.current || generation !== request.current) return;
         if (stored) current.current.onRestore(stored);
         saved.current = stored ?? current.current.draft;
-        hydrated.current = true;
         setReady(true);
         setStatus(stored ? "restored" : "saved");
       },
@@ -143,7 +142,6 @@ export function useTablatureDraft(
       await writeTablatureDraft(null);
       if (!mounted.current || generation !== request.current) return;
       saved.current = current.current.draft;
-      hydrated.current = true;
       setReady(true);
       setStatus("saved");
     } catch {
@@ -169,6 +167,8 @@ export function useTablatureDraft(
 
   useEffect(() => {
     if (!ready) return;
+    // Until React commits the restored document, a flush would save the empty editor.
+    hydrated.current = true;
     if (!inFlight.current && sameDraft(saved.current, draft)) {
       firstUnsavedAt.current = null;
       setStatus((value) =>

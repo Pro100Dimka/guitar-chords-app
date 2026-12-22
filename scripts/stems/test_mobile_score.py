@@ -168,6 +168,39 @@ class PitchSchedulingTest(unittest.TestCase):
 
 
 class AndroidScoreTest(unittest.TestCase):
+    def test_fast_triplets_keep_pulse_and_bar_times_within_editor_tempo_range(self):
+        import score
+        for length in (2, 3, 4):
+            for step in (13, 14, 15, 16):
+                with self.subTest(length=length, step=step):
+                    frames = 10 + step*length*16
+                    beat = np.zeros(frames)
+                    down = np.zeros(frames)
+                    beat[10::step] = 1
+                    down[10::length*step] = 1
+                    attacks = beat.copy()
+                    for j in (1, 2):
+                        attacks[10+round(j*step/3)::step] = 1
+                    mix = np.zeros(frames*320)
+                    mix[0] = 1  # Pickup before the first downbeat at 0.2 s.
+                    args = (mix, None, None, [], np.column_stack((beat, down)), [])
+                    with patch('score.evidence', return_value=(beat, down, attacks, down)):
+                        desktop = score.decode_score(*args)['clock']
+                        mobile = score.decode_score(*args, mobile=True)['clock']
+                    self.assertEqual(desktop['meter'], [3*length, 8])
+                    self.assertLessEqual(mobile['bpm'], 300)
+                    self.assertEqual(mobile['meter'], [length, 4] if step < 15 else desktop['meter'])
+                    self.assertEqual(mobile['bpm'], round((3000 if step < 15 else 4500)/step))
+                    self.assertEqual([b['beats'] for b in mobile['bars']],
+                                     [b['beats'] for b in desktop['bars']])
+                    self.assertTrue(mobile['bars'][0]['pickup'])
+                    self.assertEqual(len(mobile['bars']), 17)
+                    tick = 0
+                    for i, bar in enumerate(mobile['bars']):
+                        self.assertEqual(bar['ticks'], (length if i else 1)*mobile['pulseTicks'])
+                        self.assertEqual(bar['tick'], tick)
+                        tick += bar['ticks']
+
     def test_mobile_score_matches_complete_export_and_retains_clock_fallback(self):
         import score
         import notation
@@ -561,3 +594,139 @@ class AndroidScoreTest(unittest.TestCase):
         self.assertEqual(tab['tuning'][0], 42)
         self.assertEqual(tab['notes'][0]['duration'], 12)
         self.assertAlmostEqual(tab['notes'][0]['soundingSeconds'], .74)
+
+
+class GuitarEvidenceTest(unittest.TestCase):
+    def test_harmonic_reset_requires_more_than_one_steady_partial(self):
+        from fretboard import harmonic_attack
+        t = np.arange(16000)/16000
+        wave = np.sin(2*np.pi*220*t)
+        self.assertFalse(harmonic_attack(np.column_stack([wave, wave]), .5, 57))
+        chord = sum(np.sin(2*np.pi*220*i*t) for i in range(1, 6))
+        chord[t < .5] = 0
+        self.assertTrue(harmonic_attack(np.column_stack([chord, chord]), .5, 57))
+
+    def test_tail_is_bounded_by_attack_and_needs_harmonics(self):
+        from fretboard import follow_strings
+        t = np.arange(32000)/16000
+        x = (np.sin(2*np.pi*220*t)+np.sin(2*np.pi*440*t))*np.exp(-t)
+        note = dict(start=0., end=.5, midi=57, string=3, fret=2, techniques=[])
+        follow_strings([note], np.zeros((len(t), 2)), np.array([0., 1.4]), 2.)
+        self.assertEqual(note["end"], .5)
+        follow_strings([note], np.column_stack([x, x]), np.array([0., 1.4]), 2.)
+        self.assertGreater(note["end"], .5)
+        self.assertLessEqual(note["end"], 1.4)
+
+    def test_decay_preserves_a_real_pick_and_new_chords(self):
+        from fretboard import decay_picks
+        t = np.arange(48000)/16000
+        x = np.exp(-t)*np.sin(2*np.pi*200*t)
+        stereo = np.column_stack([x, x])
+        frames = np.zeros((258, 177))
+        frames[:, 0] = np.arange(len(frames))*256/22050
+        frames[:, 37:40] = .8
+        events = [dict(start=frames[k, 0], frame=k, midi=57) for k in [20, 90]]
+        self.assertEqual(decay_picks(events, frames, stereo), events[:1])
+        frames[90, 125] = .9
+        self.assertEqual(decay_picks(events, frames, stereo), events)
+        frames[90, 125] = 0
+        frames[:, 37] = 0
+        self.assertEqual(decay_picks(events, frames, stereo), events)
+
+    def test_repeated_dark_strokes_need_decay_and_preserve_let_ring(self):
+        from performance_passes import guitar_accents, palm_mutes
+        t = np.arange(3200)/16000
+        pick = (np.sin(2*np.pi*120*t)+.1*np.sin(2*np.pi*890*t))
+        times = [0, .2, .4, .6]
+        self.assertFalse(palm_mutes(np.tile(pick, 4), 16000, times).any())
+        notes = [dict(start=s, end=s+.1, midi=47, techniques=[]) for s in times]
+        notes[0]["techniques"] = ["letRing"]
+        guitar_accents(notes, np.tile(pick*np.exp(-12*t), 4))
+        self.assertEqual(notes[0]["techniques"], ["letRing"])
+        self.assertEqual(notes[1]["techniques"], ["palmMute"])
+        # A dark backing layer cannot establish muting of a high melody.
+        melody = [dict(start=s, end=s+.1, midi=72, techniques=[]) for s in times]
+        guitar_accents(melody, np.tile(pick*np.exp(-12*t), 4))
+        self.assertFalse(any(n["techniques"] for n in melody))
+
+
+class LocalPerformanceTest(unittest.TestCase):
+    def test_vocal_on_shared_grid(self):
+        from mobile_score import vocal_part
+        from test_vocal_score import score, sing
+        audio = np.zeros(88000, dtype="f")
+        data = score()
+        vocal_part(audio, data)
+        self.assertNotIn("vocals", data)
+        sing(audio, .4, 1.4, 60)
+        sing(audio, 2., 3., 64)
+        sing(audio, 3.5, 4.7, 67)
+        vocal_part(audio, data)
+        melody = data["vocals"]
+        from fretboard import STANDARD
+        self.assertEqual([n["midi"] % 12 for n in melody], [0, 4, 7])
+        for n in melody:
+            self.assertEqual(n["midi"], STANDARD[6-n["string"]]+n["fret"])
+            self.assertGreater(n["end"], n["start"])
+            self.assertGreater(n["ticks"], 0)
+
+    def test_measured_accents_and_short_notes_do_not_create_extra_attacks(self):
+        from performance_passes import guitar_accents
+        t = np.arange(16000)/16000
+        channel = np.sin(440*2*np.pi*t)*.1
+        channel[4000:5280] *= 3
+        channel[8800:11200] = 0
+        notes = [dict(start=x, end=x+.2) for x in (0., .25, .5, .75)]
+        notes[2]["end"] = .58
+        guitar_accents(notes, channel)
+        self.assertEqual([n.get("accent") for n in notes], [None, "accent", "staccato", None])
+
+    def test_mobile_package_contains_only_cpu_voice_path(self):
+        import mobile_bundle
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mobile_bundle.stage(root, [*mobile_bundle.MODULES, "ios_score"])
+            self.assertIn("def analyse_cpu", (root/"vocal_score.py").read_text("utf8"))
+            self.assertNotIn("import torch", (root/"vocal_score.py").read_text("utf8"))
+            self.assertNotIn("def transcribe", (root/"score.py").read_text("utf8"))
+            self.assertTrue((root/"performance_passes.py").exists())
+            self.assertIn("def separate_attacks", (root/"performance_passes.py").read_text("utf8"))
+            self.assertNotIn("def windows(", (root/"separate.py").read_text("utf8"))
+            self.assertNotIn("def _technique_hints", (root/"notation.py").read_text("utf8"))
+
+    def test_mobile_routing_preserves_notes_and_tuning(self):
+        from performance_passes import route_phrases
+        notes = [dict(start=i/4, end=i/4+.2, midi=m) for i,m in enumerate((60,62,64,62))]
+        wave = np.zeros(48000)
+        for n in notes:
+            k = round(n["start"]*16000)
+            hz = 440 * 2**((n["midi"]-69)/12)
+            wave[k:k+3200] = np.sin(2*np.pi*hz*np.arange(3200)/16000)
+        other = dict(start=2., end=2.25, midi=56)
+        tracks = [dict(notes=part, setup=dict(tuning=[64,59], capo=i))
+                  for i,part in enumerate((notes[:2], notes[2:]+[other]))]
+        channels = (wave, np.zeros_like(wave))
+        route_phrases(tracks, channels)
+        self.assertEqual(tracks[0]["notes"], notes[:2])
+        tracks[1]["setup"]["capo"] = 0
+        route_phrases(tracks, channels)
+        self.assertEqual([t["notes"] for t in tracks], [notes, [other]])
+
+    def test_parallel_wav_matches_serial_even_under_pressure(self):
+        import hashlib
+        import separate
+        lib = separate.library()
+        stride, size = lib.stems_stride(), separate.N
+        rng = np.random.default_rng(42)
+        mix = rng.normal(0,.1,(size+2*stride+2000,2)).astype("f")
+        y = rng.normal(0,.1,(1,6,2,size)).astype("f")
+
+        def render(allowed):
+            chunks = ((i, mix[i:i+size], y, i+size>=len(mix)) for i in range(0,4*stride,stride))
+            with tempfile.TemporaryDirectory() as tmp:
+                separate.render_stems(lib, Path(tmp), chunks, keep_all=True, allow_prefetch=allowed)
+                return [hashlib.sha256((Path(tmp)/(label+".wav")).read_bytes()).digest()
+                        for label in separate.LABELS]
+        serial = render(None)
+        self.assertEqual(render(lambda: True), serial)
+        self.assertEqual(render(iter([True, False, True, False]).__next__), serial)

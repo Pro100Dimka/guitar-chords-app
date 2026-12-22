@@ -85,6 +85,7 @@ const loaders: Record<string, () => ResourceLanguage> = {
 
 // Only supply new score and import labels until a dictionary translates them.
 const scoreDefaults = {
+  TabBass: en.TabBass,
   TabDrumKick: en.TabDrumKick,
   TabDrumSnare: en.TabDrumSnare,
   TabDrumSoftSnare: en.TabDrumSoftSnare,

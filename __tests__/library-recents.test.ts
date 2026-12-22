@@ -59,9 +59,9 @@ test("filtered recent pages scan each candidate once and skip deleted songs with
   expect(queries).toHaveLength(6);
   expect(queries.flatMap((query) => query.ids ?? [])).toEqual(ids);
   expect(queries.every((query) => (query.ids?.length ?? 0) <= 100)).toBe(true);
-  expect(
-    queries.every((query) => query.parameters?.[0] === "%100!%!_!!%")
-  ).toBe(true);
+  expect(queries.every((query) => query.parameters?.[0] === "100%_!")).toBe(
+    true
+  );
 });
 
 test("a failed later query leaves the cursor and buffered rows intact for retry", async () => {

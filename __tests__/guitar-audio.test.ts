@@ -1,3 +1,4 @@
+import { yamahaHitWave } from "../src/components/yamaha-groove";
 import { toByteArray } from "base64-js";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { sustainWave } from "../src/components/guitar-sustain";
@@ -489,20 +490,23 @@ test("a cold touch prepares before other strings and releases background work af
   prepared.mockClear();
   prepared.mockImplementation(async (key, wave) => {
     if (!wave) return false;
-    if (key === "440:66:string5") return new Promise((resolve) => { acknowledge = resolve });
+    if (key === "441.5:66:string5") return new Promise((resolve) => { acknowledge = resolve });
     return true;
   });
   try {
     const background = new AbortController();
     const touch = new AbortController();
-    const queued = warmGuitar([48], 440, background.signal, 1);
-    const urgent = warmGuitar([66], 440, touch.signal, 5, undefined, true);
+    // This test requires a cold cache, independent of prior auditions and LRU size.
+    expect(preparedGuitarWave("441.5:48:string1")).toBeUndefined();
+    expect(preparedGuitarWave("441.5:66:string5")).toBeUndefined();
+    const queued = warmGuitar([48], 441.5, background.signal, 1);
+    const urgent = warmGuitar([66], 441.5, touch.signal, 5, undefined, true);
     await jest.runAllTimersAsync();
-    expect(prepared.mock.calls.map(([key]) => key)).toEqual(["440:66:string5", "440:66:string5"]);
+    expect(prepared.mock.calls.map(([key]) => key)).toEqual(["441.5:66:string5", "441.5:66:string5"]);
     touch.abort();
     await jest.runAllTimersAsync();
     await queued;
-    expect(prepared.mock.calls.at(-1)?.[0]).toBe("440:48:string1");
+    expect(prepared.mock.calls.at(-1)?.[0]).toBe("441.5:48:string1");
     acknowledge(true);
     await urgent;
   } finally {
@@ -510,4 +514,27 @@ test("a cold touch prepares before other strings and releases background work af
     prepared.mockReset().mockResolvedValue(true);
     jest.useRealTimers();
   }
+});
+
+test("mix levels scale actual PCM without changing sample duration or default cache", async () => {
+  const peak = (wave: string) => {
+    const bytes = toByteArray(wave);
+    const pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let max = 0;
+    for (let offset = 44; offset < bytes.length; offset += 2)
+      max = Math.max(max, Math.abs(pcm.getInt16(offset, true)));
+    return max;
+  };
+  const original = prepareGuitar([48], 440, 1);
+  await warmGuitar([48], 440, new AbortController().signal, 1, undefined, true, false, 50);
+  for (const [full, half] of [
+    [original, preparedGuitarWave("440:48:string1:v50")!],
+    [yamahaHitWave("kick"), yamahaHitWave("kick", 50)]
+  ]) {
+    expect(half.length).toBe(full.length);
+    expect(peak(full)).toBeGreaterThan(100);
+    expect(Math.abs(peak(half) * 2 - peak(full))).toBeLessThanOrEqual(2);
+  }
+  expect(peak(yamahaHitWave("kick", 0))).toBe(0);
+  expect(prepareGuitar([48], 440, 1)).toBe(original);
 });

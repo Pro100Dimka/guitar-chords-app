@@ -76,7 +76,7 @@ class CpuNetwork:
         return [result[0], result[1]]
 
 
-def session(cpu=False, ort_only=False):
+def session(cpu=False, ort_only=False, *, deterministic=False):
     import urllib.request
     import onnxruntime as ort
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -92,6 +92,9 @@ def session(cpu=False, ort_only=False):
         raise ValueError(f"Invalid model: {path}")
     options = ort.SessionOptions()
     options.enable_mem_pattern = False
+    if deterministic:
+        # Tiny changes in stem samples can flip borderline note decisions.
+        options.use_deterministic_compute = True
     # Leave CPU capacity for inverse FFT, overlap-add and PCM packing.
     cores = os.cpu_count() or 4
     options.intra_op_num_threads = min(cores, max(10, cores-4), 16)
@@ -242,25 +245,27 @@ def pack_pcm24(pcm):
     return memoryview(packed.reshape(-1))
 
 
-def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True):
+def export(x, folder, blocks=windows, keep_all=False, *, on_cleaned=None, diagnostics=True, single_bus=False,
+           guitar_types=False, allow_prefetch=None):
     lib = library()
     stride = lib.stems_stride()
     if x.dtype != np.float32 or not x.flags.c_contiguous or x.shape != (len(x), 2):
         raise ValueError("Expected interleaved float32 stereo")
     from profiles import observe
-    panorama = observe(x)
+    panorama = observe(x) if diagnostics or not single_bus else None
 
     def chunks():
         for start, y in blocks(x, stride):
             yield start, x[start:start+N], y, start+N >= len(x)
 
-    written, active = render_stems(lib, folder, chunks(), keep_all)
+    written, active = render_stems(lib, folder, chunks(), keep_all, allow_prefetch=allow_prefetch)
     if written != len(x):
         raise ValueError("Incomplete audio")
-    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics)
+    refine(lib, x, panorama, folder, active, on_cleaned=on_cleaned, diagnostics=diagnostics,
+           single_bus=single_bus, guitar_types=guitar_types)
 
 
-def render_stems(lib, folder, chunks, keep_all=False):
+def render_stems(lib, folder, chunks, keep_all=False, *, allow_prefetch=None):
     """Commit windows once, in order. The producer confirms the final window."""
     from contextlib import ExitStack
     stride = lib.stems_stride()
@@ -273,6 +278,17 @@ def render_stems(lib, folder, chunks, keep_all=False):
             w = stack.enter_context(wave.open(str(folder / (label + ".wav")), "wb"))
             w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
             writers.append(w)
+        def write(block, size):
+            for w, stem in zip(writers, block, strict=True):
+                pcm = stem[:size]
+                np.multiply(pcm, 8388608, out=pcm)
+                np.rint(pcm, out=pcm)
+                np.clip(pcm, -8388608, 8388607, out=pcm)
+                w.writeframesraw(pack_pcm24(pcm.astype("<i4")))
+
+        # Only the renderer owns output. A single writer can pack the
+        # previous block during inference without copying model tensors.
+        spare = writer = pending = None
         written = 0
         last = False
         for start, mix, y, final in chunks:
@@ -286,9 +302,19 @@ def render_stems(lib, folder, chunks, keep_all=False):
             count = lib.stems_render(state, mix.ctypes.data, y.ctypes.data, valid, last, output.ctypes.data)
             if count != (valid if last else stride):
                 raise ValueError("Renderer length error")
-            for w, stem in zip(writers, output, strict=True):
-                pcm = np.clip(np.rint(stem[:count]*8388608), -8388608, 8388607).astype("<i4")
-                w.writeframesraw(pack_pcm24(pcm))
+            if pending is not None:
+                pending.result()
+                pending = None
+            if not last and allow_prefetch and allow_prefetch():
+                if writer is None:
+                    writer = stack.enter_context(ThreadPoolExecutor(1))
+                if spare is None:
+                    spare = np.empty_like(output)
+                pending = writer.submit(write, output, count)
+                output, spare = spare, output
+            else:
+                spare = None
+                write(output, count)
             written += count
         if not last:
             raise ValueError("Incomplete audio")
@@ -320,7 +346,32 @@ def read_stem(path):
     return out
 
 
-def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=True):
+def split_types(prepared, folder):
+    """Desktop research only. Isolate the model and release GPU memory on exit."""
+    interpreter = os.environ.get("FREETUNE_TORCH_PYTHON")
+    command = [interpreter] if interpreter else ["py", "-3.14"]
+    worker = ROOT.parent / "recognition-benchmark" / "guitar_types.py"
+    electric = folder / "Электрогитара.wav"
+    if electric.exists():
+        raise FileExistsError(electric)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        source = Path(tmp) / "bus.wav"
+        with wave.open(str(source), "wb") as w:
+            w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
+            for j in range(0, len(prepared), RATE):
+                pcm = np.clip(np.rint(prepared[j:j+RATE]*8388608), -8388608, 8388607)
+                w.writeframesraw(pack_pcm24(pcm.astype("<i4")))
+        print("Выделение электрогитары…", flush=True)
+        subprocess.run([*command, "-B", worker, source, tmp], check=True, timeout=115)
+        acoustic = read_stem(Path(tmp) / "Гитары.wav")
+        if acoustic.shape != prepared.shape:
+            raise ValueError("Guitar length changed")
+        (Path(tmp) / electric.name).rename(electric)
+        return acoustic
+
+
+def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=True, single_bus=False,
+           guitar_types=False):
     from profiles import effects, observe, save_scene, scene
     analysis = folder / "Анализ"
     if diagnostics:
@@ -349,7 +400,6 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
     if guitar.exists():
         from cleanup import clean
         from polish import polish
-        from guitar_parts import split
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.
         original = read_stem(guitar)
@@ -365,13 +415,22 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
             report["after_cleanup"] = scene(observe(prepared))
             report["change_rms_ratio"] = float(np.sqrt(
                 np.sum((original-prepared)**2)/(np.sum(original**2)+1e-15)))
-        n = split(lib, prepared, folder, panorama, report)
-        print("Гитарные партии:", n, flush=True)
+        if guitar_types:
+            prepared = split_types(prepared, folder)
+        if single_bus:
+            n = 1
+        else:
+            from guitar_parts import split
+            n = split(lib, prepared, folder, panorama, report, diagnostics=diagnostics)
+            print("Гитарные партии:", n, flush=True)
         if n > 1 or prepared is not original:
             backup = folder / "Общая дорожка"
             backup.mkdir()
             guitar.rename(backup / guitar.name)
-        if prepared is not original and (diagnostics or n == 1):
+        # Keep the cleaned stereo bus for the desktop role detector. The
+        # spatial splitter may have separated positions rather than playing styles.
+        arrangement = n == 2 and os.environ.get("FREETUNE_PART_ARRANGEMENT") == "1"
+        if prepared is not original and (diagnostics or n == 1 or arrangement):
             target = backup / "После очистки.wav" if n > 1 else guitar
             with wave.open(str(target), "wb") as w:
                 w.setparams((2, 3, RATE, 0, "NONE", "NONE"))
@@ -414,7 +473,8 @@ def cache_key(source, keep_all, score=True):
     if score:
         native = "../../android/song-fingerprint/"
         code += ("score.py", "score_midi.py", "score_xml.py", "features.rs", "observations.py", "pulse.py", "notation.py",
-                 "fretboard.py", "phrases.py", "drum_score.py", native+"src/chord_notes.rs", native+"src/beat_model.rs",
+                 "fretboard.py", "phrases.py", "drum_score.py", "vocal_score.py",
+                 native+"src/chord_notes.rs", native+"src/beat_model.rs",
                  native+"models/beat-this/small0.nnef.tar", native+"models/basic-pitch/nmp.nnef.tar")
     key = [digest(source), SHA, keep_all, score, ACCELERATE, FAST_CPU, (TOOLS / "onnx").exists(),
            np.__version__, *[digest(ROOT / f) for f in code]]
@@ -435,6 +495,27 @@ def previous(folder, key):
         return False
 
 
+def compact_tracks(ready, result, weights=None):
+    """Try an optional second pass only when the spatial splitter kept one guitar."""
+    guitar = ready / "Гитары.wav"
+    split = False
+    if weights and list(ready.glob("Гитар*.wav")) == [guitar]:
+        interpreter = os.environ.get("FREETUNE_TORCH_PYTHON")
+        command = [interpreter] if interpreter else ["py", "-3.14"]
+        worker = ROOT.parent / "recognition-benchmark" / "mono_roles.py"
+        proposal = ready.parent / "proposal"
+        subprocess.run([*command, "-B", worker, guitar, weights, proposal], check=True)
+        split = all((proposal / f"Гитара {i}.wav").is_file() for i in (1, 2))
+    result.mkdir()
+    if split:
+        for i in (1, 2):
+            name = f"Гитара {i}.wav"
+            (proposal / name).rename(result / name)
+    for stem in ready.glob("*.wav"):
+        if not split or stem != guitar:
+            stem.rename(result / stem.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Разделить песню на дорожки")
     parser.add_argument("song", type=Path, nargs="?")
@@ -444,8 +525,21 @@ def main():
     parser.add_argument("--ensemble", action="store_true", help="Распознавать ноты с GTP, GAPS и Klangio")
     parser.add_argument("--compact", action="store_true", help="Сохранить только дорожки WAV и Партитура.xml")
     parser.add_argument("--stems-only", action="store_true", help="Только разделить аудио")
+    parser.add_argument("--guitar-types", action="store_true",
+                        help="Локальный эксперимент DeFormer-S (CC BY-NC), до деления на партии")
+    parser.add_argument("--single-guitar-bus", action="store_true",
+                        help="Распознавать по одной общей стереодорожке гитар")
     parser.add_argument("--from-stems", type=Path, help="Построить табы по готовым дорожкам")
+    parser.add_argument("--same-pan-weights", type=Path,
+                        help="Экспериментальное разделение гитар по характеру игры (веса lead)")
     args = parser.parse_args()
+    if args.guitar_types and not args.stems_only:
+        parser.error("--guitar-types требует --stems-only")
+    if args.single_guitar_bus and (not args.compact or not args.ensemble or args.from_stems):
+        parser.error("--single-guitar-bus требует --compact --ensemble без --from-stems")
+    if args.same_pan_weights:
+        if not args.compact or args.from_stems or not args.same_pan_weights.is_file():
+            parser.error("--same-pan-weights требует файл весов и --compact без --from-stems")
     if not args.song:
         from tkinter.filedialog import askopenfilename
         path = askopenfilename(title="Выбери песню")
@@ -462,7 +556,9 @@ def main():
             worker = ROOT.parent / "recognition-benchmark" / "desktop_ensemble.py"
             subprocess.run([*command, "-B", worker, song, folder, target, *raw_args], check=True)
     else:
-        from score import transcribe
+        from functools import partial
+        import score
+        transcribe = partial(score.transcribe, include_vocals=True)
     score_name = "Партитура.xml" if args.compact else "Партитура"
     if args.from_stems:
         if args.stems_only or not args.from_stems.is_dir():
@@ -477,6 +573,9 @@ def main():
         print(target, round(time.monotonic()-t, 1), "с")
         return
     key = None if args.compact else cache_key(source, args.all, not args.stems_only)
+    if args.guitar_types:
+        args.fresh = True
+        key = "guitar-types-" + key if key else None
     if args.compact:
         args.fresh = True
     elif args.ensemble and not args.stems_only:
@@ -498,16 +597,23 @@ def main():
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ready = Path(tmp) / "tracks"
         ready.mkdir()
-        export(decode(source), ready, keep_all=args.all, diagnostics=not args.compact)
+        export(decode(source), ready, keep_all=args.all, diagnostics=not args.compact,
+               single_bus=args.single_guitar_bus, guitar_types=args.guitar_types)
         raw = ready / "Общая дорожка" / "Гитары.wav"
-        if os.environ.get("FREETUNE_WIDE_LEAD") == "1" and raw.is_file():
+        if args.single_guitar_bus:
+            raw_args.append("--single-guitar-bus")
+        elif os.environ.get("FREETUNE_WIDE_LEAD") == "1" and raw.is_file():
             raw_args.append(raw)
         if args.compact:
             # Keep the original guitar bus inside the temporary workspace.
             result = Path(tmp) / "result"
-            result.mkdir()
-            for stem in ready.glob("*.wav"):
-                stem.rename(result / stem.name)
+            compact_tracks(ready, result, None if args.single_guitar_bus else args.same_pan_weights)
+            if (args.ensemble and os.environ.get("FREETUNE_PART_ARRANGEMENT") == "1"
+                    and len(list(result.glob("Гитар*.wav"))) == 2):
+                cleaned = raw.with_name("После очистки.wav")
+                bus = next((p for p in (cleaned, ready / "Гитары.wav", raw) if p.is_file()), None)
+                if bus is not None:
+                    raw_args.extend(["--arrangement-bus", bus])
             ready = result
         if not args.stems_only and any(ready.glob("Гитар*.wav")):
             print("Ритм и гитарные партии…", flush=True)

@@ -370,7 +370,11 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     chromaticOctave,
     tunerReference
   ]);
-  useEffect(() => {
+  const previewReference = isChromatic ? tunerReference : 440;
+  const resetMeasurement = useCallback(() => {
+    note.value = null;
+    readingUpdatedAt.current = 0;
+    setAccessibleReading(null);
     tuningState.current = {
       key: "",
       since: 0,
@@ -382,31 +386,35 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fill.value = 0;
     fillKey.value = "";
     if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
-  }, [strings, config.autoDetect, selectedString, isChromatic, fill, fillKey]);
+  }, [note, setAccessibleReading, fill, fillKey]);
+  useLayoutEffect(() => {
+    resetMeasurement();
+  }, [
+    active,
+    strings,
+    config.autoDetect,
+    selectedString,
+    isChromatic,
+    chromaticOctave,
+    previewReference,
+    resetMeasurement
+  ]);
   useEffect(() => {
     if (!active) return;
     MicrophoneStream.setTargetNotes(stringNotes ?? []);
   }, [active, stringNotes]);
   useLayoutEffect(() => {
     chromaticMode.current = isChromatic;
-    note.value = null;
     signal.value = [];
     if (isChromatic) plucks.value = [];
-    readingUpdatedAt.current = 0;
-    setAccessibleReading(null);
-  }, [isChromatic, note, signal, plucks, setAccessibleReading]);
-  useEffect(() => {
-    if (!isChromatic) return;
-    note.value = null;
-    readingUpdatedAt.current = 0;
-    setAccessibleReading(null);
-  }, [chromaticOctave, isChromatic, note, setAccessibleReading]);
+  }, [isChromatic, signal, plucks]);
   useEffect(() => {
     setCaptureFailed(false);
     if (!active) {
       setAccessibleReading(null);
       note.value = null;
       rms.value = 0;
+      signal.value = [];
       plucks.value = [];
       return;
     }
@@ -483,20 +491,25 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       if (captureState === "running" && lastBufferAt - nextAttemptAt > 10000)
         attempts = 0;
       rms.value = buffer.rms;
-      const octave = octaveRef.current;
-      if (chromatic && octave !== null && buffer.octave !== octave) {
-        note.value = null;
-        setAccessibleReading(null);
-        return;
-      }
       const cents =
         buffer.pitch > 0 && buffer.refFreq > 0
           ? 1200 * Math.log2(buffer.pitch / buffer.refFreq)
           : NaN;
+      const valid = Number.isFinite(cents) && buffer.rms > 0.003;
+      const octave = octaveRef.current;
+      if (chromatic && octave !== null && buffer.octave !== octave) {
+        if (valid && tuningState.current.key) {
+          resetMeasurement();
+        } else {
+          note.value = null;
+          readingUpdatedAt.current = 0;
+          setAccessibleReading(null);
+        }
+        return;
+      }
       const key = `${buffer.note}${buffer.octave}`;
       const state = tuningState.current;
       if (now < Math.max(state.ignoreUntil, previewUntil.current)) return;
-      const valid = Number.isFinite(cents) && buffer.rms > 0.003;
       if (now - readingUpdatedAt.current >= 1000) {
         readingUpdatedAt.current = now;
         setAccessibleReading(
@@ -568,24 +581,18 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         now < nextAttemptAt
       )
         return;
+      resetMeasurement();
+      rms.value = 0;
+      signal.value = [];
+      clearQueuedSignal();
       if (attempts >= 3) {
         captureState = "failed";
         setCaptureFailed(true);
-        setAccessibleReading(null);
         console.warn("Microphone recovery exhausted");
         return;
       }
       captureState = "recovering";
       attempts++;
-      note.value = null;
-      rms.value = 0;
-      signal.value = [];
-      clearQueuedSignal();
-      fill.value = 0;
-      fillKey.value = "";
-      tuningState.current.key = "";
-      readingUpdatedAt.current = 0;
-      setAccessibleReading(null);
       void Promise.resolve()
         .then(() =>
           captureState === "stopped" || !tunerForeground.current
@@ -630,6 +637,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fillKey,
     signal,
     captureAttempt,
+    resetMeasurement,
     setAccessibleReading
   ]);
   const previewUntil = useRef(0);
@@ -658,11 +666,9 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       return;
     const string = strings?.[index];
     if (!string) return;
-    note.value = null;
-    setAccessibleReading(null);
+    resetMeasurement();
     rms.value = 0;
     previewUntil.current = Date.now() + 3100;
-    if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
     pendingPreview.current?.abort();
     const preview = new AbortController();
     pendingPreview.current = preview;
@@ -809,7 +815,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   useLayoutEffect(() => {
     if (active) return stopReference;
   }, [active, isChromatic, stopReference]);
-  const previewReference = isChromatic ? tunerReference : 440;
   useLayoutEffect(() => {
     stopReference();
   }, [chromaticOctave, tuning, customTuning, previewReference, stopReference]);
@@ -836,7 +841,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     const name = referenceNote;
     const octave = chromaticOctave ?? 4;
     previewUntil.current = Date.now() + 3300;
-    note.value = null;
+    resetMeasurement();
     pendingPreview.current?.abort();
     const preview = new AbortController();
     pendingPreview.current = preview;
@@ -854,9 +859,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const applyReference = (value: number) => {
     if (!Number.isInteger(value) || value < 400 || value > 480) return;
     stopReference();
-    note.value = null;
-    fill.value = 0;
-    tuningState.current.confirmed = "";
+    resetMeasurement();
     usePreferences.getState().update({ tunerReference: value });
     setChooseCalibration(false);
   };

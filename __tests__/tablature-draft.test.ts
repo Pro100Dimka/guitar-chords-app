@@ -340,6 +340,32 @@ test.each([
   }
 );
 
+test.each(["tuning", "techniques", "beats"])(
+  "a gap in %s cannot replace a readable draft with JSON nulls",
+  async (field) => {
+    const original = draft();
+    await writeTablatureDraft(original);
+    const persisted = [...rows.entries()];
+    const edit = draft(7);
+    edit.tab.version = 3;
+    if (field === "tuning") {
+      edit.tab.tuning = [40, 45, 50, 55, 59];
+      edit.tab.tuning.length = 6;
+    } else if (field === "techniques") {
+      const note = edit.tab.notes[0];
+      note.techniques = ["letRing"];
+      note.techniques.length = 2;
+    } else {
+      const beats = [0, 0.5, 1, 1.5];
+      beats.length = 5;
+      edit.tab.grid = [{ tick: 0, numerator: 4, denominator: 4, beats }];
+    }
+    await expect(writeTablatureDraft(edit)).rejects.toThrow("TabDraftInvalid");
+    expect([...rows.entries()]).toEqual(persisted);
+    await expect(readTablatureDraft()).resolves.toEqual(canonical(original));
+  }
+);
+
 test("valid JSON with corrupt musical data fails restoration without being discarded", async () => {
   await writeTablatureDraft(draft());
   const value = JSON.parse(rows.get("tablature-draft:0")!);

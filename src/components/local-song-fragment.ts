@@ -141,10 +141,10 @@ export function localSongFragment(
           Math.max(first.duration, release - first.tick)
         );
       }
+      if (first && note.attackSeconds !== undefined)
+        first.attackSeconds = Math.max(0, note.attackSeconds - start);
       if (first && note.soundingSeconds !== undefined) {
         const onset = note.attackSeconds ?? audioTime(part, note.tick);
-        if (first.attackSeconds !== undefined)
-          first.attackSeconds = Math.max(0, onset - start);
         const remaining =
           Math.min(end, onset + note.soundingSeconds) - Math.max(start, onset);
         if (remaining > 0) first.soundingSeconds = remaining;

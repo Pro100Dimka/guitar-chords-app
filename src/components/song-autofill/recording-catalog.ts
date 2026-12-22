@@ -28,7 +28,7 @@ const license = (url: unknown) =>
 async function read(
   url: string,
   signal: AbortSignal,
-  mode: "json" | "text" = "json"
+  mode: "json" | "text" | "mono" = "json"
 ): Promise<unknown> {
   if (signal.aborted) throw new Error("Cancelled");
   const controller = new AbortController();
@@ -37,7 +37,10 @@ async function read(
   signal.addEventListener("abort", abort, { once: true });
   try {
     const response = await fetch(url, {
-      headers: catalogHeaders,
+      headers:
+        mode === "mono"
+          ? { ...catalogHeaders, Range: "bytes=262144-327679" }
+          : catalogHeaders,
       signal: controller.signal,
       credentials: "omit"
     });
@@ -46,6 +49,16 @@ async function read(
       Number(response.headers.get("Content-Length")) > 2_000_000
     )
       throw new Error("MusicUnavailable");
+    if (mode === "mono") {
+      if (
+        response.status !== 206 ||
+        (response.url &&
+          !/^https:\/\/(?:cdn\.)?livemuz\.com\//.test(response.url))
+      )
+        return false;
+      const data = await response.arrayBuffer();
+      return data.byteLength <= 65536 && monoFrames(new Uint8Array(data));
+    }
     return mode === "text" ? await response.text() : await response.json();
   } finally {
     clearTimeout(timer);
@@ -258,56 +271,322 @@ function liveSlug(value: string) {
     .replace(/ +/g, "-");
 }
 
+const edition = (s: string) =>
+  normalize(s)
+    .replace(
+      / (?:acc?oustics?|акустика|акустическая версия)(?: version)?$/,
+      " acoustic"
+    )
+    .replace(/ (?:mono|моно)(?: version| mix| версия)?$/, " mono");
+const liveKey = (s: string) =>
+  liveSlug(edition(s))
+    .replace(/ya/g, "ia")
+    .replace(/yu/g, "iu")
+    .replace(/yi/g, "ii");
+// Ukrainian catalog spellings and Latin artist credits often use
+// different romanizations. Only use phonetic alternatives across scripts.
+const cyrillic = /[а-яіїєґё]/i;
+function artistKeys(value: string) {
+  const slug = liveSlug(value);
+  const keys = new Set([slug, liveKey(value)]);
+  if (cyrillic.test(value)) {
+    keys.add(liveKey(value.toLowerCase().replace(/й/g, "i")));
+  } else {
+    keys.add(slug.replace(/oo/g, "u").replace(/x/g, "ks"));
+    keys.add(slug.replace(/y(?![au])/g, "i"));
+    keys.add(liveKey(value).replace(/y/g, "i"));
+  }
+  return [...keys].filter((key) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key));
+}
+export function sameArtist(a: string, b: string) {
+  return (
+    normalize(a) === normalize(b) ||
+    (cyrillic.test(a) !== cyrillic.test(b) &&
+      artistKeys(a).some((key) => artistKeys(b).includes(key)))
+  );
+}
+export function sameTitle(a: string, b: string) {
+  return (
+    edition(a) === edition(b) ||
+    (cyrillic.test(a + b) && liveKey(a) === liveKey(b))
+  );
+}
+const liveId = (s: string) =>
+  s
+    .replace(/-acc?oustics?$/, "-acoustic")
+    .replace(/-akustika$/, "-acoustic")
+    .replace(/-mono-version$/, "-mono");
+
+// LiveMuz can label mono editions as ordinary stereo MP3s. Check a bounded
+// range away from the ID3 tag. For MPEG-1 Layer III each granule has 59 bits
+// of channel side information. Require identical coding on non-silent frames.
+export function monoFrames(bytes: Uint8Array) {
+  let frames = 0;
+  for (let i = 0; i + 36 <= bytes.length; ) {
+    const rate = [44100, 48000, 32000][(bytes[i + 2] >> 2) & 3];
+    const kbps = [
+      0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320
+    ][bytes[i + 2] >> 4];
+    if (bytes[i] !== 255 || (bytes[i + 1] & 254) !== 250 || !rate || !kbps) {
+      if (frames) return false;
+      i++;
+      continue;
+    }
+    const length =
+      Math.floor((144000 * kbps) / rate) + ((bytes[i + 2] >> 1) & 1);
+    if (i + length + 2 > bytes.length) break;
+    if (bytes[i + length] !== 255 || (bytes[i + length + 1] & 254) !== 250) {
+      i++;
+      continue;
+    }
+    const mode = bytes[i + 3] >> 6;
+    const start = i + 4 + (bytes[i + 1] & 1 ? 0 : 2);
+    const bit = (n: number) => (bytes[start + (n >> 3)] >> (7 - (n & 7))) & 1;
+    let sound = false;
+    if (mode === 3) sound = true;
+    else {
+      if (mode !== 0) return false;
+      for (const offset of [20, 138]) {
+        for (let b = 0; b < 59; b++) {
+          if (bit(offset + b) !== bit(offset + 59 + b)) return false;
+          if (b < 12 && bit(offset + b)) sound = true;
+        }
+      }
+    }
+    if (sound) frames++;
+    i += length;
+  }
+  return frames >= 8;
+}
+
+const checkMono = (url: string, signal: AbortSignal) =>
+  read(url, signal, "mono");
+
 export async function findLiveMuzRecording(
   song: RecognizedSong,
   signal: AbortSignal
 ) {
+  const title = edition(song.title);
+  const mono = title.endsWith(" mono");
+  const base = title.replace(/ (mono|acoustic)$/, "");
   const slug = liveSlug(song.artist) + "-" + liveSlug(song.title);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(slug) || slug.length > 320) return;
-  const page = await read(liveOrigin + "/song/" + slug + "/", signal, "text");
-  if (typeof page !== "string" || page.length > 2_000_000) return;
-  const matches = new Map<string, number>();
-  const parser = new Parser({
-    onopentag(_, attrs) {
-      const raw = attrs["data-track"];
-      if (!raw || raw.length > 4096) return;
-      let t: unknown;
-      try {
-        t = JSON.parse(raw);
-      } catch {
-        return;
+  const parse = async (page: unknown, search: boolean, albumMatch = false) => {
+    if (typeof page !== "string" || page.length > 2000000) return;
+    const matches = new Map<string, number>();
+    new Parser({
+      onopentag(_, attrs) {
+        const raw = attrs["data-track"];
+        if (!raw || raw.length > 4096) return;
+        let t: unknown;
+        try {
+          t = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        if (
+          !record(t) ||
+          typeof t.artist !== "string" ||
+          !sameArtist(t.artist, song.artist) ||
+          (normalize(t.artist) !== normalize(song.artist) &&
+            !albumMatch &&
+            song.duration === undefined &&
+            !cyrillic.test(title)) ||
+          typeof t.url !== "string" ||
+          typeof t.title !== "string"
+        )
+          return;
+        const id = /^\/getlk\/([a-z0-9-]{1,320})\.mp3$/.exec(t.url)?.[1];
+        const duration = seconds(t.duration);
+        if (
+          !id ||
+          !sameDuration(duration, song.duration) ||
+          (song.duration === undefined && duration < 90)
+        )
+          return;
+        if (!sameTitle(t.title, title)) {
+          const expected =
+            liveKey(t.artist) + "-" + liveKey(mono ? base : title);
+          // The direct page can lose the same letters as the search results.
+          // On that page require both an exact URL slug and verified duration.
+          if (!search && (song.duration === undefined || id !== slug)) return;
+          // The catalog sometimes drops Latin letters in display titles.
+          // Reject extra words in the display title even if the URL matches.
+          const display = normalize(t.title).replace(/ /g, "");
+          if (!display) return;
+          const full =
+            title.replace(/ /g, "") + (title.endsWith(" acoustic") ? "s" : "");
+          let cursor = 0;
+          for (const c of display) {
+            const next = full.indexOf(c, cursor);
+            if (next < 0) return;
+            cursor = next + 1;
+          }
+          const key = liveId(id);
+          // Require the complete artist and edition in the file name. Never
+          // remove a live, cover, remix or acoustic qualifier to force a match.
+          if (
+            key !== expected &&
+            !(mono && key === expected + "-mono") &&
+            !(
+              (mono || song.duration !== undefined) &&
+              !/\d$/.test(expected) &&
+              key.startsWith(expected) &&
+              /^\d{1,2}$/.test(key.slice(expected.length))
+            )
+          )
+            return;
+          if (
+            /\b(live|cover|remix|karaoke|snippet|demo|минус|кавер|сниппет)\b/i.test(
+              t.title
+            )
+          )
+            return;
+        }
+        matches.set(id, duration);
       }
-      if (
-        !record(t) ||
-        normalize(t.artist) !== normalize(song.artist) ||
-        normalize(t.title) !== normalize(song.title) ||
-        typeof t.url !== "string"
-      )
-        return;
-      const path = /^\/getlk\/([a-z0-9-]{1,320})\.mp3$/.exec(t.url);
-      const duration = seconds(t.duration);
-      if (
-        !path ||
-        !sameDuration(duration, song.duration) ||
-        (song.duration === undefined && duration < 90)
-      )
-        return;
-      matches.set(path[1], duration);
+    }).end(page);
+    if (matches.size > 6) return;
+    if (mono) {
+      await Promise.all(
+        [...matches.keys()].map(async (id) => {
+          if (
+            !(await checkMono(
+              liveOrigin + "/getlk/" + id + ".mp3",
+              signal
+            ).catch(() => false))
+          )
+            matches.delete(id);
+        })
+      );
     }
-  });
-  parser.end(page);
-  if (matches.size !== 1) return;
-  const [[id, duration]] = matches;
-  return {
-    url: liveOrigin + "/getlk/" + id + ".mp3",
-    duration,
-    size: undefined,
-    contentSource: {
-      name: "LiveMuz",
-      url: liveOrigin + "/song/" + id + "/",
-      credit: song.artist + " — " + song.title + " · LiveMuz"
-    }
+    if (matches.size !== 1) return;
+    const [[id, duration]] = matches;
+    return {
+      url: liveOrigin + "/getlk/" + id + ".mp3",
+      duration,
+      size: undefined,
+      contentSource: {
+        name: "LiveMuz",
+        url: liveOrigin + "/song/" + id + "/",
+        credit: song.artist + " — " + song.title + " · LiveMuz"
+      }
+    };
   };
+  const page = (path: string) =>
+    read(liveOrigin + path, signal, "text").catch(() => undefined);
+  const direct = await parse(await page("/song/" + slug + "/"), false);
+  if (direct || signal.aborted) return direct;
+  const result = await parse(
+    await page("/search/?q=" + encodeURIComponent(song.artist + " " + base)),
+    true
+  );
+  if (result || signal.aborted) return result;
+
+  const album = song.album ? liveKey(song.album) : "";
+  const keys = artistKeys(song.artist).filter(
+    (key) =>
+      album ||
+      cyrillic.test(song.artist + title) ||
+      key !== liveSlug(song.artist)
+  );
+  const alternatives = await Promise.all(
+    keys.map(async (key) => {
+      const html = await page("/artist/" + key + "/");
+      if (typeof html !== "string" || html.length > 2000000) return;
+      if (album) {
+        const links = new Set<string>();
+        new Parser({
+          onopentag(name, { href }) {
+            if (
+              name === "a" &&
+              /^\/album\/[a-z0-9-]+\/$/.test(href ?? "") &&
+              (href === "/album/" + key + "-" + album + "/" ||
+                href.replace(/-\d{4}\/$/, "/") ===
+                  "/album/" + key + "-" + album + "/")
+            )
+              links.add(href);
+          }
+        }).end(html);
+        if (links.size === 1) {
+          const onAlbum = await parse(await page([...links][0]), true, true);
+          if (onAlbum) return onAlbum;
+        }
+      }
+      return parse(html, true);
+    })
+  );
+  const unique = new Map(
+    alternatives.filter((t) => !!t).map((t) => [t.url, t])
+  );
+  if (unique.size === 1) return [...unique.values()][0];
+}
+
+export async function findOpenRecording(
+  song: RecognizedSong,
+  signal: AbortSignal
+) {
+  const data = await read(
+    "https://api.openverse.org/v1/audio/?source=jamendo,wikimedia_audio&license=by,cc0&page_size=20&q=" +
+      encodeURIComponent(song.artist + " " + song.title),
+    signal
+  );
+  if (!record(data) || !Array.isArray(data.results)) return;
+  const matches = data.results.flatMap((row: unknown) => {
+    if (
+      !record(row) ||
+      typeof row.title !== "string" ||
+      edition(row.title) !== edition(song.title) ||
+      normalize(row.creator) !== normalize(song.artist) ||
+      typeof row.duration !== "number" ||
+      typeof row.url !== "string" ||
+      typeof row.foreign_landing_url !== "string"
+    )
+      return [];
+    const duration = row.duration / 1000;
+    const rights = license(row.license_url);
+    if (
+      !rights ||
+      !sameDuration(duration, song.duration) ||
+      (!song.duration && duration < 90)
+    )
+      return [];
+    const url = row.url,
+      page = row.foreign_landing_url;
+    const jam =
+      /^https:\/\/prod-\d+\.storage\.jamendo\.com\/\?trackid=(\d+)&format=mp32$/.exec(
+        url
+      );
+    let name: string;
+    if (
+      row.source === "jamendo" &&
+      jam &&
+      page === "https://www.jamendo.com/track/" + jam[1]
+    )
+      name = "Jamendo";
+    else if (
+      row.source === "wikimedia_audio" &&
+      /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[\da-f]\/[\da-f]{2}\/[^/?#]+\.mp3$/i.test(
+        url
+      ) &&
+      /^https:\/\/commons\.wikimedia\.org\/w\/index\.php\?curid=\d+$/.test(page)
+    )
+      name = "Wikimedia Commons";
+    else return [];
+    return [
+      {
+        url,
+        duration,
+        size: undefined,
+        contentSource: {
+          name,
+          url: page,
+          credit: song.artist + " — " + song.title + " · " + rights
+        }
+      }
+    ];
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 const uaOrigin = "https://ua-zvuk.net";
@@ -329,7 +608,8 @@ export async function findUaZvukRecording(
       ({ attribs }) =>
         !!attribs["data-track"] &&
         normalize(attribs["data-artist"]) === normalize(song.artist) &&
-        normalize(attribs["data-title"]) === normalize(song.title),
+        !!attribs["data-title"] &&
+        sameTitle(attribs["data-title"], song.title),
       doc.children
     );
     for (const row of rows) {
@@ -406,5 +686,6 @@ export async function findOnlineRecording(
   if (live) return live;
   const ua = await findUaZvukRecording(song, signal).catch(() => undefined);
   if (signal.aborted) throw new Error("Cancelled");
-  return ua;
+  if (ua) return ua;
+  return findOpenRecording(song, signal).catch(() => undefined);
 }

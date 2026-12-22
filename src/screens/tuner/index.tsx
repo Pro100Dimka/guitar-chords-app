@@ -57,7 +57,7 @@ const RequireMicAccess: FC = () => {
         const granted = await checkMicPermission(request);
         if (mounted && !queued) {
           setHasPermission(granted);
-          setCanRecord(granted);
+          setCanRecord(granted && isFocused && foreground);
         }
       } catch (error) {
         console.error("Microphone permission check failed:", error);

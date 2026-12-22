@@ -64,5 +64,5 @@ export const drumPosition = (lane: number) =>
 export const drumLane = (string: number, fret: number) =>
   string === 5 && fret === 1 ? 6 : string;
 
-export const drumScoreKey = (lane: number) =>
-  `score:drum:${TAB_DRUMS[lane].sample}`;
+export const drumScoreKey = (lane: number, volume = 100) =>
+  `score:drum:${TAB_DRUMS[lane].sample}${volume === 100 ? "" : `:v${volume}`}`;

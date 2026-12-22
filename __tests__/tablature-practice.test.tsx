@@ -249,6 +249,20 @@ test("transport controls change playback preferences without editing the score",
   expect(transport.setTab).not.toHaveBeenCalled();
 });
 
+test("settings expose one close button without a duplicate backdrop target", async () => {
+  await mount(mockTransport());
+  await press("TabPracticeSettings");
+  const targets = screen!.root.findAll(
+    (node) => node.props.accessibilityLabel === "TabPracticeCloseSettings",
+    { deep: false }
+  );
+  expect(targets).toHaveLength(1);
+  expect(targets[0].props.accessibilityRole).toBe("button");
+  await press("TabPracticeCloseSettings");
+  expect(button("TabPracticeCloseSettings")).toBeUndefined();
+  expect(close).not.toHaveBeenCalled();
+});
+
 test("settings expose count-in, click volume, progressive tempo, manual speeds and bar range", async () => {
   const transport = mockTransport({
     practice: { ...defaultTabPractice(), countInBars: 1 }
@@ -364,6 +378,69 @@ test("manual vertical or horizontal scrolling stops following until Follow is pr
   expect(followScroll).not.toHaveBeenCalled();
 });
 
+test("a meter change starts a new staff and preserves sustained notes and rests", () => {
+  const note = { string: 1, fret: 2, tick: 60, duration: 24 };
+  const rest = { tick: 120, duration: 36 };
+  const systems = splitPracticeScore(
+    {
+      ...example,
+      version: 3,
+      beatsPerBar: 3,
+      barCount: 3,
+      grid: [
+        { tick: 0, numerator: 3, denominator: 4, beats: [0, 0.5, 1, 1.5] },
+        {
+          tick: 72,
+          numerator: 6,
+          denominator: 8,
+          beats: [1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
+        },
+        {
+          tick: 144,
+          numerator: 6,
+          denominator: 8,
+          beats: [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5]
+        }
+      ],
+      notes: [note],
+      rests: [rest]
+    },
+    3,
+    4
+  );
+  expect(systems.map((system) => system.notes)).toEqual([[note], [note]]);
+  expect(systems.map((system) => system.rests)).toEqual([[], [rest]]);
+});
+
+test("count-in shows the meter at the playback position in a mixed score", async () => {
+  await mount(
+    mockTransport({
+      tab: {
+        ...example,
+        version: 3,
+        barCount: 2,
+        grid: [
+          { tick: 0, numerator: 4, denominator: 4, beats: [0, 0.5, 1, 1.5, 2] },
+          {
+            tick: 96,
+            numerator: 6,
+            denominator: 8,
+            beats: [2, 2.25, 2.5, 2.75, 3, 3.25, 3.5]
+          }
+        ],
+        notes: [{ string: 1, fret: 2, tick: 96, duration: 12 }]
+      },
+      tick: 96,
+      status: "countingIn",
+      countIn: { bar: 1, beat: 6, bars: 1, target: "play" }
+    })
+  );
+  expect(
+    screen!.root.findAllByProps({ testID: "practice-count-beat-6" }).length
+  ).toBeGreaterThan(0);
+  expect(screen!.root.findByType(FlatList).props.data).toEqual([[0], [1]]);
+});
+
 test("6/8 count-in shows six beats, locks settings and can be cancelled before recording", async () => {
   const transport = mockTransport({
     tab: { ...example, beatsPerBar: 6, beatUnit: 8 },
@@ -437,6 +514,31 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
     });
   }
   expect(button("TabCountInBetweenLoops").props.disabled).toBe(true);
+});
+
+test("Play and repeat keep the practice cursor subscribed and seek with the current status", async () => {
+  const detach = jest.fn();
+  const transport = mockTransport({
+    positionSource: {
+      subscribe: jest.fn(() => detach),
+      getSnapshot: () => 0,
+      getPlaybackPosition: () => 0,
+      getPlaybackMotion: () => undefined
+    }
+  });
+  await mount(transport);
+  const first = () => screen!.root.findAllByType(TablatureBar)[0];
+  const seek = first().props.onSeek;
+  detach.mockClear();
+  await update({ ...transport, status: "playing" });
+  await update({ ...transport, status: "playing", completedLoops: 1, tick: 95 });
+  expect(detach).not.toHaveBeenCalled();
+  expect(first().props.onSeek).toBe(seek);
+  await act(async () => seek(24));
+  expect(transport.seek).toHaveBeenLastCalledWith(24, true);
+  await update(transport);
+  await act(async () => seek(48));
+  expect(transport.seek).toHaveBeenLastCalledWith(48);
 });
 
 test("practice follows a new row without restarting scroll at each bar inside it", async () => {
