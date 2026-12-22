@@ -695,7 +695,7 @@ export default function PlayGuitar() {
   } | null>(null);
   const currentPitches = useRef(pitches);
   const previousPitches = useRef(pitches);
-  const prepared = useRef(new Set<string>());
+  const prepared = useRef(new Map<string, number | undefined>());
   const warmingChord = useSharedValue(false);
   const pendingPlucks = useRef(
     new Map<
@@ -1255,7 +1255,7 @@ export default function PlayGuitar() {
         if (midi !== null) wanted.add(`440:${midi}:string${index}`);
       });
     }
-    for (const key of prepared.current)
+    for (const key of prepared.current.keys())
       if (!wanted.has(key)) prepared.current.delete(key);
     warmingChord.value = true;
     notes.forEach((midi, index) => {
@@ -1286,6 +1286,7 @@ export default function PlayGuitar() {
             )
               continue;
             try {
+              const revision = performanceAudio.guitarCacheRevision;
               await warmGuitar(
                 [midi],
                 440,
@@ -1296,7 +1297,7 @@ export default function PlayGuitar() {
                 !guitarTake.current
               );
               if (!controller.signal.aborted)
-                prepared.current.add(`440:${midi}:string${index}`);
+                prepared.current.set(`440:${midi}:string${index}`, revision);
             } catch {
               // A later touch can retry this string. Keep warming the other ones.
             }
@@ -1458,6 +1459,7 @@ export default function PlayGuitar() {
         needsWave
       };
       pendingPlucks.current.set(index, request);
+      const revision = performanceAudio.guitarCacheRevision;
       void warmGuitar(
         [midi],
         440,
@@ -1476,7 +1478,7 @@ export default function PlayGuitar() {
           )
             return;
           if (currentPitches.current[index] === midi)
-            prepared.current.add(`440:${midi}:string${index}`);
+            prepared.current.set(`440:${midi}:string${index}`, revision);
           request.attack?.();
         })
         .catch(() => {})
@@ -1693,7 +1695,15 @@ export default function PlayGuitar() {
           if (recordingWave)
             currentTake?.pluck(index, recordingWave, undefined, volume);
         };
-        if (prepared.current.has(key) && (!take || wave)) sound();
+        // Reuse a confirmed hit until another sample could have evicted it.
+        const revision = performanceAudio.guitarCacheRevision;
+        if (
+          (performanceAudio.preparedFingeringSupported
+            ? revision !== undefined && prepared.current.get(key) === revision
+            : prepared.current.has(key)) &&
+          (!take || wave)
+        )
+          sound();
         else prepareTouchedString(index, midi, sound);
       });
     },

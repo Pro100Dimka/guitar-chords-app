@@ -20,6 +20,7 @@ class MicrophoneStream: RCTEventEmitter {
     private var audioEngine: AVAudioEngine?
     private var inputNode: AVAudioInputNode?
     private var isRecording = false
+    private var captureSessionRequested = false
     private var tapInstalled = false
     private var restoreRecordingHaptics = false
 
@@ -98,6 +99,8 @@ class MicrophoneStream: RCTEventEmitter {
             // The tuner plays reference notes while listening. Measurement mode
             // reduces playback level for the whole app's shared audio session.
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            // Activation can partially succeed before throwing. Balance it once.
+            captureSessionRequested = true
             try session.setActive(true)
         } catch {
             print("Audio session start error: \(error)")
@@ -190,6 +193,8 @@ class MicrophoneStream: RCTEventEmitter {
 
     @objc
     func stopRecording() {
+        guard captureSessionRequested else { return }
+        captureSessionRequested = false
         isRecording = false
         if tapInstalled { inputNode?.removeTap(onBus: 0) }
         tapInstalled = false

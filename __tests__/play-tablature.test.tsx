@@ -167,6 +167,7 @@ jest.mock("../src/components/performance-audio", () => {
   const guitarString = jest.fn();
   return {
     performanceAudio: {
+      get guitarCacheRevision() { return 0; },
       guitarString,
       pluckGuitarString: jest.fn((key, index) => guitarString(key, index)),
       dynamicGuitarString: jest.fn((key, index) => guitarString(key, index)),
@@ -1411,6 +1412,67 @@ test("a cold string uses finger contact to prepare silently before its actual re
   await act(async () => jest.advanceTimersByTimeAsync(40));
   expect(issued - lifted).toBe(0);
   expect(attacks).toHaveBeenCalledTimes(1);
+});
+
+test("two warm plucks do not merge while the native queue is busy", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  jest.spyOn(performanceAudio, "guitarCacheRevision", "get").mockReturnValue(1);
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(120));
+  await pluck(4);
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  expect(attacks).toHaveBeenCalledTimes(1);
+  attacks.mockClear();
+  const warm = jest.mocked(warmGuitar);
+  warm.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 80)));
+  await pluck(4);
+  await act(async () => jest.advanceTimersByTimeAsync(50));
+  await pluck(4);
+  await act(async () => jest.advanceTimersByTimeAsync(100));
+  expect(attacks.mock.calls.map(([key]) => key)).toEqual(["440:60:string4", "440:60:string4"]);
+  expect(warm).not.toHaveBeenCalledWith([60], 440, expect.any(AbortSignal), 4, undefined, true, true);
+});
+
+test.each(["pluck", "partial sweep"])("a %s restores evicted strings on the same chord", async gesture => {
+  performanceAudio.preparedFingeringSupported = true;
+  const revision = jest.spyOn(performanceAudio, "guitarCacheRevision", "get").mockReturnValue(1);
+  const nativeKeys = new Set<string>();
+  jest.mocked(performanceAudio.prepareFingering).mockImplementation(async (key, wave) => {
+    if (wave) nativeKeys.add(key);
+    return nativeKeys.has(key);
+  });
+  const audio = jest.requireActual<typeof import("../src/components/guitar-audio")>("../src/components/guitar-audio");
+  jest.mocked(warmGuitar).mockImplementation(audio.warmGuitar);
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(120));
+  const key = "440:60:string4";
+  expect(nativeKeys.delete(key)).toBe(true);
+  revision.mockReturnValue(2);
+  const prepare = jest.mocked(performanceAudio.prepareFingering);
+  prepare.mockClear();
+  const attacks = jest.mocked(performanceAudio.dynamicGuitarString);
+  const original = attacks.getMockImplementation()!;
+  const heard: string[] = [];
+  attacks.mockImplementation(sample => {
+    if (nativeKeys.has(sample)) heard.push(sample);
+  });
+  try {
+    if (gesture === "pluck") await pluck(4);
+    else await act(async () => {
+      mockDown(stringEvent(5.4), manager);
+      mockUp(stringEvent(2.65), manager);
+    });
+    await act(async () => jest.advanceTimersByTimeAsync(120));
+    expect(heard.filter(sample => sample === key)).toEqual([key]);
+    if (gesture === "partial sweep")
+      expect([...heard].sort()).toEqual(["440:57:string3", key, "440:64:string5"]);
+    await pluck(4);
+    await pluck(4);
+    expect(heard.slice(-2)).toEqual([key, key]);
+    expect(prepare.mock.calls.filter(([sample, wave]) => sample === key && wave)).toHaveLength(1);
+  } finally {
+    attacks.mockImplementation(original);
+  }
 });
 
 test("an uncached upstroke sounds its strings without waiting for a new mix", async () => {

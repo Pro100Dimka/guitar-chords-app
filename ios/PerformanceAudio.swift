@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CoreHaptics
 import Foundation
@@ -16,9 +17,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var pendingFingerings: [String: [RCTPromiseResolveBlock]] = [:]
     private var guitarStrings: [Int: AVAudioPlayer] = [:]
     private var guitarFadeGeneration: UInt64 = 0
-    private var guitarFades: [ObjectIdentifier: UInt64] = [:]
     // These voices and deadlines belong to the serial audio control queue.
     private var scoreSession = 0.0
+    private var guitarFades: [ObjectIdentifier: (generation: UInt64, slot: Int?)] = [:]
+    private var guitarKeyLimit = 32
     private var reportedScoreDelay: Double?
     private var canceledScoreThrough = 0.0
     private var scoreAnchor: (time: DispatchTime, elapsedMs: Double, started: Bool)?
@@ -239,6 +241,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         sendEvent(withName: "onPerformanceAudio", body: ["state": state, "uri": uri ?? ""])
     }
     @objc func startTake(_ songId: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        guard canPlayInstrument else { reject("RECORDING_FAILED", "Audio unavailable", nil); return }
         guard songId.range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil, recorder == nil, processing.isEmpty else {
             reject("RECORDING_BUSY", "Recording unavailable", nil); return
         }
@@ -248,11 +251,13 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         stopPlayback()
         var ownedURL: URL?
         var capture: StreamingTake?
+        var activationRequested = false
         do {
             let url = try reserveActiveRecordingURL(songId)
             ownedURL = url
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
+            activationRequested = true
             try session.setActive(true)
             guard session.isInputAvailable else { throw NSError(domain: "PerformanceAudio", code: 1) }
             let recording = try StreamingTake(url: url)
@@ -271,7 +276,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             recorder = nil
             capture?.cancelStartup()
             if let url = ownedURL { releaseRecordingURL(url); try? removeRecordingFiles(url) }
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if activationRequested {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
             reject("RECORDING_FAILED", "Could not start recording", error)
         }
     }
@@ -366,7 +373,15 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             do {
                 let audio = try AVAudioFile(forReading: partial)
                 valid = audio.length > 0
-            } catch { valid = false }
+            } catch {
+                // A locked device or temporary I/O failure can hide a valid take.
+                // Only discard a rejected container from our own AAC writer.
+                let failure = error as NSError
+                guard failure.domain == NSOSStatusErrorDomain,
+                      failure.code == Int(kAudioFileInvalidFileError) ||
+                      failure.code == Int(kAudioFileUnsupportedFileTypeError) else { continue }
+                valid = false
+            }
             try withRecordingFilesLock {
                 guard !activeRecordingFiles.contains(path), files.fileExists(atPath: partial.path) else { return }
                 if files.fileExists(atPath: target.path), (try URL(fileURLWithPath: target.path).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 {
@@ -412,7 +427,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
         let partial = url.deletingPathExtension().appendingPathExtension("processing.m4a")
         let marker = url.deletingPathExtension().appendingPathExtension("interrupted")
-        for file in [partial, url, marker] where FileManager.default.fileExists(atPath: file.path) {
+        // Virtual guitar WAVs have an independent timestamp namespace.
+        let owned = url.pathExtension == "m4a" ? [partial, url, marker] : [url]
+        for file in owned where FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.removeItem(at: file)
         }
     }
@@ -424,7 +441,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 let rows: [[String: Any]] = try files.filter { $0.lastPathComponent.hasPrefix("song-\(songId)-") && $0.lastPathComponent.range(of: "^song-[0-9]+-[0-9]+\\.(m4a|wav)$", options: .regularExpression) != nil }.compactMap { url -> [String: Any]? in
                     do {
                         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                        return ["path": url.path, "date": (values.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1000, "bytes": values.fileSize ?? 0, "interrupted": FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("interrupted").path)]
+                        let interrupted = url.pathExtension == "m4a" && FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("interrupted").path)
+                        return ["path": url.path, "date": (values.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1000, "bytes": values.fileSize ?? 0, "interrupted": interrupted]
                     } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                         // A deletion may finish after the directory snapshot.
                         return nil
@@ -443,13 +461,14 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
     }
     @objc func playTake(_ path: String, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        guard canPlayInstrument else { reject("PLAYBACK_FAILED", "Audio unavailable", nil); return }
         guard recorder == nil, !processing.contains(path) else { reject("RECORDING_BUSY", "Recording in progress", nil); return }
         stopPlayback()
         do {
+            let playback = try AVAudioPlayer(contentsOf: localFile(path))
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
-            let playback = try AVAudioPlayer(contentsOf: localFile(path))
             player = playback
             playback.delegate = self
             guard playback.prepareToPlay(), playback.play() else { throw NSError(domain: "PerformanceAudio", code: 3) }
@@ -718,7 +737,15 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         preparedAlternates[key] = alternate
         preparedSizes[key] = bytes
         preparedStringOrder.removeAll { $0 == key }; preparedStringOrder.append(key)
-        while preparedStringOrder.count > 32 || preparedSizes.values.reduce(0, +) > 32 * 1024 * 1024 {
+        trimGuitarCache()
+    }
+    @objc func setScoreSampleCount(_ count: Int) {
+        // Reserve only the current chord plus four live keys, within the PCM budget.
+        guitarKeyLimit = min(128, max(28, count)) + 4
+        trimGuitarCache()
+    }
+    private func trimGuitarCache() {
+        while preparedStringOrder.count > guitarKeyLimit || preparedSizes.values.reduce(0, +) > 32 * 1024 * 1024 {
             let oldest = preparedStringOrder.removeFirst()
             preparedStrings.removeValue(forKey: oldest)
             preparedAlternates.removeValue(forKey: oldest)
@@ -790,18 +817,18 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     }
     @objc func stopGuitarString(_ index: Int) {
         scoreGates.removeValue(forKey: index)
-        fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02)
+        fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02, slot: index)
     }
-    private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval) {
+    private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval, slot: Int? = nil) {
         guard let voice else { return }
         let id = ObjectIdentifier(voice)
         guitarFadeGeneration &+= 1
         let generation = guitarFadeGeneration
-        guitarFades[id] = generation
+        guitarFades[id] = (generation, slot)
         voice.setVolume(0, fadeDuration: duration)
         control.asyncAfter(deadline: .now() + cleanupAfter) { [weak self] in
             // A player can be reused and retired again before its old cleanup.
-            guard let self, self.guitarFades[id] == generation else { return }
+            guard let self, self.guitarFades[id]?.generation == generation else { return }
             self.guitarFades.removeValue(forKey: id)
             guard self.cue !== voice,
                   !self.guitarStrings.values.contains(where: { $0 === voice }) else { return }
@@ -822,7 +849,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         discardScoreSchedule()
         // Only the exact attack retained by the JS transport acquires its new
         // musical release. The native and JS clocks can straddle a string change.
-        for (index, owner) in scoreGates where owner.session == session {
+        for (index, owner) in scoreGates where owner.session == session && !owner.handedOff {
             if keepAtMs.indices.contains(index), keepAtMs[index].doubleValue == owner.atMs {
                 scoreGates[index]?.handedOff = true
             } else {
@@ -937,7 +964,15 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         let metronomeVoice = index == 6 && key.hasPrefix("metronome:wood:")
         guard canPlayInstrument, recorder == nil, index >= 0, index != 6 || metronomeVoice,
               let primary = preparedStrings[key] ?? scheduled?.primary ?? pinned else { return }
+        let alternate = preparedAlternates[key] ?? scheduled?.alternate
         func available(_ candidate: AVAudioPlayer) -> Bool {
+            // A released player still carries the tail of its track. Only
+            // recycle the older tail of a rapid run on the same string.
+            if scheduled != nil, let alternate, let fade = guitarFades[ObjectIdentifier(candidate)], candidate.isPlaying {
+                let other = candidate === primary ? alternate : primary
+                guard fade.slot == index, let newer = guitarFades[ObjectIdentifier(other)],
+                      newer.slot == index, newer.generation > fade.generation else { return false }
+            }
             if cue === candidate {
                 if candidate.isPlaying { return false }
                 cue = nil
@@ -949,14 +984,13 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             }
             return true
         }
-        let alternate = preparedAlternates[key] ?? scheduled?.alternate
         let audio: AVAudioPlayer
         // Evicted events pin the same pair without the cache's rotation.
         // A release removes the string owner before its fade has finished.
         if preparedStrings[key] == nil, let alternate,
            guitarStrings[index] === primary ||
             (guitarStrings[index] !== alternate &&
-             (guitarFades[ObjectIdentifier(primary)] ?? 0) > (guitarFades[ObjectIdentifier(alternate)] ?? 0)),
+             (guitarFades[ObjectIdentifier(primary)]?.generation ?? 0) > (guitarFades[ObjectIdentifier(alternate)]?.generation ?? 0)),
            available(alternate) { audio = alternate }
         else if available(primary) { audio = primary }
         else if let alternate, available(alternate) { audio = alternate }
@@ -971,14 +1005,14 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 stringSessionActive = true
             } catch { return }
         }
-        scoreGates.removeValue(forKey: index)
+        // Session activation and voice allocation can outlast a short note.
+        if let scheduled, DispatchTime.now() >= scheduled.end { return }
         let previous = guitarStrings[index]
         if previous === audio {
             audio.pause()
-        } else {
-            fadeGuitar(previous, duration: 0.008, cleanupAfter: 0.01)
+            guitarStrings.removeValue(forKey: index)
+            scoreGates.removeValue(forKey: index)
         }
-        guitarStrings[index] = audio
         // Begin on the transport's attack, before even a very short note's gate
         // can release it. Only the old voice's fade cleanup is deferred.
         audio.currentTime = 0
@@ -987,11 +1021,17 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         if !started {
             do {
                 try activateInstrumentSession()
+                if let scheduled, DispatchTime.now() >= scheduled.end { return }
                 started = audio.play()
             } catch { started = false }
             stringSessionActive = started
         }
-        guard started else { guitarStrings.removeValue(forKey: index); return }
+        // Keep a distinct predecessor and its release until playback succeeds.
+        guard started else { return }
+        guitarFades.removeValue(forKey: ObjectIdentifier(audio))
+        if previous !== audio { fadeGuitar(previous, duration: 0.008, cleanupAfter: 0.01, slot: index) }
+        guitarStrings[index] = audio
+        scoreGates.removeValue(forKey: index)
         if let scheduled, let token {
             scoreGates[index] = (scoreSession, scheduled.atMs, token, false)
             scoreAnchor?.started = true

@@ -80,6 +80,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         }
     }
     private val guitarPcm = linkedMapOf<String, ByteArray>()
+    private var guitarKeyLimit = 32
     private val preparedGuitars = linkedMapOf<String, GuitarVoice>()
     private val preparingGuitars = mutableSetOf<String>()
     private var take: File? = null
@@ -481,11 +482,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             guitarPcm.remove(key); guitarPcm[key] = bytes
             if (!preparedGuitars.containsKey(key)) preparedGuitars[key] = guitarTrack(bytes)
             while (preparedGuitars.size > PREPARED_GUITARS_LIMIT) preparedGuitars.remove(preparedGuitars.keys.first())?.release()
-            while (guitarPcm.size > 32 || guitarPcm.values.sumOf { it.size.toLong() } > 32L * 1024 * 1024) {
-                val oldest = guitarPcm.keys.first()
-                guitarPcm.remove(oldest)
-                preparedGuitars.remove(oldest)?.release()
-            }
+            trimGuitarCache()
         } catch (_: Exception) { preparedGuitars.remove(key)?.release(); guitarPcm.remove(key) }
     }
     @ReactMethod @Synchronized fun playGuitar(wave: String) {
@@ -522,11 +519,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                             prepared = null
                         }
                         while (preparedGuitars.size > PREPARED_GUITARS_LIMIT) preparedGuitars.remove(preparedGuitars.keys.first())?.release()
-                        while (guitarPcm.size > 32 || guitarPcm.values.sumOf { it.size.toLong() } > 32L * 1024 * 1024) {
-                            val oldest = guitarPcm.keys.first()
-                            guitarPcm.remove(oldest)
-                            preparedGuitars.remove(oldest)?.release()
-                        }
+                        trimGuitarCache()
                         ready = preparedGuitars.containsKey(key)
                     }
                 }
@@ -559,6 +552,17 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         guitarMixer.stopClick()
     }
 
+    @ReactMethod @Synchronized fun setScoreSampleCount(count: Int) {
+        guitarKeyLimit = count.coerceIn(28, 128) + 4
+        trimGuitarCache()
+    }
+    private fun trimGuitarCache() {
+        while (guitarPcm.size > guitarKeyLimit || guitarPcm.values.sumOf { it.size.toLong() } > 32L * 1024 * 1024) {
+            val oldest = guitarPcm.keys.first()
+            guitarPcm.remove(oldest)
+            preparedGuitars.remove(oldest)?.release()
+        }
+    }
     @ReactMethod @Synchronized fun scheduleScoreNotes(session: Double, elapsedMs: Double, notes: ReadableArray) {
         if (notes.size() > 256) return
         if (!instrumentPlaybackActive || recorder != null || player != null) {

@@ -563,12 +563,11 @@ function assignPositions(
     const group: VoiceNote[] = [];
     for (let i = first; i < end; i++) {
       const entry = notes[i];
-      const { position, note, tiedFrom } = entry;
-      // GP6 may emit two stops on one string, only one of which
-      // continues the tie. Preserve that continuation in either order.
+      const { position, note } = entry;
+      // A tie stop can be repeated without the stop mark in the same
+      // chord. Sorting puts the marked copy first in either XML order.
       const duplicate =
         position &&
-        tiedFrom &&
         group.find(
           (other) =>
             other.tiedFrom &&

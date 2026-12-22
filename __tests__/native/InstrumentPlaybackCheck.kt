@@ -121,6 +121,7 @@ open class InstrumentModule(val context: InstrumentContext) {
     val instrumentSampleRate = 48000
     internal val guitarMixer = InstrumentMixer()
     val guitarPcm = linkedMapOf<String, ByteArray>()
+    var guitarKeyLimit = 32
     val preparedGuitars = linkedMapOf<String, InstrumentTrack>()
     val preparingGuitars = mutableSetOf<String>()
     var onCreateGuitar: (() -> Unit)? = null
@@ -445,6 +446,24 @@ fun main() {
         module.finishFades()
         check(module.tracks.all { it.released })
     }
+    for (count in listOf(29, 36, 60)) {
+        val module = PerformanceAudio(InstrumentContext())
+        module.setScoreSampleCount(count)
+        val promise = object : com.facebook.react.bridge.Promise {
+            override fun resolve(value: Any) { check(value == true) }
+        }
+        val wave = java.util.Base64.getEncoder().encodeToString(ByteArray(48))
+        repeat(count + 4) {
+            module.prepareFingering("wide-$it", wave, promise)
+            module.samplerWorker.drain()
+        }
+        check(module.guitarPcm.size == count + 4) { "Lost samples before wide chord: ${module.guitarPcm.size}/${count + 4}" }
+        module.setScoreSampleCount(0)
+        check(module.guitarPcm.size == 32)
+        module.invalidate()
+        module.finishFades()
+        check(module.tracks.all { it.released })
+    }
     run {
         val module = PerformanceAudio(InstrumentContext())
         val answers = mutableListOf<Any>()
@@ -700,6 +719,51 @@ private fun checkGuitarMixer() {
         check(render(192).first() in 438..442) { "Two guitar tracks did not mix independently" }
         render(2304)
         check(render(1).first() in 218..221) { "A release stopped the other guitar or occupied the click slot" }
+    }
+    // The right channel starts a new note while the entire previous chord
+    // decays on the left. Its arrival must not change the left envelope.
+    for (count in listOf(6, 14, 24, 48)) {
+        val left = wave(frames = 6000, channels = 2) { _, channel -> if (channel == 0) 1000 else 0 }
+        val right = wave(channels = 2) { _, channel -> if (channel == 1) 1000 else 0 }
+        val chord = List(count) { com.freetune.GuitarScoreNote(it + 7, 0.0, 100.0, left) }
+        fun render(notes: List<com.freetune.GuitarScoreNote>): ShortArray {
+            val mix = com.freetune.GuitarMix(48000) { 0L }
+            mix.schedule(1.0, 0.0, notes)
+            return ShortArray(6000 * 2).also { mix.render(it) }
+        }
+        val control = render(chord)
+        for (delay in listOf(0, 1, 8)) {
+            val attack = (100 + delay) * 48
+            val mixed = render(chord + com.freetune.GuitarScoreNote(0, 100.0 + delay, 140.0, right))
+            check(mixed[2 * attack + 1] > 0 && control[2 * attack] > 0)
+            check((mixed.indices step 2).all { mixed[it] == control[it] }) {
+                "New attack cut the release of $count voices at +$delay ms"
+            }
+        }
+    }
+    // An exhausted PCM cursor is reusable even before render() returns.
+    run {
+        val left = wave(channels = 2) { _, channel -> if (channel == 0) 1000 else 0 }
+        val short = wave(frames = 10)
+        val right = wave(channels = 2) { _, channel -> if (channel == 1) 1000 else 0 }
+        val notes = List(96) {
+            com.freetune.GuitarScoreNote(it + 7, it / 48.0, 100.0, if (it == 8) short else left)
+        } + com.freetune.GuitarScoreNote(0, 12.0, 120.0, right)
+        fun render(block: Int): ShortArray {
+            val mix = com.freetune.GuitarMix(48000) { 0L }
+            mix.schedule(1.0, 0.0, notes)
+            val output = ShortArray(2048)
+            for (offset in output.indices step block * 2) {
+                val part = ShortArray(minOf(block * 2, output.size - offset))
+                mix.render(part)
+                part.copyInto(output, offset)
+            }
+            return output
+        }
+        val single = render(1024)
+        val frame = 12 * 48
+        check(single[frame * 2 + 1] > 0 && single[frame * 2] == single[(frame - 1) * 2])
+        check(single.contentEquals(render(240))) { "Render block size changed which strings survived" }
     }
     // The JS rebase can land on either side of the render cursor. Handoff is
     // only valid for the exact attack still in the output, even on one string.

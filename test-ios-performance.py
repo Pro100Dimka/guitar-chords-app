@@ -33,6 +33,7 @@ def main():
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "startDrumGroove", "updateDrumGroove", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
     production += "\n" + method(source, "activateInstrumentSession", "private")
+    production += "\n" + method(source, "startTake") + "\n" + method(source, "playTake")
     production += "\n" + method(source, "playDrumGroove", "private")
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "guitarImpact", "private")
@@ -46,6 +47,7 @@ def main():
         production += "\n" + method(source, "fadeGuitar", "private")
     production += "\n" + method(source, "clearMetronomeBeats", "private")
     production += "\n" + method(source, "cacheGuitar", "private")
+    production += "\n" + method(source, "setScoreSampleCount") + "\n" + method(source, "trimGuitarCache", "private")
     eligibility = next((line for line in source.splitlines() if "private var canPlayInstrument:" in line), "")
     interruption = method(source, "handleInterruption", "private") if "private func handleInterruption(" in source else ""
     foreground = method(source, "handleForeground", "private") if "private func handleForeground(" in source else ""
@@ -154,6 +156,11 @@ final class DispatchSourceTimer {
 }
 final class AVAudioPlayer {
     init() {}
+    weak var delegate: StringPlayer?
+    init(contentsOf url: URL) throws {
+        if url.lastPathComponent == "missing.m4a" { throw CocoaError(.fileReadNoSuchFile) }
+        if url.lastPathComponent == "broken.m4a" { failedStarts = 1 }
+    }
     var data: Data?
     init(data: Data) throws { self.data = data }
     var prepared = false
@@ -177,7 +184,9 @@ final class AVAudioPlayer {
             pendingFade = nil
         } else { pendingFade = target }
     }
+    var failedStarts = 0
     @discardableResult func play() -> Bool {
+        if failedStarts > 0 { failedStarts -= 1; return false }
         if !prepared { coldStarts += 1; prepared = true }
         attackTimes.append(DispatchQueue.clock)
         plays += 1; isPlaying = true; return true
@@ -194,8 +203,12 @@ final class AudioEngine {
 final class AVAudioSession {
     enum InterruptionType: UInt { case ended = 0, began = 1 }
     enum Category { case playback, playAndRecord }
-    enum Mode { case `default` }
-    enum Option: Hashable { case mixWithOthers }
+    enum Mode { case `default`, measurement }
+    enum Option: Hashable { case mixWithOthers, defaultToSpeaker, allowBluetooth }
+    enum Permission { case granted }
+    let recordPermission = Permission.granted
+    var isInputAvailable = true
+    var active = false
     struct SetActiveOptions: OptionSet {
         let rawValue: Int
         static let notifyOthersOnDeactivation = SetActiveOptions(rawValue: 1)
@@ -205,6 +218,7 @@ final class AVAudioSession {
     var category = Category.playback
     var deny = false
     var activations = 0
+    var onActivation: (() -> Void)?
     var bufferRequests: [Double] = []
     var outputLatency: TimeInterval = 0
     func setPreferredIOBufferDuration(_ seconds: Double) throws {
@@ -212,13 +226,15 @@ final class AVAudioSession {
     }
     var activatedOnMain = false
     static func sharedInstance() -> AVAudioSession { instance }
-    func setCategory(_ category: Category, mode: Mode, options: Set<Option>) throws {
+    func setCategory(_ category: Category, mode: Mode, options: Set<Option> = []) throws {
         if deny { throw Failure.denied }
     }
     func setActive(_ active: Bool, options: SetActiveOptions = []) throws {
         if deny { throw Failure.denied }
+        self.active = active
         if active {
             activations += 1
+            onActivation?()
             activatedOnMain = DispatchQueue.current === DispatchQueue.main
         }
     }
@@ -228,8 +244,27 @@ final class UIApplication {
     static let shared = UIApplication()
     var applicationState = State.active
 }
+final class StreamingTake {
+    var onStop: (() -> Void)?
+    init(url: URL) throws {}
+    func start() throws {}
+    func cancelStartup() {}
+}
 final class StringPlayer {
-    var recorder: Any?
+    var recorder: StreamingTake?
+    var processing = Set<String>()
+    var lastTake: URL?
+    var reserved: URL?
+    var diskFull = false
+    func localFile(_ path: String) throws -> URL { URL(fileURLWithPath: path) }
+    func reserveActiveRecordingURL(_ songId: String) throws -> URL {
+        if diskFull { throw CocoaError(.fileWriteOutOfSpace) }
+        let url = URL(fileURLWithPath: "song-\(songId)-1.m4a")
+        reserved = url
+        return url
+    }
+    func releaseRecordingURL(_ url: URL) { reserved = nil }
+    func removeRecordingFiles(_ url: URL) throws {}
     var player: AVAudioPlayer?
     var cue: AVAudioPlayer?
     var preparedStrings: [String: AVAudioPlayer] = [:]
@@ -243,7 +278,6 @@ final class StringPlayer {
     var applicationActive: Bool { UIApplication.shared.applicationState == .active }
     var guitarStrings: [Int: AVAudioPlayer] = [:]
     var guitarFadeGeneration: UInt64 = 0
-    var guitarFades: [ObjectIdentifier: UInt64] = [:]
     var stringSessionActive = false
     var instrumentInterrupted = false
     var events: [String] = []
@@ -277,7 +311,10 @@ final class StringPlayer {
 func fresh() -> (StringPlayer, AVAudioPlayer, AVAudioPlayer) {
     DispatchQueue.main.reset()
     AVAudioSession.instance.deny = false
+    AVAudioSession.instance.active = false
+    AVAudioSession.instance.isInputAvailable = true
     AVAudioSession.instance.activations = 0
+    AVAudioSession.instance.onActivation = nil
     AVAudioSession.instance.bufferRequests = []
     AVAudioSession.instance.outputLatency = 0
     UIApplication.shared.applicationState = .active
@@ -701,6 +738,26 @@ for step in [250.0, 300.0] {
     }
     precondition(player.presentations == [["session": 1, "delayMs": 62.5]])
 }
+// A wide chord needs distinct samples until the score queue owns them.
+for count in [29, 36, 60] {
+    let (player, _, _) = fresh()
+    player.setScoreSampleCount(count)
+    var chord: [[String: Any]] = []
+    for index in 0..<count {
+        let key = "wide-\(index)"
+        player.cacheGuitar(key, player: AVAudioPlayer(), bytes: 264688)
+        chord.append(score(key, index < 6 ? index : index + 1, 50, 150))
+    }
+    for i in 0..<4 { player.cacheGuitar("preview-\(i)", player: AVAudioPlayer(), bytes: 12) }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: chord)
+    player.setScoreSampleCount(0)
+    precondition(player.preparedStringOrder.count == 32)
+    player.control.advance(0.051)
+    print("Wide chord:", count, "started:", player.guitarStrings.count)
+    precondition(player.guitarStrings.count == count, "Wide chord lost samples before the attack")
+    player.control.advance(0.15)
+    precondition(player.guitarStrings.isEmpty)
+}
 // Adjacent gates release before the next attack. Evicting the prepared key
 // must not make the new attack reuse the player that is still fading out.
 for evict in [false, true] {
@@ -741,6 +798,8 @@ do {
     player.scheduleScoreNotes(10, elapsedMs: 0, notes: [score("first", 0, 0, 60), score("second", 0, 80, 100)])
     player.control.advance(0.025)
     player.cancelScoreNotes(10, keepAtMs: [0, -1, -1, -1, -1, -1])
+    player.cancelScoreNotes(10, keepAtMs: []) // Already handed to JS, even before session 11.
+    precondition(first.pendingFade == nil && player.guitarStrings[0] === first, "duplicate cancellation")
     player.scheduleScoreNotes(10, elapsedMs: 25, notes: [score("second", 0, 30, 45)])
     player.control.advance(0.09)
     precondition(first.plays == 1 && first.isPlaying && second.plays == 0)
@@ -782,6 +841,63 @@ do {
     player.control.advance(0.050)
     precondition(first.isPlaying && !second.isPlaying && player.guitarStrings[7] == nil)
 }
+// A sustained unison on another track must not force the repeating part to
+// rewind the player that has just entered its release.
+for evict in [false, true] {
+    let (player, _, _) = fresh()
+    player.prepareFingering("shared", wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                            rejecter: { _, _, _ in fatalError("Preparation failed") })
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [
+        score("shared", 0, 0, 300), score("shared", 7, 0, 100), score("shared", 7, 101, 220)
+    ])
+    let held = player.guitarStrings[0]!
+    let previous = player.guitarStrings[7]!
+    if evict {
+        player.preparedStrings.removeAll()
+        player.preparedAlternates.removeAll()
+    }
+    player.control.advance(0.105)
+    let current = player.guitarStrings[7]!
+    precondition(current !== previous && previous.isPlaying && previous.pendingFade == 0,
+                 "The new attack interrupted the previous unison release")
+    precondition(current.attackTimes == [0.101] && held.isPlaying && held.plays == 1)
+    player.control.advance(0.030)
+    precondition(!previous.isPlaying && current.isPlaying && held.isPlaying)
+    player.control.advance(0.2)
+    precondition(!current.isPlaying && !held.isPlaying)
+}
+// A large unison arrangement shares six sample keys but needs independent
+// players and releases for every track, even after native cache eviction.
+for tracks in [8, 16] {
+    let (player, _, _) = fresh()
+    var chord: [[String: Any]] = []
+    for string in 0..<6 {
+        let key = "unison-\(string)"
+        player.prepareFingering(key, wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                                rejecter: { _, _, _ in fatalError("Preparation failed") })
+        for part in 0..<tracks {
+            let slot = part == 0 ? string : part * 6 + 1 + string
+            chord.append(score(key, slot, 100, part.isMultiple(of: 2) ? 200 : 400))
+        }
+    }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: chord)
+    player.preparedStrings.removeAll()
+    player.preparedAlternates.removeAll()
+    player.control.advance(0.15)
+    let voices = player.guitarStrings
+    precondition(voices[6] == nil && voices.count == tracks * 6)
+    precondition(Set(voices.values.map { ObjectIdentifier($0) }).count == voices.count)
+    precondition(voices.values.allSatisfy { $0.attackTimes == [0.1] && $0.isPlaying })
+    player.control.advance(0.10)
+    precondition(player.guitarStrings.count == tracks * 3)
+    for (slot, voice) in voices {
+        let part = slot < 6 ? 0 : (slot - 1) / 6
+        precondition(voice.isPlaying == !part.isMultiple(of: 2))
+    }
+    player.cancelScoreNotes(1, keepAtMs: [])
+    player.control.advance(0.20)
+    precondition(player.guitarStrings.isEmpty && voices.values.allSatisfy { !$0.isPlaying })
+}
 // A transferred gate remains trackable through a new session on another string.
 // Its delayed JS release must ignore a replacement score or live attack.
 do {
@@ -810,6 +926,34 @@ do {
     player.releaseScoreString(24, string: 1, atMs: 0)
     player.control.advance(0.025)
     precondition(first.isPlaying && player.guitarStrings[1] === first)
+}
+// Activation can block after the timer has already admitted a short note.
+for failures in 0...1 {
+    let (player, first, second) = fresh()
+    player.stringSessionActive = failures == 1
+    first.failedStarts = failures
+    AVAudioSession.instance.onActivation = { player.control.stall(0.05) }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [score("first", 0, 0, 20), score("second", 0, 20, 100)])
+    AVAudioSession.instance.onActivation = nil
+    precondition(first.plays == 0 && second.plays == 1 && second.isPlaying, "expired attack")
+    player.control.advance(0.07)
+    precondition(!second.isPlaying)
+}
+// A failed replacement must leave the original voice and its release intact.
+do {
+    let (player, first, second) = fresh()
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [score("first", 0, 0, 100)])
+    second.failedStarts = 2
+    player.playGuitarString("second", index: 0)
+    precondition(first.pendingFade == nil && player.guitarStrings[0] === first, "failed replacement")
+    player.control.advance(0.11)
+    precondition(first.pendingFade == 0 && player.guitarStrings[0] == nil)
+    player.control.advance(0.02)
+    precondition(!first.isPlaying && !second.isPlaying)
+    player.playGuitarString("first", index: 0)
+    first.failedStarts = 2
+    player.playGuitarString("first", index: 0)
+    precondition(!first.isPlaying && player.guitarStrings[0] == nil)
 }
 // If even the native control queue was suspended, advance to the one
 // still-sounding gate without replaying a burst of expired attacks.
@@ -883,11 +1027,57 @@ do {
     precondition(!first.isPlaying && !second.isPlaying && first.plays == 1 && second.plays == 1)
     precondition(player.events.isEmpty, "An ordinary stop must not emit an interruption")
 }
+// A bridge call queued before a lifecycle change can arrive after cleanup.
+do {
+    var failures: [String] = []
+    for state in [UIApplication.State.inactive, .background, .active] {
+        for recording in [true, false] {
+            let (player, _, _) = fresh()
+            UIApplication.shared.applicationState = state
+            player.instrumentInterrupted = state == .active
+            var rejected = false
+            let reject: RCTPromiseRejectBlock = { _, _, _ in rejected = true }
+            if recording { player.startTake("1", resolver: { _ in }, rejecter: reject) }
+            else { player.playTake("song-1-1.m4a", resolver: { _ in }, rejecter: reject) }
+            if !rejected || player.recorder != nil || player.player != nil ||
+                player.reserved != nil || AVAudioSession.instance.activations != 0 {
+                failures.append("\(state) recording=\(recording)")
+            }
+        }
+    }
+    let (player, _, _) = fresh()
+    let session = AVAudioSession.instance
+    var errors: [String] = []
+    let reject: RCTPromiseRejectBlock = { code, _, _ in errors.append(code ?? "") }
+    let unexpected: RCTPromiseResolveBlock = { _ in preconditionFailure() }
+    session.active = true
+    player.diskFull = true
+    player.startTake("1", resolver: unexpected, rejecter: reject)
+    if !session.active { failures.append("disk failure deactivated unrelated audio") }
+    player.diskFull = false
+    session.active = false
+    session.isInputAvailable = false
+    player.startTake("1", resolver: unexpected, rejecter: reject)
+    precondition(player.reserved == nil && !session.active && player.recorder == nil)
+    for file in ["missing.m4a", "broken.m4a"] {
+        player.playTake(file, resolver: unexpected, rejecter: reject)
+        if session.active || player.player != nil { failures.append(file) }
+    }
+    precondition(errors == ["RECORDING_FAILED", "RECORDING_FAILED", "PLAYBACK_FAILED", "PLAYBACK_FAILED"])
+    precondition(failures.isEmpty, "Take lifecycle: \(failures)")
+    player.playTake("song-1-1.m4a", resolver: { _ in }, rejecter: { _, _, _ in preconditionFailure() })
+    precondition(session.active && player.player?.isPlaying == true)
+    player.stopPlayback()
+    precondition(!session.active)
+    session.isInputAvailable = true
+    player.startTake("1", resolver: { _ in }, rejecter: { _, _, _ in preconditionFailure() })
+    precondition(session.active && player.recorder != nil && player.reserved != nil)
+}
 // Native microphone capture, bad indices and session-activation failures
 // must never start, enqueue or claim a guitar voice.
 do {
     let (player, first, second) = fresh()
-    player.recorder = true
+    player.recorder = try! StreamingTake(url: URL(fileURLWithPath: "busy.m4a"))
     player.playGuitarString("first", index: 0)
     player.recorder = nil
     player.playGuitarString("first", index: -1)

@@ -193,10 +193,13 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
 
     fun play(voice: GuitarVoice) = synchronized(lock) {
         voices.remove(voice)
-        // Large arrangements share a bounded pool of active voices.
-        val limit = minOf(MAX_GUITAR_VOICES, maxOf(14, 2 * strings.size))
+        // Released strings leave the map before their fades finish. A sparse
+        // attack after a dense chord must not shrink the score pool mid-fade.
+        val limit = if (anchored && session > canceledThrough) MAX_GUITAR_VOICES
+                    else minOf(MAX_GUITAR_VOICES, maxOf(14, 2 * strings.size))
         while (voices.size >= limit) {
-            val tail = voices.firstOrNull { it.fading } ?: voices.first()
+            // A sample can finish between events in the same render block.
+            val tail = voices.firstOrNull { it.finished } ?: voices.firstOrNull { it.fading } ?: voices.first()
             voices.remove(tail)
             tail.finished = true
         }

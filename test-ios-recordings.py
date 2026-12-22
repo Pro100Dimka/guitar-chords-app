@@ -19,6 +19,7 @@ def main():
     # recovery code against the real iOS framework and the application's Swift
     # language mode so wrapper types cannot hide an app compilation failure.
     framework_probe = """import Foundation
+import AudioToolbox
 import AVFoundation
 final class RecordingFrameworkProbe {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -33,6 +34,7 @@ final class RecordingFrameworkProbe {
     streaming = source[source.index("private final class StreamingTake {"):]
     streaming = streaming.replace("private ", "").replace("AVAudioEngine", "CaptureEngine")
     swift = """import Foundation
+import AudioToolbox
 import AVFoundation
 typealias RCTPromiseResolveBlock = (Any?) -> Void
 typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
@@ -43,10 +45,12 @@ func recordingMetadata(_ url: URL) throws -> URLResourceValues {
 }
 final class RecoveryAudioFile {
     static var onOpen: (() -> Void)?
+    static var failures = [String: Error]()
     let audio: AVAudioFile
     var length: AVAudioFramePosition { audio.length }
     init(forReading url: URL) throws {
         Self.onOpen?()
+        if let error = Self.failures[url.lastPathComponent] { throw error }
         audio = try AVAudioFile(forReading: url)
     }
 }
@@ -95,6 +99,25 @@ try Data().write(to: path(1))
 try Data("incomplete".utf8).write(to: path(1, partial: true))
 try store.reconcileRecordings()
 precondition(!files.fileExists(atPath: path(1).path) && !files.fileExists(atPath: path(1, partial: true).path))
+let readErrors: [Error] = [CocoaError(.fileReadNoPermission), POSIXError(.EIO),
+                           NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFileUnspecifiedError))]
+for (index, error) in readErrors.enumerated() {
+    let id = 200 + index
+    let partial = path(id, partial: true)
+    try Data().write(to: path(id))
+    try audio(partial)
+    let original = try Data(contentsOf: partial)
+    RecoveryAudioFile.failures[partial.lastPathComponent] = error
+    try store.reconcileRecordings()
+    let retained = try Data(contentsOf: partial)
+    precondition(retained == original)
+    RecoveryAudioFile.failures.removeAll()
+    try store.reconcileRecordings()
+    let restored = try Data(contentsOf: path(id))
+    precondition(restored == original)
+    precondition(files.fileExists(atPath: path(id).deletingPathExtension().appendingPathExtension("interrupted").path))
+    try store.removeRecordingFiles(path(id))
+}
 try Data().write(to: path(2))
 try audio(path(2, partial: true))
 try store.reconcileRecordings()
@@ -136,6 +159,8 @@ try store.removeRecordingFiles(path(4))
 // A new zero-byte reservation remains owned before recorder is assigned.
 try Data().write(to: path(5))
 try audio(path(5, partial: true))
+let sameTimeWave = path(5).deletingPathExtension().appendingPathExtension("wav")
+try Data("virtual guitar".utf8).write(to: sameTimeWave)
 let entered = DispatchSemaphore(value: 0)
 let resume = DispatchSemaphore(value: 0)
 RecoveryAudioFile.onOpen = {
@@ -160,6 +185,21 @@ while listed == nil && listError == nil && Date() < listDeadline {
 precondition(listError == nil && listed != nil, "Asynchronous recording list did not finish")
 store.filesWorker.sync {}
 RecoveryAudioFile.onOpen = nil
+let byName = Dictionary(uniqueKeysWithValues: listed!.map {
+    (URL(fileURLWithPath: $0["path"] as! String).lastPathComponent, $0["interrupted"] as! Bool)
+})
+precondition(byName[path(5).lastPathComponent] == true && byName[sameTimeWave.lastPathComponent] == false)
+let sameTimeMarker = path(5).deletingPathExtension().appendingPathExtension("interrupted")
+let activePath = path(5).resolvingSymlinksInPath().path
+store.activeRecordingFiles.insert(activePath)
+let payload = Data("active audio".utf8)
+try payload.write(to: path(5, partial: true), options: .withoutOverwriting)
+try store.removeRecordingFiles(sameTimeWave)
+precondition(!files.fileExists(atPath: sameTimeWave.path))
+precondition(files.fileExists(atPath: sameTimeMarker.path))
+let preserved = try Data(contentsOf: path(5, partial: true))
+precondition(preserved == payload)
+store.activeRecordingFiles.remove(activePath)
 try store.reconcileRecordings()
 precondition(files.fileExists(atPath: awaitingCapture.path), "Recovery deleted a reserved take before capture began")
 do { try store.removeRecordingFiles(awaitingCapture); preconditionFailure("Deleted an owned reservation") } catch {}

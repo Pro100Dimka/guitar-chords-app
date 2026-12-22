@@ -66,7 +66,23 @@ export interface PerformanceEvent {
 }
 const native = NativeModules.PerformanceAudio;
 const emitter = new NativeEventEmitter(native);
+// Only a sample write can evict another key. A worker may commit the write
+// at any point before its promise resolves, so don't certify hits meanwhile.
+let guitarCacheRevision = 0;
+let pendingGuitarWrites = 0;
+async function storeFingering(key: string, wave: string): Promise<boolean> {
+  guitarCacheRevision++;
+  pendingGuitarWrites++;
+  try {
+    return await native.prepareFingering(key, wave);
+  } finally {
+    pendingGuitarWrites--;
+  }
+}
 export const performanceAudio = {
+  get guitarCacheRevision() {
+    return pendingGuitarWrites ? undefined : guitarCacheRevision;
+  },
   preparedBrush: (key: string) => decodedBrushes.get(key),
   sampleRate: native.sampleRate,
   hasMetronomeVoice: native.hasMetronomeVoice === true,
@@ -86,8 +102,10 @@ export const performanceAudio = {
   stopPlayback: () => native.stopPlayback(),
   remove: (path: string): Promise<boolean> => native.deleteTake(path),
   success: () => native.playSuccess(),
-  prepareGuitar: (key: string, wave: string) =>
-    native.prepareGuitar?.(key, audioAssetBase64(wave)),
+  prepareGuitar: (key: string, wave: string) => {
+    guitarCacheRevision++;
+    return native.prepareGuitar?.(key, audioAssetBase64(wave));
+  },
   preparedFingeringSupported: !!(
     native.prepareFingering && native.playPreparedGuitar
   ),
@@ -100,7 +118,8 @@ export const performanceAudio = {
     if (signal?.aborted) return Promise.resolve(false);
     // A residency probe always reaches native immediately, even if the same
     // key has a background decode pending.
-    if (!wave.startsWith("z:")) return native.prepareFingering(key, wave);
+    if (!wave) return native.prepareFingering(key, wave);
+    if (!wave.startsWith("z:")) return storeFingering(key, wave);
     const release =
       immediate && signal ? prioritizeGuitarTouch(signal) : undefined;
     const pending = preparingStrokes.get(key);
@@ -122,7 +141,7 @@ export const performanceAudio = {
           if (decodedBrushes.size > 8)
             decodedBrushes.delete(decodedBrushes.keys().next().value!);
         }
-        return native.prepareFingering(key, decoded) as Promise<boolean>;
+        return storeFingering(key, decoded);
       })
       .finally(() => {
         if (preparingStrokes.get(key)?.consumers === consumers)
@@ -136,6 +155,13 @@ export const performanceAudio = {
     native.playGuitarString(key, index),
   multiTrackScoreSupported: native.hasMultiTrackScore === true,
   extendedScoreQueue: native.hasExtendedScoreQueue === true,
+  setScoreSampleCount:
+    typeof native.setScoreSampleCount === "function"
+      ? (count: number) => {
+          guitarCacheRevision++;
+          native.setScoreSampleCount(count);
+        }
+      : undefined,
   scoreSchedulingSupported:
     typeof native.scheduleScoreNotes === "function" &&
     typeof native.cancelScoreNotes === "function" &&
@@ -218,10 +244,12 @@ export const performanceAudio = {
     );
   },
   stopMetronomeBeats: () => native.stopMetronomeBeats?.(),
-  guitar: (wave: string, key?: string) =>
-    key && native.prepareGuitar && native.playPreparedGuitar
-      ? native.playPreparedGuitar(key)
-      : native.playGuitar(wave),
+  guitar: (wave: string, key?: string) => {
+    if (key && native.prepareGuitar && native.playPreparedGuitar)
+      return native.playPreparedGuitar(key);
+    guitarCacheRevision++;
+    return native.playGuitar(wave);
+  },
   listen: (listener: (event: PerformanceEvent) => void) =>
     emitter.addListener("onPerformanceAudio", listener)
 };

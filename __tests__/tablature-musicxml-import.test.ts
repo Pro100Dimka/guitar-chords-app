@@ -437,6 +437,27 @@ test("GP6 rewind counts simultaneous notes but voice two still starts at zero", 
   expect(() => read(xml.replace(">20<", ">21<"))).toThrow("TabXmlInvalid");
 });
 
+test.each([false, true])(
+  "one marked tie stop and its plain TAB duplicate share a string (stop first %s)",
+  (stopFirst) => {
+    const note = (ties: string, chord = false, fret = 2, duration = 1, voice = 1) =>
+      `<note>${chord ? "<chord/>" : ""}<duration>${duration}</duration><voice>${voice}</voice>${ties}<notations><technical><string>3</string><fret>${fret}</fret></technical></notations></note>`;
+    const start = '<tie type="start"/>';
+    const stop = '<tie type="stop"/>';
+    const read = (group: string) => importMusicXml(
+      `<score-partwise><part id="P1"><measure>${note(start)}${group}${note(stop)}</measure></part></score-partwise>`,
+      "band.xml"
+    ).tab;
+    const group = note(stopFirst ? stop + start : "") + note(stopFirst ? "" : stop + start, true);
+    expect(read(group).notes.map(n => [n.tick, n.string, !!n.tie])).toEqual([
+      [0, 3, true], [24, 3, true], [48, 3, false]
+    ]);
+    for (const conflict of [note("", true, 4), note("", true, 2, 2), note("", true, 2, 1, 2)])
+      expect(() => read(note(stop) + conflict)).toThrow("TabXmlInvalid");
+    expect(() => read(note("") + note("", true))).toThrow("TabXmlInvalid");
+  }
+);
+
 test.each([true, false])(
   "GP6 duplicate tie stops preserve the chain (continuation first: %s)",
   (first) => {

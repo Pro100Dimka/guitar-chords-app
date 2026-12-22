@@ -7,6 +7,7 @@ jest.unmock("../src/components/performance-audio");
 jest.mock("react-native", () => ({
   NativeModules: {
     PerformanceAudio: {
+      setScoreSampleCount: jest.fn(),
       playMetronomeBeat: jest.fn(),
       stopMetronomeBeats: jest.fn(),
       setMetronome: jest.fn(),
@@ -23,6 +24,42 @@ const native = NativeModules.PerformanceAudio;
 afterEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
+});
+
+test("resizing the score reservation invalidates live guitar residency", () => {
+  const before = performanceAudio.guitarCacheRevision;
+  performanceAudio.setScoreSampleCount?.(60);
+  const expanded = performanceAudio.guitarCacheRevision;
+  performanceAudio.setScoreSampleCount?.(28);
+  expect(native.setScoreSampleCount.mock.calls).toEqual([[60], [28]]);
+  expect(expanded).not.toBe(before);
+  expect(performanceAudio.guitarCacheRevision).not.toBe(expanded);
+});
+
+test("native cache hits stay valid only between completed sample writes", async () => {
+  const before = performanceAudio.guitarCacheRevision;
+  expect(before).toBeDefined();
+  let finish!: (ready: boolean) => void;
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  await performanceAudio.prepareFingering("pluck", "");
+  expect(performanceAudio.guitarCacheRevision).toBe(before);
+  native.prepareFingering.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const slow = performanceAudio.prepareFingering("other", "AAAA");
+  await performanceAudio.prepareFingering("next", "AAAA");
+  expect(performanceAudio.guitarCacheRevision).toBeUndefined();
+  finish(true);
+  await slow;
+  const after = performanceAudio.guitarCacheRevision;
+  expect(after).toBeDefined();
+  expect(after).not.toBe(before);
+  native.prepareFingering.mockRejectedValueOnce(new Error("decode failed"));
+  await expect(performanceAudio.prepareFingering("invalid", "AAAA")).rejects.toThrow("decode failed");
+  expect(performanceAudio.guitarCacheRevision).toBeDefined();
+  native.prepareGuitar = jest.fn();
+  const prior = performanceAudio.guitarCacheRevision;
+  performanceAudio.prepareGuitar("legacy", "AAAA");
+  expect(performanceAudio.guitarCacheRevision).not.toBe(prior);
+  delete native.prepareGuitar;
 });
 
 test("Metro subscribes to score timing only when the installed app supports it", () => {
