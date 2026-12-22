@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 
 
-def method(source, name):
-    start = source.index(f"    func {name}(")
+def method(source, name, prefix=""):
+    start = source.index(f"    {prefix}func {name}(")
     opening = source.index("{", start)
     end, depth = opening + 1, 1
     while depth:
@@ -26,7 +26,6 @@ import Foundation
 #if canImport(AVFoundation)
 import AVFoundation
 #else
-// These route tests install the callback but do not feed it audio.
 struct AVAudioPCMBuffer {
     let floatChannelData: UnsafePointer<UnsafeMutablePointer<Float>>?
     let frameLength: UInt32
@@ -72,15 +71,18 @@ final class CaptureSession {
 }
 final class CaptureInput {
     var installed = false
+    var callback: ((AVAudioPCMBuffer, Any?) -> Void)?
     func inputFormat(forBus bus: Int) -> CaptureFormat { Route.hardware }
     func outputFormat(forBus bus: Int) -> CaptureFormat { Route.tap }
     func installTap(onBus: Int, bufferSize: UInt32, format: CaptureFormat,
                     block: @escaping (AVAudioPCMBuffer, Any?) -> Void) {
         precondition(!installed); installed = true; Route.taps += 1
+        callback = block
     }
     func removeTap(onBus: Int) {
         precondition(installed, "Removed a tap that was never installed")
         installed = false; Route.removals += 1
+        callback = nil
     }
 }
 final class CaptureEngine {
@@ -91,12 +93,18 @@ final class CaptureEngine {
     }
     func stop() {}
 }
-final class CaptureProbe {
+class Emitter {
+    var invalidated = false
+    func invalidate() { invalidated = true }
+}
+final class CaptureProbe: Emitter {
     static let BUF_PER_SEC = 15
     var sampleRate = 44100.0
     var audioEngine: CaptureEngine?, inputNode: CaptureInput?
     var isRecording = false, tapInstalled = false
     private var captureSessionRequested = false
+    private var captureGeneration: UInt64 = 0
+    private var captureInvalidated = false
     private var restoreRecordingHaptics = false
     let processingLock = NSLock()
     let targetNotes: [Int] = []
@@ -104,15 +112,60 @@ final class CaptureProbe {
     func estimatePitch(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) -> Float { 0 }
     func smoothPitch(_ pitch: Float) -> Float { pitch }
     func frequencyToNoteData(_ pitch: Float) -> [String: Any] { [:] }
-    func sendEvent(_ name: String, body: [String: Any]) {}
+    var events = 0
+    func sendEvent(_ name: String, body: [String: Any]) { events += 1 }
 '''
     fixture += "typealias RCTPromiseResolveBlock = (Any?) -> Void\ntypealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void\n"
+    fixture += method(source, "invalidate", "override ") + "\n"
     fixture += method(source, "startRecording") + "\n" + method(source, "stopRecording") + "\n" + method(source, "restartRecording") + "\n}\n"
     fixture += r'''
 func assertStopped(_ probe: CaptureProbe) {
     precondition(!probe.isRecording && probe.audioEngine == nil && probe.inputNode == nil)
     precondition(!probe.tapInstalled && !Route.active)
 }
+func deliver(_ callback: (AVAudioPCMBuffer, Any?) -> Void) {
+#if canImport(AVFoundation)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+    buffer.frameLength = 1
+    buffer.floatChannelData![0][0] = 0
+    callback(buffer, nil)
+#else
+    var sample: Float = 0
+    withUnsafeMutablePointer(to: &sample) { pointer in
+        var channel = pointer
+        withUnsafePointer(to: &channel) {
+            callback(AVAudioPCMBuffer(floatChannelData: $0, frameLength: 1, format: Route.valid), nil)
+        }
+    }
+#endif
+}
+Route.reset()
+let cycle = CaptureProbe()
+cycle.startRecording()
+let oldTap = cycle.inputNode!.callback!
+deliver(oldTap)
+precondition(cycle.events == 1)
+cycle.restartRecording({ _ in }, rejecter: { _, _, _ in preconditionFailure() })
+let newTap = cycle.inputNode!.callback!
+deliver(oldTap)
+let stale = cycle.events - 1
+deliver(newTap)
+let beforeInvalidation = cycle.events
+cycle.invalidate()
+deliver(newTap)
+let late = cycle.events - beforeInvalidation
+if stale != 0 || late != 0 || Route.active || cycle.isRecording {
+    print("Stale after restart:", stale, "after invalidation:", late, "session active:", Route.active, "recording:", cycle.isRecording)
+    exit(1)
+}
+precondition(beforeInvalidation == 2 && cycle.invalidated && Route.removals == 2)
+assertStopped(cycle)
+cycle.startRecording()
+cycle.restartRecording({ precondition(($0 as? Bool) == false) }, rejecter: { _, _, _ in preconditionFailure() })
+precondition(Route.starts == 2)
+assertStopped(cycle)
+print("Capture callbacks passed: retired taps ignored, live tap delivered, invalidation released input and blocked restart.")
 // Another module can own the shared session before startup or after cleanup.
 Route.reset()
 let idle = CaptureProbe()
