@@ -239,7 +239,9 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
     parser.add_argument(
         "--vocals", action="store_true", help="Include vocal guitar, bass and drums"
     )
-    if on_score is not None:
+    original_direct = on_score is None and os.environ.get("FREETUNE_DIRECT_GUITAR") == "direct"
+    use_guitab = on_score is None and not original_direct and os.environ.get("FREETUNE_TABGEN") != "1"
+    if not use_guitab:
         parser.add_argument("--audio", action="store_true")
         parser.add_argument("--joint-guitars", action="store_true",
                             help="Experimental joint rhythm, lead and bass inference (requires --vocals)")
@@ -263,7 +265,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
             help="Research only: compare simultaneous notes using local lead RoFormer weights",
         )
     args = parser.parse_args(argv)
-    if on_score is not None:
+    if not use_guitab:
         if args.solo_contour and not args.verify_solo:
             parser.error("--solo-contour requires --verify-solo")
         if args.verify_solo and not (args.joint_double_stops and args.lead_mask):
@@ -288,7 +290,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
     if args.dest.exists():
         raise FileExistsError(args.dest)
     start = perf_counter()
-    if on_score is None:
+    if use_guitab:
         from direct_guitab import export
 
         result = export(args.song, args.dest, splitter, band=args.vocals)
@@ -296,7 +298,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         print(f"Guitab E25 — всего {perf_counter() - start:.2f} с")
         return
 
-    # Modal still consumes the legacy in-memory callback format.
+    # The original Direct pass uses the mask only as evidence for lead notes.
     with ThreadPoolExecutor(3 if args.lead_mask else 2) as pool:
         gaps = []
         bus = pool.submit(splitter, args.song, args.check_lead, args.vocals, gaps)
@@ -347,11 +349,12 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
 
             nonlocal mask, primary, phrases
             if separator is not None:
-                from lead_mask import split_roles
+                from lead_mask import separate_roles, split_roles
 
                 lead = LeadProfiles(pool)
                 mask = pool.submit(
-                    split_roles, raw, *separator.result(), on_ready=lead.ready
+                    separate_roles if original_direct else split_roles,
+                    raw, *separator.result(), on_ready=lead.ready
                 )
             # Both contours can be traced while the note model is working.
             primary = pool.submit(lambda: select(spans(stereo)))
@@ -363,7 +366,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
                 )
 
         obs = observe(raw, model, on_shared=start_shared)
-        if mask is not None and args.joint_guitars:
+        if not original_direct and mask is not None and args.joint_guitars:
             import numpy as np
             from direct_guitar import attack_evidence, infer
 

@@ -19,9 +19,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     private var guitarFades: [ObjectIdentifier: UInt64] = [:]
     // These voices and deadlines belong to the serial audio control queue.
     private var scoreSession = 0.0
-    private var reportedScoreDelay = false
+    private var reportedScoreDelay: Double?
     private var canceledScoreThrough = 0.0
-    private var scoreAnchor: (time: DispatchTime, elapsedMs: Double)?
+    private var scoreAnchor: (time: DispatchTime, elapsedMs: Double, started: Bool)?
     private var scoreSerial: UInt64 = 0
     private var scoreGates: [Int: (session: Double, atMs: Double, token: UInt64, handedOff: Bool)] = [:]
     private struct ScoreAttack {
@@ -199,7 +199,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             self?.control.async { [weak self] in self?.handleInterruption(notification) }
         })
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.control.async { [weak self] in self?.reportedScoreDelay = false }
+            self?.control.async { [weak self] in self?.reportScoreDelay() }
         })
     }
     private func handleForeground() {
@@ -846,8 +846,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard session > canceledScoreThrough else { return }
             if scoreAnchor != nil { cancelScoreNotes(scoreSession, keepAtMs: []) }
             scoreSession = session
-            reportedScoreDelay = false
-            scoreAnchor = (received, elapsedMs)
+            reportedScoreDelay = nil
+            scoreAnchor = (received, elapsedMs, false)
         }
         // A canceled session cannot be reopened by an older bridge call.
         guard let anchor = scoreAnchor else { return }
@@ -870,6 +870,22 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
         scoreEvents.sort { $0.time == $1.time ? $0.token > $1.token : $0.time > $1.time }
         drainScoreEvents()
+    }
+    private func reportScoreDelay() {
+        // A route can change during a held note or a rest between batches.
+        guard scoreAnchor?.started == true else { return }
+        guard observing else {
+            reportedScoreDelay = nil
+            return
+        }
+        let delayMs = AVAudioSession.sharedInstance().outputLatency * 1000
+        guard delayMs.isFinite, delayMs > 0 else {
+            reportedScoreDelay = nil
+            return
+        }
+        guard delayMs != reportedScoreDelay else { return }
+        reportedScoreDelay = delayMs
+        sendEvent(withName: "onScorePresentation", body: ["session": scoreSession, "delayMs": delayMs])
     }
     private func drainScoreEvents() {
         while let event = scoreEvents.last, event.time <= DispatchTime.now() {
@@ -935,8 +951,13 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
         let alternate = preparedAlternates[key] ?? scheduled?.alternate
         let audio: AVAudioPlayer
-        if preparedStrings[key] == nil, guitarStrings[index] === primary,
-           let alternate, available(alternate) { audio = alternate }
+        // Evicted events pin the same pair without the cache's rotation.
+        // A release removes the string owner before its fade has finished.
+        if preparedStrings[key] == nil, let alternate,
+           guitarStrings[index] === primary ||
+            (guitarStrings[index] !== alternate &&
+             (guitarFades[ObjectIdentifier(primary)] ?? 0) > (guitarFades[ObjectIdentifier(alternate)] ?? 0)),
+           available(alternate) { audio = alternate }
         else if available(primary) { audio = primary }
         else if let alternate, available(alternate) { audio = alternate }
         else if let data = primary.data, let extra = try? AVAudioPlayer(data: data) {
@@ -973,14 +994,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         guard started else { guitarStrings.removeValue(forKey: index); return }
         if let scheduled, let token {
             scoreGates[index] = (scoreSession, scheduled.atMs, token, false)
-            // Read the active route after playback starts, never during sample preparation.
-            if observing && !reportedScoreDelay {
-                let delayMs = AVAudioSession.sharedInstance().outputLatency * 1000
-                if delayMs.isFinite && delayMs > 0 {
-                    reportedScoreDelay = true
-                    sendEvent(withName: "onScorePresentation", body: ["session": scoreSession, "delayMs": delayMs])
-                }
-            }
+            scoreAnchor?.started = true
+            if reportedScoreDelay == nil { reportScoreDelay() }
         }
         // Alternate on every attack so a repeated pluck can start at once while
         // its predecessor finishes its release. Paused players stay prepared.

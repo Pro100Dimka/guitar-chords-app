@@ -38,6 +38,7 @@ def main():
     production += "\n" + method(source, "guitarImpact", "private")
     production += "\n" + method(source, "resetGuitarClick", "private")
     production += "\n" + method(source, "drainScoreEvents", "private")
+    production += "\n" + method(source, "reportScoreDelay", "private")
     production += "\n" + method(source, "discardScoreSchedule", "private")
     score_state = source[source.index("    private var scoreSession"):source.index("    private var drumGroove")]
     production += "\n" + score_state.replace("private struct ScoreAttack", "struct ScoreAttack")
@@ -545,6 +546,29 @@ do {
     player.control.advance(0.025)
     precondition(cue.isPlaying && string.isPlaying && cue.plays == 1 && string.plays == 12)
 }
+// Play uses slots 7 and 8 for successive sweeps of one chord. Replacing
+// one slot must not mute the preceding sweep on the other slot.
+for alternating in [false, true] {
+    let (player, _, _) = fresh()
+    for key in ["down", "up"] {
+        player.prepareFingering(key, wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                                rejecter: { _, _, _ in fatalError("Preparation failed") })
+    }
+    for i in 0..<16 {
+        let slot = 7 + i % 2
+        let previous = player.guitarStrings[15 - slot]
+        let key = alternating && slot == 8 ? "up" : "down"
+        player.playDynamicGuitarString(key, index: slot, volume: 0.85, haptics: 0)
+        player.control.advance(0.12)
+        precondition(player.guitarStrings[slot]?.isPlaying == true)
+        if i > 0 {
+            precondition(previous?.isPlaying == true && previous?.pendingFade == nil)
+            precondition(player.guitarStrings[slot] !== previous)
+        }
+    }
+    player.stopPlayback()
+    precondition(player.guitarStrings.isEmpty)
+}
 // Two batches share a native monotonic timeline, including same-string
 // 128th notes and simultaneous voices. JS sends no commands in between attacks.
 func score(_ key: String, _ string: Int, _ at: Double, _ end: Double) -> [String: Any] {
@@ -585,6 +609,117 @@ do {
         precondition(abs(time * 1000 - Double(i) * stepMs) < 0.001)
     }
     precondition(!first.isPlaying && !second.isPlaying && player.guitarStrings.isEmpty)
+}
+// Changing the output during a sustained note or a rest must refresh the
+// audible clock without waiting for another attack or replaying the note.
+for length in [100.0, 2500.0] {
+    let (player, first, second) = fresh()
+    AVAudioSession.instance.outputLatency = 0.025
+    player.scheduleScoreNotes(7, elapsedMs: 0, notes: [
+        score("first", 0, 0, length), score("second", 0, 3000, 3250)
+    ])
+    player.control.advance(0.5)
+    AVAudioSession.instance.outputLatency = 0.150
+    player.reportScoreDelay()
+    player.reportScoreDelay()
+    precondition(player.presentations == [["session": 7, "delayMs": 25], ["session": 7, "delayMs": 150]],
+                 "Stale route delay at \(length) ms: \(player.presentations)")
+    precondition(first.plays == 1 && second.plays == 0)
+    player.control.advance(2.6)
+    precondition(second.attackTimes == [3.0] && player.presentations.count == 2)
+    player.cancelScoreNotes(7, keepAtMs: [])
+    AVAudioSession.instance.outputLatency = 0.020
+    player.reportScoreDelay()
+    precondition(player.presentations.count == 2)
+}
+// A queued opening is not an audible session. Ignore unusable route values
+// and accept the next valid delay without another attack.
+do {
+    let (player, first, _) = fresh()
+    AVAudioSession.instance.outputLatency = 0.050
+    player.scheduleScoreNotes(8, elapsedMs: 0, notes: [score("first", 0, 100, 800)])
+    player.reportScoreDelay()
+    precondition(player.presentations.isEmpty)
+    player.control.advance(0.2)
+    AVAudioSession.instance.outputLatency = .nan
+    player.reportScoreDelay()
+    AVAudioSession.instance.outputLatency = 0.020
+    player.reportScoreDelay()
+    precondition(player.presentations == [["session": 8, "delayMs": 50], ["session": 8, "delayMs": 20]])
+    player.stopPlayback()
+    AVAudioSession.instance.outputLatency = 0.125
+    player.reportScoreDelay()
+    precondition(player.presentations.count == 2 && !first.isPlaying)
+}
+// A route change without a listener must not suppress the next valid report.
+do {
+    let (player, first, _) = fresh()
+    AVAudioSession.instance.outputLatency = 0.050
+    player.scheduleScoreNotes(9, elapsedMs: 0, notes: [
+        score("first", 0, 0, 200), score("first", 0, 500, 750)
+    ])
+    player.observing = false
+    AVAudioSession.instance.outputLatency = 0.125
+    player.reportScoreDelay()
+    precondition(player.presentations.count == 1)
+    player.observing = true
+    player.control.advance(0.6)
+    precondition(first.plays == 2 && player.presentations.last == ["session": 9, "delayMs": 125],
+                 "Route change lost while listener was detached")
+}
+// Running out of events during a rest must not reset the score epoch.
+do {
+    let (player, first, second) = fresh()
+    AVAudioSession.instance.outputLatency = 0.025
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: [score("first", 0, 0, 250)])
+    player.control.advance(0.55)
+    player.scheduleScoreNotes(1, elapsedMs: 500, notes: [score("second", 0, 4500, 4750)])
+    player.control.advance(0.45)
+    player.scheduleScoreNotes(1, elapsedMs: 950, notes: [score("first", 0, 4750, 4950)])
+    player.control.advance(4.05)
+    precondition(first.attackTimes == [0, 4.75] && second.attackTimes == [4.5])
+    precondition(player.presentations == [["session": 1, "delayMs": 25]])
+    precondition(player.guitarStrings.isEmpty)
+}
+// Repeats submitted before the first pass ends keep one clock and one
+// presentation report, including the two intervals used on Android.
+for step in [250.0, 300.0] {
+    let (player, first, second) = fresh()
+    AVAudioSession.instance.outputLatency = 0.0625
+    for pass in 0..<3 {
+        let start = Double(pass) * 2 * step
+        player.scheduleScoreNotes(1, elapsedMs: Double(pass) * 100, notes: [
+            score("first", 0, start, start + step), score("second", 0, start + step, start + 2 * step)
+        ])
+        player.control.advance(0.1)
+    }
+    player.control.advance(2)
+    let attacks = (first.attackTimes + second.attackTimes).sorted()
+    precondition(attacks.count == 6 && player.guitarStrings.isEmpty)
+    for (i, time) in attacks.enumerated() {
+        precondition(abs(time * 1000 - Double(i) * step) < 0.001)
+    }
+    precondition(player.presentations == [["session": 1, "delayMs": 62.5]])
+}
+// Adjacent gates release before the next attack. Evicting the prepared key
+// must not make the new attack reuse the player that is still fading out.
+for evict in [false, true] {
+    let (player, _, _) = fresh()
+    player.prepareFingering("pluck", wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                            rejecter: { _, _, _ in fatalError("Preparation failed") })
+    let a = player.preparedStrings["pluck"]!
+    let b = player.preparedAlternates["pluck"]!
+    let notes = (1...8).map { i in score("pluck", 0, Double(i * 10), Double((i + 1) * 10)) }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: notes)
+    if evict {
+        for i in 0..<32 { player.cacheGuitar("other-\(i)", player: AVAudioPlayer(), bytes: 8) }
+        precondition(player.preparedStrings["pluck"] == nil)
+    }
+    player.control.advance(0.025)
+    precondition(a.plays == 1 && b.plays == 1 && a.pendingFade == 0 && b.isPlaying,
+                 "Adjacent attacks after eviction=\(evict) reused a fading player: \(a.plays)/\(b.plays)")
+    player.control.advance(0.10)
+    precondition(a.plays == 4 && b.plays == 4 && !a.isPlaying && !b.isPlaying)
 }
 // An accepted attack retains its sample through LRU eviction. A live attack
 // then takes over that string, even when it reuses exactly the same player.

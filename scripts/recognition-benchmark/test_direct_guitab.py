@@ -15,8 +15,9 @@ from third_party.guitab.guitar import OPEN_PITCH, STRINGS
 
 
 class GuitabTest(unittest.TestCase):
-    def test_desktop_uses_only_guitab(self):
-        with TemporaryDirectory() as tmp, patch("direct_guitab.export") as export:
+    def test_guitab_without_tabgen(self):
+        with (TemporaryDirectory() as tmp, patch("direct_guitab.export") as export,
+              patch.dict("os.environ", FREETUNE_TABGEN="0", FREETUNE_DIRECT_GUITAR="guitab")):
             dest = Path(tmp) / "score"
             main(["input.mp3", str(dest), "--vocals"], splitter=None)
             export.assert_called_once_with(Path("input.mp3"), dest, None, band=True)

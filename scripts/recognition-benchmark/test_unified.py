@@ -14,6 +14,28 @@ from tonal_context import phrase_meter
 
 
 class UnifiedTest(unittest.TestCase):
+    def test_desktop_direct_accepts_launcher_flags_without_modal_callback(self):
+        import re
+        from direct_cli import main
+
+        launcher = Path(__file__).resolve().parents[2] / "FreeTune-Direct-Vocals.cmd"
+        text = launcher.read_text(encoding="utf-8")
+        self.assertIn('set "FREETUNE_DIRECT_GUITAR=direct"', text)
+        self.assertIn('set "FREETUNE_TABGEN="', text)
+        self.assertIn('set "FREETUNE_EDITOR_XML=1"', text)
+        line, = (line for line in text.splitlines() if "direct_cli.py" in line)
+        options = re.findall(r"--[a-z-]+", line)
+        self.assertEqual(set(options), {"--audio", "--check-lead", "--lead-mask", "--vocals",
+                                        "--joint-guitars", "--joint-double-stops", "--verify-solo"})
+        with (TemporaryDirectory() as folder,
+              patch.dict("os.environ", FREETUNE_TABGEN="", FREETUNE_DIRECT_GUITAR="direct"),
+              patch("direct_cli.ThreadPoolExecutor") as pool):
+            pool.return_value.__enter__.return_value.submit.side_effect = RuntimeError("split requested")
+            with self.assertRaisesRegex(RuntimeError, "split requested"):
+                main([*options, "input.mp3", str(Path(folder) / "score")], splitter=None)
+            pool.return_value.__enter__.return_value.submit.assert_called_once_with(
+                None, Path("input.mp3"), True, True, [])
+
     def test_gp6_conversion_keeps_one_kit_and_one_snare_with_two_dynamics(self):
         from gp6_titles import prepare_gp6
         from score_xml import write_drums

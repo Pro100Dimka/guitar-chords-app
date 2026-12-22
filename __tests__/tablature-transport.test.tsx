@@ -1552,6 +1552,28 @@ test("rewinding during the last buffered beat cancels the old cursor deadline", 
   expect(transport.getPlaybackPosition()).toBeCloseTo(4.8);
 });
 
+test("a route change during a rest retimes the cursor but leaves queued attacks intact", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 144].map(tick => ({ string: 0, fret: 0, tick, duration: 6 }))
+  });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  const report = jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0];
+  report({ session, delayMs: 25 });
+  await jest.advanceTimersByTimeAsync(500);
+  const before = transport.getPlaybackPosition();
+  report({ session, delayMs: 150 });
+  expect(transport.getPlaybackPosition()).toBeCloseTo(before);
+  await jest.advanceTimersByTimeAsync(500);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(40.8);
+  expect(transport.getPlaybackMotion(144)!.until - performance.now()).toBeCloseTo(2150);
+  expect(schedule.mock.calls.flatMap(call => call[2]).map(event => event.atMs)).toEqual([0, 3000]);
+});
+
 test("native presentation time shifts the playhead without rescheduling the music", async () => {
   performanceAudio.scoreSchedulingSupported = true;
   const remove = jest.fn();

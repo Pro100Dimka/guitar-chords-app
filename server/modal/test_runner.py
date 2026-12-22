@@ -31,8 +31,7 @@ class ExportTest(unittest.TestCase):
         from unittest.mock import patch
         import runner
 
-        # Desktop now writes Guitab MusicXML directly. Modal still needs
-        # the original analysis objects for save_direct.
+        # Modal needs the original analysis objects for save_direct.
         expected = {"--check-lead", "--lead-mask", "--vocals",
                     "--joint-guitars", "--joint-double-stops", "--verify-solo"}
         with (patch("runner.subprocess.run"), patch("runner.Path.stat") as stat,
