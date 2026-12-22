@@ -16,6 +16,7 @@ from direct_band import (
     render_band,
     refine_slow_strokes,
     reject_duplicate_hats,
+    reject_drum_overtones,
     reject_snare_bleed,
     resolve_ride_contacts,
     resolve_soft_snares,
@@ -32,6 +33,23 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_drum_overtones_require_a_matching_drum_and_no_regular_hat_run(self):
+        for lane, offset, keep in [(1, 0, True), (1, .1, False), (8, .1, False),
+                                   (0, .1, True), (2, .1, False)]:
+            energy = np.zeros((400, 7), dtype="f")
+            hits = []
+            for i in range(9):
+                t = .5+i*.25
+                if i == 4:
+                    t += offset
+                    hits.append(dict(start=t, lane=lane, tick=i*240))
+                hits.append(dict(start=t, lane=3, tick=i*240))
+                frame = round(t*100)
+                energy[frame:frame+4, [0, 5]] = [.8, .2] if i == 4 else [1, 1]
+            reject_drum_overtones(hits, energy)
+            self.assertEqual(len(hits), 9+int(keep))
+            self.assertTrue(any(h["lane"] == lane for h in hits))
+
     def test_same_bar_position_can_resolve_a_mixed_subdivision_vote(self):
         grid = dict(pulseTicks=480, bars=[
             dict(tick=k*1920, ticks=1920, beats=[2*k+j*.5 for j in range(5)])

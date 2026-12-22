@@ -1197,6 +1197,51 @@ def review_phrase_cymbals(hits, energy, grid):
         durations(hits, unit, end)
 
 
+def reject_drum_overtones(hits, energy):
+    """Reject weak hat labels explained by a simultaneous snare or tom."""
+    if energy is None or len(energy) < 10:
+        return
+    drums = {}
+    metal = []
+    for h in hits:
+        if h["lane"] in (1, 2, 7, 8, 9):
+            drums.setdefault(h["tick"], []).append(h["start"])
+        elif 3 <= h["lane"] <= 6:
+            metal.append(h)
+    if len(metal) < 7 or not drums:
+        return
+    times = np.array(sorted(h["start"] for h in metal))
+    frames = np.rint([h["start"]*100 for h in metal]).astype(int)
+    attacks = energy[(frames[:, None]+np.arange(-1, 5)).clip(0, len(energy)-1)].max(1)
+    upper = np.linalg.norm(attacks[:, 3:], axis=1)
+    lower = np.linalg.norm(attacks[:, :2], axis=1)
+    high_ref, low_ref = np.median(upper), np.median(lower)
+    if min(high_ref, low_ref) < 1e-7:
+        return
+    # Require weak treble both in absolute spectral balance and relative
+    # to this recording's cymbals. A kick alone is poor evidence of bleed.
+    weak = ((upper < .55*lower) & (upper < .8*high_ref)
+            & (upper*low_ref < .65*lower*high_ref))
+    discard = set()
+    for i in np.flatnonzero(weak):
+        h = metal[i]
+        t = h["start"]
+        if h["lane"] != 3 or not any(abs(s-t) <= .025 for s in drums.get(h["tick"], ())):
+            continue
+        before = energy[(frames[i]+np.arange(-8, -3)).clip(0, len(energy)-1), 3:]
+        if lower[i] >= low_ref and np.linalg.norm(before.mean(0)) <= .1*upper[i]:
+            continue
+        # Keep a quiet stroke in a regular run, ignoring simultaneous metal.
+        a, b = times.searchsorted([t-.08, t+.08])
+        if a >= 2 and b+2 <= len(times):
+            gaps = np.diff(np.r_[times[a-2:a], t, times[b:b+2]])
+            if gaps.min() > .75*gaps.max():
+                continue
+        discard.add(id(h))
+    if discard:
+        hits[:] = [h for h in hits if id(h) not in discard]
+
+
 def reject_duplicate_hats(hits, energy, channels=None):
     """Remove a second label when the snare explains the hat's attack and decay."""
     from itertools import groupby
@@ -1369,6 +1414,7 @@ def arrange_band(
             last = grid["bars"][-1]
             durations(hits, grid["pulseTicks"], last["tick"]+last["ticks"])
         review_phrase_cymbals(hits, spatial[1], grid)
+        reject_drum_overtones(hits, spatial[1])
     print("Ударов", len(hits))
     return origin, (grid, events, hits)
 
