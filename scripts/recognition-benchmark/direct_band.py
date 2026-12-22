@@ -1059,6 +1059,47 @@ def _phrase_neighbors(times, centers, steps):
         yield i, indices[i, near[i]]
 
 
+def _bar_contacts(times, peaks, beats, axis, bars, lanes):
+    """Compare real attacks at matching phases across adjacent bars."""
+    lengths = np.array([b["ticks"] for b in bars])
+    if len(lengths) < 5:
+        return
+    at = peaks*.01
+    pos = times.searchsorted(at)
+    inside = (pos >= 2) & (pos <= len(times)-2)
+    pos = pos[inside]
+    at = at[inside]
+    room = np.minimum(at-times[pos-1], times[pos]-at)
+    keep = (room >= .085) & (times[pos]-times[pos-1] < 1.5)
+    at = at[keep]
+    pos = pos[keep]
+    if not len(at):
+        return
+    frames = peaks[inside][keep]
+    ticks = np.interp(at, beats, axis)
+    starts = np.array([b["tick"] for b in bars])
+    bar = (starts.searchsorted(ticks, side="right")-1).clip(0, len(bars)-1)
+    adjacent = bar[:, None] + np.r_[-4:0, 1:5]
+    other = adjacent.clip(0, len(bars)-1)
+    valid = (adjacent == other) & (lengths[other] == lengths[bar, None])
+    offsets = starts[other]-starts[bar, None]
+    target = np.interp(ticks[:, None]+offsets, axis, beats)
+    ix = _nearest_contacts(times, target)
+    match = valid & (abs(times[ix]-target) < np.minimum(.045, .25*room[keep, None]))
+    enough = (match.sum(1) >= 4) & match[:, :4].any(1) & match[:, 4:].any(1)
+    # A change of groove can preserve a single accent at the same phase.
+    for side in (-1, 0):
+        anchor = times[pos+side]
+        around = np.interp(np.interp(anchor, beats, axis)[:, None]+offsets, axis, beats)
+        confirms = abs(times[_nearest_contacts(times, around)]-around) < .055
+        enough &= (match & confirms).sum(1) >= 3
+    for k in np.flatnonzero(enough):
+        group = ix[k, match[k]]
+        left = pos[k]-1
+        if lanes[left] == lanes[left+1] and (lanes[group] == lanes[left]).mean() >= .65:
+            yield frames[k], np.r_[group, left, left+1]
+
+
 def review_phrase_cymbals(hits, energy, grid):
     """Use nearby repetitions to locate quiet, independently audible contacts."""
     from collections import Counter
@@ -1070,8 +1111,6 @@ def review_phrase_cymbals(hits, energy, grid):
     times = np.array([h["start"] for h in metals])
     steps = np.diff(times)*.5
     gaps = np.flatnonzero((steps > .085) & (steps < .6))
-    if not len(gaps):
-        return
     centers = times[gaps]+steps[gaps]
     top = np.linalg.norm(energy[:, 3:], axis=1)
     floor = np.convolve(np.pad(top, (7, 0)), np.ones(4)/4, "valid")[:len(top)]
@@ -1089,15 +1128,22 @@ def review_phrase_cymbals(hits, energy, grid):
     end = bars[-1]["tick"]+bars[-1]["ticks"]
     starts = np.array([n["start"] for n in notes])
     additions = []
+    candidates = []
     for j, group in _phrase_neighbors(times, centers, steps[gaps]):
-        lane, votes = Counter(metals[q]["lane"] for q in group).most_common(1)[0]
-        if lane == 5 or votes < .65*len(group):
-            continue
         radius = min(.06, .24*steps[gaps[j]])
         lo, hi = peaks.searchsorted([(centers[j]-radius)*100, (centers[j]+radius)*100])
         if lo == hi:
             continue
         i = peaks[lo+flux[peaks[lo:hi]].argmax()]
+        candidates.append((i, group))
+    lanes = np.array([m["lane"] for m in metals])
+    # Keep both hypotheses. An even subdivision can have the wrong timbre
+    # while the same position in adjacent bars agrees with the attack.
+    candidates.extend(_bar_contacts(times, peaks, beats, axis, bars, lanes))
+    for i, group in sorted(candidates, key=lambda item: item[0]):
+        lane, votes = Counter(metals[q]["lane"] for q in group).most_common(1)[0]
+        if lane == 5 or votes < .65*len(group):
+            continue
         # A brief beater click and a swell in the previous cymbal's
         # decay are not independent metal contacts.
         if flux[i] < .4*top[i] or top[i+4:i+9].max() < .08*top[i]:
@@ -1116,6 +1162,8 @@ def review_phrase_cymbals(hits, energy, grid):
                 or np.median(bright[:-1]) < .55 or bright[-1] < .5):
             continue
         at = i*.01
+        if additions and at-additions[-1]['start'] < .085:
+            continue
         pos = int(starts.searchsorted(at))
         near = min(notes[max(0, pos-1):pos+1], key=lambda h: abs(h["start"]-at))
         distance = abs(near["start"]-at)

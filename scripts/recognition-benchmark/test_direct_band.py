@@ -32,6 +32,43 @@ from vocal_score import rhythmic_bounds
 
 
 class BandTest(unittest.TestCase):
+    def test_same_bar_position_can_resolve_a_mixed_subdivision_vote(self):
+        grid = dict(pulseTicks=480, bars=[
+            dict(tick=k*1920, ticks=1920, beats=[2*k+j*.5 for j in range(5)])
+            for k in range(7)])
+        energy = np.zeros((1400, 7), dtype="f")
+        hits = []
+        for j in range(1, 56):
+            frame = j*25
+            if j == 28:
+                energy[frame:frame+6, 5] = .45
+                continue
+            lane = 3 if j % 8 in (3, 4, 5) else 6
+            hits.append(dict(start=frame/100, tick=j*240, lane=lane, velocity=80))
+            energy[frame:frame+6, 5 if lane == 3 else 3] = 1
+        review_phrase_cymbals(hits, energy, grid)
+        self.assertEqual([h["lane"] for h in hits if h["tick"] == 28*240], [3])
+
+    def test_adjacent_bars_confirm_multiple_contacts_but_keep_real_rests(self):
+        grid = dict(pulseTicks=480, bars=[
+            dict(tick=k*1920, ticks=1920, beats=[2*k+j*.5 for j in range(5)])
+            for k in range(7)])
+        for audible in (False, True):
+            energy = np.zeros((1400, 7), dtype="f")
+            hits = []
+            for bar in range(7):
+                for offset in (25, 50, 75, 100, 150, 175):
+                    frame = bar*200+offset
+                    if bar == 3 and offset in (50, 75):
+                        if audible:
+                            energy[frame+1:frame+7, 5] = .45
+                    else:
+                        hits.append(dict(start=frame/100, tick=round(frame*9.6), lane=3, velocity=80))
+                        energy[frame:frame+6, 5] = 1
+            review_phrase_cymbals(hits, energy, grid)
+            recovered = [h["tick"] for h in hits if 6.3 < h["start"] < 6.9]
+            self.assertEqual(recovered, [6240, 6480] if audible else [])
+
     def phrase(self, step=25, pulse=50, lane=3):
         grid = dict(pulseTicks=480, bars=[
             dict(tick=k*1920, ticks=1920, beats=[(4*k+j)*pulse/100 for j in range(5)])

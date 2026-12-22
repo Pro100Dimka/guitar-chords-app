@@ -837,9 +837,10 @@ def shared_parts(obs, ctx):
     hands = restore_attacks(hands, obs, hits, clear, repeats, extra)
     hands = sustained_decay(hands, obs)
     if contour is not None:
-        from lead_phrases import recover_solo_attacks
+        from lead_phrases import recover_parallel_voice, recover_solo_attacks
 
         obs["joint_pairs"].update(recover_solo_attacks(hands, extra, obs, contour))
+        obs["joint_pairs"].update(recover_parallel_voice(hands, extra, obs, pulse))
     original = hands
     pairs = [{}, {}]
     hands = complete_brushes(hands, obs, STANDARD, extra=extra, pairs=pairs)

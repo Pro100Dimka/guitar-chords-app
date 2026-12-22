@@ -32,6 +32,7 @@
 ## Свидетельства
 
 - Jest на базовой версии прошёл 95 из 95 наборов, 3 119 тестов. Покрытие строк src составило 19 759 из 21 818. Эти числа не входят в расчёт выполнения плана.
+- 22 декабря на 5687729c полный запуск Jest без сбора покрытия прошёл за 65,49 с. Успешны 95 из 95 наборов, 3 126 из 3 126 тестов. Дополнительно прошли 29 выбранных тестов tablature-transport.test.tsx и tablature-practice.test.tsx, включая смену темпа, задержку вывода и синхронизацию курсора. Эти 29 уже входят в общий результат.
 - Сохранённые результаты Android находятся локально в `E:/CodexTemp/freetune-metrotab-audit`. Это предыдущие проходы на тестовых данных. Их версия приложения не подтверждена.
 - A1 · В `after-draft-restart.db` проверка SQLite вернула ok. В метаданных одна часть, длина 572. Часть содержит 572 символа и разбирается как JSON с tab и savedTab.
 - A2 · На `library-search-russian-200.png` видны поиск и обе песни. Названия совпадают с двумя строками в `after-library-audit.db`.
@@ -97,6 +98,8 @@
 ### Готовность iPhone к проверке
 
 22 декабря проверена локальная FreeTune-Dev-421-unsigned.ipa (1.0.6, build 20). [Сборка №421](https://github.com/Pro100Dimka/guitar-chords-app/actions/runs/50879048791) прошла на 2afd2fc8. При сравнении с 09f9e715 различий в ios, package.json и package-lock.json нет. В исполняемом файле есть имена onScorePresentation, scheduleScoreNotes:elapsedMs:notes:, cancelScoreNotes:keepAtMs: и releaseScoreString:string:atMs:. В Info.plist задан адрес Metro, совпавший с адресом компьютера. Встроенного main.jsbundle нет. По этому адресу с компьютера получен HTTP 200 для index.bundle с platform=ios, в ответе присутствуют onScorePresentation и обновление цен поддержки. Это не подтверждает доступность сервера с телефона, версию на нём или выполнение сценариев на iPhone.
+
+Проверка содержимого Dev №421 штатным scripts/verify-ios-app.py прошла, включая расширение RecognitionControl и команды App Intents. Из 28 методов PerformanceAudio в ios/MicrophoneStreamModule.m все 28 используются в src/components/performance-audio.ts, их полные селекторы присутствуют в исполняемом файле IPA. Это статическая сверка. Фактическое выполнение вызовов и звук на iPhone пока не проверены. В scripts/test-ios-dev-source.py прошли 12 тестовых сценариев выбора исходной версии сборки.
 
 ## Нативные проверки
 

@@ -465,6 +465,94 @@ def project_pairs(rows, route, pairs, attack_times, extra):
     return assigned
 
 
+def parallel_voice(obs, pulse):
+    """Follow an inner voice across changing fifths when the separator drops it."""
+    from playing_position import placements
+    from scipy.signal import find_peaks
+
+    keys = np.arange(36, 89)
+    onset = obs["onset"][:, keys-21]
+    frame = maximum_filter1d(obs["frame"][:, keys-21], 9, axis=0)
+    peaks = find_peaks((onset * frame).max(1), height=.3, distance=8)[0]
+    if len(peaks) < 6 or pulse <= 0:
+        return {}
+    strengths = maximum_filter1d(onset, 7, axis=0)[peaks] * frame[peaks]
+    # Establish a sounding root, fifth and octave independently at each
+    # strike. A chord change alone is not evidence of a second player.
+    grips = np.minimum.reduce([strengths[:, :-12], strengths[:, 7:-5], strengths[:, 12:]])
+    roots = grips.argmax(1)
+    times = peaks / 100
+    candidates = []
+    for i, r in enumerate(roots):
+        if grips[i, r] < .18:
+            continue
+        others = [int(j) for j in np.flatnonzero(strengths[i] >= .28)
+                  if j > r and j+12 < len(keys) and (j-r) % 12 not in (0, 7)]
+        if not others:
+            continue
+        j = max(others, key=lambda q: strengths[i, q])
+        candidates.append((i, int(r), j))
+    if len(candidates) < 6:
+        return {}
+    spectrum = _pitch_spectrum(obs["stereo"], peaks*160 + 800)
+    upper = maximum_filter1d(onset, 7, axis=0)[peaks]
+    evidence = []
+    for i, r, j in candidates:
+        p = int(keys[j])
+        level = spectrum[i, p+12-24]
+        peak = level >= max(spectrum[i, p-13], spectrum[i, p-11])
+        reinforced = peak and level > .15 * spectrum[i].max() and upper[i, j+12] > .1
+        evidence.append((i, r, j, reinforced))
+    result = {}
+    tuning = (40, 45, 50, 55, 59, 64)
+    for i, r, j, reinforced in evidence:
+        near = [(a, b, c, d) for a, b, c, d in evidence
+                if abs(times[a]-times[i]) <= 4*pulse and abs(c-j) <= 2]
+        if len(near) < 6 or sum(d for _, _, _, d in near) < 2:
+            continue
+        # Repeated extensions fixed to the same chord shape are ambiguous.
+        if sum(b != r and (c-b) % 12 != (j-r) % 12 for _, b, c, _ in near) < 2:
+            continue
+        p = int(keys[j])
+        voice = (p, p+12) if reinforced else (p,)
+        if placements(voice, tuning, 0):
+            result[int(peaks[i])] = (voice, int(keys[r]), strengths[i])
+    return result
+
+
+def recover_parallel_voice(hands, extra, obs, pulse):
+    """Retain the backing grip and its separate melody at measured attacks."""
+    from playing_position import placements
+
+    result = {}
+    for k, (voice, root, strengths) in parallel_voice(obs, pulse).items():
+        t = k / 100
+        if any(abs(t-n[0]) < .07 for n in extra):
+            continue
+        group = [[n for n in hand if abs(t-n[0]) < .055] for hand in hands]
+        grip = (root, root+7, root+12)
+        if any(n[1] not in grip + voice for n in group[1]):
+            continue
+        backing = sorted({n[1] for n in group[0] if n[1] not in voice} | set(grip))
+        tuning = (min(40, backing[0]), 45, 50, 55, 59, 64)
+        if not placements(tuple(backing), tuning, 0):
+            continue
+        for hand, old, notes in zip(hands, group, (backing, voice), strict=True):
+            for n in old:
+                hand.remove(n)
+            for p in notes:
+                prior = next((n for n in old if n[1] == p), None)
+                if prior is not None and hand is hands[0]:
+                    hand.append(prior)
+                else:
+                    hand.append((t, p, .3 + .55 * float(strengths[p-36])))
+        result[t] = voice
+    if result:
+        for hand in hands:
+            hand.sort()
+    return result
+
+
 def recover_solo_attacks(hands, extra, obs, contour):
     """Look between chord attacks using the unthresholded guitar detector."""
     from scipy.signal import find_peaks

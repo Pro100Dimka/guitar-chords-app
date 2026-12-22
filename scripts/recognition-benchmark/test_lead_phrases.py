@@ -12,7 +12,9 @@ from lead_phrases import (
     joint_score,
     octave_evidence,
     octave_streams,
+    parallel_voice,
     project_pairs,
+    recover_parallel_voice,
     recover_solo_attacks,
     ridges,
     verify_solo,
@@ -28,6 +30,40 @@ def row(t, p=69):
 
 
 class TestLeadPhrases(unittest.TestCase):
+    def test_inner_voice_requires_measured_attacks_and_independent_motion(self):
+        obs = {"stereo": np.zeros((32000, 2)), "onset": np.zeros((200, 88)),
+               "frame": np.zeros((200, 88))}
+        peaks = np.arange(10, 170, 20)
+        for k in peaks:
+            for p in (45, 52, 57, 61, 73):
+                obs["onset"][k, p-21] = obs["frame"][k, p-21] = .9
+        spectrum = np.zeros((len(peaks), 87))
+        spectrum[:, 73-24] = 1
+        with patch("lead_phrases._pitch_spectrum", return_value=spectrum):
+            self.assertFalse(parallel_voice(obs, .5))
+            for k in peaks[4:]:
+                for x in (obs["onset"], obs["frame"]):
+                    x[k] = 0
+                    for p in (47, 54, 59, 61, 73):
+                        x[k, p-21] = .9
+            obs["onset"][peaks[2], 61-21] = 0
+            found = parallel_voice(obs, .5)
+            self.assertNotIn(peaks[2], found)
+            self.assertEqual(found[10][0], (61, 73))
+            spectrum[:] = 0
+            self.assertFalse(parallel_voice(obs, .5))
+
+    def test_inner_voice_does_not_replace_an_independent_lead(self):
+        hands = ([(.2, 45, .7)], [(.2, 69, .7)])
+        evidence = {20: ((61, 73), 45, np.ones(53))}
+        with patch("lead_phrases.parallel_voice", return_value=evidence):
+            self.assertFalse(recover_parallel_voice(hands, [], {}, .5))
+            self.assertEqual(hands[1], [(.2, 69, .7)])
+            hands[1].clear()
+            self.assertEqual(recover_parallel_voice(hands, [], {}, .5), {.2: (61, 73)})
+            self.assertEqual([n[1] for n in hands[0]], [45, 52, 57])
+            self.assertEqual([n[1] for n in hands[1]], [61, 73])
+
     def test_recover_lead_between_strums_only_with_independent_evidence(self):
         obs = {"role_wave": np.ones((16000, 2)), "onset": np.zeros((100, 88)),
                "frame": np.zeros((100, 88))}
