@@ -280,10 +280,14 @@ def analyse(setup, notes, layers, *, performance=None, filtered=None):
 
 
 def annotate(root, dest, out, layers, *, analyses=None):
-    with (dest / "Expression.csv").open(
-        "w", encoding="utf-8-sig", newline=""
-    ) as stream:
-        write = csv.writer(stream, delimiter=";").writerow
+    from contextlib import nullcontext
+
+    report = (
+        (dest / "Expression.csv").open("w", encoding="utf-8-sig", newline="")
+        if dest is not None else nullcontext()
+    )
+    with report as stream:
+        write = csv.writer(stream, delimiter=";").writerow if stream else (lambda row: None)
         write(["Гитара", "Такт", "Секунды", "Слой", "Приёмы", "Гипотезы", "MIDI"])
         for role, (part, (setup, notes)) in enumerate(
             zip(root.findall("part"), out, strict=True)

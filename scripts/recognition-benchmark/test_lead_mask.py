@@ -3,16 +3,40 @@ from unittest.mock import patch
 
 import numpy as np
 from lead_mask import (
+    independent_parts,
     join_single_lines,
     reconnect_repeats,
     repeated_backing,
     role_ratios,
     separate_chords,
     separate_roles,
+    split_roles,
 )
 
 
 class LeadMaskTest(unittest.TestCase):
+    def test_overlap_reconstructs_short_and_partial_windows(self):
+        from scipy.signal import resample_poly
+
+        for length in (111, 8192, 44101):
+            x = np.random.default_rng(length).normal(size=(length, 2)).astype("f")
+            roles = split_roles(x, 8192, lambda block: .75 * block)
+            expected = resample_poly(x.mean(1), 160, 441)
+            np.testing.assert_allclose(roles.sum(1), expected, atol=1e-6)
+            np.testing.assert_allclose(roles[:, 1], .75 * expected, atol=1e-6)
+
+    def test_duplicate_or_empty_estimate_does_not_create_second_part(self):
+        wave = np.ones((16000, 2))
+        a, b = np.zeros((2, 100, 88))
+        sources = [{"frame": a}, {"frame": b}]
+        a[:, 30] = b[:, 30] = 1
+        self.assertFalse(independent_parts(wave, sources))
+        b[:, 30] = 0
+        b[:, 37] = 1
+        self.assertTrue(independent_parts(wave, sources))
+        wave[:, 1] = 0
+        self.assertFalse(independent_parts(wave, sources))
+
     def test_single_line_requires_continuous_audio_on_one_side(self):
         notes = [(i / 4, i / 4 + 0.2, p, 0.6) for i, p in enumerate([60, 62, 64, 62])]
         parts = (notes[:2], notes[2:])

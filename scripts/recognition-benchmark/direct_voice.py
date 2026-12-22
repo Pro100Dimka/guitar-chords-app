@@ -1,6 +1,8 @@
 """Monophonic singing on the same playback grid as Direct guitars."""
 
+import os
 import numpy as np
+from phoneme_notes import Singing, transcribe
 from metrical_score import playback_grid, timeline
 from pulse import PPQ
 from scipy.signal import resample_poly
@@ -8,12 +10,14 @@ from vocal_score import HOP, RATE, analyse_voice, boundaries, quantize, refine
 
 
 def analyse(voice):
+    if os.getenv("FREETUNE_PHONEME_AST") == "1":
+        return transcribe(voice)
     return analyse_voice(resample_poly(voice, 160, 441), hybrid=True)
 
 
 def finish_analysis(analysis):
     """Retry unavailable syllable timing once after the guitar GPU work."""
-    if len(analysis) != 6 or analysis[4] is not None:
+    if isinstance(analysis, Singing) or len(analysis) != 6 or analysis[4] is not None:
         return analysis
     path, levels, scores, _, _, audio = analysis
     probabilities = boundaries(audio)
@@ -27,15 +31,22 @@ def finish_analysis(analysis):
 
 
 def align(analysis, ctx, duration, origin):
-    active = np.flatnonzero(analysis[0])
-    if len(active):
-        origin = min(origin, float(active[0]) * HOP / RATE)
+    if isinstance(analysis, Singing):
+        if analysis.notes:
+            origin = min(origin, analysis.notes[0][0])
+    else:
+        active = np.flatnonzero(analysis[0])
+        if len(active):
+            origin = min(origin, float(active[0]) * HOP / RATE)
     axis, bars = timeline(ctx, duration, origin)
     axis, _ = playback_grid(axis, ctx.count)
     for i, bar in enumerate(bars):
         j = i * ctx.count
         bar.update(pickup=False, beats=axis[j : j + ctx.count + 1])
     grid = {"bars": bars, "pulseTicks": PPQ, "meter": [ctx.count, 4]}
-    events = quantize(grid, *analysis, performance=True) if len(active) else []
+    if isinstance(analysis, Singing):
+        events = analysis.events(grid)
+    else:
+        events = quantize(grid, *analysis, performance=True) if len(active) else []
     print(f"Нот вокала — {len(events)}")
     return origin, (grid, events)

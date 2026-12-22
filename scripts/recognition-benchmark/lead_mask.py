@@ -27,6 +27,49 @@ def load_separator():
     return size, predict
 
 
+def independent_parts(roles, sources):
+    """Require concurrent, distinct, sustained pitches in both estimates."""
+    n = len(roles) // 160
+    if not n:
+        return False
+    power = np.mean(roles[:160*n].reshape(n, 160, 2)**2, axis=1)
+    active = power.min(1) > np.percentile(power.sum(1), 75) * .01
+    a, b = [s["frame"][:n, 15:68] for s in sources]
+    both = active[:len(a)] & ((a > .6) & (b < .2)).any(1) & ((b > .6) & (a < .2)).any(1)
+    return np.count_nonzero(both) > max(30, .01 * np.count_nonzero(active))
+
+
+def split_roles(stereo, size, predict, *, on_ready=None):
+    """Sound Razor guitar_split.py overlap/add, batched in memory for CUDA.
+
+    https://github.com/pedromtcosta/sound-razor/blob/master/sound_razor/guitar_split.py
+    """
+    hop = size // 2
+    fade = size // 10
+    padded = np.pad(stereo, ((hop, hop + (-len(stereo)) % hop), (0, 0)), mode="reflect")
+    weights = np.ones(size, dtype="f")
+    weights[:fade] = np.linspace(0, 1, fade)
+    weights[-fade:] = weights[:fade][::-1]
+    total = np.zeros(len(padded), dtype="f")
+    solo = np.zeros_like(padded)
+    starts = range(0, len(padded) - size + 1, hop)
+    for j in range(0, len(starts), 4):
+        offsets = starts[j:j+4]
+        batch = np.stack([padded[i:i+size].T for i in offsets])
+        for i, y in zip(offsets, predict(batch), strict=True):
+            solo[i:i+size] += y.T * weights[:, None]
+            total[i:i+size] += weights
+    core = slice(hop, hop + len(stereo))
+    solo = solo[core] / total[core, None]
+    if not np.isfinite(solo).all():
+        raise ValueError("Invalid separated guitar")
+    pair = np.column_stack(((stereo - solo).mean(1), solo.mean(1)))
+    wave = resample_poly(pair, 160, 441, axis=0)
+    if on_ready is not None:
+        on_ready(wave, len(wave))
+    return wave
+
+
 def separate_roles(stereo, size, predict, *, on_ready=None):
     """Estimate spectral evidence only. Never audition the unblended windows."""
     if not len(stereo) or stereo.ndim != 2 or stereo.shape[1] != 2:

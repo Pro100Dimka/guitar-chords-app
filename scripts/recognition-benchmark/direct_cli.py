@@ -1,5 +1,6 @@
 """Overlap CPU-only work with GPU source separation."""
 
+import os
 import struct
 import subprocess
 import sys
@@ -294,7 +295,8 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
         from tonal_context import context
 
         torch.set_num_threads(2)
-        samples = pool.submit(recordings) if args.audio else None
+        xml_only = os.environ.get("FREETUNE_EDITOR_XML") == "1"
+        samples = pool.submit(recordings) if args.audio and not xml_only else None
         ctx = context(read(args.song, None))
         if ctx is None:
             raise ValueError("Не удалось определить пульс")
@@ -334,11 +336,11 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
 
             nonlocal mask, primary, phrases
             if separator is not None:
-                from lead_mask import separate_roles
+                from lead_mask import split_roles
 
                 lead = LeadProfiles(pool)
                 mask = pool.submit(
-                    separate_roles, raw, *separator.result(), on_ready=lead.ready
+                    split_roles, raw, *separator.result(), on_ready=lead.ready
                 )
             # Both contours can be traced while the note model is working.
             primary = pool.submit(lambda: select(spans(stereo)))
@@ -350,6 +352,31 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
                 )
 
         obs = observe(raw, model, on_shared=start_shared)
+        if mask is not None and args.joint_guitars:
+            import numpy as np
+            from direct_guitar import attack_evidence, infer
+
+            roles = mask.result()
+            device = next(model.parameters()).device.type
+            isolated = []
+            for wave in roles.T:
+                gain = min(.98 / max(abs(wave).max(), 1e-8),
+                           .1 / max(wave.std(), obs["stereo"].std() * .25, 1e-8))
+                pred = infer(model, wave * gain, device)
+                ch = np.column_stack([wave, wave])
+                isolated.append({
+                    "waveform": wave * gain,
+                    "stereo": ch,
+                    "attack_evidence": attack_evidence(ch),
+                    "frame": pred["frame_output"],
+                    "onset": pred["reg_onset_output"],
+                    "offset": pred["reg_offset_output"],
+                })
+            from lead_mask import independent_parts
+
+            if independent_parts(roles, isolated):
+                obs.update(sources=isolated, masked=True, role_wave=roles)
+                print("Раздельный анализ ритм- и соло-гитары")
         if gaps and "sources" not in obs:
             from direct_guitar import gap_notes
 
@@ -372,7 +399,7 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
                 obs["phrase_task"] = phrases
         separator = None  # Release the model after scheduling any shared-bus work.
         obs["check_strings"] = args.check_strings
-        if "sources" in obs:
+        if "sources" in obs and "role_wave" not in obs:
             print("Обнаружены две устойчивые позиции гитар в стерео")
         if args.check_lead:
             proposals, source = candidate.result()
@@ -396,12 +423,12 @@ def main(argv=None, *, splitter=split_guitar, on_score=None):
 
         export_score(obs, ctx, args.dest, args.song.stem, on_arranged=render, on_score=on_score)
         finish = perf_counter()
-        print(args.dest)
+        print(args.dest / (args.song.stem + '.xml') if xml_only else args.dest)
         if rendering is not None:
             rendering.result()
         end = perf_counter()
         print(
-            f"Подготовка, пульс и разделение {split - start:.2f} с, анализ {notes - split:.2f} с, партитура {finish - notes:.2f} с, ожидание MP3 после XML {end - finish:.2f} с, всего {end - start:.2f} с"
+            f"Подготовка, пульс и разделение {split - start:.2f} с, анализ {notes - split:.2f} с, партитура {finish - notes:.2f} с, всего {end - start:.2f} с"
         )
 
 

@@ -996,12 +996,68 @@ def fill_gaps(parts, obs):
     return (sorted([*parts[0], *added]), parts[1]) if added else parts
 
 
+def tabgen_parts(obs):
+    """Run upstream TabGen transcription and DP directly on each guitar."""
+    import soundfile as sf
+    from playable_preview import playable
+    from tabgen.core.fretting.dp import _group_frames, assign_frets, guitar_config
+    from tabgen.core.transcription.basic_pitch import transcribe
+
+    result = []
+    with TemporaryDirectory() as folder:
+        for role, source in enumerate(obs.get("sources", [obs])):
+            path = Path(folder) / f"{role}.wav"
+            sf.write(path, source["waveform"], 16000, subtype="FLOAT")
+            transcription, _ = transcribe(path, "guitar")
+            notes = transcription.note_events.notes
+            if not notes:
+                continue
+            tuning = list(STANDARD)
+            tuning[0] = min([40] + [n.pitch_midi for n in notes if n.pitch_midi >= 35])
+            config = guitar_config(tuning_midi=tuning)
+            fitted = assign_frets(notes, config)
+            positions = {id(a.note): (6-a.string, a.fret) for a in fitted.assignments}
+            groups, path_rows = [], []
+            for frame in _group_frames(notes, config.simultaneity_epsilon_s):
+                t = frame[0].start_s
+                chord, row = [], []
+                for n in sorted(frame, key=lambda n: -n.confidence):
+                    if id(n) not in positions:
+                        continue
+                    placement = (len(chord), *positions[id(n)])
+                    if playable([*row, placement]):
+                        row.append(placement)
+                        chord.append((t, n.end_s, n.pitch_midi, n.velocity))
+                if row:
+                    groups.append(Attack(t, None, None, None, chord))
+                    path_rows.append(row)
+            played, _ = sustain(groups, path_rows)
+            if played:
+                setup = {
+                    "tuning": tuning,
+                    "capo": 0,
+                    "cost": 0.0,
+                    "role": f"Гитара {role + 1}",
+                    "sources": {g.time: role for g in groups},
+                }
+                verify(played, setup)
+                print(f"TabGen {role+1}: {len(notes)} -> {len(played)}")
+                result.append((setup, played))
+    return result
+
+
 def arrange(obs, ctx, *, losses=None):
     from spatial_lead import balance_chords
 
     if "sources" in obs:
         from chord_reattack import complete_brushes, picking_phrases, sustained_decay
 
+        if "role_wave" in obs and "joint_bass" in obs:
+            from lead_phrases import joint_score
+
+            joint = joint_score(obs, ctx)
+            if joint is not None:
+                obs["joint"] = joint
         hands = []
         for index, source in enumerate(obs["sources"]):
             rows = detected_rows(source)[-1]
@@ -1205,14 +1261,25 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
     from score_xml import HEADER
 
     losses = []
-    out = arrange(obs, ctx, losses=losses)
+    if os.environ.get("FREETUNE_TABGEN") == "1":
+        out = tabgen_parts(obs)
+        if "joint_bass" in obs:
+            from lead_phrases import joint_score
+
+            if "mask_task" in obs:
+                obs["role_wave"] = obs["mask_task"].result()
+            joint = joint_score(obs, ctx)
+            if joint is not None:
+                obs["joint"] = joint
+    else:
+        out = arrange(obs, ctx, losses=losses)
     if not out:
         raise ValueError("Не удалось распознать гитару")
     duration = len(obs["waveform"]) / 16000
     origin = min(n[0] for _, notes in out for n in notes)
     if "singing" in obs:
         from direct_band import arrange_band, song_drums
-        from direct_voice import finish_analysis
+        from direct_voice import Singing, finish_analysis
 
         displaced = {(t, p) for t, _, p, _ in obs.get("displaced", ())}
         played_lead = [
@@ -1222,7 +1289,9 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             if (t, p) in displaced
         ]
         singing = finish_analysis(obs["singing"].result())
-        if len(singing) == 6:
+        if isinstance(singing, Singing):
+            obs["vocal_audio"] = singing.audio
+        elif len(singing) == 6:
             obs["vocal_audio"] = singing[5]
         bass_events = obs["bass_task"].result() if "bass_task" in obs else []
         if bass_events and "joint" in obs:
@@ -1248,19 +1317,21 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
             obs["bass"] = arrange_bass(bass_events, obs["band"][0])
     axis, bars = timeline(ctx, duration, origin)
     dest.mkdir(parents=True, exist_ok=False)
-    with (dest / "Fingering.csv").open("w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.writer(file, delimiter=";")
-        writer.writerow(
-            [
-                "Гитара",
-                "Начало, с",
-                "MIDI",
-                "Конец до аппликатуры, с",
-                "Конец после, с",
-                "Результат",
-            ]
-        )
-        writer.writerows(losses)
+    xml_only = os.environ.get("FREETUNE_EDITOR_XML") == "1"
+    if not xml_only:
+        with (dest / "Fingering.csv").open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(
+                [
+                    "Гитара",
+                    "Начало, с",
+                    "MIDI",
+                    "Конец до аппликатуры, с",
+                    "Конец после, с",
+                    "Результат",
+                ]
+            )
+            writer.writerows(losses)
 
     def layer_for(index, source):
         # Compare accents against attacks of this player. Including the
@@ -1323,38 +1394,28 @@ def export_score(obs, ctx, dest, title, *, on_arranged=None, on_score=None):
     )
     if on_score is not None:
         return on_score(ctx, duration, out, analyses, root, band, obs["waveform"], obs.get("bass"))
-    annotate(root, dest, out, layers, analyses=analyses)
-    tracks = [unpack(part)[0] for part in root.findall("part")]
-    if "band" in obs:
+    annotate(root, None if xml_only else dest, out, layers, analyses=analyses)
+    tracks = [unpack(part)[0] for part in root.findall("part")] if not xml_only else []
+    prepare_gp6(root, latin=True)
+    if band is not None:
         from direct_band import append_band, timing_report
 
-        timing_report(dest / "Timing.csv", *band)
-    # Keep the annotated guitars in memory. Only the final two versions
-    # are serialized. The drum channel uses different keys in GP6.
-    listing = root.find("part-list")
-    for gp6, name in ((False, "Score.musicxml"), (True, "GP6.xml")):
-        if gp6:
-            prepare_gp6(root, latin=True)
-        if "band" in obs:
-            part_count = len(listing)
-            append_band(root, *band, gp6=gp6, bass=obs.get("bass"))
-        encoding = "utf-8" if "band" in obs else "us-ascii"
-        (dest / name).write_bytes(HEADER + ET.tostring(root, encoding=encoding))
-        if not gp6 and os.environ.get("FREETUNE_EDITOR_XML") == "1":
-            from score_cleanup import editor_score
+        if not xml_only:
+            timing_report(dest / "Timing.csv", *band)
+        append_band(root, *band, gp6=True, bass=obs.get("bass"))
+    if xml_only:
+        from score_cleanup import editor_score
 
-            try:
-                editable = editor_score(root)
-            except (ImportError, ValueError, KeyError) as error:
-                print(f"FreeTune.xml пропущен, сохранён {name} — {error}")
-            else:
-                (dest / "FreeTune.xml").write_bytes(
-                    HEADER + ET.tostring(editable, encoding="utf-8")
-                )
-        if not gp6 and "band" in obs:
-            added = len(listing) - part_count
-            del listing[-added:]
-            del root[-added:]
+        try:
+            root = editor_score(root)
+        except (ImportError, ValueError, KeyError) as error:
+            print(f"Сохранена исходная нотация — {error}")
+        name = title + ".xml"
+    else:
+        name = "GP6.xml"
+    (dest / name).write_bytes(HEADER + ET.tostring(root, encoding="utf-8"))
+    if xml_only:
+        return
     with (dest / "Technique.csv").open("w", encoding="utf-8-sig", newline="") as file:
         write = csv.writer(file, delimiter=";").writerow
         write(

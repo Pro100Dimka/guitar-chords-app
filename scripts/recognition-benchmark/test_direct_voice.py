@@ -5,12 +5,30 @@ from unittest.mock import patch
 
 import numpy as np
 from direct_band import append_band, finger
-from direct_voice import align, finish_analysis
+from direct_voice import Singing, align, analyse, finish_analysis
 from vocal_score import LOW, melodic_phrases
 
 
 class VocalPart(unittest.TestCase):
     ctx = SimpleNamespace(ticks=np.arange(0, 5, 0.5), count=4, phase=0)
+
+    def test_direct_uses_only_upstream_notes_including_repeated_syllables(self):
+        audio = np.zeros(44100*4, dtype="f")
+        singing = Singing(np.zeros(16000*4), [(0., .5, 60), (.5, .9, 60), (1.5, 2.5, 62)])
+        with (patch.dict("os.environ", FREETUNE_PHONEME_AST="1"),
+              patch("direct_voice.transcribe", return_value=singing) as transcribe,
+              patch("direct_voice.analyse_voice", side_effect=AssertionError),
+              patch("direct_voice.quantize", side_effect=AssertionError)):
+            result = finish_analysis(analyse(audio))
+            transcribe.assert_called_once_with(audio)
+            origin, (_, events) = align(result, self.ctx, 4, 1.)
+        self.assertEqual(origin, 0.)
+        self.assertEqual([(e["start"], e["end"], e["midi"]) for e in events], singing.notes)
+        self.assertLess(events[1]["tick"]+events[1]["ticks"], events[2]["tick"])
+
+    def test_silent_phoneme_output(self):
+        _, (_, events) = align(Singing(np.zeros(64000), []), self.ctx, 4, .5)
+        self.assertEqual(events, [])
 
     def test_retry_only_when_syllable_model_failed(self):
         audio = np.zeros(16000)
