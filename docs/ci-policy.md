@@ -48,7 +48,7 @@ has not accepted the binary. For an accepted binary, finish the existing
 submission in its console. Never resubmit a successful store to recover the other.
 
 Restrict both environments to the main branch. In app-store-signing, keep
-APPSTORE_API_KEY_BASE64, APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID.
+APPSTORE_RELEASE_KEY_BASE64, APPSTORE_RELEASE_KEY_ID and APPSTORE_API_ISSUER_ID.
 App Store Connect needs App Manager permissions for FreeTune to submit for
 review. The app needs existing store metadata, active agreements and accurate
 privacy and rights declarations. The workflow does not edit those declarations.
@@ -68,10 +68,18 @@ assertion.repository_id == '1157769340' &&
 assertion.ref == 'refs/heads/main' &&
 assertion.event_name == 'pull_request' &&
 assertion.workflow_ref == 'Pro100Dimka/guitar-chords-app/.github/workflows/store-release.yml@refs/heads/main' &&
-assertion.sub == 'repo:Pro100Dimka/guitar-chords-app:environment:google-play-signing'
+assertion.repository_owner_id == '91731413' &&
+assertion.sub.endsWith(':environment:google-play-signing')
 ~~~
 
 Use issuer https://token.actions.githubusercontent.com and map google.subject
 to assertion.sub and attribute.repository_id to assertion.repository_id. No
 service account private key is required. Missing Google configuration blocks
 both deployments before the builds start.
+
+The check-store-access label on a merged PR runs read-only checks against both
+stores. It always suppresses publication, even if release is also present.
+The release workflow checks access before building, using the existing Play
+bundle 36 and the Apple listing and review endpoints. These checks cannot
+test approval or write access. The original Developer key is retained under
+the old APPSTORE_API_KEY_* secret names and is not used for submissions.

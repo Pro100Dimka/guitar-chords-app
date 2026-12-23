@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import release
+import check_access
 
 
 class StoreTests(unittest.TestCase):
@@ -20,6 +21,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.args[:2], ("1.0.8", "37"))
         for update in ({"merged": False}, {"labels": []}, {"labels": [{"name": "prerelease"}]},
                        {"base": {"ref": "dev"}}, {"merge_commit_sha": "b"*40},
+                       {"labels": [{"name": "release"}, {"name": "check-store-access"}]},
                        {"head": {"repo": {"full_name": "fork/app"}}}):
             event = copy.deepcopy(self.event)
             event["pull_request"].update(update)
@@ -30,6 +32,19 @@ class StoreTests(unittest.TestCase):
                 release.validate(self.event, dict(self.env, GITHUB_EVENT_NAME=name))
         with self.assertRaises(ValueError):
             release.validate(dict(self.event, action="labeled"), self.env)
+
+    @patch.dict(os.environ, PLAY_TOKEN="test")
+    @patch.object(check_access, "request")
+    @patch.object(check_access, "apple")
+    def test_access_checks_only_read(self, apple, request):
+        apple.side_effect = [[{"id": "app", "attributes": {"bundleId": "com.freetune"}}], [], []]
+        check_access.check_play()
+        check_access.check_apple()
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(len(request.call_args.args), 2)
+        self.assertTrue(request.call_args.args[0].endswith("/com.freetune/generatedApks/36"))
+        self.assertEqual([c.args for c in apple.call_args_list], [
+            ("apps",), ("apps/app/appStoreVersions?limit=1",), ("apps/app/reviewSubmissions?limit=1",)])
 
     @patch.dict(os.environ, PLAY_TOKEN="test")
     @patch.object(release, "request")

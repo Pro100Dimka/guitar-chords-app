@@ -8,25 +8,21 @@ permissions:
   actions: read
 
 jobs:
-  plan:
+  check-play:
     if: >-
       ${{ github.event.pull_request.merged == true && github.ref == 'refs/heads/main' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          contains(github.event.pull_request.labels.*.name, 'release') }}
+          (contains(github.event.pull_request.labels.*.name, 'release') ||
+           contains(github.event.pull_request.labels.*.name, 'check-store-access')) }}
     runs-on: ubuntu-latest
     environment: google-play-signing
     permissions:
       contents: read
       id-token: write
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      build: ${{ steps.release.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - id: release
-        run: python3 scripts/stores/release.py plan
       - name: Require both stores before spending build minutes
         env:
           PROVIDER: ${{ vars.PLAY_WIF_PROVIDER }}
@@ -38,6 +34,7 @@ jobs:
           }
 
       - uses: google-github-actions/auth@v3
+        id: google
         name: Verify Google token exchange before building
         with:
           workload_identity_provider: ${{ vars.PLAY_WIF_PROVIDER }}
@@ -46,6 +43,50 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/androidpublisher
           create_credentials_file: false
           export_environment_variables: false
+
+      - name: Check access to a previously published FreeTune bundle
+        env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: python3 scripts/stores/check_access.py play
+
+  check-apple:
+    if: >-
+      ${{ github.event.pull_request.merged == true && github.ref == 'refs/heads/main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (contains(github.event.pull_request.labels.*.name, 'release') ||
+           contains(github.event.pull_request.labels.*.name, 'check-store-access')) }}
+    runs-on: ubuntu-latest
+    environment: app-store-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyJWT[crypto]==2.10.1'
+      - name: Check FreeTune version and review access
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: python scripts/stores/check_access.py apple
+
+  plan:
+    needs: [check-play, check-apple]
+    if: >-
+      ${{ success() && contains(github.event.pull_request.labels.*.name, 'release') &&
+          !contains(github.event.pull_request.labels.*.name, 'check-store-access') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: release
+        run: python3 scripts/stores/release.py plan
 
   archive:
     needs: plan
@@ -200,8 +241,8 @@ jobs:
           grep -Fx "archive_run=$GITHUB_RUN_ID" "$RUNNER_TEMP/distribution/distribution-manifest.txt"
       - name: Validate and upload to App Store Connect
         env:
-          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
-          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
@@ -227,7 +268,7 @@ jobs:
           done
       - name: Wait for this build and submit it for automatic release after review
         env:
-          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
-          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
         run: python scripts/stores/release.py apple
