@@ -188,9 +188,10 @@ The former Meta Steel Guitar source notices are retained for historical attribut
 Preferences tests cover save failures, reloads and backup preservation of covers,
 performer names, lyrics and selected chord shapes.
 
-Android release builds require `RELEASE_STORE_FILE` (absolute keystore path),
-`RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` in the
-build environment. Keep the keystore and passwords outside the repository.
+Android release builds default to the Git-ignored `.local-signing/freetune-upload.p12`.
+Set `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` in the
+build environment. Set `RELEASE_STORE_FILE` to an absolute path to override the default.
+Never commit signing credentials.
 Release builds use this signing configuration exclusively. Private RC APKs 4
 and 5 were signed with the debug key for device evaluation; they are not store
 artifacts. The store AAB uses the separate upload key. Preserve the release key for subsequent updates.

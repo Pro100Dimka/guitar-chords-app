@@ -34,7 +34,7 @@ if ($TestSigning) {
     $variables.RELEASE_KEY_ALIAS = 'androiddebugkey'
     $variables.RELEASE_KEY_PASSWORD = 'android'
 } elseif (-not $env:RELEASE_STORE_FILE) {
-    throw 'Configure RELEASE_STORE_FILE and signing credentials, or pass -TestSigning for a local test APK'
+    $variables.RELEASE_STORE_FILE = (Resolve-Path -LiteralPath (Join-Path $repo '.local-signing\freetune-upload.p12') -ErrorAction Stop).Path
 }
 $previous = @{}
 $timer = [Diagnostics.Stopwatch]::StartNew()
