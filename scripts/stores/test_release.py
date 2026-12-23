@@ -1,0 +1,79 @@
+import copy
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+import release
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        repo = "Pro100Dimka/guitar-chords-app"
+        self.env = dict(GITHUB_REPOSITORY=repo, GITHUB_EVENT_NAME="pull_request",
+                        GITHUB_SHA="a"*40, GITHUB_REF="refs/heads/main", GITHUB_RUN_NUMBER="1")
+        self.event = {"action": "closed", "pull_request": {
+            "base": {"ref": "main"}, "head": {"repo": {"full_name": repo}},
+            "merge_commit_sha": "a"*40, "merged": True, "labels": [{"name": "release"}]}}
+        self.args = release.validate(self.event, self.env)
+
+    def test_only_labelled_merge(self):
+        self.assertEqual(self.args[:2], ("1.0.8", "37"))
+        for update in ({"merged": False}, {"labels": []}, {"labels": [{"name": "prerelease"}]},
+                       {"base": {"ref": "dev"}}, {"merge_commit_sha": "b"*40},
+                       {"head": {"repo": {"full_name": "fork/app"}}}):
+            event = copy.deepcopy(self.event)
+            event["pull_request"].update(update)
+            with self.assertRaises(ValueError):
+                release.validate(event, self.env)
+        for name in ("push", "workflow_dispatch", "pull_request_target"):
+            with self.assertRaises(ValueError):
+                release.validate(self.event, dict(self.env, GITHUB_EVENT_NAME=name))
+        with self.assertRaises(ValueError):
+            release.validate(dict(self.event, action="labeled"), self.env)
+
+    @patch.dict(os.environ, PLAY_TOKEN="test")
+    @patch.object(release, "request")
+    def test_production(self, api):
+        api.side_effect = [{"id": "test"}, {"versionCode": 37}, {}, {}, {}]
+        release.play(*self.args, Mock())
+        track = api.call_args_list[2].args
+        self.assertTrue(track[0].endswith("/tracks/production"))
+        self.assertEqual(track[3]["releases"][0]["versionCodes"], ["37"])
+        self.assertEqual(len(track[3]["releases"][0]["releaseNotes"]), 3)
+        self.assertIn(":validate", api.call_args_list[3].args[0])
+        self.assertIn(":commit?changesNotSentForReview=false", api.call_args.args[0])
+
+    @patch.dict(os.environ, PLAY_TOKEN="test")
+    @patch.object(release, "request")
+    def test_wrong_bundle_discards_edit(self, api):
+        api.side_effect = [{"id": "edit"}, {"versionCode": 36}, {}]
+        with self.assertRaises(ValueError):
+            release.play(*self.args, Mock())
+        self.assertEqual(api.call_args.args[2], "DELETE")
+
+    @patch.object(release, "apple")
+    def test_review_only_this_version(self, api):
+        api.side_effect = [[{"id": "app"}],
+                           [{"id": "binary", "attributes": {"processingState": "VALID"}}],
+                           [], {"id": "version"}, [{"id": "loc", "attributes": {"locale": "uk"}}],
+                           {}, {"id": "review"}, {}, {}]
+        release.ios(*self.args)
+        calls = api.call_args_list
+        self.assertEqual(calls[1].kwargs["version"], "37")
+        self.assertEqual(calls[1].kwargs["preReleaseVersion.version"], "1.0.8")
+        self.assertEqual(calls[3].args[2]["attributes"]["releaseType"], "AFTER_APPROVAL")
+        self.assertEqual(calls[5].args[2]["attributes"]["whatsNew"], self.args[2]["uk"])
+        self.assertEqual(calls[7].args[2]["relationships"]["appStoreVersion"]["data"]["id"], "version")
+        self.assertEqual(calls[8].args[:2], ("reviewSubmissions/review", "PATCH"))
+        self.assertTrue(calls[8].args[2]["attributes"]["submitted"])
+
+    @patch.object(release, "apple")
+    def test_invalid_apple_build(self, api):
+        api.side_effect = [[{"id": "app"}], [{"attributes": {"processingState": "INVALID"}}]]
+        with self.assertRaises(ValueError):
+            release.ios(*self.args)
+        self.assertEqual(api.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

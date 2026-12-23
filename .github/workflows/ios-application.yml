@@ -17,6 +17,17 @@ on:
       - scripts/stems/**
       - scripts/ios-build-cache.py
       - .github/workflows/ios-application.yml
+  workflow_call:
+    inputs:
+      device_ipa:
+        type: boolean
+        required: true
+      store_version:
+        type: string
+        required: true
+      store_build:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       control_probe:
@@ -99,7 +110,8 @@ jobs:
   ios-application:
     if: >-
       ${{ !inputs.control_probe && !inputs.native_base_run &&
-          ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+          ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'pull_request' && github.event.pull_request.merged && inputs.store_version))) ||
            (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/'))) }}
     # Intel can cross-compile the device target during Apple Silicon capacity shortages.
     runs-on: ${{ inputs.device_ipa && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
@@ -533,12 +545,18 @@ jobs:
       - name: Archive unsigned iPhone Release application
         if: ${{ inputs.device_ipa }}
         env:
+          STORE_VERSION: ${{ inputs.store_version }}
+          STORE_BUILD: ${{ inputs.store_build }}
           FREETUNE_REQUIRE_PARALLEL_METRO: ${{ inputs.cold_archive && !inputs.device_debug && !inputs.prepare_native_base && '1' || '0' }}
           PREPARE_NATIVE_BASE: ${{ inputs.prepare_native_base && 'true' || 'false' }}
         run: |
           set -euo pipefail
           configuration=Release
           extra_settings=(FREETUNE_APP_BUNDLE_ID=com.freetune)
+          if [ -n "$STORE_VERSION" ]; then
+            [[ "$STORE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$STORE_BUILD" =~ ^[0-9]+$ ]]
+            extra_settings+=("MARKETING_VERSION=$STORE_VERSION" "CURRENT_PROJECT_VERSION=$STORE_BUILD")
+          fi
           if [ '${{ inputs.device_debug }}' = 'true' ]; then
             configuration=Debug
             extra_settings=(FREETUNE_APP_BUNDLE_ID=com.freetune.dev SKIP_BUNDLING=1 SKIP_BUNDLING_METRO_IP=1)

@@ -1,5 +1,13 @@
 name: ios-distribution
 on:
+  workflow_call:
+    inputs:
+      store_version:
+        type: string
+        required: true
+      store_build:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       archive_run_id:
@@ -10,10 +18,6 @@ on:
         description: Exact source SHA for an isolated codex-branch Dev archive; forbidden for App Store exports
         type: string
         default: ''
-      upload_to_app_store:
-        description: Validate and upload the signed IPA to App Store Connect
-        type: boolean
-        default: false
       device_preview:
         description: Sign a FreeTune Dev Debug archive for the registered iPhone; never upload
         type: boolean
@@ -26,20 +30,27 @@ concurrency:
   cancel-in-progress: false
 jobs:
   export:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: >-
+      ${{ github.ref == 'refs/heads/main' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.merged &&
+            contains(github.event.pull_request.labels.*.name, 'release') && inputs.store_version)) }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     environment: app-store-signing
     env:
+      STORE_VERSION: ${{ inputs.store_version }}
+      STORE_BUILD: ${{ inputs.store_build }}
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-      ARCHIVE_RUN_ID: ${{ inputs.archive_run_id }}
+      ARCHIVE_RUN_ID: ${{ inputs.archive_run_id || github.run_id }}
     steps:
       - name: Verify source archive run
         id: source
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          DEVICE_PREVIEW: ${{ inputs.device_preview }}
-          UPLOAD_TO_APP_STORE: ${{ inputs.upload_to_app_store }}
+          DEVICE_PREVIEW: ${{ inputs.device_preview || 'false' }}
+          UPLOAD_TO_APP_STORE: 'false'
           EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
         run: |
           set -euo pipefail
@@ -76,20 +87,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: freetune-unsigned-iphone
-          run-id: ${{ inputs.archive_run_id }}
+          run-id: ${{ env.ARCHIVE_RUN_ID }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/source-archive
       - name: Export distribution-signed IPA
         env:
-          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit || github.sha }}
           APPSTORE_CERTIFICATE_BASE64: ${{ secrets.APPSTORE_CERTIFICATE_BASE64 }}
           APPSTORE_CERTIFICATE_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATE_PASSWORD }}
           APPSTORE_APP_PROFILE_BASE64: ${{ secrets.APPSTORE_APP_PROFILE_BASE64 }}
           APPSTORE_EXTENSION_PROFILE_BASE64: ${{ secrets.APPSTORE_EXTENSION_PROFILE_BASE64 }}
           PREVIEW_APP_PROFILE_BASE64: ${{ secrets.PREVIEW_APP_PROFILE_BASE64 }}
           PREVIEW_EXTENSION_PROFILE_BASE64: ${{ secrets.PREVIEW_EXTENSION_PROFILE_BASE64 }}
-          DEVICE_PREVIEW: ${{ inputs.device_preview }}
-          UPLOAD_TO_APP_STORE: ${{ inputs.upload_to_app_store }}
+          DEVICE_PREVIEW: ${{ inputs.device_preview || 'false' }}
+          UPLOAD_TO_APP_STORE: 'false'
         run: |
           set -euo pipefail
           umask 077
@@ -135,6 +146,11 @@ jobs:
           app = root / 'FreeTune.xcarchive/Products/Applications/freetune.app'
           app_info = plistlib.loads((app / 'Info.plist').read_bytes())
           assert app_info['CFBundleIdentifier'] == bundle_id
+          if os.environ['STORE_VERSION']:
+              for target in (app, app / 'PlugIns/RecognitionControl.appex'):
+                  info = plistlib.loads((target / 'Info.plist').read_bytes())
+                  assert info['CFBundleVersion'] == os.environ['STORE_BUILD']
+                  assert info['CFBundleShortVersionString'] == os.environ['STORE_VERSION']
           assert bool(app_info.get('FreeTuneMetroHost')) == preview
           # Earlier archives packaged NumPy link inputs. Only modify the
           # runner's extracted copy before Xcode signs the distribution.
@@ -219,31 +235,3 @@ jobs:
           name: freetune-app-store
           path: ${{ runner.temp }}/distribution
           retention-days: 7
-      - name: Validate and upload to App Store Connect
-        if: ${{ inputs.upload_to_app_store && !inputs.device_preview }}
-        env:
-          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
-          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
-          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          umask 077
-          for secret in APPSTORE_API_KEY_BASE64 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID; do
-            test -n "${!secret}" || { echo "Missing upload secret: $secret" >&2; exit 1; }
-          done
-          [[ "$APPSTORE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]
-          upload="$RUNNER_TEMP/freetune-upload"
-          mkdir -p "$upload/private_keys"
-          trap 'rm -rf "$upload"' EXIT
-          printf '%s' "$APPSTORE_API_KEY_BASE64" | base64 --decode > "$upload/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8"
-          cd "$upload"
-          # Some altool versions report a 409 on stderr but exit with zero.
-          for action in --validate-app --upload-app; do
-            xcrun altool "$action" -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
-              -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID" \
-              2>&1 | tee "$upload/result.log"
-            test -s "$upload/result.log"
-            if grep -Ei 'ERROR:|Validation failed|UPLOAD FAILED|product-errors' "$upload/result.log"; then
-              exit 1
-            fi
-          done
