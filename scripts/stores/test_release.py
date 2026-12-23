@@ -10,28 +10,39 @@ import check_access
 class StoreTests(unittest.TestCase):
     def setUp(self):
         repo = "Pro100Dimka/guitar-chords-app"
-        self.env = dict(GITHUB_REPOSITORY=repo, GITHUB_EVENT_NAME="pull_request",
+        self.env = dict(GITHUB_REPOSITORY=repo, GITHUB_EVENT_NAME="push",
                         GITHUB_SHA="a"*40, GITHUB_REF="refs/heads/main", GITHUB_RUN_NUMBER="1")
-        self.event = {"action": "closed", "pull_request": {
-            "base": {"ref": "main"}, "head": {"repo": {"full_name": repo}},
-            "merge_commit_sha": "a"*40, "merged": True, "labels": [{"name": "release"}]}}
+        self.event = {"after": "a"*40, "ref": "refs/heads/main", "forced": False}
         self.args = release.validate(self.event, self.env)
 
     def test_only_labelled_merge(self):
         self.assertEqual(self.args[:2], ("1.0.8", "37"))
-        for update in ({"merged": False}, {"labels": []}, {"labels": [{"name": "prerelease"}]},
-                       {"base": {"ref": "dev"}}, {"merge_commit_sha": "b"*40},
-                       {"labels": [{"name": "release"}, {"name": "check-store-access"}]},
-                       {"head": {"repo": {"full_name": "fork/app"}}}):
-            event = copy.deepcopy(self.event)
-            event["pull_request"].update(update)
-            with self.assertRaises(ValueError):
-                release.validate(event, self.env)
-        for name in ("push", "workflow_dispatch", "pull_request_target"):
+        sha = self.event["after"]
+        pull = {"number": 1, "merged_at": "today", "base": {"ref": "main"},
+                "head": {"repo": {"full_name": release.REPO}}, "merge_commit_sha": sha}
+        label = {"event": "labeled", "label": {"name": "release"}}
+        check = {"event": "labeled", "label": {"name": "check-store-access"}}
+        merged = {"event": "merged", "commit_id": sha}
+
+        def mode(events, pulls=None):
+            return release.select_mode(sha, release.REPO, [pull] if pulls is None else pulls,
+                                       lambda _: events)
+        self.assertEqual(mode([label, merged]), "release")
+        self.assertEqual(mode([label, check, merged]), "check")
+        self.assertEqual(mode([merged, label]), "skip")
+        self.assertEqual(mode([label, dict(label, event="unlabeled"), merged]), "skip")
+        self.assertEqual(mode([merged]), "skip")
+        self.assertEqual(mode([], []), "skip")
+        for update in ({"merged_at": None}, {"base": {"ref": "dev"}},
+                       {"merge_commit_sha": "b"*40}, {"head": {"repo": {"full_name": "fork/app"}}}):
+            self.assertEqual(mode([label, merged], [dict(pull, **update)]), "skip")
+        with self.assertRaises(ValueError):
+            mode([label])
+        for name in ("pull_request", "workflow_dispatch", "pull_request_target"):
             with self.assertRaises(ValueError):
                 release.validate(self.event, dict(self.env, GITHUB_EVENT_NAME=name))
         with self.assertRaises(ValueError):
-            release.validate(dict(self.event, action="labeled"), self.env)
+            release.validate(dict(self.event, forced=True), self.env)
 
     @patch.dict(os.environ, PLAY_TOKEN="test")
     @patch.object(check_access, "request")

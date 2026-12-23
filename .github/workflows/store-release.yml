@@ -1,19 +1,33 @@
 name: FreeTune store release
 on:
-  pull_request:
+  push:
     branches: [main]
-    types: [closed]
 permissions:
   contents: read
   actions: read
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      mode: ${{ steps.merge.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: merge
+        name: Check the exact merge and label history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/stores/release.py select
+
   check-play:
-    if: >-
-      ${{ github.event.pull_request.merged == true && github.ref == 'refs/heads/main' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          (contains(github.event.pull_request.labels.*.name, 'release') ||
-           contains(github.event.pull_request.labels.*.name, 'check-store-access')) }}
+    needs: select
+    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release'
     runs-on: ubuntu-latest
     environment: google-play-signing
     permissions:
@@ -50,11 +64,8 @@ jobs:
         run: python3 scripts/stores/check_access.py play
 
   check-apple:
-    if: >-
-      ${{ github.event.pull_request.merged == true && github.ref == 'refs/heads/main' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          (contains(github.event.pull_request.labels.*.name, 'release') ||
-           contains(github.event.pull_request.labels.*.name, 'check-store-access')) }}
+    needs: select
+    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release'
     runs-on: ubuntu-latest
     environment: app-store-signing
     steps:
@@ -73,19 +84,20 @@ jobs:
         run: python scripts/stores/check_access.py apple
 
   plan:
-    needs: [check-play, check-apple]
-    if: >-
-      ${{ success() && contains(github.event.pull_request.labels.*.name, 'release') &&
-          !contains(github.event.pull_request.labels.*.name, 'check-store-access') }}
+    needs: [select, check-play, check-apple]
+    if: success() && needs.select.outputs.mode == 'release'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.release.outputs.version }}
       build: ${{ steps.release.outputs.build }}
+      commit: ${{ steps.release.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - id: release
+        env:
+          RELEASE_MODE: ${{ needs.select.outputs.mode }}
         run: python3 scripts/stores/release.py plan
 
   archive:
@@ -212,6 +224,7 @@ jobs:
           export_environment_variables: false
       - name: Submit production release to Google Play
         env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
         run: python3 scripts/stores/release.py play "$RUNNER_TEMP/play/app-release.aab"
 
@@ -268,6 +281,7 @@ jobs:
           done
       - name: Wait for this build and submit it for automatic release after review
         env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
           APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}

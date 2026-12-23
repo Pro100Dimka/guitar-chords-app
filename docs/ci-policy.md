@@ -36,7 +36,7 @@ are uploaded as artifacts.
 
 Only a merged, same-repository pull request into `main` with the exact label
 `release` at merge time starts store deployment. Do not add the label to setup,
-maintenance or test PRs. Push, manual export, tagging and closing an unmerged
+maintenance or test PRs. Direct pushes, manual export, tagging and closing an unmerged
 PR cannot submit an app. Review scripts/stores/notes.json in the release PR
 for Russian, Ukrainian and English release notes. Both platforms use the same
 merged SHA, version 1.0.(7 + workflow run number) and build 36 + run number.
@@ -66,7 +66,7 @@ principal for this repository ID. Restrict the OIDC provider to all of:
 ~~~text
 assertion.repository_id == '1157769340' &&
 assertion.ref == 'refs/heads/main' &&
-assertion.event_name == 'pull_request' &&
+assertion.event_name == 'push' &&
 assertion.workflow_ref == 'Pro100Dimka/guitar-chords-app/.github/workflows/store-release.yml@refs/heads/main' &&
 assertion.repository_owner_id == '91731413' &&
 assertion.sub.endsWith(':environment:google-play-signing')
@@ -77,7 +77,7 @@ to assertion.sub and attribute.repository_id to assertion.repository_id. No
 service account private key is required. Missing Google configuration blocks
 both deployments before the builds start.
 
-The check-store-access label on a merged PR runs read-only checks against both
+The main push must match the exact merged PR SHA. Labels are reconstructed\nfrom issue events up to the merge, so later edits cannot enable publication.\nThe check-store-access label on a merged PR runs read-only checks against both
 stores. It always suppresses publication, even if release is also present.
 The release workflow checks access before building, using the existing Play
 bundle 36 and the Apple listing and review endpoints. These checks cannot
