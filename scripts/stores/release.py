@@ -3,7 +3,6 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import time
 from urllib.parse import urlencode
@@ -17,17 +16,50 @@ APPLE = "https://api.appstoreconnect.apple.com/v1"
 NOTES = Path(__file__).with_name("notes.json")
 
 
+REPO = "Pro100Dimka/guitar-chords-app"
+
+
+def select_mode(sha, repo, pulls, events):
+    candidates = [p for p in pulls if p.get("merged_at") and p["base"]["ref"] == "main"
+                  and p["merge_commit_sha"] == sha
+                  and (p["head"]["repo"] or {}).get("full_name") == repo]
+    if len(candidates) != 1:
+        return "skip"
+    labels = set()
+    for item in events(candidates[0]["number"]):
+        kind = item["event"]
+        if kind == "merged" and item["commit_id"] == sha:
+            if "check-store-access" in labels:
+                return "check"
+            return "release" if "release" in labels else "skip"
+        if kind in ("labeled", "unlabeled"):
+            name = item["label"]["name"]
+            if kind == "labeled":
+                labels.add(name)
+            else:
+                labels.discard(name)
+    raise ValueError("Cannot verify labels at merge time")
+
+
+def github_mode(sha):
+    def pages(path):
+        for page in range(1, 51):
+            data = request(f"https://api.github.com/repos/{REPO}/{path}?per_page=100&page={page}",
+                           os.environ["GH_TOKEN"])
+            yield from data
+            if len(data) < 100:
+                return
+        raise ValueError("Too many GitHub events to verify")
+
+    return select_mode(sha, REPO, pages(f"commits/{sha}/pulls"),
+                       lambda number: pages(f"issues/{number}/events"))
+
+
 def validate(event, env):
-    pr = event["pull_request"]
-    repo = "Pro100Dimka/guitar-chords-app"
-    if not (env["GITHUB_REPOSITORY"] == repo and env["GITHUB_EVENT_NAME"] == "pull_request"
-            and event["action"] == "closed" and pr["merged"] is True
-            and pr["base"]["ref"] == "main" and env["GITHUB_REF"] == "refs/heads/main"
-            and pr["head"]["repo"]["full_name"] == repo
-            and pr["merge_commit_sha"] == env["GITHUB_SHA"]
-            and not any(label["name"].lower() == "check-store-access" for label in pr["labels"])
-            and any(label["name"] == "release" for label in pr["labels"])):
-        raise ValueError("Not a release merge")
+    if not (env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_EVENT_NAME"] == "push"
+            and env["GITHUB_REF"] == event["ref"] == "refs/heads/main"
+            and env["GITHUB_SHA"] == event["after"] and not event["forced"]):
+        raise ValueError("Not a protected main push")
     notes = json.loads(NOTES.read_text(encoding="utf-8"))
     if set(notes) != {"ru", "uk", "en"} or not all(
             isinstance(s, str) and 0 < len(s.strip()) <= 500 for s in notes.values()):
@@ -151,9 +183,18 @@ def ios(version, build, notes):
 if __name__ == "__main__":
     version, build, notes = validate(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()), os.environ)
     command = sys.argv[1]
-    if command == "plan":
+    sha = os.environ["GITHUB_SHA"]
+    if command == "select":
+        mode = github_mode(sha)
+        print(f"Confirmed merge mode: {mode}")
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            print(f"version={version}\nbuild={build}", file=out)
+            print(f"mode={mode}", file=out)
+        sys.exit(0)
+    if command == "plan" and os.environ.get("RELEASE_MODE") == "release":
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print(f"commit={sha}\nversion={version}\nbuild={build}", file=out)
+    elif os.environ.get("RELEASE_COMMIT") != sha:
+        raise ValueError("Release plan does not match commit")
     elif command == "play":
         play(version, build, notes, Path(sys.argv[2]))
     elif command == "apple":

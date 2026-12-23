@@ -110,8 +110,7 @@ jobs:
   ios-application:
     if: >-
       ${{ !inputs.control_probe && !inputs.native_base_run &&
-          ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
-            (github.event_name == 'pull_request' && github.event.pull_request.merged && inputs.store_version))) ||
+          ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
            (github.event_name == 'workflow_dispatch' && inputs.device_ipa && startsWith(github.ref, 'refs/heads/codex/'))) }}
     # Intel can cross-compile the device target during Apple Silicon capacity shortages.
     runs-on: ${{ inputs.device_ipa && inputs.dev_intel && 'macos-15-intel' || 'macos-15' }}
