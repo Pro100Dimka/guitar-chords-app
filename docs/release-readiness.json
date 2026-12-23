@@ -673,8 +673,8 @@
       "declaration": "No developer collection observed."
     },
     {
-      "data": "YouTube/GitHub player traffic",
-      "flow": "The user explicitly opens videos before the controlled embedded player loads. GitHub/YouTube can then receive network/device information and process cookies, including before playback starts.",
+      "data": "External lesson links",
+      "flow": "The user can open lesson links in an external app or browser. The destination handles its own network traffic.",
       "declaration": "Unresolved: confirm current provider practices and platform definitions before completing privacy labels. Do not blanket-declare no data collected."
     },
     {
