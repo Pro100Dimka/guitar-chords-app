@@ -62,13 +62,13 @@ android {
         ndk { abiFilters.addAll(providers.gradleProperty("reactNativeArchitectures").get().split(",").toList()) }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 36
-        versionName "1.0.7"
+        versionCode providers.gradleProperty("storeBuild").getOrElse("36").toInteger()
+        versionName providers.gradleProperty("storeVersion").getOrElse("1.0.7")
     }
     signingConfigs {
         release {
             def keystorePath = System.getenv("RELEASE_STORE_FILE")
-            storeFile keystorePath ? file(keystorePath) : null
+            storeFile keystorePath ? file(keystorePath) : rootProject.file("../.local-signing/freetune-upload.p12")
             storePassword System.getenv("RELEASE_STORE_PASSWORD")
             keyAlias System.getenv("RELEASE_KEY_ALIAS")
             keyPassword System.getenv("RELEASE_KEY_PASSWORD")

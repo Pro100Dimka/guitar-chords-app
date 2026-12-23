@@ -1,0 +1,233 @@
+name: FreeTune store release
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: >-
+      ${{ github.event.pull_request.merged == true && github.ref == 'refs/heads/main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(github.event.pull_request.labels.*.name, 'release') }}
+    runs-on: ubuntu-latest
+    environment: google-play-signing
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: release
+        run: python3 scripts/stores/release.py plan
+      - name: Require both stores before spending build minutes
+        env:
+          PROVIDER: ${{ vars.PLAY_WIF_PROVIDER }}
+          ACCOUNT: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+        run: |
+          test -n "$PROVIDER" && test -n "$ACCOUNT" || {
+            echo "::error::Google Play workload identity is not configured. Neither store will be published."
+            exit 1
+          }
+
+      - uses: google-github-actions/auth@v3
+        name: Verify Google token exchange before building
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WIF_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+
+  archive:
+    needs: plan
+    uses: ./.github/workflows/ios-application.yml
+    with:
+      device_ipa: true
+      store_version: ${{ needs.plan.outputs.version }}
+      store_build: ${{ needs.plan.outputs.build }}
+
+  sign-iphone:
+    needs: [plan, archive]
+    uses: ./.github/workflows/ios-distribution.yml
+    with:
+      store_version: ${{ needs.plan.outputs.version }}
+      store_build: ${{ needs.plan.outputs.build }}
+
+  android:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: google-play-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Android NDK setup
+        id: android-ndk
+        run: |
+          ndk_version=$(awk -F '"' '/^[[:space:]]*ndkVersion[[:space:]]*=/ { print $2 }' android/build.gradle)
+          [[ "$ndk_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$ndk_version" >> "$GITHUB_OUTPUT"
+          # cargo-ndk and Gradle must use the same SDK, including on images that
+          # preconfigure ANDROID_NDK_ROOT to a newer installed release.
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          rustup show
+          if [ ! -f "$ANDROID_HOME/ndk/$ndk_version/source.properties" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk_version"
+          fi
+      - name: Install pinned official cargo-ndk binary
+        run: |
+          archive="$RUNNER_TEMP/cargo-ndk-v4.1.2.tgz"
+          curl --fail --location --retry 3 'https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz' --output "$archive"
+          echo "9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-ndk"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/cargo-ndk" --strip-components=1
+          echo "$RUNNER_TEMP/cargo-ndk" >> "$GITHUB_PATH"
+          PATH="$RUNNER_TEMP/cargo-ndk:$PATH" cargo ndk --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.2.6 onnx==1.19.1
+      - run: npm ci
+      - name: Build and verify production bundle
+        working-directory: android
+        env:
+          STORE_VERSION: ${{ needs.plan.outputs.version }}
+          STORE_BUILD: ${{ needs.plan.outputs.build }}
+          STORE_DATA: ${{ secrets.ANDROID_UPLOAD_P12_BASE64 }}
+          RELEASE_STORE_FILE: ${{ runner.temp }}/freetune-upload.p12
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_PASSWORD }}
+          RELEASE_KEY_ALIAS: freetune-upload
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RELEASE_STORE_FILE"' EXIT
+          printf '%s' "$STORE_DATA" | base64 --decode > "$RELEASE_STORE_FILE"
+          unset STORE_DATA
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:bundleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -PfreeTuneStemPython="$(command -v python)" \
+            -PstoreBuild="$STORE_BUILD" -PstoreVersion="$STORE_VERSION"
+          aab=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$aab"
+          digest=$(keytool -printcert -jarfile "$aab" -rfc | openssl x509 -outform DER | sha256sum)
+          test "${digest%% *}" = 0d6d0e8e0cba8606b059f6e144e36aceb8321e8007cff00819e07f583adecb72
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freetune-play
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 7
+
+  play:
+    needs: [plan, android, sign-iphone]
+    if: needs.android.result == 'success' && needs.sign-iphone.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: google-play-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: freetune-play
+          path: ${{ runner.temp }}/play
+      - uses: google-github-actions/auth@v3
+        id: google
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WIF_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Submit production release to Google Play
+        env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: python3 scripts/stores/release.py play "$RUNNER_TEMP/play/app-release.aab"
+
+  apple:
+    needs: [plan, android, sign-iphone]
+    if: needs.android.result == 'success' && needs.sign-iphone.result == 'success'
+    runs-on: macos-15
+    timeout-minutes: 65
+    environment: app-store-signing
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: freetune-app-store
+          path: ${{ runner.temp }}/distribution
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyJWT[crypto]==2.10.1'
+      - name: Verify the signed artifact belongs to this merge
+        run: |
+          grep -Fx "source=$GITHUB_SHA" "$RUNNER_TEMP/distribution/distribution-manifest.txt"
+          grep -Fx "archive_run=$GITHUB_RUN_ID" "$RUNNER_TEMP/distribution/distribution-manifest.txt"
+      - name: Validate and upload to App Store Connect
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for secret in APPSTORE_API_KEY_BASE64 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID; do
+            test -n "${!secret}" || { echo "Missing upload secret: $secret" >&2; exit 1; }
+          done
+          [[ "$APPSTORE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]
+          upload="$RUNNER_TEMP/freetune-upload"
+          mkdir -p "$upload/private_keys"
+          trap 'rm -rf "$upload"' EXIT
+          printf '%s' "$APPSTORE_API_KEY_BASE64" | base64 --decode > "$upload/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8"
+          cd "$upload"
+          # Some altool versions report a 409 on stderr but exit with zero.
+          for action in --validate-app --upload-app; do
+            xcrun altool "$action" -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
+              -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID" \
+              2>&1 | tee "$upload/result.log"
+            test -s "$upload/result.log"
+            if grep -Ei 'ERROR:|Validation failed|UPLOAD FAILED|product-errors' "$upload/result.log"; then
+              exit 1
+            fi
+          done
+      - name: Wait for this build and submit it for automatic release after review
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_API_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: python scripts/stores/release.py apple

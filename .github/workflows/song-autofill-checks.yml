@@ -11,6 +11,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Check store release safeguards without signing or network calls
+        run: |
+          python3 scripts/stores/test_release.py
+          python3 scripts/test-ios-dev-source.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -7,16 +7,15 @@ For a signed local test APK matching the existing test certificate:
 ```
 
 ARM64 is the default. Use `-Abi armeabi-v7a` for a 32-bit phone, or `-Abi both`
-when both installers are required. Without `-TestSigning`, configure the existing
-`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
+when both installers are required. Without `-TestSigning`, configure the
+`RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
 `RELEASE_KEY_PASSWORD` environment variables. Never commit signing credentials.
 
-For the recovered Google Play upload key, run this from the repository root
-in the PowerShell session used for signing. Gradle resolves relative paths
-from `android/app`, so pass an absolute path.
+Gradle and the PowerShell script default to `.local-signing/freetune-upload.p12`
+in the repository root. Only set `RELEASE_STORE_FILE` to override that path
+with an absolute path. For the recovered Google Play upload key, use this alias.
 
 ```powershell
-$env:RELEASE_STORE_FILE = (Resolve-Path -LiteralPath '.local-signing/freetune-upload.p12' -ErrorAction Stop).Path
 $env:RELEASE_KEY_ALIAS = 'freetune-upload'
 ```
 
