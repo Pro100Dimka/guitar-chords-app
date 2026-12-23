@@ -25,6 +25,7 @@ def validate(event, env):
             and pr["base"]["ref"] == "main" and env["GITHUB_REF"] == "refs/heads/main"
             and pr["head"]["repo"]["full_name"] == repo
             and pr["merge_commit_sha"] == env["GITHUB_SHA"]
+            and not any(label["name"].lower() == "check-store-access" for label in pr["labels"])
             and any(label["name"] == "release" for label in pr["labels"])):
         raise ValueError("Not a release merge")
     notes = json.loads(NOTES.read_text(encoding="utf-8"))
@@ -72,7 +73,7 @@ def play(version, build, notes, aab):
     request(GOOGLE + base + ":commit?changesNotSentForReview=false", token, "POST")
 
 
-def apple(path, method="GET", data=None, **filters):
+def apple(path, method="GET", data=None, *, first_page=False, **filters):
     import jwt
     now = int(time.time())
     token = jwt.encode({"iss": os.environ["APPSTORE_API_ISSUER_ID"], "iat": now,
@@ -82,7 +83,7 @@ def apple(path, method="GET", data=None, **filters):
     if filters:
         path += "?" + urlencode({f"filter[{k}]": v for k, v in filters.items()})
     response = request(APPLE + "/" + path, token, method, {"data": data} if data else None)
-    if response.get("links", {}).get("next"):
+    if not first_page and response.get("links", {}).get("next"):
         raise ValueError("Ambiguous Apple response, review in App Store Connect")
     return response.get("data")
 
