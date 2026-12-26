@@ -67,8 +67,7 @@ nav,
 strong,
 footer,
 .actions,
-#lights,
-#strings {
+#lights {
   display: flex;
   align-items: center;
   gap: 16px;
@@ -318,33 +317,11 @@ output {
   font-size: 14px;
   margin: 16px auto;
 }
-#meter {
-  margin: auto;
-  width: 90%;
-  height: 30px;
-  position: relative;
-  background:
-    linear-gradient(90deg, transparent 47%, #67fbb566 47% 53%, transparent 53%),
-    repeating-linear-gradient(90deg, #ffffff50 0 1px, transparent 1px 5%);
-}
-#meter b {
-  position: absolute;
-  left: 50%;
-  width: 3px;
-  height: 100%;
-  background: var(--gold);
-  transition: left 0.1s;
-}
-#strings,
 .actions,
 #lights {
   justify-content: center;
   gap: 8px;
   margin: 22px auto;
-}
-#strings button {
-  flex: 1;
-  padding: 10px 0;
 }
 #lights i {
   width: 20px;

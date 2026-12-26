@@ -1,4 +1,3 @@
-import { pitch } from "./pitch.js";
 const $ = (s) => document.querySelector(s);
 const page = document.body.dataset.page;
 const notes = ["E2", "A2", "D3", "G3", "B3", "E4"];
@@ -202,83 +201,9 @@ if (page === "chords") {
   }
   $("#choices button").click();
 }
-let release = () => {};
-if (page === "tuner") {
-  const labels = JSON.parse($("[data-mic]").dataset.mic);
-  const mic = $("#mic"),
-    status = $("[role=status]"),
-    needle = $("#meter b");
-  const buttons = notes.map((name, i) =>
-    button("#strings", name, () => sound(hz[i], audio().currentTime, 2.4)),
-  );
-  let stream,
-    source,
-    version = 0;
-  function reset() {
-    $("output").textContent = "♪";
-    status.textContent = labels[2];
-    needle.style.left = "50%";
-    buttons.forEach((b) => b.classList.remove("active"));
-  }
-  release = () => {
-    version++;
-    stop();
-    stream?.getTracks().forEach((t) => t.stop());
-    source?.disconnect();
-    stream = null;
-    mic.textContent = labels[0];
-    reset();
-  };
-  mic.onclick = async () => {
-    if (stream || mic.textContent === labels[1]) return release();
-    const id = ++version;
-    mic.textContent = labels[1];
-    try {
-      audio();
-      const data = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-      if (id !== version) {
-        data.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      stream = data;
-      stream.getAudioTracks()[0].onended = release;
-      source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = ctx.sampleRate > 96000 ? 8192 : 4096;
-      source.connect(analyser);
-      const buffer = new Float32Array(analyser.fftSize);
-      timer = setInterval(() => {
-        analyser.getFloatTimeDomainData(buffer);
-        const freq = pitch(buffer, ctx.sampleRate);
-        if (!freq) return reset();
-        const offsets = hz.map((f) => 1200 * Math.log2(freq / f));
-        const cents = offsets.reduce((a, b) =>
-          Math.abs(a) < Math.abs(b) ? a : b,
-        );
-        const key = offsets.indexOf(cents);
-        buttons.forEach((b, k) => b.classList.toggle("active", k === key));
-        $("output").textContent = notes[key] + " · " + freq.toFixed(1) + " Hz";
-        status.textContent =
-          labels[Math.abs(cents) <= 5 ? 5 : cents > 0 ? 4 : 3];
-        needle.style.left = Math.max(0, Math.min(100, 50 + cents)) + "%";
-      }, 100);
-    } catch {
-      if (id === version) {
-        release();
-        status.textContent = labels[6];
-      }
-    }
-  };
-}
 function closeAudio() {
   stop();
-  release();
+
   ctx?.suspend();
 }
 addEventListener("pagehide", closeAudio);
