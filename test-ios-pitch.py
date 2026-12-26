@@ -31,6 +31,18 @@ let detector = Detector()
 var cases = 0
 var worst = 0.0
 for rate in [44100, 48000] {
+    for frequency in [55.0, 65.4064, 2400.0] {
+        detector.resetPitch()
+        var seed: UInt32 = 673
+        let samples: [Float] = (0..<2048).map { i in
+            seed = 1664525 &* seed &+ 1013904223
+            let noise = (Double(seed >> 8) / 8388608 - 1) * 0.25
+            let phase = 2 * Double.pi * frequency * Double(i) / Double(rate)
+            return Float((sin(phase) + noise) * 10000 / 32768)
+        }
+        let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+        precondition(pitch > 0 && abs(1200 * log2(pitch / frequency)) <= 100, "Noisy tone: \(frequency) -> \(pitch)")
+    }
     for reference in [73.4162, 82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276, 440.0, 987.7666] {
         for detune in [-50, -10, 0, 10, 50] {
             let frequency = reference * pow(2, Double(detune) / 1200)
@@ -190,13 +202,13 @@ let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 let recordings = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     .filter { $0.pathExtension == "wav" && $0.lastPathComponent != "nylon_all.wav" }
 precondition(recordings.count == 10)
-for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+func checkRecording(_ url: URL, framesPerSecond: Int) throws {
     let file = try AVAudioFile(forReading: url)
     let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buffer)
     let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     let rate = Int(buffer.format.sampleRate)
-    let size = rate / 15
+    let size = rate / framesPerSecond
     let frames = stride(from: 0, through: samples.count - size, by: size).map { Array(samples[$0..<($0 + size)]) }
     let energy = frames.map { sqrt($0.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(size)) }
     let floor = max(0.01, (energy.max() ?? 0) * 0.1)
@@ -224,7 +236,11 @@ for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }
         }
     }
     precondition(locked && accepted >= 10 && Double(accepted) >= Double(detectedFrames) * 0.8, "Insufficient coverage in \(name)")
-    print("Recording \(name): no post-acquisition register jumps; accepted \(accepted)/\(eligible) eligible frames")
+    print("Recording \(name) at \(framesPerSecond) fps: no post-acquisition register jumps; accepted \(accepted)/\(eligible) eligible frames")
+}
+for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+    try checkRecording(url, framesPerSecond: 15)
+    try checkRecording(url, framesPerSecond: 10)
 }
 print("\(transitions) transitions and 12 decay/drift sequences passed.")
 print("Actual Swift pitch methods: \(cases) signals passed, worst=\(worst) cents; silence, noise, quiet tone, transitions and settling passed.")

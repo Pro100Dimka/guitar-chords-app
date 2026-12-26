@@ -37,6 +37,7 @@ jest.mock("react-native-iap", () => ({
     ServiceDisconnected: "service-disconnected",
     ConnectionClosed: "connection-closed",
     InitConnection: "init-connection",
+    IapNotAvailable: "iap-not-available",
     Pending: "pending",
     DeferredPayment: "deferred-payment"
   }
@@ -858,7 +859,36 @@ test("iOS explicit retry permits a new Ask to Buy request without claiming appro
   expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
 });
 
+test("an iOS store restriction during refresh does not release Ask to Buy on reconnect", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  const emit = observeAppState();
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  mockFetchProducts.mockImplementationOnce(async () => {
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.IapNotAvailable, message: "Payments unavailable"
+    });
+    throw new Error("Payments unavailable");
+  });
+  const foreground = () => act(async () => {
+    emit("background");
+    emit("active");
+  });
+  await foreground();
+  expect(payButton()).toBeUndefined();
+  await foreground();
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
 test.each([
+  ["ios", ErrorCode.IapNotAvailable],
   ["ios", ErrorCode.NetworkError],
   ["ios", ErrorCode.InitConnection],
   ["android", ErrorCode.ConnectionClosed],
@@ -916,6 +946,29 @@ test("cached prices stay disabled until the store confirms outstanding transacti
       .find((node) => node.props.label === "Retry")!
       .props.onPress()
   );
+  expect(payButton().props.disabled).toBe(false);
+});
+
+test("an iOS retry cannot treat an unavailable store as an empty transaction list", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  jest.mocked(getPendingTransactionsIOS).mockImplementationOnce(async () => {
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.IapNotAvailable, message: "Payments unavailable"
+    });
+    return [];
+  });
+  const retry = () => screen.root.findAllByType(Action)
+    .find(node => node.props.label === "Retry")!.props.onPress();
+  await act(async () => retry());
+  expect(payButton().props.disabled).toBe(true);
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  await act(async () => retry());
   expect(payButton().props.disabled).toBe(false);
 });
 

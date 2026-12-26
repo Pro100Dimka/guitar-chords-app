@@ -190,7 +190,7 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
             return if (energy > 0) dot / energy else 0.0
         }
         // Adjacent periods share the left input and accumulate in the same sample order.
-        var lag = minLag - 1
+        var lag = 0
         while (lag <= maxLag) {
             val end = norm.size - lag - 1
             var first = 0.0
@@ -215,7 +215,9 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
         // Relax peak selection for noisy/inharmonic strings without accepting clean overtones.
         val tolerance = maxOf(0.9, 1 - 4 * (1 - bestCorr))
         val peakThreshold = minOf(0.99, tolerance)
-        val peaks = (minLag..maxLag).filter {
+        // Noise can create local maxima on the initial zero-lag lobe, before any period.
+        val firstZero = (1..maxLag).firstOrNull { correlations[it] <= 0.0 } ?: return 0f
+        val peaks = (maxOf(minLag, firstZero + 1)..maxLag).filter {
             correlations[it] >= correlations[it - 1] &&
                 correlations[it] > correlations[it + 1]
         }
@@ -225,7 +227,10 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
             val shift = if (curvature != 0.0) (0.5 * delta / curvature).coerceIn(-0.5, 0.5) else 0.0
             return correlations[lag] - 0.25 * delta * shift
         }
-        val bestLag = peaks.firstOrNull { correlations[it] >= bestCorr * peakThreshold } ?: return 0f
+        val firstLag = peaks.firstOrNull { correlations[it] >= bestCorr * peakThreshold } ?: return 0f
+        // Keep the strongest peak in this positive lobe, not a ripple on its rising edge.
+        val endLag = (firstLag..maxLag).firstOrNull { correlations[it] <= 0.0 } ?: (maxLag + 1)
+        val bestLag = peaks.filter { it in firstLag until endLag }.maxBy { correlations[it] }
         fun frequency(lag: Int): Double {
             val left = correlations[lag - 1]
             val right = correlations[lag + 1]
@@ -304,7 +309,13 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
             correlations[it] >= maxOf(0.45, bestCorr * 0.5) &&
                 kotlin.math.abs(1200 * kotlin.math.log2(frequency(it) / previous)) < 50
         }.maxByOrNull { correlations[it] } ?: return detected.toFloat()
-        val tracked = frequency(trackedLag)
+        val candidate = frequency(trackedLag)
+        // Low interference can shift the correlation peak away from the ringing string.
+        val tracked = if (detected < candidate) {
+            peakAt(candidate, amplitude(candidate))?.takeIf {
+                kotlin.math.abs(1200 * kotlin.math.log2(it / previous)) < 50
+            } ?: candidate
+        } else candidate
         // Follow a measured peak, never substitute the previous frequency itself.
         val requiredSupport = if (detected < tracked) 1.25 else 0.08
         val support = amplitude(tracked)

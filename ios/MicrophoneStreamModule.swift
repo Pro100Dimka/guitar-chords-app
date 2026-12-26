@@ -354,7 +354,7 @@ class MicrophoneStream: RCTEventEmitter {
         var correlations = [Double](repeating: 0, count: maxLag + 2)
         norm.withUnsafeBufferPointer { samples in
             guard let start = samples.baseAddress else { return }
-            for lag in (minLag - 1)...(maxLag + 1) {
+            for lag in 0...(maxLag + 1) {
                 let count = vDSP_Length(norm.count - lag)
                 var correlation = 0.0
                 vDSP_dotprD(start, 1, start + lag, 1, &correlation, count)
@@ -369,7 +369,9 @@ class MicrophoneStream: RCTEventEmitter {
         // Relax peak selection for noisy/inharmonic strings without accepting clean overtones.
         let tolerance = max(0.9, 1 - 4 * (1 - bestCorrelation))
         let peakThreshold = min(0.99, tolerance)
-        let peaks = (minLag...maxLag).filter {
+        // Noise can create local maxima on the initial zero-lag lobe, before any period.
+        guard let firstZero = (1...maxLag).first(where: { correlations[$0] <= 0 }) else { return 0 }
+        let peaks = (max(minLag, firstZero + 1)..<(maxLag + 1)).filter {
             correlations[$0] >= correlations[$0 - 1] && correlations[$0] > correlations[$0 + 1]
         }
         func peakCorrelation(_ lag: Int) -> Double {
@@ -378,7 +380,11 @@ class MicrophoneStream: RCTEventEmitter {
             let shift = curvature != 0 ? max(-0.5, min(0.5, 0.5 * delta / curvature)) : 0
             return correlations[lag] - 0.25 * delta * shift
         }
-        guard let bestLag = peaks.first(where: { correlations[$0] >= bestCorrelation * peakThreshold }) else { return 0 }
+        guard let firstLag = peaks.first(where: { correlations[$0] >= bestCorrelation * peakThreshold }) else { return 0 }
+        // Keep the strongest peak in this positive lobe, not a ripple on its rising edge.
+        let endLag = (firstLag...maxLag).first(where: { correlations[$0] <= 0 }) ?? (maxLag + 1)
+        guard let bestLag = peaks.filter({ $0 >= firstLag && $0 < endLag })
+            .max(by: { correlations[$0] < correlations[$1] }) else { return 0 }
         func frequency(_ lag: Int) -> Double {
             let left = correlations[lag - 1]
             let right = correlations[lag + 1]
@@ -455,7 +461,12 @@ class MicrophoneStream: RCTEventEmitter {
             correlations[$0] >= max(0.45, bestCorrelation * 0.5) &&
                 abs(1200 * log2(frequency($0) / previous)) < 50
         }).max(by: { correlations[$0] < correlations[$1] }) else { return Float(detected) }
-        let tracked = frequency(trackedLag)
+        var tracked = frequency(trackedLag)
+        // Low interference can shift the correlation peak away from the ringing string.
+        if detected < tracked, let peak = peakAt(tracked, amplitude(tracked)),
+           abs(1200 * log2(peak / previous)) < 50 {
+            tracked = peak
+        }
         // Follow a measured peak, never substitute the previous frequency itself.
         let requiredSupport = detected < tracked ? 1.25 : 0.08
         let support = amplitude(tracked)

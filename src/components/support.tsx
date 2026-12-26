@@ -141,11 +141,16 @@ function SupportSession({ visible }: { visible: boolean }) {
         !productId &&
         code === ErrorCode.UserCancelled) ||
         code === ErrorCode.NetworkError ||
+        code === ErrorCode.IapNotAvailable ||
         code === ErrorCode.ServiceDisconnected ||
         code === ErrorCode.ConnectionClosed ||
         code === ErrorCode.InitConnection)
-    )
+    ) {
+      // An interruption invalidates an in-flight retry even when the installed
+      // iOS bridge reports an empty snapshot. Keep the original amount.
+      if (refreshing.current) deferred.current = { ...deferred.current };
       return;
+    }
     const message = purchaseErrors[code] ?? "SupportError";
     requesting.current = null;
     deferred.current =

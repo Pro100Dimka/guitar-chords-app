@@ -23,6 +23,18 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     var cases = 0
     var transitions = 0
     var registerCases = 0
+    for (rate in listOf(44100, 48000)) for (frequency in listOf(55.0, 65.4064, 2400.0)) {
+        reset.invoke(module)
+        var seed = 673
+        val samples = ShortArray(2048) { i ->
+            seed = 1664525 * seed + 1013904223
+            val noise = ((seed ushr 8) / 8388608.0 - 1) * 0.25
+            (10000 * (sin(2 * PI * frequency * i / rate) + noise)).toInt().toShort()
+        }
+        val pitch = estimate(samples, rate)
+        if (pitch <= 0 || abs(1200 * log2(pitch / frequency)) > 100)
+            failures.add("Noisy tone: rate=$rate frequency=$frequency pitch=$pitch")
+    }
     for (rate in listOf(44100, 48000)) for (low in listOf(73.4162, 110.0, 146.8324, 196.0)) {
         for (harmonic in 2..5) {
             reset.invoke(module)
@@ -232,12 +244,12 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     println("Labeled synthetic detector continuity: $detectedLabeledFrames/$labeledFrames frames, longest gap=$longestGap, latest onset=$slowestOnset frames (15 fps). Real recordings remain unlabelled.")
     val recordings = recordingsDirectory.listFiles { f -> f.extension == "wav" && f.name != "nylon_all.wav" } ?: emptyArray()
     check(recordings.size == 10) { "Expected ten guitar recordings in $recordingsDirectory" }
-    for (file in recordings.sortedBy { it.name }) {
+    for (framesPerSecond in listOf(15, 10)) for (file in recordings.sortedBy { it.name }) {
         AudioSystem.getAudioInputStream(file).use { audio ->
             val bytes = audio.readBytes()
             val rate = audio.format.sampleRate.toInt()
             val samples = ShortArray(bytes.size / 2) { i -> ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort() }
-            val frames = samples.toList().chunked(rate / 15).filter { it.size == rate / 15 }
+            val frames = samples.toList().chunked(rate / framesPerSecond).filter { it.size == rate / framesPerSecond }
             val energy = frames.map { frame -> sqrt(frame.sumOf { (it / 32768.0).pow(2) } / frame.size) }
             val floor = max(0.01, (energy.maxOrNull() ?: 0.0) * 0.1)
             val expected = when {
@@ -261,7 +273,7 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
                 }
                 pitch
             }
-            if (decayErrors > 0) failures.add("Decay register jumps in ${file.name}: $decayErrors")
+            if (decayErrors > 0) failures.add("Decay register jumps in ${file.name} at $framesPerSecond fps: $decayErrors")
             val pitches = tracked.filterIndexed { index, _ -> energy[index] >= floor }.filter { it > 0 }.sorted()
             val eligible = energy.count { it >= floor }
             if (pitches.size < 10 || pitches.size < detectedFrames * 0.8) failures.add("Tracker discarded too many detected frames in ${file.name}: ${pitches.size}/$detectedFrames")
