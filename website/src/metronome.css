@@ -15,9 +15,7 @@
   fill: initial;
 }
 .case {
-  background:
-    url(cabinet-rock-decals.png) center/100% 100% no-repeat,
-    radial-gradient(ellipse 85% 85% at 49% 35%, #3b180f, #240d08 55%, #0c0806);
+  background: url(cabinet-rock-decals.png) center/100% 100% no-repeat;
   padding-bottom: 7.75%;
   border-radius: 20px;
   overflow: hidden;
@@ -217,7 +215,7 @@
   display: none;
 }
 .drums .case {
-  background: radial-gradient(ellipse at center, #3b180f, #0c0806);
+  background: none;
   padding-bottom: 1px;
 }
 .drums .kit,
