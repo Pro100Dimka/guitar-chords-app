@@ -130,11 +130,10 @@ export function web(lang) {
     faq: [],
   };
 }
-export function buildRouting(pages) {
-  const paths = pages.flatMap((p) => (p ? ["/" + p, "/" + p + "/"] : ["/"]));
+export function buildRouting() {
   writeFileSync(
     "dist/_routes.json",
-    JSON.stringify({ version: 1, include: paths, exclude: [] }),
+    JSON.stringify({ version: 1, include: ["/*"], exclude: [] }),
   );
   writeFileSync(
     "dist/_worker.js",

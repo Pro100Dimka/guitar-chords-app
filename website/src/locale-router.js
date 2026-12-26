@@ -35,6 +35,11 @@ export function preferred(request, languages) {
 }
 export function route(request, env, languages) {
   const url = new URL(request.url);
+  if (url.hostname === "freetune-guitar.pages.dev") {
+    url.protocol = "https:";
+    url.host = "freetune.pp.ua";
+    return Response.redirect(url.href, 301);
+  }
   if (
     !["GET", "HEAD"].includes(request.method) ||
     !/^\/(?:(?:tuner|metronome|chords|tabs)\/?)?$/.test(url.pathname)

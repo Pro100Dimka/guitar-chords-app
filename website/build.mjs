@@ -12,9 +12,13 @@ import { buildMetronome, metroMarkup } from "./build-metronome.mjs";
 import { buildTuner, tunerMarkup } from "./build-tuner.mjs";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 const env = process.env;
-const base = new URL(
+const configured = new URL(
   env.SITE_URL || env.CF_PAGES_URL || "http://localhost:8080",
 ).origin;
+const base =
+  configured === "https://freetune-guitar.pages.dev"
+    ? "https://freetune.pp.ua"
+    : configured;
 const live =
   base.startsWith("https://") &&
   Boolean(env.SITE_URL) &&
@@ -52,7 +56,7 @@ await buildTuner();
 await buildMetronome();
 buildChords();
 await buildTabs();
-buildRouting(pages);
+buildRouting();
 const map = [];
 for (const lang of langs)
   for (const [index, page] of pages.entries()) {

@@ -297,3 +297,19 @@ test("mobile tablature editor and score rendering", async () => {
       assert.ok(labels[k], lang + k);
   }
 });
+test("old production hostname redirects to the custom domain", () => {
+  for (const path of [
+    "/",
+    "/uk/tabs/?ref=home",
+    "/ru/tuner/",
+    "/sitemap.xml",
+  ]) {
+    const r = route(
+      new Request("https://freetune-guitar.pages.dev" + path),
+      {},
+      langs,
+    );
+    assert.equal(r.status, 301);
+    assert.equal(r.headers.get("location"), "https://freetune.pp.ua" + path);
+  }
+});
