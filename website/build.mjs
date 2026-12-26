@@ -1,13 +1,15 @@
+import {
+  langs,
+  primary,
+  web,
+  buildRouting,
+  rtl,
+  mobile,
+} from "./build-languages.mjs";
 import { buildChords, chordMarkup } from "./build-chords.mjs";
 import { buildMetronome, metroMarkup } from "./build-metronome.mjs";
 import { buildTuner, tunerMarkup } from "./build-tuner.mjs";
-import {
-  cpSync,
-  readFileSync,
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 const env = process.env;
 const base = new URL(
   env.SITE_URL || env.CF_PAGES_URL || "http://localhost:8080",
@@ -18,12 +20,9 @@ const live =
   (!env.CF_PAGES_BRANCH ||
     env.CF_PAGES_BRANCH ===
       (env.PRODUCTION_BRANCH || "feature/freetune-website"));
-const langs = ["en", "uk", "ru"];
-const translations = Object.fromEntries(
-  langs.map((l) => [l, JSON.parse(readFileSync("locales/" + l + ".json"))]),
-);
+const translations = Object.fromEntries(langs.map((l) => [l, web(l)]));
 const pages = ["", "tuner", "metronome", "chords", "tabs"];
-const path = (l, p) => "/" + (l === "en" ? "" : l + "/") + (p ? p + "/" : "");
+const path = (l, p) => "/" + (l ? l + "/" : "") + (p ? p + "/" : "");
 const stores = [
   "https://apps.apple.com/app/id6842575466",
   "https://play.google.com/store/apps/details?id=com.freetune",
@@ -51,6 +50,7 @@ for (const file of ["app.js", "style.css", "pitch.js"])
 await buildTuner();
 await buildMetronome();
 buildChords();
+buildRouting(pages);
 const map = [];
 for (const lang of langs)
   for (const [index, page] of pages.entries()) {
@@ -59,9 +59,9 @@ for (const lang of langs)
       url = path(lang, page),
       canonical = base + url;
     const desc = index ? t.desc[i] : t.intro;
-    const alternate = [...langs, "x-default"].map((l) => [
+    const alternate = [...primary, "x-default"].map((l) => [
       l,
-      base + path(l === "x-default" ? "en" : l, page),
+      base + path(l === "x-default" ? "" : l, page),
     ]);
     const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/icon.png" alt="">FreeTune</a>`;
     const badges = `<div class="stores">${stores.map((href, k) => `<a href="${href}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
@@ -85,9 +85,9 @@ for (const lang of langs)
       ...(!index ? { downloadUrl: stores } : {}),
     };
     const html = `<!doctype html>
-<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="${lang}" dir="${rtl(lang) ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${t.title[index]}</title><meta name="description" content="${desc}">
-${live ? "" : '<meta name="robots" content="noindex">'}
+${live && primary.includes(lang) ? "" : '<meta name="robots" content="noindex">'}
 ${env.GOOGLE_SITE_VERIFICATION?.match(/^[\w-]+$/) ? `<meta name="google-site-verification" content="${env.GOOGLE_SITE_VERIFICATION}">` : ""}
 <link rel="canonical" href="${canonical}">
 ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`).join("\n")}
@@ -98,7 +98,7 @@ ${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="mo
 ${i === 2 ? '<link rel="stylesheet" href="/chords.css"><script type="module" src="/chords.js"></script>' : ""}
 <script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js"></script></head>
 <body data-page="${page}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
-<details class="language"><summary>${lang.toUpperCase()} ⌄</summary><div>${langs.map((l) => `<a lang="${l}" href="${path(l, page)}">${translations[l].name}</a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
+<details class="language"><summary aria-label="${t.menu}">${lang.toUpperCase()} ⌄</summary><div><input type="search" placeholder="${mobile(lang).LanguageSearch}" aria-label="${t.menu}">${langs.map((l) => `<a dir="auto" lang="${l}" ${l === lang ? 'aria-current="true"' : ""} href="${path(l, page)}">${translations[l].name} <small>${l}</small></a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
 <main><section class="hero wrap ${page ? "inner" : ""}"><div><div class="tag">${icon(i < 0 ? 0 : i)} ${index ? t.online : t.badge}</div>
 <h1>${index ? t.heads[i] : t.hero[0] + "<br><em>" + t.hero[1] + "</em>"}</h1><p>${desc}</p>${index ? "" : badges}</div>
 ${index ? tools[i] : tabs}</section>
@@ -110,9 +110,15 @@ ${t.faq.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
 <footer class="wrap">${brand}<a href="https://pro100dimka.github.io/guitar-chords-app/support.html#${lang}">${t.support}</a><a href="https://pro100dimka.github.io/guitar-chords-app/privacy.html#${lang === "uk" ? "ua" : lang}">${t.privacy}</a></footer></body></html>`;
     mkdirSync("dist" + url, { recursive: true });
     writeFileSync("dist" + url + "index.html", html);
-    map.push(
-      `<url><loc>${canonical}</loc>${alternate.map(([l, h]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${h}"/>`).join("")}</url>`,
-    );
+    if (lang === "uk") {
+      const entry = "dist" + path("", page);
+      mkdirSync(entry, { recursive: true });
+      writeFileSync(entry + "index.html", html);
+    }
+    if (primary.includes(lang))
+      map.push(
+        `<url><loc>${canonical}</loc>${alternate.map(([l, h]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${h}"/>`).join("")}</url>`,
+      );
   }
 writeFileSync(
   "dist/sitemap.xml",

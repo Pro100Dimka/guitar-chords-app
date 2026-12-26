@@ -641,3 +641,73 @@ figcaption {
     width: 100%;
   }
 }
+
+.language div {
+  width: min(270px, 88vw);
+  max-height: min(60vh, 430px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: 20;
+}
+.language input {
+  position: sticky;
+  top: 0;
+  margin: 0 0 6px;
+  padding: 10px;
+  color: white;
+  background: #0b1419;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 16px;
+}
+.language a[hidden] {
+  display: none;
+}
+.language a[aria-current] {
+  color: var(--gold);
+}
+.language a small {
+  opacity: 0.65;
+}
+.language summary {
+  white-space: nowrap;
+}
+html[dir="rtl"] .language div {
+  left: 0;
+  right: auto;
+}
+html[dir="rtl"] :is(.instrument, .metro, .chords, .tab) {
+  direction: ltr;
+}
+html[dir="rtl"] .hero > div:first-child {
+  text-align: start;
+}
+html[dir="rtl"] header .brand {
+  margin-left: auto;
+  margin-right: 0;
+}
+body {
+  overflow-wrap: anywhere;
+}
+nav {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+nav a {
+  max-width: 100%;
+}
+@media (max-width: 800px) {
+  .language {
+    position: static;
+  }
+  header {
+    position: relative;
+  }
+  .language div,
+  html[dir="rtl"] .language div {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    top: 64px;
+  }
+}

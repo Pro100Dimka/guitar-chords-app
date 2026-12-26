@@ -1,0 +1,53 @@
+// Only unprefixed entry URLs pass through this function. Explicit links always win.
+export function preferred(request, languages) {
+  const saved = request.headers
+    .get("Cookie")
+    ?.match(/(?:^|;\s*)ft_lang=([^;]*)/)?.[1];
+  if (languages.includes(saved)) return saved;
+  const country = request.cf?.country;
+  if (!country || ["UA", "XX", "T1"].includes(country)) return "uk";
+  const preferences = (request.headers.get("Accept-Language") || "")
+    .split(",")
+    .map((item) => {
+      const [tag, quality] = item
+        .toLowerCase()
+        .trim()
+        .split(/\s*;\s*q\s*=\s*/);
+      return { tag, q: quality === undefined ? 1 : Number(quality) };
+    })
+    .filter((x) => x.q > 0 && x.q <= 1)
+    .sort((a, b) => b.q - a.q);
+  for (const { tag } of preferences) {
+    const [base] = tag.split("-");
+    if (/^zh-(hant|hk|tw|mo)(-|$)/.test(tag)) return "zh-Hant";
+    const code =
+      new Map([
+        ["nb", "no"],
+        ["fil", "tl"],
+        ["bho", "bh"],
+        ["ua", "uk"],
+        ["iw", "he"],
+        ["in", "id"],
+      ]).get(base) || base;
+    if (languages.includes(code)) return code;
+  }
+  return "en";
+}
+export function route(request, env, languages) {
+  const url = new URL(request.url);
+  if (
+    !["GET", "HEAD"].includes(request.method) ||
+    !/^\/(?:(?:tuner|metronome|chords|tabs)\/?)?$/.test(url.pathname)
+  )
+    return env.ASSETS.fetch(request);
+  url.pathname =
+    "/" + preferred(request, languages) + url.pathname.replace(/\/?$/, "/");
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: url.href,
+      "Cache-Control": "private, no-store",
+      Vary: "Cookie, Accept-Language, CF-IPCountry",
+    },
+  });
+}

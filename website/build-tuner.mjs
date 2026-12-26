@@ -1,3 +1,4 @@
+import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { inflateRawSync } from "node:zlib";
@@ -98,42 +99,43 @@ export async function buildTuner() {
     cpSync("src/" + name, "dist/" + name);
 }
 export function tunerMarkup(lang, web) {
-  const locale = json("src/locales/" + (lang === "uk" ? "ua" : lang) + ".json");
+  const locale = mobile(lang);
   const keys =
     "guitar chromatic mode Auto Manual Tuning GuitarTuning AlternateTuningHint TuningSoundOn TuningSoundOff CustomTuning CustomTuningHint StringNumber UseTuning SearchTunings TunerStringLabel TunerDisplay TunerSpectrum TunerWave TunerReference TunerCalibration ReferenceFrequency ApplyCalibration ChooseOctave OctaveButton TabPlay Pause Close".split(
       " ",
     );
   const labels = {
     mic: web.mic,
-    input: {
-      en: [
-        "Microphone",
-        "Waiting for access…",
-        "No signal. Check the microphone",
-        "Listening · Play one string",
-        "Resume microphone",
-        "Microphone disconnected",
-        "Reference tone",
-      ],
-      ru: [
-        "Микрофон",
-        "Жду разрешения…",
-        "Нет сигнала. Проверь микрофон",
-        "Слушаю · Сыграй одну струну",
-        "Возобновить микрофон",
-        "Микрофон отключён",
-        "Эталонный звук",
-      ],
-      uk: [
-        "Мікрофон",
-        "Чекаю на дозвіл…",
-        "Немає сигналу. Перевір мікрофон",
-        "Слухаю · Зіграй одну струну",
-        "Відновити мікрофон",
-        "Мікрофон відключено",
-        "Еталонний звук",
-      ],
-    }[lang],
+    input:
+      {
+        en: [
+          "Microphone",
+          "Waiting for access…",
+          "No signal. Check the microphone",
+          "Listening · Play one string",
+          "Resume microphone",
+          "Microphone disconnected",
+          "Reference tone",
+        ],
+        ru: [
+          "Микрофон",
+          "Жду разрешения…",
+          "Нет сигнала. Проверь микрофон",
+          "Слушаю · Сыграй одну струну",
+          "Возобновить микрофон",
+          "Микрофон отключён",
+          "Эталонный звук",
+        ],
+        uk: [
+          "Мікрофон",
+          "Чекаю на дозвіл…",
+          "Немає сигналу. Перевір мікрофон",
+          "Слухаю · Зіграй одну струну",
+          "Відновити мікрофон",
+          "Мікрофон відключено",
+          "Еталонний звук",
+        ],
+      }[lang] ?? web.input,
   };
   for (const key of keys) {
     if (!locale[key]) throw Error(lang + " missing " + key);

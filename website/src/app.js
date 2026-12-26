@@ -108,3 +108,34 @@ document.addEventListener("click", (e) => {
       page: page || "home",
     });
 });
+
+const menu = document.querySelector(".language");
+const filter = menu.querySelector("input");
+if (filter) {
+  const languages = [...menu.querySelectorAll("a[lang]")];
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    filter.value = "";
+    for (const link of languages) link.hidden = false;
+    menu.querySelector("div").scrollTop = 0;
+  });
+  filter.oninput = () => {
+    const query = filter.value.trim().toLowerCase();
+    for (const link of languages)
+      link.hidden = !link.textContent.toLowerCase().includes(query);
+  };
+  menu.addEventListener("click", (e) => {
+    const a = e.target.closest("a[lang]");
+    if (a)
+      document.cookie =
+        "ft_lang=" +
+        encodeURIComponent(a.lang) +
+        "; Path=/; Max-Age=31536000; SameSite=Lax; Secure";
+  });
+  menu.onkeydown = (e) => {
+    if (e.key === "Escape") {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  };
+}

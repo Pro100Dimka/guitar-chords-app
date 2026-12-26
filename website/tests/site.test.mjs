@@ -35,7 +35,7 @@ test("all translated static pages and internal links", () => {
   const titles = new Set();
   for (const language of ["en", "uk", "ru"])
     for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
-      const route = "/" + (language === "en" ? "" : language + "/") + slug;
+      const route = "/" + (language + "/") + slug;
       const page = readFileSync("dist" + route + "index.html", "utf8");
       titles.add(page.match(/<title>(.*?)<\/title>/)[1]);
       assert.ok(page.includes('lang="' + language + '"'));
@@ -103,7 +103,7 @@ test("mobile tunings, bridge alignment and recorded strings", async () => {
       Math.abs(1200 * Math.log2(pitch(sample, 22050) / ref.frequency)) < 6,
     );
   }
-  for (const lang of ["", "uk/", "ru/"]) {
+  for (const lang of ["en/", "uk/", "ru/"]) {
     const page = readFileSync("dist/" + lang + "tuner/index.html", "utf8");
     const locale = JSON.parse(
       readFileSync(
@@ -174,4 +174,51 @@ test("app chord catalog, fingerings and split measures", async () => {
     index: 0,
     part: 0,
   });
+});
+import { langs } from "../build-languages.mjs";
+import { route } from "../src/locale-router.js";
+test("entry routing, language priority and direct links", () => {
+  const entry = (country, accept, cookie = "", path = "/tuner/?code=a") => {
+    const request = new Request("https://example.org" + path, {
+      headers: { "Accept-Language": accept, Cookie: cookie },
+    });
+    request.cf = { country };
+    const result = route(request, { ASSETS: { fetch: () => null } }, langs);
+    return result?.headers.get("Location");
+  };
+  assert.equal(entry("UA", "ru,en"), "https://example.org/uk/tuner/?code=a");
+  assert.equal(
+    entry("UA", "en", "a=1; ft_lang=pl"),
+    "https://example.org/pl/tuner/?code=a",
+  );
+  assert.equal(
+    entry("US", "ru;q=0,fr;q=.5,de-AT;q=.9", "", "/"),
+    "https://example.org/de/",
+  );
+  assert.equal(
+    entry("FR", "zh-TW", "", "/tabs"),
+    "https://example.org/zh-Hant/tabs/",
+  );
+  assert.equal(
+    entry("UA", "ru", "ft_lang=bad", "/chords/"),
+    "https://example.org/uk/chords/",
+  );
+  assert.equal(entry("US", "xx"), "https://example.org/en/tuner/?code=a");
+  assert.equal(entry(undefined, "ru"), "https://example.org/uk/tuner/?code=a");
+  assert.equal(entry("UA", "uk", "ft_lang=fr", "/en/"), undefined);
+});
+test("every app locale has all five pages, valid tool data and a language menu", () => {
+  assert.equal(langs.length, 80);
+  for (const lang of langs)
+    for (const slug of ["", "chords/", "metronome/", "tuner/", "tabs/"]) {
+      const html = readFileSync(
+        "dist/" + lang + "/" + slug + "index.html",
+        "utf8",
+      );
+      assert.ok(html.includes('<html lang="' + lang + '"'));
+      assert.equal(html.match(/<a dir="auto" lang=/g).length, langs.length);
+      assert.ok(!/undefined|\[object Object\]/.test(html), lang + slug);
+      for (const match of html.matchAll(/data-(?:labels|strings)='([^']*)'/g))
+        JSON.parse(match[1].replaceAll("&#39;", "'"));
+    }
 });

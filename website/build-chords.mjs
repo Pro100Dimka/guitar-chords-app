@@ -1,3 +1,4 @@
+import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
 const read = (name) => readFileSync("../src/" + name, "utf8");
@@ -40,9 +41,7 @@ export function buildChords() {
     cpSync("src/chords." + ext, "dist/chords." + ext);
 }
 export function chordMarkup(lang, web, tabs) {
-  const locale = JSON.parse(
-    read("locales/" + (lang === "uk" ? "ua" : lang) + ".json"),
-  );
+  const locale = mobile(lang);
   const labels = { listen: web.listen, strings: web.chord };
   for (const key of "PlayPreviousShape PlayNextShape Fingering FingeringHint AddChord SplitChordMeasure ChangeChord Delete PlayChooseScale PlayClearScale PlayScaleMajor PlayScaleNaturalMinor PlayScaleHarmonicMinor PlayScaleMelodicMinor Metronome AutoChords Pause PlayTabs GuitarZoom PlayRecordAudio MetronomeStop MetronomeSlower MetronomeFaster MetronomeMeter Close PlayExpandChords PlayCollapseChords".split(
     " ",
