@@ -32,6 +32,14 @@ const stores = [
   "https://apps.apple.com/app/id6842575466",
   "https://play.google.com/store/apps/details?id=com.freetune",
 ];
+// Campaigns belong on the actual buttons, not in the structured download URLs.
+const campaigns = [
+  "https://apps.apple.com/app/apple-store/id6842575466?pt=129923938&ct=freetune_web&mt=8",
+  stores[1] + "&" + new URLSearchParams({
+    utm_source: "freetune.pp.ua", utm_medium: "referral", utm_campaign: "freetune_web",
+    referrer: "utm_source=freetune.pp.ua&utm_medium=referral&utm_campaign=freetune_web",
+  }),
+];
 const logos = [
   '<path d="M17 1c.1 2.6-2.1 5.1-4.6 5.1C12.3 3.8 14.3 1.3 17 1ZM21 8.3c-4.1 2.6-3.2 7.7.6 9.1-1 2.6-2.9 5.6-5 5.6-1.4 0-2.3-1-4.2-1s-2.8 1-4.1 1C5 23 1 15.4 2.8 10.4 4.3 6.5 7.5 5.6 10 6.6l2.4.9c1.6 0 5.3-3.1 8.6.8Z"/>',
   '<path fill="#45b9ff" d="M2 1v22l11-11Z"/><path fill="#32ce83" d="M2 1 16 9l-3 3Z"/><path fill="#ff5255" d="M2 23 16 15l-3-3Z"/><path fill="#ffcb39" d="m16 9 5 2q2 1 0 2l-5 2-3-3Z"/>',
@@ -70,7 +78,7 @@ for (const lang of langs)
       base + path(l === "x-default" ? "" : l, page),
     ]);
     const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/icon.png" alt="">FreeTune</a>`;
-    const badges = `<div class="stores">${stores.map((href, k) => `<a href="${href}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
+    const badges = `<div class="stores">${campaigns.map((href, k) => `<a href="${href.replaceAll("&", "&amp;")}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
     const play = `<button class="primary" id="play" data-play="${t.play}" data-stop="${t.stop}">▶ ${t.play}</button>`;
     const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a></div></div>`;
     const tools = [

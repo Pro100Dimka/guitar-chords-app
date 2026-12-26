@@ -51,7 +51,7 @@ test("all translated static pages and internal links", () => {
       assert.doesNotMatch(page, /undefined|noindex/);
       JSON.parse(page.match(/application\/ld\+json">(.*?)<\/script>/)[1]);
       for (const [, file] of page.matchAll(/(?:href|src)="(\/[^"]*)"/g))
-        assert.ok(existsSync("dist" + file));
+        assert.ok(existsSync("dist" + new URL(file, "https://example.org").pathname));
     }
   assert.equal(titles.size, 15);
 });
@@ -311,5 +311,29 @@ test("old production hostname redirects to the custom domain", () => {
     );
     assert.equal(r.status, 301);
     assert.equal(r.headers.get("location"), "https://freetune.pp.ua" + path);
+  }
+});
+
+test("campaign links lead to FreeTune in both stores for every language and tool", () => {
+  const worker = readFileSync("dist/_worker.js", "utf8");
+  const languages = JSON.parse(worker.match(/const supported=(\[.*?\]);/)[1]);
+  assert.ok(languages.length >= 80);
+  for (const lang of languages) for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
+    const html = readFileSync("dist/" + lang + "/" + slug + "index.html", "utf8");
+    const links = [...html.matchAll(/href="([^"]+)" data-store="(ios|android)"/g)];
+    assert.equal(new Set(links.map(m => m[2])).size, 2);
+    for (const [, href, platform] of links) {
+      const url = new URL(href.replaceAll("&amp;", "&"));
+      if (platform === "ios") {
+        assert.equal(url.hostname, "apps.apple.com");
+        assert.ok(url.pathname.endsWith("/id6842575466"));
+        assert.equal(url.searchParams.get("ct"), "freetune_web");
+        assert.ok(url.searchParams.has("pt"));
+      } else {
+        assert.equal(url.hostname, "play.google.com");
+        assert.equal(url.searchParams.get("id"), "com.freetune");
+        assert.equal(new URLSearchParams(url.searchParams.get("referrer")).get("utm_campaign"), "freetune_web");
+      }
+    }
   }
 });
