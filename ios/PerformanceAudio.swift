@@ -387,7 +387,8 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 // A locked device or temporary I/O failure can hide a valid take.
                 // Only discard a rejected container from our own AAC writer.
                 let failure = error as NSError
-                guard failure.domain == NSOSStatusErrorDomain,
+                // AVAudioFile can report AudioFile status codes in its own domain.
+                guard failure.domain == NSOSStatusErrorDomain || failure.domain == "com.apple.coreaudio.avfaudio",
                       failure.code == Int(kAudioFileInvalidFileError) ||
                       failure.code == Int(kAudioFileUnsupportedFileTypeError) else { continue }
                 valid = false
