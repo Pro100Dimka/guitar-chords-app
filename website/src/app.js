@@ -21,13 +21,6 @@ function sound(freq, time = audio().currentTime, length = 1.1) {
   osc.stop(time + length);
   return osc;
 }
-function button(parent, name, click) {
-  const el = document.createElement("button");
-  el.textContent = name;
-  el.onclick = click;
-  $(parent).append(el);
-  return el;
-}
 const play = $("#play");
 let timer,
   playing = false,
@@ -94,57 +87,6 @@ if ($("#grid")) {
     }
     animate();
   });
-}
-if (page === "chords") {
-  const chords = {
-    Am: "x02210",
-    C: "x32010",
-    D: "xx0232",
-    Dm: "xx0231",
-    E: "022100",
-    Em: "022000",
-    F: "133211",
-    G: "320003",
-    A: "x02220",
-    B7: "x21202",
-    A7: "x02020",
-    D7: "xx0212",
-  };
-  const labels = JSON.parse($("[data-labels]").dataset.labels);
-  for (const [name, shape] of Object.entries(chords)) {
-    const choice = button("#choices", name, () => {
-      $("#choices [aria-pressed=true]")?.setAttribute("aria-pressed", false);
-      choice.setAttribute("aria-pressed", true);
-      $("#diagram").replaceChildren();
-      const frequencies = [];
-      Array.from(shape).forEach((f, i) => {
-        const freq = hz[i] * 2 ** (+f / 12);
-        const el = button("#diagram", "", () => sound(freq));
-        el.disabled = f === "x";
-        if (!el.disabled) frequencies.push(freq);
-        el.setAttribute(
-          "aria-label",
-          labels[1] +
-            " " +
-            (6 - i) +
-            " " +
-            (el.disabled ? labels[3] : +f ? labels[0] + " " + f : labels[2]),
-        );
-        el.innerHTML =
-          "<span>" +
-          (el.disabled ? "×" : +f ? "" : "O") +
-          "</span><i>" +
-          (+f ? '<b style="top:' + (+f - 0.5) * 25 + '%">' + f + "</b>" : "") +
-          "</i>" +
-          notes[i][0];
-      });
-      $("#strum").onclick = () => {
-        const now = audio().currentTime;
-        frequencies.forEach((freq, k) => sound(freq, now + k * 0.065, 1.6));
-      };
-    });
-  }
-  $("#choices button").click();
 }
 function closeAudio() {
   stop();

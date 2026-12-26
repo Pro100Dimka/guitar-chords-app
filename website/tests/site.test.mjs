@@ -148,3 +148,30 @@ test("quiet input and all mobile metronome settings", async () => {
       );
   assert.equal(m.metronomeBeatMs(m.defaultMetronome), 750);
 });
+test("app chord catalog, fingerings and split measures", async () => {
+  const m = await import("../dist/chord-model.js");
+  assert.equal(new Set(m.chordCatalog).size, 96);
+  assert.deepEqual(m.selectedChordShape("Am").frets, [null, 0, 2, 2, 1, 0]);
+  for (const chord of m.chordCatalog) {
+    const shape = m.selectedChordShape(chord),
+      options = m.chordShapeOptions(chord, shape.index);
+    assert.ok(options.some((o) => o.index === shape.index));
+    for (const { frets } of options) {
+      const { start, fretCount } = m.geometry(frets);
+      assert.equal(frets.length, 6);
+      assert.ok(
+        frets.every(
+          (n) => n === null || n === 0 || (n >= start && n < start + fretCount),
+        ),
+      );
+    }
+  }
+  assert.deepEqual(m.measurePosition([["Am", "C"], ["G"]], 0, 2, 4), {
+    index: 0,
+    part: 1,
+  });
+  assert.deepEqual(m.measurePosition(m.initial, 3, 4, 4), {
+    index: 0,
+    part: 0,
+  });
+});

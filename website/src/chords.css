@@ -1,0 +1,334 @@
+@font-face {
+  font-family: PlayRoboto;
+  src: url(/tuner-assets/roboto.ttf);
+}
+.chords {
+  width: min(100%, 425px);
+  margin: auto;
+  font:
+    500 16px PlayRoboto,
+    Arial,
+    sans-serif;
+  color: #ffedbd;
+  text-align: center;
+}
+.guitar {
+  position: relative;
+  aspect-ratio: 390/790;
+  max-height: 830px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--ch-background);
+  container-type: inline-size;
+  user-select: none;
+}
+.guitar img,
+.guitar canvas,
+.dock,
+.side,
+#zoom {
+  position: absolute;
+}
+.guitar img {
+  max-width: none;
+  pointer-events: none;
+}
+.guitar canvas {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.guitar button,
+.guitar select {
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  font: inherit;
+}
+.guitar button:hover {
+  color: white;
+}
+.guitar [aria-pressed="true"],
+#auto,
+#picker [aria-pressed="true"] {
+  background: var(--ch-accent);
+  color: #191307;
+}
+.dock {
+  inset: 8px 8px auto;
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  pointer-events: none;
+}
+.dock > * {
+  pointer-events: auto;
+}
+.rail,
+.badge,
+.tempo,
+.round {
+  display: flex;
+  align-items: center;
+  border-radius: 20px;
+  background: rgba(21, 18, 13, 0.99);
+  overflow: hidden;
+}
+.rail {
+  font-size: 22px;
+  min-height: 44px;
+}
+.rail > button {
+  flex: 0 0 42px;
+  height: 44px;
+  font-size: 26px;
+}
+#measures {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  scrollbar-width: none;
+  max-height: 142px;
+}
+#measures.wrapMeasures {
+  flex-wrap: wrap;
+}
+#measures > div {
+  display: flex;
+  flex: none;
+}
+#measures > div > div {
+  position: relative;
+}
+#measures button:first-child {
+  padding: 0 18px 0 7px;
+  min-width: 55px;
+  height: 44px;
+  border-radius: 15px;
+}
+#measures button + button {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 20px;
+  height: 23px;
+  font-size: 16px;
+  color: inherit;
+}
+#measures [aria-pressed="true"] + button {
+  color: #201906;
+}
+.row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max(47%, 144px);
+  gap: 8px;
+}
+.badge {
+  justify-content: space-between;
+}
+.badge button {
+  width: 24px;
+  font-size: 26px;
+  height: 100%;
+}
+#shape {
+  flex: 1;
+}
+#shape svg,
+#picker svg {
+  width: 100%;
+  display: block;
+  margin: auto;
+  font-family: PlayRoboto, Arial;
+}
+.transportC {
+  display: grid;
+  gap: 8px;
+  grid-template-rows: 50px 56px;
+}
+.tempo,
+.round {
+  padding: 0 6px;
+  justify-content: space-between;
+}
+.tempo button {
+  flex: 1;
+  font-size: 20px;
+  height: 42px;
+  border-radius: 13px;
+}
+.chords .tempo svg,
+.chords .zoom svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  margin: auto;
+  display: block;
+}
+.tempo label {
+  display: grid;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.tempo input {
+  appearance: textfield;
+  width: 48px;
+  margin: 0;
+  font: bold 22px Arial;
+  color: inherit;
+  text-align: center;
+  background: none;
+  border: none;
+  padding: 0;
+}
+.tempo input::-webkit-inner-spin-button {
+  display: none;
+}
+.round button,
+.round select {
+  width: min(11cqw, 44px);
+  height: min(11cqw, 44px);
+  border-radius: 50%;
+  border: 1px solid var(--ch-edge);
+  font-size: 21px;
+}
+.round select {
+  appearance: none;
+  text-align: center;
+  text-align-last: center;
+  font:
+    bold 15px PlayRoboto,
+    Arial;
+}
+.guitar .side {
+  top: var(--edge);
+  left: 0;
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  width: 51px;
+  min-height: 72px;
+  background: var(--ch-surface);
+  border: 1px solid var(--ch-edge);
+  border-radius: 0 18px 18px 0;
+  text-decoration: none;
+  color: #ffe7a6;
+  font-size: 23px;
+}
+.guitar .zoom {
+  left: auto;
+  right: 0;
+  border-radius: 18px 0 0 18px;
+}
+.side small {
+  font:
+    bold 13px PlayRoboto,
+    Arial;
+}
+#zoom {
+  right: 6px;
+  top: calc(var(--edge) + 78px);
+  height: 155px;
+  width: 40px;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  margin: 0;
+  background: #1d1810;
+  border-radius: 16px;
+}
+#strings button {
+  position: absolute;
+  top: 64%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 24%;
+  pointer-events: none;
+}
+#listen {
+  margin-top: 12px;
+}
+.chords dialog {
+  width: min(94vw, 440px);
+  max-height: 80svh;
+  background: #15120d;
+  color: #ffedbd;
+  border-radius: 20px;
+  border: 1px solid #8f7444;
+  padding: 14px;
+}
+.chords dialog::backdrop {
+  background: #0009;
+}
+.chords form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+#picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+#picker select,
+#picker p,
+#picker select + button:not([aria-pressed]) {
+  grid-column: 1/-1;
+  width: 100%;
+  font-size: 14px;
+  margin: 0;
+}
+#picker button {
+  padding: 8px 2px;
+  min-width: 0;
+}
+#picker svg {
+  margin-top: 6px;
+}
+.chords audio:not([hidden]) {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+}
+@media (max-width: 800px) {
+  .chords {
+    margin-top: 20px;
+  }
+}
+@media (max-width: 500px) {
+  body[data-page="chords"] .hero {
+    width: 100%;
+    padding-top: 15px;
+  }
+  body[data-page="chords"] .hero > div:first-child {
+    padding: 0 14px;
+  }
+  .guitar {
+    border-radius: 0;
+  }
+}
+@media (max-width: 360px) {
+  .dock {
+    padding: 4px;
+  }
+  .rail > button {
+    flex-basis: 34px;
+  }
+  #measures button:first-child {
+    min-width: 48px;
+    font-size: 18px;
+  }
+  .round select {
+    font-size: 13px;
+  }
+}
