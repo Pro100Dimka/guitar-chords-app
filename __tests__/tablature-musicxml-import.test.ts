@@ -94,6 +94,21 @@ test("GP6 output restores the original sweep, long note and explicit rests in Fr
   });
 });
 
+test.each([false, true])("portable accents survive without the FreeTune snapshot (GP6 %s)", compatibility => {
+  const tab: Tablature = { ...guitar, notes: [
+    { tick: 72, string: 2, fret: 3, duration: 48, accent: "accent" },
+    { tick: 144, string: 5, fret: 5, duration: 24, accent: "strong" }
+  ] };
+  const xml = tablatureMusicXml(tab, "Accents", true, compatibility).split("<!--FreeTune")[0];
+  expect(xml.match(/<accent\/>/g)).toHaveLength(1);
+  expect(xml.match(/<strong-accent\/>/g)).toHaveLength(1);
+  // Portable MusicXML retains both written segments of the cross-bar tie.
+  const notes = importMusicXml(xml, "Accents.xml").tab.notes;
+  expect(notes.map(n => [n.tick, !!n.tie, n.accent])).toEqual([
+    [72, true, "accent"], [96, false, undefined], [144, false, "strong"]
+  ]);
+});
+
 test("GP6 reads raw drum keys without splitting the snare into a hand clap track", () => {
   const drums: Tablature = {
     version: 3,

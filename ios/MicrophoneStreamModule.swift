@@ -367,7 +367,8 @@ class MicrophoneStream: RCTEventEmitter {
         let bestCorrelation = correlations[minLag...maxLag].max() ?? 0
         guard bestCorrelation >= 0.6 else { return 0 }
         // Relax peak selection for noisy/inharmonic strings without accepting clean overtones.
-        let peakThreshold = max(0.9, min(0.99, 1 - 4 * (1 - bestCorrelation)))
+        let tolerance = max(0.9, 1 - 4 * (1 - bestCorrelation))
+        let peakThreshold = min(0.99, tolerance)
         let peaks = (minLag...maxLag).filter {
             correlations[$0] >= correlations[$0 - 1] && correlations[$0] > correlations[$0 + 1]
         }
@@ -407,6 +408,41 @@ class MicrophoneStream: RCTEventEmitter {
             return (2...3).contains(multiple) && abs(1200 * log2(ratio / multiple)) < 35 &&
                 amplitude(candidate) > amplitude(detected) * 4
         }) { detected = frequency(refined) }
+        // Two tones can correlate best at a shared period with no energy at its frequency.
+        // Only refine a dominant sinusoid, preserving weak but audible fundamentals.
+        let bin = sampleRate / Double(norm.count)
+        func peakAt(_ freq: Double, _ center: Double) -> Double? {
+            let left = amplitude(freq - bin)
+            let right = amplitude(freq + bin)
+            guard center > max(left, right) else { return nil }
+            return freq + bin * 2 * (right - left) / (left + 2 * center + right)
+        }
+        if let first = peaks.first, correlations[first] >= 0.6, correlations[first] < 0.99 {
+            let candidate = frequency(first)
+            if let peak = peakAt(candidate, amplitude(candidate)) {
+                let strength = amplitude(peak)
+                // Compare at the peak, since an adjacent tone can leak into the expected bin.
+                if 4 * strength >= 0.9 * sqrt(2.0) * rms * Double(norm.count - 1) {
+                    let lower = first == bestLag ? 0.0 : amplitude(detected)
+                    let fundamental = lower >= strength * 0.08 ? peakAt(detected, lower) : nil
+                    if fundamental.map({ abs(1200 * log2($0 / detected)) <= 50 }) != true {
+                        detected = peak
+                    }
+                }
+            }
+        }
+        // The lag tolerance can admit an overtone early. Only restore a longer period
+        // when a separate fundamental agrees with it within the tuner's in-tune range.
+        if tolerance > peakThreshold, peakCorrelation(bestLag) < bestCorrelation * tolerance,
+           let first = peaks.first,
+           let full = peaks.first(where: { peakCorrelation($0) >= bestCorrelation * tolerance }), full > bestLag {
+            let low = frequency(full)
+            let center = amplitude(low)
+            if let precise = peakAt(low, center), center >= amplitude(frequency(first)) * 0.08,
+               abs(1200 * log2(precise / low)) <= 5 {
+                detected = low
+            }
+        }
         harmonicFrames = harmonicCandidate > 0 && abs(1200 * log2(detected / harmonicCandidate)) < 50 ? harmonicFrames + 1 : 1
         harmonicCandidate = detected
         guard let lastPitch = pitchHistory.first else { return Float(detected) }

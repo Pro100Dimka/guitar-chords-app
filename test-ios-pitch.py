@@ -57,6 +57,34 @@ for rate in [44100, 48000] {
             }
         }
     }
+    for low in [73.4162, 110.0, 146.8324, 196.0] {
+        for harmonic in 2...5 {
+            detector.resetPitch()
+            let samples: [Float] = (0..<(rate / 15)).map { i in
+                let phase = 2 * Double.pi * low * Double(i) / Double(rate)
+                let signal = sin(Double(harmonic) * phase) + 0.1 * sin(phase)
+                return Float(5000.0 / 32768.0 * signal)
+            }
+            let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+            precondition(pitch > 0 && abs(1200 * log2(pitch / low)) <= 3,
+                         "Weak fundamental: rate=\(rate) low=\(low) harmonic=\(harmonic) pitch=\(pitch)")
+        }
+    }
+    let mixtures = [(196.0, 253.0), (329.63, 253.0), (440.0, 253.0),
+                    (293.66, 87.0), (493.88, 173.0), (146.83, 551.0)]
+    for (frequency, interference) in mixtures {
+        detector.resetPitch()
+        for frame in 0..<5 {
+            let samples: [Float] = (0..<(rate / 15)).map { i in
+                let phase = 2 * Double.pi * Double(frame * (rate / 15) + i) / Double(rate)
+                let signal = sin(frequency * phase) + 0.25 * sin(interference * phase)
+                return Float(5000.0 / 32768.0 * signal)
+            }
+            let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+            precondition(pitch > 0 && abs(1200 * log2(pitch / frequency)) <= 25,
+                         "Tonal interference: rate=\(rate) frequency=\(frequency) pitch=\(pitch)")
+        }
+    }
     let silence = [Float](repeating: 0, count: rate / 15)
     precondition(detector.estimatePitch(silence, sampleRate: Double(rate)) == 0)
     var seed: UInt64 = 7

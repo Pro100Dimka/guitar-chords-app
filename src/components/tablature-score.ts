@@ -199,6 +199,42 @@ function writtenDurations(ticks: number, compatibility: boolean): number[] {
   return durations;
 }
 
+export type ScoreGroup = { start: number; end: number; notes: TabNote[] };
+
+export function writtenScoreGroup(group: ScoreGroup, compatibility: boolean) {
+  if (group.notes.some((note) => note.tuplet)) return [group];
+  let at = group.start;
+  return writtenDurations(group.end - group.start, compatibility).map(
+    (length) => {
+      const segment = { ...group, start: at, end: tabTickEnd(at, length) };
+      at = segment.end;
+      return segment;
+    }
+  );
+}
+
+/** Split a single voice at each change of sounding notes, keeping the
+ * original note objects for ties, editing and playback. Input is chronological. */
+export function sliceScoreVoice(groups: ScoreGroup[]): ScoreGroup[] {
+  const changes = [...new Set(groups.flatMap((g) => [g.start, g.end]))].sort(
+    (a, b) => a - b
+  );
+  let active: ScoreGroup[] = [],
+    next = 0;
+  const slices: ScoreGroup[] = [];
+  for (const [idx, start] of changes.entries()) {
+    active = active.filter((g) => g.end > start);
+    while (groups[next]?.start === start) active.push(groups[next++]);
+    if (active.length)
+      slices.push({
+        start,
+        end: changes[idx + 1],
+        notes: active.flatMap((g) => g.notes)
+      });
+  }
+  return slices;
+}
+
 // Keep the traditional transposed guitar score as the default. TAB uses
 // sounding pitch and numbers strings from high E (1) to low E (6).
 function tablatureMusicXmlMeasures(
@@ -239,8 +275,7 @@ function tablatureMusicXmlMeasures(
       note
     ])
   );
-  type Group = { start: number; end: number; notes: TabNote[] };
-  const groups = new Map<string, Group>();
+  const groups = new Map<string, ScoreGroup>();
   const writtenPitches = new Map<TabNote, ReturnType<typeof scorePitch>>();
   for (const note of tab.notes) {
     const previous = endsAt.get(`${note.string}:${note.tick}`);
@@ -268,7 +303,7 @@ function tablatureMusicXmlMeasures(
   type Voice = {
     number: number;
     end: number;
-    groups: Group[];
+    groups: ScoreGroup[];
     reserved: boolean;
   };
   const voices: Voice[] = [{ number: 1, end: 0, groups: [], reserved: false }];
@@ -314,26 +349,7 @@ function tablatureMusicXmlMeasures(
       voices[i] ??= { number: i + 1, end: 0, groups: [], reserved: false };
       voices[i].groups.push({ start: note.tick, end, notes: [note] });
     }
-    for (const voice of voices) {
-      const changes = [
-        ...new Set(voice.groups.flatMap((g) => [g.start, g.end]))
-      ].sort((a, b) => a - b);
-      let active: Group[] = [],
-        next = 0;
-      const slices: Group[] = [];
-      for (const [idx, start] of changes.entries()) {
-        active = active.filter((g) => g.end > start);
-        while (voice.groups[next]?.start === start)
-          active.push(voice.groups[next++]);
-        if (active.length)
-          slices.push({
-            start,
-            end: changes[idx + 1],
-            notes: active.flatMap((g) => g.notes)
-          });
-      }
-      voice.groups = slices;
-    }
+    for (const voice of voices) voice.groups = sliceScoreVoice(voice.groups);
   }
   voices.sort((a, b) => a.number - b.number);
   const groupOffsets = voices.map(() => 0);
@@ -387,19 +403,9 @@ function tablatureMusicXmlMeasures(
           .flatMap((group) => {
             const first = Math.max(start, group.start);
             const last = Math.min(end, group.end);
-            if (group.notes.some((note) => note.tuplet))
-              return [{ ...group, start: first, end: last }];
-            let at = first;
-            return writtenDurations(last - first, compatibility).map(
-              (length) => {
-                const segment = {
-                  ...group,
-                  start: at,
-                  end: tabTickEnd(at, length)
-                };
-                at = segment.end;
-                return segment;
-              }
+            return writtenScoreGroup(
+              { ...group, start: first, end: last },
+              compatibility
             );
           });
         if (index > 0 && !measureGroups.length) return "";
@@ -514,7 +520,13 @@ function tablatureMusicXmlMeasures(
                         : note.string >= 3
                           ? "<notehead>x</notehead>"
                           : `<notehead${drum.sample === "snareSoft" ? ' parentheses="yes"' : ""}>normal</notehead>`;
-                  return `<note>${chordIndex ? "<chord/>" : ""}${pitched}<duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}${instrument}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${!drum && note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${notehead}${compatibility ? "<staff>1</staff>" : ""}${ties.length || ring || technical || fermata ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${compatibility ? "" : ring}${fermata}${technical}</notations>` : ""}</note>`;
+                  const articulation =
+                    !tiedFrom && note.accent === "accent"
+                      ? "<articulations><accent/></articulations>"
+                      : !tiedFrom && note.accent === "strong"
+                        ? "<articulations><strong-accent/></articulations>"
+                        : "";
+                  return `<note>${chordIndex ? "<chord/>" : ""}${pitched}<duration>${xmlDuration(ticks)}</duration>${ties.map((type) => `<tie type="${type}"/>`).join("")}${instrument}<voice>${voiceNumber}</voice>${noteType(ticks, tuplet)}${!drum && note.accidental && accidentalAlter[note.accidental] === pitch.alter && group.start === note.tick ? `<accidental>${note.accidental}</accidental>` : ""}${timeModification(tuplet)}${notehead}${compatibility ? "<staff>1</staff>" : ""}${ties.length || ring || technical || fermata || articulation ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join("")}${compatibility ? "" : ring}${fermata}${technical}${articulation}</notations>` : ""}</note>`;
                 })
                 .join("")
             );

@@ -1,9 +1,10 @@
-import { barAt, barStart, scoreBars } from "../../components/score-grid";
 import {
-  dottedNoteEnd,
-  durationChoices,
-  durationTicks
-} from "./tablature-editor";
+  barAt,
+  barStart,
+  performedTick,
+  scoreBars
+} from "../../components/score-grid";
+import { durationChoices, durationTicks } from "./tablature-editor";
 import {
   tabBarTicks,
   tabBeatTicks,
@@ -17,7 +18,12 @@ import {
   type Tablature
 } from "../../components/tablature";
 
-export type StaffRow = { bar: number; start: number; end: number };
+export type StaffRow = {
+  bar: number;
+  start: number;
+  end: number;
+  fraction?: number;
+};
 
 // A transcribed track stores written attacks, not the rests between them.
 // Keep these glyphs out of the editable score: a real rest stops let-ring.
@@ -109,7 +115,7 @@ export function sameStaffRowInputs(left: Tablature, right: Tablature) {
     tabBarTicks(left) === tabBarTicks(right) &&
     left.grid === right.grid &&
     left.keySignature?.fifths === right.keySignature?.fifths &&
-    sameEventPositions(left.notes, right.notes, dottedNoteEnd) &&
+    sameEventPositions(left.notes, right.notes, tabNoteDuration) &&
     sameEventPositions(staffScore(left).rests, staffScore(right).rests) &&
     sameEventPositions(left.emptyPositions, right.emptyPositions)
   );
@@ -151,41 +157,47 @@ export function indexStaffRows(
   tab: Tablature,
   width: number,
   grid = tabBeatTicks(tab),
-  length = tablatureLength(tab)
+  length = tablatureLength(tab),
+  maxBars = Infinity
 ) {
   const step = Math.max(1, Math.round(grid * 960));
   const bars = scoreBars(tab, length);
   const gutter = 64 + 7 * Math.abs(tab.keySignature?.fifths ?? 0);
   const capacity = Math.max(1, Math.floor((width - gutter) / 22));
-  const extraByBar = new Map<number, Set<number>>();
-  const add = ({ tick }: { tick: number }) => {
+  const extraByBar = new Map<number, Map<number, boolean>>();
+  const add = (tick: number, movable = false) => {
     const units = Math.round(tick * 960);
     const bar = barAt(tab, units / 960);
     const offset = units - barStart(tab, bar) * 960;
     if (offset % step === 0) return;
     let ticks = extraByBar.get(bar);
     if (!ticks) {
-      ticks = new Set();
+      ticks = new Map();
       extraByBar.set(bar, ticks);
     }
-    ticks.add(offset);
+    // An attack, rest or editable position always anchors a coincident release.
+    ticks.set(offset, movable && ticks.get(offset) !== false);
   };
   tab.notes.forEach((note) => {
-    add(note);
-    const release = dottedNoteEnd(note);
-    if (release !== undefined && release < length) add({ tick: release });
+    add(note.tick);
+    const release = tabTickEnd(note.tick, tabNoteDuration(note));
+    if (release < length) add(release, Number.isFinite(maxBars));
   });
-  staffScore(tab).rests?.forEach(add);
-  tab.emptyPositions?.forEach(add);
+  staffScore(tab).rests?.forEach((rest) => add(rest.tick));
+  tab.emptyPositions?.forEach((position) => add(position.tick));
   const rows: StaffRow[] = [];
   const rowForBar: number[] = [];
   let remaining = 0;
+  let rowGap = Infinity;
+  let lastBarGap = Infinity;
   for (let bar = 0; bar < bars; bar++) {
     const start = barStart(tab, bar);
     const end = barStart(tab, bar + 1);
-    const columns =
-      Math.ceil(((end - start) * 960) / step) +
-      (extraByBar.get(bar)?.size ?? 0);
+    const extra = extraByBar.get(bar);
+    let columns = Math.ceil(((end - start) * 960) / step);
+    extra?.forEach((movable) => {
+      if (!movable) columns++;
+    });
     if (
       tab.grid &&
       bar &&
@@ -193,15 +205,69 @@ export function indexStaffRows(
         tab.grid[bar]?.numerator !== tab.grid[bar - 1]?.numerator)
     )
       remaining = 0;
-    if (rows.length && columns <= remaining) {
-      rows[rows.length - 1].end = end;
+    // A few closely spaced attacks or tied releases can collide even when
+    // the average column fits. A note head spans 9pt plus its 1.2pt outline.
+    let gap = Infinity;
+    let previous = performedTick(tab, start);
+    let intervals = 1;
+    if (columns <= capacity) {
+      const offsets = [...(extra?.keys() ?? [])];
+      for (let at = step; at < (end - start) * 960; at += step)
+        offsets.push(at);
+      for (const offset of offsets.sort((a, b) => a - b)) {
+        // In the editor fitTiedHeads can distribute tied heads between anchors.
+        if (extra?.get(offset)) {
+          intervals++;
+          continue;
+        }
+        const next = performedTick(tab, start + offset / 960);
+        gap = Math.min(gap, (next - previous) / intervals);
+        intervals = 1;
+        previous = next;
+      }
+    }
+    const finish = performedTick(tab, end);
+    gap = Math.min(gap, (finish - previous) / intervals);
+    const row = rows.at(-1);
+    // An internal divider needs space on both sides. The end of the last
+    // measure instead uses the right inset of the staff.
+    const span = row ? finish - performedTick(tab, row.start) : 0;
+    if (
+      row &&
+      bar - row.bar < maxBars &&
+      columns <= remaining &&
+      (width - gutter) * Math.min(rowGap, gap) >= 11 * span &&
+      (width - gutter) * lastBarGap >= (8 + 2 + 8) * span
+    ) {
+      rowGap = Math.min(rowGap, gap);
+      row.end = end;
       remaining -= columns;
     } else {
       // A dense measure gets a full row. The staff fits its columns to the paper.
       rows.push({ bar, start, end });
+      rowGap = gap;
+      lastBarGap = Infinity;
       remaining = Math.max(0, capacity - columns);
     }
+    if (Number.isFinite(maxBars))
+      lastBarGap = Math.min(lastBarGap, finish - previous);
     rowForBar[bar] = rows.length - 1;
+  }
+  // A short ending can use the preceding time scale if its cells still fit.
+  const previous = rows.at(-2);
+  const last = rows.at(-1);
+  if (Number.isFinite(maxBars) && previous && last) {
+    const start = performedTick(tab, last.start);
+    const span = start - performedTick(tab, previous.start);
+    const fraction = (performedTick(tab, last.end) - start) / span;
+    if (
+      fraction > 0 &&
+      fraction < 1 &&
+      (width - gutter) * fraction >= (capacity - remaining) * 22 &&
+      (width - gutter) * rowGap >= 11 * span &&
+      (width - gutter) * lastBarGap >= 18 * span
+    )
+      last.fraction = fraction;
   }
   return {
     count: rows.length,

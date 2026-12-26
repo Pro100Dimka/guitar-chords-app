@@ -23,6 +23,32 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     var cases = 0
     var transitions = 0
     var registerCases = 0
+    for (rate in listOf(44100, 48000)) for (low in listOf(73.4162, 110.0, 146.8324, 196.0)) {
+        for (harmonic in 2..5) {
+            reset.invoke(module)
+            val samples = ShortArray(rate / 15) { i ->
+                val phase = 2 * PI * low * i / rate
+                (5000 * (sin(harmonic * phase) + 0.1 * sin(phase))).toInt().toShort()
+            }
+            val pitch = estimate(samples, rate)
+            if (pitch <= 0 || abs(1200 * log2(pitch / low)) > 3)
+                failures.add("Weak fundamental: rate=$rate low=$low harmonic=$harmonic pitch=$pitch")
+        }
+    }
+    val mixtures = listOf(196.0 to 253.0, 329.63 to 253.0, 440.0 to 253.0,
+        293.66 to 87.0, 493.88 to 173.0, 146.83 to 551.0)
+    for (rate in listOf(44100, 48000)) for ((frequency, interference) in mixtures) {
+        reset.invoke(module)
+        repeat(5) { frame ->
+            val samples = ShortArray(rate / 15) { i ->
+                val phase = 2 * PI * (frame * (rate / 15) + i) / rate
+                (5000 * (sin(frequency * phase) + 0.25 * sin(interference * phase))).toInt().toShort()
+            }
+            val pitch = estimate(samples, rate)
+            if (pitch <= 0 || abs(1200 * log2(pitch / frequency)) > 25)
+                failures.add("Tonal interference: rate=$rate frequency=$frequency pitch=$pitch")
+        }
+    }
     for (rate in listOf(44100, 48000)) for (midi in 40..95) for (harmonics in 0..2) {
         val frequency = 440.0 * 2.0.pow((midi - 69) / 12.0)
         reset.invoke(module)
@@ -285,6 +311,25 @@ fun main(args: Array<String>) {
     }
     module.invalidate()
     check(AudioRecord.released.get() == 200)
+    val originalMinimum = AudioRecord.minimumBytes
+    try {
+        for (minimum in listOf(8192, 2940)) {
+            AudioRecord.minimumBytes = minimum
+            val probeContext = ReactApplicationContext()
+            val probe = MicrophoneStreamModule(probeContext)
+            try {
+                probe.startRecording()
+                check(probeContext.events.poll(2, TimeUnit.SECONDS) != null)
+                val samples = 44100 / MicrophoneStreamModule.BUF_PER_SEC
+                check(AudioRecord.requestedShorts == samples) {
+                    "Minimum $minimum bytes changed tuner window to ${AudioRecord.requestedShorts} samples, expected $samples"
+                }
+                check(AudioRecord.allocatedBytes >= maxOf(minimum, samples * Short.SIZE_BYTES)) {
+                    "Capture buffer ${AudioRecord.allocatedBytes} bytes cannot hold one PCM16 window"
+                }
+            } finally { probe.invalidate() }
+        }
+    } finally { AudioRecord.minimumBytes = originalMinimum }
     repeat(3) {
         var restarted: Any? = null
         module.restartRecording(object: com.facebook.react.bridge.Promise {

@@ -387,12 +387,13 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fillKey.value = "";
     if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
   }, [note, setAccessibleReading, fill, fillKey]);
+  const activeTargets = useRef(stringNotes);
   useLayoutEffect(() => {
+    activeTargets.current = stringNotes;
     resetMeasurement();
   }, [
     active,
-    strings,
-    config.autoDetect,
+    stringNotes,
     selectedString,
     isChromatic,
     chromaticOctave,
@@ -490,6 +491,17 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       lastBufferAt = now;
       if (captureState === "running" && lastBufferAt - nextAttemptAt > 10000)
         attempts = 0;
+      // A native frame queued before a tuning change may still target the old string.
+      const targets = activeTargets.current;
+      if (
+        !chromatic &&
+        buffer.pitch > 0 &&
+        targets?.length &&
+        !targets.some(
+          ({ name, octave }) => name === buffer.note && octave === buffer.octave
+        )
+      )
+        return;
       rms.value = buffer.rms;
       const cents =
         buffer.pitch > 0 && buffer.refFreq > 0

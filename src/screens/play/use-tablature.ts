@@ -213,6 +213,12 @@ export class TablatureTransport {
       performed: number;
       rate: number;
       loop?: TabRange & { repeatBar?: number };
+      priorRepeats?: Map<number, number>;
+      progress?: {
+        completedLoops: number;
+        trainerBpm: number;
+        completeLoop: boolean;
+      };
     }[];
   };
   private presentationListener?: { remove(): void };
@@ -510,7 +516,14 @@ export class TablatureTransport {
     );
     // The playhead may refresh every 25 ms, but an attack, click or loop
     // boundary between two refreshes has its own absolute musical deadline.
-    let deadline = this.timeAt(tick);
+    return this.cursorDelay(this.timeAt(tick));
+  }
+  private cursorDelay(deadline: number) {
+    // A staff can end on a rest. Wake its successor on the audible bar
+    // line even when there is no attack or metronome pulse there.
+    const tab = this.state.tab;
+    const nextBar = barStart(tab, barAt(tab, this.getPosition()) + 1);
+    deadline = Math.min(deadline, this.timeAt(nextBar, this.presentation));
     if (this.presentation) {
       const { pending, delayMs } = this.presentation;
       const loop = pending.find((change) => change.loop);
@@ -692,13 +705,20 @@ export class TablatureTransport {
   ) {
     if (!performanceAudio.scoreSchedulingSupported || position >= boundary)
       return;
+    const { notes } = this.score;
     if (repeatTime === undefined) {
+      // A late JS frame may still have to account for written continuations
+      // of a tie that the native player has already finished.
+      const unreadTick = notes[this.cursor]?.tick ?? Infinity;
       for (const [note, { end }] of this.queued) {
-        if (note.tick <= this.consumedTick && end <= position)
+        if (
+          note.tick <= this.consumedTick &&
+          end <= position &&
+          (!note.tie || end <= unreadTick)
+        )
           this.queued.delete(note);
       }
     }
-    const { notes } = this.score;
     // Both passes can reference the very same TabNote objects. Keep ownership
     // separate while scheduling their attacks against one native epoch.
     const pass = repeatTime === undefined ? undefined : this.nextPass;
@@ -723,8 +743,9 @@ export class TablatureTransport {
     const tied = new Set<TabNote>();
     const entries: { note: TabNote; end: number }[] = [];
     const limit = performanceAudio.extendedScoreQueue ? MAX_QUEUED_NOTES : 128;
-    const capacity =
-      limit - this.queued.size - (this.nextPass?.notes.size ?? 0);
+    let capacity = limit - this.queued.size - (this.nextPass?.notes.size ?? 0);
+    let firstPending: number | undefined;
+    let pendingParts: Set<number> | undefined;
     const append = (i: number, attack: number) => {
       const note = notes[i];
       const end = this.scoreGate(i, boundary);
@@ -768,13 +789,37 @@ export class TablatureTransport {
           this.scheduled(note, tied, queued)
         )
           continue;
-        if (events.length >= capacity || !append(index, attack)) break;
+        if (
+          events.length >= capacity ||
+          pendingParts?.has(scorePartIndex(note.string)) ||
+          !append(index, attack)
+        )
+          break;
       }
       if (index < group) {
+        const blocked = notes[index];
+        for (let i = groupOffset; i < entries.length; i++)
+          tied.delete(entries[i].note);
         events.length = groupOffset;
         entries.length = groupOffset;
         index = groupStart;
-        break;
+        if (
+          !performanceAudio.extendedScoreQueue ||
+          !this.state.tab.tracks?.length ||
+          (!pendingParts?.has(scorePartIndex(blocked.string)) &&
+            this.ready.has(this.keyFor(blocked))) ||
+          group - groupStart >= capacity - events.length
+        )
+          break;
+        // Retry the entire chord on the next refill. Reserve its slots and
+        // keep later attacks on those parts behind it, leaving other parts free.
+        firstPending ??= groupStart;
+        pendingParts ??= new Set<number>();
+        capacity -= group - groupStart;
+        for (; index < group; index++) {
+          const part = scorePartIndex(notes[index].string);
+          if (this.enabled[part]) pendingParts.add(part);
+        }
       }
     }
     if (!events.length) return;
@@ -815,8 +860,8 @@ export class TablatureTransport {
     entries.forEach(({ note, end }, i) =>
       queued.set(note, { end, voice: { session, atMs: events[i].atMs } })
     );
-    if (pass) pass.until = index;
-    else this.queuedUntil = index;
+    if (pass) pass.until = firstPending ?? index;
+    else this.queuedUntil = firstPending ?? index;
   }
   private scheduleRelease(note: TabNote, end: number, voice?: ScoreVoice) {
     const previous = this.gates.get(note.string);
@@ -979,24 +1024,40 @@ export class TablatureTransport {
     this.consumedTick = position - 1;
     this.lastClickTick = position - 1 / 960;
   }
+  private audibleProgress(time: number) {
+    this.advancePresentation(time);
+    // Several short passes may still be buffered. The earliest pending
+    // boundary holds the progress of the pass the player actually hears.
+    return this.presentation?.pending.find((change) => change.progress)
+      ?.progress;
+  }
   pause = () => {
     if (this.state.status === "recording") {
       this.stopRecording();
       return;
     }
     const bounds = this.bounds();
+    const time = now();
+    const progress = this.audibleProgress(time);
     if (this.presentation) {
-      this.advancePresentation();
-      // A queued repeat is only heard once its downbeat leaves the buffer.
-      for (const { loop } of this.presentation.pending) {
+      // Undo unheard boundaries newest first. A range wrap resets the
+      // written repeats, so restore that pass before undoing its repeats.
+      const { pending } = this.presentation;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const { loop, priorRepeats } = pending[i];
+        if (priorRepeats) this.playedRepeats = priorRepeats;
         if (loop?.repeatBar === undefined) continue;
         const passes = this.playedRepeats.get(loop.repeatBar);
         if (passes) this.playedRepeats.set(loop.repeatBar, passes - 1);
       }
     }
     let position = this.presentation
-      ? this.visualTick(now())
+      ? this.visualTick(time)
       : this.currentPosition();
+    if (progress) {
+      this.trainerBpm = progress.trainerBpm;
+      this.completeLoop = progress.completeLoop;
+    }
     if (this.presentation) {
       // The mixer may already have dispatched attacks beyond the audible
       // cursor. Resume from that cursor when rebuilding the cancelled queue.
@@ -1020,6 +1081,7 @@ export class TablatureTransport {
     this.cancel();
     this.update({
       status: "idle",
+      completedLoops: progress?.completedLoops ?? this.state.completedLoops,
       tick: roundTabTick(this.position),
       countIn: null
     });
@@ -1042,6 +1104,11 @@ export class TablatureTransport {
     if (resume) {
       // Jump within the current performance without another count-in or
       // resetting the practice tempo. begin cancels the previous note queue.
+      const progress = this.audibleProgress(now());
+      if (progress) {
+        this.trainerBpm = progress.trainerBpm;
+        this.update({ completedLoops: progress.completedLoops });
+      }
       void this.begin(this.position, false, true);
       return;
     }
@@ -1050,6 +1117,9 @@ export class TablatureTransport {
   };
   private rebasePlayback(patch: Partial<Snapshot>) {
     this.cancelPlayPress();
+    // An explicit trainer reset supersedes progress from the old settings.
+    if (patch.completedLoops !== undefined && this.presentation)
+      for (const change of this.presentation.pending) delete change.progress;
     if (this.waitingForSamples) {
       this.update(patch);
       void this.begin(this.position, false, true);
@@ -1151,7 +1221,7 @@ export class TablatureTransport {
       this.recordProgress();
     }
   };
-  setRange = (range: TabRange | null) => {
+  setRange = (range: TabRange | null, enableLoop = false) => {
     if (
       range &&
       (!Number.isFinite(range.start) ||
@@ -1167,7 +1237,10 @@ export class TablatureTransport {
     }
     const resume = ["preparing", "playing"].includes(this.state.status);
     this.pause();
+    this.playedRepeats.clear();
     this.update({
+      // Changing the loop after play() starts would cancel sample preparation.
+      loop: enableLoop || this.state.loop,
       range: range && {
         start: roundTabTick(range.start),
         end: roundTabTick(range.end)
@@ -2106,12 +2179,9 @@ export class TablatureTransport {
           // A short loop can still have earlier passes in the output buffer.
           // Consume their boundaries before looking up the final end time.
           this.advancePresentation(time);
-          const remaining = this.timeAt(bounds.end, this.presentation) - time;
-          if (remaining > 0) {
-            this.timer = setTimeout(
-              this.advance,
-              Math.min(25, Math.ceil(remaining))
-            );
+          const endTime = this.timeAt(bounds.end, this.presentation);
+          if (endTime > time) {
+            this.timer = setTimeout(this.advance, this.cursorDelay(endTime));
             this.update({ tick: bounds.end });
             return;
           }
@@ -2123,10 +2193,20 @@ export class TablatureTransport {
       const boundaryTime = this.timeAt(bounds.end);
       const output = this.presentation;
       const rate = this.rate();
+      const progress = output && {
+        completedLoops: this.state.completedLoops,
+        trainerBpm: this.trainerBpm,
+        completeLoop: this.completeLoop
+      };
       const completedLoops =
         this.state.completedLoops + (this.completeLoop ? 1 : 0);
       this.completeLoop = true;
-      this.playedRepeats.clear();
+      const priorRepeats =
+        output && this.state.tab.repeats?.length
+          ? this.playedRepeats
+          : undefined;
+      if (priorRepeats) this.playedRepeats = new Map();
+      else this.playedRepeats.clear();
       const trainer = this.state.practice.trainer;
       if (trainer.enabled)
         this.trainerBpm = Math.min(
@@ -2162,7 +2242,9 @@ export class TablatureTransport {
           time: boundaryTime,
           performed: this.performanceTick(bounds.end),
           rate,
-          loop: bounds
+          loop: bounds,
+          priorRepeats,
+          progress
         });
         this.presentation = output;
       }

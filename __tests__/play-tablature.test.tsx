@@ -17,6 +17,7 @@ import PlayGuitar from "../src/screens/play";
 import * as measures from "../src/screens/play/chord-measures";
 import SongRecorder from "../src/screens/song/recorder";
 import { GuitarTake, saveGuitarTake } from "../src/components/guitar-take";
+import { readLiveStrokes } from "../src/components/live-guitar-strokes";
 import { playRecordingsSong } from "../src/components/play-recordings";
 jest.mock("../src/components/play-recordings", () => ({
   playRecordingsSong: jest.fn().mockResolvedValue(70)
@@ -1206,6 +1207,56 @@ test("a ringing Am changes to the sustain of C on the downbeat without a second 
   const count = sound.mock.calls.length;
   await act(async () => jest.advanceTimersByTimeAsync(3000));
   expect(sound).toHaveBeenCalledTimes(count);
+});
+
+test("fast alternating gestures keep the recorded chord sounding between attacks", async () => {
+  const actual = jest.requireActual<typeof import("../src/components/guitar-take")>(
+    "../src/components/guitar-take"
+  );
+  const strokes = jest.requireActual<typeof import("../src/components/live-guitar-strokes")>(
+    "../src/components/live-guitar-strokes"
+  );
+  const attacks = 8;
+  const intervalMs = 120;
+  performanceAudio.preparedFingeringSupported = true;
+  const captured = jest.spyOn(actual.GuitarTake.prototype, "pluck");
+  jest.mocked(GuitarTake).mockImplementationOnce((began) => new actual.GuitarTake(began));
+  await jest.mocked(readLiveStrokes).withImplementation(strokes.readLiveStrokes, async () => {
+    await render();
+    const press = (label: string) => act(async () => {
+      screen!.root.findAll((node) =>
+        node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+      )[0].props.onPress();
+    });
+    await press("PlayRecord");
+    await press("PlayRecordAudio");
+    for (let i = 0; i < attacks; i++) {
+      await act(async () => {
+        mockDown(stringEvent(i % 2 ? 5.4 : 0.5), manager);
+        mockUp(stringEvent(i % 2 ? 0.5 : 5.4), manager);
+      });
+      await act(async () => jest.advanceTimersByTimeAsync(intervalMs));
+    }
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(attacks);
+    expect(captured).toHaveBeenCalledTimes(attacks);
+    await press("StopRecording");
+    await act(async () => jest.advanceTimersByTimeAsync(100));
+    expect(saveGuitarTake).toHaveBeenCalledTimes(1);
+    const bytes = toByteArray(jest.mocked(saveGuitarTake).mock.calls[0][1]);
+    const wav = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const rate = wav.getUint32(24, true);
+    let quiet = 0;
+    // Two consecutive 10 ms windows below -60 dBFS reproduce the reported gap.
+    for (let window = 2; window * 10 < (attacks - 1) * intervalMs; window++) {
+      const start = Math.round(window * rate / 100);
+      const end = Math.round((window + 1) * rate / 100);
+      let sum = 0;
+      for (let i = start; i < end; i++)
+        sum += (wav.getInt16(44 + i * 2, true) / 32768) ** 2;
+      quiet = Math.sqrt(sum / (end - start)) < 0.001 ? quiet + 1 : 0;
+      expect(quiet).toBeLessThan(2);
+    }
+  });
 });
 
 test("fast brushes on one chord keep both voices until reuse or unmount", async () => {

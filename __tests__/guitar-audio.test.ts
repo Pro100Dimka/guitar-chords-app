@@ -35,6 +35,20 @@ const energy = (pcm: number[], from = 0.05, to = 0.5) => {
   return Math.sqrt(segment.reduce((sum, value) => sum + value * value, 0) / segment.length);
 };
 
+test.each([55, 97])("ordinary plucks at velocity %i share identical PCM across short durations", velocity => {
+  const short: TabNote = { string: 1, fret: 3, tick: 0, duration: 6, velocity };
+  const long = { ...short, duration: 48 };
+  const wave = (note: TabNote) => prepareGuitar([48], 440, 1, tabNoteExpression(note, 80));
+  expect(wave(short) === wave(long)).toBe(true);
+  expect(guitarNoteKey(short, 80)).toBe(guitarNoteKey(long, 80));
+  expect(guitarNoteKey(short, 80)).not.toBe(guitarNoteKey({ ...short, duration: 120 }, 80));
+  for (const effect of [{ accent: "staccato" }, { fade: "out" }, { techniques: ["bend"] }] as Partial<TabNote>[]) {
+    const a = { ...short, ...effect }, b = { ...long, ...effect };
+    expect(guitarNoteKey(a, 80)).not.toBe(guitarNoteKey(b, 80));
+    expect(wave(a) === wave(b)).toBe(false);
+  }
+});
+
 test("let ring reuses the same pluck across written durations without losing its tail", () => {
   const plain: TabNote = { string: 1, fret: 0, tick: 0, duration: 6 };
   const ringing: TabNote = { ...plain, techniques: ["letRing"] };

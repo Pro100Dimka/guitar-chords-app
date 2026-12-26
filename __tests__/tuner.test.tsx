@@ -111,7 +111,7 @@ jest.mock("../src/screens/tuner/config", () => ({
   autoDetect: true,
   selectedInstrument: "guitar",
   instruments: {
-    guitar: { stringNotes: [{ name: "E", octave: 2 }] },
+    guitar: { ...jest.requireActual("../src/screens/tuner/config/guitar-classic").default },
     chromatic: { stringNotes: [] }
   }
 }));
@@ -377,6 +377,30 @@ test.each(["calibration", "reference", "octave", "tuning", "input octave"])(
       expect(reading()).toBe("TunerListening");
       expect(dial.props.note.value).toBeNull();
       expect(dial.props.fill.value).toBe(0);
+      if (change === "tuning") {
+        // The old native target can still be queued when Drop D takes effect.
+        await act(async () => receive(input));
+        expect(dial.props.note.value).toBeNull();
+        expect(reading()).toBe("TunerListening");
+        const next = { ...input, note: "D", pitch: 73.4162, refFreq: 73.4162 };
+        await act(async () => receive(next));
+        expect(reading()).toContain("73.4");
+        await act(async () => receive(input));
+        expect(dial.props.note.value.name).toBe("D");
+        expect(dial.props.note.value.octave).toBe(2);
+        const highE = { ...input, octave: 4, pitch: 329.628, refFreq: 329.628 };
+        await act(async () => receive(highE));
+        expect(dial.props.note.value.octave).toBe(4);
+        await act(async () => usePreferences.setState({ autoDetect: false, stringIndex: 0 }));
+        await act(async () => receive(highE));
+        expect(dial.props.note.value).toBeNull();
+        await act(async () => receive(next));
+        expect(dial.props.note.value.name).toBe("D");
+        await act(async () => receive({
+          ...input, note: "Silence", octave: 0, pitch: 0, refFreq: 0, rms: 0
+        }));
+        expect(dial.props.note.value.pitch).toBe(0);
+      }
       if (change === "calibration" || change === "input octave") {
         const nextPitch = change === "calibration" ? 441 : 440;
         await act(async () => receive({ ...input, pitch: nextPitch }));
@@ -881,9 +905,10 @@ test("switching tuner modes updates targets without restarting recording", async
   );
   expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([]);
   await act(async () => setConfig({ ...config, autoDetect: false }));
-  expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith(
-    config.instruments.guitar.stringNotes
-  );
+  expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([
+    config.instruments.guitar.stringNotes[0]
+  ]);
+  await act(async () => setConfig(config));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
   expect(MicrophoneStream.addListener).toHaveBeenCalledTimes(1);
   expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
@@ -901,15 +926,14 @@ test("initial capture receives the selected tuning without an empty intermediate
       screen = Renderer.create(<Tuner active />);
     });
     expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledTimes(1);
-    expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledWith([
-      expect.objectContaining({ name: "E", octave: 2 })
-    ]);
+    const standard = screen.root.findByType(Buttons).props.config.instruments.guitar.stringNotes;
+    expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledWith(standard);
     await act(async () =>
       usePreferences.getState().update({ tuning: "dropD" })
     );
     expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledTimes(2);
     expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([
-      expect.objectContaining({ name: "D", octave: 2 })
+      { ...standard[0], name: "D", octave: 2 }, ...standard.slice(1)
     ]);
   } finally {
     await act(async () => usePreferences.setState(previous));

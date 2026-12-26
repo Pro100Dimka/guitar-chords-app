@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  Animated,
+  ScrollView,
   VirtualizedList,
   Modal,
   StyleSheet,
@@ -174,6 +176,98 @@ const button = (screen: Renderer.ReactTestRenderer, label: string) =>
   screen.root
     .findAll((node) => typeof node.props.onPress === "function")
     .find((node) => node.props.accessibilityLabel === label)!;
+
+test("the editor reflows at the measured list width and keeps the chosen limit on resize", async () => {
+  const transport = mockTransport({ ...example, barCount: 7 });
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  await press(screen!, "TabActionsMenu");
+  await press(screen!, "TabBarsPerRow 3");
+  const list = () => screen!.root.findByType(VirtualizedList);
+  for (const [width, bars] of [[720, 3], [300, 2], [220, 1], [390, 3]]) {
+    await act(async () => list().props.onLayout?.({ nativeEvent: { layout: { width, height: 600 } } }));
+    const {data, getItem} = list().props;
+    expect(getItem(data, 0).end).toBe(bars * 96);
+  }
+  expect(transport.setTab).not.toHaveBeenCalled();
+});
+
+test.each([
+  [359, 3, 96], [360, 3, 96], [393, 3, 96], [393, 5, 96], [720, 5, 96],
+  [393, 3, 12], [720, 3, 12], [720, 5, 6]
+])(
+  "cursor speed stays constant at width %i across %i bars ending with a %i-tick attack", async (width, barCount, opening) => {
+  const tab = { ...example, barCount,
+    notes: Array.from({ length: barCount }, (_, fret) => ({ tick: fret * 96, fret, string: 0, duration: 96 })) };
+  if (opening < 96) {
+    const last = tab.notes[barCount - 1];
+    last.duration = opening;
+    tab.notes.push({ ...last, tick: last.tick + opening, fret: 8, duration: 96 - opening });
+  }
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(mockTransport(tab))} standalone />);
+  });
+  const list = screen!.root.findByType(VirtualizedList);
+  await act(async () => list.props.onLayout({ nativeEvent: { layout: { width, height: 600 } } }));
+  const rows = screen!.root.findAllByType(TablatureBar)
+    .map(row => row.props as React.ComponentProps<typeof TablatureBar>);
+  expect(rows.map(row => row.barCount)).toEqual(barCount === 3 ? [2, 1] : [2, 2, 1]);
+  const moved = jest.fn();
+  const at = async (row: number, offset: number) => {
+    const item = rows[row];
+    await act(async () => screen!.update(<TablatureBar {...item}
+      tick={item.fromTick! + offset} onPlayheadPosition={moved} />));
+    return moved.mock.lastCall![0] as number;
+  };
+  const first = (await at(0, 48)) - (await at(0, 0));
+  expect(first).toBeGreaterThan(0);
+  for (let i = 1; i < rows.length; i++)
+    expect((await at(i, 48)) - (await at(i, 0))).toBeCloseTo(first, 4);
+});
+
+test("closing the keypad restores the score layout without losing the eighth-note selection", async () => {
+  const tab = { ...example, barCount: 3, notes: [0, 96, 192, 204].map((tick, fret) => ({
+    tick, fret, string: 0, duration: tick < 192 ? 96 : 12
+  })) };
+  const transport = mockTransport(tab);
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  const list = screen!.root.findByType(VirtualizedList);
+  await act(async () => list.props.onLayout({ nativeEvent: { layout: { width: 393, height: 600 } } }));
+  const rows = () => screen!.root.findAllByType(TablatureBar);
+  const counts = () => rows().map(row => row.props.barCount);
+  expect(counts()).toEqual([2, 1]);
+  await act(async () => rows()[1].props.onNote(tab.notes[3]));
+  expect(rows().at(-1)!.props.grid).toBe(12);
+  await press(screen!, "TabHideKeypad");
+  expect(counts()).toEqual([2, 1]);
+  expect(rows()[1].props.selected).toMatchObject({ tick: 204, string: 0 });
+  expect(transport.setTab).not.toHaveBeenCalled();
+});
+
+test("the score menu limits bars per row without editing the score", async () => {
+  const transport = mockTransport({ ...example, barCount: 7 });
+  await act(async () => {
+    screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+  });
+  const firstRow = () => {
+    const list = screen!.root.findByType(VirtualizedList);
+    return list.props.getItem(list.props.data, 0);
+  };
+  expect(firstRow().end).toBe(192);
+  let selected = 2;
+  for (const count of [1, 3, 2]) {
+    await press(screen!, "TabActionsMenu");
+    expect(button(screen!, `TabBarsPerRow ${selected}`).props.accessibilityState.selected).toBe(true);
+    await press(screen!, `TabBarsPerRow ${count}`);
+    expect(firstRow().end).toBe(count * 96);
+    expect(button(screen!, "TabOpen")).toBeUndefined();
+    selected = count;
+  }
+  expect(transport.setTab).not.toHaveBeenCalled();
+});
 
 test("notation views use the same document and leave its notes untouched", async () => {
   const transport = mockTransport();
@@ -910,6 +1004,23 @@ test("velocity presets apply a single edit and no attack slider is present", asy
   await press(screen!, 'TabVelocityValue:{"value":"p"}');
   expect(updates).toHaveLength(1);
   expect(updates[0].notes.find((n) => n.fret === 7)?.velocity).toBe(48);
+});
+
+test.each([320, 375, 393, 430])("recent frets do not push the bottom keypad row down at %i", async width => {
+  jest.mocked(useWindowDimensions).mockReturnValue({ width, height: 852, scale: 1, fontScale: 1 });
+  const { updates } = await editable();
+  await press(screen!, 'TabEmptyCell:{"string":1,"bar":1,"beat":1}');
+  const header = () => button(screen!, "TabHideKeypad")!.parent!;
+  const keyRows = () => button(screen!, "TabFret: 0")!.parent!;
+  const bottom = keyRows();
+  await press(screen!, "TabFret: 5");
+  const history = () => header().findAllByType(ScrollView).find(node => node.props.horizontal);
+  expect(history()).toBeDefined();
+  expect(keyRows()).toBe(bottom);
+  for (const digit of [6, 7, 8, 9, 4]) await press(screen!, `TabFret: ${digit}`);
+  expect(history()!.findAll(node => node.props.accessibilityLabel?.startsWith("TabRecentFrets:") && typeof node.props.onPress === "function").length).toBeGreaterThanOrEqual(6);
+  await press(screen!, "TabRecentFrets: 5");
+  expect(updates.at(-1)!.notes[0].fret).toBe(5);
 });
 
 test("staff taps and the keypad compose chords and two-digit frets with the last duration", async () => {
@@ -2095,7 +2206,158 @@ test("adjacent pitches at the same onset have distinct heads and share a stem", 
   ).toHaveLength(1);
 });
 
-test("rhythm engraving preserves different voices and separates beams at beat boundaries", async () => {
+test.each([[18, 1], [2.625, 2]])("adjacent pitches of duration %f have distinct rows of dots", async (duration, count) => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      { string: 5, fret: 0, tick: 0, duration },
+      { string: 4, fret: 3, tick: 0, duration }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const ellipses = screen!.root.findAllByType(Ellipse);
+  const heads = ellipses.filter(node => node.props.transform);
+  const dots = ellipses.filter(node => node.props.testID?.startsWith("tab-augmentation-dot-"));
+  expect(dots).toHaveLength(count * 2);
+  expect(new Set(dots.map(dot => dot.props.cy)).size).toBe(2);
+  expect(new Set(dots.map(dot => dot.props.cx)).size).toBe(count);
+  expect(Math.min(...dots.map(dot => dot.props.cx))).toBeGreaterThan(Math.max(...heads.map(head => head.props.cx)));
+});
+
+test.each([[375,true], [393,true], [430,true], [375,false], [393,false], [430,false]] as const)("chord labels can span blank columns but stop before the next label at %i, notation %s", async (width, notation) => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), barCount: 3,
+    chords: [{ tick: 96, name: "F#sus4" }, { tick: 144, name: "G7" }],
+    notes: [96, 144].flatMap(tick => [0, 4, 5].map(string => ({ string, fret: 3, tick, duration: 24 })))
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={3} tick={0} grid={24}
+      initialWidth={width - 16} notation={notation} compact onCell={jest.fn()} />);
+  });
+  const cell = (name: string) => {
+    let node = screen!.root.findAllByType(Text).find(n => n.props.children === name)!;
+    while (node.type !== View) node = node.parent!;
+    return StyleSheet.flatten(node.props.style);
+  };
+  expect(cell("F#sus4").width).toBeGreaterThan(38);
+  expect(cell("F#sus4").left + cell("F#sus4").width).toBeLessThanOrEqual(cell("G7").left);
+});
+
+test("staff groups harmony directions over a bass but keeps a second chord attack", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    chords: [{ tick: 0, name: "C" }, { tick: 24, name: "C7" }, { tick: 48, name: "G" }],
+    notes: [
+      ...[0, 48].flatMap(tick => [0, 4, 5].map(string => ({ string, fret: 3, tick, duration: 24 }))),
+      { string: 0, fret: 0, tick: 24, duration: 24 }
+    ]
+  })!;
+  const before = JSON.stringify(tab);
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const labels = screen!.root.findAllByType(Text).map(n => n.props.children);
+  expect(labels).toEqual(expect.arrayContaining(["C7", "G"]));
+  expect(labels).not.toContain("C");
+  const stem = (tick: number) => {
+    const path = screen!.root.findByProps({ testID: `tab-rhythm-stem-${tick}-1` });
+    const [, start, end] = path.props.d.match(/[-\d.]+/g).map(Number);
+    return end - start;
+  };
+  expect(stem(0)).toBeGreaterThan(0);
+  expect(stem(24)).toBeLessThan(0);
+  expect(stem(48)).toBeGreaterThan(0);
+  expect(JSON.stringify(tab)).toBe(before);
+});
+
+test("compatibility engraving splits a 21-tick chord into tied 12 and dotted 9", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [0, 1].map(string => ({ string, fret: 0, tick: 0, duration: 21 }))
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation />);
+  });
+  const events = screen!.root.findAllByType(G).filter(node => node.props.testID?.startsWith("tab-rhythm-event-"));
+  expect(events.map(node => node.props.testID)).toEqual(["tab-rhythm-event-0-1-12", "tab-rhythm-event-12-1-9"]);
+  expect(events[1].findAllByType(Ellipse).filter(node => node.props.testID?.startsWith("tab-augmentation-dot-"))).toHaveLength(2);
+  expect(screen!.root.findAllByType(Path).filter(node => node.props.testID?.startsWith("tab-notation-tie-0-12-"))).toHaveLength(2);
+});
+
+test("a transcribed empty measure centers its implicit rest away from the cursor", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    grid: [0, 1].map(i => ({
+      tick: i * 96, numerator: 4, denominator: 4,
+      beats: [0, 1, 2, 3, 4].map(beat => i * 4 + beat)
+    })),
+    notes: [{ string: 1, fret: 2, tick: 96, duration: 24, attackSeconds: 4 }]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={2} scoreBars={2} tick={0}
+      initialWidth={390} compact notation onCell={jest.fn()} />);
+  });
+  const rest = screen!.root.findByProps({ testID: "tab-rest-0" }).findByType(Path);
+  const [x, , size] = rest.props.transform.match(/[-\d.]+/g).map(Number);
+  expect(x + 12 * size).toBeCloseTo(internalBarLines()[0].left / 2);
+});
+
+test.each([false, true])("one voice prints sustained chord tones as tied subdivisions, notes only %s", async notesOnly => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), barCount: 2,
+    notes: [24, 42, 48].map((duration, string) => ({ tick: 96, string, fret: 0, duration }))
+  })!;
+  const before = JSON.stringify(tab);
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={2} tick={0}
+      initialWidth={390} compact notation notesOnly={notesOnly} onCell={jest.fn()} />);
+  });
+  const events = screen!.root.findAllByType(G).filter(node => node.props.testID?.startsWith("tab-rhythm-event-"));
+  expect(events.map(node => node.props.testID)).toEqual([
+    "tab-rhythm-event-96-1-24", "tab-rhythm-event-120-1-18", "tab-rhythm-event-138-1-6"
+  ]);
+  expect(events.map(event => event.findAllByType(Ellipse).filter(n => n.props.transform).length)).toEqual([3, 2, 1]);
+  const ids = screen!.root.findAllByType(Path).map(node => node.props.testID);
+  expect(ids).toEqual(expect.arrayContaining([
+    "tab-notation-tie-96-120-1", "tab-notation-tie-96-120-2", "tab-notation-tie-120-138-2",
+    "tab-rhythm-beam-120-138-0", "tab-rhythm-beamlet-138-1-1"
+  ]));
+  const dots = events[1].findAllByType(Ellipse).filter(node => node.props.testID?.startsWith("tab-augmentation-dot-"));
+  expect(dots).toHaveLength(2);
+  const rest = screen!.root.findByProps({ testID: "tab-rest-0" }).findByType(Path);
+  expect(rest.props.d).toBe(notationSymbols.glyphs.rest1);
+  const [x, , size] = rest.props.transform.match(/[-\d.]+/g).map(Number);
+  expect(x + 12 * size).toBeCloseTo(internalBarLines()[0].left / 2);
+  expect(JSON.stringify(tab)).toBe(before);
+});
+
+test.each([1, 2])("the separate tab rhythm rail keeps an eighth flag beside beamed sixteenths in voice %i", async voice => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    notes: [
+      { string: 5, fret: 0, tick: 0, duration: 12, voice },
+      { string: 0, fret: 0, tick: 0, duration: 6, voice },
+      { string: 0, fret: 2, tick: 6, duration: 6, voice }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} readOnly />);
+  });
+  const flags = (duration: number) => screen!.root.findAllByType(G)
+    .find(node => node.props.testID === `tab-rhythm-event-0-${voice}-${duration}`)!
+    .findAllByType(Path).filter(node => node.props.d.includes("q") && node.props.fill === "none");
+  const beams = screen!.root.findAllByType(Path)
+    .filter(node => node.props.testID?.startsWith("tab-rhythm-beam-0-6-"));
+  expect(beams).toHaveLength(2);
+  expect(flags(6)).toHaveLength(0);
+  expect(flags(12)).toHaveLength(1);
+});
+
+test.each([false, true])("rhythm engraving preserves different voices and respects beam groups, notation %s", async notation => {
   const tab = normalizeTablature({
     ...emptyTablature(),
     notes: [
@@ -2107,17 +2369,19 @@ test("rhythm engraving preserves different voices and separates beams at beat bo
     ]
   })!;
   await act(async () => {
-    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} />);
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation={notation} />);
   });
   const events = screen!.root
     .findAllByType(G)
     .filter((node) => node.props.testID?.startsWith("tab-rhythm-event"));
   expect(events).toHaveLength(5);
+  expect(events.map(node => node.props.testID)).toContain("tab-rhythm-event-0-2-48");
   const beams = screen!.root
     .findAllByType(Path)
     .filter((node) => node.props.testID?.startsWith("tab-rhythm-beam"));
   expect(beams.map((node) => node.props.testID)).toEqual([
     "tab-rhythm-beam-0-12-0",
+    ...(notation ? ["tab-rhythm-beam-12-24-0"] : []),
     "tab-rhythm-beam-24-36-0"
   ]);
 });
@@ -3012,6 +3276,120 @@ test.each([false, true])("editor cursor and frets share one constant-speed time 
   expect(await at(3)).toBeCloseTo(start + beats[1] * speed / 8, 4);
 });
 
+const internalBarLines = () => screen!.root.findAllByType(View)
+  .map(node => StyleSheet.flatten(node.props.style))
+  .filter(style => style?.height === "100%" && style.width === 2 &&
+    style.backgroundColor === palette.paper.line && style.left > 0);
+
+test.each([320, 393, 430])("bar lines separate downbeats from the previous notes at width %i", async width => {
+  const tab: Tablature = {
+    ...emptyTablature(120), barCount: 3,
+    notes: [0, 84, 96, 180, 192].map(tick => ({ tick, string: 0, fret: 5, duration: 12 }))
+  };
+  for (const playing of [false, true]) {
+    await act(async () => {
+      screen = Renderer.create(
+        <TablatureBar tab={tab} bar={0} barCount={3} tick={96}
+          compact notation initialWidth={width} grid={12} onCell={jest.fn()}
+          smoothPlayback={playing} />
+      );
+    });
+    const lines = internalBarLines();
+    const centers = screen!.root.findAllByType(View)
+      .find(node => node.props.testID === "tablature-string-0")!
+      .findAllByType(View).map(node => StyleSheet.flatten(node.props.style))
+      .filter(style => style?.height === "100%" && typeof style.start === "number" && style.width)
+      .map(style => style.start + style.width / 2);
+    expect(lines).toHaveLength(2);
+    expect(centers).toHaveLength(5);
+    lines.forEach(({ left, width }, index) => {
+      expect(left).toBeGreaterThan(centers[index * 2 + 1]);
+      expect(left + width).toBeLessThan(centers[index * 2 + 2]);
+    });
+    await act(async () => screen!.unmount());
+  }
+});
+
+test("simultaneous durations share an onset and a dotted release does not shift the bar line", async () => {
+  const row = (duration: number) => <TablatureBar tab={{
+    ...emptyTablature(), barCount: 2,
+    notes: [
+      { tick: 48, string: 0, fret: 3, duration },
+      { tick: 48, string: 2, fret: 3, duration: 24 }
+    ]
+  }} bar={0} barCount={2} initialWidth={390} compact notation tick={0}
+    onCell={jest.fn()} grid={24} />;
+  await act(async () => { screen = Renderer.create(row(48)); });
+  const before = internalBarLines()[0].left;
+  await act(async () => screen!.update(row(42)));
+  expect(internalBarLines()[0].left).toBeCloseTo(before);
+  const heads = screen!.root.findAllByType(G)
+    .find(node => node.props.testID === "tab-rhythm-event-48-1-24")!
+    .findAllByType(Ellipse).filter(n => n.props.transform);
+  expect(heads).toHaveLength(2);
+  expect(heads[0].props.cx).toBeCloseTo(heads[1].props.cx);
+  expect(screen!.root.findByProps({ testID: "tab-notation-tie-48-72-0" })).toBeDefined();
+  expect(screen!.root.findByProps({ testID: "tab-rhythm-event-72-1-18" })).toBeDefined();
+});
+
+test("selecting an empty subdivision cannot move the neighboring bar line", async () => {
+  const tab = {
+    ...emptyTablature(), barCount: 2,
+    notes: [0, 72, 96].map(tick => ({ tick, string: 0, fret: 5, duration: 24 }))
+  };
+  const row = (tick: number) => <TablatureBar tab={tab} bar={0} barCount={2}
+    initialWidth={390} compact notation tick={0} onCell={jest.fn()} grid={24}
+    selected={{ string: 0, tick }} />;
+  await act(async () => { screen = Renderer.create(row(72)); });
+  const before = internalBarLines()[0].left;
+  await act(async () => screen!.update(row(93)));
+  expect(internalBarLines()[0].left).toBeCloseTo(before);
+});
+
+test.each([1, 1.2])("notes-only dividers span exactly five staff lines at scale %s", async readingScale => {
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar tab={example} bar={0} tick={0} initialWidth={393}
+        compact notation notesOnly readingScale={readingScale} onCell={jest.fn()} />
+    );
+  });
+  const startLine = screen!.root.findAllByType(View).find(node => {
+    const style = StyleSheet.flatten(node.props.style);
+    return style?.height === "100%" && style.width === 2 &&
+      style.backgroundColor === palette.paper.line && style.left === 0;
+  })!;
+  expect(StyleSheet.flatten(startLine.parent!.props.style).height).toBeCloseTo(24 * readingScale);
+});
+
+test("a dense single-beat bar does not spend half its width on the opening inset", async () => {
+  const tab = {
+    ...emptyTablature(), beatsPerBar: 1, barCount: 1,
+    notes: Array.from({ length: 8 }, (_, i) => ({ tick: 3 * i, string: 0, fret: i, duration: 3 }))
+  };
+  const moved = jest.fn();
+  const at = (tick: number) => <TablatureBar tab={tab} bar={0} tick={tick} grid={24}
+    initialWidth={320} compact notation onCell={jest.fn()} onPlayheadPosition={moved} />;
+  await act(async () => { screen = Renderer.create(at(0)); });
+  const inset = moved.mock.lastCall![0];
+  await act(async () => screen!.update(at(3)));
+  expect(inset).toBeLessThan(moved.mock.lastCall![0] - inset);
+});
+
+test("off-grid notes cannot pull the first fret onto the left bar line", async () => {
+  const tab = {
+    ...emptyTablature(), barCount: 3,
+    notes: [0, 40, 42, 96].map(tick => ({ tick, string: 0, fret: 5, duration: 2 }))
+  };
+  const moved = jest.fn();
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar tab={tab} bar={0} barCount={3} tick={0} initialWidth={393}
+        compact notation grid={24} onCell={jest.fn()} onPlayheadPosition={moved} />
+    );
+  });
+  expect(moved.mock.lastCall![0]).toBeGreaterThanOrEqual(8);
+});
+
 test("playback glides between exact attack centers across uneven durations and empty beats", async () => {
   jest.useFakeTimers();
   let tick = 0;
@@ -3234,6 +3612,33 @@ test("selecting and navigating from a late note does not search the entire score
   expect(emptyReads).toBeLessThan(1000);
 });
 
+test.each([false, true])("reopening a paused score follows the retained playhead (position source %s)", async live => {
+  const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const tick = 978.5;
+    const transport = {
+      ...mockTransport({ ...example, barCount: 16 }),
+      tick: live ? 0 : tick,
+      positionSource: live ? { getSnapshot: () => tick, subscribe: () => () => {} } : undefined
+    };
+    const panel = (status: Transport["status"]) =>
+      <TablaturePanel {...props({ ...transport, status })} standalone />;
+    await act(async () => { screen = Renderer.create(panel("playing")); });
+    const row = scroll.mock.lastCall![0].index;
+    expect(row).toBeGreaterThan(0);
+    await act(async () => screen!.update(panel("idle")));
+    await act(async () => screen!.unmount());
+    scroll.mockClear();
+    await act(async () => { screen = Renderer.create(panel("idle")); });
+    expect(scroll.mock.lastCall![0].index).toBe(row);
+    expect(transport.seek).not.toHaveBeenCalled();
+    expect(transport.setTab).not.toHaveBeenCalled();
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
 test("pausing far from the editing selection never scrolls back to the old row", async () => {
   const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
     .mockImplementation(() => {});
@@ -3247,6 +3652,33 @@ test("pausing far from the editing selection never scrolls back to the old row",
     scroll.mockClear();
     await act(async () => screen!.update(panel("idle")));
     expect(scroll.mock.calls.map(([request]) => request.index)).not.toContain(0);
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("playback makes space for the next staff while the current one is still visible", async () => {
+  const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  try {
+    const transport = mockTransport({ ...example, barCount: 16 });
+    const panel = (tick: number, status: Transport["status"] = "playing") =>
+      <TablaturePanel {...props({ ...transport, status, tick })} standalone />;
+    await act(async () => { screen = Renderer.create(panel(0)); });
+    const list = screen!.root.findByType(VirtualizedList);
+    const second = list.props.getItem(list.props.data, 1).start;
+    list.props.onViewableItemsChanged({
+      viewableItems: [0, 1].map(index => ({ index, isViewable: true }))
+    });
+    scroll.mockClear();
+    await act(async () => screen!.update(panel(second)));
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({
+      index: 1, animated: true, viewPosition: 0
+    }));
+    scroll.mockClear();
+    await act(async () => screen!.update(panel(second, "idle")));
+    await act(async () => screen!.update(panel(second)));
+    expect(scroll).not.toHaveBeenCalled();
   } finally {
     scroll.mockRestore();
   }
@@ -3387,6 +3819,50 @@ test.each(["a visible target", "a user drag"])(
   }
 );
 
+test.each([192, 384])("the native cursor respects the playback boundary at %i before JS publishes the row change", async boundary => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const clock = {};
+  const now = performance.now();
+  const positionSource = {
+    getSnapshot: () => 186,
+    getPlaybackPosition: () => 186,
+    getPlaybackMotion: jest.fn((rowEnd: number) => {
+      const end = Math.min(rowEnd, boundary);
+      return {
+        clock,
+        until: now + (end - 186) * 10,
+        tickAt: (time: number) => Math.min(end, 186 + (time - now) / 10)
+      };
+    }),
+    subscribe: () => () => {}
+  };
+  try {
+    const transport = {
+      ...mockTransport({ ...example, barCount: 4 }),
+      status: "playing" as const,
+      positionSource
+    };
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    expect(positionSource.getPlaybackMotion).toHaveBeenCalledWith(384);
+    const animations = timing.mock.calls.filter(([, config]) => config.useNativeDriver);
+    expect(animations.filter(([, config]) => config.duration === 60)).toHaveLength(1);
+    if (boundary === 192) return;
+    const next = animations.find(([, config]) => config.duration === 1980);
+    expect(next).toBeDefined();
+    const [, config] = next!;
+    const at = (ms: number) => config.easing!(1 - (1980 - ms) / config.duration!);
+    expect(at(55)).toBe(0);
+    expect(at(60)).toBeGreaterThan(0);
+    expect(at(90)).toBeGreaterThan(at(60));
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 test("playback autoscrolls when the staff changes, not on each cursor tick", async () => {
   jest.useFakeTimers();
   const scroll = jest
@@ -3418,6 +3894,8 @@ test("playback autoscrolls when the staff changes, not on each cursor tick", asy
         <TablaturePanel {...props(transport)} standalone />
       );
     });
+    await press(screen!, "TabActionsMenu");
+    await press(screen!, "TabBarsPerRow 3");
     expect(scroll).toHaveBeenCalledTimes(1);
     for (const tick of [1, 12, 49, 96, 192]) await seek(tick);
     expect(scroll).toHaveBeenCalledTimes(1);
@@ -4059,6 +4537,8 @@ test("deleting the last bar keeps playback at the visible previous bar", async (
 test("the editor exposes all bars vertically without a pager or horizontal scrolling", async () => {
   const tab = { ...example, barCount: 40 };
   await editable(tab);
+  await press(screen!, "TabActionsMenu");
+  await press(screen!, "TabBarsPerRow 3");
   const { VirtualizedList, ScrollView } = require("react-native");
   const list = screen!.root.findByType(VirtualizedList);
   expect(
@@ -4072,6 +4552,297 @@ test("the editor exposes all bars vertically without a pager or horizontal scrol
   expect(
     screen!.root.findAllByType(ScrollView).some((node) => node.props.horizontal)
   ).toBe(false);
+});
+
+test.each(["combined", "tabs", "notes"])("dense rows scale both symbols and their positions in %s", async mode => {
+  const tab = {
+    ...emptyTablature(), barCount: 3,
+    notes: Array.from({ length: 12 }, (_, i) => ({ tick: 24*i, string: 0, fret: 12, duration: 24 }))
+  };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={3} tick={0} initialWidth={720}
+      compact notation={mode !== "tabs"} notesOnly={mode === "notes"} grid={24} onCell={jest.fn()} />);
+  });
+  const measure = async (width: number) => {
+    const staff = screen!.root.findAllByType(View).find(node => node.props.onLayout)!;
+    await act(async () => staff.props.onLayout({ nativeEvent: { layout: { width } } }));
+    const head = screen!.root.findAllByType(Ellipse).find(node => node.props.transform && node.props.rx < 10);
+    const fret = screen!.root.findAllByType(Text).find(node => node.props.children === 12);
+    return {
+      radius: head?.props.rx,
+      size: fret && StyleSheet.flatten(fret.props.style).fontSize,
+      divider: internalBarLines()[0].left
+    };
+  };
+  const large = await measure(720);
+  const small = await measure(375);
+  expect(small.divider).toBeLessThan(large.divider);
+  if (mode !== "tabs") expect(small.radius).toBeLessThan(large.radius);
+  if (mode !== "notes") expect(small.size).toBeLessThan(large.size);
+  expect(await measure(720)).toEqual(large);
+});
+
+test.each([320, 393, 430, 720])("shared accents clear the fret digits at width %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), barCount: 3,
+    notes: [
+      ...[3, 4, 5].map(string => ({ tick: 120, string, fret: string + 2, duration: 24, accent: "accent" })),
+      { tick: 168, string: 2, fret: 11, duration: 48, accent: "strong" },
+      { tick: 240, string: 1, fret: 8, duration: 24, accent: "accent" },
+      { tick: 240, string: 2, fret: 7, duration: 24 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={3} tick={0} initialWidth={width}
+      compact notation grid={24} onCell={jest.fn()} />);
+  });
+  const marks = () => screen!.root.findAllByType(Text).filter(node => [">", ">>", "∧"].includes(node.props.children));
+  expect(marks()).toHaveLength(0);
+  const accents = screen!.root.findAllByType(SvgText).filter(node => node.props.testID?.startsWith("tab-accent-"));
+  expect(accents.map(node => [node.props.testID, node.props.children])).toEqual([
+    ["tab-accent-120", ">"], ["tab-accent-168", "∧"], ["tab-accent-240", ">"]
+  ]);
+  await act(async () => {
+    screen!.update(<TablatureBar tab={tab} bar={0} barCount={3} tick={0} initialWidth={width}
+      compact notation={false} grid={24} onCell={jest.fn()} />);
+  });
+  expect(marks().map(node => node.props.children)).toEqual([">", "∧", ">"]);
+});
+
+test.each([360, 375, 393, 430])("a tied subdivision cannot cross into the next measure at %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3, barCount: 3,
+    notes: [
+      ...[0,24,48,72].map(tick => ({ tick, string: 1, fret: 3, duration: 24 })),
+      { tick: 72, string: 2, fret: 4, duration: 18 },
+      { tick: 96, string: 1, fret: 4, duration: 24 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={3} tick={0} initialWidth={width}
+      compact notation grid={24} onCell={jest.fn()} />);
+  });
+  const head = screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith("tab-rhythm-event-90-1-"))!
+    .findAllByType(Ellipse).find(node => node.props.transform)!.props;
+  const divider = internalBarLines()[0];
+  expect(head.cx + head.rx + head.strokeWidth/2).toBeLessThanOrEqual(divider.left);
+  const sharp = screen!.root.findByProps({testID: "tab-notation-accidental-96-1"});
+  expect(sharp.props.x - sharp.props.fontSize/4).toBeGreaterThanOrEqual(divider.left + divider.width);
+});
+
+test.each([true, false])("two-digit fret cells stay inside their bars after resize, notation %s", async notation => {
+  const tab = {
+    ...emptyTablature(), barCount: 2,
+    notes: [0, 90, 96, 102, 191].map(tick => ({tick, string: 0, fret: 12, duration: 1}))
+  };
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} barCount={2} tick={0} initialWidth={720}
+      compact notation={notation} grid={24} onCell={jest.fn()} />);
+  });
+  for (const width of [320, 375, 393, 720]) {
+    const staff = screen!.root.findAllByType(View).find(node => node.props.onLayout)!;
+    await act(async () => staff.props.onLayout({ nativeEvent: { layout: { width } } }));
+    const cells = screen!.root.findAllByType(View).find(node => node.props.testID === "tablature-string-0")!
+      .findAllByType(View).map(node => StyleSheet.flatten(node.props.style))
+      .filter(style => style?.height === "100%" && typeof style.start === "number" && style.width);
+    expect(cells).toHaveLength(5);
+    const line = internalBarLines()[0];
+    expect(cells[0].start).toBeGreaterThanOrEqual(2);
+    expect(cells[1].start + cells[1].width).toBeLessThanOrEqual(line.left);
+    expect(cells[2].start).toBeGreaterThanOrEqual(line.left + 2);
+    expect(cells[2].start + cells[2].width).toBeLessThanOrEqual(cells[3].start);
+    expect(cells[4].start + cells[4].width).toBeLessThanOrEqual(width - (notation ? 46 : 32) - 2);
+  }
+});
+
+test.each([false, true])("the last flag and displaced chord head fit the staff, chord %s", async chord => {
+  const notes = [{ tick: 94.5, string: 0, fret: 7, duration: 1.5 }];
+  if (chord) notes.push({ tick: 94.5, string: 1, fret: 4, duration: 1.5 });
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={{ ...emptyTablature(), notes }} bar={0}
+      tick={0} initialWidth={320} compact notation notesOnly grid={24} onCell={jest.fn()} />);
+  });
+  const event = screen!.root.findAllByType(G)
+    .find(node => node.props.testID?.startsWith("tab-rhythm-event-94.5-"))!;
+  const heads = event.findAllByType(Ellipse).filter(node => node.props.transform);
+  expect(heads).toHaveLength(notes.length);
+  const right = 320 - 46 - 2;
+  for (const {props: head} of heads)
+    expect(head.cx + head.rx + head.strokeWidth / 2).toBeLessThanOrEqual(right);
+  const flag = event.findAllByType(Path).find(node => node.props.d.includes("q"))!;
+  const [x,, control,, end] = flag.props.d.match(/[-\d.]+/g).map(Number);
+  // Horizontal extremum of the quadratic flag, including the stroke.
+  expect(x + control ** 2 / (2 * control - end) + flag.props.strokeWidth / 2).toBeLessThanOrEqual(right);
+});
+
+test.each([280, 320, 393, 720])("the final augmentation dot clears the bar line at %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [{ tick: 93.75, string: 1, fret: 3, duration: 2.25 }]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} initialWidth={width}
+      compact notation notesOnly grid={24} onCell={jest.fn()} />);
+  });
+  const dot = screen!.root.findAllByType(Ellipse)
+    .find(node => node.props.testID?.startsWith("tab-augmentation-dot-"))!;
+  expect(dot.props.cx + dot.props.rx).toBeLessThanOrEqual(width - 46 - 2);
+});
+
+test.each([280, 320, 393, 720])("a final short note stays inside the right bar line at %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [0, 48, 95].map(tick => ({ tick, string: 1, fret: 12, duration: 1 }))
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} initialWidth={width}
+      compact notation grid={24} onCell={jest.fn()} />);
+  });
+  const head = (tick: number) => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(node => node.props.transform)!.props;
+  const last = head(95);
+  expect(last.cx + last.rx + last.strokeWidth / 2).toBeLessThanOrEqual(width - 46 - 2);
+  expect((last.cx - head(0).cx) / 95).toBeCloseTo((head(48).cx - head(0).cx) / 48);
+});
+
+test.each([false, true])("the first head fits inside the staff before a very short attack, playing %s", async playing => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [
+      { string: 1, fret: 2, tick: 0, duration: 1 },
+      { string: 1, fret: 3, tick: 1, duration: 23 },
+      { string: 1, fret: 4, tick: 24, duration: 24 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} initialWidth={320}
+      smoothPlayback={playing} compact notation onCell={jest.fn()} />);
+  });
+  // The 23-tick note includes tied fragments before the third attack.
+  const [first, second, third] = [0, 1, 24].map(tick => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(node => node.props.transform)!.props);
+  expect(first.cx - first.rx - first.strokeWidth / 2).toBeGreaterThanOrEqual(0);
+  expect((second.cx - first.cx) * 24).toBeCloseTo(third.cx - first.cx);
+});
+
+test.each([320, 393, 720])("only sustained heads share the space between timed attacks at %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [
+      {tick: 0, string: 2, fret: 5, duration: 24},
+      {tick: 0, string: 1, fret: 3, duration: 18},
+      {tick: 24, string: 2, fret: 5, duration: 24},
+      {tick: 48, string: 2, fret: 5, duration: 24}
+    ]
+  })!;
+  const moved = jest.fn();
+  const row = (tick: number) => <TablatureBar tab={tab} bar={0} tick={tick}
+    initialWidth={width} grid={24} compact notation onCell={jest.fn()} onPlayheadPosition={moved} />;
+  await act(async () => { screen = Renderer.create(row(0)); });
+  const x = (tick: number) => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(e => e.props.transform)!.props.cx;
+  expect(x(18) - x(0)).toBeCloseTo(x(24) - x(18));
+  for (const tick of [0, 6, 12, 18, 24, 48]) {
+    await act(async () => screen!.update(row(tick)));
+    expect(moved.mock.lastCall![0]).toBeCloseTo(x(0) + (x(48) - x(0)) * tick / 48);
+    if (tick % 24 === 0) expect(moved.mock.lastCall![0]).toBeCloseTo(x(tick));
+  }
+});
+
+test.each([false, true])("explicit ties only move when there is no other attack (mixed %s)", async mixed => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [
+      { string: 1, fret: 2, tick: 0, duration: 2, tie: true },
+      { string: 1, fret: 2, tick: 2, duration: 10 },
+      ...(mixed ? [{ string: 4, fret: 0, tick: 2, duration: 10 }] : []),
+      { string: 1, fret: 4, tick: 12, duration: 12 }
+    ]
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} initialWidth={360}
+      selected={{ string: 1, tick: 2 }} compact notation onCell={jest.fn()} />);
+  });
+  const x = (tick: number) => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(e => e.props.transform)!.props.cx;
+  const gap = x(2) - x(0);
+  if (mixed) expect(gap * 6).toBeCloseTo(x(12) - x(0));
+  else expect(gap).toBeGreaterThanOrEqual(10.2);
+  expect(screen!.root.findByProps({ testID: "tab-notation-selected-2-1" }).props.cx).toBeCloseTo(x(2));
+  expect(screen!.root.findByProps({ testID: "tab-notation-tie-0-2-1" })).toBeDefined();
+});
+
+test("close reattacks keep their timed centers and do not narrow a later note after a rest", async () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [0, 3, 24].map(tick => ({ tick, string: 2, fret: 3, duration: 3 }))
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0}
+      initialWidth={342} compact notation onCell={jest.fn()} />);
+  });
+  const heads = screen!.root.findAllByType(Ellipse).filter(head => head.props.transform);
+  expect(heads).toHaveLength(3);
+  const [first, second, later] = heads.map(head => head.props);
+  const gap = second.cx - first.cx;
+  expect(gap * 8).toBeCloseTo(later.cx - first.cx);
+  expect(gap).toBeGreaterThan(first.rx + second.rx + first.strokeWidth);
+  expect(later.rx).toBe(4.5);
+});
+
+test.each([320, 393, 430, 720])("tied fragments leave room for the next attack without moving the beat at width %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3,
+    notes: [0, 19, 38].map(tick => ({ tick, string: 4, fret: 3, duration: 19 }))
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} notation compact
+      initialWidth={width - 16} onCell={jest.fn()} />);
+  });
+  const x = (tick: number) => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(e => e.props.transform)!.props.cx;
+  expect(x(19) - x(0)).toBeCloseTo(x(38) - x(19));
+  for (const tick of [0, 19]) {
+    expect(x(tick + 19) - x(tick + 18)).toBeGreaterThanOrEqual(10.2);
+    expect(x(tick + 18) - x(tick + 12)).toBeGreaterThanOrEqual(10.2);
+  }
+});
+
+test.each([390, 393, 430])("three requested bars keep tied heads clear of the next attack at %i", async width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), version: 3, barCount: 3,
+    notes: [0, 96, 192].flatMap(tick => [
+      { tick, string: 1, fret: 2, duration: 42 },
+      { tick, string: 2, fret: 3, duration: 48 },
+      { tick: tick + 48, string: 2, fret: 5, duration: 48 }
+    ])
+  })!;
+  await act(async () => {
+    screen = Renderer.create(<TablatureBar tab={tab} bar={0} tick={0} barCount={3}
+      notation compact grid={24} initialWidth={width - 16} onCell={jest.fn()} />);
+  });
+  const x = (tick: number) => screen!.root.findAllByType(G)
+    .find(g => g.props.testID?.startsWith(`tab-rhythm-event-${tick}-1-`))!
+    .findAllByType(Ellipse).find(e => e.props.transform)!.props.cx;
+  for (const start of [0, 96, 192]) {
+    expect(x(start + 48) - x(start + 42)).toBeGreaterThanOrEqual(10.2);
+    expect(x(start + 48) - x(start)).toBeCloseTo(x(48) - x(0));
+  }
+});
+
+test.each([320, 393, 430, 720])("a short final tied subdivision fits between noteheads at width %i", width => {
+  const tab = normalizeTablature({
+    ...emptyTablature(), barCount: 4,
+    notes: [24, 42, 48].map((duration, string) => ({ tick: 192, string, fret: 0, duration }))
+  })!;
+  const row = tablatureRows(tab, width, 24).find(r => r.start <= 192 && r.end > 192)!;
+  expect((width - 64) * 6 / (row.end - row.start)).toBeGreaterThanOrEqual(10.2);
 });
 
 test("staff rows pack sparse bars and keep a dense measure on one row", () => {
