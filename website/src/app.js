@@ -1,17 +1,23 @@
 const $ = (s) => document.querySelector(s);
 const page = document.body.dataset.page;
 function countMetric(event) {
-  if (location.hostname !== "freetune.pp.ua" || navigator.doNotTrack === "1" ||
-      navigator.globalPrivacyControl || navigator.webdriver) return;
+  const test = location.hash === "#ft-metrics-test";
+  if (location.hostname !== "freetune.pp.ua") return;
+  if (!test && (navigator.doNotTrack === "1" ||
+      navigator.globalPrivacyControl || navigator.webdriver)) return;
   try {
     const host = document.referrer ? new URL(document.referrer).hostname : "";
-    const source = !host ? "unknown" : host === location.hostname ? "internal"
+    const source = test ? "test" : !host ? "unknown" : host === location.hostname ? "internal"
       : /^(www\.)?google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/.test(host)
         ? "google" : "other";
     const key = [document.documentElement.lang, page || "home", source, event].join("/");
     fetch("/_metrics/" + key, {
       method: "POST", credentials: "omit", keepalive: true, referrerPolicy: "strict-origin",
-    }).catch(() => {});
+    }).then(response => {
+      if (test) document.title = "FreeTune QA " + event + " " + response.status;
+    }).catch(() => {
+      if (test) document.title = "FreeTune QA offline";
+    });
   } catch { /* Measurement must never interrupt navigation. */ }
 }
 if (document.prerendering)

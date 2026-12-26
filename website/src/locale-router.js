@@ -64,7 +64,7 @@ async function metric(request, env, languages, url) {
       request.headers.get("Origin") !== url.origin || rest.length || url.search ||
       !languages.includes(lang) ||
       !["home","tuner","chords","metronome","tabs"].includes(page) ||
-      !["internal","google","unknown","other"].includes(source) ||
+      !["test","internal","google","unknown","other"].includes(source) ||
       !["views","ios","android"].includes(field)) return new Response(null,{status:404});
   if (!env.FT_METRICS) return new Response(null,{status:503});
   await env.FT_METRICS.prepare(

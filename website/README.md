@@ -74,8 +74,9 @@ CREATE TABLE daily(day TEXT,lang TEXT,page TEXT,source TEXT,views INTEGER DEFAUL
 ```sql
 SELECT lang,page,source,sum(views) AS views,sum(ios) AS ios,sum(android) AS android,
 round(100.0*sum(ios+android)/nullif(sum(views),0),2) AS clicks_per_100_views
-FROM daily WHERE day>=date('now','-27 days')
+FROM daily WHERE source <> 'test' AND day>=date('now','-27 days')
 GROUP BY lang,page,source ORDER BY views DESC;
 ```
 
 Для органического трафика используйте Search Console. Для установок сверяйте App Store Connect и Play Console отдельно.
+Для проверки откройте страницу с #ft-metrics-test. В этом режиме в отдельную группу test записываются синтетические счётчики, заголовок показывает статус HTTP. Обычный отчёт их исключает.

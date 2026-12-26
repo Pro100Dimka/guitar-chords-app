@@ -103,7 +103,7 @@ ${i === 0 ? '<link rel="stylesheet" href="/tuner.css"><script type="module" src=
 ${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="module" src="/metro/metronome.js"></script>' : ""}
 ${i === 2 ? '<link rel="stylesheet" href="/chords.css"><script type="module" src="/chords.js"></script>' : ""}
 ${i === 3 ? '<link rel="stylesheet" href="/score/tabs.css"><script type="module" src="/score/tabs.js"></script>' : ""}
-<script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js"></script></head>
+<script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js?v=metrics2"></script></head>
 <body data-page="${page}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
 <details class="language"><summary aria-label="${t.menu}">${lang.toUpperCase()} ⌄</summary><div><input type="search" placeholder="${mobile(lang).LanguageSearch}" aria-label="${t.menu}">${langs.map((l) => `<a dir="auto" lang="${l}" ${l === lang ? 'aria-current="true"' : ""} href="${path(l, page)}">${translations[l].name} <small>${l}</small></a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
 <main><section class="hero wrap ${page ? "inner" : ""}"><div><div class="tag">${icon(i < 0 ? 0 : i)} ${index ? t.online : t.badge}</div>
