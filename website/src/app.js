@@ -57,17 +57,8 @@ if ($("#grid")) {
     strings.forEach((s, k) => {
       const cell = document.createElement("span");
       if (s === i) {
-        const el = document.createElement(page ? "select" : "b");
-        el.setAttribute("aria-label", notes[i] + " · " + (k + 1));
-        if (page) {
-          for (let f = 0; f <= 12; f++) el.add(new Option(f, f));
-          el.value = frets[k];
-          el.onchange = () => {
-            stop();
-            frets[k] = +el.value;
-            sound(hz[i] * 2 ** (frets[k] / 12));
-          };
-        } else el.textContent = frets[k];
+        const el = document.createElement("b");
+        el.textContent = frets[k];
         cell.append(el);
         cells[k] = cell;
       }

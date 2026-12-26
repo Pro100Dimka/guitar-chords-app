@@ -1,0 +1,398 @@
+.sheet {
+  --gold: #e9c566;
+  --line: #373b32;
+  --face: #191e1b;
+  color: #e1e3db;
+  background: #101513;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  height: clamp(590px, 82svh, 810px);
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  font:
+    500 14px/1.25 system-ui,
+    sans-serif;
+  direction: ltr;
+  text-align: center;
+  container-type: inline-size;
+}
+.sheet [hidden] {
+  display: none !important;
+}
+.sheet button,
+.sheet select,
+.sheetHead a {
+  background: var(--face);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+  color: inherit;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  font-size: 19px;
+  flex: none;
+  touch-action: manipulation;
+}
+.sheet button:disabled {
+  opacity: 0.4;
+}
+.sheet button:hover,
+.sheet a:hover {
+  border-color: var(--gold);
+}
+.sheet :is(button[aria-pressed="true"], #startTab) {
+  background: var(--gold);
+  color: #181408;
+}
+.sheetHead,
+.playerTab,
+.toolsTab,
+.modesTab,
+.sheet form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  padding: 8px;
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.sheetHead {
+  background: #151a17;
+}
+.sheet strong {
+  font-size: 18px;
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.sheet .modesTab button,
+.sheet select,
+.sheet .toolsTab button {
+  border-radius: 10px;
+  width: auto;
+  padding: 0 9px;
+  font-size: 12px;
+  color: #e9c566;
+  height: 34px;
+}
+.sheet .modesTab,
+.sheet .toolsTab {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  justify-content: safe center;
+  padding: 6px;
+}
+.sheet .modesTab button {
+  max-width: 32%;
+  line-height: 1.05;
+}
+.sheet .toolsTab button {
+  width: 34px;
+  padding: 0;
+  font-size: 18px;
+}
+.sheet svg {
+  display: block;
+  fill: currentColor;
+}
+.sheet .toolsTab svg {
+  width: 24px;
+  height: 24px;
+}
+#neck {
+  display: flex;
+  justify-content: center;
+  background: #0d110f;
+}
+#neck > svg {
+  width: 100%;
+  max-width: 550px;
+  height: auto;
+  max-height: 120px;
+}
+.workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #080d0f;
+}
+#paper {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  position: relative;
+  scrollbar-width: thin;
+  padding-block: 6px 32px;
+}
+.system {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+.system > svg {
+  max-width: none;
+  width: auto;
+  height: auto;
+  margin: auto;
+  touch-action: pan-x pan-y;
+}
+.system svg svg {
+  width: 22px;
+  height: 42px;
+}
+#padToggle {
+  position: absolute;
+  right: 0;
+  bottom: 5%;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  padding: 10px 4px;
+  height: auto;
+  max-height: 62%;
+  width: 29px;
+  border-radius: 0 12px 12px 0;
+  color: var(--gold);
+  font-size: 13px;
+  background: #15120d;
+}
+.sheet aside {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  width: 174px;
+  align-self: center;
+  max-height: 100%;
+  overflow: auto;
+  padding: 8px;
+  background: #15120d;
+  border-radius: 18px;
+  border: 1px solid #8f7444;
+}
+.sheet aside button {
+  border-radius: 10px;
+  width: 100%;
+  background: #1d1810;
+  border-color: #57462b;
+  font-size: 16px;
+  min-height: 35px;
+  height: 42px;
+  color: #eed59a;
+}
+.sheet aside button:last-child {
+  background: #d5b466;
+  color: #15120d;
+}
+.playerTab {
+  border: 0;
+  padding: 10px 5px;
+  background: #151a17;
+}
+.sheet .playerTab label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  gap: 2px;
+  color: var(--gold);
+}
+.playerTab input {
+  width: 46px;
+  margin: 0;
+  padding: 0;
+  text-align: center;
+  font: bold 18px system-ui;
+  background: none;
+  color: inherit;
+  border: none;
+  appearance: textfield;
+}
+.playerTab input::-webkit-inner-spin-button {
+  display: none;
+}
+#first,
+#last,
+#tracks {
+  font-size: 13px;
+}
+.sheet .notice:not(:empty) {
+  position: absolute;
+  bottom: 104px;
+  left: 5%;
+  right: 5%;
+  background: #251d10;
+  color: #ffdc91;
+  padding: 10px;
+  border-radius: 10px;
+  pointer-events: none;
+}
+.sheet dialog {
+  width: min(95vw, 420px);
+  border: 1px solid #57462b;
+  border-radius: 18px;
+  background: #101513;
+  color: #e1e3db;
+  padding: 12px;
+  max-height: 80svh;
+}
+.sheet dialog::backdrop {
+  background: #0009;
+}
+#menuTab {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+}
+#menuTab > div {
+  display: flex;
+  width: 100%;
+  gap: 4px;
+}
+#menuTab button {
+  height: auto;
+  min-height: 40px;
+  width: auto;
+  flex: auto;
+  padding: 7px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  max-width: 100%;
+}
+.tabExpanded {
+  overflow: hidden;
+}
+.sheet.expanded {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  z-index: 1000;
+  border-radius: 0;
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+body[data-page="tabs"] .hero {
+  grid-template-columns: minmax(0, 36%) minmax(0, 60%);
+  padding-block: 34px;
+}
+body[data-page="tabs"] .hero h1 {
+  font-size: clamp(38px, 5vw, 74px);
+}
+@container (max-width:510px) {
+  .sheet .workspace {
+    flex-direction: column;
+  }
+  .sheet aside {
+    grid-template-columns: repeat(5, 1fr);
+    width: 100%;
+    gap: 4px;
+    padding: 5px;
+    max-height: 50%;
+  }
+  .sheet aside button {
+    height: 34px;
+    min-height: 30px;
+  }
+  .sheet .toolsTab button {
+    width: clamp(23px, 7.8cqw, 34px);
+  }
+  .sheet .toolsTab {
+    gap: 3px;
+  }
+  .sheet .modesTab button {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+}
+@container (max-width:335px) {
+  .sheetHead,
+  .playerTab,
+  .modesTab {
+    gap: 3px;
+  }
+  .sheetHead button,
+  .playerTab button,
+  .sheetHead a {
+    width: 30px;
+    height: 30px;
+  }
+  .sheet strong {
+    font-size: 15px;
+  }
+}
+@media (max-width: 800px) {
+  .sheet {
+    margin-top: 18px;
+  }
+}
+@media (max-width: 500px) {
+  body[data-page="tabs"] .hero {
+    width: 100%;
+    padding-top: 12px;
+  }
+  body[data-page="tabs"] .hero > div:first-child {
+    padding: 0 14px;
+  }
+  .sheet {
+    border-radius: 0;
+  }
+}
+@media (max-height: 530px) {
+  .sheet.expanded #neck {
+    display: none;
+  }
+  .sheet.expanded .sheetHead,
+  .sheet.expanded .modesTab,
+  .sheet.expanded .toolsTab,
+  .sheet.expanded .playerTab {
+    padding-block: 2px;
+  }
+}
+.sheet {
+  font-family: Manrope, Arial, sans-serif;
+}
+.sheet.sounding .selectedCell {
+  display: none;
+}
+.sheet.sounding [data-tick] rect {
+  fill: #101513;
+}
+.sheet.sounding [data-tick] text {
+  fill: #e1e3db;
+}
+.sheet.sounding .heard rect {
+  fill: #f1cb68;
+}
+.sheet.sounding .heard text {
+  fill: #161508;
+}
+#menuTab > div {
+  align-items: center;
+  justify-content: space-between;
+}
+#menuTab select {
+  min-width: 60px;
+}
+@container (max-width:510px) {
+  .sheet.padOpen #neck svg {
+    max-height: 74px;
+  }
+}
+@media (max-width: 800px) {
+  .sheet.expanded {
+    margin-top: 0;
+  }
+}

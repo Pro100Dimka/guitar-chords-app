@@ -1,3 +1,4 @@
+import { buildTabs, tabsMarkup } from "./build-tabs.mjs";
 import {
   langs,
   primary,
@@ -50,6 +51,7 @@ for (const file of ["app.js", "style.css", "pitch.js"])
 await buildTuner();
 await buildMetronome();
 buildChords();
+await buildTabs();
 buildRouting(pages);
 const map = [];
 for (const lang of langs)
@@ -66,12 +68,12 @@ for (const lang of langs)
     const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/icon.png" alt="">FreeTune</a>`;
     const badges = `<div class="stores">${stores.map((href, k) => `<a href="${href}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
     const play = `<button class="primary" id="play" data-play="${t.play}" data-stop="${t.stop}">▶ ${t.play}</button>`;
-    const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}${index ? "<small>" + t.edit + "</small>" : `<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a>`}</div></div>`;
+    const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a></div></div>`;
     const tools = [
       i === 0 ? tunerMarkup(lang, t) : "",
       i === 1 ? metroMarkup(lang) : "",
       i === 2 ? chordMarkup(lang, t, path(lang, "tabs")) : "",
-      tabs,
+      i === 3 ? tabsMarkup(lang, path(lang, "chords")) : "",
     ];
     const schema = {
       "@context": "https://schema.org",
@@ -96,6 +98,7 @@ ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`
 ${i === 0 ? '<link rel="stylesheet" href="/tuner.css"><script type="module" src="/tuner.js"></script>' : ""}
 ${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="module" src="/metro/metronome.js"></script>' : ""}
 ${i === 2 ? '<link rel="stylesheet" href="/chords.css"><script type="module" src="/chords.js"></script>' : ""}
+${i === 3 ? '<link rel="stylesheet" href="/score/tabs.css"><script type="module" src="/score/tabs.js"></script>' : ""}
 <script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js"></script></head>
 <body data-page="${page}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
 <details class="language"><summary aria-label="${t.menu}">${lang.toUpperCase()} ⌄</summary><div><input type="search" placeholder="${mobile(lang).LanguageSearch}" aria-label="${t.menu}">${langs.map((l) => `<a dir="auto" lang="${l}" ${l === lang ? 'aria-current="true"' : ""} href="${path(l, page)}">${translations[l].name} <small>${l}</small></a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>

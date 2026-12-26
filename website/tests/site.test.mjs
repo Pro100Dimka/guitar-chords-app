@@ -222,3 +222,78 @@ test("every app locale has all five pages, valid tool data and a language menu",
         JSON.parse(match[1].replaceAll("&#39;", "'"));
     }
 });
+test("mobile tablature editor and score rendering", async () => {
+  const m = await import("../dist/score/tablature.js"),
+    e = await import("../dist/score/tablature-editor.js"),
+    layout = await import("../dist/score/layout.js"),
+    staff = await import("../dist/score/staff.js"),
+    xml = await import("../dist/score/tablature-score.js");
+  let tab = m.emptyTablature();
+  for (let i = 0; i < 8; i++)
+    tab = e.putTabNote(tab, {
+      string: i % 6,
+      fret: i,
+      tick: 12 * i,
+      duration: 12,
+    }).tab;
+  assert.equal(e.tabBarCoverage(tab, 0).covered, 96);
+  assert.equal(e.putTabNote(tab, tab.notes[0]).error, "TabNoteCollision");
+  assert.equal(
+    layout.enterDigit(
+      { tick: 0, string: 1, fret: 2, time: 100 },
+      { tick: 0, string: 1 },
+      4,
+      500,
+    ),
+    24,
+  );
+  const doubled = e.insertTabBar(
+    tab,
+    1,
+    e.copyTabBar(tab, 0),
+    undefined,
+    "duplicate",
+  ).tab;
+  assert.equal(doubled.notes.length, 16);
+  assert.equal(e.deleteTabBar(doubled, 0).tab.notes.length, 8);
+  for (const mode of layout.scoreModes) {
+    const { html } = staff.system(
+      tab,
+      0,
+      mode.key,
+      12,
+      { tick: 0, string: 0 },
+      360,
+    );
+    assert.doesNotMatch(html, /undefined|NaN/);
+    assert.equal(
+      html.match(/<ellipse/g)?.length || 0,
+      mode.key === "tabs" ? 0 : 8,
+    );
+    assert.equal(
+      html.match(/data-tick=/g)?.length || 0,
+      mode.key === "notes" ? 0 : 8,
+    );
+  }
+  assert.match(xml.tablatureMusicXml(tab, "FreeTune", true), /<fret>7<\/fret>/);
+  const { langs } = await import("../build-languages.mjs");
+  for (const lang of langs) {
+    const html = readFileSync("dist/" + lang + "/tabs/index.html", "utf8");
+    const labels = JSON.parse(
+      html
+        .match(/data-words='([^']+)'/)[1]
+        .replaceAll("&#39;", "'")
+        .replaceAll("&amp;", "&"),
+    );
+    for (const k of [
+      "TabTitle",
+      "TabShowKeypad",
+      "TabViewNotes",
+      "TabPlay",
+      "TabExportScore",
+      "TabUndo",
+      "TabImportXml",
+    ])
+      assert.ok(labels[k], lang + k);
+  }
+});
