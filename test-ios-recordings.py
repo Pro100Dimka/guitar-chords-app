@@ -51,7 +51,13 @@ final class RecoveryAudioFile {
     init(forReading url: URL) throws {
         Self.onOpen?()
         if let error = Self.failures[url.lastPathComponent] { throw error }
-        audio = try AVAudioFile(forReading: url)
+        do {
+            audio = try AVAudioFile(forReading: url)
+        } catch {
+            let failure = error as NSError
+            FileHandle.standardError.write(Data("AAC fixture \\(url.lastPathComponent): \\(failure.domain) \\(failure.code)\\n".utf8))
+            throw error
+        }
     }
 }
 class Recorder { var url: URL; init(_ url: URL) { self.url = url } }
@@ -98,7 +104,8 @@ store.recorder = nil
 try Data().write(to: path(1))
 try Data("incomplete".utf8).write(to: path(1, partial: true))
 try store.reconcileRecordings()
-precondition(!files.fileExists(atPath: path(1).path) && !files.fileExists(atPath: path(1, partial: true).path))
+precondition(!files.fileExists(atPath: path(1).path), "Empty reservation survived reconciliation")
+precondition(!files.fileExists(atPath: path(1, partial: true).path), "Malformed AAC survived reconciliation")
 let readErrors: [Error] = [CocoaError(.fileReadNoPermission), POSIXError(.EIO),
                            NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFileUnspecifiedError))]
 for (index, error) in readErrors.enumerated() {
