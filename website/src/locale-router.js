@@ -1,4 +1,4 @@
-// Only unprefixed entry URLs pass through this function. Explicit links always win.
+// Explicit language links always win.
 export function preferred(request, languages) {
   const saved = request.headers
     .get("Cookie")
@@ -40,6 +40,7 @@ export function route(request, env, languages) {
     url.host = "freetune.pp.ua";
     return Response.redirect(url.href, 301);
   }
+  if (url.pathname.startsWith("/_metrics/")) return metric(request, env, languages, url);
   if (
     !["GET", "HEAD"].includes(request.method) ||
     !/^\/(?:(?:tuner|metronome|chords|tabs)\/?)?$/.test(url.pathname)
@@ -55,4 +56,20 @@ export function route(request, env, languages) {
       Vary: "Cookie, Accept-Language, CF-IPCountry",
     },
   });
+}
+
+async function metric(request, env, languages, url) {
+  const [, , lang, page, source, field, ...rest] = url.pathname.split("/");
+  if (url.hostname !== "freetune.pp.ua" || request.method !== "POST" ||
+      request.headers.get("Origin") !== url.origin || rest.length || url.search ||
+      !languages.includes(lang) ||
+      !["home","tuner","chords","metronome","tabs"].includes(page) ||
+      !["internal","google","unknown","other"].includes(source) ||
+      !["views","ios","android"].includes(field)) return new Response(null,{status:404});
+  if (!env.FT_METRICS) return new Response(null,{status:503});
+  await env.FT_METRICS.prepare(
+    "INSERT INTO daily(day,lang,page,source,views,ios,android) VALUES(date('now'),?,?,?,?,?,?) " +
+    "ON CONFLICT(day,lang,page,source) DO UPDATE SET views=views+excluded.views,ios=ios+excluded.ios,android=android+excluded.android"
+  ).bind(lang,page,source,Number(field==="views"),Number(field==="ios"),Number(field==="android")).run();
+  return new Response(null,{status:204});
 }

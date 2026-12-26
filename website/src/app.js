@@ -1,5 +1,22 @@
 const $ = (s) => document.querySelector(s);
 const page = document.body.dataset.page;
+function countMetric(event) {
+  if (location.hostname !== "freetune.pp.ua" || navigator.doNotTrack === "1" ||
+      navigator.globalPrivacyControl || navigator.webdriver) return;
+  try {
+    const host = document.referrer ? new URL(document.referrer).hostname : "";
+    const source = !host ? "unknown" : host === location.hostname ? "internal"
+      : /^(www\.)?google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/.test(host)
+        ? "google" : "other";
+    const key = [document.documentElement.lang, page || "home", source, event].join("/");
+    fetch("/_metrics/" + key, {
+      method: "POST", credentials: "omit", keepalive: true, referrerPolicy: "strict-origin",
+    }).catch(() => {});
+  } catch { /* Measurement must never interrupt navigation. */ }
+}
+if (document.prerendering)
+  document.addEventListener("prerenderingchange", () => countMetric("views"), {once:true});
+else countMetric("views");
 const notes = ["E2", "A2", "D3", "G3", "B3", "E4"];
 const hz = [82.407, 110, 146.832, 196, 246.942, 329.628];
 let ctx;
@@ -91,6 +108,7 @@ document.addEventListener("visibilitychange", () => {
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".language")) $(".language").open = false;
   const a = e.target.closest("[data-store]");
+  if (a) countMetric(a.dataset.store);
   if (a)
     (window.dataLayer ??= []).push({
       event: "store_click",
