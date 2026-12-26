@@ -95,6 +95,23 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     }
     for (rate in listOf(44100, 48000)) {
         val frequencies = listOf(82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276)
+        for (low in frequencies) for (partial in listOf(3, 5)) {
+            reset.invoke(module)
+            repeat(5) { frame -> track(tone(low, rate, frame, 1.0), rate) }
+            for (frame in 5..14) {
+                val tail = ShortArray(rate / 15) { i ->
+                    val phase = 2 * PI * low * (frame * (rate / 15) + i) / rate
+                    (5000 * (sin(2 * phase) + 0.25 * sin(partial * phase))).toInt().toShort()
+                }
+                val pitch = track(tail, rate)
+                if (pitch <= 0 || abs(1200 * log2(pitch / low)) > 10)
+                    failures.add("Missing fundamental: rate=$rate low=$low partial=$partial frame=$frame pitch=$pitch")
+            }
+            val octave = (15..19).map { frame -> track(tone(2 * low, rate, frame, 0.25), rate) }
+            check(octave.drop(2).all { it > 0 && abs(1200 * log2(it / (2 * low))) < 3 }) {
+                "True octave change blocked: rate=$rate low=$low pitches=$octave"
+            }
+        }
         for (from in frequencies) for (to in frequencies.filter { it != from }) {
             for (level in listOf(0.3, 1.0, 1.5)) {
                 reset.invoke(module)

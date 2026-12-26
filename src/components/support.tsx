@@ -133,11 +133,14 @@ function SupportSession({ visible }: { visible: boolean }) {
   const showPurchaseError = (code: string, productId?: string | null) => {
     const active = requesting.current ?? deferred.current?.productId;
     if (productId && active && productId !== active) return;
-    // Losing the store connection does not resolve a deferred payment.
-    // Keep its identity so only a store result or a checked retry unlocks it.
+    // An iOS cancellation without a SKU can belong to an earlier amount.
+    // Keep the deferred request until a matching result or a checked retry.
     if (
       deferred.current &&
-      (code === ErrorCode.NetworkError ||
+      ((Platform.OS === "ios" &&
+        !productId &&
+        code === ErrorCode.UserCancelled) ||
+        code === ErrorCode.NetworkError ||
         code === ErrorCode.ServiceDisconnected ||
         code === ErrorCode.ConnectionClosed ||
         code === ErrorCode.InitConnection)

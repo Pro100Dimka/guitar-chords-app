@@ -458,7 +458,19 @@ class MicrophoneStream: RCTEventEmitter {
         let tracked = frequency(trackedLag)
         // Follow a measured peak, never substitute the previous frequency itself.
         let requiredSupport = detected < tracked ? 1.25 : 0.08
-        return Float(amplitude(tracked) > amplitude(detected) * requiredSupport ? tracked : detected)
+        let support = amplitude(tracked)
+        let required = amplitude(detected) * requiredSupport
+        if support > required { return Float(tracked) }
+        // On a decaying string the second partial can outlast the fundamental.
+        // Odd partials still distinguish its period from a true octave change.
+        if detected > tracked, harmonic == 2 {
+            let third = amplitude(3 * tracked)
+            let fifth = amplitude(5 * tracked)
+            if support * support + third * third + fifth * fifth > required * required {
+                return Float(tracked)
+            }
+        }
+        return Float(detected)
     }
 
     // MARK: - RCTEventEmitter

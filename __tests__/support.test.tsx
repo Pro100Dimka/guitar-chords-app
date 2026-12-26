@@ -736,6 +736,43 @@ test("late finalization of another iOS amount cannot replace cancellation with s
   expect(payButton().props.disabled).toBe(false);
 });
 
+test("an unassigned iOS cancellation cannot release a deferred amount", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  mockProducts.push({ id: SUPPORT_PRODUCTS[1], displayPrice: "€4.99" });
+  await open();
+  const press = async (label: string) =>
+    act(async () =>
+      screen.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === label)!
+        .props.onPress()
+    );
+  mockRequestPurchase.mockRejectedValueOnce({ code: ErrorCode.DeferredPayment });
+  await press("€4.99");
+  await press("Retry");
+  await act(async () => payButton().props.onPress());
+  await act(async () =>
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.DeferredPayment,
+      message: "Awaiting approval"
+    })
+  );
+  // react-native-iap 14.7.20 drops productId from native error events.
+  await act(async () =>
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.UserCancelled,
+      message: "Cancelled"
+    })
+  );
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
+  await press("Retry");
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
 test("iOS cancellation only unlocks the requested support amount", async () => {
   jest.replaceProperty(Platform, "OS", "ios");
   await open();

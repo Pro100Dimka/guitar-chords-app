@@ -143,6 +143,25 @@ func track(_ samples: [Float], _ rate: Int) -> Double {
 let frequencies = [82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276]
 var transitions = 0
 for rate in [44100, 48000] {
+    for low in frequencies {
+        for partial in [3.0, 5.0] {
+            detector.resetPitch()
+            for frame in 0..<5 { _ = track(tone(low, rate, frame, 1), rate) }
+            for frame in 5..<15 {
+                let tail: [Float] = (0..<(rate / 15)).map { i in
+                    let phase = 2 * Double.pi * low * Double(frame * (rate / 15) + i) / Double(rate)
+                    let signal = sin(2 * phase) + 0.25 * sin(partial * phase)
+                    return Float(5000.0 / 32768.0 * signal)
+                }
+                let pitch = track(tail, rate)
+                precondition(pitch > 0 && abs(1200 * log2(pitch / low)) <= 10,
+                             "Missing fundamental: rate=\(rate) low=\(low) partial=\(partial) pitch=\(pitch)")
+            }
+            let octave = (15..<20).map { track(tone(2 * low, rate, $0, 0.25), rate) }
+            precondition(octave.dropFirst(2).allSatisfy { $0 > 0 && abs(1200 * log2($0 / (2 * low))) < 3 },
+                         "True octave change blocked: rate=\(rate) low=\(low) pitches=\(octave)")
+        }
+    }
     for from in frequencies {
         for to in frequencies where from != to {
             for level in [0.3, 1.0, 1.5] {

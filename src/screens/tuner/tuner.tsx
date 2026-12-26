@@ -135,21 +135,26 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const stringBends = useSharedValue<number[]>([]);
   const plucks = useSharedValue<number[]>([]);
   const note = useSharedValue<INote | null>(null);
-  const [readings] = useState(() => createStore<INote | null>(() => null));
+  const [readings] = useState(() =>
+    createStore<ReadingState>(() => ({ accessible: null, detected: null }))
+  );
   const setAccessibleReading = useCallback(
     (next: INote | null) => {
-      const previous = readings.getState();
-      if (
+      const { accessible: previous, detected } = readings.getState();
+      const name = next?.name ?? null;
+      const unchanged =
         previous === next ||
         (previous &&
           next &&
           previous.name === next.name &&
           previous.octave === next.octave &&
           previous.direction === next.direction &&
-          previous.pitch.toFixed(1) === next.pitch.toFixed(1))
-      )
-        return;
-      readings.setState(next, true);
+          previous.pitch.toFixed(1) === next.pitch.toFixed(1));
+      if (unchanged && detected === name) return;
+      readings.setState({
+        accessible: unchanged ? previous : next,
+        detected: name
+      });
     },
     [readings]
   );
@@ -523,7 +528,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       const state = tuningState.current;
       if (now < Math.max(state.ignoreUntil, previewUntil.current)) return;
       if (now - readingUpdatedAt.current >= 1000) {
-        readingUpdatedAt.current = now;
+        // Silence must not consume the next pitch announcement.
+        readingUpdatedAt.current = valid ? now : 0;
         setAccessibleReading(
           valid
             ? {
@@ -535,6 +541,11 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
               }
             : null
         );
+      } else if (chromatic) {
+        // Only screen reader announcements are throttled, not the note highlight.
+        const detected = valid ? buffer.note : null;
+        if (readings.getState().detected !== detected)
+          readings.setState({ detected });
       }
       if (valid && state.key !== key) {
         state.key = key;
@@ -558,7 +569,15 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
           ) {
             state.ignoreUntil = now + 950;
             cueTimer.current = setTimeout(() => {
-              if (tunerForeground.current) performanceAudio.success();
+              if (
+                !tunerForeground.current ||
+                !usePreferences.getState().tunerSound
+              ) {
+                // No cue will reach the microphone, so accept the next string.
+                state.ignoreUntil = 0;
+                return;
+              }
+              performanceAudio.success();
             }, 110);
           }
         }
@@ -649,6 +668,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     fillKey,
     signal,
     captureAttempt,
+    readings,
     resetMeasurement,
     setAccessibleReading
   ]);
@@ -1180,7 +1200,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     </View>
   );
 };
-type ReadingStore = StoreApi<INote | null>;
+type ReadingState = { accessible: INote | null; detected: string | null };
+type ReadingStore = StoreApi<ReadingState>;
 
 function TunerMeasurement({
   active,
@@ -1192,7 +1213,7 @@ function TunerMeasurement({
   frame: { x: number; y: number; width: number; height: number };
 }) {
   const { t } = useTranslation();
-  const accessibleReading = useStore(readings);
+  const accessibleReading = useStore(readings, (state) => state.accessible);
   return (
     <View
       accessible={Platform.OS !== "android"}
@@ -1244,7 +1265,7 @@ function ReferenceNotes({
   onSelect: (name: string) => void;
 }) {
   const { t } = useTranslation();
-  const detected = useStore(readings, (reading) => reading?.name);
+  const detected = useStore(readings, (state) => state.detected);
   return (
     <View
       style={[

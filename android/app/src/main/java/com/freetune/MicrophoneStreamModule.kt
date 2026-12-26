@@ -307,7 +307,18 @@ class MicrophoneStreamModule(private val reactContext: ReactApplicationContext) 
         val tracked = frequency(trackedLag)
         // Follow a measured peak, never substitute the previous frequency itself.
         val requiredSupport = if (detected < tracked) 1.25 else 0.08
-        return if (amplitude(tracked) > amplitude(detected) * requiredSupport) tracked.toFloat() else detected.toFloat()
+        val support = amplitude(tracked)
+        val required = amplitude(detected) * requiredSupport
+        if (support > required) return tracked.toFloat()
+        // On a decaying string the second partial can outlast the fundamental.
+        // Odd partials still distinguish its period from a true octave change.
+        if (detected > tracked && harmonic == 2L) {
+            val third = amplitude(3 * tracked)
+            val fifth = amplitude(5 * tracked)
+            if (support * support + third * third + fifth * fifth > required * required)
+                return tracked.toFloat()
+        }
+        return detected.toFloat()
     }
     @ReactMethod
     @Synchronized

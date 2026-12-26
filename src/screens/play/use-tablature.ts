@@ -93,10 +93,11 @@ interface Snapshot {
   completedLoops: number;
   countIn: CountIn | null;
 }
-const clock = globalThis as typeof globalThis & {
+const runtime = globalThis as typeof globalThis & {
   performance: { now: () => number };
+  __freeTuneScoreSessionId?: number;
 };
-const now = () => clock.performance.now();
+const now = () => runtime.performance.now();
 // Both native caches default to 32 keys. Keep four free for preview and clicks.
 const SCORE_CACHE_KEYS = 28;
 const WINDOW_KEYS = 12;
@@ -113,7 +114,6 @@ const MAX_SCORE_KEYS = 128;
 // Repeated notes share samples. Both extended schedulers accept 256 notes
 // per batch, with two native events per note (attack and release).
 const MAX_QUEUED_NOTES = 256;
-let scoreSessionId = 0;
 const HISTORY_LIMIT = 50;
 const MAX_LATENESS_MS = 100;
 const atOrAfter = (indices: number[], position: number) => {
@@ -481,8 +481,8 @@ export class TablatureTransport {
     }
     return { start: 0, end: this.tabEnd };
   }
-  private rate() {
-    return (this.state.practiceBpm * TAB_TICKS_PER_BEAT) / 60000;
+  private rate(bpm = this.state.practiceBpm) {
+    return (bpm * TAB_TICKS_PER_BEAT) / 60000;
   }
   private timeAt(tick: number, output?: TablatureTransport["presentation"]) {
     const performed = this.performanceTick(tick);
@@ -824,7 +824,11 @@ export class TablatureTransport {
     }
     if (!events.length) return;
     if (!this.scoreSession) {
-      this.scoreSession = { id: ++scoreSessionId, time: epoch };
+      // Fast Refresh replaces this module while both native queues retain
+      // their cancelled session IDs. Keep the sequence across module reloads.
+      const id = (runtime.__freeTuneScoreSessionId ?? 0) + 1;
+      runtime.__freeTuneScoreSessionId = id;
+      this.scoreSession = { id, time: epoch };
       this.presentationListener = performanceAudio.listenScoreDelay?.(
         ({ session, delayMs }) => {
           if (
@@ -845,8 +849,15 @@ export class TablatureTransport {
           };
           // A shorter route can put a buffered downbeat in the past. Commit
           // it before subscribers sample the new clock for native animation.
-          this.advancePresentation();
           this.clock = { ...this.clock };
+          // The boundary timer may be late or still target the old output
+          // deadline. Commit the wrap or finish before publishing a tick.
+          if (this.currentPosition() >= this.bounds().end) {
+            if (this.timer !== undefined) clearTimeout(this.timer);
+            this.advance();
+            return;
+          }
+          this.advancePresentation();
           this.listeners.forEach((listener) => listener());
         }
       );
@@ -2214,7 +2225,6 @@ export class TablatureTransport {
           trainer.startBpm +
             Math.floor(completedLoops / trainer.repeats) * trainer.stepBpm
         );
-      this.update({ completedLoops });
       this.cursor = this.noteOffset(bounds.start);
       this.consumedTick = bounds.start - 1;
       this.lastClickTick = bounds.start - 1 / 960;
@@ -2224,12 +2234,15 @@ export class TablatureTransport {
       for (const string of this.gates.keys())
         performanceAudio.stopGuitarString(string);
       this.clearGates();
+      // A loop subscriber can pause or replace the tab synchronously.
+      const generation = this.generation;
       if (
         this.state.practice.countInBetweenLoops &&
         this.state.practice.countInBars > 0
       ) {
         this.position = bounds.start;
-        this.update({ tick: bounds.start });
+        this.update({ completedLoops, tick: bounds.start });
+        if (generation !== this.generation) return;
         // Prepare the next window before counting, just as on initial play.
         // Slow sample loading must never create a gap after the count-in.
         void this.begin(bounds.start, true);
@@ -2248,13 +2261,19 @@ export class TablatureTransport {
         });
         this.presentation = output;
       }
+      const nextRate = this.rate(trainer.enabled ? this.trainerBpm : undefined);
       const performed =
         start +
-        ((Math.max(0, time - boundaryTime) * this.rate()) %
+        ((Math.max(0, time - boundaryTime) * nextRate) %
           (this.performanceTick(bounds.end) - start));
       position = this.scoreTick(performed);
       this.clock = { time, tick: position, performed };
       this.position = position;
+      // Publish the loop count and both cursor clocks together.
+      this.update({ completedLoops, tick: roundTabTick(position) }, () =>
+        this.advancePresentation(time)
+      );
+      if (generation !== this.generation) return;
       if (!this.restoreHeld(position, bounds.start)) return;
       const nextRepeat = this.nextRepeat(bounds);
       boundary = nextRepeat
