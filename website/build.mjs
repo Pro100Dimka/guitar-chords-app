@@ -120,7 +120,7 @@ ${index ? tools[i] : tabs}</section>
 ${index ? `<section class="wrap guide"><div class="tag">${t.guide}</div><h2>${t.help[i][0]}</h2><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p>${i === 0 ? "<p>" + t.mic[7] + "</p>" : ""}</section>` : ""}
 <section class="wrap shelf"><div class="tag">${t.online}</div><h2>${t.tools}</h2><div class="cards">${t.nav.map((n, j) => `<a href="${path(lang, pages[j + 1])}">${icon(j)}<span>↗</span><h3>${n}</h3><p>${t.desc[j]}</p></a>`).join("")}</div></section>
 <section class="wrap story"><div class="feature"><figure><img src="/play.webp" loading="lazy" width="540" height="1105" alt="${t.screen}"><figcaption>${t.screen}</figcaption></figure><div><div class="tag">${t.app}</div><h2>${t.more}</h2><div class="steps">${t.steps.map(([h, p], k) => `<article><b>0${k + 1}</b><h3>${h}</h3><p>${p}</p></article>`).join("")}</div></div></div>
-${t.faq.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("")}</section>
+${(index && t.toolFaq ? [t.toolFaq[i], ...t.faq] : t.faq).map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("")}</section>
 <section class="wrap" id="download"><img src="/icon.png" alt="" width="72" height="72"><h2>FreeTune</h2><p>${t.footer}</p>${badges}</section></main>
 <footer class="wrap">${brand}<a href="https://pro100dimka.github.io/guitar-chords-app/support.html#${lang}">${t.support}</a><a href="https://pro100dimka.github.io/guitar-chords-app/privacy.html#${lang === "uk" ? "ua" : lang}">${t.privacy}</a></footer></body></html>`;
     mkdirSync("dist" + url, { recursive: true });

@@ -7,7 +7,7 @@
     "From audio",
     "to guitar tabs"
   ],
-  "intro": "Turn a recording into chords and editable tabs. Listen back, adjust the notes and practise at your own pace with FreeTune.",
+  "intro": "Use FreeTune for iOS and Android to turn a recording into guitar chords and tabs. Edit the notes and slow down playback to practise tricky passages.",
   "stores": [
     "Download on the",
     "GET IT ON"
@@ -32,23 +32,23 @@
     "Tabs"
   ],
   "title": [
-    "FreeTune | Guitar tabs and chords from audio",
-    "Online guitar tuner with microphone | FreeTune",
-    "Online metronome with tap tempo | FreeTune",
-    "Guitar chord diagrams with sound | FreeTune",
-    "How to read guitar tabs and play notes | FreeTune"
+    "Guitar Tabs and Chords from Audio for iOS and Android | FreeTune",
+    "Online Guitar Tuner with Microphone or by Ear | FreeTune",
+    "Online Metronome with Tap Tempo and Beat Accent | FreeTune",
+    "Interactive Guitar Chord Chart with Sound | FreeTune",
+    "Online Guitar Tab Editor with Playback | FreeTune"
   ],
   "heads": [
-    "Guitar tuner",
-    "Metronome",
-    "Guitar chords",
-    "Guitar tabs"
+    "Online guitar tuner",
+    "Online metronome",
+    "Guitar chord chart",
+    "Guitar tab editor"
   ],
   "desc": [
-    "Tune six strings with your microphone or match each pitch by ear.",
-    "Set a tempo, tap along to find the BPM and hear the first beat of each bar.",
-    "Choose a chord, see where to place your fingers and listen to each string.",
-    "Follow the notes as they play. Edit a fret number and hear how the sound changes."
+    "Tune a six-string guitar with your microphone or by ear. Tap a string to hear its reference pitch in standard tuning.",
+    "Tap along to find the BPM of a song or set the tempo yourself. Choose the number of beats per bar and listen for the accent on beat one.",
+    "Choose a guitar chord to see where to put your fingers. Compare chord shapes and listen to each string in the diagram.",
+    "Write guitar tabs in your browser. Enter fret numbers, play back your part and save your work as MusicXML."
   ],
   "mic": [
     "Start tuner",
@@ -93,9 +93,9 @@
       "For Am, place your index finger on B at fret 1, middle finger on D at fret 2 and ring finger on G at fret 2. Start on the A string."
     ],
     [
-      "Read left to right",
-      "The top line represents the thin high E string. A zero means an open string. A 2 means press at the second fret. Each column here lasts half a beat.",
-      "This exercise plays an A minor chord one note at a time. Try changing one fret, then play the exercise again."
+      "How to write and play back a guitar tab",
+      "Choose a string and enter a fret number. The top line represents the thinnest string. Enter 0 for an open string or 2 for the second fret.",
+      "Play the phrase back and listen for notes you want to change. Export the tab as MusicXML to reopen it in the editor later."
     ]
   ],
   "steps": [
@@ -115,12 +115,30 @@
   "faq": [
     [
       "Can I use the tools without installing the app?",
-      "Yes. The tuner, metronome, chord diagrams and tab exercise run in your browser. Use the mobile app to analyse a recording."
+      "The tuner, metronome, chord chart and tab editor work in your browser. To analyse an audio recording, install FreeTune on your phone."
     ],
     [
       "Can I import a streaming track?",
       "Use an accessible audio file. Protected offline downloads from streaming services cannot be opened as regular files."
     ]
   ],
-  "screen": "Play mode · Ukrainian interface"
+  "screen": "Play mode · Ukrainian interface",
+  "toolFaq": [
+    [
+      "Why is the tuner not picking up my guitar?",
+      "Check microphone permissions in your browser and system settings. Select the right input, reload the page and pluck one open string near the microphone."
+    ],
+    [
+      "How do I practise with a metronome?",
+      "Set the tempo to 60 BPM and play one note per click. Once you can repeat the phrase three times in time, increase the tempo by 5 BPM."
+    ],
+    [
+      "How can I check that my chord rings clearly?",
+      "Play each string in the chord separately. If a note sounds muted, check whether a neighbouring finger is touching that string."
+    ],
+    [
+      "Can I edit an existing tab?",
+      "Yes. Import a MusicXML file, edit the part and export a new copy."
+    ]
+  ]
 }
