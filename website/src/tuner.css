@@ -384,3 +384,20 @@ body[data-page="tuner"] .hero {
     margin: 0;
   }
 }
+#inputs {
+  width: min(100%, 340px);
+  min-width: 0;
+}
+#inputs meter,
+#inputs select {
+  display: block;
+  width: 100%;
+  margin: 0;
+}
+#inputs select {
+  padding: 4px 8px;
+  font-size: 14px;
+}
+#inputs select[hidden] {
+  display: none;
+}

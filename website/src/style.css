@@ -66,8 +66,7 @@ nav,
 .row,
 strong,
 footer,
-.actions,
-#lights {
+.actions {
   display: flex;
   align-items: center;
   gap: 16px;
@@ -317,21 +316,10 @@ output {
   font-size: 14px;
   margin: 16px auto;
 }
-.actions,
-#lights {
+.actions {
   justify-content: center;
   gap: 8px;
   margin: 22px auto;
-}
-#lights i {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #ffffff26;
-}
-#lights i.active {
-  background: var(--gold);
-  box-shadow: 0 0 18px #ffcc7799;
 }
 input {
   accent-color: var(--gold);

@@ -117,3 +117,34 @@ test("mobile tunings, bridge alignment and recorded strings", async () => {
     assert.ok(page.includes('src="/tuner.js"'));
   }
 });
+test("quiet input and all mobile metronome settings", async () => {
+  const wave = Float32Array.from(
+    { length: 2048 },
+    (_, i) => 0.001 * Math.sin((2 * Math.PI * 110 * i) / 24000),
+  );
+  assert.ok(Math.abs(pitch(wave, 24000) - 110) < 0.1);
+  const m = await import("../dist/metro/model.js");
+  const { default: rates } = await import("../dist/metro/rates.js");
+  for (let bpm = 30; bpm <= 300; bpm++)
+    assert.equal(m.tempoAtWeight(m.weightPosition(bpm)), bpm);
+  for (const meter of m.meters)
+    for (const groove of m.drumGrooves) {
+      const p = m.yamahaPattern(groove, meter);
+      assert.ok(p.hits.length);
+      for (const [pos, name] of p.hits)
+        assert.ok(pos >= 0 && pos < p.beats && rates[name], name + " " + pos);
+    }
+  for (const name of Object.keys(rates))
+    assert.ok(readFileSync("dist/metro/" + name + ".pcm").length > 1000);
+  for (const sound of ["wood", "click", "electric"])
+    for (const kind of [1, 2])
+      assert.equal(
+        readFileSync("dist/metro/" + sound + kind + ".wav").toString(
+          "ascii",
+          0,
+          4,
+        ),
+        "RIFF",
+      );
+  assert.equal(m.metronomeBeatMs(m.defaultMetronome), 750);
+});

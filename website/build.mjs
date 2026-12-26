@@ -1,3 +1,4 @@
+import { buildMetronome, metroMarkup } from "./build-metronome.mjs";
 import { buildTuner, tunerMarkup } from "./build-tuner.mjs";
 import {
   cpSync,
@@ -47,6 +48,7 @@ cpSync("public", "dist", { recursive: true });
 for (const file of ["app.js", "style.css", "pitch.js"])
   cpSync("src/" + file, "dist/" + file);
 await buildTuner();
+await buildMetronome();
 const map = [];
 for (const lang of langs)
   for (const [index, page] of pages.entries()) {
@@ -65,7 +67,7 @@ for (const lang of langs)
     const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}${index ? "<small>" + t.edit + "</small>" : `<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a>`}</div></div>`;
     const tools = [
       i === 0 ? tunerMarkup(lang, t) : "",
-      `<div id="lights"></div><div class="row"><button id="minus" aria-label="${t.beat[2]}">−</button><output>80</output><button id="plus" aria-label="${t.beat[3]}">+</button></div><label>BPM<input type="range" min="30" max="240" value="80"></label><label>${t.beat[1]} <select id="beats">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option ${n === 4 ? "selected" : ""}>${n}</option>`).join("")}</select></label><div class="actions">${play}<button id="tap">${t.beat[0]}</button></div>`,
+      i === 1 ? metroMarkup(lang) : "",
       `<div data-labels='${JSON.stringify(t.chord).replaceAll("'", "&#39;")}'><div id="choices"></div><div id="diagram"></div><button class="primary" id="strum">♫ ${t.listen}</button><p>${t.chord[4]}</p></div>`,
       tabs,
     ];
@@ -90,12 +92,13 @@ ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`
 <meta property="og:type" content="website"><meta property="og:title" content="${t.title[index]}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${base}/icon.png">
 <link rel="icon" href="/icon.png"><link rel="stylesheet" href="/style.css">
 ${i === 0 ? '<link rel="stylesheet" href="/tuner.css"><script type="module" src="/tuner.js"></script>' : ""}
+${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="module" src="/metro/metronome.js"></script>' : ""}
 <script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js"></script></head>
 <body data-page="${page}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
 <details class="language"><summary>${lang.toUpperCase()} ⌄</summary><div>${langs.map((l) => `<a lang="${l}" href="${path(l, page)}">${translations[l].name}</a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
 <main><section class="hero wrap ${page ? "inner" : ""}"><div><div class="tag">${icon(i < 0 ? 0 : i)} ${index ? t.online : t.badge}</div>
 <h1>${index ? t.heads[i] : t.hero[0] + "<br><em>" + t.hero[1] + "</em>"}</h1><p>${desc}</p>${index ? "" : badges}</div>
-${i === 0 ? tools[0] : index && i !== 3 ? `<div class="panel tool">${tools[i]}</div>` : tabs}</section>
+${i === 0 || i === 1 ? tools[i] : index && i !== 3 ? `<div class="panel tool">${tools[i]}</div>` : tabs}</section>
 ${index ? `<section class="wrap guide"><div class="tag">${t.guide}</div><h2>${t.help[i][0]}</h2><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p>${i === 0 ? "<p>" + t.mic[7] + "</p>" : ""}</section>` : ""}
 <section class="wrap shelf"><div class="tag">${t.online}</div><h2>${t.tools}</h2><div class="cards">${t.nav.map((n, j) => `<a href="${path(lang, pages[j + 1])}">${icon(j)}<span>↗</span><h3>${n}</h3><p>${t.desc[j]}</p></a>`).join("")}</div></section>
 <section class="wrap story"><div class="feature"><figure><img src="/play.webp" loading="lazy" width="540" height="1105" alt="${t.screen}"><figcaption>${t.screen}</figcaption></figure><div><div class="tag">${t.app}</div><h2>${t.more}</h2><div class="steps">${t.steps.map(([h, p], k) => `<article><b>0${k + 1}</b><h3>${h}</h3><p>${p}</p></article>`).join("")}</div></div></div>

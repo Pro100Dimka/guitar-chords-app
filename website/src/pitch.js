@@ -5,7 +5,7 @@ export function pitch(samples, rate) {
   if (n < limit) return null;
   let energy = 0;
   for (let j = 0; j < n; j++) energy += samples[j] ** 2;
-  if (energy / n < 0.00001) return null;
+  if (energy / n < 1e-8) return null;
   let a = 0,
     b = 0;
   for (let lag = Math.floor(rate / 2400); lag <= limit; lag++) {
@@ -17,7 +17,7 @@ export function pitch(samples, rate) {
       power += x * x;
     }
     const c = (2 * sum) / (energy + power);
-    if (b > 0.86 && b > a && b >= c && lag > Math.floor(rate / 2400) + 2) {
+    if (b > 0.8 && b > a && b >= c && lag > Math.floor(rate / 2400) + 2) {
       return rate / (lag - 1 + (0.5 * (a - c)) / (a - 2 * b + c));
     }
     a = b;

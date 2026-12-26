@@ -95,61 +95,6 @@ if ($("#grid")) {
     animate();
   });
 }
-if (page === "metronome") {
-  const range = $("input"),
-    beats = $("#beats");
-  let taps = [],
-    count = 0,
-    next = 0,
-    queue = [];
-  function tempo(v) {
-    range.value = v;
-    $("output").textContent = range.value;
-  }
-  range.oninput = () => tempo(range.value);
-  for (const [id, d] of [
-    ["#minus", -1],
-    ["#plus", 1],
-  ])
-    $(id).onclick = () => tempo(+range.value + d);
-  $("#tap").onclick = () => {
-    const now = performance.now();
-    if (now - taps.at(-1) > 2100) taps = [];
-    taps.push(now);
-    taps = taps.slice(-7);
-    if (taps.length > 1)
-      tempo(Math.round((60000 * (taps.length - 1)) / (now - taps[0])));
-  };
-  beats.onchange = () => {
-    $("#lights").innerHTML = "<i></i>".repeat(+beats.value);
-    count = 0;
-    queue = [];
-  };
-  beats.onchange();
-  transport(() => {
-    next = ctx.currentTime + 0.03;
-    count = 0;
-    queue = [];
-    function schedule() {
-      const now = ctx.currentTime;
-      if (next < now) next = now;
-      if (next < now + 0.1) {
-        sources = [sound(count ? 780 : 1280, next, 0.055)];
-        queue.push([next, count]);
-        next += 60 / +range.value;
-        count = (count + 1) % +beats.value;
-      }
-      while (queue.length && queue[0][0] <= now) {
-        const [, beat] = queue.shift();
-        Array.from($("#lights").children).forEach((el, i) =>
-          el.classList.toggle("active", beat === i),
-        );
-      }
-    }
-    schedule();
-    timer = setInterval(schedule, 20);
-  });
-}
 if (page === "chords") {
   const chords = {
     Am: "x02210",

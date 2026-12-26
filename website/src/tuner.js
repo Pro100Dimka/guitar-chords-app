@@ -136,7 +136,7 @@ function update(changes) {
 }
 function audio() {
   context ??= new AudioContext();
-  if (context.state === "suspended") context.resume();
+  if (context.state !== "running") context.resume().catch(() => {});
   return context;
 }
 const bank = new Map();
@@ -601,15 +601,25 @@ canvas.onlostpointercapture = canvas.onpointercancel = () => {
 
 function measure(samples, rate) {
   const now = performance.now();
-  if (now < ignoreUntil) return;
+  if (now < ignoreUntil) {
+    status.textContent = t.input[6];
+    return;
+  }
+  let mean = 0;
+  for (const x of samples) mean += x / samples.length;
+  for (let i = 0; i < samples.length; i++) samples[i] -= mean;
   let energy = 0;
   for (const x of samples) energy += x * x;
   const volume = Math.sqrt(energy / samples.length);
   if (chromatic) levels = signalLevels(samples, rate, pref.spectrum);
-  const freq = volume > 0.003 ? pitch(samples, rate) : null;
+  level.value = Math.min(1, Math.sqrt(volume * 12));
+  const freq = pitch(samples, rate);
   if (!freq) {
+    if (reading && now - previous < 250) return;
     if (reading) reset();
     else if (chromatic) paint();
+    const msg = t.input[volume < 0.0001 ? 2 : 3];
+    if (status.textContent !== msg) status.textContent = msg;
     return;
   }
   const targets = strings();
@@ -669,7 +679,14 @@ function measure(samples, rate) {
   if (status.textContent !== message) status.textContent = message;
   paint();
 }
+const inputs = $("#inputs"),
+  level = $("#inputs meter"),
+  device = $("#inputs select");
+let sink;
 function release() {
+  inputs.hidden = device.hidden = true;
+  level.value = 0;
+  sink?.disconnect();
   request++;
   clearInterval(timer);
   haltVoice();
@@ -680,16 +697,33 @@ function release() {
   mic.setAttribute("aria-pressed", "false");
   reset();
 }
-mic.onclick = async () => {
+device.onchange = () => {
+  const selected = device.value;
+  release();
+  startMic(selected);
+};
+mic.onclick = () => {
+  if (stream && context.state !== "running") {
+    audio();
+    setTimeout(() => {
+      if (stream && context.state !== "running") release();
+    }, 750);
+    return;
+  }
   if (mic.getAttribute("aria-pressed") === "true") return release();
+  return startMic();
+};
+async function startMic(deviceId) {
+  haltVoice();
   const id = ++request;
   mic.setAttribute("aria-pressed", "true");
   mic.textContent = t.mic[1];
-  status.textContent = t.mic[2];
+  status.textContent = t.input[1];
   try {
     const ctx = audio();
     const data = await navigator.mediaDevices.getUserMedia({
       audio: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
@@ -700,8 +734,34 @@ mic.onclick = async () => {
       return;
     }
     stream = data;
+    audio();
+    inputs.hidden = false;
+    const track = stream.getAudioTracks()[0];
+    navigator.mediaDevices
+      .enumerateDevices?.()
+      .then((list) => {
+        if (id !== request) return;
+        device.replaceChildren(
+          ...list
+            .filter((d) => d.kind === "audioinput" && d.deviceId)
+            .map(
+              (d) =>
+                new Option(
+                  d.label || t.input[0],
+                  d.deviceId,
+                  false,
+                  d.deviceId === track.getSettings().deviceId,
+                ),
+            ),
+        );
+        device.hidden = !device.length;
+      })
+      .catch(() => {});
     stream.getAudioTracks()[0].onended = () => {
-      if (request === id) release();
+      if (request === id) {
+        release();
+        status.textContent = t.input[5];
+      }
     };
     source = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
@@ -709,11 +769,18 @@ mic.onclick = async () => {
       32768,
       2 ** Math.ceil(Math.log2(ctx.sampleRate * 0.08)),
     );
-    source.connect(analyser);
+    sink = ctx.createGain();
+    sink.gain.value = 0;
+    source.connect(analyser).connect(sink).connect(ctx.destination);
     const raw = new Float32Array(analyser.fftSize);
     const step = Math.max(1, Math.floor(ctx.sampleRate / 22050));
     const samples = new Float32Array(Math.floor(raw.length / step));
     timer = setInterval(() => {
+      mic.textContent = ctx.state === "running" ? t.mic[1] : t.input[4];
+      if (ctx.state !== "running") {
+        status.textContent = t.input[4];
+        return;
+      }
       analyser.getFloatTimeDomainData(raw);
       for (let i = 0; i < samples.length; i++) {
         let sum = 0;
@@ -728,13 +795,13 @@ mic.onclick = async () => {
       status.textContent = t.mic[6];
     }
   }
-};
+}
 function pause() {
   release();
   context?.suspend();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) pause();
+  if (document.hidden && stream) pause();
 });
 addEventListener("pagehide", pause);
 actions();

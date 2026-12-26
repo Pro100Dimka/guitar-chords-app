@@ -103,7 +103,38 @@ export function tunerMarkup(lang, web) {
     "guitar chromatic mode Auto Manual Tuning GuitarTuning AlternateTuningHint TuningSoundOn TuningSoundOff CustomTuning CustomTuningHint StringNumber UseTuning SearchTunings TunerStringLabel TunerDisplay TunerSpectrum TunerWave TunerReference TunerCalibration ReferenceFrequency ApplyCalibration ChooseOctave OctaveButton TabPlay Pause Close".split(
       " ",
     );
-  const labels = { mic: web.mic };
+  const labels = {
+    mic: web.mic,
+    input: {
+      en: [
+        "Microphone",
+        "Waiting for access…",
+        "No signal. Check the microphone",
+        "Listening · Play one string",
+        "Resume microphone",
+        "Microphone disconnected",
+        "Reference tone",
+      ],
+      ru: [
+        "Микрофон",
+        "Жду разрешения…",
+        "Нет сигнала. Проверь микрофон",
+        "Слушаю · Сыграй одну струну",
+        "Возобновить микрофон",
+        "Микрофон отключён",
+        "Эталонный звук",
+      ],
+      uk: [
+        "Мікрофон",
+        "Чекаю на дозвіл…",
+        "Немає сигналу. Перевір мікрофон",
+        "Слухаю · Зіграй одну струну",
+        "Відновити мікрофон",
+        "Мікрофон відключено",
+        "Еталонний звук",
+      ],
+    }[lang],
+  };
   for (const key of keys) {
     if (!locale[key]) throw Error(lang + " missing " + key);
     labels[key] = locale[key];
@@ -118,7 +149,7 @@ export function tunerMarkup(lang, web) {
  <div class="tuner-actions"></div></div>
  <div id="frets"></div><div id="references" hidden></div>
  </div>
- <div class="micbar"><button class="primary" id="mic">${web.mic[0]}</button><span role="status" aria-live="polite">${web.mic[2]}</span></div>
+ <div class="micbar"><button class="primary" id="mic">${web.mic[0]}</button><span role="status" aria-live="polite">${web.mic[2]}</span><div id="inputs" hidden><meter min="0" max="1" aria-label="${labels.input[0]}"></meter><select aria-label="${labels.input[0]}" hidden></select></div></div>
  <dialog aria-labelledby="sheet-title"><header><b id="sheet-title"></b><button aria-label="${labels.Close}" id="dismiss">×</button></header><div id="options"></div></dialog>
  </div>`;
 }
