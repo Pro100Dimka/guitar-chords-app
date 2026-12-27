@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
 import { inflateRawSync } from "node:zlib";
 import { mobile } from "./build-languages.mjs";
-const read = (file) => readFileSync("../" + file, "utf8");
+const read = (file) => readFileSync("../" + file, "utf8").replaceAll("\r\n", "\n");
 const play = (file) => read("src/screens/play/tablature-" + file);
 const components = (name) => read("src/components/" + name + ".ts");
 const dir = "dist/score/";
@@ -86,8 +86,9 @@ export async function buildTabs() {
     'import {tabTickEnd,tabEventOffset} from "./tablature.js";',
     "export " +
       section(panel, "function notationPitchOffsets", "const restMetrics"),
-    "export function alignBeams(items,notation,start,beatTicks,eighthGroupTicks,rests){const scale=1,rhythmOnly=false,staffHeight=0;" +
-      section(panel, "const beams: {", "const pitchOffsets = items.map") +
+    // The web editor positions notes on its own fixed grid.
+    "export function alignBeams(items,notation,start,beatTicks,eighthGroupTicks,rests){const scale=1,rhythmOnly=false,staffHeight=0,spacing=undefined;" +
+      section(panel, "const beams: {", "const heads = items.flatMap") +
       "return beams}",
     section(neck, "const boardLeft", "export const TablatureFretboard"),
     "export function board(notes:TabNote[]){" +

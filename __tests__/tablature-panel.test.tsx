@@ -3899,6 +3899,323 @@ test("a queued same-row loop keeps moving across the downbeat without another JS
   }
 });
 
+test.each([
+  [50, 10],
+  [54, 10],
+  [60, 10],
+  [100, 10],
+  [101, 10],
+  [240, 10],
+  [250, 12.5]
+])("native row handoff with %i ms left at %p ms/tick", async (remaining, msPerTick) => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const now = performance.now();
+  const start = 192 - remaining / msPerTick;
+  const positionSource = {
+    getSnapshot: () => start,
+    getPlaybackPosition: () => start,
+    getPlaybackMotion: (end: number) => ({
+      clock: {},
+      until: now + (end - start) * msPerTick,
+      tickAt: (time: number) => Math.min(end, start + (time - now) / msPerTick)
+    }),
+    subscribe: () => () => {}
+  };
+  try {
+    const transport = {
+      ...mockTransport({ ...example, barCount: 4 }),
+      status: "playing" as const,
+      positionSource
+    };
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const animations = timing.mock.calls.filter(([, c]) => c.useNativeDriver)
+      .sort((a, b) => a[1].duration! - b[1].duration!);
+    expect(animations).toHaveLength(2);
+    const frameMs = 1000 / 60;
+    const rows = animations.map(([value, config], i) => {
+      const raw = value as Animated.Value & { __getValue(): number };
+      const initial = raw.__getValue();
+      const line = screen!.root.findAllByProps({ testID: `tab-playhead-${2 * i}` })[0];
+      const opacity = StyleSheet.flatten(line.props.style).opacity;
+      const frames = Math.round(config.duration! / frameMs);
+      const setFrame = (frame: number) => {
+        const sample = (index: number) => config.easing!(Math.min(1, index / frames));
+        const fraction = (sample(Math.floor(frame)) + sample(Math.ceil(frame))) / 2;
+        raw.setValue(initial + fraction * (Number(config.toValue) - initial));
+      };
+      return { setFrame, opacity };
+    });
+    const visible = (outgoing: number, incoming: number) => {
+      rows[0].setFrame(outgoing);
+      rows[1].setFrame(incoming);
+      return rows.map(row => row.opacity.__getValue());
+    };
+    for (let frame = 0; frame <= Math.ceil(remaining / frameMs); frame++) {
+      expect(visible(frame, frame)).toEqual(frame * frameMs < remaining ? [1, 0] : [0, 1]);
+      if (frame > 0) {
+        // RCTFrameAnimation blends adjacent samples on a 120 Hz display.
+        const [oldRow, newRow] = visible(frame - 0.5, frame - 0.5);
+        expect(oldRow + newRow).toBeGreaterThan(0);
+        expect(oldRow * newRow).toBe(0);
+      }
+    }
+    const edge = Math.ceil(remaining / frameMs);
+    expect(visible(edge, edge - 1)).toEqual([1, 0]);
+    expect(visible(edge - 1, edge)).toEqual([0, 1]);
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test.each([false, true])("activating a prepared row keeps its native animation (loop: %p)", async loop => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const listeners = new Set<() => void>();
+  const now = performance.now();
+  const range = { start: 0, end: 288 };
+  const before = loop ? 284 : 188;
+  const after = loop ? 0 : 192;
+  let tick = before;
+  let clock = {};
+  const positionSource = {
+    getSnapshot: () => tick,
+    getPlaybackPosition: () => tick,
+    getQueuedLoop: () => loop && tick === before ? range : undefined,
+    getPlaybackMotion: (end: number) => ({
+      clock,
+      until: now + 80 + (end - (tick === before ? before + 4 : after)) * 20,
+      tickAt: (ms: number) => Math.min(end, (tick === before ? before + 4 : after) + (ms - now - 80) / 20),
+      continuation: loop && tick === before ? {
+        start: 0,
+        until: now + 80 + range.end * 20,
+        tickAt: (ms: number) => (ms - now - 80) / 20
+      } : undefined
+    }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    }
+  };
+  try {
+    const transport = {
+      ...mockTransport({ ...example, barCount: 3 }),
+      status: "playing" as const, loop, positionSource
+    };
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const incoming = timing.mock.calls.filter(([, c]) => c.useNativeDriver)
+      .sort((a, b) => b[1].duration! - a[1].duration!)[0][0];
+    const starts = () => timing.mock.calls.filter(([v]) => v === incoming).length;
+    const notify = () => listeners.forEach(listener => listener());
+    if (loop) {
+      clock = {};
+      await act(async () => notify());
+    }
+    await act(async () => {
+      jest.advanceTimersByTime(120);
+      tick = after + 2;
+      notify();
+    });
+    await act(async () => notify());
+    expect(screen!.root.findAllByProps({ testID: `tab-playhead-${loop ? 0 : 2}` }).length).toBeGreaterThan(0);
+    expect(starts()).toBe(1);
+    clock = {};
+    await act(async () => notify());
+    expect(starts()).toBe(2);
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test.each([0, 48])("a queued loop shows tick %i on the previous row even before the JS update", async start => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const now = performance.now();
+  const loop = { start, end: 288 };
+  const updates = new Set<() => void>();
+  const positionSource = {
+    getSnapshot: () => 284,
+    getPlaybackPosition: () => 284,
+    getQueuedLoop: () => loop,
+    getPlaybackMotion: (end: number) => ({
+      clock: {},
+      until: now + 80,
+      tickAt: (ms: number) => Math.min(end, 284 + (ms - now) / 20),
+      continuation: end < loop.end ? undefined : {
+        start,
+        until: now + 80 + (loop.end - start) * 20,
+        tickAt: (ms: number) => start + (ms - now - 80) / 20
+      }
+    }),
+    subscribe: (listener: () => void) => {
+      updates.add(listener);
+      return () => { updates.delete(listener); };
+    }
+  };
+  try {
+    const transport = {
+      ...mockTransport({ ...example, barCount: 3 }),
+      status: "playing" as const,
+      loop: true,
+      range: loop,
+      positionSource
+    };
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const lines = [0, 2].map(bar =>
+      screen!.root.findAllByProps({ testID: `tab-playhead-${bar}` })[0]
+    );
+    expect(lines[0]).toBeDefined();
+    const styles = lines.map(line => StyleSheet.flatten(line.props.style));
+    const [value, config] = timing.mock.calls.find(([, c]) => c.useNativeDriver && c.duration! > 80)!;
+    // The mixer adopts the pass without changing the already scheduled times.
+    await act(async () => updates.forEach(listener => listener()));
+    expect(timing.mock.calls.filter(([v]) => v === value)).toHaveLength(1);
+    const raw = value as Animated.Value & { __getValue(): number };
+    const initial = raw.__getValue();
+    const at = (ms: number) => {
+      raw.setValue(initial + config.easing!(ms / config.duration!) * (Number(config.toValue) - initial));
+      return styles.map(style => style.opacity.__getValue());
+    };
+    expect(at(79)).toEqual([0, 1]);
+    expect(at(80)).toEqual([1, 0]);
+    const x = styles[0].transform[0].translateX;
+    const entry = x.__getValue();
+    expect(at(180)).toEqual([1, 0]);
+    expect(x.__getValue()).toBeGreaterThan(entry);
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("a cross-row loop cannot rewind the retiring cursor before React unmounts it", async () => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const listeners = new Set<() => void>();
+  let tick = 287;
+  const transport = {
+    ...mockTransport({ ...example, barCount: 3 }),
+    status: "playing" as const,
+    loop: true,
+    positionSource: {
+      getSnapshot: () => tick,
+      getPlaybackPosition: () => tick,
+      getPlaybackMotion: (end: number) => ({
+        clock: {},
+        until: performance.now() + (end - tick) * 20,
+        tickAt: (ms: number) => Math.min(end, tick + ms / 20)
+      }),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      }
+    }
+  };
+  try {
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const [raw, config] = timing.mock.calls.find(([, c]) => c.useNativeDriver)!;
+    const line = screen!.root.findAllByProps({ testID: "tab-playhead-2" })[0];
+    const style = StyleSheet.flatten(line.props.style);
+    const x = style.transform[0].translateX;
+    const last = x.__getValue();
+    (raw as Animated.Value).setValue(Number(config.toValue));
+    const edgeOpacity = typeof style.opacity === "number" ? style.opacity : style.opacity.__getValue();
+    let beforeCommit = 0;
+    await act(async () => {
+      tick = 0;
+      listeners.forEach(listener => listener());
+      beforeCommit = x.__getValue();
+    });
+    expect(beforeCommit).toBeGreaterThanOrEqual(last);
+    expect(edgeOpacity).toBe(1);
+    expect(screen!.root.findAllByProps({ testID: "tab-playhead-2" })).toHaveLength(0);
+    expect(screen!.root.findAllByProps({ testID: "tab-playhead-0" }).length).toBeGreaterThan(0);
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("seeking, pausing and looping clear the prepared row on both sides of a handoff", async () => {
+  jest.useFakeTimers();
+  const listeners = new Set<() => void>();
+  let position = 186;
+  let clock = {};
+  const transport: Transport = {
+    ...mockTransport({ ...example, barCount: 4 }),
+    status: "playing",
+    loop: true,
+    range: { start: 24, end: 210 },
+    positionSource: {
+      getSnapshot: () => position,
+      getPlaybackPosition: () => position,
+      getPlaybackMotion: end => {
+        if (transport.status !== "playing") return;
+        const stop = Math.min(end, 210);
+        const now = performance.now();
+        const start = position;
+        return {
+          clock,
+          until: now + (stop - start) * 10,
+          tickAt: time => Math.min(stop, start + (time - now) / 10)
+        };
+      },
+      subscribe: listener => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      }
+    }
+  };
+  const move = (tick: number, status: Transport["status"] = "playing") =>
+    act(async () => {
+      position = tick;
+      clock = {};
+      transport.status = status;
+      screen!.update(<TablaturePanel {...props({ ...transport, tick })} standalone />);
+      listeners.forEach(listener => listener());
+    });
+  const cursor = (bar: number) =>
+    screen!.root.findAllByProps({ testID: `tab-playhead-${bar}` })[0];
+  const opacity = (bar: number) => {
+    const value = StyleSheet.flatten(cursor(bar).props.style).opacity;
+    return typeof value === "number" ? value : value.__getValue();
+  };
+  try {
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    expect([opacity(0), opacity(2)]).toEqual([1, 0]);
+    await move(24);
+    expect(cursor(2)).toBeUndefined();
+    expect(opacity(0)).toBe(1);
+    await move(191);
+    expect([opacity(0), opacity(2)]).toEqual([1, 0]);
+    await move(191, "idle");
+    expect(cursor(2)).toBeUndefined();
+    await move(191);
+    expect([opacity(0), opacity(2)]).toEqual([1, 0]);
+    await move(192);
+    expect(cursor(0)).toBeUndefined();
+    expect(opacity(2)).toBe(1);
+    await move(209);
+    await move(24);
+    expect(cursor(2)).toBeUndefined();
+    expect(opacity(0)).toBe(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test.each([192, 384])("the native cursor respects the playback boundary at %i before JS publishes the row change", async boundary => {
   jest.useFakeTimers();
   const timing = jest.spyOn(Animated, "timing");
@@ -3928,12 +4245,19 @@ test.each([192, 384])("the native cursor respects the playback boundary at %i be
     });
     expect(positionSource.getPlaybackMotion).toHaveBeenCalledWith(384);
     const animations = timing.mock.calls.filter(([, config]) => config.useNativeDriver);
-    expect(animations.filter(([, config]) => config.duration === 60)).toHaveLength(1);
+    const frameMs = 1000 / 60;
+    const current = animations.filter(([, config]) => config.duration === 4 * frameMs);
+    expect(current).toHaveLength(1);
+    const outgoing = current[0][1];
+    expect(outgoing.easing!(59 / outgoing.duration!)).toBeLessThan(1);
+    expect(outgoing.easing!(60 / outgoing.duration!)).toBeCloseTo(1);
     if (boundary === 192) return;
-    const next = animations.find(([, config]) => config.duration === 1980);
+    const next = animations.find(([, config]) => config.duration === 119 * frameMs);
     expect(next).toBeDefined();
     const [, config] = next!;
-    const at = (ms: number) => config.easing!(1 - (1980 - ms) / config.duration!);
+    const at = (ms: number) => config.easing!(ms / config.duration!);
+    expect(at(1979)).toBeLessThan(1);
+    expect(at(1980)).toBeCloseTo(1);
     expect(at(55)).toBe(0);
     expect(at(60)).toBeGreaterThan(0);
     expect(at(90)).toBeGreaterThan(at(60));

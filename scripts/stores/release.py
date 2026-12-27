@@ -163,6 +163,8 @@ def ios(version, build, notes):
     if not localizations:
         raise ValueError("No App Store localizations")
     for loc in localizations:
+        if existing and (loc["attributes"].get("whatsNew") or "").strip():
+            continue
         language = loc["attributes"]["locale"].split("-")[0]
         apple("appStoreVersionLocalizations/" + loc["id"], "PATCH",
               dict(resource("appStoreVersionLocalizations", loc["id"]),

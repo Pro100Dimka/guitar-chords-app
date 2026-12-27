@@ -106,10 +106,12 @@ Android and iOS use `com.freetune`. Register this identifier in both developer
 accounts before the first submission, or change it in both native projects if
 unavailable. Select your own Apple signing team in Xcode; no team is preselected.
 
-Settings includes voluntary developer support through the native stores. Create
-`freetune_support` as a consumable in App Store Connect and a one-time product
-in Google Play Console. Activate its purchase option, set pricing and regional
-availability, and complete payment/tax agreements. Prices come from the store;
+Settings includes voluntary developer support through the native stores. Both
+platforms query the six IDs in [SUPPORT_PRODUCTS](src/components/support.tsx).
+Keep each ID configured as a consumable in App Store Connect and a one-time
+product with an active, backwards-compatible purchase option in Google Play
+Console. The app displays only offers with a localized price from the store.
+Each purchase requests the selected ID alone. This is a one-time payment and
 there is no subscription or digital entitlement. Without a configured product,
 the app shows an unavailable message and never invents a price or payment link.
 Transactions are consumed only after the store reports `purchased`. Pending
@@ -121,7 +123,9 @@ On macOS, run `bundle exec pod install` from `ios` to integrate NitroIap, then
 build/archive in Xcode and test StoreKit sandbox purchases, cancellation, pending
 approval and relaunch recovery. Test the same paths through Google Play internal
 testing and license testers. Unit tests use store mocks and do not prove real
-payments. No production payment is configured until the store accounts exist.
+payments. For a sideloaded Android debug build, verify the package is
+`com.freetune` and sign in to Google Play with a
+[license tester](https://developer.android.com/google/play/billing/test).
 
 Publish `docs/privacy.html` to a permanent, public HTTPS address, add that address
 to both store listings and expose the hosted link from Settings alongside the

@@ -1,6 +1,5 @@
 import {
   alignBeams,
-  notationPitchOffsets,
   tablatureSystemLayout,
   writtenPitch,
   board,
@@ -24,6 +23,7 @@ import { accidentalSign } from "./tablature-score.js";
 import glyphs from "./glyphs.js";
 const gold = "#f1cb68",
   ink = "#e1e3db";
+const headRadius = 4.3;
 const line = (x, y, X, Y, color = "#55594f", width = 0.85) =>
   `<path stroke="${color}" stroke-width="${width}" d="M${x} ${y}L${X} ${Y}"/>`;
 const text = (x, y, label, size = 11, color = ink) =>
@@ -134,6 +134,7 @@ export function system(tab, bar, mode, grid, cursor, width) {
       if (!items.has(key))
         items.set(key, {
           x: xOf(n.tick),
+          headWidth: 2 * headRadius,
           tick: n.tick,
           duration: n.duration,
           voice: n.voice || 1,
@@ -161,21 +162,13 @@ export function system(tab, bar, mode, grid, cursor, width) {
     for (const beam of beams)
       html += line(beam.x1, beam.y1, beam.x2, beam.y2, ink, 2.5);
     for (const item of items.values()) {
-      const offsets = notationPitchOffsets(
-        item.pitches.map((p) => p.step),
-        item.up,
-        1,
-      );
       for (const p of item.pitches)
-        heads.set(p.n, item.x + offsets.get(p.step));
+        heads.set(p.n, item.x + item.offsets.get(p.step));
       if (item.duration >= 96) continue;
       html += line(item.stemX, item.valueY, item.stemX, item.stemY, ink, 1);
       for (let j = 0; j < item.flags; j++) {
         if (
-          beams.some(
-            (b) =>
-              b.level === j && (b.from === item.tick || b.to === item.tick),
-          )
+          beams.some((b) => b.level === j && (b.from === item || b.to === item))
         )
           continue;
         const y = item.stemY + (item.up ? 1 : -1) * 3 * j;
@@ -225,7 +218,7 @@ export function system(tab, bar, mode, grid, cursor, width) {
       }
       const duration = durationParts(n.duration),
         den = duration?.denominator ?? 4;
-      html += `<ellipse cx="${x}" cy="${y}" rx="4.3" ry="3.1" transform="rotate(-18 ${x} ${y})" stroke="${color}" fill="${den < 4 ? "#101513" : color}"/>`;
+      html += `<ellipse cx="${x}" cy="${y}" rx="${headRadius}" ry="3.1" transform="rotate(-18 ${x} ${y})" stroke="${color}" fill="${den < 4 ? "#101513" : color}"/>`;
       if (p.alter) html += text(x - 9, y + 3, accidentalSign[p.alter], 11);
       if (duration?.modifier === "dotted") html += text(x + 8, y + 3, "•");
       if (duration?.modifier === "triplet") html += text(x, 25, 3, 9, gold);

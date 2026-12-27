@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
         id: dependencies
+      - name: Build and test the standalone FreeTune website
+        run: npm --prefix website test
       - name: Live LRCLIB smoke test (public metadata only)
         continue-on-error: true
         run: |

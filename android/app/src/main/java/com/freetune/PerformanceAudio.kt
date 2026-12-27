@@ -584,6 +584,10 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         guitarMixer.scheduleScoreNotes(session, elapsedMs, batch)
     }
 
+    @ReactMethod @Synchronized fun pauseScoreNotes(session: Double) {
+        guitarMixer.pauseScoreNotes(session)
+    }
+
     @ReactMethod @Synchronized fun cancelScoreNotes(session: Double, keepAtMs: ReadableArray?) {
         val keep = if (keepAtMs == null) doubleArrayOf() else DoubleArray(keepAtMs.size()) { index ->
             try { keepAtMs.getDouble(index) } catch (_: RuntimeException) { -1.0 }

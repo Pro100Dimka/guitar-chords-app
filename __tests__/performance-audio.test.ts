@@ -22,8 +22,36 @@ jest.mock("react-native", () => ({
 const native = NativeModules.PerformanceAudio;
 
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.clearAllMocks();
   jest.useRealTimers();
+});
+
+test.each([false, true])("the score bridge detects native pause support (%s) without changing handoffs", supported => {
+  jest.isolateModules(() => {
+    const { NativeModules } = jest.requireMock<typeof import("react-native")>("react-native");
+    const cancel = jest.fn();
+    const pause = jest.fn();
+    jest.replaceProperty(NativeModules, "PerformanceAudio", {
+      ...NativeModules.PerformanceAudio,
+      cancelScoreNotes: cancel,
+      pauseScoreNotes: supported ? pause : undefined
+    });
+    const { performanceAudio: audio } = jest.requireActual<typeof import("../src/components/performance-audio")>(
+      "../src/components/performance-audio"
+    );
+    if (supported) {
+      audio.pauseScoreNotes?.(17);
+      expect(pause.mock.calls).toEqual([[17]]);
+      expect(cancel).not.toHaveBeenCalled();
+    } else {
+      expect(audio.pauseScoreNotes).toBeUndefined();
+      audio.cancelScoreNotes(17);
+      expect(cancel).toHaveBeenCalledWith(17, []);
+    }
+    audio.cancelScoreNotes(18, [-1, 250]);
+    expect(cancel).toHaveBeenLastCalledWith(18, [-1, 250]);
+  });
 });
 
 test("resizing the score reservation invalidates live guitar residency", () => {

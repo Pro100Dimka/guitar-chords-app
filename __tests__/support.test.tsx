@@ -106,10 +106,15 @@ const payButton = () =>
     .findAllByType(Action)
     .find((node) => node.props.label.includes("€1.99"))!;
 
-test.each(SUPPORT_PRODUCTS)(
-  "iOS purchases the chosen support amount: %s",
-  async (id) => {
-    jest.replaceProperty(Platform, "OS", "ios");
+test.each(
+  SUPPORT_PRODUCTS.flatMap((id) => [
+    { platform: "ios" as const, id, receipt: iosPurchase },
+    { platform: "android" as const, id, receipt: purchase }
+  ])
+)(
+  "$platform purchases the chosen support amount: $id",
+  async ({ platform, id, receipt }) => {
+    jest.replaceProperty(Platform, "OS", platform);
     mockProducts = SUPPORT_PRODUCTS.map((productId, index) => ({
       id: productId,
       displayPrice: `localized-price-${index}`
@@ -135,10 +140,10 @@ test.each(SUPPORT_PRODUCTS)(
     });
     expect(choices().every((node) => node.props.disabled)).toBe(true);
     await act(async () =>
-      mockCallbacks.onPurchaseSuccess!({ ...iosPurchase, productId: id })
+      mockCallbacks.onPurchaseSuccess!({ ...receipt, productId: id })
     );
     expect(finishTransaction).toHaveBeenCalledWith({
-      purchase: { ...iosPurchase, productId: id },
+      purchase: { ...receipt, productId: id },
       isConsumable: true
     });
     expect(choices().every((node) => !node.props.disabled)).toBe(true);
@@ -723,10 +728,16 @@ test("Android explicit retry unlocks a deferred request only after the store con
   expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
 });
 
-test.each(["requesting", "deferred"])(
-  "a different iOS amount cannot unlock a %s support payment",
-  async (phase) => {
-    jest.replaceProperty(Platform, "OS", "ios");
+test.each([
+  ["ios", "requesting"],
+  ["ios", "deferred"],
+  ["android", "requesting"],
+  ["android", "deferred"]
+] as const)(
+  "a different %s amount cannot unlock a %s support payment",
+  async (platform, phase) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const receipt = platform === "ios" ? iosPurchase : purchase;
     const otherId = SUPPORT_PRODUCTS[1];
     mockProducts.push({ id: otherId, displayPrice: "€4.99" });
     await open();
@@ -739,8 +750,9 @@ test.each(["requesting", "deferred"])(
         })
       );
     const older = {
-      ...iosPurchase,
+      ...receipt,
       id: "older",
+      purchaseToken: "older-token",
       transactionId: "older",
       productId: otherId
     };
@@ -767,7 +779,7 @@ test.each(["requesting", "deferred"])(
     expect(payButton().props.disabled).toBe(true);
     await act(async () => payButton().props.onPress());
     expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
-    await act(async () => mockCallbacks.onPurchaseSuccess!(iosPurchase));
+    await act(async () => mockCallbacks.onPurchaseSuccess!(receipt));
     expect(finishTransaction).toHaveBeenCalledTimes(2);
     expect(Alert.alert).toHaveBeenCalledTimes(1);
     expect(Alert.alert).toHaveBeenCalledWith("SupportThanks");
@@ -843,8 +855,8 @@ test("an unassigned iOS cancellation cannot release a deferred amount", async ()
   expect(Alert.alert).not.toHaveBeenCalled();
 });
 
-test("iOS cancellation only unlocks the requested support amount", async () => {
-  jest.replaceProperty(Platform, "OS", "ios");
+test.each(["ios", "android"] as const)("%s cancellation only unlocks the requested support amount", async (platform) => {
+  jest.replaceProperty(Platform, "OS", platform);
   await open();
   await act(async () => payButton().props.onPress());
   const cancel = (productId: string) =>

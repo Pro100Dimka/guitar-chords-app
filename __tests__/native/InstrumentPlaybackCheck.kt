@@ -87,6 +87,8 @@ class InstrumentAudioManager {
 internal class InstrumentMixer {
     val batches = mutableListOf<List<com.freetune.GuitarScoreNote>>()
     val canceled = mutableListOf<Double>()
+    val pausedScores = mutableListOf<Double>()
+    fun pauseScoreNotes(id: Double) { pausedScores.add(id) }
     var stops = 0
     fun scheduleScoreNotes(id: Double, elapsed: Double, notes: List<com.freetune.GuitarScoreNote>) { batches.add(notes) }
     var kept = doubleArrayOf()
@@ -259,6 +261,8 @@ fun main() {
         check(module.guitarMixer.canceled == listOf(1.0) && module.guitarMixer.kept.toList() == listOf(48.125, -1.0, -1.0))
         module.releaseScoreString(1.0, 4, 48.125)
         check(module.guitarMixer.transferred.single() == Triple(1.0, 4, 48.125))
+        module.pauseScoreNotes(1.0)
+        check(module.guitarMixer.pausedScores.single() == 1.0)
         module.onHostPause()
         check(module.guitarMixer.stops == 1)
         module.scheduleScoreNotes(2.0, 0.0, notes)
@@ -902,6 +906,70 @@ private fun checkGuitarMixer() {
         check(mix.pendingPresentation == 0.0)
         mix.cancel(1.0)
         check(mix.pendingPresentation == 0.0)
+    }
+    // A pause can arrive while a partial write already contains the next
+    // downbeat. Drop its remainder before playing the replacement session.
+    run {
+        val player = com.freetune.GuitarMixer(48000, 240)
+        val pcm = wave(frames = 4800)
+        player.prepare(pcm)
+        val output = android.media.AudioTrack.instances.last()
+        val timeout = java.util.concurrent.TimeUnit.SECONDS
+        val previous = android.media.AudioTrack.maxWrite
+        try {
+            android.media.AudioTrack.maxWrite = 120
+            player.scheduleScoreNotes(1.0, 0.0, listOf(com.freetune.GuitarScoreNote(2, 0.0, 60.0, pcm)))
+            check(output.chunks.poll(2, timeout).all { it > 0 })
+            player.pauseScoreNotes(1.0)
+            check(output.paused.count == 0L) { "Pause waited for the blocked score write" }
+            val resumed = wave(frames = 4800) { _, _ -> -1000 }
+            player.scheduleScoreNotes(2.0, 0.0, listOf(com.freetune.GuitarScoreNote(2, 0.0, 60.0, resumed)))
+            check(output.flushes.tryAcquire(2, timeout))
+            check(output.chunks.poll(2, timeout).all { it < 0 }) { "Old score leaked through pause" }
+            player.pauseScoreNotes(1.0)
+            output.permits.release()
+            check(output.chunks.poll(2, timeout).all { it < 0 }) { "Stale pause cut the new score" }
+        } finally {
+            android.media.AudioTrack.maxWrite = previous
+            player.close()
+            check(output.released.await(2, timeout))
+        }
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val pcm = wave(frames = 4800)
+        val manual = com.freetune.GuitarVoice(mix, pcm)
+        manual.playOnString(1)
+        mix.schedule(1.0, 0.0, listOf(com.freetune.GuitarScoreNote(2, 0.0, 60.0, pcm)))
+        mix.render(ShortArray(480))
+        check(!mix.pauseScore(1.0)) { "A manual voice shares the output" }
+        mix.render(ShortArray(2000))
+        check(!manual.finished && !manual.fading)
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val pcm = wave(frames = 4800)
+        val clicks = Array(3) { wave(frames = 1) { _, _ -> -4000 } }
+        check(mix.startClick(clicks, FloatArray(3) { 0.5f }, 100.0, 1, 4, false, 0.0, 10.0, null))
+        mix.schedule(1.0, 0.0, listOf(com.freetune.GuitarScoreNote(2, 20.0, 80.0, pcm)))
+        check(!mix.pauseScore(1.0))
+        val output = ShortArray(2 * 6000)
+        mix.render(output)
+        check(output.indices.filter { output[it] != 0.toShort() } == listOf(960, 961, 10560, 10561)) {
+            "Pausing the score interrupted the click or left a queued note"
+        }
+    }
+    run {
+        val mix = com.freetune.GuitarMix(48000)
+        val batch = listOf(com.freetune.GuitarScoreNote(2, 0.0, 60.0, wave()))
+        check(!mix.pauseScore(1.0))
+        mix.schedule(1.0, 0.0, batch)
+        val output = ShortArray(480)
+        mix.render(output)
+        check(output.all { it == 0.toShort() }) { "Late first batch reopened a paused score" }
+        mix.schedule(2.0, 0.0, batch)
+        mix.render(output)
+        check(output.all { it > 0 }) { "Pause blocked a new session" }
     }
     // A rest can outlast the transport's lookahead. Keep the frame clock
     // running between batches, then park when the transport cancels.

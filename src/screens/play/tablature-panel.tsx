@@ -1390,6 +1390,10 @@ function StaffPlayhead({
 }) {
   const { t } = useTranslation();
   // Subscribe before Play. Audio starts before React commits the controls.
+  const preparing = useContext(ActiveStaffColumn) === preparingStaff;
+  const returning = preparing
+    ? positionSource?.getQueuedLoop?.(end)
+    : undefined;
   const readPlayback =
     smooth || (spacing && positionSource?.getPlaybackMotion)
       ? positionSource?.getPlaybackPosition
@@ -1421,7 +1425,11 @@ function StaffPlayhead({
   const [offset] = useState(
     () =>
       new Animated.Value(
-        scheduled && readPlayback ? positionAt(readPlayback()) : x
+        returning
+          ? -1
+          : scheduled && readPlayback
+            ? positionAt(readPlayback())
+            : x
       )
   );
   // iOS interpolates between native timing samples. Wrap the continuous
@@ -1441,6 +1449,8 @@ function StaffPlayhead({
       display: Animated.subtract(offset, Animated.multiply(span, crossed))
     };
   }, [offset, scheduled]);
+  // Becoming active must not stop an incoming row already moving natively.
+  const readHandoff = useEditorEvent(() => ({ preparing, returning }));
   useLayoutEffect(() => {
     if (!readPlayback) {
       onPosition?.(x);
@@ -1448,11 +1458,30 @@ function StaffPlayhead({
     }
     if (positionSource?.getPlaybackMotion) {
       let clock: object | undefined;
+      let queued: ReturnType<NonNullable<PositionSource["getPlaybackMotion"]>>;
       let until = 0;
       let animation: Animated.CompositeAnimation | undefined;
       const update = () => {
-        const motion = positionSource.getPlaybackMotion?.(end);
+        const { preparing, returning } = readHandoff();
+        const motion = positionSource.getPlaybackMotion?.(
+          returning?.end ?? end
+        );
+        // Once the wrap is committed the next render owns this cursor.
+        if (returning && !motion?.continuation) return;
         const time = performance.now();
+        // The mixer swaps clocks when adopting a queued pass. Do not
+        // restart the incoming animation if its timeline did not change.
+        if (
+          returning &&
+          motion &&
+          time < until &&
+          queued?.until === motion.until &&
+          queued.continuation?.start === motion.continuation?.start &&
+          queued.continuation?.until === motion.continuation?.until
+        ) {
+          clock = motion.clock;
+          return;
+        }
         if (motion && motion.clock === clock && time < until) {
           onPosition?.(positionAt(readPlayback()));
           return;
@@ -1460,7 +1489,11 @@ function StaffPlayhead({
         animation?.stop();
         animation = undefined;
         clock = motion?.clock;
-        const from = positionAt(readPlayback());
+        queued = motion;
+        const from = returning ? -1 : positionAt(readPlayback());
+        // A backwards seek or loop can notify the old row before React
+        // removes it. Only an incoming row should move before its first beat.
+        if (scheduled && from < 0 && !preparing) return;
         // Replace the unwrapped coordinate before removing its correction.
         offset.setValue(from);
         wrap?.span.setValue(0);
@@ -1472,14 +1505,23 @@ function StaffPlayhead({
           next &&
           next.start >= columns[0] &&
           next.start < end &&
+          !returning &&
           next.until <= time + 4000;
         const boundary = positionAt(motion.tickAt(motion.until));
         const span = follow ? boundary - positionAt(next.start) : 0;
-        const coordinate = (at: number) =>
-          follow && at >= motion.until
+        // A buffered repeat can land on an earlier mounted row. Sample its
+        // next pass directly without sweeping back through the previous row.
+        const coordinate = (at: number) => {
+          if (returning && next)
+            return at < motion.until ? -1 : positionAt(next.tickAt(at));
+          return follow && at >= motion.until
             ? positionAt(next.tickAt(at)) + span
             : positionAt(motion.tickAt(at));
-        until = Math.min(follow ? next.until : motion.until, time + 4000);
+        };
+        until = Math.min(
+          next && (follow || returning) ? next.until : motion.until,
+          time + 4000
+        );
         // A loop or range can end exactly where this waiting row begins.
         if (from < 0 && motion.tickAt(motion.until) <= columns[0]) return;
         const duration = until - time;
@@ -1492,11 +1534,20 @@ function StaffPlayhead({
           wrap.boundary.setValue(boundary);
           wrap.span.setValue(span);
         }
-        // Animated samples the easing curve once before handing frames to native.
+        // TimingAnimation rounds each row independently to 60 Hz samples.
+        // Keep the outgoing row until the first sample at or after the edge.
+        const frameMs = 1000 / 60;
+        const sampledDuration =
+          !follow && (from < 0 || to > columns.length * cellWidth)
+            ? Math.ceil(duration / frameMs) * frameMs
+            : duration;
         animation = Animated.timing(offset, {
           toValue: to,
-          duration,
-          easing: (t) => (coordinate(time + t * duration) - from) / (to - from),
+          duration: sampledDuration,
+          easing: (t) =>
+            (coordinate(time + Math.min(duration, t * sampledDuration)) -
+              from) /
+            (to - from),
           useNativeDriver: true,
           isInteraction: false
         });
@@ -1525,33 +1576,73 @@ function StaffPlayhead({
     update();
     return () => cancelAnimationFrame(frame);
   }, [
+    cellWidth,
     columns,
     end,
     offset,
     onPosition,
     positionAt,
     positionSource,
+    readHandoff,
     readPlayback,
+    scheduled,
     wrap,
     x
   ]);
   const display = wrap?.display ?? offset;
   const width = columns.length * cellWidth;
   // Native interpolation can cross the clef before reaching the first beat.
-  const firstBeat = scheduled ? positionAt(columns[0]) : 0;
+  const firstBeat = scheduled ? positionAt(returning?.start ?? columns[0]) : 0;
+  const { pending, publish } = useContext(CursorHandoff);
+  const start = columns[0];
+  useLayoutEffect(() => {
+    if (!preparing || !scheduled || !publish) return;
+    // Both rows must switch on the same native frame even when their
+    // animations were submitted in different React commits.
+    const entry = {
+      start,
+      loopEnd: returning?.end,
+      previousOpacity: display.interpolate({
+        inputRange: [firstBeat - 1, firstBeat],
+        outputRange: [1, 0],
+        extrapolate: "clamp"
+      })
+    };
+    publish(entry);
+    return () => publish((current) => (current === entry ? null : current));
+  }, [display, firstBeat, preparing, publish, returning, scheduled, start]);
+  const previousOpacity =
+    pending &&
+    (pending.loopEnd === undefined
+      ? pending.start === end
+      : pending.loopEnd > start && pending.loopEnd <= end)
+      ? pending.previousOpacity
+      : undefined;
   const opacity = useMemo(
     () =>
-      scheduled
+      previousOpacity ??
+      (scheduled && preparing
         ? display.interpolate({
             inputRange: [firstBeat - 1, firstBeat, width, width + 1],
             outputRange: [0, 1, 1, 0],
             extrapolate: "clamp"
           })
-        : undefined,
+        : 1),
+    [display, firstBeat, preparing, previousOpacity, scheduled, width]
+  );
+  const visibleX = useMemo(
+    () =>
+      scheduled && width > firstBeat
+        ? display.interpolate({
+            inputRange: [firstBeat, width],
+            outputRange: [firstBeat, width],
+            extrapolate: "clamp"
+          })
+        : display,
     [display, firstBeat, scheduled, width]
   );
   const movingStyle = readPlayback
-    ? { transform: [{ translateX: display }], opacity }
+    ? { transform: [{ translateX: visibleX }], opacity }
     : undefined;
   const left = readPlayback ? 0 : x;
   return (
@@ -1603,6 +1694,33 @@ function StaffPlayhead({
 const ActiveStaffColumn = createContext(-1);
 const preparingStaff = -2;
 const MovingStaffCursor = createContext(false);
+type PendingCursor = {
+  start: number;
+  loopEnd?: number;
+  previousOpacity: Animated.AnimatedInterpolation<number>;
+};
+const CursorHandoff = createContext<{
+  pending?: PendingCursor | null;
+  publish?: React.Dispatch<React.SetStateAction<PendingCursor | null>>;
+}>({});
+
+function StaffCursors({
+  moving,
+  children
+}: {
+  moving: boolean;
+  children: React.ReactNode;
+}) {
+  const [pending, publish] = useState<PendingCursor | null>(null);
+  const handoff = useMemo(() => ({ pending, publish }), [pending]);
+  return (
+    <MovingStaffCursor.Provider value={moving}>
+      <CursorHandoff.Provider value={handoff}>
+        {children}
+      </CursorHandoff.Provider>
+    </MovingStaffCursor.Provider>
+  );
+}
 
 function StaffTarget({
   bar,
@@ -1653,6 +1771,11 @@ function StaffCursorScope({
   const moving = useContext(MovingStaffCursor);
 
   const active = useTablaturePosition({ tick, positionSource }, (at) => {
+    if (moving && (at < start || at >= end)) {
+      const loop = positionSource?.getQueuedLoop?.(end);
+      if (loop)
+        return loop.start >= start && loop.start < end ? preparingStaff : -1;
+    }
     if (
       moving &&
       prepareFrom !== undefined &&
@@ -1713,8 +1836,8 @@ function HighlightedBeat({
 }
 
 // Keep callbacks installed on virtualized rows stable while using the latest edit state.
-export function useEditorEvent<Args extends unknown[]>(
-  handler: (...args: Args) => void
+export function useEditorEvent<Args extends unknown[], Result = void>(
+  handler: (...args: Args) => Result
 ) {
   const current = useRef(handler);
   useLayoutEffect(() => {
@@ -6760,7 +6883,7 @@ export function TablaturePanel({
                 setEntryWorkspaceHeight(nativeEvent.layout.height)
               }
             >
-              <MovingStaffCursor.Provider value={playingScore}>
+              <StaffCursors moving={playingScore}>
                 <VirtualizedList<StaffRow>
                   key={editorListStart}
                   ref={editorList}
@@ -6884,7 +7007,7 @@ export function TablaturePanel({
                     </View>
                   )}
                 />
-              </MovingStaffCursor.Provider>
+              </StaffCursors>
               <TablatureKeypad
                 drumInput={
                   drums

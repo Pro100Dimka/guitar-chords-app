@@ -171,6 +171,10 @@ export const performanceAudio = {
     elapsedMs: number,
     notes: ScheduledScoreNote[]
   ): void => native.scheduleScoreNotes(session, elapsedMs, notes),
+  pauseScoreNotes:
+    typeof native.pauseScoreNotes === "function"
+      ? (session: number): void => native.pauseScoreNotes(session)
+      : undefined,
   cancelScoreNotes: (session: number, keepAtMs: number[] = []): void =>
     native.cancelScoreNotes(session, keepAtMs),
   releaseScoreString: (session: number, string: number, atMs: number): void =>

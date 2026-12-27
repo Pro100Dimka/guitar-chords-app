@@ -266,6 +266,13 @@ test("mobile tablature editor and score rendering", async () => {
       360,
     );
     assert.doesNotMatch(html, /undefined|NaN/);
+    if (mode.key !== "tabs") {
+      // Eight eighth notes in 4/4 form two beamed groups without extra flags.
+      assert.equal(html.match(/stroke-width="2\.5"/g)?.length, 6);
+      // The horizontal coverage indicator also has width 1.5.
+      const strokes = [...html.matchAll(/stroke-width="1\.5" d="M\S+ (\S+)L\S+ ([^"]+)"/g)];
+      assert.equal(strokes.filter(([, y1, y2]) => y1 !== y2).length, 0);
+    }
     assert.equal(
       html.match(/<ellipse/g)?.length || 0,
       mode.key === "tabs" ? 0 : 8,

@@ -33,8 +33,6 @@ export const SUPPORT_PRODUCTS = [
   "freetune_support_4999",
   "freetune_support_9999"
 ];
-const supportProducts = () =>
-  Platform.OS === "ios" ? SUPPORT_PRODUCTS : [SUPPORT_PRODUCT];
 export const useSupport = create(() => ({ visible: false }));
 const purchaseErrors: Record<string, string> = {
   [ErrorCode.UserCancelled]: "",
@@ -92,7 +90,7 @@ function SupportSession({ visible }: { visible: boolean }) {
   }, []);
   const complete = useCallback(
     async (purchase: Purchase) => {
-      if (!supportProducts().includes(purchase.productId)) return;
+      if (!SUPPORT_PRODUCTS.includes(purchase.productId)) return;
       const id = purchaseKey(purchase);
       if (completed.current.has(id)) return;
       const current = processing.current.get(id);
@@ -180,7 +178,7 @@ function SupportSession({ visible }: { visible: boolean }) {
         // Replace the list even if the store withdraws every offer.
         let hasOffer = false;
         try {
-          const skus = supportProducts();
+          const skus = SUPPORT_PRODUCTS;
           const offers = await fetchProducts({ skus, type: "in-app" });
           const priced = skus.flatMap((id) => {
             const product = offers?.find(

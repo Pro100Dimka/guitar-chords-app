@@ -94,6 +94,21 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(calls[8].args[2]["attributes"]["submitted"])
 
     @patch.object(release, "apple")
+    def test_preserve_prepared_draft_notes_and_fill_only_missing_locales(self, api):
+        api.side_effect = [[{"id": "app"}],
+                           [{"id": "binary", "attributes": {"processingState": "VALID"}}],
+                           [{"id": "draft", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION"}}],
+                           {}, [{"id": "ready", "attributes": {"locale": "en-US", "whatsNew": "Edited notes"}},
+                                {"id": "empty", "attributes": {"locale": "uk", "whatsNew": None}}],
+                           {}, {"id": "review"}, {"id": "unexpected"}, {}, {}]
+        release.ios(*self.args)
+        calls = api.call_args_list
+        self.assertEqual(calls[3].args[:2], ("appStoreVersions/draft", "PATCH"))
+        self.assertEqual(calls[5].args[0], "appStoreVersionLocalizations/empty")
+        self.assertEqual(calls[5].args[2]["attributes"]["whatsNew"], self.args[2]["uk"])
+        self.assertEqual(calls[7].args[2]["relationships"]["appStoreVersion"]["data"]["id"], "draft")
+
+    @patch.object(release, "apple")
     def test_invalid_apple_build(self, api):
         api.side_effect = [[{"id": "app"}], [{"attributes": {"processingState": "INVALID"}}]]
         with self.assertRaises(ValueError):

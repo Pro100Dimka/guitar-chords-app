@@ -81,7 +81,8 @@ class AudioTrack {
         return size
     }
     fun pause() { permits.release(); paused.countDown(); parks.release() }
-    fun flush() {}
+    val flushes = java.util.concurrent.Semaphore(0)
+    fun flush() { flushes.release() }
     fun release() {
         check(released.count == 1L) { "Hardware track released twice" }
         live.decrementAndGet()
