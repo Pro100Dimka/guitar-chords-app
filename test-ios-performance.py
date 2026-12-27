@@ -645,6 +645,34 @@ for alternating in [false, true] {
 func score(_ key: String, _ string: Int, _ at: Double, _ end: Double) -> [String: Any] {
     ["key": key, "string": string, "atMs": at, "endMs": end]
 }
+// A paused player can resume later than the entire score gate on device.
+// Check lifecycle and ownership here. Only a device can verify audible onsets.
+do {
+    let (player, _, held) = fresh()
+    player.prepareFingering("repeat", wave: "AAAA", resolver: { precondition($0 as? Bool == true) },
+                            rejecter: { _, _, _ in preconditionFailure() })
+    let pair = [player.preparedStrings["repeat"]!, player.preparedAlternates["repeat"]!]
+    player.playGuitarString("second", index: 1)
+    let notes = (0..<8).map { i -> [String: Any] in
+        let at = Double(i) * 500
+        return score("repeat", 5, at, at + 62.5)
+    }
+    player.scheduleScoreNotes(1, elapsedMs: 0, notes: notes)
+    player.control.advance(0.001)
+    for i in 0..<8 {
+        let voice = pair[i % 2]
+        precondition(player.guitarStrings[5] === voice && voice.isPlaying)
+        voice.currentTime = 0.0625
+        player.control.advance(0.07)
+        precondition(voice.isPlaying && voice.stops == i / 2)
+        player.control.advance(0.03)
+        precondition(voice.stops == i / 2 + 1 && voice.pauses == 0)
+        precondition(voice.currentTime == 0 && voice.prepared && voice.coldStarts == 0)
+        precondition(player.guitarStrings[1] === held && held.isPlaying && held.stops == 0)
+        player.control.advance(0.4)
+    }
+    precondition(pair.allSatisfy { $0.plays == 4 })
+}
 do {
     let (player, _, _) = fresh()
     AVAudioSession.instance.outputLatency = 0.125

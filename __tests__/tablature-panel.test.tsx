@@ -3937,6 +3937,15 @@ test.each([192, 384])("the native cursor respects the playback boundary at %i be
     expect(at(55)).toBe(0);
     expect(at(60)).toBeGreaterThan(0);
     expect(at(90)).toBeGreaterThan(at(60));
+    const pending = screen!.root.findAllByProps({ testID: "tab-playhead-2" })[0];
+    const opacity = StyleSheet.flatten(pending.props.style).opacity;
+    const raw = next![0] as Animated.Value & { __getValue(): number };
+    const initial = raw.__getValue();
+    const first = initial + at(60) * (Number(config.toValue) - initial);
+    raw.setValue((initial + first) / 2);
+    expect(opacity.__getValue()).toBe(0);
+    raw.setValue(first);
+    expect(opacity.__getValue()).toBeCloseTo(1);
   } finally {
     timing.mockRestore();
     jest.useRealTimers();

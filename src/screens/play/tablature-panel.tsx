@@ -1537,16 +1537,18 @@ function StaffPlayhead({
   ]);
   const display = wrap?.display ?? offset;
   const width = columns.length * cellWidth;
+  // Native interpolation can cross the clef before reaching the first beat.
+  const firstBeat = scheduled ? positionAt(columns[0]) : 0;
   const opacity = useMemo(
     () =>
       scheduled
         ? display.interpolate({
-            inputRange: [-1, 0, width, width + 1],
+            inputRange: [firstBeat - 1, firstBeat, width, width + 1],
             outputRange: [0, 1, 1, 0],
             extrapolate: "clamp"
           })
         : undefined,
-    [display, scheduled, width]
+    [display, firstBeat, scheduled, width]
   );
   const movingStyle = readPlayback
     ? { transform: [{ translateX: display }], opacity }

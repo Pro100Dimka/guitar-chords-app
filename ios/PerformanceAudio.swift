@@ -827,10 +827,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         } catch { cue = nil }
     }
     @objc func stopGuitarString(_ index: Int) {
-        scoreGates.removeValue(forKey: index)
-        fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02, slot: index)
+        let scheduled = scoreGates.removeValue(forKey: index) != nil
+        fadeGuitar(guitarStrings.removeValue(forKey: index), duration: 0.016, cleanupAfter: 0.02,
+                   slot: index, resetScoreVoice: scheduled)
     }
-    private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval, slot: Int? = nil) {
+    private func fadeGuitar(_ voice: AVAudioPlayer?, duration: TimeInterval, cleanupAfter: TimeInterval,
+                            slot: Int? = nil, resetScoreVoice: Bool = false) {
         guard let voice else { return }
         let id = ObjectIdentifier(voice)
         guitarFadeGeneration &+= 1
@@ -843,10 +845,11 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             self.guitarFades.removeValue(forKey: id)
             guard self.cue !== voice,
                   !self.guitarStrings.values.contains(where: { $0 === voice }) else { return }
-            voice.pause()
-            // A paused voice retains its offset. Rewind here so the next short
-            // attack doesn't have to seek while its gate is already running.
+            // Resuming a paused score voice can outlast its next gate even
+            // after rewinding. Reset only the retired player, after its fade.
+            if resetScoreVoice { voice.stop() } else { voice.pause() }
             voice.currentTime = 0
+            if resetScoreVoice { _ = voice.prepareToPlay() }
         }
     }
     private func discardScoreSchedule() {
@@ -1047,7 +1050,10 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         // Keep a distinct predecessor and its release until playback succeeds.
         guard started else { return }
         guitarFades.removeValue(forKey: ObjectIdentifier(audio))
-        if previous !== audio { fadeGuitar(previous, duration: 0.008, cleanupAfter: 0.01, slot: index) }
+        if previous !== audio {
+            fadeGuitar(previous, duration: 0.008, cleanupAfter: 0.01, slot: index,
+                       resetScoreVoice: scoreGates[index] != nil)
+        }
         guitarStrings[index] = audio
         scoreGates.removeValue(forKey: index)
         if let scheduled, let token {
