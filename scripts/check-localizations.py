@@ -45,7 +45,7 @@ def main():
             if key not in source or not value.strip() or variables(value) != variables(source[key]):
                 raise ValueError(f"{code}{key}: invalid key, empty string or placeholder mismatch")
         missing = source.keys() - entries.keys()
-        if missing and code in {"es", "pl", "ua", "ru"}:
+        if missing and code in {"de", "es", "fr", "it", "pl", "pt", "ua", "ru"}:
             raise ValueError(f"{code}: missing {sorted(missing)}")
         if missing:
             print(f"{code}: {len(missing)} English fallbacks")
