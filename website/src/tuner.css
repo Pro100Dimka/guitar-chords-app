@@ -1,6 +1,6 @@
 @font-face {
   font-family: TunerRoboto;
-  src: url("/tuner-assets/roboto.ttf");
+  src: url("/fast/roboto.woff2");
   font-display: swap;
 }
 body[data-page="tuner"] .hero {
@@ -401,3 +401,6 @@ body[data-page="tuner"] .hero {
 #inputs select[hidden] {
   display: none;
 }
+
+/* Reserve the native artwork geometry while the module loads. */
+.stage .wood:not([style]) { left: 0; bottom: 0; width: 100%; height: auto; }

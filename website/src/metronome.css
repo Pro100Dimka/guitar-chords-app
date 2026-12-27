@@ -15,7 +15,7 @@
   fill: initial;
 }
 .case {
-  background: url(cabinet-rock-decals.png) center/100% 100% no-repeat;
+  background: url(/fast/cabinet-rock-decals.webp) center/100% 100% no-repeat;
   padding-bottom: 7.75%;
   border-radius: 20px;
   overflow: hidden;
@@ -224,7 +224,7 @@
   display: block;
 }
 .kit {
-  background: url(drum-kit.png) center/contain no-repeat;
+  background: url(/fast/drum-kit.webp) center/contain no-repeat;
 }
 .kit ellipse {
   opacity: 0;

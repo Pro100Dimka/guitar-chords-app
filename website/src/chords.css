@@ -1,6 +1,6 @@
 @font-face {
   font-family: PlayRoboto;
-  src: url(/tuner-assets/roboto.ttf);
+  src: url(/fast/roboto.woff2);
 }
 .chords {
   width: min(100%, 425px);
@@ -332,3 +332,6 @@
     font-size: 13px;
   }
 }
+
+.guitar { --edge: 208px; }
+.guitar > img:not([style]) { left: 0; bottom: 0; width: 100%; height: auto; }

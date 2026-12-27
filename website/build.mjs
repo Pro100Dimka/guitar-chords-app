@@ -77,7 +77,7 @@ for (const lang of langs)
       l,
       base + path(l === "x-default" ? "" : l, page),
     ]);
-    const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/icon.png" alt="">FreeTune</a>`;
+    const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/fast/icon.webp" alt="">FreeTune</a>`;
     const badges = `<div class="stores">${campaigns.map((href, k) => `<a href="${href.replaceAll("&", "&amp;")}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
     const play = `<button class="primary" id="play" data-play="${t.play}" data-stop="${t.stop}">▶ ${t.play}</button>`;
     const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a></div></div>`;
@@ -106,7 +106,10 @@ ${env.GOOGLE_SITE_VERIFICATION?.match(/^[\w-]+$/) ? `<meta name="google-site-ver
 <link rel="canonical" href="${canonical}">
 ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`).join("\n")}
 <meta property="og:type" content="website"><meta property="og:title" content="${t.title[index]}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${base}/icon.png">
-<link rel="icon" href="/icon.png"><link rel="stylesheet" href="/style.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fast/body.woff2">
+${i === 1 ? '<link rel="preload" as="image" href="/fast/cabinet-rock-decals.webp">' : ""}
+${i === 0 || i === 2 ? '<link rel="preload" as="image" href="/fast/guitar.webp"><link rel="preload" as="font" type="font/woff2" crossorigin href="/fast/roboto.woff2">' : ""}
+<link rel="icon" href="/fast/icon.webp"><link rel="stylesheet" href="/style.css">
 ${i === 0 ? '<link rel="stylesheet" href="/tuner.css"><script type="module" src="/tuner.js"></script>' : ""}
 ${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="module" src="/metro/metronome.js"></script>' : ""}
 ${i === 2 ? '<link rel="stylesheet" href="/chords.css"><script type="module" src="/chords.js"></script>' : ""}
@@ -121,7 +124,7 @@ ${index ? `<section class="wrap guide"><div class="tag">${t.guide}</div><h2>${t.
 <section class="wrap shelf"><div class="tag">${t.online}</div><h2>${t.tools}</h2><div class="cards">${t.nav.map((n, j) => `<a href="${path(lang, pages[j + 1])}">${icon(j)}<span>↗</span><h3>${n}</h3><p>${t.desc[j]}</p></a>`).join("")}</div></section>
 <section class="wrap story"><div class="feature"><figure><img src="/play.webp" loading="lazy" width="540" height="1105" alt="${t.screen}"><figcaption>${t.screen}</figcaption></figure><div><div class="tag">${t.app}</div><h2>${t.more}</h2><div class="steps">${t.steps.map(([h, p], k) => `<article><b>0${k + 1}</b><h3>${h}</h3><p>${p}</p></article>`).join("")}</div></div></div>
 ${(index && t.toolFaq ? [t.toolFaq[i], ...t.faq] : t.faq).map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("")}</section>
-<section class="wrap" id="download"><img src="/icon.png" alt="" width="72" height="72"><h2>FreeTune</h2><p>${t.footer}</p>${badges}</section></main>
+<section class="wrap" id="download"><img src="/fast/icon.webp" alt="" width="72" height="72"><h2>FreeTune</h2><p>${t.footer}</p>${badges}</section></main>
 <footer class="wrap">${brand}<a href="https://pro100dimka.github.io/guitar-chords-app/support.html#${lang}">${t.support}</a><a href="https://pro100dimka.github.io/guitar-chords-app/privacy.html#${lang === "uk" ? "ua" : lang}">${t.privacy}</a></footer></body></html>`;
     mkdirSync("dist" + url, { recursive: true });
     writeFileSync("dist" + url + "index.html", html);

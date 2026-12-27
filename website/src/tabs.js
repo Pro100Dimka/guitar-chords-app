@@ -1,4 +1,3 @@
-import { importMusicXml } from "./tablature-musicxml-import.js";
 import * as M from "./tablature.js";
 import * as E from "./tablature-editor.js";
 import { scoreBars } from "./score-grid.js";
@@ -388,6 +387,7 @@ function importFile() {
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) return notice(t.TabXmlTooLarge);
     try {
+      const { importMusicXml } = await import("./tablature-musicxml-import.js");
       const { tab: loaded } = importMusicXml(await file.text(), file.name);
       if (
         loaded.grid?.some(

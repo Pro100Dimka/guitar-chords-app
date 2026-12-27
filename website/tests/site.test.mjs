@@ -113,7 +113,7 @@ test("mobile tunings, bridge alignment and recorded strings", async () => {
       ),
     );
     assert.ok(page.includes(locale.GuitarTuning));
-    assert.ok(page.includes('src="/tuner-assets/guitar.webp"'));
+    assert.ok(page.includes('src="/fast/guitar.webp"'));
     assert.ok(page.includes('src="/tuner.js"'));
   }
 });

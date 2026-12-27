@@ -1,11 +1,11 @@
 @font-face {
   font-family: Manrope;
-  src: url(/body.ttf);
+  src: url(/fast/body.woff2);
   font-display: swap;
 }
 @font-face {
   font-family: SerifGold;
-  src: url(/italic.ttf);
+  src: url(/fast/italic.woff2);
   font-display: swap;
 }
 * {
