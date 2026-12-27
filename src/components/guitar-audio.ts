@@ -29,6 +29,14 @@ type GuitarExpression = Pick<
   harmonicInterval: number;
   repeatSeconds: number;
 };
+// Ordinary plucks render at least three seconds. The transport releases
+// each voice independently, even when the underlying PCM is shared.
+const sampleSeconds = (expression: GuitarExpression) =>
+  expression.techniques?.length ||
+  expression.fade ||
+  expression.accent === "staccato"
+    ? expression.seconds
+    : Math.max(3, expression.seconds);
 const guitarKey = (
   notes: number[],
   reference: number,
@@ -36,7 +44,7 @@ const guitarKey = (
   expression?: GuitarExpression,
   volume = 100
 ) =>
-  `${reference}:${notes.join(",")}${stringIndex === undefined ? "" : `:string${stringIndex}`}${expression ? `:${JSON.stringify([expression.velocity, expression.techniques?.map((key) => Object.keys(TAB_TECHNIQUES).indexOf(key)), expression.bend, expression.bendRelease, expression.accent, expression.fade, expression.pick, expression.seconds, expression.sourceInterval, expression.harmonicInterval, expression.repeatSeconds])}` : ""}${volume === 100 ? "" : `:v${volume}`}`;
+  `${reference}:${notes.join(",")}${stringIndex === undefined ? "" : `:string${stringIndex}`}${expression ? `:${JSON.stringify([expression.velocity, expression.techniques?.map((key) => Object.keys(TAB_TECHNIQUES).indexOf(key)), expression.bend, expression.bendRelease, expression.accent, expression.fade, expression.pick, sampleSeconds(expression), expression.sourceInterval, expression.harmonicInterval, expression.repeatSeconds])}` : ""}${volume === 100 ? "" : `:v${volume}`}`;
 export function tabNoteExpression(
   note: TabNote,
   tempo: number

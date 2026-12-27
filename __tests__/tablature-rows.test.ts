@@ -6,6 +6,57 @@ import {
   staffRests
 } from "../src/screens/play/tablature-rows";
 
+test.each([327, 328, 329, 720])("bars per row respect the exact width boundary at %i", width => {
+  const tab = { ...emptyTablature(), barCount: 7 };
+  for (const limit of [1, 2, 3]) {
+    const rows = indexStaffRows(tab, width, 24, 7 * 96, limit);
+    const perRow = Math.min(limit, width < 328 ? 2 : 3);
+    expect(rows.count).toBe(Math.ceil(7 / perRow));
+    for (let bar = 0; bar < 7; bar++) {
+      const index = Math.floor(bar / perRow);
+      expect(rows.atTick(bar * 96)).toBe(index);
+      expect(rows.get(index).end).toBe(Math.min(7, (index + 1) * perRow) * 96);
+    }
+  }
+});
+
+test.each([328, 329, 393])("short endings share time scale only if attacks fit at %i", width => {
+  for (const count of [4, 5]) {
+    const tab = { ...emptyTablature(), barCount: count };
+    const last = indexStaffRows(tab, width, 24, count * 96, 3).get(1);
+    expect(last.fraction).toBeCloseTo((count - 3) / 3);
+    const dense = { ...tab, notes: [288, 294].map(tick => ({
+      tick, string: 0, fret: 12, duration: 6
+    })) };
+    expect(indexStaffRows(dense, width, 24, count * 96, 3).get(1).fraction).toBeUndefined();
+  }
+});
+
+test.each([390, 393, 430])("requested rows let tied continuations share space, but keep actual attacks apart at %i", width => {
+  const tab = {
+    ...emptyTablature(), barCount: 3,
+    notes: [0, 96, 192].flatMap(tick => [
+      { tick, string: 1, fret: 2, duration: 42 },
+      { tick, string: 2, fret: 3, duration: 48 },
+      { tick: tick + 48, string: 2, fret: 5, duration: 48 }
+    ])
+  };
+  const rows = indexStaffRows(tab, width, 24, 288, 3);
+  expect(rows.count).toBe(1);
+  const attack = { tick: 42, string: 1, fret: 1, duration: 6 };
+  const attacked = { ...tab, notes: [...tab.notes, attack].sort((a,b) => a.tick - b.tick) };
+  expect(indexStaffRows(attacked, width, 24, 288, 3).count).toBeGreaterThan(1);
+});
+
+test("an attack just before a downbeat needs room for the intervening bar line", () => {
+  const tab = {
+    ...emptyTablature(), barCount: 3,
+    notes: [84, 96].map(tick => ({tick, string: 2, fret: 12, duration: 12}))
+  };
+  expect(indexStaffRows(tab, 393, 24, 288, 3).count).toBe(2);
+  expect(indexStaffRows(tab, 720, 24, 288, 3).count).toBe(1);
+});
+
 test("written rests respect pickups, overlapping strings, carried notes and explicit rests", () => {
   const explicit = { tick: 42, duration: 6 };
   const tab = {

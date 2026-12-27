@@ -98,9 +98,22 @@ store.recorder = nil
 try Data().write(to: path(1))
 try Data("incomplete".utf8).write(to: path(1, partial: true))
 try store.reconcileRecordings()
-precondition(!files.fileExists(atPath: path(1).path) && !files.fileExists(atPath: path(1, partial: true).path))
+precondition(!files.fileExists(atPath: path(1).path), "Empty reservation survived reconciliation")
+precondition(!files.fileExists(atPath: path(1, partial: true).path), "Malformed AAC survived reconciliation")
+for domain in [NSOSStatusErrorDomain, "com.apple.coreaudio.avfaudio"] {
+    for code in [kAudioFileInvalidFileError, kAudioFileUnsupportedFileTypeError] {
+        let partial = path(1, partial: true)
+        try Data("truncated container".utf8).write(to: partial)
+        RecoveryAudioFile.failures[partial.lastPathComponent] = NSError(domain: domain, code: Int(code))
+        try store.reconcileRecordings()
+        precondition(!files.fileExists(atPath: partial.path), "Rejected container retained: \(domain) \(code)")
+        RecoveryAudioFile.failures.removeAll()
+    }
+}
 let readErrors: [Error] = [CocoaError(.fileReadNoPermission), POSIXError(.EIO),
-                           NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFileUnspecifiedError))]
+                           NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioFileUnspecifiedError)),
+                           NSError(domain: "com.apple.coreaudio.avfaudio", code: Int(kAudioFileUnspecifiedError)),
+                           NSError(domain: "unrelated", code: Int(kAudioFileUnsupportedFileTypeError))]
 for (index, error) in readErrors.enumerated() {
     let id = 200 + index
     let partial = path(id, partial: true)

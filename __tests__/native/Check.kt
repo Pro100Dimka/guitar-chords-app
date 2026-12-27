@@ -23,6 +23,44 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     var cases = 0
     var transitions = 0
     var registerCases = 0
+    for (rate in listOf(44100, 48000)) for (frequency in listOf(55.0, 65.4064, 2400.0)) {
+        reset.invoke(module)
+        var seed = 673
+        val samples = ShortArray(2048) { i ->
+            seed = 1664525 * seed + 1013904223
+            val noise = ((seed ushr 8) / 8388608.0 - 1) * 0.25
+            (10000 * (sin(2 * PI * frequency * i / rate) + noise)).toInt().toShort()
+        }
+        val pitch = estimate(samples, rate)
+        if (pitch <= 0 || abs(1200 * log2(pitch / frequency)) > 100)
+            failures.add("Noisy tone: rate=$rate frequency=$frequency pitch=$pitch")
+    }
+    for (rate in listOf(44100, 48000)) for (low in listOf(73.4162, 110.0, 146.8324, 196.0)) {
+        for (harmonic in 2..5) {
+            reset.invoke(module)
+            val samples = ShortArray(rate / 15) { i ->
+                val phase = 2 * PI * low * i / rate
+                (5000 * (sin(harmonic * phase) + 0.1 * sin(phase))).toInt().toShort()
+            }
+            val pitch = estimate(samples, rate)
+            if (pitch <= 0 || abs(1200 * log2(pitch / low)) > 3)
+                failures.add("Weak fundamental: rate=$rate low=$low harmonic=$harmonic pitch=$pitch")
+        }
+    }
+    val mixtures = listOf(196.0 to 253.0, 329.63 to 253.0, 440.0 to 253.0,
+        293.66 to 87.0, 493.88 to 173.0, 146.83 to 551.0)
+    for (rate in listOf(44100, 48000)) for ((frequency, interference) in mixtures) {
+        reset.invoke(module)
+        repeat(5) { frame ->
+            val samples = ShortArray(rate / 15) { i ->
+                val phase = 2 * PI * (frame * (rate / 15) + i) / rate
+                (5000 * (sin(frequency * phase) + 0.25 * sin(interference * phase))).toInt().toShort()
+            }
+            val pitch = estimate(samples, rate)
+            if (pitch <= 0 || abs(1200 * log2(pitch / frequency)) > 25)
+                failures.add("Tonal interference: rate=$rate frequency=$frequency pitch=$pitch")
+        }
+    }
     for (rate in listOf(44100, 48000)) for (midi in 40..95) for (harmonics in 0..2) {
         val frequency = 440.0 * 2.0.pow((midi - 69) / 12.0)
         reset.invoke(module)
@@ -69,6 +107,23 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     }
     for (rate in listOf(44100, 48000)) {
         val frequencies = listOf(82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276)
+        for (low in frequencies) for (partial in listOf(3, 5)) {
+            reset.invoke(module)
+            repeat(5) { frame -> track(tone(low, rate, frame, 1.0), rate) }
+            for (frame in 5..14) {
+                val tail = ShortArray(rate / 15) { i ->
+                    val phase = 2 * PI * low * (frame * (rate / 15) + i) / rate
+                    (5000 * (sin(2 * phase) + 0.25 * sin(partial * phase))).toInt().toShort()
+                }
+                val pitch = track(tail, rate)
+                if (pitch <= 0 || abs(1200 * log2(pitch / low)) > 10)
+                    failures.add("Missing fundamental: rate=$rate low=$low partial=$partial frame=$frame pitch=$pitch")
+            }
+            val octave = (15..19).map { frame -> track(tone(2 * low, rate, frame, 0.25), rate) }
+            check(octave.drop(2).all { it > 0 && abs(1200 * log2(it / (2 * low))) < 3 }) {
+                "True octave change blocked: rate=$rate low=$low pitches=$octave"
+            }
+        }
         for (from in frequencies) for (to in frequencies.filter { it != from }) {
             for (level in listOf(0.3, 1.0, 1.5)) {
                 reset.invoke(module)
@@ -189,12 +244,12 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
     println("Labeled synthetic detector continuity: $detectedLabeledFrames/$labeledFrames frames, longest gap=$longestGap, latest onset=$slowestOnset frames (15 fps). Real recordings remain unlabelled.")
     val recordings = recordingsDirectory.listFiles { f -> f.extension == "wav" && f.name != "nylon_all.wav" } ?: emptyArray()
     check(recordings.size == 10) { "Expected ten guitar recordings in $recordingsDirectory" }
-    for (file in recordings.sortedBy { it.name }) {
+    for (framesPerSecond in listOf(15, 10)) for (file in recordings.sortedBy { it.name }) {
         AudioSystem.getAudioInputStream(file).use { audio ->
             val bytes = audio.readBytes()
             val rate = audio.format.sampleRate.toInt()
             val samples = ShortArray(bytes.size / 2) { i -> ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort() }
-            val frames = samples.toList().chunked(rate / 15).filter { it.size == rate / 15 }
+            val frames = samples.toList().chunked(rate / framesPerSecond).filter { it.size == rate / framesPerSecond }
             val energy = frames.map { frame -> sqrt(frame.sumOf { (it / 32768.0).pow(2) } / frame.size) }
             val floor = max(0.01, (energy.maxOrNull() ?: 0.0) * 0.1)
             val expected = when {
@@ -218,7 +273,7 @@ fun checkAccuracy(module: MicrophoneStreamModule, recordingsDirectory: File) {
                 }
                 pitch
             }
-            if (decayErrors > 0) failures.add("Decay register jumps in ${file.name}: $decayErrors")
+            if (decayErrors > 0) failures.add("Decay register jumps in ${file.name} at $framesPerSecond fps: $decayErrors")
             val pitches = tracked.filterIndexed { index, _ -> energy[index] >= floor }.filter { it > 0 }.sorted()
             val eligible = energy.count { it >= floor }
             if (pitches.size < 10 || pitches.size < detectedFrames * 0.8) failures.add("Tracker discarded too many detected frames in ${file.name}: ${pitches.size}/$detectedFrames")
@@ -285,6 +340,25 @@ fun main(args: Array<String>) {
     }
     module.invalidate()
     check(AudioRecord.released.get() == 200)
+    val originalMinimum = AudioRecord.minimumBytes
+    try {
+        for (minimum in listOf(8192, 2940)) {
+            AudioRecord.minimumBytes = minimum
+            val probeContext = ReactApplicationContext()
+            val probe = MicrophoneStreamModule(probeContext)
+            try {
+                probe.startRecording()
+                check(probeContext.events.poll(2, TimeUnit.SECONDS) != null)
+                val samples = 44100 / MicrophoneStreamModule.BUF_PER_SEC
+                check(AudioRecord.requestedShorts == samples) {
+                    "Minimum $minimum bytes changed tuner window to ${AudioRecord.requestedShorts} samples, expected $samples"
+                }
+                check(AudioRecord.allocatedBytes >= maxOf(minimum, samples * Short.SIZE_BYTES)) {
+                    "Capture buffer ${AudioRecord.allocatedBytes} bytes cannot hold one PCM16 window"
+                }
+            } finally { probe.invalidate() }
+        }
+    } finally { AudioRecord.minimumBytes = originalMinimum }
     repeat(3) {
         var restarted: Any? = null
         module.restartRecording(object: com.facebook.react.bridge.Promise {

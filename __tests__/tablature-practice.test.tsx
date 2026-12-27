@@ -334,8 +334,8 @@ test("settings expose count-in, click volume, progressive tempo, manual speeds a
       nativeEvent: { actionName: "increment" }
     })
   );
-  expect(transport.setRange).toHaveBeenCalledWith({ start: 96, end: 768 });
-  expect(transport.setLoop).toHaveBeenCalledWith(true);
+  expect(transport.setRange).toHaveBeenCalledWith({ start: 96, end: 768 }, true);
+  expect(transport.setLoop).not.toHaveBeenCalled();
   await press("TabWholePiece");
   expect(transport.setRange).toHaveBeenLastCalledWith(null);
   expect(transport.setTab).not.toHaveBeenCalled();

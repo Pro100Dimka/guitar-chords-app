@@ -126,7 +126,7 @@ payments. No production payment is configured until the store accounts exist.
 Publish `docs/privacy.html` to a permanent, public HTTPS address, add that address
 to both store listings and expose the hosted link from Settings alongside the
 offline policy. Keep the hosted and in-app texts synchronized. Complete store
-privacy/data-safety forms for the final binary, including embedded YouTube and
+privacy/data-safety forms for the final binary, including song recognition and
 store billing, rather than selecting "no data" without reviewing third parties.
 
 The tuner stickers use original musical illustrations. Review all final store

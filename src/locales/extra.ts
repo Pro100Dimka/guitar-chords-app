@@ -102,6 +102,7 @@ const scoreDefaults = {
   "TabAccidental_flat-flat": en["TabAccidental_flat-flat"],
   LocalChordsOnlineUnavailable: en.LocalChordsOnlineUnavailable,
   TabImportXml: en.TabImportXml,
+  TabBarsPerRow: en.TabBarsPerRow,
   TabXmlFormat: en.TabXmlFormat,
   TabXmlInvalid: en.TabXmlInvalid,
   TabXmlTooLarge: en.TabXmlTooLarge,

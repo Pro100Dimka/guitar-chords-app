@@ -204,11 +204,10 @@ export function TablaturePractice({
     updatePractice({ trainer: { ...practice.trainer, ...patch } });
   const changeRange = (first: number, last: number) => {
     if (settingsLocked) return;
-    transport.setRange({
-      start: barStart(tab, first - 1),
-      end: barStart(tab, last)
-    });
-    transport.setLoop(true);
+    transport.setRange(
+      { start: barStart(tab, first - 1), end: barStart(tab, last) },
+      true
+    );
   };
   const stopFollowing = useCallback(() => setFollowing(false), []);
   const seek = useEditorEvent((position: number) => {

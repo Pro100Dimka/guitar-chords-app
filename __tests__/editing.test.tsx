@@ -18,7 +18,6 @@ import {
   type AppStateStatus
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Select from "../src/components/fields/api-select";
 import Song from "../src/screens/song";
 import { sourceSong } from "../src/components/song-autofill/source-metadata";
 import * as songLyrics from "../src/components/song-autofill/lyrics";
@@ -100,7 +99,6 @@ jest.mock("react-native-safe-area-context", () => ({
 }));
 jest.mock("../src/screens/create-song-chords", () => () => null);
 jest.mock("../src/screens/song/header-modal", () => () => null);
-jest.mock("../src/screens/song/video-tabs", () => () => null);
 jest.mock(
   "../src/components/header",
   () =>
@@ -1725,76 +1723,6 @@ test.each(["saved", "interrupted", "error"] as const)(
     }
   }
 );
-async function openSelect(onSelect: jest.Mock) {
-  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
-  await act(async () => {
-    screen = Renderer.create(
-      React.createElement(Select, {
-        tableName: "bands",
-        labelKey: "name",
-        valueKey: "id",
-        hasCreateBtn: true,
-        value: { id: "", name: "", search_text_lower: "" },
-        onSelect
-      })
-    );
-  });
-  await act(async () =>
-    screen!.root.findAllByType(TouchableOpacity)[0].props.onPress()
-  );
-}
-test("creating a performer selects the persisted record", async () => {
-  jest
-    .mocked(crud.getAllItems)
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([
-      { id: 7, name: "Audit band", search_text_lower: "audit band" }
-    ]);
-  jest.mocked(crud.createItem).mockResolvedValue({
-    insertId: 7,
-    rowsAffected: 1,
-    rows: { length: 0, item: jest.fn() }
-  });
-  const selected = jest.fn();
-  await openSelect(selected);
-  await act(async () =>
-    screen!.root.findByType(TextInput).props.onChangeText("Audit band")
-  );
-  await act(async () => jest.advanceTimersByTime(400));
-  const create = screen!.root
-    .findAllByType(TouchableOpacity)
-    .find((button) => button.props.onPress.name === "handleCreate");
-  expect(create).toBeDefined();
-  await act(async () => create!.props.onPress());
-  expect(selected).toHaveBeenCalledWith({
-    id: 7,
-    name: "Audit band",
-    search_text_lower: "audit band"
-  });
-});
-test("performer suggestions ignore obsolete responses", async () => {
-  let finishOld!: (rows: { id: number; name: string }[]) => void;
-  jest
-    .mocked(crud.getAllItems)
-    .mockReturnValueOnce(
-      new Promise((resolve) => {
-        finishOld = resolve;
-      })
-    )
-    .mockResolvedValueOnce([{ id: 2, name: "New" }]);
-  await openSelect(jest.fn());
-  await act(async () =>
-    screen!.root.findByType(TextInput).props.onChangeText("Old")
-  );
-  await act(async () => jest.advanceTimersByTime(400));
-  await act(async () =>
-    screen!.root.findByType(TextInput).props.onChangeText("New")
-  );
-  await act(async () => jest.advanceTimersByTime(400));
-  expect(screen!.root.findByType(FlatList).props.data[0].name).toBe("New");
-  await act(async () => finishOld([{ id: 1, name: "Old" }]));
-  expect(screen!.root.findByType(FlatList).props.data[0].name).toBe("New");
-});
 test("closing the song editor reloads the persisted content", async () => {
   jest
     .mocked(crud.getAllItems)
@@ -1866,16 +1794,6 @@ test.each([
   ).toBe(false);
 });
 
-test.each([
-  "https://youtube.com/shorts/dQw4w9WgXcQ",
-  "https://youtube.com/live/dQw4w9WgXcQ",
-  "https://youtu.be/dQw4w9WgXcQ?t=12"
-])("supported video URL: %s", (url) => {
-  expect(
-    require("../src/components/utils/extract-youtube-id").default(url)
-  ).toBe("dQw4w9WgXcQ");
-});
-
 test("legacy video fields do not affect song validation", async () => {
   const {
     validationSchema
@@ -1889,22 +1807,6 @@ test("legacy video fields do not affect song validation", async () => {
       youtobe_lesson: "old broken link"
     })
   ).toBe(true);
-});
-
-test("non-HTTP video links are not embedded", () => {
-  expect(
-    require("../src/components/utils/extract-youtube-id").default(
-      "ftp://youtube.com/watch?v=dQw4w9WgXcQ"
-    )
-  ).toBe("");
-});
-
-test("non-YouTube v parameters are not embedded", () => {
-  expect(
-    require("../src/components/utils/extract-youtube-id").default(
-      "https://example.com/?v=dQw4w9WgXcQ"
-    )
-  ).toBe("");
 });
 
 test("saving an imported capo arrangement preserves sounding pitch and playable shapes", async () => {

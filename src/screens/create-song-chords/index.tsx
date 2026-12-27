@@ -152,14 +152,21 @@ export function SongEditorGuard({
   return null;
 }
 
+type LyricsViewport = {
+  onFocus?: () => void;
+  availableHeight?: number;
+};
+
 const StyledLyricsInput = memo(function StyledLyricsInput({
   value,
+  onFocus,
+  availableHeight,
   onChangeText,
   onBlur,
   editable,
   expanded = false,
   inputRef
-}: {
+}: LyricsViewport & {
   value: string;
   onChangeText: (text: string) => void;
   onBlur: () => void;
@@ -169,6 +176,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
 }) {
   const { t } = useTranslation();
   const { height } = useWindowDimensions();
+  const previewHeight = Math.min(360, height * 0.44, availableHeight ?? height);
   const android = Platform.OS === "android";
   const styled =
     value.length <= 50000 && value.split("\n", 2501).length <= 2500;
@@ -213,6 +221,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
       value={value}
       editable={editable}
       onChangeText={onChangeText}
+      onFocus={onFocus}
       onBlur={onBlur}
       placeholder={t("PasteSongHint")}
       placeholderTextColor={palette.glass.muted}
@@ -228,7 +237,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
       style={[
         styles.lyricsText,
         styled ? styles.lyricsInputOverlay : styles.lyricsInputPlain,
-        !styled && !expanded && { height: Math.min(360, height * 0.44) }
+        !styled && !expanded && { height: previewHeight }
       ]}
     />
   );
@@ -241,7 +250,7 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
       style={
         expanded
           ? styles.flex
-          : [styles.lyricsPreview, { maxHeight: Math.min(360, height * 0.44) }]
+          : [styles.lyricsPreview, { maxHeight: previewHeight }]
       }
     >
       <View style={styles.lyricsSurface}>
@@ -265,10 +274,12 @@ const StyledLyricsInput = memo(function StyledLyricsInput({
 
 function InlineLyricsInput({
   content,
+  onFocus,
+  availableHeight,
   onChange,
   onBlur,
   editable
-}: {
+}: LyricsViewport & {
   content: string;
   onChange: (text: string) => void;
   onBlur: () => void;
@@ -284,6 +295,8 @@ function InlineLyricsInput({
   return (
     <StyledLyricsInput
       value={state.text}
+      onFocus={onFocus}
+      availableHeight={availableHeight}
       onChangeText={(text) => {
         const next = songContentFromEditor(content, text, state);
         previous.current = { content: next, state };
@@ -327,6 +340,17 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
       ReturnType<typeof createSongEditorState> | undefined
     >(undefined);
     const [formTop, setFormTop] = useState(0);
+    const formScroll = useRef<ScrollView>(null);
+    const lyricsFocused = useRef(false);
+    const [lyricsHeight, setLyricsHeight] = useState<number>();
+    const revealLyrics = useCallback(() => {
+      if (lyricsFocused.current)
+        formScroll.current?.scrollToEnd({ animated: false });
+    }, []);
+    useEffect(() => {
+      const shown = Keyboard.addListener("keyboardDidShow", revealLyrics);
+      return () => shown.remove();
+    }, [revealLyrics]);
     const navigation = useNavigation<NavigationProp>();
     const localExitAllowed = useRef(false);
     const allowLeave = exitAllowed ?? localExitAllowed;
@@ -435,6 +459,15 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                   onCancelCover={cancelCover}
                 />
                 <ScrollView
+                  ref={formScroll}
+                  onLayout={({ nativeEvent }) => {
+                    const height = nativeEvent.layout.height;
+                    setLyricsHeight(
+                      Math.max(0, height - styles.container.paddingBottom)
+                    );
+                    revealLyrics();
+                  }}
+                  onContentSizeChange={revealLyrics}
                   style={styles.flex}
                   contentContainerStyle={styles.container}
                   keyboardShouldPersistTaps="handled"
@@ -632,10 +665,18 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
                   {!editingLyrics && (
                     <InlineLyricsInput
                       content={formik.values.content}
+                      availableHeight={lyricsHeight}
+                      onFocus={() => {
+                        lyricsFocused.current = true;
+                        revealLyrics();
+                      }}
                       onChange={(content) =>
                         void formik.setFieldValue("content", content)
                       }
-                      onBlur={() => void formik.setFieldTouched("content")}
+                      onBlur={() => {
+                        lyricsFocused.current = false;
+                        void formik.setFieldTouched("content");
+                      }}
                       editable={!formik.isSubmitting}
                     />
                   )}

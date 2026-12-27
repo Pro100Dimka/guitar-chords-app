@@ -354,7 +354,7 @@ class MicrophoneStream: RCTEventEmitter {
         var correlations = [Double](repeating: 0, count: maxLag + 2)
         norm.withUnsafeBufferPointer { samples in
             guard let start = samples.baseAddress else { return }
-            for lag in (minLag - 1)...(maxLag + 1) {
+            for lag in 0...(maxLag + 1) {
                 let count = vDSP_Length(norm.count - lag)
                 var correlation = 0.0
                 vDSP_dotprD(start, 1, start + lag, 1, &correlation, count)
@@ -367,8 +367,11 @@ class MicrophoneStream: RCTEventEmitter {
         let bestCorrelation = correlations[minLag...maxLag].max() ?? 0
         guard bestCorrelation >= 0.6 else { return 0 }
         // Relax peak selection for noisy/inharmonic strings without accepting clean overtones.
-        let peakThreshold = max(0.9, min(0.99, 1 - 4 * (1 - bestCorrelation)))
-        let peaks = (minLag...maxLag).filter {
+        let tolerance = max(0.9, 1 - 4 * (1 - bestCorrelation))
+        let peakThreshold = min(0.99, tolerance)
+        // Noise can create local maxima on the initial zero-lag lobe, before any period.
+        guard let firstZero = (1...maxLag).first(where: { correlations[$0] <= 0 }) else { return 0 }
+        let peaks = (max(minLag, firstZero + 1)..<(maxLag + 1)).filter {
             correlations[$0] >= correlations[$0 - 1] && correlations[$0] > correlations[$0 + 1]
         }
         func peakCorrelation(_ lag: Int) -> Double {
@@ -377,7 +380,11 @@ class MicrophoneStream: RCTEventEmitter {
             let shift = curvature != 0 ? max(-0.5, min(0.5, 0.5 * delta / curvature)) : 0
             return correlations[lag] - 0.25 * delta * shift
         }
-        guard let bestLag = peaks.first(where: { correlations[$0] >= bestCorrelation * peakThreshold }) else { return 0 }
+        guard let firstLag = peaks.first(where: { correlations[$0] >= bestCorrelation * peakThreshold }) else { return 0 }
+        // Keep the strongest peak in this positive lobe, not a ripple on its rising edge.
+        let endLag = (firstLag...maxLag).first(where: { correlations[$0] <= 0 }) ?? (maxLag + 1)
+        guard let bestLag = peaks.filter({ $0 >= firstLag && $0 < endLag })
+            .max(by: { correlations[$0] < correlations[$1] }) else { return 0 }
         func frequency(_ lag: Int) -> Double {
             let left = correlations[lag - 1]
             let right = correlations[lag + 1]
@@ -407,6 +414,41 @@ class MicrophoneStream: RCTEventEmitter {
             return (2...3).contains(multiple) && abs(1200 * log2(ratio / multiple)) < 35 &&
                 amplitude(candidate) > amplitude(detected) * 4
         }) { detected = frequency(refined) }
+        // Two tones can correlate best at a shared period with no energy at its frequency.
+        // Only refine a dominant sinusoid, preserving weak but audible fundamentals.
+        let bin = sampleRate / Double(norm.count)
+        func peakAt(_ freq: Double, _ center: Double) -> Double? {
+            let left = amplitude(freq - bin)
+            let right = amplitude(freq + bin)
+            guard center > max(left, right) else { return nil }
+            return freq + bin * 2 * (right - left) / (left + 2 * center + right)
+        }
+        if let first = peaks.first, correlations[first] >= 0.6, correlations[first] < 0.99 {
+            let candidate = frequency(first)
+            if let peak = peakAt(candidate, amplitude(candidate)) {
+                let strength = amplitude(peak)
+                // Compare at the peak, since an adjacent tone can leak into the expected bin.
+                if 4 * strength >= 0.9 * sqrt(2.0) * rms * Double(norm.count - 1) {
+                    let lower = first == bestLag ? 0.0 : amplitude(detected)
+                    let fundamental = lower >= strength * 0.08 ? peakAt(detected, lower) : nil
+                    if fundamental.map({ abs(1200 * log2($0 / detected)) <= 50 }) != true {
+                        detected = peak
+                    }
+                }
+            }
+        }
+        // The lag tolerance can admit an overtone early. Only restore a longer period
+        // when a separate fundamental agrees with it within the tuner's in-tune range.
+        if tolerance > peakThreshold, peakCorrelation(bestLag) < bestCorrelation * tolerance,
+           let first = peaks.first,
+           let full = peaks.first(where: { peakCorrelation($0) >= bestCorrelation * tolerance }), full > bestLag {
+            let low = frequency(full)
+            let center = amplitude(low)
+            if let precise = peakAt(low, center), center >= amplitude(frequency(first)) * 0.08,
+               abs(1200 * log2(precise / low)) <= 5 {
+                detected = low
+            }
+        }
         harmonicFrames = harmonicCandidate > 0 && abs(1200 * log2(detected / harmonicCandidate)) < 50 ? harmonicFrames + 1 : 1
         harmonicCandidate = detected
         guard let lastPitch = pitchHistory.first else { return Float(detected) }
@@ -419,10 +461,27 @@ class MicrophoneStream: RCTEventEmitter {
             correlations[$0] >= max(0.45, bestCorrelation * 0.5) &&
                 abs(1200 * log2(frequency($0) / previous)) < 50
         }).max(by: { correlations[$0] < correlations[$1] }) else { return Float(detected) }
-        let tracked = frequency(trackedLag)
+        var tracked = frequency(trackedLag)
+        // Low interference can shift the correlation peak away from the ringing string.
+        if detected < tracked, let peak = peakAt(tracked, amplitude(tracked)),
+           abs(1200 * log2(peak / previous)) < 50 {
+            tracked = peak
+        }
         // Follow a measured peak, never substitute the previous frequency itself.
         let requiredSupport = detected < tracked ? 1.25 : 0.08
-        return Float(amplitude(tracked) > amplitude(detected) * requiredSupport ? tracked : detected)
+        let support = amplitude(tracked)
+        let required = amplitude(detected) * requiredSupport
+        if support > required { return Float(tracked) }
+        // On a decaying string the second partial can outlast the fundamental.
+        // Odd partials still distinguish its period from a true octave change.
+        if detected > tracked, harmonic == 2 {
+            let third = amplitude(3 * tracked)
+            let fifth = amplitude(5 * tracked)
+            if support * support + third * third + fifth * fifth > required * required {
+                return Float(tracked)
+            }
+        }
+        return Float(detected)
     }
 
     // MARK: - RCTEventEmitter
