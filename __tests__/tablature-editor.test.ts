@@ -48,6 +48,24 @@ test("inserting and moving notes never overwrites an occupied string onset", () 
   expect(JSON.stringify(tab)).toBe(original);
 });
 
+test("pasting a phrase checks every string at its last simultaneous onset", () => {
+  const note = { tick: 48, fret: 3, duration: 6 };
+  const tab = score({
+    notes: [0, 2, 5].map((string) => ({ ...note, string }))
+  });
+  const paste = (string: number) =>
+    pasteTabSelection(tab, 24, {
+      ticks: 30,
+      rests: [],
+      notes: [
+        { ...note, tick: 0, string: 1 },
+        { ...note, tick: 24, string }
+      ]
+    });
+  expect(paste(5).error).toBe("TabNoteCollision");
+  expect(paste(4).tab?.notes).toHaveLength(5);
+});
+
 test("rests require silence across all strings and retain their exact duration", () => {
   const tab = score({
     notes: [{ string: 5, fret: 3, tick: 24, duration: 12 }]

@@ -57,6 +57,10 @@ def pack_audio(encoded, channels=None):
         source = unpack_audio(encoded) if encoded.startswith(PREFIX) else base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):
         return encoded
+    # MP3 is already compressed. Keep it ready for the player without a
+    # second inflate and base64 conversion on the mobile JS thread.
+    if not channels and source.startswith(b"ID3"):
+        return base64.b64encode(source).decode("ascii")
     layout = (0, channels) if channels else _wav_layout(source)
     if not layout and not source.startswith((b"RIFF", b"ID3", b"fLaC", b"OggS")):
         return encoded

@@ -1,6 +1,7 @@
 import copy
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import release
@@ -8,6 +9,16 @@ import check_access
 
 
 class StoreTests(unittest.TestCase):
+    def test_signing_environment_is_bound_to_release_jobs(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/store-release.yml").read_text()
+        for name, following in (("check-apple", "plan"), ("sign-iphone", "android")):
+            job = workflow.split(f"\n  {name}:\n", 1)[1].split(f"\n  {following}:\n", 1)[0]
+            self.assertIn("    environment: app-store-signing\n", job)
+            for key in ("APPSTORE_CERTIFICATE_BASE64", "APPSTORE_CERTIFICATE_PASSWORD",
+                        "APPSTORE_APP_PROFILE_BASE64", "APPSTORE_EXTENSION_PROFILE_BASE64"):
+                self.assertIn(key + ": ${{ secrets." + key + " }}", job)
+        self.assertIn("run: bash scripts/stores/export-iphone.sh", job)
+
     def setUp(self):
         repo = "Pro100Dimka/guitar-chords-app"
         self.env = dict(GITHUB_REPOSITORY=repo, GITHUB_EVENT_NAME="push",

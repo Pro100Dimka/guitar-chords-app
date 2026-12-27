@@ -74,7 +74,7 @@ export async function buildMetronome() {
         audio.indexOf("const woodKeys"),
         audio.indexOf("export type MetronomeVoice"),
       ) +
-      "\nconst performanceAudio={sampleRate:44100},fromByteArray=bytes=>bytes;\nexport " +
+      "\nconst performanceAudio={sampleRate:44100},encodeAudioBase64=bytes=>bytes;\nexport " +
       extract(audio, "woodSample") +
       "\n" +
       groove.match(/const isCymbal = [\s\S]*?;/)[0] +

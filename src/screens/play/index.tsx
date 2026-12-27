@@ -1,3 +1,4 @@
+import { createStore, useStore, type StoreApi } from "zustand";
 import React, {
   useCallback,
   useContext,
@@ -253,6 +254,72 @@ const playClockNow = () => {
     globalThis as typeof globalThis & { performance: { now(): number } }
   ).performance.now();
 };
+
+// Only the strings and fret overlay subscribe to individual score attacks.
+function PlayingStrings({
+  cues,
+  pitches,
+  tabPlayback,
+  top,
+  frame,
+  gesture,
+  ...props
+}: Omit<React.ComponentProps<typeof Strings>, "stringNotes" | "currString"> & {
+  cues: StoreApi<TabNote[]>;
+  pitches: ReturnType<typeof guitarVoicing>;
+  tabPlayback: boolean;
+  top: number;
+  frame: ReturnType<typeof guitarLayout>;
+  gesture: React.ComponentProps<typeof GestureDetector>["gesture"];
+}) {
+  const tabNotes = useStore(cues);
+  const strings = useMemo(
+    () =>
+      guitar.stringNotes!.map((string, index) => {
+        const cue = tabPlayback
+          ? tabNotes.find((entry) => entry.string === index)
+          : undefined;
+        const midi = cue ? guitarMidi[index] + cue.fret : pitches[index];
+        return {
+          ...string,
+          name: midi === null ? "×" : noteNames[midi % 12],
+          octave: midi === null ? 0 : Math.floor(midi / 12) - 1
+        };
+      }),
+    [tabPlayback, tabNotes, pitches]
+  );
+
+  const span = guitarStringSpan(frame, top + 16);
+  const last = tabNotes.at(-1);
+  return (
+    <>
+      <GestureDetector gesture={gesture}>
+        <Canvas style={StyleSheet.absoluteFill} accessible={false}>
+          <Strings
+            {...props}
+            stringNotes={strings}
+            currString={last ? strings[last.string] : null}
+            showNoteLabels={false}
+          />
+        </Canvas>
+      </GestureDetector>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {tabNotes.map((entry) => (
+          <View
+            key={entry.string}
+            testID={`play-tab-fret-${entry.string}`}
+            style={[
+              styles.tabFret,
+              { top, left: span.left + (span.width / 5) * entry.string - 16 }
+            ]}
+          >
+            <Text style={styles.tabFretText}>{entry.fret}</Text>
+          </View>
+        ))}
+      </View>
+    </>
+  );
+}
 
 export default function PlayGuitar() {
   const { t } = useTranslation();
@@ -531,7 +598,7 @@ export default function PlayGuitar() {
   useEffect(() => {
     if (!focused || !foreground) finishChordDrag();
   }, [focused, foreground, finishChordDrag]);
-  const [tabNotes, setTabNotes] = useState<TabNote[]>([]);
+  const [cues] = useState(() => createStore<TabNote[]>(() => []));
   const [practiceOpen, setPracticeOpen] = useState(false);
   const [audioInterruption, setAudioInterruption] = useState(0);
   const plucks = useSharedValue<number[]>([]);
@@ -794,22 +861,31 @@ export default function PlayGuitar() {
   const showTabNotes = useCallback(
     (notes: TabNote[]) => {
       if (!notes.length) {
-        setTabNotes((current) => (current.length ? [] : current));
+        if (cues.getState().length) cues.setState([], true);
         return;
       }
-      // The score has its own fingering display. Updating the covered guitar
-      // on every attack makes the whole Play screen render during playback.
+      // The score has its own fingering display.
       if (tabToolsOpen || practiceOpen) return;
-      setTabNotes([
+      const next = [
         ...new Map(notes.map((entry) => [entry.string, entry])).values()
-      ]);
+      ];
+      const current = cues.getState();
+      // Repeated strokes animate through plucks even when the frets stay put.
+      if (
+        current.length !== next.length ||
+        next.some(
+          ({ string, fret }, i) =>
+            string !== current[i].string || fret !== current[i].fret
+        )
+      )
+        cues.setState(next, true);
       const counts = [...plucks.value];
       notes.forEach(({ string }) => {
         counts[string] = (counts[string] ?? 0) + 1;
       });
       plucks.value = counts;
     },
-    [plucks, practiceOpen, tabToolsOpen]
+    [cues, plucks, practiceOpen, tabToolsOpen]
   );
   const tablature = useTablature(active, showTabNotes, false);
   const { capture: captureTabNotes, pause: pauseTabPlayback } = tablature;
@@ -2472,22 +2548,6 @@ export default function PlayGuitar() {
       })}
     </ScrollView>
   ) : null;
-  const strings = useMemo(
-    () =>
-      guitar.stringNotes!.map((string, index) => {
-        const cue = tabPlayback
-          ? tabNotes.find((entry) => entry.string === index)
-          : undefined;
-        const midi = cue ? guitarMidi[index] + cue.fret : pitches[index];
-        return {
-          ...string,
-          name: midi === null ? "×" : noteNames[midi % 12],
-          octave: midi === null ? 0 : Math.floor(midi / 12) - 1
-        };
-      }),
-    [tabPlayback, tabNotes, pitches]
-  );
-
   const chordControl = !tabPlayback && progression.length > 0 && (
     <View
       style={styles.chordBadge}
@@ -2787,59 +2847,24 @@ export default function PlayGuitar() {
         }
       >
         {layout.width > 0 && (
-          <>
-            <GestureDetector gesture={gesture}>
-              <Canvas style={StyleSheet.absoluteFill} accessible={false}>
-                <Strings
-                  rms={rms}
-                  plucks={plucks}
-                  pluckLevels={pluckLevels}
-                  bends={stringBends}
-                  note={note}
-                  fill={fill}
-                  fillKey={fillKey}
-                  stringNotes={strings}
-                  currString={
-                    tabNotes.length
-                      ? strings[tabNotes[tabNotes.length - 1].string]
-                      : null
-                  }
-                  width={layout.width}
-                  height={layout.height}
-                  showNoteLabels={false}
-                  zoom={zoom}
-                />
-              </Canvas>
-            </GestureDetector>
-            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              {tabNotes.map((entry) => (
-                <View
-                  key={entry.string}
-                  testID={`play-tab-fret-${entry.string}`}
-                  style={[
-                    styles.tabFret,
-                    {
-                      top: controlsLayout.tabsTop + insets.top,
-                      left:
-                        guitarStringSpan(
-                          frame,
-                          controlsLayout.tabsTop + insets.top + 16
-                        ).left +
-                        (guitarStringSpan(
-                          frame,
-                          controlsLayout.tabsTop + insets.top + 16
-                        ).width /
-                          5) *
-                          entry.string -
-                        16
-                    }
-                  ]}
-                >
-                  <Text style={styles.tabFretText}>{entry.fret}</Text>
-                </View>
-              ))}
-            </View>
-          </>
+          <PlayingStrings
+            cues={cues}
+            pitches={pitches}
+            tabPlayback={tabPlayback}
+            top={controlsLayout.tabsTop + insets.top}
+            frame={frame}
+            gesture={gesture}
+            rms={rms}
+            plucks={plucks}
+            pluckLevels={pluckLevels}
+            bends={stringBends}
+            note={note}
+            fill={fill}
+            fillKey={fillKey}
+            width={layout.width}
+            height={layout.height}
+            zoom={zoom}
+          />
         )}
         <View
           style={[

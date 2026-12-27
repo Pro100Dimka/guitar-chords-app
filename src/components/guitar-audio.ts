@@ -1,5 +1,4 @@
-import { fromByteArray } from "base64-js";
-import { decodeAudioAsset } from "./audio-asset-codec";
+import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
 import { finishParserAsync } from "./cooperative-work";
 import {
   prioritizeGuitarTouch,
@@ -560,7 +559,7 @@ function* renderGuitar(
   // A non-final chunk must contain complete base64 triplets.
   for (let offset = 0; offset < bytes.length; offset += 12288) {
     yield;
-    chunks.push(fromByteArray(bytes.subarray(offset, offset + 12288)));
+    chunks.push(encodeAudioBase64(bytes.subarray(offset, offset + 12288)));
   }
   const wave = chunks.join("");
   // Bound encoded audio independently of the native player pool. A normal
