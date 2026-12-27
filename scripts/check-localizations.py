@@ -13,8 +13,7 @@ def flatten(value, prefix=""):
     if isinstance(value, list):
         for index, item in enumerate(value):
             yield from flatten(item, f"{prefix}[{index}]")
-        return
-    if isinstance(value, dict):
+    elif isinstance(value, dict):
         for key, item in value.items():
             yield from flatten(item, prefix + "." + key)
     else:
@@ -38,19 +37,15 @@ def main():
     if set(ios) != expected or len(ios) != len(codes):
         raise ValueError(f"iOS language mismatch: {expected ^ set(ios)}")
     source = strings("en")
-    total = 0
     for code in sorted(codes):
         entries = strings(code)
         for key, value in entries.items():
             if key not in source or not value.strip() or variables(value) != variables(source[key]):
                 raise ValueError(f"{code}{key}: invalid key, empty string or placeholder mismatch")
         missing = source.keys() - entries.keys()
-        if missing and code in {"de", "es", "fr", "it", "pl", "pt", "ua", "ru"}:
-            raise ValueError(f"{code}: missing {sorted(missing)}")
         if missing:
-            print(f"{code}: {len(missing)} English fallbacks")
-        total += len(missing)
-    print(f"{len(codes)} locales, {len(source)} source strings, {total} missing translations")
+            raise ValueError(f"{code}: missing {sorted(missing)}")
+    print(f"{len(codes)} locales, {len(source)} source strings, 0 missing translations")
 
 
 if __name__ == "__main__":
