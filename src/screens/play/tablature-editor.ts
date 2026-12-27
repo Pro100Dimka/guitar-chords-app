@@ -859,8 +859,16 @@ export function pasteTabSelection(
         ? string
         : note.string
   }));
-  if (notes.some((note) => tab.notes.some((entry) => sameNote(note, entry))))
-    return { error: "TabNoteCollision" };
+  // The score is ordered by tick. Only simultaneous notes can collide.
+  for (const note of notes) {
+    for (
+      let i = tabEventOffset(tab.notes, note.tick);
+      i < tab.notes.length && tab.notes[i].tick === note.tick;
+      i++
+    ) {
+      if (sameNote(note, tab.notes[i])) return { error: "TabNoteCollision" };
+    }
+  }
   const end = tabTickEnd(at, clipboard.ticks);
   const rests = (tab.rests ?? []).flatMap((rest) =>
     rest.tick >= end || tabTickEnd(rest.tick, rest.duration) <= at

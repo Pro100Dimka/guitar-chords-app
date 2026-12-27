@@ -1,5 +1,7 @@
-import { fromByteArray } from "base64-js";
-import { decodeAudioAssetInChunks } from "./audio-asset-codec";
+import {
+  encodeAudioBase64,
+  decodeAudioAssetInChunks
+} from "./audio-asset-codec";
 import { finishParserAsync } from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
 import { pcmWave } from "./pcm-wave";
@@ -110,7 +112,7 @@ export async function prepareBassNote(
       );
   }
   if (signal?.aborted) return;
-  const wave = fromByteArray(bytes);
+  const wave = encodeAudioBase64(bytes);
   if (!performanceAudio.preparedFingeringSupported) {
     performanceAudio.prepareGuitar(key, wave);
     return;

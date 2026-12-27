@@ -4,6 +4,46 @@ import { finishParser } from "./cooperative-work";
 
 const prefix = "z:";
 
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+let pairs: string[] | undefined;
+
+// Each three bytes produce two 12-bit indices. Reuse the two-character
+// strings across audio buffers instead of allocating one string per triple.
+export function encodeAudioBase64(bytes: Uint8Array): string {
+  if (bytes.length < 192) return fromByteArray(bytes);
+  const table = (pairs ??= Array.from(
+    { length: 4096 },
+    (_, i) => alphabet[i >> 6] + alphabet[i & 63]
+  ));
+  const end = bytes.length - (bytes.length % 3);
+  const block = new Array<string>((Math.min(end, 12288) / 3) * 2);
+  const chunks: string[] = [];
+  for (let i = 0; i < end; ) {
+    const limit = Math.min(i + 12288, end);
+    // Sparse metronome loops contain long stretches of zero PCM.
+    let first = i;
+    while (first < limit && bytes[first] === 0) first++;
+    if (first === limit) {
+      chunks.push("A".repeat(((limit - i) / 3) * 4));
+      i = limit;
+      continue;
+    }
+    let j = 0;
+    while (i < limit) {
+      const a = bytes[i++],
+        b = bytes[i++],
+        c = bytes[i++];
+      block[j++] = table[(a << 4) | (b >> 4)];
+      block[j++] = table[((b & 15) << 8) | c];
+    }
+    block.length = j;
+    chunks.push(block.join(""));
+  }
+  if (end < bytes.length) chunks.push(fromByteArray(bytes.subarray(end)));
+  return chunks.join("");
+}
+
 export function decodeAudioAsset(encoded: string): Uint8Array {
   if (!encoded.startsWith(prefix)) return toByteArray(encoded);
   return finishParser(
@@ -100,15 +140,16 @@ function* unpack(packet: Uint8Array): Generator<void, Uint8Array> {
 
 export function audioAssetBase64(encoded: string) {
   return encoded.startsWith(prefix)
-    ? fromByteArray(decodeAudioAsset(encoded))
+    ? encodeAudioBase64(decodeAudioAsset(encoded))
     : encoded;
 }
 
 export function* unpackAudioBase64(encoded: string): Generator<void, string> {
+  if (!encoded.startsWith(prefix)) return encoded;
   const bytes = yield* decodeAudioAssetInChunks(encoded);
   const chunks: string[] = [];
   for (let start = 0; start < bytes.length; start += 12288) {
-    chunks.push(fromByteArray(bytes.subarray(start, start + 12288)));
+    chunks.push(encodeAudioBase64(bytes.subarray(start, start + 12288)));
     yield;
   }
   return chunks.join("");

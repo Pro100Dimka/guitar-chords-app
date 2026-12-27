@@ -1,6 +1,5 @@
 import { pcmWave } from "./pcm-wave";
-import { fromByteArray } from "base64-js";
-import { decodeAudioAsset } from "./audio-asset-codec";
+import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
 import { finishParser, finishParserAsync } from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
 import { drumScoreKey, TAB_DRUMS } from "./tablature-drums";
@@ -189,7 +188,7 @@ export function yamahaHitWave(instrument: Instrument, volume = 100) {
     );
     wav.setInt16(44 + i * 2, sample, true);
   }
-  const wave = fromByteArray(bytes);
+  const wave = encodeAudioBase64(bytes);
   hitWaves.set(instrument, { volume, wave });
   return wave;
 }
@@ -356,7 +355,9 @@ function* renderYamahaGroove(
   const encoded: string[] = [];
   const bytesPerChunk = 49152;
   for (let start = 0; start < bytes.length; start += bytesPerChunk) {
-    encoded.push(fromByteArray(bytes.subarray(start, start + bytesPerChunk)));
+    encoded.push(
+      encodeAudioBase64(bytes.subarray(start, start + bytesPerChunk))
+    );
     yield;
   }
   const wave = encoded.join("");

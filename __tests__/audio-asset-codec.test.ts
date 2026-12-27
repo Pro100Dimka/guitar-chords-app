@@ -2,8 +2,27 @@ import { fromByteArray } from "base64-js";
 import { deflateSync } from "fflate";
 import {
   audioAssetBase64,
+  encodeAudioBase64,
+  unpackAudioBase64,
   decodeAudioAsset
 } from "../src/components/audio-asset-codec";
+
+test("audio encoding matches base64 across subarrays, silent blocks and padding", () => {
+  const data = new Uint8Array(50000);
+  for (let i = 0; i < data.length; i++)
+    if (i < 12288 || i > 36864) data[i] = (i * 73 + (i >> 5)) & 255;
+  for (const size of [
+    0, 1, 2, 191, 192, 193, 12287, 12288, 12289, 49152, 49153, 49154
+  ]) {
+    const bytes = data.subarray(7, 7 + size);
+    expect(encodeAudioBase64(bytes)).toBe(fromByteArray(bytes));
+  }
+});
+
+test("ready-to-play assets pass through without rebuilding the payload", () => {
+  const audio = fromByteArray(new Uint8Array(25000));
+  expect(unpackAudioBase64(audio).next()).toEqual({ done: true, value: audio });
+});
 
 const pack = (packet: number[]) =>
   `z:${fromByteArray(deflateSync(Uint8Array.from(packet)))}`;

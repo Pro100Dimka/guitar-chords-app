@@ -56,6 +56,7 @@ export async function prepareAcousticInstrument(
   for (const group of frequencies) {
     if (signal.aborted) return;
     const key = JSON.stringify(group);
+    const first = !seen.size;
     if (!seen.has(key)) {
       seen.add(key);
       bank = acousticBank(group, [group], preview, samples);
@@ -65,11 +66,9 @@ export async function prepareAcousticInstrument(
       bank.recordings.forEach((recording) =>
         recordings.set(recording.key, recording)
       );
-      // Loading a recorded voicing can evaluate an asset module for the first
-      // time. Give touches/navigation a turn before loading another one.
-      if (!(await nextTurn(signal))) return;
-      started = Date.now();
-    } else if (Date.now() - started >= 4) {
+    }
+    // Yield after the first module load, then share a time budget across voicings.
+    if (first || Date.now() - started >= 4) {
       if (!(await nextTurn(signal))) return;
       started = Date.now();
     }

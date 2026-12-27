@@ -1,6 +1,5 @@
-import { fromByteArray } from "base64-js";
 import { Platform, Vibration } from "react-native";
-import { decodeAudioAsset } from "./audio-asset-codec";
+import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
 import { performanceAudio } from "./performance-audio";
 import {
   metronomeBeatMs,
@@ -138,7 +137,7 @@ function woodSample(kind: number, clearAttack: boolean) {
       onset * Math.exp(-time * (clearAttack ? 180 : 135)) * (1 - i / frames);
     wav.setInt16(44 + i * 2, Math.round(tone * envelope * peak), true);
   }
-  const wave = fromByteArray(bytes);
+  const wave = encodeAudioBase64(bytes);
   sampleCache.set(key, wave);
   return { key, wave };
 }
@@ -182,7 +181,7 @@ function electricClickForGuitar(wave: string) {
       );
     }
   }
-  return fromByteArray(output);
+  return encodeAudioBase64(output);
 }
 
 function prepareElectric(kind: number, voice?: MetronomeVoice) {
@@ -514,7 +513,7 @@ function clickLoopWave(
       }
     }
   }
-  return fromByteArray(bytes);
+  return encodeAudioBase64(bytes);
 }
 
 export function playMetronomePulse(

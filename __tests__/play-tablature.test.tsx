@@ -82,11 +82,15 @@ import {
 } from "../src/components/tablature-library";
 
 let mockTransport: React.ComponentProps<typeof TablaturePanel>["transport"];
+let mockShowNotes: (notes: Tablature["notes"]) => void;
 jest.mock("../src/screens/play/use-tablature", () => {
-  const actual = jest.requireActual("../src/screens/play/use-tablature");
+  const actual = jest.requireActual<
+    typeof import("../src/screens/play/use-tablature")
+  >("../src/screens/play/use-tablature");
   return {
     ...actual,
     useTablature: (...args: Parameters<typeof actual.useTablature>) => {
+      mockShowNotes = args[1];
       mockTransport = actual.useTablature(...args);
       return mockTransport;
     }
@@ -1797,6 +1801,26 @@ test("a queued touch from the previous zoom cannot sound after resizing the guit
     "440:52:string2",
     2
   );
+});
+
+test("score attacks update frets without rendering the Play controls", async () => {
+  await render();
+  const controls = () =>
+    screen!.root.findAllByType(ReorderableChord)[0].props.onLayout;
+  const before = controls();
+  const plucks = screen!.root.findByType(Strings).props.plucks;
+  const initial = plucks.value[1] ?? 0;
+  for (const fret of [3, 5, 5, 0]) {
+    await act(async () => mockShowNotes([{ ...saved.notes[0], fret }]));
+    const overlay = screen!.root.findAllByProps({ testID: "play-tab-fret-1" });
+    expect(overlay[0].props.children.props.children).toBe(fret);
+    expect(controls()).toBe(before);
+  }
+  expect(plucks.value[1]).toBe(initial + 4);
+  await act(async () => mockShowNotes([]));
+  expect(
+    screen!.root.findAllByProps({ testID: "play-tab-fret-1" })
+  ).toHaveLength(0);
 });
 
 test("fret overlays follow the zoomed string columns", async () => {

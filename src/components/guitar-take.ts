@@ -1,5 +1,4 @@
-import { fromByteArray } from "base64-js";
-import { decodeAudioAsset } from "./audio-asset-codec";
+import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
 import { cooperativeWork } from "./cooperative-work";
 import { Dirs, FileSystem } from "react-native-file-access";
 
@@ -132,7 +131,7 @@ export class GuitarTake {
       const stop = Math.min(frames, frame + (bytes.length - offset) / 2);
       for (; frame < stop; frame++, offset += 2)
         wav.setInt16(offset, mix[frame] * pcmScale, true);
-      chunks.push(fromByteArray(bytes.subarray(0, offset)));
+      chunks.push(encodeAudioBase64(bytes.subarray(0, offset)));
       offset = 0;
       if (frame < frames) {
         const pause = checkpoint();

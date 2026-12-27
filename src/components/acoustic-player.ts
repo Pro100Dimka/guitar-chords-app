@@ -85,6 +85,7 @@ export function acousticBank(
   >
 ) {
   const bank: typeof import("../../assets/guitar-bank.json") = require("../../assets/guitar-bank.json");
+  const keys = new Set(groups.map(voicingKey));
   const samples = new Set<(typeof bank.samples)[number]>();
   notes.forEach(({ frequency, string }) => {
     const midi = 69 + 12 * Math.log2(frequency / 440);
@@ -115,7 +116,7 @@ export function acousticBank(
           fret === null ? [] : [`${string}:${stringMidi[string] + fret}`]
         )
         .join(",");
-      if (!groups.some((group) => voicingKey(group) === key)) return [];
+      if (!keys.has(key)) return [];
       const audio = recordedAudio[chord]();
       const unpack = (sample: (typeof audio.down)[number]) => ({
         ...sample,
