@@ -67,6 +67,10 @@ try {
   )
     Object.assign(pref, saved);
 } catch {}
+const preset = document.body.dataset.preset;
+if (Object.hasOwn(guitarTunings, preset)) {
+  Object.assign(pref, { tuning: preset, auto: true, index: 0 });
+}
 let outsideSince = 0;
 let chromatic = false,
   octave = null,
@@ -128,7 +132,7 @@ function update(changes) {
   haltVoice();
   Object.assign(pref, changes);
   try {
-    localStorage.setItem(storageKey, JSON.stringify(pref));
+    if (!preset) localStorage.setItem(storageKey, JSON.stringify(pref));
   } catch {}
   reset();
   actions();

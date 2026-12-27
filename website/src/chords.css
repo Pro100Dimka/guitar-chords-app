@@ -334,4 +334,4 @@
 }
 
 .guitar { --edge: 208px; }
-.guitar > img:not([style]) { left: 0; bottom: 0; width: 100%; height: auto; }
+.guitar img:not([style]) { left: 0; bottom: 0; width: 100%; height: auto; }

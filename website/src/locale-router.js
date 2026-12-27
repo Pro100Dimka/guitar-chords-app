@@ -63,7 +63,7 @@ async function metric(request, env, languages, url) {
   if (url.hostname !== "freetune.pp.ua" || request.method !== "POST" ||
       request.headers.get("Origin") !== url.origin || rest.length || url.search ||
       !languages.includes(lang) ||
-      !["home","tuner","chords","metronome","tabs"].includes(page) ||
+      !["home","tuner","chords","metronome","tabs"].includes(page) && !/^(?:chords-(?:am|c|g|em|d|dm|a|e|f)|tuner-(?:standard|drop-d|drop-c|open-d|open-g|dadgad))$/.test(page) ||
       !["test","internal","google","unknown","other"].includes(source) ||
       !["views","ios","android"].includes(field)) return new Response(null,{status:404});
   if (!env.FT_METRICS) return new Response(null,{status:503});

@@ -31,7 +31,7 @@ test("all translated static pages and internal links", () => {
     },
   });
   const sitemap = readFileSync("dist/sitemap.xml", "utf8");
-  assert.equal(sitemap.match(/<loc>/g).length, 15);
+  assert.equal(sitemap.match(/<loc>/g).length, 60);
   const titles = new Set();
   for (const language of ["en", "uk", "ru"])
     for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
@@ -335,5 +335,34 @@ test("campaign links lead to FreeTune in both stores for every language and tool
         assert.equal(new URLSearchParams(url.searchParams.get("referrer")).get("utm_campaign"), "freetune_web");
       }
     }
+  }
+});
+
+test("topic pages match the live app, link back to their tool and have distinct metadata", async () => {
+  const { practice } = await import("../build-practice.mjs");
+  const sitemap = readFileSync("dist/sitemap.xml","utf8");
+  const titles = new Set();
+  for (const lang of ["uk","en","ru"]) for (const page of ["tuner","chords"]) {
+    const parent = readFileSync("dist/"+lang+"/"+page+"/index.html","utf8");
+    for (const item of practice(lang,page)) {
+      const url = "/" + lang + "/" + item.route + "/";
+      const html = readFileSync("dist"+url+"index.html","utf8");
+      assert.ok(parent.includes('href="'+url+'"'));
+      assert.ok(html.includes('data-preset="'+item.key+'"'));
+      assert.ok(html.includes(item.pattern));
+      assert.ok(html.includes('href="/'+lang+'/'+page+'/"'));
+      assert.ok(sitemap.includes(url+"</loc>"));
+      assert.ok(!/undefined|\[object Object\]/.test(html));
+      titles.add(html.match(/<title>(.*?)<\/title>/)[1]);
+    }
+  }
+  assert.equal(titles.size,45);
+});
+
+test("fast images and fonts stay within their delivery budgets", () => {
+  for (const [name,kb] of Object.entries({"guitar-small.webp":165,"cabinet-small.webp":125,"body.woff2":36,"italic.woff2":96,"roboto.woff2":70})) {
+    const bytes = readFileSync("dist/fast/"+name);
+    assert.ok(bytes.length < kb*1024,name);
+    assert.equal(bytes.toString("ascii",0,4),name.endsWith(".woff2")?"wOF2":"RIFF");
   }
 });

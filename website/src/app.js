@@ -10,7 +10,7 @@ function countMetric(event) {
     const source = test ? "test" : !host ? "unknown" : host === location.hostname ? "internal"
       : /^(www\.)?google\.(com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/.test(host)
         ? "google" : "other";
-    const key = [document.documentElement.lang, page || "home", source, event].join("/");
+    const key = [document.documentElement.lang, document.body.dataset.metric || page || "home", source, event].join("/");
     fetch("/_metrics/" + key, {
       method: "POST", credentials: "omit", keepalive: true, referrerPolicy: "strict-origin",
     }).then(response => {

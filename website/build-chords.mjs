@@ -50,7 +50,7 @@ export function chordMarkup(lang, web, tabs) {
     labels[key] = locale[key];
   }
   return `<div class="chords" data-labels='${JSON.stringify(labels).replaceAll("'", "&#39;")}'>
- <div class="guitar"><img fetchpriority="high" src="/fast/guitar.webp" alt="" draggable="false"><canvas></canvas><div id="strings"></div>
+ <div class="guitar"><picture><source media="(max-width: 480px)" srcset="/fast/guitar-small.webp"><img fetchpriority="high" src="/fast/guitar.webp" alt="" draggable="false"></picture><canvas></canvas><div id="strings"></div>
  <div class="dock"><div class="rail"><div id="measures"></div><button id="add" aria-label="${labels.AddChord}">+</button><button id="expand" hidden>⌄</button></div>
  <div class="row2"><div class="badge"><button id="back" aria-label="${labels.PlayPreviousShape}">‹</button><button id="shape" aria-label="${labels.Fingering}"></button><button id="forward" aria-label="${labels.PlayNextShape}">›</button></div>
  <div class="transportC"><div class="tempo"><button id="clicker" aria-label="${labels.Metronome}"><svg viewBox="0 0 24 24"><path d="M3 21L9 3H14L17 12M18 16L20 21H3M10 18L21 6M11 5V14"/></svg></button><button id="slower" aria-label="${labels.MetronomeSlower}">−</button><label><input aria-label="BPM" type="number" min="30" max="300" value="80">BPM</label><button id="faster" aria-label="${labels.MetronomeFaster}">+</button></div>

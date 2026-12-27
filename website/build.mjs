@@ -65,78 +65,91 @@ await buildMetronome();
 buildChords();
 await buildTabs();
 buildRouting();
+const { practice } = await import("./build-practice.mjs");
 const map = [];
 for (const lang of langs)
   for (const [index, page] of pages.entries()) {
-    const t = translations[lang],
-      i = index - 1,
-      url = path(lang, page),
-      canonical = base + url;
-    const desc = index ? t.desc[i] : t.intro;
-    const alternate = [...primary, "x-default"].map((l) => [
-      l,
-      base + path(l === "x-default" ? "" : l, page),
-    ]);
-    const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/fast/icon.webp" alt="">FreeTune</a>`;
-    const badges = `<div class="stores">${campaigns.map((href, k) => `<a href="${href.replaceAll("&", "&amp;")}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
-    const play = `<button class="primary" id="play" data-play="${t.play}" data-stop="${t.stop}">▶ ${t.play}</button>`;
-    const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a></div></div>`;
-    const tools = [
-      i === 0 ? tunerMarkup(lang, t) : "",
-      i === 1 ? metroMarkup(lang) : "",
-      i === 2 ? chordMarkup(lang, t, path(lang, "tabs")) : "",
-      i === 3 ? tabsMarkup(lang, path(lang, "chords")) : "",
-    ];
-    const schema = {
-      "@context": "https://schema.org",
-      "@type": index ? "WebApplication" : "MobileApplication",
-      name: index ? t.heads[i] + " | FreeTune" : "FreeTune",
-      description: desc,
-      url: canonical,
-      inLanguage: lang,
-      operatingSystem: index ? "Web" : "Android, iOS",
-      applicationCategory: "MultimediaApplication",
-      ...(!index ? { downloadUrl: stores } : {}),
-    };
-    const html = `<!doctype html>
+    const collection = practice(lang, page);
+    for (const detail of [null, ...collection]) {
+      const slug = detail?.route ?? page;
+      const t = translations[lang],
+        i = index - 1,
+        url = path(lang, slug),
+        canonical = base + url;
+      const desc = detail ? detail.pattern + ". " + detail.tip : index ? t.desc[i] : t.intro;
+      const alternate = [...primary, "x-default"].map((l) => [
+        l,
+        base + path(l === "x-default" ? (detail ? "uk" : "") : l, slug),
+      ]);
+      const title = detail?.title ?? t.title[index];
+      const heading = detail?.heading ?? t.heads[i];
+      const practiceLinks = !collection.length ? "" : `<section class="wrap guide practice">
+        ${detail ? `<h2>${detail.instruction}</h2><p>${detail.caption}</p><strong dir="ltr">${detail.pattern}</strong>
+        ${detail.sequence.length ? `<p>${detail.exercise}</p><strong dir="ltr">${detail.sequence.join(" → ")}</strong><p><a href="${path(lang,"metronome")}">${detail.metro} ↗</a></p>` : ""}` : ""}
+        <h2>${collection[0].group}</h2><div>${collection.filter(d=>d !== detail).map(d=>`<a href="${path(lang,d.route)}">${d.label}</a>`).join("")}</div>
+      </section>`;
+      const brand = `<a class="brand" href="${path(lang, "")}"><img width="42" height="42" src="/fast/icon.webp" alt="">FreeTune</a>`;
+      const badges = `<div class="stores">${campaigns.map((href, k) => `<a href="${href.replaceAll("&", "&amp;")}" data-store="${k ? "android" : "ios"}">${svg(logos[k])}<span><small>${t.stores[k]}</small>${k ? "Google Play" : "App Store"}</span></a>`).join("")}</div>`;
+      const play = `<button class="primary" id="play" data-play="${t.play}" data-stop="${t.stop}">▶ ${t.play}</button>`;
+      const tabs = `<div class="panel tab"><div class="row"><strong>${icon(0)} ${t.demo}</strong><span>Am · 80 BPM</span></div><div id="grid"></div><div class="row">${play}<a href="${path(lang, "tabs")}">${t.nav[3]} ↗</a></div></div>`;
+      const tools = [
+        i === 0 ? tunerMarkup(lang, t) : "",
+        i === 1 ? metroMarkup(lang) : "",
+        i === 2 ? chordMarkup(lang, t, path(lang, "tabs")) : "",
+        i === 3 ? tabsMarkup(lang, path(lang, "chords")) : "",
+      ];
+      const schema = {
+        "@context": "https://schema.org",
+        "@type": index ? "WebApplication" : "MobileApplication",
+        name: index ? heading + " | FreeTune" : "FreeTune",
+        description: desc,
+        url: canonical,
+        inLanguage: lang,
+        operatingSystem: index ? "Web" : "Android, iOS",
+        applicationCategory: "MultimediaApplication",
+        ...(!index ? { downloadUrl: stores } : {}),
+      };
+      const html = `<!doctype html>
 <html lang="${lang}" dir="${rtl(lang) ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${t.title[index]}</title><meta name="description" content="${desc}">
+<title>${title}</title><meta name="description" content="${desc}">
 ${live && primary.includes(lang) ? "" : '<meta name="robots" content="noindex">'}
 ${env.GOOGLE_SITE_VERIFICATION?.match(/^[\w-]+$/) ? `<meta name="google-site-verification" content="${env.GOOGLE_SITE_VERIFICATION}">` : ""}
 <link rel="canonical" href="${canonical}">
 ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`).join("\n")}
-<meta property="og:type" content="website"><meta property="og:title" content="${t.title[index]}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${base}/icon.png">
+<meta property="og:type" content="website"><meta property="og:title" content="${title}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${base}/icon.png">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/fast/body.woff2">
-${i === 1 ? '<link rel="preload" as="image" href="/fast/cabinet-rock-decals.webp">' : ""}
-${i === 0 || i === 2 ? '<link rel="preload" as="image" href="/fast/guitar.webp"><link rel="preload" as="font" type="font/woff2" crossorigin href="/fast/roboto.woff2">' : ""}
+${i === 1 ? '<link rel="preload" as="image" media="(max-width: 480px)" href="/fast/cabinet-small.webp"><link rel="preload" as="image" media="(width > 480px)" href="/fast/cabinet-rock-decals.webp">' : ""}
+${i === 0 || i === 2 ? '<link rel="preload" as="image" media="(max-width: 480px)" href="/fast/guitar-small.webp"><link rel="preload" as="image" media="(width > 480px)" href="/fast/guitar.webp"><link rel="preload" as="font" type="font/woff2" crossorigin href="/fast/roboto.woff2">' : ""}
 <link rel="icon" href="/fast/icon.webp"><link rel="stylesheet" href="/style.css">
 ${i === 0 ? '<link rel="stylesheet" href="/tuner.css"><script type="module" src="/tuner.js"></script>' : ""}
 ${i === 1 ? '<link rel="stylesheet" href="/metro/metronome.css"><script type="module" src="/metro/metronome.js"></script>' : ""}
 ${i === 2 ? '<link rel="stylesheet" href="/chords.css"><script type="module" src="/chords.js"></script>' : ""}
 ${i === 3 ? '<link rel="stylesheet" href="/score/tabs.css"><script type="module" src="/score/tabs.js"></script>' : ""}
-<script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js?v=metrics2"></script></head>
-<body data-page="${page}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
-<details class="language"><summary aria-label="${t.menu}">${lang.toUpperCase()} ⌄</summary><div><input type="search" placeholder="${mobile(lang).LanguageSearch}" aria-label="${t.menu}">${langs.map((l) => `<a dir="auto" lang="${l}" ${l === lang ? 'aria-current="true"' : ""} href="${path(l, page)}">${translations[l].name} <small>${l}</small></a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
+<script type="application/ld+json">${JSON.stringify(schema)}</script><script type="module" src="/app.js?v=practice1"></script></head>
+<body data-page="${page}" data-metric="${slug.replace("/", "-")}" data-preset="${detail?.key ?? ""}" data-exercise="${detail?.sequence.join(" ") ?? ""}"><header class="wrap">${brand}<nav>${t.nav.map((n, j) => `<a ${i === j ? 'aria-current="page"' : ""} href="${path(lang, pages[j + 1])}">${n}</a>`).join("")}</nav>
+<details class="language"><summary aria-label="${t.menu}">${lang.toUpperCase()} ⌄</summary><div><input type="search" placeholder="${mobile(lang).LanguageSearch}" aria-label="${t.menu}">${langs.map((l) => `<a dir="auto" lang="${l}" ${l === lang ? 'aria-current="true"' : ""} href="${path(l,detail && primary.includes(l) ? slug : page)}">${translations[l].name} <small>${l}</small></a>`).join("")}</div></details><a class="get" href="#download">${t.get} ↓</a></header>
 <main><section class="hero wrap ${page ? "inner" : ""}"><div><div class="tag">${icon(i < 0 ? 0 : i)} ${index ? t.online : t.badge}</div>
-<h1>${index ? t.heads[i] : t.hero[0] + "<br><em>" + t.hero[1] + "</em>"}</h1><p>${desc}</p>${index ? "" : badges}</div>
+<h1>${index ? heading : t.hero[0] + "<br><em>" + t.hero[1] + "</em>"}</h1><p>${detail?.tip ?? desc}</p>${index ? "" : badges}</div>
 ${index ? tools[i] : tabs}</section>
-${index ? `<section class="wrap guide"><div class="tag">${t.guide}</div><h2>${t.help[i][0]}</h2><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p>${i === 0 ? "<p>" + t.mic[7] + "</p>" : ""}</section>` : ""}
+${practiceLinks}
+${index && !detail ? `<section class="wrap guide"><div class="tag">${t.guide}</div><h2>${t.help[i][0]}</h2><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p>${i === 0 ? "<p>" + t.mic[7] + "</p>" : ""}</section>` : ""}
 <section class="wrap shelf"><div class="tag">${t.online}</div><h2>${t.tools}</h2><div class="cards">${t.nav.map((n, j) => `<a href="${path(lang, pages[j + 1])}">${icon(j)}<span>↗</span><h3>${n}</h3><p>${t.desc[j]}</p></a>`).join("")}</div></section>
 <section class="wrap story"><div class="feature"><figure><img src="/play.webp" loading="lazy" width="540" height="1105" alt="${t.screen}"><figcaption>${t.screen}</figcaption></figure><div><div class="tag">${t.app}</div><h2>${t.more}</h2><div class="steps">${t.steps.map(([h, p], k) => `<article><b>0${k + 1}</b><h3>${h}</h3><p>${p}</p></article>`).join("")}</div></div></div>
 ${(index && t.toolFaq ? [t.toolFaq[i], ...t.faq] : t.faq).map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("")}</section>
 <section class="wrap" id="download"><img src="/fast/icon.webp" alt="" width="72" height="72"><h2>FreeTune</h2><p>${t.footer}</p>${badges}</section></main>
 <footer class="wrap">${brand}<a href="https://pro100dimka.github.io/guitar-chords-app/support.html#${lang}">${t.support}</a><a href="https://pro100dimka.github.io/guitar-chords-app/privacy.html#${lang === "uk" ? "ua" : lang}">${t.privacy}</a></footer></body></html>`;
-    mkdirSync("dist" + url, { recursive: true });
-    writeFileSync("dist" + url + "index.html", html);
-    if (lang === "uk") {
-      const entry = "dist" + path("", page);
-      mkdirSync(entry, { recursive: true });
-      writeFileSync(entry + "index.html", html);
+      mkdirSync("dist" + url, { recursive: true });
+      writeFileSync("dist" + url + "index.html", html);
+      if (lang === "uk" && !detail) {
+        const entry = "dist" + path("", page);
+        mkdirSync(entry, { recursive: true });
+        writeFileSync(entry + "index.html", html);
+      }
+      if (primary.includes(lang))
+        map.push(
+          `<url><loc>${canonical}</loc>${alternate.map(([l, h]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${h}"/>`).join("")}</url>`,
+        );
     }
-    if (primary.includes(lang))
-      map.push(
-        `<url><loc>${canonical}</loc>${alternate.map(([l, h]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${h}"/>`).join("")}</url>`,
-      );
   }
 writeFileSync(
   "dist/sitemap.xml",

@@ -31,7 +31,9 @@ const root = document.querySelector(".chords"),
   bpm = $(".tempo input"),
   auto = $("#auto"),
   take = $("#take");
-let measures = initial,
+const exercise = document.body.dataset.exercise?.split(" ");
+let measures = exercise?.length && exercise.every(name => chordCatalog.includes(name))
+    ? exercise.map(name => [name]) : initial,
   index = 0,
   part = 0,
   mode = "",

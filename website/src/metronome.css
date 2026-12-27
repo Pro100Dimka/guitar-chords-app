@@ -299,3 +299,4 @@
 .metro #run {
   min-height: 0;
 }
+@media (max-width: 480px) { .case { background-image: url(/fast/cabinet-small.webp); } }

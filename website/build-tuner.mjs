@@ -143,7 +143,7 @@ export function tunerMarkup(lang, web) {
   }
   return `<div class="instrument" data-strings='${JSON.stringify(labels).replaceAll("'", "&#39;").replaceAll("& ", "&amp; ")}'>
  <div class="stage">
- <img class="wood" src="/fast/guitar.webp" alt="" fetchpriority="high">
+ <picture><source media="(max-width: 480px)" srcset="/fast/guitar-small.webp"><img class="wood" src="/fast/guitar.webp" alt="" fetchpriority="high"></picture>
  <canvas aria-hidden="true"></canvas>
  <div class="switches">
  <div class="modes"><button id="guitar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9l5-5 1-2 3 2-2 3-2 1-4 4c1 4-2 4-3 6-2 7-13 2-10-4 1-2 4-2 5-5 1-2 4-2 7 0Z"/><circle fill="currentColor" cx="10" cy="14" r="2"/></svg>${labels.guitar}</button>

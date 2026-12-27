@@ -711,3 +711,9 @@ nav a {
     top: 64px;
   }
 }
+
+.practice > div { display: flex; flex-wrap: wrap; gap: 10px; }
+.practice a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; color: #f1c77f; }
+.practice a:hover, .practice a:focus-visible { background: #ffffff12; }
+.practice strong { letter-spacing: .05em; }
+.practice strong + h2 { margin-top: 32px; }
