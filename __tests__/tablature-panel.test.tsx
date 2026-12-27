@@ -3819,6 +3819,86 @@ test.each(["a visible target", "a user drag"])(
   }
 );
 
+test("a queued same-row loop keeps moving across the downbeat without another JS callback", async () => {
+  jest.useFakeTimers();
+  const timing = jest.spyOn(Animated, "timing");
+  const now = performance.now();
+  const motion = {
+    clock: {},
+    until: now + 80,
+    tickAt: (time: number) => Math.min(24, 20.8 + (time - now) * 0.04),
+    continuation: {
+      start: 0,
+      until: now + 580,
+      tickAt: (time: number) => (time - now - 80) * 0.048
+    }
+  };
+  const listeners = new Set<() => void>();
+  let position = 20.8;
+  const transport = {
+    ...mockTransport(),
+    loop: true,
+    range: { start: 0, end: 24 },
+    status: "playing" as const,
+    positionSource: {
+      getSnapshot: () => position,
+      getPlaybackPosition: () => position,
+      getPlaybackMotion: () => motion,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    }
+  };
+  try {
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const call = timing.mock.calls.find(([, c]) => c.useNativeDriver && c.duration === 580);
+    expect(call).toBeDefined();
+    const [value, config] = call!;
+    const offset = value as Animated.Value & { __getValue(): number };
+    const start = offset.__getValue();
+    const line = screen!.root.findAllByProps({ testID: "tab-playhead-0" })[0];
+    const display = StyleSheet.flatten(line.props.style).transform[0].translateX;
+    const sample = (fraction: number) =>
+      start + (Number(config.toValue) - start) * config.easing!(fraction);
+    const show = (raw: number) => {
+      offset.setValue(raw);
+      return display.__getValue() as number;
+    };
+    const at = (ms: number) => show(sample(ms / 580));
+    expect(at(79)).toBeGreaterThan(at(0));
+    expect(at(80)).toBeLessThan(at(0));
+    expect(at(180)).toBeCloseTo(at(80) + (at(580) - at(80)) / 5);
+    // RCTFrameAnimation interpolates samples 4 and 5 at 75 ms on a 120 Hz display.
+    const frames = Math.round(580 * 60 / 1000);
+    expect(show((sample(4 / frames) + sample(5 / frames)) / 2)).toBeGreaterThan(at(0));
+    // The native queue can render between updates to separate animated values.
+    const current = at(180);
+    const positions: number[] = [];
+    const set = Animated.Value.prototype.setValue;
+    const writes = jest.spyOn(Animated.Value.prototype, "setValue").mockImplementation(
+      function (this: Animated.Value, x: number) {
+        set.call(this, x);
+        positions.push(display.__getValue());
+      }
+    );
+    position = motion.continuation.tickAt(now + 180);
+    motion.clock = {};
+    try {
+      await act(async () => listeners.forEach(listener => listener()));
+    } finally {
+      writes.mockRestore();
+    }
+    expect(positions.length).toBeGreaterThan(0);
+    for (const x of positions) expect(x).toBeCloseTo(current);
+  } finally {
+    timing.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 test.each([192, 384])("the native cursor respects the playback boundary at %i before JS publishes the row change", async boundary => {
   jest.useFakeTimers();
   const timing = jest.spyOn(Animated, "timing");

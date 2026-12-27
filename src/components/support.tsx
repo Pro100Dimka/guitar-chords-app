@@ -75,6 +75,7 @@ function SupportSession({ visible }: { visible: boolean }) {
   const deferred = useRef<{ productId?: string } | null>(null);
   const pendingPurchases = useRef(new Map<string, symbol>());
   const refreshOperation = useRef<Promise<boolean> | null>(null);
+  const foregroundRefresh = useRef<(() => Promise<boolean>) | null>(null);
   const previouslyConnected = useRef(false);
   const updateState = useCallback((message?: string) => {
     setBusy(
@@ -215,12 +216,12 @@ function SupportSession({ visible }: { visible: boolean }) {
           ...processing.current.values(),
           ...purchases.map(complete)
         ]);
-        setStoreChecked(true);
+        if (!foregroundRefresh.current) setStoreChecked(true);
         setStatus((current) =>
           current === "SupportLoading" ? "SupportUnavailable" : current
         );
         // A receipt check alone cannot authorize a retry without a price.
-        return hasOffer;
+        return hasOffer && !foregroundRefresh.current;
       } catch {
         setStatus("SupportUnavailable");
         return false;
@@ -230,10 +231,19 @@ function SupportSession({ visible }: { visible: boolean }) {
       }
     })().finally(() => {
       refreshOperation.current = null;
+      const next = foregroundRefresh.current;
+      foregroundRefresh.current = null;
+      if (next) void next();
     });
     refreshOperation.current = task;
     return task;
   }, [connected, reconnect, complete, updateState]);
+  useEffect(
+    () => () => {
+      foregroundRefresh.current = null;
+    },
+    []
+  );
   useEffect(() => {
     if (!connected) return;
     previouslyConnected.current = true;
@@ -253,8 +263,12 @@ function SupportSession({ visible }: { visible: boolean }) {
           deferred.current ||
           pendingPurchases.current.size > 0 ||
           unfinished.current.size > 0)
-      )
-        void refresh();
+      ) {
+        // A query started before leaving the app can miss a purchase made
+        // in the background. Serialize one fresh check after it settles.
+        if (refreshOperation.current) foregroundRefresh.current = refresh;
+        else void refresh();
+      }
       previous = next;
     });
     return () => listener.remove();

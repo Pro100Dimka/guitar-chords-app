@@ -1424,6 +1424,23 @@ function StaffPlayhead({
         scheduled && readPlayback ? positionAt(readPlayback()) : x
       )
   );
+  // iOS interpolates between native timing samples. Wrap the continuous
+  // coordinate after sampling so no frame sweeps backwards through the bar.
+  const wrap = useMemo(() => {
+    if (!scheduled) return;
+    const boundary = new Animated.Value(0);
+    const span = new Animated.Value(0);
+    const crossed = Animated.subtract(boundary, offset).interpolate({
+      inputRange: [-1, 0, 0, 1],
+      outputRange: [1, 1, 0, 0],
+      extrapolate: "clamp"
+    });
+    return {
+      boundary,
+      span,
+      display: Animated.subtract(offset, Animated.multiply(span, crossed))
+    };
+  }, [offset, scheduled]);
   useLayoutEffect(() => {
     if (!readPlayback) {
       onPosition?.(x);
@@ -1444,25 +1461,42 @@ function StaffPlayhead({
         animation = undefined;
         clock = motion?.clock;
         const from = positionAt(readPlayback());
+        // Replace the unwrapped coordinate before removing its correction.
         offset.setValue(from);
+        wrap?.span.setValue(0);
         onPosition?.(from);
         if (!motion) return;
-        until = Math.min(motion.until, time + 4000);
+        const next = motion.continuation;
+        const follow =
+          wrap &&
+          next &&
+          next.start >= columns[0] &&
+          next.start < end &&
+          next.until <= time + 4000;
+        const boundary = positionAt(motion.tickAt(motion.until));
+        const span = follow ? boundary - positionAt(next.start) : 0;
+        const coordinate = (at: number) =>
+          follow && at >= motion.until
+            ? positionAt(next.tickAt(at)) + span
+            : positionAt(motion.tickAt(at));
+        until = Math.min(follow ? next.until : motion.until, time + 4000);
         // A loop or range can end exactly where this waiting row begins.
         if (from < 0 && motion.tickAt(motion.until) <= columns[0]) return;
         const duration = until - time;
-        const to = positionAt(motion.tickAt(until));
+        const to = coordinate(until);
         if (duration <= 0 || to <= from) {
           until = 0;
           return;
+        }
+        if (follow) {
+          wrap.boundary.setValue(boundary);
+          wrap.span.setValue(span);
         }
         // Animated samples the easing curve once before handing frames to native.
         animation = Animated.timing(offset, {
           toValue: to,
           duration,
-          easing: (t) =>
-            (positionAt(motion.tickAt(time + t * duration)) - from) /
-            (to - from),
+          easing: (t) => (coordinate(time + t * duration) - from) / (to - from),
           useNativeDriver: true,
           isInteraction: false
         });
@@ -1498,22 +1532,24 @@ function StaffPlayhead({
     positionAt,
     positionSource,
     readPlayback,
+    wrap,
     x
   ]);
+  const display = wrap?.display ?? offset;
   const width = columns.length * cellWidth;
   const opacity = useMemo(
     () =>
       scheduled
-        ? offset.interpolate({
+        ? display.interpolate({
             inputRange: [-1, 0, width, width + 1],
             outputRange: [0, 1, 1, 0],
             extrapolate: "clamp"
           })
         : undefined,
-    [offset, scheduled, width]
+    [display, scheduled, width]
   );
   const movingStyle = readPlayback
-    ? { transform: [{ translateX: offset }], opacity }
+    ? { transform: [{ translateX: display }], opacity }
     : undefined;
   const left = readPlayback ? 0 : x;
   return (

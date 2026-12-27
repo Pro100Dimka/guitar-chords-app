@@ -1637,11 +1637,16 @@ test.each([
   report({ session, delayMs: 150 });
   await jest.advanceTimersByTimeAsync(100);
   const positions: number[] = [];
-  const unsubscribe = transport.subscribe(() => positions.push(transport.getPosition()));
+  const counts: number[] = [];
+  const unsubscribe = transport.subscribe(() => {
+    positions.push(transport.getPosition());
+    counts.push(transport.getControlsSnapshot().completedLoops);
+  });
   const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 60);
   try {
     report({ session, delayMs });
     expect(positions).toEqual([expect.closeTo(expected)]);
+    expect(counts).toEqual([delayMs < 35 ? 1 : 0]);
     expect(transport.getPlaybackPosition()).toBeCloseTo(expected);
     expect(transport.getSnapshot().completedLoops).toBe(1);
   } finally {
@@ -1771,14 +1776,103 @@ test.each([0, 24])("loop at tick %i wraps when the downbeat reaches the output",
   const motion = transport.getPlaybackMotion(start + 24)!;
   expect(motion.until - performance.now()).toBeCloseTo(85);
   expect(motion.tickAt(motion.until)).toBeCloseTo(start + 24);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: 0, practiceBpm: 120 });
   await jest.advanceTimersByTimeAsync(85);
   expect(transport.getPosition()).toBeCloseTo(start);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: 1, practiceBpm: 120 });
   expect(transport.getPlaybackPosition()).toBeCloseTo(start);
   await jest.advanceTimersByTimeAsync(125);
   expect(transport.getPlaybackPosition()).toBeCloseTo(start + 6);
   await jest.advanceTimersByTimeAsync(375);
   expect(transport.getPlaybackPosition()).toBeCloseTo(start);
   expect(schedule).toHaveBeenCalledTimes(3);
+});
+
+test.each([0, 12])("a buffered practice loop starting at tick %i queues the downbeat before the mixer renders it", async start => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 12, 24, 36].map((tick, fret) => ({ string: 0, fret, tick, duration: 6 }))
+  });
+  transport.setRange({ start, end: start + 24 }, true);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  const attacks = () => schedule.mock.calls.flatMap(([, , events]) => events.map(event => event.atMs));
+  await jest.advanceTimersByTimeAsync(175);
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  await jest.advanceTimersByTimeAsync(225);
+  expect(attacks()).toEqual([0, 250, 500, 750]);
+  await jest.advanceTimersByTimeAsync(150);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(start + 22.56);
+  await jest.advanceTimersByTimeAsync(30);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(start);
+  await jest.advanceTimersByTimeAsync(500);
+  expect(transport.getControlsSnapshot().completedLoops).toBe(2);
+  expect(attacks().slice(0, 6)).toEqual([0, 250, 500, 750, 1000, 1250]);
+  expect(new Set(schedule.mock.calls.map(([id]) => id))).toEqual(new Set([session]));
+  expect(performanceAudio.guitarString).not.toHaveBeenCalled();
+  transport.pause();
+  expect(performanceAudio.cancelScoreNotes).toHaveBeenCalledTimes(1);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(["disable", "retime"])("%s a buffered practice loop discards its staged pass", async action => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 12].map(tick => ({ string: 0, fret: 2, tick, duration: 3 }))
+  });
+  transport.setRange({ start: 0, end: 24 }, true);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  await jest.advanceTimersByTimeAsync(125);
+  expect(schedule.mock.calls.flatMap(([, , batch]) => batch.map(event => event.atMs))).toEqual([0, 250, 500, 750]);
+  if (action === "disable") transport.setLoop(false);
+  else transport.setSpeed(0.5);
+  expect(performanceAudio.cancelScoreNotes).toHaveBeenCalledWith(session, []);
+  await jest.advanceTimersByTimeAsync(500);
+  const replacement = schedule.mock.calls.filter(([id]) => id !== session);
+  expect(replacement.flatMap(([, , events]) => events.map(event => event.atMs)))
+    .toEqual(action === "disable" ? [125] : [250, 750, 1250]);
+  if (action === "disable") expect(transport.getSnapshot().status).toBe("idle");
+  transport.pause();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each([1, 5, 16])("a buffered loop restarts the written repeat on all %i tracks", async count => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.multiTrackScoreSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  const part = {
+    ...emptyTablature(120, 1, 4),
+    barCount: 2,
+    notes: [0, 24].map((tick, fret) => ({ string: 0, fret, tick, duration: 24 }))
+  };
+  transport.replaceTab({
+    ...part,
+    tracks: Array.from({ length: count - 1 }, () => part),
+    repeats: [{ startBar: 0, endBar: 0 }]
+  });
+  transport.setLoop(true);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  await jest.advanceTimersByTimeAsync(2700);
+  const events = schedule.mock.calls.flatMap(([, , batch]) => batch).filter(event => event.atMs < 3000);
+  expect(new Set(schedule.mock.calls.map(([id]) => id))).toEqual(new Set([session]));
+  expect(events).toHaveLength(count * 6);
+  for (let i = 0; i < 6; i++) {
+    const attack = events.filter(event => event.atMs === i * 500);
+    expect(new Set(attack.map(event => event.string)).size).toBe(count);
+    expect(attack.find(event => event.string === 0)?.key).toBe("440:" + (i % 3 === 2 ? 41 : 40) + ":string0");
+  }
+  transport.pause();
 });
 
 test.each([77, 147])("turning off a short loop presents every buffered pass (%i ms)", async delayMs => {
@@ -1888,6 +1982,7 @@ test.each(["pause", "seek", "reset"])("%s during multiple buffered passes preser
   jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 147 });
   await jest.advanceTimersByTimeAsync(220);
   expect(transport.getSnapshot().completedLoops).toBeGreaterThanOrEqual(3);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: 1, practiceBpm: 135 });
   if (action === "reset") transport.setSpeed(0.5);
   if (action === "seek") transport.seek(1, true);
   else transport.pause();
@@ -1895,6 +1990,95 @@ test.each(["pause", "seek", "reset"])("%s during multiple buffered passes preser
     completedLoops: action === "reset" ? 0 : 1,
     practiceBpm: action === "reset" ? 62.5 : 135
   });
+});
+
+test.each([1, 2])("a buffered trainer loop plans attacks and releases at the tempo due after %i passes", async repeats => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [12, 24].map(tick => ({ string: 0, fret: 2, tick, duration: 6 }))
+  });
+  transport.setRange({ start: 12, end: 36 });
+  transport.setPractice({
+    ...defaultTabPractice(),
+    trainer: { enabled: true, startBpm: 100, targetBpm: 120, stepBpm: 20, repeats }
+  });
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  const change = 600 * repeats;
+  await jest.advanceTimersByTimeAsync(change - 150);
+  const queued = () => schedule.mock.calls.flatMap(([, , batch]) => batch.map(({ atMs, endMs }) => [atMs, endMs]));
+  expect(queued().slice(-2)).toEqual([[change, change + 125], [change + 250, change + 375]]);
+  await jest.advanceTimersByTimeAsync(229);
+  expect(transport.getControlsSnapshot().practiceBpm).toBe(100);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: repeats, practiceBpm: 120 });
+  await jest.advanceTimersByTimeAsync(250);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(24);
+  expect(queued().slice(-2)).toEqual([[change + 500, change + 625], [change + 750, change + 875]]);
+  expect(new Set(schedule.mock.calls.map(([id]) => id))).toEqual(new Set([session]));
+  transport.pause();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test("starting halfway through a buffered trainer loop keeps the first full pass at the initial tempo", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120),
+    notes: [0, 12].map(tick => ({ string: 0, fret: 2, tick, duration: 6 }))
+  });
+  transport.setRange({ start: 0, end: 24 });
+  transport.setPractice({
+    ...defaultTabPractice(),
+    trainer: { enabled: true, startBpm: 100, targetBpm: 120, stepBpm: 20, repeats: 1 }
+  });
+  transport.seek(12);
+  await transport.play();
+  const schedule = jest.mocked(performanceAudio.scheduleScoreNotes);
+  const session = schedule.mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  await jest.advanceTimersByTimeAsync(700);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: 0, practiceBpm: 100 });
+  expect(schedule.mock.calls.flatMap(([, , events]) => events.map(event => event.atMs)))
+    .toEqual([0, 300, 600, 900, 1150]);
+  await jest.advanceTimersByTimeAsync(280);
+  expect(transport.getControlsSnapshot()).toMatchObject({ completedLoops: 1, practiceBpm: 120 });
+  transport.pause();
+});
+
+test("the native playhead can sample a buffered trainer wrap while the JS clock is stalled", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab(score([{ string: 0, fret: 2, tick: 0, duration: 12 }]));
+  transport.setRange({ start: 0, end: 24 });
+  transport.setPractice({
+    ...defaultTabPractice(),
+    trainer: { enabled: true, startBpm: 100, targetBpm: 120, stepBpm: 20, repeats: 1 }
+  });
+  await transport.play();
+  const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 80 });
+  await jest.advanceTimersByTimeAsync(600);
+  const motion = transport.getPlaybackMotion(96)!;
+  expect(motion.until - performance.now()).toBeCloseTo(80);
+  expect(motion.tickAt(motion.until)).toBe(24);
+  const next = motion.continuation!;
+  expect(next).toBeDefined();
+  expect(next.start).toBe(0);
+  expect(next.until - motion.until).toBeCloseTo(500);
+  expect(next.tickAt(motion.until)).toBeCloseTo(0);
+  expect(next.tickAt(motion.until + 100)).toBeCloseTo(4.8);
+  expect(next.tickAt(next.until)).toBe(24);
+  expect(transport.getPlaybackMotion(23)?.continuation).toBeUndefined();
+  expect(transport.getControlsSnapshot().completedLoops).toBe(0);
+  await jest.advanceTimersByTimeAsync(180);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(4.8);
+  expect(transport.getControlsSnapshot().completedLoops).toBe(1);
+  transport.pause();
 });
 
 test("a trainer step changes cursor speed at the audible downbeat", async () => {
@@ -1912,7 +2096,13 @@ test("a trainer step changes cursor speed at the audible downbeat", async () => 
   await jest.advanceTimersByTimeAsync(1050);
   expect(transport.getSnapshot().practiceBpm).toBe(80);
   expect(transport.getPlaybackPosition()).toBeCloseTo(22.8);
-  await jest.advanceTimersByTimeAsync(175);
+  const controls = transport.getControlsSnapshot();
+  expect(controls).toMatchObject({ practiceBpm: 60, completedLoops: 0 });
+  await jest.advanceTimersByTimeAsync(49);
+  expect(transport.getControlsSnapshot()).toBe(controls);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getControlsSnapshot()).toMatchObject({ practiceBpm: 80, completedLoops: 1 });
+  await jest.advanceTimersByTimeAsync(125);
   expect(transport.getPlaybackPosition()).toBeCloseTo(4);
 });
 
@@ -2051,6 +2241,74 @@ test.each([0, 17.9, 85])("the next staff is notified on the audible bar line wit
   unsubscribe();
   expect(crossings).toEqual([1, 2].map(bar => Math.ceil(bar * 60000 / 137 + delayMs)));
   expect(performanceAudio.scheduleScoreNotes).toHaveBeenCalledTimes(1);
+});
+
+async function playStaffWithRest(metronome = false) {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120, 1, 4),
+    barCount: 3,
+    notes: [{ string: 0, fret: 0, tick: 0, duration: 12 }]
+  });
+  if (metronome) transport.setPractice({ ...defaultTabPractice(), metronome });
+  await transport.play();
+  const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+  const report = jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0];
+  report({ session, delayMs: 100 });
+  return { report, session };
+}
+
+test.each([499, 501, 507])("a shorter output delay at %i ms retimes the next staff during a rest", async time => {
+  const { report, session } = await playStaffWithRest();
+  const start = performance.now();
+  await jest.advanceTimersByTimeAsync(time);
+  const crossings: number[] = [];
+  const unsubscribe = transport.subscribe(() => {
+    if (transport.getPosition() >= 24 && !crossings.length)
+      crossings.push(performance.now() - start);
+  });
+  report({ session, delayMs: 8 });
+  await jest.advanceTimersByTimeAsync(50);
+  unsubscribe();
+  expect(crossings).toEqual([508]);
+  expect(performanceAudio.scheduleScoreNotes).toHaveBeenCalledTimes(1);
+});
+
+test.each([499, 500])("retiming a staff at %i ms leaves a pending metronome pulse on the mixer clock", async time => {
+  const { report, session } = await playStaffWithRest(true);
+  setTimeout(() => report({ session, delayMs: 8 }), time);
+  await jest.advanceTimersByTimeAsync(499);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(2);
+  await jest.advanceTimersByTimeAsync(8);
+  expect(transport.getPosition()).toBe(24);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(2);
+});
+
+test.each(["pause", "speed"])("a synchronous %s at the retimed bar leaves no stale timer", async action => {
+  const { report, session } = await playStaffWithRest();
+  await jest.advanceTimersByTimeAsync(501);
+  let handled = false;
+  const unsubscribe = transport.subscribe(() => {
+    if (handled || transport.getPosition() < 24) return;
+    handled = true;
+    if (action === "speed") transport.setSpeed(0.5);
+    else transport.pause();
+  });
+  for (const delayMs of [20, 15, 8]) report({ session, delayMs });
+  await jest.advanceTimersByTimeAsync(7);
+  unsubscribe();
+  expect(handled).toBe(true);
+  if (action === "speed") {
+    expect(transport.getSnapshot().speed).toBe(0.5);
+    expect(jest.getTimerCount()).toBe(1);
+    transport.pause();
+  }
+  expect(transport.getSnapshot().status).toBe("idle");
+  expect(transport.getPosition()).toBe(24);
+  expect(jest.getTimerCount()).toBe(0);
 });
 
 test("native presentation time shifts the playhead without rescheduling the music", async () => {
@@ -3521,6 +3779,50 @@ test("pause and counted resume retain trainer progress and sustained musical pos
   });
 });
 
+test.each(["continue", "pause", "tempo", "latency"])("inter-loop count-in waits for the audible end of the previous bar (%s)", async action => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  transport.replaceTab({
+    ...emptyTablature(120, 1),
+    notes: [{ string: 0, fret: 3, tick: 0, duration: 24 }]
+  });
+  transport.setLoop(true);
+  transport.setPractice({
+    ...defaultTabPractice(),
+    countInBars: 1,
+    countInBetweenLoops: true
+  });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(500);
+  const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+  jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 100 });
+  await jest.advanceTimersByTimeAsync(500);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(19.2);
+  expect(transport.getSnapshot()).toMatchObject({ status: "playing", completedLoops: 0 });
+  if (action === "pause") {
+    transport.pause();
+    await jest.advanceTimersByTimeAsync(600);
+    expect(transport.getSnapshot()).toMatchObject({ status: "idle", completedLoops: 0 });
+    expect(transport.getPosition()).toBeCloseTo(19.2);
+    expect(jest.getTimerCount()).toBe(0);
+    return;
+  }
+  await jest.advanceTimersByTimeAsync(50);
+  if (action === "tempo") transport.setSpeed(0.5);
+  if (action === "latency")
+    jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 65 });
+  await jest.advanceTimersByTimeAsync(action === "latency" ? 14 : 49);
+  expect(transport.getPlaybackPosition()).toBeCloseTo(23.952);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getSnapshot()).toMatchObject({ status: "countingIn", completedLoops: 1 });
+  await jest.advanceTimersByTimeAsync(action === "tempo" ? 999 : 499);
+  expect(transport.getSnapshot().status).toBe("countingIn");
+  await jest.advanceTimersByTimeAsync(1);
+  expect(transport.getSnapshot().status).toBe("playing");
+  transport.pause();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 test("inter-loop count-in uses the next trainer tempo and keeps note release gates stopped", async () => {
   transport.replaceTab({
     ...emptyTablature(80, 1),
@@ -4014,6 +4316,37 @@ test("clock-only updates refresh the playhead without rebuilding guitar controls
     expect(hook.status).toBe("idle");
     expect(hook.tick).toBe(position);
     expect(controlRenders).toBeGreaterThan(before);
+  } finally {
+    await act(async () => screen.unmount());
+  }
+});
+
+test("practice controls render the new tempo and count together on the audible beat", async () => {
+  performanceAudio.scoreSchedulingSupported = true;
+  performanceAudio.extendedScoreQueue = true;
+  let hook!: ReturnType<typeof useTablature>;
+  function Controls() {
+    hook = useTablature(true, onNotes, false);
+    return null;
+  }
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => { screen = Renderer.create(<Controls />); });
+  try {
+    await act(async () => {
+      hook.setTab(score([{ string: 0, fret: 2, tick: 0, duration: 12 }]));
+      hook.setRange({ start: 0, end: 24 });
+      hook.setPractice({
+        ...defaultTabPractice(),
+        trainer: { enabled: true, startBpm: 120, targetBpm: 140, stepBpm: 20, repeats: 1 }
+      });
+      await hook.play();
+      const session = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0][0];
+      jest.mocked(performanceAudio.listenScoreDelay).mock.lastCall![0]({ session, delayMs: 85 });
+      await jest.advanceTimersByTimeAsync(584);
+    });
+    expect(hook).toMatchObject({ completedLoops: 0, practiceBpm: 120 });
+    await act(async () => { await jest.advanceTimersByTimeAsync(1); });
+    expect(hook).toMatchObject({ completedLoops: 1, practiceBpm: 140 });
   } finally {
     await act(async () => screen.unmount());
   }

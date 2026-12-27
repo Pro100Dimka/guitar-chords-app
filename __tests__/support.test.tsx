@@ -292,6 +292,75 @@ test("foreground and opening events share one pending store refresh", async () =
   expect(payButton().props.disabled).toBe(false);
 });
 
+test.each(["android", "ios"] as const)(
+  "%s checks the store again after returning during a stale receipt query",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const emit = observeAppState();
+    const receipt = platform === "ios" ? iosPurchase : purchase;
+    let finishOld!: () => void;
+    const old = new Promise<never[]>((resolve) => { finishOld = () => resolve([]); });
+    if (platform === "ios")
+      jest.mocked(getPendingTransactionsIOS).mockReturnValueOnce(old).mockResolvedValueOnce([iosPurchase]);
+    else
+      jest.mocked(getAvailablePurchases).mockReturnValueOnce(old).mockResolvedValueOnce([purchase]);
+    await open();
+    expect(payButton().props.disabled).toBe(true);
+    await act(async () => {
+      emit("background");
+      emit("active");
+      emit("active");
+    });
+    expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+    await act(async () => finishOld());
+    expect(finishTransaction).toHaveBeenCalledWith({ purchase: receipt, isConsumable: true });
+    expect(finishTransaction).toHaveBeenCalledTimes(1);
+    expect(mockFetchProducts).toHaveBeenCalledTimes(2);
+    expect(mockRequestPurchase).not.toHaveBeenCalled();
+  }
+);
+
+test("an iOS retry interrupted by a background transition cannot clear Ask to Buy", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  const emit = observeAppState();
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  jest.mocked(getPendingTransactionsIOS).mockImplementationOnce(async () => {
+    emit("background");
+    emit("active");
+    return [];
+  });
+  const retry = () => screen.root.findAllByType(Action)
+    .find(node => node.props.label === "Retry")!.props.onPress();
+  await act(async () => retry());
+  expect(getPendingTransactionsIOS).toHaveBeenCalledTimes(3);
+  expect(payButton().props.disabled).toBe(true);
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  await act(async () => retry());
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+});
+
+test("unmount cancels the queued foreground check", async () => {
+  const emit = observeAppState();
+  let finishOld!: () => void;
+  jest.mocked(getAvailablePurchases).mockReturnValueOnce(
+    new Promise((resolve) => { finishOld = () => resolve([]); })
+  );
+  await open();
+  await act(async () => {
+    emit("background");
+    emit("active");
+    screen.unmount();
+  });
+  await act(async () => finishOld());
+  expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+  expect(getAvailablePurchases).toHaveBeenCalledTimes(1);
+});
+
 test("late pending events cannot downgrade a completed purchase", async () => {
   await open();
   await act(async () => mockCallbacks.onPurchaseSuccess!(purchase));

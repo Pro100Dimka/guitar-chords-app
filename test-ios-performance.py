@@ -171,7 +171,8 @@ final class AVAudioPlayer {
     var coldStarts = 0
     var pauses = 0
     func prepareToPlay() -> Bool { prepared = true; return true }
-    var currentTime = 0.0
+    var seeks = 0
+    var currentTime = 0.0 { didSet { seeks += 1 } }
     var duration = 2.0
     var numberOfLoops = 0
     var volume: Float = 1
@@ -517,9 +518,11 @@ do {
     precondition(first.pendingFade == 0)
     player.control.advance(0.005)
     player.playGuitarString("first", index: 0)
+    first.currentTime = 0.003
     let stops = first.stops
     player.control.advance(0.1)
     precondition(first.plays == 2 && first.isPlaying && first.stops == stops)
+    precondition(first.currentTime == 0.003, "Stale cleanup rewound the new attack")
     precondition(first.fades.last!.0 == 0.22 && first.fades.last!.1 == 0)
     precondition(first.pendingFade == nil, "A previous release fade was not cancelled")
 }
@@ -538,6 +541,26 @@ do {
     precondition(first.plays == 3 && first.isPlaying && first.stops == stops)
     precondition(!second.isPlaying && player.guitarStrings[0] === first)
     precondition(AVAudioSession.instance.activations == 1)
+}
+// A paused player retains its playback position. Rewind after its fade,
+// before either half of the prepared pair is needed by another short note.
+do {
+    let (player, _, _) = fresh()
+    player.prepareFingering("short", wave: "AAAA", resolver: { precondition($0 as? Bool == true) }, rejecter: { _, _, _ in fatalError("Preparation failed") })
+    let first = player.preparedStrings["short"]!
+    for _ in 0..<4 {
+        let voice = player.preparedStrings["short"]!
+        let seeks = voice.seeks
+        player.playGuitarString("short", index: 5)
+        precondition(voice.isPlaying && voice.seeks == seeks, "Seek on prepared attack")
+        voice.currentTime = 0.0625
+        player.stopGuitarString(5)
+        player.control.advance(0.005)
+        precondition(voice.currentTime == 0.0625 && voice.isPlaying)
+        player.control.advance(0.020)
+        precondition(!voice.isPlaying && voice.currentTime == 0 && voice.prepared)
+    }
+    precondition(first.plays == 2 && first.coldStarts == 0)
 }
 // Exercise the real cache preparation, bridge attack and release methods. The
 // retired player must keep its prepared resources until the next rapid attack.

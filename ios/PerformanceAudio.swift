@@ -844,6 +844,9 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard self.cue !== voice,
                   !self.guitarStrings.values.contains(where: { $0 === voice }) else { return }
             voice.pause()
+            // A paused voice retains its offset. Rewind here so the next short
+            // attack doesn't have to seek while its gate is already running.
+            voice.currentTime = 0
         }
     }
     private func discardScoreSchedule() {
@@ -1030,7 +1033,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         }
         // Begin on the transport's attack, before even a very short note's gate
         // can release it. Only the old voice's fade cleanup is deferred.
-        audio.currentTime = 0
+        if audio.isPlaying || audio.currentTime != 0 { audio.currentTime = 0 }
         audio.setVolume(volume, fadeDuration: 0)
         var started = audio.play()
         if !started {
