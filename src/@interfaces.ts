@@ -131,8 +131,6 @@ export interface ISong {
   id: number;
   title: string;
   content: string;
-  youtobe_link_music?: string;
-  youtobe_link_chords?: string;
   fk_band?: IBand;
   band_id?: number;
   band_name?: string;

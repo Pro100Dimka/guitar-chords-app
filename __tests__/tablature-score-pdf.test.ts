@@ -266,6 +266,19 @@ test("cancelling a multi-page PDF leaves a concurrent export complete", async ()
   }
 });
 
+test.each([5, 9, 10, 16])("PDF keeps the heading with the first system for %i parts", count => {
+  const part = (index: number) => ({
+    ...emptyTablature(120),
+    version: 3 as const,
+    notes: [{ tick: 0, duration: 24, string: index % 6, fret: index % 12 }]
+  });
+  const tab = { ...part(0), tracks: Array.from({ length: count - 1 }, (_, i) => part(i + 1)) };
+  const pages = renderScorePages(tab, "Ensemble");
+  expect(pages[0].svg).toContain("Ensemble");
+  expect(pages[0].svg.includes("<path")).toBe(true);
+  expect(pages).toHaveLength(1);
+});
+
 test("PDF score engraves staff notation and paginates long scores", () => {
   const tab = {
     ...emptyTablature(80),

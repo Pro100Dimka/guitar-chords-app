@@ -4,6 +4,7 @@ import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
   Alert,
+  DeviceEventEmitter,
   Platform,
   TextInput,
   ScrollView,
@@ -121,6 +122,51 @@ test("the song form and save controls stay inside landscape safe areas", async (
   expect(style.paddingLeft ?? 0).toBe(44);
   expect(style.paddingRight ?? 0).toBe(44);
 });
+
+test.each(["ios", "android"] as const)(
+  "%s keeps inline lyrics inside the resized form only while editing them",
+  async (os) => {
+    jest.replaceProperty(Platform, "OS", os);
+    await act(async () => screen.update(<Editor key={os} />));
+    await change();
+    const shown = () =>
+      act(async () => {
+        DeviceEventEmitter.emit("keyboardDidShow", {
+          endCoordinates: { screenY: 400, height: 300, width: 360, screenX: 0 }
+        });
+      });
+    const form = screen.root.findAllByType(ScrollView).find(
+      (node) => node.props.keyboardDismissMode === "on-drag"
+    )!;
+    const scroll = jest.spyOn(form.instance, "scrollToEnd").mockImplementation();
+    const input = screen.root.findAllByType(TextInput).find(
+      (node) => node.props.testID === "lyrics-inline-input"
+    )!;
+    await act(async () => input.props.onFocus());
+    expect(scroll).toHaveBeenCalledWith({ animated: false });
+    scroll.mockClear();
+    await act(async () => {
+      form.props.onLayout({ nativeEvent: { layout: { height: 280 } } });
+    });
+    expect(scroll).toHaveBeenCalled();
+    scroll.mockClear();
+    await shown();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    const preview = screen.root.findAllByType(ScrollView).find(
+      (node) => node.props.testID === "lyrics-inline-scroll"
+    )!;
+    expect(StyleSheet.flatten(preview.props.style).maxHeight +
+      StyleSheet.flatten(form.props.contentContainerStyle).paddingBottom
+    ).toBeLessThanOrEqual(280);
+    scroll.mockClear();
+    form.props.onContentSizeChange(360, 600);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await act(async () => input.props.onBlur());
+    await shown();
+    form.props.onContentSizeChange(360, 650);
+    expect(scroll).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("typing in the full-screen editor does not reformat its hidden preview", async () => {
   await change();

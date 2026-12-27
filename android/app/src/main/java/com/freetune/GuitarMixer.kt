@@ -173,6 +173,19 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
             stopString(index)
     }
 
+    fun pauseScore(id: Double): Boolean = synchronized(lock) {
+        if (!anchored || id != session || id <= canceledThrough || click != null ||
+            voices.any { !it.finished && it.scoreSession != id }) {
+            // A pause before the first batch must still retire its session ID.
+            cancel(id)
+            return@synchronized false
+        }
+        stopScore()
+        voices.removeAll { it.finished }
+        park()
+        true
+    }
+
     fun stopScore() = synchronized(lock) {
         cancel(session)
         voices.forEach { if (it.scoreSession > 0) it.finished = true }
@@ -332,6 +345,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
     private var minimumFrames = burst * 2
     private var bufferFrames = minimumFrames
     private val mix = GuitarMix(rate)
+    @Volatile private var discardOutput = false
     @Volatile private var closed = false
     @Volatile private var track: AudioTrack? = null
     private var thread: Thread? = null
@@ -355,6 +369,15 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
 
     fun scheduleScoreNotes(id: Double, elapsed: Double, notes: List<GuitarScoreNote>) = mix.schedule(id, elapsed, notes)
     fun cancelScoreNotes(id: Double, keepAtMs: DoubleArray = doubleArrayOf()) = mix.cancel(id, keepAtMs)
+    fun pauseScoreNotes(id: Double) = synchronized(mix.lock) {
+        if (mix.pauseScore(id)) {
+            // Interrupt WRITE_BLOCKING now. Only flush on the worker, after
+            // any in-flight short write has returned and before the next play.
+            discardOutput = true
+            track?.pause()
+            mix.lock.notifyAll()
+        }
+    }
     fun releaseScoreString(id: Double, index: Int, atMs: Double) = mix.releaseScoreString(id, index, atMs)
     fun stopScore() = mix.stopScore()
     fun stopString(index: Int) = mix.stopString(index)
@@ -395,30 +418,45 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
         try {
             while (!closed) {
                 synchronized(mix.lock) {
-                    while (!closed && !mix.sounding()) mix.lock.wait()
+                    while (!closed && !discardOutput && !mix.sounding()) mix.lock.wait()
                 }
                 if (closed) break
                 try {
-                    var output = synchronized(mix.lock) { track ?: createTrack().also { track = it } }
-                    output.play()
+                    var output = synchronized(mix.lock) {
+                        val current = track ?: createTrack().also { track = it }
+                        if (discardOutput) {
+                            current.flush()
+                            discardOutput = false
+                        }
+                        if (!mix.sounding()) return@synchronized null
+                        current.play()
+                        current
+                    } ?: continue
                     resizeBuffer(output)
                     var silentFrames = 0
                     var writtenFrames = 0L
                     var timestampAfter = 0L
                     var underruns = output.underrunCount
                     while (!closed) {
-                        mix.render(buffer)
+                        val discard = synchronized(mix.lock) {
+                            if (!discardOutput) mix.render(buffer)
+                            discardOutput
+                        }
+                        if (discard) break
                         var offset = 0
                         var recovered = false
-                        while (offset < buffer.size && !closed) {
+                        while (offset < buffer.size && !closed && !discardOutput) {
                             val written = output.write(buffer, offset, buffer.size - offset, AudioTrack.WRITE_BLOCKING)
+                            if (discardOutput) break
                             if (written == AudioTrack.ERROR_DEAD_OBJECT && !recovered && !closed) {
                                 synchronized(mix.lock) {
+                                    if (discardOutput || closed) return@synchronized
                                     output.release()
                                     track = null
                                     output = createTrack().also { track = it }
+                                    output.play()
                                 }
-                                output.play()
+                                if (closed || discardOutput) break
                                 resizeBuffer(output)
                                 underruns = output.underrunCount
                                 writtenFrames = 0L
@@ -433,7 +471,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                                 writtenFrames += written / 2
                             }
                         }
-                        if (closed) break
+                        if (closed || discardOutput) break
                         // AudioTrack may restore itself after a route change without
                         // returning ERROR_DEAD_OBJECT, resetting its effective size.
                         if (output.bufferSizeInFrames != bufferFrames) resizeBuffer(output)
@@ -487,6 +525,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                         mix.clear()
                         runCatching { track?.release() }
                         track = null
+                        discardOutput = false
                     }
                 }
             }

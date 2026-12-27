@@ -4,6 +4,7 @@ import en from "./en.json";
 import { getLocales } from "react-native-localize";
 import catalog from "./languages.json";
 import { extraLocales } from "./extra";
+import { TAB_MAX_BARS, TAB_MAX_NOTES } from "../components/tablature";
 import {
   createItem,
   getAllItems,
@@ -50,7 +51,10 @@ i18n.use(initReactI18next).init({
   lng: initialLanguage,
   fallbackLng: "en",
   showSupportNotice: false,
-  interpolation: { escapeValue: false }
+  interpolation: {
+    escapeValue: false,
+    defaultVariables: { tabMaxBars: TAB_MAX_BARS, tabMaxNotes: TAB_MAX_NOTES }
+  }
 });
 
 const selectLanguage = async (language: string) => {

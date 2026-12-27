@@ -1,0 +1,17 @@
+diff --git a/node_modules/react-native-iap/ios/HybridRnIap.swift b/node_modules/react-native-iap/ios/HybridRnIap.swift
+--- a/node_modules/react-native-iap/ios/HybridRnIap.swift
++++ b/node_modules/react-native-iap/ios/HybridRnIap.swift
+@@ -708,9 +708,12 @@
+                 let payloads = RnIapHelper.sanitizeArray(OpenIapSerialization.purchases(unionPurchases))
+                 RnIapLog.result("getPendingTransactionsIOS", payloads)
+                 return payloads.map { RnIapHelper.convertPurchaseDictionary($0) }
++            } catch let purchaseError as PurchaseError {
++                RnIapLog.failure("getPendingTransactionsIOS", error: purchaseError)
++                throw OpenIapException.from(purchaseError)
+             } catch {
+                 RnIapLog.failure("getPendingTransactionsIOS", error: error)
+-                return []
++                throw OpenIapException.make(code: .serviceError, message: error.localizedDescription)
+             }
+         }
+     }

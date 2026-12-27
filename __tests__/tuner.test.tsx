@@ -6,6 +6,8 @@ import {
   Linking,
   Platform,
   ImageBackground,
+  StyleSheet,
+  Text,
   TextInput,
   Dimensions,
   View
@@ -26,6 +28,7 @@ import {
   signalLevels
 } from "../src/screens/tuner/chromatic-signal";
 import { usePreferences } from "../src/components/preferences";
+import palette from "../src/theme/palette";
 
 test.each([true, false])(
   "signal visualization handles short, large and invalid samples: %s",
@@ -111,7 +114,7 @@ jest.mock("../src/screens/tuner/config", () => ({
   autoDetect: true,
   selectedInstrument: "guitar",
   instruments: {
-    guitar: { stringNotes: [{ name: "E", octave: 2 }] },
+    guitar: { ...jest.requireActual("../src/screens/tuner/config/guitar-classic").default },
     chromatic: { stringNotes: [] }
   }
 }));
@@ -377,6 +380,30 @@ test.each(["calibration", "reference", "octave", "tuning", "input octave"])(
       expect(reading()).toBe("TunerListening");
       expect(dial.props.note.value).toBeNull();
       expect(dial.props.fill.value).toBe(0);
+      if (change === "tuning") {
+        // The old native target can still be queued when Drop D takes effect.
+        await act(async () => receive(input));
+        expect(dial.props.note.value).toBeNull();
+        expect(reading()).toBe("TunerListening");
+        const next = { ...input, note: "D", pitch: 73.4162, refFreq: 73.4162 };
+        await act(async () => receive(next));
+        expect(reading()).toContain("73.4");
+        await act(async () => receive(input));
+        expect(dial.props.note.value.name).toBe("D");
+        expect(dial.props.note.value.octave).toBe(2);
+        const highE = { ...input, octave: 4, pitch: 329.628, refFreq: 329.628 };
+        await act(async () => receive(highE));
+        expect(dial.props.note.value.octave).toBe(4);
+        await act(async () => usePreferences.setState({ autoDetect: false, stringIndex: 0 }));
+        await act(async () => receive(highE));
+        expect(dial.props.note.value).toBeNull();
+        await act(async () => receive(next));
+        expect(dial.props.note.value.name).toBe("D");
+        await act(async () => receive({
+          ...input, note: "Silence", octave: 0, pitch: 0, refFreq: 0, rms: 0
+        }));
+        expect(dial.props.note.value.pitch).toBe(0);
+      }
       if (change === "calibration" || change === "input octave") {
         const nextPitch = change === "calibration" ? 441 : 440;
         await act(async () => receive({ ...input, pitch: nextPitch }));
@@ -617,6 +644,40 @@ test("a stalled microphone restarts after three seconds and stops recovery when 
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(starts);
 });
 
+test("muting a pending tuning cue also releases the microphone measurement", async () => {
+  jest.useFakeTimers();
+  const previous = usePreferences.getState();
+  usePreferences.setState({ instrument: "guitar", autoDetect: true, tuning: "standard", tunerSound: true });
+  try {
+    await act(async () => { screen = Renderer.create(<Tuner active />); });
+    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const sample = {
+      note: "A", octave: 2, pitch: 110, refFreq: 110,
+      direction: "=" as const, rms: 0.1, diff: 0
+    };
+    await act(async () => {
+      for (let frame = 0; frame <= 11; frame++) {
+        jest.advanceTimersByTime(100);
+        receive(sample);
+      }
+      jest.advanceTimersByTime(50);
+      usePreferences.setState({ tunerSound: false });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(100);
+      receive({ ...sample, note: "D", octave: 3, pitch: 146.83, refFreq: 146.83 });
+    });
+    expect(performanceAudio.success).not.toHaveBeenCalled();
+    const { fillKey } = screen.root.findByType(
+      require("../src/screens/tuner/strings").default
+    ).props;
+    expect(fillKey.value).toBe("D3");
+  } finally {
+    await act(async () => screen.unmount());
+    usePreferences.setState(previous);
+  }
+});
+
 test.each([50, 1500])(
   "a fresh tuner session can confirm the same string after a %i ms pause",
   async (pause) => {
@@ -670,6 +731,85 @@ test.each([50, 1500])(
     }
   }
 );
+
+test.each(["guitar", "chromatic"] as const)(
+  "%s announces the first pitch after silence without flooding subsequent readings",
+  async (instrument) => {
+    jest.useFakeTimers();
+    const previous = usePreferences.getState();
+    usePreferences.setState({
+      instrument, autoDetect: true, tuning: "standard", chromaticOctave: null,
+      tunerReference: 440, tunerSound: false
+    });
+    try {
+      await act(async () => { screen = Renderer.create(<Tuner active />); });
+      const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+      const reading = () => screen.root.findAllByType(View)
+        .find(node => node.props.accessibilityLabel === "TunerMeasurement")!
+        .props.accessibilityValue.text;
+      const sample = {
+        note: "A", octave: 2, pitch: 110, refFreq: 110,
+        direction: "=" as const, rms: 0.1, diff: 0
+      };
+      const silence = { ...sample, note: "Silence", octave: 0, pitch: 0, refFreq: 0, rms: 0 };
+      for (let pass = 0; pass < 2; pass++) {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          receive(silence);
+        });
+        expect(reading()).toBe("TunerListening");
+        await act(async () => {
+          jest.advanceTimersByTime(67);
+          receive(sample);
+        });
+        expect(reading()).toContain("110.0");
+        await act(async () => {
+          jest.advanceTimersByTime(67);
+          receive({ ...sample, pitch: 111 });
+        });
+        expect(reading()).toContain("110.0");
+        await act(async () => {
+          jest.advanceTimersByTime(933);
+          receive({ ...sample, pitch: 111 });
+        });
+        expect(reading()).toContain("111.0");
+      }
+    } finally {
+      await act(async () => screen.unmount());
+      usePreferences.setState(previous);
+    }
+  }
+);
+
+test("chromatic highlights follow short notes independently of spoken pitch updates", async () => {
+  jest.useFakeTimers();
+  const previous = usePreferences.getState();
+  usePreferences.setState({ instrument: "chromatic", chromaticOctave: null, tunerSound: false });
+  try {
+    await act(async () => { screen = Renderer.create(<Tuner active />); });
+    const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+    const highlighted = () => screen.root.findAllByType(Text)
+      .filter(node => StyleSheet.flatten(node.props.style)?.color === palette.gold.ink)
+      .map(node => node.props.children);
+    const send = async (note: string, pitch: number) => act(async () => {
+      jest.advanceTimersByTime(100);
+      receive({ note, octave: 4, pitch, refFreq: pitch, direction: "=", rms: pitch ? 0.1 : 0, diff: 0 });
+    });
+    await send("A", 440);
+    expect(highlighted()).toContain("A");
+    await send("B", 493.88);
+    expect(highlighted()).toContain("B");
+    expect(highlighted()).not.toContain("A");
+    expect(screen.root.findAllByType(View)
+      .find(node => node.props.accessibilityLabel === "TunerMeasurement")!
+      .props.accessibilityValue.text).toContain("440.0");
+    await send("Silence", 0);
+    expect(highlighted()).not.toContain("B");
+  } finally {
+    await act(async () => screen.unmount());
+    usePreferences.setState(previous);
+  }
+});
 
 test("microphone recovery clears a stale pitch and announces the first fresh sample", async () => {
   jest.useFakeTimers();
@@ -881,9 +1021,10 @@ test("switching tuner modes updates targets without restarting recording", async
   );
   expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([]);
   await act(async () => setConfig({ ...config, autoDetect: false }));
-  expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith(
-    config.instruments.guitar.stringNotes
-  );
+  expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([
+    config.instruments.guitar.stringNotes[0]
+  ]);
+  await act(async () => setConfig(config));
   expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
   expect(MicrophoneStream.addListener).toHaveBeenCalledTimes(1);
   expect(MicrophoneStream.stopRecording).not.toHaveBeenCalled();
@@ -901,15 +1042,14 @@ test("initial capture receives the selected tuning without an empty intermediate
       screen = Renderer.create(<Tuner active />);
     });
     expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledTimes(1);
-    expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledWith([
-      expect.objectContaining({ name: "E", octave: 2 })
-    ]);
+    const standard = screen.root.findByType(Buttons).props.config.instruments.guitar.stringNotes;
+    expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledWith(standard);
     await act(async () =>
       usePreferences.getState().update({ tuning: "dropD" })
     );
     expect(MicrophoneStream.setTargetNotes).toHaveBeenCalledTimes(2);
     expect(MicrophoneStream.setTargetNotes).toHaveBeenLastCalledWith([
-      expect.objectContaining({ name: "D", octave: 2 })
+      { ...standard[0], name: "D", octave: 2 }, ...standard.slice(1)
     ]);
   } finally {
     await act(async () => usePreferences.setState(previous));

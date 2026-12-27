@@ -445,6 +445,7 @@ function readPart(
       midi = soundingTuning[position.string] + fret;
     } else if (!inRange(midi, 0, 127)) return invalid();
     const notations = child(element, "notations");
+    const articulations = child(notations, "articulations");
     const ties = [
       ...children(element, "tie"),
       ...children(notations, "tied")
@@ -483,6 +484,11 @@ function readPart(
         ...(inRange(finger, 1, 4) ? { leftFinger: finger } : {}),
         ...(isTabRightFinger(pluck) ? { rightFinger: pluck } : {}),
         ...(child(notations, "fermata") ? { fermata: true } : {}),
+        ...(child(articulations, "strong-accent")
+          ? { accent: "strong" as const }
+          : child(articulations, "accent")
+            ? { accent: "accent" as const }
+            : {}),
         ...(techniques.length ? { techniques } : {}),
         ...(["sharp", "flat", "natural", "double-sharp", "flat-flat"].includes(
           accidental ?? ""

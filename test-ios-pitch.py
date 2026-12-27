@@ -31,6 +31,18 @@ let detector = Detector()
 var cases = 0
 var worst = 0.0
 for rate in [44100, 48000] {
+    for frequency in [55.0, 65.4064, 2400.0] {
+        detector.resetPitch()
+        var seed: UInt32 = 673
+        let samples: [Float] = (0..<2048).map { i in
+            seed = 1664525 &* seed &+ 1013904223
+            let noise = (Double(seed >> 8) / 8388608 - 1) * 0.25
+            let phase = 2 * Double.pi * frequency * Double(i) / Double(rate)
+            return Float((sin(phase) + noise) * 10000 / 32768)
+        }
+        let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+        precondition(pitch > 0 && abs(1200 * log2(pitch / frequency)) <= 100, "Noisy tone: \(frequency) -> \(pitch)")
+    }
     for reference in [73.4162, 82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276, 440.0, 987.7666] {
         for detune in [-50, -10, 0, 10, 50] {
             let frequency = reference * pow(2, Double(detune) / 1200)
@@ -55,6 +67,34 @@ for rate in [44100, 48000] {
                 worst = max(worst, cents)
                 cases += 1
             }
+        }
+    }
+    for low in [73.4162, 110.0, 146.8324, 196.0] {
+        for harmonic in 2...5 {
+            detector.resetPitch()
+            let samples: [Float] = (0..<(rate / 15)).map { i in
+                let phase = 2 * Double.pi * low * Double(i) / Double(rate)
+                let signal = sin(Double(harmonic) * phase) + 0.1 * sin(phase)
+                return Float(5000.0 / 32768.0 * signal)
+            }
+            let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+            precondition(pitch > 0 && abs(1200 * log2(pitch / low)) <= 3,
+                         "Weak fundamental: rate=\(rate) low=\(low) harmonic=\(harmonic) pitch=\(pitch)")
+        }
+    }
+    let mixtures = [(196.0, 253.0), (329.63, 253.0), (440.0, 253.0),
+                    (293.66, 87.0), (493.88, 173.0), (146.83, 551.0)]
+    for (frequency, interference) in mixtures {
+        detector.resetPitch()
+        for frame in 0..<5 {
+            let samples: [Float] = (0..<(rate / 15)).map { i in
+                let phase = 2 * Double.pi * Double(frame * (rate / 15) + i) / Double(rate)
+                let signal = sin(frequency * phase) + 0.25 * sin(interference * phase)
+                return Float(5000.0 / 32768.0 * signal)
+            }
+            let pitch = Double(detector.estimatePitch(samples, sampleRate: Double(rate)))
+            precondition(pitch > 0 && abs(1200 * log2(pitch / frequency)) <= 25,
+                         "Tonal interference: rate=\(rate) frequency=\(frequency) pitch=\(pitch)")
         }
     }
     let silence = [Float](repeating: 0, count: rate / 15)
@@ -115,6 +155,25 @@ func track(_ samples: [Float], _ rate: Int) -> Double {
 let frequencies = [82.4069, 110.0, 146.8324, 195.9977, 246.9417, 329.6276]
 var transitions = 0
 for rate in [44100, 48000] {
+    for low in frequencies {
+        for partial in [3.0, 5.0] {
+            detector.resetPitch()
+            for frame in 0..<5 { _ = track(tone(low, rate, frame, 1), rate) }
+            for frame in 5..<15 {
+                let tail: [Float] = (0..<(rate / 15)).map { i in
+                    let phase = 2 * Double.pi * low * Double(frame * (rate / 15) + i) / Double(rate)
+                    let signal = sin(2 * phase) + 0.25 * sin(partial * phase)
+                    return Float(5000.0 / 32768.0 * signal)
+                }
+                let pitch = track(tail, rate)
+                precondition(pitch > 0 && abs(1200 * log2(pitch / low)) <= 10,
+                             "Missing fundamental: rate=\(rate) low=\(low) partial=\(partial) pitch=\(pitch)")
+            }
+            let octave = (15..<20).map { track(tone(2 * low, rate, $0, 0.25), rate) }
+            precondition(octave.dropFirst(2).allSatisfy { $0 > 0 && abs(1200 * log2($0 / (2 * low))) < 3 },
+                         "True octave change blocked: rate=\(rate) low=\(low) pitches=\(octave)")
+        }
+    }
     for from in frequencies {
         for to in frequencies where from != to {
             for level in [0.3, 1.0, 1.5] {
@@ -143,13 +202,13 @@ let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 let recordings = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     .filter { $0.pathExtension == "wav" && $0.lastPathComponent != "nylon_all.wav" }
 precondition(recordings.count == 10)
-for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+func checkRecording(_ url: URL, framesPerSecond: Int) throws {
     let file = try AVAudioFile(forReading: url)
     let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buffer)
     let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     let rate = Int(buffer.format.sampleRate)
-    let size = rate / 15
+    let size = rate / framesPerSecond
     let frames = stride(from: 0, through: samples.count - size, by: size).map { Array(samples[$0..<($0 + size)]) }
     let energy = frames.map { sqrt($0.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(size)) }
     let floor = max(0.01, (energy.max() ?? 0) * 0.1)
@@ -177,7 +236,11 @@ for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }
         }
     }
     precondition(locked && accepted >= 10 && Double(accepted) >= Double(detectedFrames) * 0.8, "Insufficient coverage in \(name)")
-    print("Recording \(name): no post-acquisition register jumps; accepted \(accepted)/\(eligible) eligible frames")
+    print("Recording \(name) at \(framesPerSecond) fps: no post-acquisition register jumps; accepted \(accepted)/\(eligible) eligible frames")
+}
+for url in recordings.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+    try checkRecording(url, framesPerSecond: 15)
+    try checkRecording(url, framesPerSecond: 10)
 }
 print("\(transitions) transitions and 12 decay/drift sequences passed.")
 print("Actual Swift pitch methods: \(cases) signals passed, worst=\(worst) cents; silence, noise, quiet tone, transitions and settling passed.")

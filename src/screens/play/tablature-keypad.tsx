@@ -191,6 +191,36 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
     ? Math.min(preferredHeight, workspaceHeight * 0.65)
     : preferredHeight;
   const marksWidth = Math.max(0, (sideBySide ? width * 0.44 : width) - 34);
+  // Keep the number pad stationary when the first recent fret appears.
+  const modeButtons = modes.length + 1 + (onPaste ? 1 : 0);
+  const inlineRecent =
+    marksWidth >=
+    modeButtons * (styles.close.width + styles.fretTabs.gap) +
+      styles.recentKey.minWidth;
+  const fretTabs = mode === "frets" && !pitchInput && !drumInput;
+  const recent = fretTabs && recentFrets.length > 0 && (
+    <ScrollView
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      style={styles.recentStrip}
+      contentContainerStyle={styles.recent}
+    >
+      {recentFrets.map((fret) => (
+        <Pressable
+          key={fret}
+          disabled={disabled}
+          accessibilityRole="button"
+          accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
+          {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
+          onPress={() => onRecent?.(fret)}
+          style={styles.recentKey}
+        >
+          <Text style={styles.digit}>{recentFretLabel?.(fret) ?? fret}</Text>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
   const arrowWidth = Math.max(0, (marksWidth - 4 * MARK_KEY_GAP) / 5);
   const marksPerRow = Math.max(
     1,
@@ -312,7 +342,8 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.keypadHeader}>
-          <View style={styles.modeTabs}>
+          <View style={[styles.modeTabs, fretTabs && styles.fretTabs]}>
+            {inlineRecent && recent}
             {mode === "frets" && onPaste && (
               <Pressable
                 accessibilityRole="button"
@@ -368,29 +399,7 @@ export const TablatureKeypad = React.memo(function TablatureKeypad({
               ? renderMarkRows([rhythm], true)
               : renderMarkRows(packMarks([rhythm])))}
         </View>
-        {mode === "frets" &&
-          !pitchInput &&
-          !drumInput &&
-          !!recentFrets.length && (
-            <View style={styles.recent}>
-              <Text style={styles.caption}>{t("TabRecentFrets")}</Text>
-              {recentFrets.map((fret) => (
-                <Pressable
-                  key={fret}
-                  disabled={disabled}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${t("TabRecentFrets")}: ${fret}`}
-                  {...hold("recent-" + fret, () => onPrepareFret(fret, true))}
-                  onPress={() => onRecent?.(fret)}
-                  style={styles.recentKey}
-                >
-                  <Text style={styles.digit}>
-                    {recentFretLabel?.(fret) ?? fret}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
+        {!inlineRecent && recent}
         {mode === "frets" && drumInput ? (
           <View style={styles.grid}>
             {drumInput.pads.map(({ label, active }, lane) => (
@@ -655,15 +664,15 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
     backgroundColor: palette.playPanel.background
   },
+  recentStrip: { maxHeight: 44 },
+  fretTabs: { gap: 4 },
   recent: {
-    flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
     gap: 6
   },
   recentKey: {
-    minWidth: 38,
-    minHeight: 36,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 8,

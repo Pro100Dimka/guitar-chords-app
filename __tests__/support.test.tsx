@@ -33,6 +33,11 @@ jest.mock("react-native-iap", () => ({
   getPendingTransactionsIOS: jest.fn(),
   ErrorCode: {
     UserCancelled: "user-cancelled",
+    NetworkError: "network-error",
+    ServiceDisconnected: "service-disconnected",
+    ConnectionClosed: "connection-closed",
+    InitConnection: "init-connection",
+    IapNotAvailable: "iap-not-available",
     Pending: "pending",
     DeferredPayment: "deferred-payment"
   }
@@ -101,10 +106,15 @@ const payButton = () =>
     .findAllByType(Action)
     .find((node) => node.props.label.includes("€1.99"))!;
 
-test.each(SUPPORT_PRODUCTS)(
-  "iOS purchases the chosen support amount: %s",
-  async (id) => {
-    jest.replaceProperty(Platform, "OS", "ios");
+test.each(
+  SUPPORT_PRODUCTS.flatMap((id) => [
+    { platform: "ios" as const, id, receipt: iosPurchase },
+    { platform: "android" as const, id, receipt: purchase }
+  ])
+)(
+  "$platform purchases the chosen support amount: $id",
+  async ({ platform, id, receipt }) => {
+    jest.replaceProperty(Platform, "OS", platform);
     mockProducts = SUPPORT_PRODUCTS.map((productId, index) => ({
       id: productId,
       displayPrice: `localized-price-${index}`
@@ -130,10 +140,10 @@ test.each(SUPPORT_PRODUCTS)(
     });
     expect(choices().every((node) => node.props.disabled)).toBe(true);
     await act(async () =>
-      mockCallbacks.onPurchaseSuccess!({ ...iosPurchase, productId: id })
+      mockCallbacks.onPurchaseSuccess!({ ...receipt, productId: id })
     );
     expect(finishTransaction).toHaveBeenCalledWith({
-      purchase: { ...iosPurchase, productId: id },
+      purchase: { ...receipt, productId: id },
       isConsumable: true
     });
     expect(choices().every((node) => !node.props.disabled)).toBe(true);
@@ -287,6 +297,75 @@ test("foreground and opening events share one pending store refresh", async () =
   expect(payButton().props.disabled).toBe(false);
 });
 
+test.each(["android", "ios"] as const)(
+  "%s checks the store again after returning during a stale receipt query",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const emit = observeAppState();
+    const receipt = platform === "ios" ? iosPurchase : purchase;
+    let finishOld!: () => void;
+    const old = new Promise<never[]>((resolve) => { finishOld = () => resolve([]); });
+    if (platform === "ios")
+      jest.mocked(getPendingTransactionsIOS).mockReturnValueOnce(old).mockResolvedValueOnce([iosPurchase]);
+    else
+      jest.mocked(getAvailablePurchases).mockReturnValueOnce(old).mockResolvedValueOnce([purchase]);
+    await open();
+    expect(payButton().props.disabled).toBe(true);
+    await act(async () => {
+      emit("background");
+      emit("active");
+      emit("active");
+    });
+    expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+    await act(async () => finishOld());
+    expect(finishTransaction).toHaveBeenCalledWith({ purchase: receipt, isConsumable: true });
+    expect(finishTransaction).toHaveBeenCalledTimes(1);
+    expect(mockFetchProducts).toHaveBeenCalledTimes(2);
+    expect(mockRequestPurchase).not.toHaveBeenCalled();
+  }
+);
+
+test("an iOS retry interrupted by a background transition cannot clear Ask to Buy", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  const emit = observeAppState();
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  jest.mocked(getPendingTransactionsIOS).mockImplementationOnce(async () => {
+    emit("background");
+    emit("active");
+    return [];
+  });
+  const retry = () => screen.root.findAllByType(Action)
+    .find(node => node.props.label === "Retry")!.props.onPress();
+  await act(async () => retry());
+  expect(getPendingTransactionsIOS).toHaveBeenCalledTimes(3);
+  expect(payButton().props.disabled).toBe(true);
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  await act(async () => retry());
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+});
+
+test("unmount cancels the queued foreground check", async () => {
+  const emit = observeAppState();
+  let finishOld!: () => void;
+  jest.mocked(getAvailablePurchases).mockReturnValueOnce(
+    new Promise((resolve) => { finishOld = () => resolve([]); })
+  );
+  await open();
+  await act(async () => {
+    emit("background");
+    emit("active");
+    screen.unmount();
+  });
+  await act(async () => finishOld());
+  expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+  expect(getAvailablePurchases).toHaveBeenCalledTimes(1);
+});
+
 test("late pending events cannot downgrade a completed purchase", async () => {
   await open();
   await act(async () => mockCallbacks.onPurchaseSuccess!(purchase));
@@ -437,6 +516,42 @@ test("unrelated products are never consumed", async () => {
   );
   expect(finishTransaction).not.toHaveBeenCalled();
 });
+test.each(["android", "ios"] as const)(
+  "%s late cancellation preserves the store error after a failed foreground check",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const emit = observeAppState();
+    await open();
+    await act(async () => payButton().props.onPress());
+    const receipts =
+      platform === "ios" ? getPendingTransactionsIOS : getAvailablePurchases;
+    jest.mocked(receipts).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      emit("background");
+      emit("active");
+    });
+    const unavailable = () =>
+      screen.root.findAllByProps({ children: "SupportUnavailable" }).length > 0;
+    expect(unavailable()).toBe(true);
+    await act(async () =>
+      mockCallbacks.onPurchaseError!({
+        code: ErrorCode.UserCancelled,
+        message: "Cancelled"
+      })
+    );
+    expect(payButton().props.disabled).toBe(true);
+    expect(unavailable()).toBe(true);
+    await act(async () => {
+      emit("background");
+      emit("active");
+    });
+    expect(unavailable()).toBe(false);
+    expect(payButton().props.disabled).toBe(false);
+    expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+    expect(finishTransaction).not.toHaveBeenCalled();
+  }
+);
+
 test("cancellation unlocks the button without showing success", async () => {
   await open();
   await act(async () => payButton().props.onPress());
@@ -501,6 +616,19 @@ test("a failed price refresh cannot reuse an offer or block receipt recovery", a
   expect(finishTransaction).toHaveBeenCalledTimes(1);
   expect(mockRequestPurchase).not.toHaveBeenCalled();
 });
+
+test.each(["", "  "])(
+  "a missing store price (%j) cannot be purchased",
+  async (displayPrice) => {
+    mockProducts = [{ id: SUPPORT_PRODUCT, displayPrice }];
+    await open();
+    expect(
+      screen.root.findAllByType(Action).map((node) => node.props.label)
+    ).toEqual(["Close", "Retry"]);
+    expect(getAvailablePurchases).toHaveBeenCalledTimes(1);
+    expect(mockRequestPurchase).not.toHaveBeenCalled();
+  }
+);
 
 test("unconfigured store never shows a payment button or invented price", async () => {
   mockAvailable = false;
@@ -600,6 +728,197 @@ test("Android explicit retry unlocks a deferred request only after the store con
   expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["ios", "requesting"],
+  ["ios", "deferred"],
+  ["android", "requesting"],
+  ["android", "deferred"]
+] as const)(
+  "a different %s amount cannot unlock a %s support payment",
+  async (platform, phase) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const receipt = platform === "ios" ? iosPurchase : purchase;
+    const otherId = SUPPORT_PRODUCTS[1];
+    mockProducts.push({ id: otherId, displayPrice: "€4.99" });
+    await open();
+    await act(async () => payButton().props.onPress());
+    if (phase === "deferred")
+      await act(async () =>
+        mockCallbacks.onPurchaseError!({
+          code: ErrorCode.DeferredPayment,
+          message: "Awaiting approval"
+        })
+      );
+    const older = {
+      ...receipt,
+      id: "older",
+      purchaseToken: "older-token",
+      transactionId: "older",
+      productId: otherId
+    };
+    await act(async () => mockCallbacks.onPurchaseSuccess!(older));
+    expect(finishTransaction).toHaveBeenCalledWith({
+      purchase: older,
+      isConsumable: true
+    });
+    expect(payButton().props.disabled).toBe(true);
+    expect(Alert.alert).not.toHaveBeenCalledWith("SupportThanks");
+    expect(
+      screen.root.findAllByProps({ children: "SupportThanks" })
+    ).toHaveLength(0);
+    expect(
+      screen.root.findAllByProps({ children: "SupportPending" }).length
+    ).toBeGreaterThan(0);
+    await act(async () =>
+      mockCallbacks.onPurchaseError!({
+        code: ErrorCode.UserCancelled,
+        message: "Cancelled",
+        productId: otherId
+      })
+    );
+    expect(payButton().props.disabled).toBe(true);
+    await act(async () => payButton().props.onPress());
+    expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+    await act(async () => mockCallbacks.onPurchaseSuccess!(receipt));
+    expect(finishTransaction).toHaveBeenCalledTimes(2);
+    expect(Alert.alert).toHaveBeenCalledTimes(1);
+    expect(Alert.alert).toHaveBeenCalledWith("SupportThanks");
+    expect(payButton().props.disabled).toBe(false);
+  }
+);
+
+test("late finalization of another iOS amount cannot replace cancellation with success", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  let finish!: () => void;
+  jest.mocked(finishTransaction).mockImplementationOnce(
+    () => new Promise<void>((resolve) => { finish = resolve; })
+  );
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () =>
+    mockCallbacks.onPurchaseSuccess!({
+      ...iosPurchase,
+      productId: SUPPORT_PRODUCTS[1],
+      id: "older",
+      transactionId: "older"
+    })
+  );
+  await act(async () =>
+    mockCallbacks.onPurchaseError!({
+      productId: SUPPORT_PRODUCT,
+      code: ErrorCode.UserCancelled,
+      message: "Cancelled"
+    })
+  );
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => finish());
+  expect(finishTransaction).toHaveBeenCalledTimes(1);
+  expect(Alert.alert).not.toHaveBeenCalled();
+  expect(screen.root.findAllByProps({ children: "SupportThanks" })).toHaveLength(0);
+  expect(payButton().props.disabled).toBe(false);
+});
+
+test("an unassigned iOS cancellation cannot release a deferred amount", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  mockProducts.push({ id: SUPPORT_PRODUCTS[1], displayPrice: "€4.99" });
+  await open();
+  const press = async (label: string) =>
+    act(async () =>
+      screen.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === label)!
+        .props.onPress()
+    );
+  mockRequestPurchase.mockRejectedValueOnce({ code: ErrorCode.DeferredPayment });
+  await press("€4.99");
+  await press("Retry");
+  await act(async () => payButton().props.onPress());
+  await act(async () =>
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.DeferredPayment,
+      message: "Awaiting approval"
+    })
+  );
+  // react-native-iap 14.7.20 drops productId from native error events.
+  await act(async () =>
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.UserCancelled,
+      message: "Cancelled"
+    })
+  );
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
+  await press("Retry");
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+test.each(["ios", "android"] as const)("%s cancellation only unlocks the requested support amount", async (platform) => {
+  jest.replaceProperty(Platform, "OS", platform);
+  await open();
+  await act(async () => payButton().props.onPress());
+  const cancel = (productId: string) =>
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.UserCancelled,
+      message: "Cancelled",
+      productId
+    });
+  await act(async () => cancel(SUPPORT_PRODUCTS[1]));
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => cancel(SUPPORT_PRODUCT));
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+test.each(["ios", "android"] as const)(
+  "%s retry without an offer cannot release a deferred request on the next automatic refresh",
+  async (platform) => {
+    jest.replaceProperty(Platform, "OS", platform);
+    const emit = observeAppState();
+    await open();
+    await act(async () => payButton().props.onPress());
+    await act(async () =>
+      mockCallbacks.onPurchaseError!({
+        code: ErrorCode.DeferredPayment,
+        message: "Deferred",
+        productId: SUPPORT_PRODUCT
+      })
+    );
+    const retry = () =>
+      screen.root
+        .findAllByType(Action)
+        .find((node) => node.props.label === "Retry")!
+        .props.onPress();
+    mockFetchProducts
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: SUPPORT_PRODUCT, displayPrice: " " }]);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await act(async () => retry());
+      expect(payButton()).toBeUndefined();
+      expect(
+        screen.root.findAllByProps({ children: "SupportRetryPermission" })
+      ).toHaveLength(0);
+      expect(
+        screen.root.findAllByProps({ children: "SupportPending" }).length
+      ).toBeGreaterThan(0);
+    }
+    await act(async () => {
+      emit("background");
+      emit("active");
+    });
+    expect(payButton().props.disabled).toBe(true);
+    await act(async () => payButton().props.onPress());
+    expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+    await act(async () => retry());
+    expect(payButton().props.disabled).toBe(false);
+    expect(finishTransaction).not.toHaveBeenCalled();
+  }
+);
+
 test("iOS explicit retry permits a new Ask to Buy request without claiming approval", async () => {
   jest.replaceProperty(Platform, "OS", "ios");
   mockRequestPurchase.mockRejectedValueOnce({
@@ -619,6 +938,60 @@ test("iOS explicit retry permits a new Ask to Buy request without claiming appro
   expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
   await act(async () => payButton().props.onPress());
   expect(mockRequestPurchase).toHaveBeenCalledTimes(2);
+});
+
+test("an iOS store restriction during refresh does not release Ask to Buy on reconnect", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  const emit = observeAppState();
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  mockFetchProducts.mockImplementationOnce(async () => {
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.IapNotAvailable, message: "Payments unavailable"
+    });
+    throw new Error("Payments unavailable");
+  });
+  const foreground = () => act(async () => {
+    emit("background");
+    emit("active");
+  });
+  await foreground();
+  expect(payButton()).toBeUndefined();
+  await foreground();
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["ios", ErrorCode.IapNotAvailable],
+  ["ios", ErrorCode.NetworkError],
+  ["ios", ErrorCode.InitConnection],
+  ["android", ErrorCode.ConnectionClosed],
+  ["android", ErrorCode.ServiceDisconnected]
+] as const)("%s store interruption (%s) does not cancel an outstanding approval", async (platform, code) => {
+  jest.replaceProperty(Platform, "OS", platform);
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Deferred", productId: SUPPORT_PRODUCT
+  }));
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => mockCallbacks.onPurchaseError!({ code, message: "Disconnected" }));
+  expect(payButton().props.disabled).toBe(true);
+  await act(async () => payButton().props.onPress());
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.UserCancelled, message: "Cancelled", productId: SUPPORT_PRODUCT
+  }));
+  expect(payButton().props.disabled).toBe(false);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
 });
 
 test("automatic iOS refreshes do not treat an absent Ask to Buy transaction as approval", async () => {
@@ -654,6 +1027,29 @@ test("cached prices stay disabled until the store confirms outstanding transacti
       .find((node) => node.props.label === "Retry")!
       .props.onPress()
   );
+  expect(payButton().props.disabled).toBe(false);
+});
+
+test("an iOS retry cannot treat an unavailable store as an empty transaction list", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  await open();
+  await act(async () => payButton().props.onPress());
+  await act(async () => mockCallbacks.onPurchaseError!({
+    code: ErrorCode.DeferredPayment, message: "Awaiting approval"
+  }));
+  jest.mocked(getPendingTransactionsIOS).mockImplementationOnce(async () => {
+    mockCallbacks.onPurchaseError!({
+      code: ErrorCode.IapNotAvailable, message: "Payments unavailable"
+    });
+    return [];
+  });
+  const retry = () => screen.root.findAllByType(Action)
+    .find(node => node.props.label === "Retry")!.props.onPress();
+  await act(async () => retry());
+  expect(payButton().props.disabled).toBe(true);
+  expect(mockRequestPurchase).toHaveBeenCalledTimes(1);
+  expect(finishTransaction).not.toHaveBeenCalled();
+  await act(async () => retry());
   expect(payButton().props.disabled).toBe(false);
 });
 

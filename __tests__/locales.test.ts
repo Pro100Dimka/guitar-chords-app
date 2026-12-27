@@ -2,6 +2,7 @@ import { getAllItems, createItem } from "../src/components/database/crud";
 import i18n, { changeLanguage, initLanguage, langs } from "../src/locales";
 import { extraLocales } from "../src/locales/extra";
 import en from "../src/locales/en.json";
+import { TAB_MAX_BARS, TAB_MAX_NOTES } from "../src/components/tablature";
 import { getLocales } from "react-native-localize";
 
 jest.mock("react-native-localize", () => ({
@@ -35,6 +36,15 @@ test("English startup loads the Russian and Ukrainian dictionaries only on selec
     await i18n.changeLanguage("en");
   }
 });
+
+test.each(["TabEditLimit", "TabRecordingLimit"])(
+  "%s shows the editor limits",
+  (key) => {
+    const message = i18n.t(key, { lng: "en" });
+    expect(message).toContain(String(TAB_MAX_BARS));
+    expect(message).toContain(String(TAB_MAX_NOTES));
+  }
+);
 
 test("optional locale dictionaries retain keys and interpolation arguments", () => {
   const source = strings(en);

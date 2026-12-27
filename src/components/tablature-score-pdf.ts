@@ -14,7 +14,12 @@ const WIDTH = PAGE_WIDTH - 2 * MARGIN;
 const HEIGHT = PAGE_HEIGHT - 2 * MARGIN;
 
 export type ScorePage = { svg: string; width: number; height: number };
-type ScoreSystem = { id: string; height: number; top: number };
+type ScoreSystem = {
+  id: string;
+  height: number;
+  top: number;
+  firstBar: number;
+};
 type JpegPage = { bytes: Uint8Array; width: number; height: number };
 
 export function prepareScorePages(tab: Tablature, title: string) {
@@ -52,7 +57,12 @@ export function prepareScorePages(tab: Tablature, title: string) {
   });
   renderer.partialLayoutFinished.on((part) => {
     if (part.height > 0)
-      systems.push({ id: part.id, height: part.height, top: part.y });
+      systems.push({
+        id: part.id,
+        height: part.height,
+        top: part.y,
+        firstBar: part.firstMasterBarIndex
+      });
   });
   renderer.partialRenderFinished.on((part) => {
     if (typeof part.renderResult === "string") rendered = part.renderResult;
@@ -134,10 +144,15 @@ export function prepareScorePages(tab: Tablature, title: string) {
     return `<g transform="translate(0 ${system.y}) scale(${system.scale})">${notation}</g>`;
   };
   for (const system of systems) {
-    const scale = Math.min(1, HEIGHT / system.height);
-    const height = system.height * scale;
     const gap = Math.max(0, system.top - prevEnd);
-    if (y > 0 && y + gap + height > HEIGHT) finish();
+    const remaining = HEIGHT - y - gap;
+    // alphaTab emits the heading separately. Keep the first staff system
+    // on its page even when a large ensemble needs the full page height.
+    const available =
+      system.firstBar === 0 && y > 0 && remaining > 0 ? remaining : HEIGHT;
+    const height = Math.min(system.height, available);
+    const scale = height / system.height;
+    if (y > 0 && height > remaining) finish();
     if (y > 0) y += gap;
     page.push({ id: system.id, y, scale });
     y += height;

@@ -81,7 +81,8 @@ class AudioTrack {
         return size
     }
     fun pause() { permits.release(); paused.countDown(); parks.release() }
-    fun flush() {}
+    val flushes = java.util.concurrent.Semaphore(0)
+    fun flush() { flushes.release() }
     fun release() {
         check(released.count == 1L) { "Hardware track released twice" }
         live.decrementAndGet()
@@ -105,7 +106,10 @@ class AudioRecord(source: Int, rate: Int, channel: Int, encoding: Int, size: Int
         const val STATE_INITIALIZED = 1
         const val RECORDSTATE_RECORDING = 3
         const val READ_BLOCKING = 0
-        fun getMinBufferSize(rate: Int, channel: Int, encoding: Int) = 2940
+        var minimumBytes = 2940
+        var allocatedBytes = 0
+        var requestedShorts = 0
+        fun getMinBufferSize(rate: Int, channel: Int, encoding: Int) = minimumBytes
     }
     class Builder {
         fun setAudioSource(source: Int) = this
@@ -115,10 +119,14 @@ class AudioRecord(source: Int, rate: Int, channel: Int, encoding: Int, size: Int
     }
     val state = STATE_INITIALIZED
     var recordingState = 0
-    init { if (!permissionGranted) throw SecurityException("Microphone denied") }
+    init {
+        if (!permissionGranted) throw SecurityException("Microphone denied")
+        allocatedBytes = size
+    }
     fun startRecording() { recordingState = RECORDSTATE_RECORDING }
     fun read(buffer: ShortArray, offset: Int, size: Int, mode: Int) = read(buffer, offset, size)
     fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+        requestedShorts = size
         check(readers.incrementAndGet() == 1) { "Overlapping capture threads" }
         try {
             if (frames++ < successfulReads) {

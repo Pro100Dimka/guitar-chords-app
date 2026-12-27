@@ -1,0 +1,406 @@
+@font-face {
+  font-family: TunerRoboto;
+  src: url("/fast/roboto.woff2");
+  font-display: swap;
+}
+body[data-page="tuner"] .hero {
+  padding: 30px 0 52px;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 46%);
+  gap: 4%;
+}
+.instrument {
+  width: min(100%, clamp(330px, 42svh, 420px));
+  margin: auto;
+  text-align: center;
+  color: #fff;
+  min-width: 0;
+}
+.stage {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #20130b;
+  aspect-ratio: 852/1774;
+  border-radius: 26px;
+  box-shadow:
+    0 18px 60px #0007,
+    0 0 0 1px #ffffff38;
+}
+.stage .wood,
+.stage canvas,
+#frets button,
+#references > * {
+  position: absolute;
+}
+.stage .wood {
+  max-width: none;
+  border-radius: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.stage.alternate:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#130e09bd, #0c0a07e6, #130e09c7);
+  z-index: 1;
+}
+.stage canvas {
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  z-index: 2;
+  touch-action: pan-y;
+  cursor: pointer;
+}
+.stage.alternate canvas {
+  cursor: default;
+}
+.switches,
+#frets,
+#references {
+  position: relative;
+  z-index: 3;
+}
+#frets,
+#references {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#frets button,
+#references > * {
+  pointer-events: auto;
+}
+.instrument button {
+  border: none;
+  color: var(--bright);
+  font:
+    600 13px/1.2 Manrope,
+    sans-serif;
+  background: var(--surface);
+  padding: 0 6px;
+  border-radius: 16px;
+}
+.instrument button:focus-visible {
+  outline: 3px solid white;
+  outline-offset: -3px;
+}
+.instrument button:active {
+  opacity: 0.78;
+}
+.instrument button[aria-pressed="true"],
+.instrument #mic {
+  color: var(--ink);
+  background: var(--gold);
+}
+.switches {
+  margin: 0 12px;
+  padding: 16px 8px 8px;
+  pointer-events: none;
+}
+.switches button {
+  pointer-events: auto;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+}
+.switches svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  flex-shrink: 0;
+}
+.modes,
+.tuner-actions {
+  display: flex;
+  gap: 4px;
+}
+.modes {
+  background: var(--surface);
+  border-radius: 20px;
+  padding: 3px;
+  pointer-events: auto;
+}
+.tuner-actions {
+  margin-top: 8px;
+  gap: 6px;
+}
+.tuner-actions button {
+  min-height: 52px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  overflow-wrap: anywhere;
+}
+.tuner-actions small {
+  font-size: 10px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tuner-actions [aria-pressed="true"] small {
+  color: inherit;
+}
+.tuner-actions svg {
+  width: 16px;
+  height: 16px;
+}
+#frets button {
+  font:
+    600 18px/25px TunerRoboto,
+    sans-serif;
+  padding: 0;
+  color: var(--label);
+  background: linear-gradient(
+    to top,
+    var(--tuned) var(--progress, 0%),
+    var(--surface) var(--progress, 0%)
+  );
+}
+#frets button[aria-pressed="true"] {
+  background: linear-gradient(
+    to top,
+    var(--tuned) var(--progress, 0%),
+    var(--gold) var(--progress, 0%)
+  );
+  color: var(--ink);
+}
+#frets small {
+  display: block;
+  color: inherit;
+  font:
+    500 14px/17px TunerRoboto,
+    sans-serif;
+}
+#references div {
+  display: flex;
+  align-items: center;
+  background: #050a0df0;
+  border: 1px solid #e5c99a80;
+  border-radius: 18px;
+  padding: 7px;
+}
+#references div button {
+  flex: 1;
+  min-width: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  padding: 0;
+  height: 44px;
+}
+#references div button[aria-pressed="false"] {
+  background: transparent;
+}
+.instrument .micbar {
+  margin-top: 16px;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.instrument #mic {
+  padding: 12px 16px;
+  min-height: 44px;
+  font-size: 14px;
+  border-radius: 24px;
+}
+.instrument .micbar span {
+  font-size: 13px;
+  color: #fff;
+  text-shadow: 0 1px 3px black;
+}
+.instrument dialog {
+  width: min(94vw, 410px);
+  max-height: 82svh;
+  border-radius: 22px;
+  border: 1px solid #846e46;
+  background: #101314;
+  color: #fff;
+  padding: 0 16px 16px;
+  overscroll-behavior: contain;
+}
+.instrument dialog::backdrop {
+  background: #000a;
+}
+.instrument dialog header {
+  display: flex;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  height: 62px;
+  padding: 8px 0;
+  background: #101314;
+  z-index: 1;
+}
+.instrument dialog button {
+  min-height: 44px;
+  padding: 10px;
+  white-space: pre-line;
+  line-height: 1.55;
+}
+.instrument #dismiss {
+  font-size: 24px;
+  line-height: 1;
+  width: 44px;
+}
+#options {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+#options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+#options input {
+  margin: 0;
+  box-sizing: border-box;
+  font-size: 16px;
+  border: 1px solid #685a44;
+  border-radius: 14px;
+  padding: 12px;
+  background: #191919;
+  color: white;
+}
+#options input[type="number"] {
+  width: 100px;
+}
+#options select {
+  min-width: 100px;
+}
+@media (max-width: 800px) {
+  body[data-page="tuner"] .hero {
+    display: flex;
+    flex-direction: column;
+    padding: 14px 0 32px;
+    gap: 24px;
+  }
+  body[data-page="tuner"] .hero > div:first-child {
+    order: 2;
+  }
+  body[data-page="tuner"] .hero h1 {
+    margin: 10px auto;
+  }
+  .instrument {
+    width: min(100%, max(300px, 39svh), 420px);
+  }
+  .instrument .stage {
+    aspect-ratio: 1/1.93;
+    border-radius: 20px;
+  }
+  .instrument .micbar {
+    margin-top: 10px;
+  }
+}
+@media (max-width: 500px) {
+  body[data-page="tuner"] .hero {
+    width: 100%;
+    padding-top: 0;
+  }
+  body[data-page="tuner"] .hero > div:first-child {
+    padding: 0 5vw;
+  }
+  .instrument {
+    width: 100%;
+  }
+  .instrument .stage {
+    height: clamp(max(550px, 170vw), calc(100svh - 177px), 215vw);
+    aspect-ratio: auto;
+    border-radius: 0;
+  }
+  .instrument .micbar {
+    padding: 0 8px;
+  }
+}
+@media (max-width: 355px) {
+  .switches {
+    margin: 0 4px;
+  }
+  .switches button {
+    font-size: 12px;
+  }
+  .tuner-actions small {
+    font-size: 9px;
+  }
+}
+
+.instrument .micbar {
+  display: flex;
+  align-items: center;
+}
+@media (min-width: 801px) {
+  body[data-page="tuner"] .hero {
+    grid-template-rows: 1fr 1fr;
+    row-gap: 0;
+  }
+  body[data-page="tuner"] .hero > div:first-child {
+    align-self: end;
+  }
+  .instrument {
+    display: contents;
+  }
+  .instrument .stage {
+    grid-column: 2;
+    grid-row: 1/3;
+    margin: auto;
+    width: min(100%, clamp(315px, 39svh, 408px));
+    aspect-ratio: 852/1790;
+  }
+  .instrument .micbar {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    align-items: flex-start;
+    flex-direction: column;
+    margin-top: 24px;
+  }
+  .instrument #mic {
+    font-size: 16px;
+    padding: 14px 25px;
+  }
+}
+@media (max-width: 500px) {
+  .instrument .stage {
+    height: clamp(calc(117vw + 220px), calc(100svh - 172px), 215vw);
+  }
+  .instrument .micbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    background: #091013f7;
+    padding: 8px;
+    min-height: 62px;
+    margin: 0;
+  }
+}
+#inputs {
+  width: min(100%, 340px);
+  min-width: 0;
+}
+#inputs meter,
+#inputs select {
+  display: block;
+  width: 100%;
+  margin: 0;
+}
+#inputs select {
+  padding: 4px 8px;
+  font-size: 14px;
+}
+#inputs select[hidden] {
+  display: none;
+}
+
+/* Reserve the native artwork geometry while the module loads. */
+.stage .wood:not([style]) { left: 0; bottom: 0; width: 100%; height: auto; }

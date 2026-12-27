@@ -83,31 +83,6 @@ const loaders: Record<string, () => ResourceLanguage> = {
   "zh-Hant": () => require("./zh-Hant.json")
 };
 
-// Only supply new score and import labels until a dictionary translates them.
-const scoreDefaults = {
-  TabBass: en.TabBass,
-  TabDrumKick: en.TabDrumKick,
-  TabDrumSnare: en.TabDrumSnare,
-  TabDrumSoftSnare: en.TabDrumSoftSnare,
-  TabDrumHat: en.TabDrumHat,
-  TabDrumOpenHat: en.TabDrumOpenHat,
-  TabDrumCymbal: en.TabDrumCymbal,
-  TabDrumRide: en.TabDrumRide,
-  TabDrumPosition: en.TabDrumPosition,
-  TabMuteTrack: en.TabMuteTrack,
-  TabSoloTrack: en.TabSoloTrack,
-  TabRepeatPasses: en.TabRepeatPasses,
-  TabRepeatPassValue: en.TabRepeatPassValue,
-  "TabAccidental_double-sharp": en["TabAccidental_double-sharp"],
-  "TabAccidental_flat-flat": en["TabAccidental_flat-flat"],
-  LocalChordsOnlineUnavailable: en.LocalChordsOnlineUnavailable,
-  TabImportXml: en.TabImportXml,
-  TabXmlFormat: en.TabXmlFormat,
-  TabXmlInvalid: en.TabXmlInvalid,
-  TabXmlTooLarge: en.TabXmlTooLarge,
-  TabXmlReadFailed: en.TabXmlReadFailed
-};
-
 export const extraLocales: typeof loaders = Object.fromEntries(
   Object.entries(loaders).map(([code, load]) => [
     code,
@@ -115,7 +90,6 @@ export const extraLocales: typeof loaders = Object.fromEntries(
       const dictionary = load();
       // Optional languages without a translated policy share the current English notice.
       return {
-        ...scoreDefaults,
         ...dictionary,
         PrivacyText: ["be", "ja", "pl"].includes(code)
           ? dictionary.PrivacyText

@@ -1,0 +1,302 @@
+.metro {
+  width: min(100%, 445px);
+  margin: auto;
+  color: #f3e1ac;
+  text-align: center;
+  font:
+    600 15px Arial,
+    sans-serif;
+  container-type: inline-size;
+}
+.metro svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  fill: initial;
+}
+.case {
+  background: url(/fast/cabinet-rock-decals.webp) center/100% 100% no-repeat;
+  padding-bottom: 7.75%;
+  border-radius: 20px;
+  overflow: hidden;
+}
+.face {
+  position: relative;
+  aspect-ratio: 529/570;
+}
+.scale,
+#rod,
+#weight,
+#lamp,
+.transport {
+  position: absolute;
+}
+.scale {
+  left: 39.414%;
+  top: 13.51%;
+  width: 21.172%;
+}
+#rod {
+  left: 38.658%;
+  top: 18.772%;
+  width: 22.684%;
+  transform-origin: 50% 99.24%;
+}
+#weight {
+  left: 20.833%;
+  width: 53.333%;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+#weight:before,
+#run:before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+#weight output {
+  display: none;
+  position: absolute;
+  right: 106%;
+  top: 0;
+  background: #181408;
+  color: #ffc35a;
+  padding: 5px 8px;
+  white-space: nowrap;
+  font: 700 15px Arial;
+  border-radius: 8px;
+}
+#weight:is(.drag, :focus-visible, :hover) output {
+  display: block;
+}
+#lamp {
+  left: 47.54%;
+  width: 4.92%;
+  height: 2.81%;
+  top: 3.16%;
+  border-radius: 99px;
+  background: #f3e1ac;
+  opacity: 0;
+}
+.metro .case {
+  position: relative;
+}
+.transport {
+  top: 95.65cqw;
+  left: 44.23%;
+  width: 11.34%;
+}
+#run {
+  width: 100%;
+  aspect-ratio: 1;
+  border: none;
+  background: url(cabinet-knob.png) center/contain no-repeat;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  position: relative;
+}
+#run svg {
+  fill: #181408;
+  width: 55%;
+}
+#run:active {
+  opacity: 0.65;
+}
+.mc {
+  margin: 20px calc(12px + 1.89%);
+  padding: 10px;
+  background: #12110c80;
+  border: 1px solid #5a472e;
+  border-radius: 14px;
+  display: grid;
+  gap: 9px;
+  font-size: clamp(12px, 4cqw, 15px);
+  grid-template-columns: minmax(0, 1fr);
+}
+.mc > div,
+#segments {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  justify-content: space-between;
+}
+.mc button,
+.mc select,
+#segments {
+  min-width: 0;
+  min-height: 38px;
+  border: 1px solid #f3e1ac;
+  background: transparent;
+  padding: 0 5px;
+  border-radius: 12px;
+  flex: 1;
+}
+.mc select,
+.mc button {
+  width: 0;
+}
+.mc option {
+  background: #241a11;
+}
+.mc b {
+  font-size: 18px;
+}
+#segments {
+  padding: 0;
+  gap: 0;
+  flex: 0 0 63%;
+  overflow: hidden;
+}
+#segments button {
+  border-radius: 0;
+  border: none;
+  min-height: 36px;
+}
+#segments button + button {
+  border-left: 1px solid #ffc35a;
+}
+#segments [aria-pressed="true"],
+#vibrate[aria-pressed="true"] {
+  color: #181408;
+  background: #ffc35a;
+}
+#segments .flash {
+  animation: beat 0.16s;
+}
+@keyframes beat {
+  from {
+    background: white;
+    color: #181408;
+  }
+}
+.mc svg {
+  width: 22px;
+  fill: currentColor;
+}
+#sound {
+  flex: 0 0 32%;
+  padding: 0 2px;
+}
+.mc input {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  accent-color: #ffc35a;
+}
+#vibrate {
+  flex: 0 0 42px;
+  display: grid;
+  place-items: center;
+  height: 42px;
+}
+#vibrate svg {
+  fill: none;
+}
+#vibrate:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#tap {
+  margin-top: 12px;
+}
+.metro [role="alert"]:not([hidden]) {
+  display: block;
+  margin: 10px;
+}
+.kit,
+.transport label,
+.mc .grooves,
+.drums .face,
+.drums .division {
+  display: none;
+}
+.drums .case {
+  background: none;
+  padding-bottom: 1px;
+}
+.drums .kit,
+.drums .transport label,
+.drums .grooves {
+  display: block;
+}
+.kit {
+  background: url(/fast/drum-kit.webp) center/contain no-repeat;
+}
+.kit ellipse {
+  opacity: 0;
+  fill: #ffc35a;
+}
+.kit .flash {
+  animation: lit 0.18s;
+}
+@keyframes lit {
+  from {
+    opacity: 0.65;
+  }
+}
+.drums .transport {
+  position: static;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+}
+.drums #run {
+  background: #ffc35a;
+  width: 48px;
+}
+.transport input {
+  margin: 0;
+  width: 85px;
+  background: #241a11;
+  border: 1px solid #846a3b;
+  color: #ffc35a;
+  font: bold 20px Arial;
+  padding: 8px;
+  border-radius: 12px;
+}
+.mc .grooves select,
+.mc .grooves svg {
+  width: 100%;
+}
+.mc .grooves svg {
+  margin-top: 6px;
+  fill: #ffc35a;
+}
+@media (max-width: 800px) {
+  .metro {
+    margin-top: 20px;
+  }
+}
+@media (max-width: 500px) {
+  body[data-page="metronome"] .hero {
+    width: 100%;
+    padding-top: 12px;
+  }
+  body[data-page="metronome"] .hero > div:first-child {
+    padding: 0 16px;
+  }
+  .mc {
+    margin: 14px 4%;
+    padding: 8px;
+  }
+  .mc > div {
+    gap: 5px;
+  }
+}
+#accent {
+  color: #f3e1ac;
+}
+.metro .case {
+  font-family: Arial, sans-serif;
+}
+.metro #run {
+  min-height: 0;
+}
+@media (max-width: 480px) { .case { background-image: url(/fast/cabinet-small.webp); } }
