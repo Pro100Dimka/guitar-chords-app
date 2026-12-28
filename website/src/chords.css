@@ -106,25 +106,26 @@
   flex: none;
 }
 #measures > div > div {
-  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 #measures button:first-child {
-  padding: 0 18px 0 7px;
+  padding: 0 7px;
   min-width: 55px;
   height: 44px;
   border-radius: 15px;
 }
 #measures button + button {
-  position: absolute;
-  right: 0;
-  top: 0;
-  width: 20px;
-  height: 23px;
+  flex: none;
+  width: 32px;
+  height: 44px;
+  border-radius: 12px;
   font-size: 16px;
   color: inherit;
 }
 #measures [aria-pressed="true"] + button {
-  color: #201906;
+  color: var(--ch-accent);
 }
 .row2 {
   display: grid;
