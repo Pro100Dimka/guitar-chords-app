@@ -99,14 +99,29 @@ export function decodeLyricWords(
 
 // ASR text must not turn into ChordPro chords or section directives on import.
 const literalWord = (word: string) =>
-  Array.from(word)
-    .map((char) =>
-      char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? " " : char
-    )
-    .join("")
+  word
+    .replace(/[\x00-\x1f\x7f]/g, " ")
     .replace(/[\[\]{}]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+export function orderedLyricWords(words: readonly LyricWord[]) {
+  let previousStart = -Infinity;
+  let corrected: LyricWord[] | undefined;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    // Recognition windows can overlap and stamp the next printed word
+    // before the previous one. Keep the lyric's order when placing chords.
+    const onset =
+      word.start < previousStart ? previousStart + 0.001 : word.start;
+    previousStart = onset;
+    if (onset !== word.start) {
+      corrected ??= words.slice();
+      corrected[i] = { ...word, start: onset, end: Math.max(onset, word.end) };
+    }
+  }
+  return corrected ?? words;
+}
 
 /** Join independent chord and word timelines without filling missing lyrics. */
 export function lyricChordContent(
@@ -115,20 +130,9 @@ export function lyricChordContent(
   start: number,
   end: number
 ): string {
-  let previousStart = -Infinity;
-  const sectionWords = words.flatMap((word) => {
-    // Recognition windows can overlap and stamp the next printed word
-    // before the previous one. Keep the lyric's order when placing chords.
-    const onset =
-      word.start < previousStart ? previousStart + 0.001 : word.start;
-    previousStart = onset;
-    if (onset < start || onset >= end) return [];
-    return [
-      onset === word.start
-        ? word
-        : { ...word, start: onset, end: Math.max(onset, word.end) }
-    ];
-  });
+  const sectionWords = orderedLyricWords(words).filter(
+    (word) => word.start >= start && word.start < end
+  );
   const lineStarts = sectionWords
     .filter((word) => word.lineStart)
     .map((word) => word.start);
@@ -158,9 +162,6 @@ export function lyricChordContent(
           time <= 0.2
         )
           return [{ time: 0, text: `[${s.chord}]`, wordEnd: null }];
-        const length = previous
-          ? Array.from(literalWord(previous.word)).length
-          : 0;
         if (
           previous &&
           time < previous.end &&
@@ -168,7 +169,7 @@ export function lyricChordContent(
           (!previous.timingEstimated ||
             (sectionWords[wordIndex]?.lineStart &&
               previous.end - previous.start <= 1.2)) &&
-          length > 1
+          Array.from(literalWord(previous.word)).length > 1
         ) {
           const index = wordIndex - 1;
           const chords = wordChords.get(index) ?? [];

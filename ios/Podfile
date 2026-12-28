@@ -34,6 +34,15 @@ target 'freetune' do
     'Microphone',
   ])
 
+  pre_install do |installer|
+    # Match the icon families used by FreeTune and registered in UIAppFonts.
+    installer.pod_targets.each do |pod|
+      next unless pod.pod_name == 'RNVectorIcons'
+
+      pod.root_spec.resources = %w[Fonts/MaterialCommunityIcons.ttf Fonts/Ionicons.ttf]
+    end
+  end
+
   post_install do |installer|
     react_native_post_install(
       installer,

@@ -1,6 +1,10 @@
 import { requestSongDeletion } from "../../components/library-files";
 // src/screens/library/index.tsx
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation
+} from "@react-navigation/native";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -18,7 +22,7 @@ import Text from "../../components/styled-text";
 import { useTranslation } from "react-i18next";
 import LibraryItem from "./library-item";
 import SearchBar from "./search";
-import LocalSongChords from "./local-song-chords";
+import { LocalSongChords } from "./local-song-chords";
 import { localSongChordsSupported } from "../../components/local-song-chords";
 import { songRecognitionAvailable } from "../../components/song-autofill/recognition";
 import palette from "../../theme/palette";
@@ -36,6 +40,36 @@ import {
 
 const PAGE_LIMIT = 10;
 const LIBRARY_READ_LIMIT = 40;
+const songKey = (item: ISong) => String(item.id);
+
+function reconcileSongs(previous: ISong[], data: ISong[]) {
+  if (!previous.length) return data;
+  // Most refreshes keep the same order. Allocate an index only if a row
+  // actually moved, and copy the prefix only at the first difference.
+  let byId: Map<number, ISong> | undefined;
+  let rows: ISong[] | undefined;
+  for (let i = 0; i < data.length; i++) {
+    const song = data[i];
+    let old: ISong | undefined = previous[i];
+    if (old?.id !== song.id) {
+      if (!byId) {
+        byId = new Map();
+        for (const row of previous) byId.set(row.id, row);
+      }
+      old = byId.get(song.id);
+    }
+    const row =
+      old && old.title === song.title && old.band_name === song.band_name
+        ? old
+        : song;
+    if (!rows && row !== previous[i]) rows = previous.slice(0, i);
+    rows?.push(row);
+  }
+  if (rows) return rows;
+  return previous.length === data.length
+    ? previous
+    : previous.slice(0, data.length);
+}
 
 const Library: React.FC = () => {
   const { t } = useTranslation();
@@ -68,13 +102,15 @@ const Library: React.FC = () => {
   );
   const [loading, setLoading] = useState(true); // для первой загрузки
   const [loadingMore, setLoadingMore] = useState(false); // для подгрузки
-  const loadedQuery = useRef("");
+  const loadedQuery = useRef({ filters: "", collection: "", selection: "" });
   const recentCursor = useRef<RecentSongsCursor>({ offset: 0, buffered: [] });
   const [loadError, setLoadError] = useState(false);
   const pagination = useRef({
     page: 0,
     loadedCount: 0,
     after: undefined as ISong | undefined,
+    buffered: [] as ISong[],
+    exhausted: false,
     hasMore: true,
     pending: false,
     failed: false,
@@ -82,25 +118,36 @@ const Library: React.FC = () => {
   });
   const [filters, setFilters] = useState("");
   const [collection, setCollection] = useState("AllSongs");
+  // A song can update its reading position many times while this screen
+  // remains mounted underneath it. Rebuild filtered lists only on return.
+  const visible = useIsFocused();
   const saved = usePreferences((state) =>
-    collection === "AllSongs" ? null : state.songs
+    !visible || collection === "AllSongs" ? null : state.songs
   );
-  const selection = useMemo(() => {
-    if (collection === "AllSongs") return "";
-    const entries = Object.entries(saved ?? {}).filter(([, song]) =>
-      collection === "Favorites" ? song.favorite : song.opened > 0
-    );
-    if (collection === "RecentSongs")
-      entries.sort((a, b) => b[1].opened - a[1].opened);
-    return entries
-      .map(([id]) => Number(id))
-      .filter((id) => Number.isSafeInteger(id) && id > 0)
-      .join(",");
+  const selectedIds = useMemo(() => {
+    if (!saved) return [];
+    const recent = collection === "RecentSongs";
+    const entries: { id: number; opened: number }[] = [];
+    const ids: number[] = [];
+    let aliases = false;
+    for (const key of Object.keys(saved)) {
+      const song = saved[key];
+      const opened = recent ? song.opened : 0;
+      if (recent ? !(opened > 0) : !song.favorite) continue;
+      const id = Number(key);
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      if (String(id) !== key) aliases = true;
+      if (recent) entries.push({ id, opened });
+      else ids.push(id);
+    }
+    if (recent) {
+      entries.sort((a, b) => b.opened - a.opened);
+      for (const entry of entries) ids.push(entry.id);
+    }
+    // Only legacy keys such as "01" can duplicate a numeric ID.
+    return aliases ? [...new Set(ids)] : ids;
   }, [saved, collection]);
-  const selectedIds = useMemo(
-    () => [...new Set(selection.split(",").filter(Boolean).map(Number))],
-    [selection]
-  );
+  const selection = useMemo(() => selectedIds.join(","), [selectedIds]);
   const loadSongs = useCallback(
     async (pageNumber: number = 0) => {
       if (!focused.current) return;
@@ -117,18 +164,13 @@ const Library: React.FC = () => {
       if (pageNumber === 0) {
         pagination.current.page = 0;
         pagination.current.after = undefined;
+        pagination.current.buffered = [];
+        pagination.current.exhausted = false;
         pagination.current.hasMore = true;
-        const query = `${filters}:${collection}:${selection}`;
-        if (loadedQuery.current !== query) {
-          pagination.current.loadedCount = 0;
-          setSongs([]);
-        } else {
-          limit = Math.max(limit, pagination.current.loadedCount);
-        }
-        loadedQuery.current = query;
+        limit = Math.max(limit, pagination.current.loadedCount);
         setLoadingMore(false);
         setLoading(true);
-      } else setLoadingMore(true);
+      } else if (!pagination.current.buffered.length) setLoadingMore(true);
       try {
         let data: ISong[];
         if (collection === "RecentSongs") {
@@ -144,13 +186,21 @@ const Library: React.FC = () => {
           if (!page || requestId !== pagination.current.requestId) return;
           data = page.songs;
           recentCursor.current = page.cursor;
+        } else if (pagination.current.buffered.length) {
+          data = pagination.current.buffered.splice(0, limit);
         } else {
           data = [];
           let after = pagination.current.after;
-          while (data.length < limit) {
+          // Each favorites query repeats the full ID list. Once scrolling
+          // starts, read several pages but publish only one at a time.
+          const readLimit =
+            collection === "Favorites" && pageNumber > 0
+              ? LIBRARY_READ_LIMIT
+              : limit;
+          while (data.length < readLimit) {
             const batchLimit = Math.min(
               LIBRARY_READ_LIMIT,
-              limit - data.length
+              readLimit - data.length
             );
             const batch = await getAllItems<ISong>({
               ...libraryQuery(filters, after),
@@ -163,27 +213,15 @@ const Library: React.FC = () => {
             if (batch.length < batchLimit) break;
             after = batch.at(-1);
           }
+          pagination.current.exhausted = data.length < readLimit;
+          if (data.length > limit)
+            pagination.current.buffered = data.splice(limit);
         }
 
         if (requestId !== pagination.current.requestId) return;
         if (pageNumber === 0) {
           pagination.current.loadedCount = data.length;
-          setSongs((previous) => {
-            if (!previous.length) return data;
-            const byId = new Map(previous.map((song) => [song.id, song]));
-            // The library query projects only the ID, title and artist.
-            const rows = data.map((song) => {
-              const old = byId.get(song.id);
-              return old?.title === song.title &&
-                old.band_name === song.band_name
-                ? old
-                : song;
-            });
-            return rows.length === previous.length &&
-              rows.every((song, index) => song === previous[index])
-              ? previous
-              : rows;
-          });
+          setSongs((previous) => reconcileSongs(previous, data));
         } else {
           pagination.current.loadedCount += data.length;
           setSongs((prev) => [...prev, ...data]);
@@ -194,9 +232,10 @@ const Library: React.FC = () => {
           collection === "RecentSongs"
             ? recentCursor.current.buffered.length > 0 ||
               recentCursor.current.offset < selectedIds.length
-            : data.length === limit &&
-              (collection === "AllSongs" ||
-                pagination.current.loadedCount < selectedIds.length);
+            : pagination.current.buffered.length > 0 ||
+              (!pagination.current.exhausted &&
+                (collection === "AllSongs" ||
+                  pagination.current.loadedCount < selectedIds.length));
       } catch (error) {
         if (requestId === pagination.current.requestId) {
           console.info("Error fetching songs:", error);
@@ -211,20 +250,44 @@ const Library: React.FC = () => {
         }
       }
     },
-    [filters, collection, selection, selectedIds]
+    [filters, collection, selectedIds]
   );
   const latestLoadSongs = useRef(loadSongs);
   latestLoadSongs.current = loadSongs;
+  const loadNext = useCallback(() => {
+    const { page, pending, hasMore, failed } = pagination.current;
+    // A queued scroll event can still carry the previous search's callback.
+    if (
+      loadSongs === latestLoadSongs.current &&
+      page > 0 &&
+      !failed &&
+      !pending &&
+      hasMore
+    )
+      void loadSongs(page);
+  }, [loadSongs]);
   useFocusEffect(
     useCallback(() => {
+      if (!visible) return;
       focused.current = true;
-      loadSongs(0);
+      // Preference edits that preserve the ordered IDs keep the current page.
+      const previous = loadedQuery.current;
+      if (
+        previous.filters !== filters ||
+        previous.collection !== collection ||
+        previous.selection !== selection
+      ) {
+        loadedQuery.current = { filters, collection, selection };
+        pagination.current.loadedCount = 0;
+        setSongs([]);
+      }
+      latestLoadSongs.current(0);
       return () => {
         focused.current = false;
         pagination.current.requestId++;
         pagination.current.pending = false;
       };
-    }, [loadSongs])
+    }, [filters, collection, selection, visible])
   );
 
   return (
@@ -434,21 +497,10 @@ const Library: React.FC = () => {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           data={songs}
-          keyExtractor={(item) => String(item.id)}
+          keyExtractor={songKey}
           style={styles.list}
           renderItem={renderSong}
-          onEndReached={() => {
-            const { page, pending, hasMore, failed } = pagination.current;
-            // A queued scroll event can still carry the previous search's callback.
-            if (
-              loadSongs === latestLoadSongs.current &&
-              page > 0 &&
-              !failed &&
-              !pending &&
-              hasMore
-            )
-              void loadSongs(page);
-          }}
+          onEndReached={loadNext}
           onEndReachedThreshold={0.5}
           contentContainerStyle={styles.listContent}
           ListFooterComponent={

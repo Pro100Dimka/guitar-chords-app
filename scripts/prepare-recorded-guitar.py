@@ -49,6 +49,11 @@ def write_reference_strings(folder, references):
     for index, (frequency, pcm) in enumerate(references):
         blocks = []
         for start in range(0, len(pcm), 8192):
+            # Keep the attack and first half of the sustain ready for live
+            # playback. Later blocks are rarely reached at low frets.
+            if start < len(pcm) // 2:
+                blocks.append(base64.b64encode(pcm[start:start + 8192].astype("<i2").tobytes()).decode("ascii"))
+                continue
             values = pcm[start:start + 8192].astype("<u2")
             packets = []
             for order in range(1, 4):

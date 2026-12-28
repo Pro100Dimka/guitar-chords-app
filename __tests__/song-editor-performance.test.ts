@@ -2,6 +2,7 @@ import {
   chordNotationPattern,
   createSongEditorState,
   hasSongChordsAsync,
+  isChordLine,
   songChords,
   songContentFromEditor,
   transposeSong,
@@ -30,6 +31,24 @@ test.each([false, true])(
     }
   }
 );
+
+test("a lyric stops chord classification at the first word outside the notation", () => {
+  const parse = jest.spyOn(chordNotationPattern, "test");
+  try {
+    expect(isChordLine("C | lyrics " + "Am ".repeat(5000))).toBe(false);
+    expect(parse).toHaveBeenCalledTimes(2);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+test("single rows retain aliases, repeats, spacing and the expansion limit", () => {
+  expect(createSongEditorState("C4 | F2 : (×3)\nC4 and F2").text).toBe(
+    "Csus4 | Fsus2 : (×3)\nC4 and F2"
+  );
+  const long = "C4 ".repeat(40000) + "\nA2";
+  expect(createSongEditorState(long).text).toBe("C4 ".repeat(40000) + "\nAsus2");
+});
 
 test("typing in aligned chord and lyric rows reuses unchanged reflow blocks", () => {
   const original = Array.from(

@@ -1,3 +1,35 @@
+const scheduler: {
+  unstable_LowPriority: number;
+  unstable_UserBlockingPriority: number;
+  unstable_scheduleCallback(priority: number, work: () => void): unknown;
+  unstable_cancelCallback(task: unknown): void;
+} = require("scheduler");
+
+// Queue the next slice behind input and rendering without waiting for a
+// timer tick when the runtime is free. Cancellation also releases the waiter.
+function scheduledTurn(priority: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const cancel = () => {
+      scheduler.unstable_cancelCallback(task);
+      resolve();
+    };
+    const task = scheduler.unstable_scheduleCallback(priority, () => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    });
+    signal?.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+export function backgroundTurn(signal?: AbortSignal) {
+  return scheduledTurn(scheduler.unstable_LowPriority, signal);
+}
+
+export function inputTurn() {
+  return scheduledTurn(scheduler.unstable_UserBlockingPriority);
+}
+
 /** Let input and paint run between bounded pieces of non-transactional work. */
 export function cooperativeWork(
   nextTurn = () =>
@@ -49,19 +81,21 @@ function parserTurn(signal?: AbortSignal) {
 export async function finishParserAsync<T>(
   work: ParserWork<T>,
   signal?: AbortSignal,
-  initialYield = true
+  initialYield = true,
+  nextTurn = parserTurn,
+  sliceMs = 4
 ): Promise<T> {
   try {
-    if (initialYield) await parserTurn(signal);
-    let deadline = Date.now() + 4,
+    if (initialYield) await nextTurn(signal);
+    let deadline = Date.now() + sliceMs,
       units = 0;
     while (true) {
       if (signal?.aborted) throw parserAborted();
       const step = work.next();
       if (step.done) return step.value;
       if (++units >= 1024 || Date.now() >= deadline) {
-        await parserTurn(signal);
-        deadline = Date.now() + 4;
+        await nextTurn(signal);
+        deadline = Date.now() + sliceMs;
         units = 0;
       }
     }

@@ -27,6 +27,10 @@ export async function buildTabs() {
     dir + "notation-symbols.LICENSE.txt",
   );
   const write = (file, data) => writeFileSync(dir + file, data);
+  write(
+    "cooperative-work.js",
+    strip(section(components("cooperative-work"), "export function finishParser<", "const parserAborted")),
+  );
   // Use the application modules directly. Type-only imports disappear before the browser loads them.
   for (const name of [
     "tablature",
@@ -43,15 +47,28 @@ export async function buildTabs() {
       name === "tablature-editor" || name === "tablature-rows"
         ? play(name.slice(10) + ".ts")
         : components(name);
+    if (name === "tablature-musicxml-import") {
+      // The browser uses DOMParser and the synchronous score reader.
+      code = code
+        .replace(
+          section(code, "import { DomHandler", "import type { Element"),
+          'import {DomUtils,parseDocument} from "./xml.js";\n' +
+            'import {finishParser} from "./cooperative-work";\n',
+        )
+        .replace(
+          'import { readTabSnapshot } from "./tablature-xml-snapshot";',
+          ""
+        )
+        .replace(
+          section(
+            code,
+            "export function importMusicXmlAsync",
+            "  const roots = document.children"
+          ),
+          "function* parseMusicXml(xml,fileName){\n  const document = parseDocument(xml);\n  const snapshot = undefined;\n"
+        );
+    }
     code = code
-      .replace(
-        'import { DomUtils, parseDocument } from "htmlparser2";',
-        'import {DomUtils,parseDocument} from "./xml.js";',
-      )
-      .replace(
-        'import { readTabSnapshot } from "./tablature-xml-snapshot";',
-        "const readTabSnapshot=()=>undefined;",
-      )
       .replace(
         'import { songFieldLimits } from "../@interfaces";',
         read("src/@interfaces.ts").match(
@@ -67,9 +84,9 @@ export async function buildTabs() {
         s.replace(/^(  )(TabNote|TabRest|Tablature)(,?)$/gm, "$1type $2$3"),
       )
       // Browser export is standard MusicXML, without the native compressed project attachment.
-      .replace(/import \{ withTabSnapshot \}.*$/m, "")
+      .replace(/import \{ tabSnapshotWork \}.*$/m, "")
       .replace(
-        "return asTab ? withTabSnapshot(score, tab) : score;",
+        "return asTab ? yield* tabSnapshotWork(score, tab) : score;",
         "return score;",
       );
     write(name + ".js", strip(code));

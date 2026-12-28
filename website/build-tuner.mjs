@@ -75,8 +75,7 @@ export async function buildTuner() {
   for (const [index, ref] of refs.entries()) {
     const blocks = json("assets/guitar-samples/" + index + ".json").map(
       (block) => {
-        if (!block.startsWith("z:"))
-          throw Error("Unexpected guitar bank format");
+        if (!block.startsWith("z:")) return Buffer.from(block, "base64");
         const iter = unpack(
           inflateRawSync(Buffer.from(block.slice(2), "base64")),
         );

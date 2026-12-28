@@ -24,7 +24,8 @@ import { execFileSync } from "node:child_process";
 import Renderer, { act } from "react-test-renderer";
 import { Alert } from "react-native";
 import Settings from "../src/screens/settings";
-import { changeLanguage } from "../src/locales";
+import { ValueWheel } from "../src/components/value-wheel";
+import { changeLanguage, langs, languages } from "../src/locales";
 import { Action, Sheet } from "../src/screens/song/tools";
 import { db } from "../src/components/database";
 import { getAllItems } from "../src/components/database/crud";
@@ -265,13 +266,24 @@ test.each(["cancel", "timeout"])(
   }
 );
 
+test.each([[undefined, "play"], ["tuner", "tuner"], ["library", "library"]])(
+  "initial tab restores %s or opens Play on a fresh install",
+  async (tab, expected) => {
+    const value = JSON.stringify({ tab });
+    jest.mocked(getAllItems).mockImplementation(async query =>
+      tab && query.parameters?.[0] === "experience" ? [{ length: value.length, value }] : []
+    );
+    await loadPreferences();
+    expect(usePreferences.getState().tab).toBe(expected);
+  }
+);
+
 test.each(["{broken", "null", "[]"])(
   "corrupted global preferences still load healthy song chunks: %s",
   async (value) => {
     jest.mocked(getAllItems).mockImplementation(async (query) => {
-      if (query.fields === "length(value) AS length")
-        return [{ length: value.length }];
-      if (query.parameters?.[0] === "experience") return [{ value }];
+      if (query.parameters?.[0] === "experience")
+        return [{ length: value.length, value }];
       return [
         { key: "song:9:0", value: JSON.stringify({ tempo: 123, capo: 3 }) }
       ];
@@ -310,9 +322,8 @@ test.each(
       kind === "legacy" ? { songs: { 17: damaged } } : {}
     );
     jest.mocked(getAllItems).mockImplementation(async (query) => {
-      if (query.fields === "length(value) AS length")
-        return [{ length: legacy.length }];
-      if (query.parameters?.[0] === "experience") return [{ value: legacy }];
+      if (query.parameters?.[0] === "experience")
+        return [{ length: legacy.length, value: legacy }];
       return kind === "chunk"
         ? [{ key: "song:17:0", value: JSON.stringify(damaged) }]
         : [];
@@ -330,7 +341,7 @@ test.each(["null", "[]", "123"])(
     jest
       .mocked(getAllItems)
       .mockImplementation(async (query) =>
-        query.parameters?.[0] === "song:%" ? [{ key: "song:17:0", value }] : []
+        query.parameters?.[1] === "song;" ? [{ key: "song:17:0", value }] : []
       );
     await expect(loadPreferences()).rejects.toThrow("PreferenceReadFailed");
     expect(usePreferences.getState().saveError).toBe(true);
@@ -348,7 +359,7 @@ test("malformed rhythm division in a saved song cannot block the library", async
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%"
+      query.parameters?.[1] === "song;"
         ? [{ key: "song:17:0", value: JSON.stringify(raw) }]
         : []
     );
@@ -475,8 +486,7 @@ test("song preferences and cover survive serialization and reload; failed commit
   usePreferences.setState({ songs: {} });
   jest.mocked(getAllItems).mockImplementation(async (query) => {
     const value = saved.get("experience")!;
-    if (query.fields?.startsWith("length")) return [{ length: value.length }];
-    if (query.fields?.startsWith("substr")) return [{ value }];
+    if (query.fields?.startsWith("length")) return [{ length: value.length, value }];
     return [...saved.entries()]
       .filter(([key]) => key.startsWith("song:"))
       .map(([key, value]) => ({ key, value }));
@@ -504,8 +514,7 @@ test.each([
   async (savedZoom, expected) => {
     const text = JSON.stringify({ playGuitarZoom: savedZoom });
     jest.mocked(getAllItems).mockImplementation(async (query) => {
-      if (query.fields?.startsWith("length")) return [{ length: text.length }];
-      if (query.fields?.startsWith("substr")) return [{ value: text }];
+      if (query.fields?.startsWith("length")) return [{ length: text.length, value: text }];
       return [];
     });
     await loadPreferences();
@@ -528,8 +537,7 @@ test("a settled guitar size is serialized and restored", async () => {
   expect(JSON.parse(text).playGuitarZoom).toBe(1.31);
   usePreferences.setState({ playGuitarZoom: 1 });
   jest.mocked(getAllItems).mockImplementation(async (query) => {
-    if (query.fields?.startsWith("length")) return [{ length: text.length }];
-    if (query.fields?.startsWith("substr")) return [{ value: text }];
+    if (query.fields?.startsWith("length")) return [{ length: text.length, value: text }];
     return [];
   });
   await loadPreferences();
@@ -884,8 +892,8 @@ test.each([false, true])(
     });
     expect(legacy.length).toBeGreaterThan(2 * 1024 * 1024);
     jest.mocked(getAllItems).mockImplementation(async (query) => {
-      if (query.fields === "length(value) AS length")
-        return [{ length: legacy.length }];
+      if (query.fields === "length(value) AS length, substr(value, 1, 65536) AS value")
+        return [{ length: legacy.length, value: legacy.slice(0, 65536) }];
       const match = query.fields?.match(
         /^substr\(value, (\d+), 65536\) AS value$/
       );
@@ -898,7 +906,7 @@ test.each([false, true])(
             )
           }
         ];
-      if (query.parameters?.[0] === "song:%") return [];
+      if (query.parameters?.[1] === "song;") return [];
       throw new Error("Oversized CursorWindow read");
     });
     const writes: unknown[][] = [];
@@ -960,7 +968,7 @@ test("song chunks load even when the global experience row is absent", async () 
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%"
+      query.parameters?.[1] === "song;"
         ? [{ key: "song:17:0", value: JSON.stringify({ tempo: 123, capo: 3 }) }]
         : []
     );
@@ -1023,19 +1031,56 @@ test("startup reads song preferences in bounded pages and joins split documents"
   jest.mocked(db.readTransaction).mockImplementation(runFixture);
   await loadPreferences();
   expect(
+    jest.mocked(executeSql).mock.calls.filter(([, args]) => args?.[0] === "experience")
+  ).toHaveLength(1);
+  expect(
     jest.mocked(executeSql).mock.calls
-      .filter(([, parameters]) => parameters?.[0] === "song:%")
+      .filter(([, parameters]) => parameters?.[1] === "song;")
       .map(([sql, parameters]) => [
         sql.endsWith("LIMIT 32 OFFSET 0"),
         parameters
       ])
   ).toEqual([
-    [true, ["song:%", "song:", "song;"]],
-    [true, ["song:%", "song:", "song;", "song:200:0"]]
+    [true, ["song:", "song;"]],
+    [true, ["song:200:0", "song;"]]
   ]);
   expect(usePreferences.getState().instrument).toBe("chromatic");
   expect(Object.keys(usePreferences.getState().songs)).toHaveLength(32);
   expect(usePreferences.getState().songs[200].tempo).toBe(123);
+});
+
+test("local saves compare only edited songs and a replaced library still reconciles all rows", async () => {
+  const { updateSong, removeSong } = usePreferences.getState();
+  for (const id of [1, 2, 3]) updateSong(id, { tempo: 90 });
+  await flushPreferences();
+  const baseline = usePreferences.getState().songs;
+  updateSong(1, { tempo: 100 });
+  removeSong(2);
+  updateSong(4, { tempo: 120 });
+  const current = usePreferences.getState().songs;
+  const executeSql = jest.fn();
+  jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+    body({ executeSql });
+    success?.();
+  });
+  const keys = jest.spyOn(Object, "keys");
+  const entries = jest.spyOn(Object, "entries");
+  try {
+    await flushPreferences();
+    for (const spy of [keys, entries])
+      expect(spy.mock.calls.some(([obj]) => obj === baseline || obj === current)).toBe(false);
+  } finally {
+    entries.mockRestore();
+    keys.mockRestore();
+  }
+  const rows = () => executeSql.mock.calls.map(([, args]) => args[0]);
+  expect(rows()).toEqual(expect.arrayContaining(["song:1:0", "song:2:%", "song:4:0"]));
+  expect(rows()).not.toContain("song:3:0");
+  executeSql.mockClear();
+  usePreferences.setState({ songs: { 3: baseline[3] } });
+  updateSong(3, { tempo: 130 });
+  await flushPreferences();
+  expect(rows()).toEqual(expect.arrayContaining(["song:1:%", "song:3:0", "song:4:%"]));
 });
 
 test("preference flushes serialize pending transactions and save the latest revision", () => {
@@ -1086,6 +1131,99 @@ test("modern backups enforce each field limit and legacy oversized records remai
   expect(
     parseLibraryBackup(encode(1, { band_name: "x".repeat(1001) }))[0].band_name
   ).toHaveLength(1001);
+});
+
+test("repeated position saves replace only the known row for a short song", async () => {
+  const executeSql = jest.fn();
+  jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+    body({ executeSql });
+    success?.();
+  });
+  const { updateSong } = usePreferences.getState();
+  updateSong(711, { position: 1 });
+  await flushPreferences();
+  executeSql.mockClear();
+  updateSong(711, { position: 2 });
+  await flushPreferences();
+  const writes = executeSql.mock.calls.filter(([, args]) => args[0].startsWith("song:711:"));
+  expect(writes.map(([, args]) => args[0])).toEqual(["song:711:0"]);
+  expect(JSON.parse(writes[0][1][1]).position).toBe(2);
+});
+
+test("position saves reuse loaded notes and keep separate score chunks when switching songs", async () => {
+  const rows = [631, 632].map((id, index) => ({
+    key: `song:${id}:0`,
+    value: JSON.stringify({
+      tablature: { ...tablature, tempo: 90 + index, sourceText: "a".repeat(70000) }
+    })
+  }));
+  jest.mocked(getAllItems).mockImplementation(async (query) =>
+    query.parameters?.[1] === "song;" ? rows : []
+  );
+  await loadPreferences();
+  const store = usePreferences.getState();
+  const serialized: Tablature[] = [];
+  const stringify = JSON.stringify;
+  const spy = jest.spyOn(JSON, "stringify").mockImplementation((value) => {
+    if (value?.notes) serialized.push(value);
+    return stringify(value);
+  });
+  try {
+    for (const position of [1, 2, 3]) {
+      for (const id of [631, 632]) {
+        store.updateSong(id, { position });
+        await flushPreferences();
+      }
+    }
+    store.updateSong(631, { tablature: { ...tablature, tempo: 140 } });
+    await flushPreferences();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(serialized.map((score) => score.tempo)).toEqual([90, 91, 140]);
+  expect(serialized[0].notes).toBe(store.songs[631].tablature?.notes);
+  expect(serialized[1].notes).toBe(store.songs[632].tablature?.notes);
+});
+
+test("position saves reuse complete score chunks across Unicode boundaries", async () => {
+  const chunks = new Map<string, string>();
+  jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+    body({
+      executeSql: (_sql, args) => {
+        if (String(args?.[0]).startsWith("song:630:") && args?.[1])
+          chunks.set(String(args[0]), String(args[1]));
+      }
+    });
+    success?.();
+  });
+  const sourceText = "🎸".repeat(70000);
+  usePreferences.getState().updateSong(630, {
+    tablature: { ...tablature, sourceText }
+  });
+  await flushPreferences();
+  expect(chunks.size).toBe(3);
+  const slice = String.prototype.slice;
+  let fullDocumentSlices = 0;
+  const spy = jest.spyOn(String.prototype, "slice").mockImplementation(function (
+    this: string, start, end
+  ) {
+    if (this.length > 65536) fullDocumentSlices++;
+    return slice.call(this, start, end);
+  });
+  try {
+    usePreferences.getState().updateSong(630, { position: 123 });
+    await flushPreferences();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(fullDocumentSlices).toBe(0);
+  for (const part of chunks.values()) {
+    expect(part.length).toBeLessThanOrEqual(65536);
+    expect(part).not.toMatch(/[\uD800-\uDBFF]$/);
+  }
+  expect(JSON.parse([...chunks.values()].join(""))).toMatchObject({
+    position: 123, tablature: { sourceText }
+  });
 });
 
 test("saving the reading position rewrites only the changed chunk of a long score", async () => {
@@ -1562,6 +1700,82 @@ test("valid UTF-8 boundaries, BOM, Unicode and line endings remain readable", as
   });
 });
 
+test("each guitar adjustment updates its own wheel without rebuilding the settings screen", async () => {
+  const previous = usePreferences.getState();
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    usePreferences.setState({ guitarTension: 1 });
+    await act(async () => {
+      screen = Renderer.create(React.createElement(Settings));
+    });
+    const wheels = () => screen.root.findAllByType(ValueWheel).map(node => node.props);
+    const before = wheels();
+    const changes = [0, 0, 0];
+    let last = before;
+    for (const value of [0.75, 0.5, 0.25, 0]) {
+      await act(async () => usePreferences.setState({ guitarTension: value }));
+      const next = wheels();
+      expect(next[1].value).toBe(value * 100);
+      next.forEach((props, i) => { if (props !== last[i]) changes[i]++; });
+      last = next;
+    }
+    expect(changes).toEqual([0, 4, 0]);
+    const update = jest.fn();
+    await act(async () => usePreferences.setState({ update }));
+    wheels()[2].onChange(65);
+    expect(update).toHaveBeenCalledWith({ guitarSensitivity: 0.65 });
+  } finally {
+    if (screen) await act(async () => screen.unmount());
+    usePreferences.setState(previous);
+  }
+});
+
+test("language picker mounts a limited window and finds entries beyond it", async () => {
+  const original = langs.slice();
+  const supported = ["en", "ru", "ua", ...Object.keys(
+    jest.requireActual("../src/locales/extra").extraLocales
+  )];
+  langs.splice(0, langs.length, ...supported);
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(React.createElement(Settings));
+    });
+    const press = (prefix: string) => screen.root.findAll(node =>
+      typeof node.props.onPress === "function" &&
+      node.props.accessibilityLabel?.startsWith(prefix)
+    )[0].props.onPress;
+    await act(async () => press("language,")());
+    const rows = () => new Set(screen.root.findByType(Sheet).findAll(node =>
+      typeof node.props.accessibilityState?.selected === "boolean" &&
+      node.props.accessibilityLabel?.includes(", ")
+    ).map(node => node.props.accessibilityLabel));
+    expect(rows().size).toBeGreaterThan(0);
+    expect(rows().size).toBeLessThan(24);
+    const search = (query: string) => screen.root.findAllByProps({
+      accessibilityLabel: "LanguageSearch"
+    })[0].props.onChangeText(query);
+    const planned = languages.find(item => !supported.includes(item.code))!;
+    await act(async () => search(planned.names.en));
+    const pending = screen.root.findAll(node =>
+      node.props.accessibilityLabel?.startsWith(planned.native + ",") &&
+      typeof node.props.onPress === "function"
+    )[0];
+    expect(pending.props.disabled).toBe(true);
+    await act(async () => pending.props.onPress());
+    expect(changeLanguage).not.toHaveBeenCalled();
+    await act(async () => search("no-language-found"));
+    expect(rows().size).toBe(0);
+    const last = languages.filter(item => supported.includes(item.code)).at(-1)!;
+    await act(async () => search(last.names.en));
+    await act(async () => press(last.native + ",")());
+    expect(changeLanguage).toHaveBeenCalledWith(last.code);
+  } finally {
+    langs.splice(0, langs.length, ...original);
+    if (screen) await act(async () => screen.unmount());
+  }
+});
+
 test.each(["PrivacyPolicy", "LocalChordsLicenses", "LibraryBackup", "language"])(
   "a queued %s press cannot open a sheet over another tab",
   async (label) => {
@@ -1992,7 +2206,7 @@ test("startup reassembles out-of-order chunks and rejects a missing part without
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%" ? rows : []
+      query.parameters?.[1] === "song;" ? rows : []
     );
   await loadPreferences();
   const songs = usePreferences.getState().songs;
@@ -2004,20 +2218,69 @@ test("startup reassembles out-of-order chunks and rejects a missing part without
   expect(usePreferences.getState().saveError).toBe(true);
 });
 
+test("waiting on SQLite does not cost an extra timer turn per page", async () => {
+  let offset = 0;
+  jest.mocked(getAllItems).mockImplementation(async (query) => {
+    if (query.parameters?.[1] !== "song;") return [];
+    jest.setSystemTime(Date.now() + 8);
+    if (offset === 96) return [];
+    return Array.from({ length: 32 }, () => ({
+      key: `song:${100 + offset++}:0`,
+      value: "{}"
+    }));
+  });
+  await loadPreferences();
+  expect(Object.keys(usePreferences.getState().songs)).toHaveLength(96);
+});
+
+test("legacy migration lets input run between slow serializations before its single transaction", async () => {
+  const value = JSON.stringify({ songs: { 1: { capo: 2 }, 2: { capo: 3 } } });
+  jest.mocked(getAllItems).mockImplementation(async (query) =>
+    query.parameters?.[0] === "experience" ? [{ length: value.length, value }] : []
+  );
+  const scheduler = require("scheduler");
+  const stringify = JSON.stringify;
+  const events: string[] = [];
+  const spy = jest.spyOn(JSON, "stringify").mockImplementation((song) => {
+    if (song?.capo === 2) {
+      events.push("first");
+      scheduler.unstable_scheduleCallback(scheduler.unstable_UserBlockingPriority, () => {
+        events.push("input");
+      });
+      jest.setSystemTime(Date.now() + 5);
+    }
+    if (song?.capo === 3) events.push("second");
+    return stringify(song);
+  });
+  try {
+    const reading = loadPreferences();
+    await jest.advanceTimersByTimeAsync(50);
+    await reading;
+  } finally {
+    spy.mockRestore();
+  }
+  expect(events).toEqual(["first", "input", "second"]);
+  expect(db.transaction).toHaveBeenCalledTimes(1);
+});
+
 test("large startup preference loads yield without publishing a partial library", async () => {
   usePreferences.getState().updateSong(999, { tempo: 123 });
   await flushPreferences();
   const before = usePreferences.getState().songs;
   const rows = Array.from({ length: 64 }, (_, index) => ({
     key: `song:${index + 1}:0`,
-    value: JSON.stringify({ tempo: 92, capo: index % 12 })
+    get value() {
+      // Simulate an expensive row within a page, independent of query latency.
+      if (index === 0) jest.setSystemTime(Date.now() + 5);
+      return JSON.stringify({ tempo: 92, capo: index % 12 });
+    }
   })).sort((a, b) => (a.key < b.key ? -1 : 1));
   jest
     .mocked(getAllItems)
     .mockImplementation(async (query) =>
-      query.parameters?.[0] === "song:%"
+      query.parameters?.[1] === "song;"
         ? rows
-            .filter(({ key }) => key > String(query.parameters?.[3] ?? ""))
+            .filter(({ key }) => key > String(query.parameters?.[0] ?? ""))
             .slice(0, query.limit)
         : []
     );

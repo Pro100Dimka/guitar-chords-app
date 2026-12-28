@@ -2,9 +2,9 @@ import {
   encodeAudioBase64,
   decodeAudioAssetInChunks
 } from "./audio-asset-codec";
-import { finishParserAsync } from "./cooperative-work";
+import { backgroundTurn, finishParserAsync } from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
-import { pcmWave } from "./pcm-wave";
+import { writePcmHeader } from "./pcm-wave";
 import { BASS_TUNING, type TabNote } from "./tablature";
 
 // Load only the articulation and string being played.
@@ -76,6 +76,45 @@ export function bassNoteKey(
   return voice(note, string, open, volume).key;
 }
 
+// Only simultaneous requests with the same cancellation lifetime can share
+// a decode. Never retain a bank of uncompressed samples between batches.
+const decoding = new WeakMap<AbortSignal, Map<string, Promise<Uint8Array>>>();
+
+function* bassWave(pcm: Uint8Array, rate: number, gain: number) {
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.length);
+  const scratch = new Uint8Array(12288);
+  const output = new DataView(scratch.buffer);
+  const chunks: string[] = [];
+  let start = 0;
+  do {
+    const header = start ? 0 : 44;
+    const end = Math.min(pcm.length, start + scratch.length - header);
+    if (header) writePcmHeader(scratch, pcm.length, rate, 2);
+    // Gain belongs to this voice. Keep the shared stereo PCM immutable.
+    if (gain !== 1) {
+      for (let i = start; i < end; i += 2)
+        output.setInt16(
+          header + i - start,
+          Math.max(
+            -32768,
+            Math.min(32767, Math.round(view.getInt16(i, true) * gain))
+          ),
+          true
+        );
+    } else if (header) scratch.set(pcm.subarray(start, end), header);
+    chunks.push(
+      encodeAudioBase64(
+        header || gain !== 1
+          ? scratch.subarray(0, header + end - start)
+          : pcm.subarray(start, end)
+      )
+    );
+    start = end;
+    yield;
+  } while (start < pcm.length);
+  return chunks.join("");
+}
+
 export async function prepareBassNote(
   note: TabNote,
   string: number,
@@ -91,28 +130,32 @@ export async function prepareBassNote(
   )
     return;
   if (signal?.aborted) return;
-  const encoded = banks[kind][string]()[index];
-  const pcm = await finishParserAsync(
-    decodeAudioAssetInChunks(encoded),
-    signal,
-    false
-  );
-  const bytes = pcmWave(pcm.length / 4, rate, 2);
-  bytes.set(pcm, 44);
-  if (gain !== 1) {
-    const view = new DataView(bytes.buffer);
-    for (let i = 44; i < bytes.length; i += 2)
-      view.setInt16(
-        i,
-        Math.max(
-          -32768,
-          Math.min(32767, Math.round(view.getInt16(i, true) * gain))
-        ),
-        true
-      );
+  const source = `${kind}:${string}:${index}`;
+  let pending = signal && decoding.get(signal);
+  if (signal && !pending) decoding.set(signal, (pending = new Map()));
+  let task = pending?.get(source);
+  if (!task) {
+    task = finishParserAsync(
+      decodeAudioAssetInChunks(banks[kind][string]()[index]),
+      signal,
+      false,
+      backgroundTurn
+    );
+    pending?.set(source, task);
   }
+  let pcm: Uint8Array;
+  try {
+    pcm = await task;
+  } finally {
+    if (pending?.get(source) === task) pending.delete(source);
+  }
+  const wave = await finishParserAsync(
+    bassWave(pcm, rate, gain),
+    signal,
+    false,
+    backgroundTurn
+  );
   if (signal?.aborted) return;
-  const wave = encodeAudioBase64(bytes);
   if (!performanceAudio.preparedFingeringSupported) {
     performanceAudio.prepareGuitar(key, wave);
     return;

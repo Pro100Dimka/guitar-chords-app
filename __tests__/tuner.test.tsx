@@ -87,7 +87,12 @@ jest.mock("react-native-reanimated", () => ({
     require("react").useRef({ value }).current,
   withTiming: (value: unknown) => value
 }));
-jest.mock("react-native-worklets", () => ({ runOnJS: (fn: unknown) => fn }));
+const mockUIQueue: (() => void)[] = [];
+jest.mock("react-native-worklets", () => ({
+  runOnJS: (fn: unknown) => fn,
+  scheduleOnUI: (fn: (...args: unknown[]) => void, ...args: unknown[]) =>
+    mockUIQueue.push(() => fn(...args))
+}));
 jest.mock("react-native-gesture-handler", () => ({
   GestureDetector: "GestureDetector",
   Gesture: {
@@ -153,6 +158,47 @@ test.each([
     }
   }
 );
+
+test("tuner readiness reuses the Skia scene until geometry or tuning changes", async () => {
+  const previous = usePreferences.getState();
+  usePreferences.setState({ instrument: "guitar", tuning: "standard" });
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Tuner active />);
+    });
+    const scene = () =>
+      screen.root.find((node) => String(node.type) === "Canvas").props.children;
+    const resize = (width: number) =>
+      screen.root
+        .findAll((node) => typeof node.props.onLayout === "function")[0]
+        .props.onLayout({ nativeEvent: { layout: { width, height: 800 } } });
+    await act(async () => resize(400));
+    const scenes = new Set([scene()]);
+    jest.mocked(Gesture.Manual).mockClear();
+    for (const notify of [
+      screen.root.findByType(ImageBackground).props.onLoad,
+      screen.root.findByType(NoteIndicator).props.onReady,
+      screen.root.findByType(require("../src/screens/tuner/strings").default).props.onReady,
+      screen.root.findByType(Buttons).props.onReady
+    ]) {
+      await act(async () => notify());
+      scenes.add(scene());
+    }
+    expect(scenes.size).toBe(1);
+    expect(Gesture.Manual).not.toHaveBeenCalled();
+    await act(async () => resize(412));
+    expect(Gesture.Manual).toHaveBeenCalledTimes(1);
+    expect(scenes.has(scene())).toBe(false);
+    expect(screen.root.findByType(NoteIndicator).props.width).toBe(412);
+    const resized = scene();
+    await act(async () => usePreferences.setState({
+      tuning: "custom", customTuning: [38, 45, 50, 55, 59, 64]
+    }));
+    expect(scene() === resized).toBe(false);
+  } finally {
+    await act(async () => usePreferences.setState(previous));
+  }
+});
 
 test.each([
   { delay: 0, emptyFrames: 0 },
@@ -841,6 +887,20 @@ test("microphone recovery clears a stale pitch and announces the first fresh sam
   expect(reading()).toEqual(expect.stringContaining("111.0"));
 });
 
+test("a stall is detected three seconds after the last buffer between checks", async () => {
+  jest.useFakeTimers();
+  await act(async () => { screen = Renderer.create(<Tuner active />); });
+  const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+  await act(async () => {
+    jest.advanceTimersByTime(750);
+    receive({note: "Silence", rms: 0, pitch: 0, refFreq: 0, octave: 0, direction: "=", diff: 0});
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(2999));
+  expect(MicrophoneStream.restartRecording).not.toHaveBeenCalled();
+  await act(async () => jest.advanceTimersByTimeAsync(1));
+  expect(MicrophoneStream.restartRecording).toHaveBeenCalledTimes(1);
+});
+
 test("a synchronous microphone bridge error does not permanently lock recovery", async () => {
   jest.useFakeTimers();
   jest.spyOn(console, "warn").mockImplementation(() => {});
@@ -980,6 +1040,9 @@ test("backgrounding cancels microphone recovery queued before the next JS turn",
     change("background");
   });
   expect(MicrophoneStream.restartRecording).not.toHaveBeenCalled();
+  // Let the independent 30 s first-frame timeout expire in the renderer.
+  await act(async () => jest.advanceTimersByTimeAsync(31000));
+  expect(jest.getTimerCount()).toBe(0);
   await act(async () => {
     change("active");
     await jest.advanceTimersByTimeAsync(1500);
@@ -1166,6 +1229,79 @@ test("foreground permission refresh cannot be lost behind a pending request", as
   expect(screen.root.findAllByType(Tuner)).toHaveLength(0);
   expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
 });
+
+test.each(["guitar", "chromatic"] as const)(
+  "steady silence and confirmed pitch send no duplicate %s values to the UI thread",
+  async (instrument) => {
+    jest.useFakeTimers();
+    const previous = usePreferences.getState();
+    usePreferences.setState({
+      instrument, chromaticOctave: null, tuning: "standard",
+      autoDetect: true, tunerReference: 440, tunerSound: false
+    });
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Tuner active />);
+      });
+      const receive = jest.mocked(MicrophoneStream.addListener).mock.calls.at(-1)![0];
+      const dial = screen.root.findByType(
+        instrument === "guitar"
+          ? NoteIndicator
+          : require("../src/screens/tuner/chormatic-wheel").default
+      );
+      const silence = {
+        note: "Silence", rms: 0, pitch: 0, refFreq: 0, octave: 0,
+        direction: "=" as const, diff: 0
+      };
+      await act(async () => receive(silence));
+      const writes = jest.fn();
+      for (const key of ["note", "fill", "rms", "signal"]) {
+        const shared = dial.props[key];
+        if (!shared) continue;
+        let current = shared.value;
+        Object.defineProperty(shared, "value", {
+          get: () => current,
+          set: (value) => {
+            current = value;
+            writes(key);
+          }
+        });
+      }
+      await act(async () => {
+        for (let count = 0; count < 100; count++) {
+          jest.advanceTimersByTime(20);
+          receive(silence);
+        }
+      });
+      expect(writes).not.toHaveBeenCalled();
+      await act(async () => receive({ ...silence, rms: 0.01 }));
+      expect(writes).toHaveBeenCalledWith("rms");
+      const tone = {
+        ...silence, note: "E", octave: 2, rms: 0.1,
+        pitch: 82.4069, refFreq: 82.4069
+      };
+      await act(async () => {
+        for (let i = 0; i < 12; i++) {
+          jest.advanceTimersByTime(100);
+          receive(tone);
+        }
+      });
+      expect(dial.props.fill.value).toBe(1);
+      writes.mockClear();
+      await act(async () => {
+        jest.advanceTimersByTime(100);
+        receive(tone);
+      });
+      expect(writes).not.toHaveBeenCalled();
+      await act(async () => receive({ ...tone, pitch: 82.407 }));
+      expect(writes.mock.calls).toEqual([["note"]]);
+      expect(dial.props.note.value.pitch).toBe(82.407);
+    } finally {
+      await act(async () => screen.unmount());
+      usePreferences.setState(previous);
+    }
+  }
+);
 
 test("silence does not repeatedly restart the recorder", async () => {
   await act(async () => {
@@ -1430,6 +1566,20 @@ test("selecting a new string clears the previous measurement during reference pl
       expect.anything(),
       expect.objectContaining({ string: 1 })
     );
+    const { plucks, pluckLevels } = screen.root.findByType(
+      require("../src/screens/tuner/strings").default
+    ).props;
+    mockUIQueue.length = 0;
+    play.mock.lastCall![3]!.onAttack!();
+    expect(plucks.value).toEqual([]);
+    expect(pluckLevels.value).toEqual([]);
+    // Merge with the latest UI state when the worklet actually runs.
+    plucks.value = [2, 1];
+    pluckLevels.value = [0.8, 0.4];
+    mockUIQueue.shift()!();
+    expect(plucks.value).toEqual([2, 2]);
+    expect(pluckLevels.value[0]).toBe(0.8);
+    expect(pluckLevels.value[1]).toBeGreaterThan(0.4);
     expect(screen.root.findByType(NoteIndicator).props.currString.name).toBe(
       "A"
     );

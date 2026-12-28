@@ -1,6 +1,7 @@
 import type { SQLTransaction } from "react-native-sqlite-2";
 import { db } from "../src/components/database";
 import {
+  DraftBaseline,
   readTablatureDraft,
   TablatureDraft,
   writeTablatureDraft
@@ -56,20 +57,20 @@ beforeEach(async () => {
     const transactionRows = new Map(rows);
     const tx: SQLTransaction = {
       executeSql: (sql, args = [], callback) => {
-        let result: Array<{ key: string; value: string; size: number }> = [];
+        let result: Array<{ key: string; value: string | null }> = [];
         if (sql.startsWith("SELECT")) {
           result = [...transactionRows.entries()]
             .filter(
               ([key]) =>
-                key.startsWith("tablature-draft:") &&
-                (!sql.includes("key > ?") || key > String(args[2]))
+                key.toLowerCase() >= String(args[1]).toLowerCase() &&
+                key.toLowerCase() < String(args[2]) &&
+                key !== args[3]
             )
             .sort(([left], [right]) => (left < right ? -1 : 1))
             .slice(0, Number(args.at(-1)))
             .map(([key, value]) => ({
               key,
-              value: value.slice(0, Number(args[0])),
-              size: value.length
+              value: Buffer.byteLength(value) <= Number(args[0]) ? value : null
             }));
           readPageSizes.push(result.length);
         } else if (sql.startsWith("DELETE")) {
@@ -116,6 +117,12 @@ beforeEach(async () => {
   });
   await readTablatureDraft();
   readPageSizes = [];
+});
+
+test("clearing an already empty draft does not open a write transaction", async () => {
+  const before = jest.mocked(db.transaction).mock.calls.length;
+  await writeTablatureDraft(null);
+  expect(db.transaction).toHaveBeenCalledTimes(before);
 });
 
 test("restores a canonical document and its saved baseline without changing song settings", async () => {
@@ -187,10 +194,25 @@ test("a long four-track draft preserves both scores and writes only edited fragm
   const edit = { ...value, tab: { ...tab, tempo: 96 } };
   insertedKeys = [];
   deletedKeys = [];
-  await writeTablatureDraft(edit);
+  await writeTablatureDraft(canonical(edit), {});
   expect(insertedKeys).toHaveLength(4);
   expect(deletedKeys).toEqual([]);
   await expect(readTablatureDraft()).resolves.toEqual(canonical(edit));
+
+  // Removing a note shifts every subsequent byte, including all the
+  // untouched tracks and the saved score. Only its row and metadata change.
+  const removed = {
+    ...edit,
+    tab: { ...edit.tab, notes: tab.notes.filter((_, i) => i !== 1400) }
+  };
+  for (const document of [removed, edit]) {
+    insertedKeys = [];
+    await writeTablatureDraft(canonical(document), {});
+    expect(insertedKeys).toHaveLength(2);
+    expect(insertedKeys).toContain("tablature-draft:meta");
+    expect(deletedKeys).toEqual([]);
+    await expect(readTablatureDraft()).resolves.toEqual(canonical(document));
+  }
 
   autoCommit = false;
   const undo = writeTablatureDraft(value);
@@ -209,6 +231,30 @@ test("a long four-track draft preserves both scores and writes only edited fragm
   expect(deletedKeys).toHaveLength(chunks - 1);
   expect(rows.size).toBe(2);
   await expect(readTablatureDraft()).resolves.toEqual(canonical(draft()));
+});
+
+test("editor autosaves reuse only the matching baseline and preserve the draft format", async () => {
+  const baseline: DraftBaseline = {};
+  const savedTab = normalizeTablature(draft(2).tab)!;
+  const original = { ...draft(), savedTab, tab: savedTab };
+  await writeTablatureDraft(original, baseline);
+  const first = baseline.current;
+  expect(first?.score).toBe(savedTab);
+  const edit = {
+    ...original,
+    tab: normalizeTablature(draft(6).tab)!,
+    practice: defaultTabPractice()
+  };
+  await writeTablatureDraft(edit, baseline);
+  expect(baseline.current).toBe(first);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(edit));
+  insertedKeys = [];
+  await writeTablatureDraft(edit);
+  expect(insertedKeys).toEqual([]);
+  const next = { ...edit, savedTab: edit.tab, song: { id: 8, title: "New" } };
+  await writeTablatureDraft(next, baseline);
+  expect(baseline.current?.score).toBe(edit.tab);
+  await expect(readTablatureDraft()).resolves.toEqual(canonical(next));
 });
 
 test("takes an immutable snapshot before a pending database write", async () => {
@@ -283,6 +329,9 @@ test("a score at the bar and note limits survives bounded chunk storage", async 
   };
   await writeTablatureDraft(value);
   const chunks = [...rows.entries()].filter(([key]) => /:\d+$/.test(key));
+  insertedKeys = [];
+  await writeTablatureDraft(value, {});
+  expect(insertedKeys).toEqual([]);
   expect(chunks.length).toBeGreaterThan(1);
   expect(chunks.every(([, chunk]) => chunk.length <= 65536)).toBe(true);
   expect(
@@ -291,7 +340,58 @@ test("a score at the bar and note limits survives bounded chunk storage", async 
         !/^[\uDC00-\uDFFF]/.test(chunk) && !/[\uD800-\uDBFF]$/.test(chunk)
     )
   ).toBe(true);
+  const restored = await readTablatureDraft();
+  expect(restored).toEqual(canonical(value));
+  expect(restored!.tab).toBe(restored!.savedTab);
+});
+
+test("restoring a track edit shares matching events but keeps distinct techniques and rests", async () => {
+  const part = {
+    ...emptyTablature(),
+    version: 3 as const,
+    grid: [{ tick: 0, numerator: 4, denominator: 4 as const, beats: [0, 0.5, 1, 1.5, 2] }],
+    notes: [{ string: 0, fret: 3, tick: 0, duration: 12, techniques: ["vibrato" as const] }],
+    rests: [{ tick: 24, duration: 12 }]
+  };
+  const savedTab = { ...part, tracks: [part, part, part] };
+  const value = {
+    ...draft(),
+    song: { id: 1, title: "界".repeat(70000) },
+    savedTab,
+    tab: {
+      ...part,
+      tracks: [
+        { ...part, notes: [{ ...part.notes[0], techniques: ["letRing" as const] }] },
+        part,
+        { ...part, rests: [{ tick: 48, duration: 12 }] }
+      ]
+    }
+  };
+  await writeTablatureDraft(value);
+  const restored = (await readTablatureDraft())!;
+  expect(restored).toEqual(canonical(value));
+  const { tab, savedTab: original } = restored;
+  expect(tab.grid).toBe(original.grid);
+  expect(tab.notes).toBe(original.notes);
+  expect(tab.tracks![0].notes).not.toBe(original.tracks![0].notes);
+  expect(tab.tracks![1].notes).toBe(original.tracks![1].notes);
+  expect(tab.tracks![2].rests).not.toBe(original.tracks![2].rests);
+});
+
+test("large legacy drafts accept reordered fields and reject a damaged second score", async () => {
+  const value = draft();
+  value.song!.title = "界".repeat(70000);
+  const install = (text: string) => {
+    rows.clear();
+    rows.set("tablature-draft:0", text.slice(0, 65536));
+    rows.set("tablature-draft:1", text.slice(65536));
+    rows.set("tablature-draft:meta", JSON.stringify({ version: 1, length: text.length, parts: 2 }));
+  };
+  const { song, ...scores } = canonical(value);
+  install(JSON.stringify({ song, ...scores }));
   await expect(readTablatureDraft()).resolves.toEqual(canonical(value));
+  install(JSON.stringify({ ...value, savedTab: { ...value.savedTab, tempo: -1 } }));
+  await expect(readTablatureDraft()).rejects.toThrow("TabDraftInvalid");
 });
 
 test.each([
@@ -299,6 +399,7 @@ test.each([
   (data: Map<string, string>) => data.delete("tablature-draft:0"),
   (data: Map<string, string>) => data.set("tablature-draft:meta", "{}"),
   (data: Map<string, string>) => data.set("tablature-draft:extra", "stale"),
+  (data: Map<string, string>) => data.set("TABLATURE-DRAFT:0", "stale"),
   (data: Map<string, string>) =>
     data.set("tablature-draft:0", "x".repeat(65537)),
   (data: Map<string, string>) => {

@@ -21,6 +21,21 @@ import Text from "../components/styled-text";
 const Tab = createBottomTabNavigator();
 const getMetronome = () => require("../screens/metronome").default;
 const metronomeRoute = "Metronome";
+const usesGuitarSurface = (route: string) =>
+  route === "play" || route === "tuner";
+
+// Focus changes affect the safe area, not the navigator configuration.
+function TabSurface({ children }: React.PropsWithChildren) {
+  const fullBleed = usePreferences((state) => usesGuitarSurface(state.tab));
+  return (
+    <SafeAreaView
+      edges={fullBleed ? ["left", "right"] : ["top", "left", "right"]}
+      style={[layout.container, fullBleed && layout.guitarSurface]}
+    >
+      {children}
+    </SafeAreaView>
+  );
+}
 
 const TabLayout = () => {
   const { t } = useTranslation();
@@ -29,24 +44,12 @@ const TabLayout = () => {
   const compact = width - insets.left - insets.right < 360;
   const labelLines = fontScale > (compact ? 1.15 : 1.3) ? 2 : 1;
   const labelHeight = 16 * labelLines * Math.min(fontScale, 1.3);
-  const activeTab = usePreferences((state) => state.tab);
-  const usesGuitarSurface = (route: string) =>
-    route === "play" || route === "tuner";
+  const initialRoute = React.useRef(usePreferences.getState().tab).current;
   return (
-    <SafeAreaView
-      edges={
-        usesGuitarSurface(activeTab)
-          ? ["left", "right"]
-          : ["top", "left", "right"]
-      }
-      style={[
-        layout.container,
-        usesGuitarSurface(activeTab) && layout.guitarSurface
-      ]}
-    >
+    <TabSurface>
       <Tab.Navigator
         detachInactiveScreens
-        initialRouteName={usePreferences.getState().tab}
+        initialRouteName={initialRoute}
         tabBar={(props) => {
           const { routes, index } = props.state;
           const focused = routes[index];
@@ -182,7 +185,7 @@ const TabLayout = () => {
           options={{ tabBarButton: () => null, freezeOnBlur: false }}
         />
       </Tab.Navigator>
-    </SafeAreaView>
+    </TabSurface>
   );
 };
 const styles = {

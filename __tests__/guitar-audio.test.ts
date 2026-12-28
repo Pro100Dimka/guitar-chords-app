@@ -6,6 +6,22 @@ import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar } from 
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
 
+test("extra guitar slots use their own tuning and the physical string of the sample", () => {
+  const tuning = [38, 45, 50, 55, 59, 64];
+  const merged = [40, 45, 50, 55, 59, 64, 0, ...tuning];
+  for (let string = 0; string < 6; string++) {
+    const note: TabNote = {
+      tick: 0, string, duration: 24, fret: 5, velocity: 87,
+      techniques: ["vibrato", "letRing", "slide"]
+    };
+    Object.freeze(note.techniques);
+    const slot = { ...note, string: string + 7 };
+    expect(guitarNoteKey(slot, 90, merged, 72, string)).toBe(
+      guitarNoteKey(note, 90, tuning, 72)
+    );
+  }
+});
+
 test("revoicing keeps the elapsed time and ends with the original PCM samples", () => {
   for (const source of [
     audioAssetBase64(require("../assets/guitar-live-strokes/C.json").up),
@@ -57,6 +73,31 @@ test("let ring reuses the same pluck across written durations without losing its
   expect(energy(renderedNote(ringing), 0.4, 0.6)).toBeGreaterThan(0.001);
   expect(tabNoteExpression({ ...ringing, duration: 96 }, 60)?.seconds).toBe(4);
   expect(tabNoteExpression({ ...ringing, techniques: ["letRing", "vibrato"] }, 67)?.techniques).toContain("vibrato");
+});
+
+test("a plain chord matches all six voices of the neutral expression mixer", () => {
+  const notes = [40, 45, 50, 55, 59, 64];
+  const neutral = tabNoteExpression(
+    { string: 0, fret: 0, tick: 0, duration: 120, velocity: 64 },
+    60
+  );
+  expect(neutral).toBeDefined();
+  const plain = new DataView(toByteArray(prepareGuitar(notes)).buffer);
+  const reference = new DataView(
+    toByteArray(prepareGuitar(notes, 440, undefined, neutral)).buffer
+  );
+  expect(plain.byteLength).toBe(reference.byteLength);
+  let peak = 0;
+  let error = 0;
+  for (let i = 44; i < plain.byteLength; i += 2) {
+    const sample = plain.getInt16(i, true);
+    peak = Math.max(peak, Math.abs(sample));
+    error = Math.max(error, Math.abs(sample - reference.getInt16(i, true)));
+  }
+  expect(peak).toBeGreaterThan(0);
+  // Accumulating phase instead of multiplying the frame index can round
+  // either side of an integer PCM boundary.
+  expect(error).toBeLessThanOrEqual(1);
 });
 
 test("a mixed stroke has a strong front, a ringing tail and separate up/down attacks", async () => {
@@ -172,6 +213,44 @@ test("returning to the tuner does not resend cached waves until actual playback"
   expect(jest.mocked(performanceAudio.prepareGuitar).mock.calls.length).toBe(0);
   playGuitar([40]);
   expect(performanceAudio.prepareGuitar).toHaveBeenCalledTimes(1);
+});
+
+test("open strings have a direct PCM prefix and a compressed sustain", () => {
+  const refs = require("../assets/guitar-samples/references.json");
+  for (const [i, ref] of refs.entries()) {
+    const blocks: string[] = require(`../assets/guitar-samples/${i}.json`);
+    const firstPacked = blocks.findIndex(block => block.startsWith("z:"));
+    expect(firstPacked).toBeGreaterThan(0);
+    const frames = blocks.slice(0, firstPacked).reduce(
+      (sum, block) => sum + toByteArray(block).length / 2, 0
+    );
+    expect(frames).toBeGreaterThanOrEqual(22050 * (3 + 0.085));
+    expect(frames).toBeLessThan(ref.frames);
+  }
+});
+
+test("unaligned PCM blocks preserve the attack and sustain as the string cache grows", () => {
+  const expected = [40, 59].map(midi => prepareGuitar([midi], 440, 0));
+  jest.isolateModules(() => {
+    const codec = require("../src/components/audio-asset-codec");
+    const decode = codec.decodeAudioAsset;
+    const spy = jest.spyOn(codec, "decodeAudioAsset").mockImplementation((block) => {
+      const pcm: Uint8Array = decode(block);
+      const packet = new Uint8Array(pcm.length + 2);
+      packet.set(pcm, 1);
+      return packet.subarray(1, 1 + pcm.length);
+    });
+    try {
+      const guitar = require("../src/components/guitar-audio");
+      expect(guitar.prepareGuitar([40], 440, 0) === expected[0]).toBe(true);
+      const prefix = spy.mock.calls.length;
+      expect(prefix).toBeGreaterThan(0);
+      expect(guitar.prepareGuitar([59], 440, 0) === expected[1]).toBe(true);
+      expect(spy.mock.calls.length).toBeGreaterThan(prefix);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 test("a cold pluck loads only its recorded string and the source frames it can play", () => {
@@ -364,6 +443,8 @@ describe("responsive cold guitar preparation", () => {
   });
 
   test("unfinished decoding yields again when the work budget is consumed", async () => {
+    const turn = jest.spyOn(require("../src/components/cooperative-work"), "backgroundTurn")
+      .mockResolvedValueOnce(undefined);
     let clock = 0;
     jest.spyOn(
       (globalThis as typeof globalThis & { performance: { now: () => number } }).performance,
@@ -371,13 +452,27 @@ describe("responsive cold guitar preparation", () => {
     ).mockImplementation(() => (clock += 5));
     const controller = new AbortController();
     const pending = warmGuitar([47], 436, controller.signal, 2);
-    await jest.advanceTimersByTimeAsync(0);
-    expect(jest.getTimerCount()).toBeGreaterThan(0);
+    await Promise.resolve();
+    expect(turn).toHaveBeenCalledTimes(2);
     expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
     controller.abort();
     await jest.runAllTimersAsync();
     await pending;
     expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+  });
+
+  test("a touch promotes its queued reference without a second synthesis", async () => {
+    const scheduler = require("scheduler");
+    const cancel = jest.spyOn(scheduler, "unstable_cancelCallback");
+    const background = new AbortController();
+    const warm = warmGuitar([49], 432.5, background.signal);
+    const play = playGuitar([49], 432.5);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    background.abort();
+    await jest.runAllTimersAsync();
+    await Promise.all([warm, play]);
+    expect(performanceAudio.prepareGuitar).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.guitar).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -431,6 +526,17 @@ describe("awaited native guitar preparation", () => {
     await Promise.all([live, take]);
     expect(preparedGuitarWave(key)).toMatch(/^UklGR/);
     expect(performanceAudio.prepareFingering).not.toHaveBeenCalledWith(key, expect.stringMatching(/^UklGR/));
+  });
+
+  test("a canceled tap never uploads a cached WAV after a late native miss", async () => {
+    prepareGuitar([47]);
+    const controller = new AbortController();
+    jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(false);
+    const pending = playGuitar([47], 440, controller.signal);
+    controller.abort();
+    await pending;
+    expect(performanceAudio.prepareFingering).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.guitar).not.toHaveBeenCalled();
   });
 
   test("an evicted native voice is restored before playback and cancelled restores stay silent", async () => {

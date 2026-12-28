@@ -72,6 +72,28 @@ def runtime_assets(arch, platform):
         return py.result(), ort.result(), wheel.result()
 
 
+def runtime_file(path):
+    """Filter build and test inputs before converting extensions to frameworks."""
+    # Embedded iOS has no Tk backend, interactive help console or package installer.
+    if path.parts[0] in {"ensurepip", "idlelib", "tkinter", "turtle.py", "turtledemo"}:
+        return False
+    if path == Path("pydoc_data/topics.py"):
+        return False
+    if path.parent == Path("lib-dynload") and path.suffix == ".so":
+        module = path.name.split(".")[0]
+        return not (module.startswith("_test") or module in {
+            "_ctypes_test", "_xxtestfuzz", "xxlimited", "xxlimited_35", "xxsubtype",
+        })
+    if path.parts[:1] == ("numpy",):
+        if path.suffix in {".pyi", ".pxd"} or path.parts[1:2] == ("_pyinstaller",):
+            return False
+        if path.as_posix() in {"numpy/conftest.py", "numpy/testing/print_coercion_tables.py"}:
+            return False
+        if path.parent == Path("numpy/_core") and path.suffix == ".so":
+            return not path.name.split(".")[0].endswith("_tests")
+    return True
+
+
 def stage(app, link, arch, platform):
     variant = "ios-arm64" if platform == "iphoneos" else "ios-arm64_x86_64-simulator"
     py, ort, wheel = runtime_assets(arch, platform)
@@ -95,6 +117,8 @@ def stage(app, link, arch, platform):
             if rel.parts[0] == "Python.framework":
                 dst = link / rel
             elif rel.parts[:2] == ("lib", "python3.13") and "test" not in rel.parts:
+                if not runtime_file(rel.relative_to("lib/python3.13")):
+                    continue
                 dst = home / rel
             else:
                 continue
@@ -107,7 +131,8 @@ def stage(app, link, arch, platform):
     (python / "Python").chmod(0o755)
     with zipfile.ZipFile(wheel) as z:
         for item in z.namelist():
-            if "tests" not in Path(item).parts and not item.endswith((".pyc", ".h", ".a")):
+            path = Path(item)
+            if "tests" not in path.parts and path.suffix not in {".pyc", ".h", ".a"} and runtime_file(path):
                 z.extract(item, lib)
     frameworks = [python]
     for path in list(lib.rglob("*.so")):

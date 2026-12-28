@@ -1,5 +1,6 @@
 import {
   Alert,
+  FlatList,
   Image,
   Pressable,
   Linking,
@@ -18,7 +19,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigation } from "@react-navigation/native";
 import { changeLanguage, langs, languageName, languages } from "../locales";
-import { Action, Sheet } from "./song/tools";
+import { Action, Sheet, styles as sheetStyles } from "./song/tools";
 import { useSupport } from "../components/support";
 import palette from "../theme/palette";
 import { usePreferences } from "../components/preferences";
@@ -34,6 +35,44 @@ import {
 const normalizeSearch = (value: string) =>
   value.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
 
+const GuitarAdjustment = React.memo(function GuitarAdjustment({
+  setting,
+  label,
+  stackValues
+}: {
+  setting: "guitarHapticStrength" | "guitarTension" | "guitarSensitivity";
+  label: string;
+  stackValues: boolean;
+}) {
+  const value = usePreferences((state) => state[setting]);
+  return (
+    <View
+      style={[
+        styles.settingRow,
+        styles.rowDivider,
+        stackValues && styles.stackedAdjustment
+      ]}
+    >
+      <Text style={[!stackValues && styles.rowWords, styles.rowLabel]}>
+        {label}
+      </Text>
+      <View style={styles.guitarAdjustment}>
+        <ValueWheel
+          label={label}
+          value={Math.round(value * 100)}
+          min={0}
+          max={100}
+          step={5}
+          unit="%"
+          onChange={(next) =>
+            usePreferences.getState().update({ [setting]: next / 100 })
+          }
+        />
+      </View>
+    </View>
+  );
+});
+
 const Settings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const navigation = useNavigation();
@@ -42,11 +81,6 @@ const Settings: React.FC = () => {
   const lyricsConsent = usePreferences((state) => state.lyricsCloudConsent);
   const modal = usePreferences((state) => state.modalAnalysis);
   const guitarHaptics = usePreferences((state) => state.guitarHaptics);
-  const guitarHapticStrength = usePreferences(
-    (state) => state.guitarHapticStrength
-  );
-  const guitarTension = usePreferences((state) => state.guitarTension);
-  const guitarSensitivity = usePreferences((state) => state.guitarSensitivity);
   const updatePreferences = usePreferences((state) => state.update);
   const [backup, setBackup] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -135,18 +169,26 @@ const Settings: React.FC = () => {
       )
     }));
   }, [language]);
-  const { availableLanguages, plannedLanguages } = useMemo(() => {
-    const availableLanguages: typeof languages = [];
+  const plannedExpanded = showPlanned || !!search;
+  const { languageRows, availableCount, plannedCount } = useMemo(() => {
+    const languageRows: ((typeof languages)[number] | "planned")[] = [];
     const plannedLanguages: typeof languages = [];
     for (const entry of languageIndex) {
       if (entry.text.includes(search)) {
-        (entry.available ? availableLanguages : plannedLanguages).push(
-          entry.item
-        );
+        (entry.available ? languageRows : plannedLanguages).push(entry.item);
       }
     }
-    return { availableLanguages, plannedLanguages };
-  }, [languageIndex, search]);
+    const availableCount = languageRows.length;
+    if (plannedLanguages.length) {
+      languageRows.push("planned");
+      if (plannedExpanded) languageRows.push(...plannedLanguages);
+    }
+    return {
+      languageRows,
+      availableCount,
+      plannedCount: plannedLanguages.length
+    };
+  }, [languageIndex, search, plannedExpanded]);
   const languageRow = (
     item: (typeof languages)[number],
     available: boolean
@@ -249,41 +291,21 @@ const Settings: React.FC = () => {
               color={guitarHaptics ? palette.glass.accent : palette.glass.muted}
             />
           </Pressable>
-          {(
-            [
-              [
-                "GuitarHapticStrength",
-                "guitarHapticStrength",
-                guitarHapticStrength
-              ],
-              ["GuitarTension", "guitarTension", guitarTension],
-              ["GuitarSensitivity", "guitarSensitivity", guitarSensitivity]
-            ] as const
-          ).map(([label, key, value]) => (
-            <View
-              key={key}
-              style={[
-                styles.settingRow,
-                styles.rowDivider,
-                stackValues && styles.stackedAdjustment
-              ]}
-            >
-              <Text style={[!stackValues && styles.rowWords, styles.rowLabel]}>
-                {t(label)}
-              </Text>
-              <View style={styles.guitarAdjustment}>
-                <ValueWheel
-                  label={t(label)}
-                  value={Math.round(value * 100)}
-                  min={0}
-                  max={100}
-                  step={5}
-                  unit="%"
-                  onChange={(next) => updatePreferences({ [key]: next / 100 })}
-                />
-              </View>
-            </View>
-          ))}
+          <GuitarAdjustment
+            setting="guitarHapticStrength"
+            label={t("GuitarHapticStrength")}
+            stackValues={stackValues}
+          />
+          <GuitarAdjustment
+            setting="guitarTension"
+            label={t("GuitarTension")}
+            stackValues={stackValues}
+          />
+          <GuitarAdjustment
+            setting="guitarSensitivity"
+            label={t("GuitarSensitivity")}
+            stackValues={stackValues}
+          />
         </View>
       </View>
       {[
@@ -432,78 +454,99 @@ const Settings: React.FC = () => {
         <Text style={styles.supportHint}>{t("SettingsSupportHint")}</Text>
       </Pressable>
       {language && (
-        <Sheet musical title={t("language")} onClose={closeLanguage}>
-          <View style={styles.languageSearch}>
-            <MaterialCommunityIcons
-              name="magnify"
-              size={23}
-              color={palette.glass.accent}
-            />
-            <TextInput
-              value={languageQuery}
-              onChangeText={setLanguageQuery}
-              placeholder={t("LanguageSearch")}
-              accessibilityLabel={t("LanguageSearch")}
-              placeholderTextColor={palette.glass.muted}
-              underlineColorAndroid="transparent"
-              autoCorrect={false}
-              autoCapitalize="none"
-              returnKeyType="search"
-              onSubmitEditing={Keyboard.dismiss}
-              style={styles.languageInput}
-            />
-            {!!languageQuery && (
-              <Pressable
-                onPress={() => setLanguageQuery("")}
-                accessibilityRole="button"
-                accessibilityLabel={t("ClearSearch")}
-                style={styles.languageClear}
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={21}
-                  color={palette.glass.muted}
-                />
-              </Pressable>
-            )}
-          </View>
+        <Sheet
+          musical
+          title={t("language")}
+          onClose={closeLanguage}
+          scrollable={false}
+        >
+          <FlatList
+            data={languageRows}
+            keyExtractor={(item) => (item === "planned" ? item : item.code)}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            contentContainerStyle={sheetStyles.sheetContent}
+            windowSize={5}
+            maxToRenderPerBatch={6}
+            ListHeaderComponent={
+              <View style={styles.languageHeader}>
+                <View style={styles.languageSearch}>
+                  <MaterialCommunityIcons
+                    name="magnify"
+                    size={23}
+                    color={palette.glass.accent}
+                  />
+                  <TextInput
+                    value={languageQuery}
+                    onChangeText={setLanguageQuery}
+                    placeholder={t("LanguageSearch")}
+                    accessibilityLabel={t("LanguageSearch")}
+                    placeholderTextColor={palette.glass.muted}
+                    underlineColorAndroid="transparent"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    returnKeyType="search"
+                    onSubmitEditing={Keyboard.dismiss}
+                    style={styles.languageInput}
+                  />
+                  {!!languageQuery && (
+                    <Pressable
+                      onPress={() => setLanguageQuery("")}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("ClearSearch")}
+                      style={styles.languageClear}
+                    >
+                      <MaterialCommunityIcons
+                        name="close"
+                        size={21}
+                        color={palette.glass.muted}
+                      />
+                    </Pressable>
+                  )}
+                </View>
 
-          {!!availableLanguages.length && (
-            <Text style={styles.languageSection}>{t("LanguageAvailable")}</Text>
-          )}
-          {availableLanguages.map((item) => languageRow(item, true))}
-          {!!plannedLanguages.length && (
-            <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{
-                  expanded: showPlanned || !!search,
-                  disabled: !!search
-                }}
-                disabled={!!search}
-                onPress={() => setShowPlanned(!showPlanned)}
-                style={styles.languageRow}
-              >
-                <Text style={styles.languageSection}>
-                  {t("LanguagePlanned")} · {plannedLanguages.length}
-                </Text>
-                <MaterialCommunityIcons
-                  name={showPlanned || search ? "chevron-up" : "chevron-down"}
-                  size={22}
-                  color={palette.glass.accent}
-                />
-              </Pressable>
-              {(showPlanned || !!search) && (
-                <>
-                  <Text style={styles.body}>{t("LanguagePlannedHint")}</Text>
-                  {plannedLanguages.map((item) => languageRow(item, false))}
-                </>
-              )}
-            </>
-          )}
-          {!availableLanguages.length && !plannedLanguages.length && (
-            <Text style={styles.body}>{t("LanguageNoResults")}</Text>
-          )}
+                {!!availableCount && (
+                  <Text style={styles.languageSection}>
+                    {t("LanguageAvailable")}
+                  </Text>
+                )}
+              </View>
+            }
+            ListEmptyComponent={
+              <Text style={styles.body}>{t("LanguageNoResults")}</Text>
+            }
+            renderItem={({ item, index }) =>
+              item === "planned" ? (
+                <View style={styles.languageHeader}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      expanded: plannedExpanded,
+                      disabled: !!search
+                    }}
+                    disabled={!!search}
+                    onPress={() => setShowPlanned(!showPlanned)}
+                    style={styles.languageRow}
+                  >
+                    <Text style={styles.languageSection}>
+                      {t("LanguagePlanned")} · {plannedCount}
+                    </Text>
+                    <MaterialCommunityIcons
+                      name={plannedExpanded ? "chevron-up" : "chevron-down"}
+                      size={22}
+                      color={palette.glass.accent}
+                    />
+                  </Pressable>
+
+                  {plannedExpanded && (
+                    <Text style={styles.body}>{t("LanguagePlannedHint")}</Text>
+                  )}
+                </View>
+              ) : (
+                languageRow(item, index < availableCount)
+              )
+            }
+          />
         </Sheet>
       )}
       <Text style={[styles.body, styles.footer]}>
@@ -626,6 +669,7 @@ const Settings: React.FC = () => {
   );
 };
 const styles = StyleSheet.create({
+  languageHeader: { gap: 12 },
   languageSearch: {
     flexDirection: "row",
     alignItems: "center",

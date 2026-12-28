@@ -61,7 +61,6 @@
     </scenes>
     <resources>
 <image name="SplashWordmark" width="840" height="240" />
-        <image name="SplashLogo" width="768" height="512" />
         <image name="splash-back" width="337.5" height="600" />
         <systemColor name="systemBackgroundColor">
             <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace" />

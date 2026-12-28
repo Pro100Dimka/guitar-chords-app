@@ -44,7 +44,7 @@ import {
   useSafeAreaInsets
 } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
+import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import {
   SongPreferences,
@@ -59,6 +59,7 @@ import {
 import {
   AcousticInstrument,
   prepareAcousticInstrument,
+  songSampleUsage,
   transferAcousticInstrument
 } from "../../components/acoustic-instrument";
 import { performanceAudio } from "../../components/performance-audio";
@@ -428,6 +429,28 @@ export function Sheet({
   );
 }
 
+const stringNames = ["E", "A", "D", "G", "B", "e"];
+
+const StringMarker = React.memo(function StringMarker({
+  fret,
+  x,
+  start,
+  ink
+}: {
+  fret: number | null;
+  x: number;
+  start: number;
+  ink: string;
+}) {
+  return fret === null || fret === 0 ? (
+    <SvgText x={x} y={20} textAnchor="middle" fontSize={13} fill={ink}>
+      {fret === null ? "×" : "○"}
+    </SvgText>
+  ) : (
+    <Circle cx={x} cy={42 + (fret - start) * 24} r={7} fill={ink} />
+  );
+});
+
 export function Diagram({
   frets,
   width = 104,
@@ -456,6 +479,53 @@ export function Diagram({
     (viewHeight * width) / viewWidth,
     maxHeight ?? Infinity
   );
+  const stroke = selected ? palette.glass.accent : palette.glass.muted;
+  const nutWidth = start === 1 ? 3 : 1;
+  const strings = frets.length;
+  // Keep horizontal and vertical strokes separate at their intersections.
+  const grid = useMemo(
+    () => (
+      <>
+        <Line
+          x1={28}
+          x2={128}
+          y1={30}
+          y2={30}
+          stroke={stroke}
+          strokeWidth={nutWidth}
+        />
+        <Path
+          d={Array.from(
+            { length: fretCount },
+            (_, i) => `M28 ${54 + i * 24}H128`
+          ).join("")}
+          stroke={stroke}
+          fill="none"
+        />
+        <Path
+          d={Array.from(
+            { length: strings },
+            (_, i) => `M${28 + i * 20} 30V${bottom}`
+          ).join("")}
+          stroke={stroke}
+          fill="none"
+        />
+        {stringNames.slice(0, strings).map((name, i) => (
+          <SvgText
+            key={name}
+            x={28 + i * 20}
+            y={bottom + 22}
+            textAnchor="middle"
+            fontSize={10}
+            fill={palette.glass.muted}
+          >
+            {name}
+          </SvgText>
+        ))}
+      </>
+    ),
+    [bottom, fretCount, nutWidth, strings, stroke]
+  );
   return (
     <Svg
       width={(viewWidth * height) / viewHeight}
@@ -463,54 +533,15 @@ export function Diagram({
       viewBox={`${viewLeft} ${viewTop} ${viewWidth} ${viewHeight}`}
       accessible={false}
     >
-      {Array.from({ length: fretCount + 1 }, (_, i) => (
-        <Line
-          key={`f${i}`}
-          x1={28}
-          x2={128}
-          y1={30 + i * 24}
-          y2={30 + i * 24}
-          stroke={selected ? palette.glass.accent : palette.glass.muted}
-          strokeWidth={i === 0 && start === 1 ? 3 : 1}
-        />
-      ))}
+      {grid}
       {frets.map((fret, i) => (
-        <React.Fragment key={i}>
-          <Line
-            x1={28 + i * 20}
-            x2={28 + i * 20}
-            y1={30}
-            y2={bottom}
-            stroke={selected ? palette.glass.accent : palette.glass.muted}
-          />
-          {[null, 0].includes(fret) ? (
-            <SvgText
-              x={28 + i * 20}
-              y={20}
-              textAnchor="middle"
-              fontSize={13}
-              fill={ink}
-            >
-              {fret === null ? "×" : "○"}
-            </SvgText>
-          ) : (
-            <Circle
-              cx={28 + i * 20}
-              cy={42 + ((fret ?? 0) - start) * 24}
-              r={7}
-              fill={ink}
-            />
-          )}
-          <SvgText
-            x={28 + i * 20}
-            y={bottom + 22}
-            textAnchor="middle"
-            fontSize={10}
-            fill={palette.glass.muted}
-          >
-            {["E", "A", "D", "G", "B", "e"][i]}
-          </SvgText>
-        </React.Fragment>
+        <StringMarker
+          key={i}
+          fret={fret}
+          x={28 + i * 20}
+          start={start}
+          ink={ink}
+        />
       ))}
       {start > 1 && (
         <SvgText x={5} y={47} fontSize={12} fill={palette.glass.ink}>
@@ -570,7 +601,30 @@ export function ChordSheet({
     ({ frets }) => `fingering:${JSON.stringify([capo, ...frets])}`
   );
   const previewKeysKey = JSON.stringify(previewKeys);
+  // A fully resident page needs neither a WebView nor offline WAV renders.
+  const [renderPage, setRenderPage] = useState<{
+    page: string;
+    keys: string[];
+  }>();
   const preparedPreviews = useRef(new Map<string, string>());
+  const requestPreviews = useCallback(
+    (missing: string[]) => {
+      // A tap may have started a render while the page probes were pending.
+      const ready = new Set(preparedPreviews.current.keys());
+      setRenderPage((previous) => {
+        const current = previous?.page === previewKeysKey ? previous.keys : [];
+        const added = missing.filter(
+          (key) => !ready.has(key) && !current.includes(key)
+        );
+        if (!added.length) return current.length ? previous : undefined;
+        return {
+          page: previewKeysKey,
+          keys: [...current.filter((key) => !ready.has(key)), ...added]
+        };
+      });
+    },
+    [previewKeysKey]
+  );
   const pendingPreview = useRef<string | null>(null);
   const previewOwner = useRef(true);
   const previewVisible = useRef(opened);
@@ -592,8 +646,6 @@ export function ChordSheet({
   }, []);
   const playWhenReady = useCallback((key: string, prepared: boolean) => {
     if (!prepared || !previewOwner.current || !previewVisible.current) return;
-    if (!preparedPreviews.current.has(key))
-      preparedPreviews.current.set(key, "");
     if (pendingPreview.current === key) {
       pendingPreview.current = null;
       performanceAudio.playPreparedGuitar(key);
@@ -602,23 +654,34 @@ export function ChordSheet({
   useEffect(() => {
     preparedPreviews.current.clear();
     pendingPreview.current = null;
-    if (!opened || !nativePreview) return;
+    if (!opened || !nativePreview || !visible.length) {
+      setRenderPage(undefined);
+      return;
+    }
     let canceled = false;
     const keys: string[] = JSON.parse(previewKeysKey);
-    keys.forEach((key) => {
-      void performanceAudio
-        .prepareFingering(key, "")
-        .then((prepared) => {
-          if (!canceled) playWhenReady(key, prepared);
-        })
-        .catch(() => {
-          if (!canceled) preparedPreviews.current.delete(key);
-        });
+    void Promise.all(
+      keys.map(async (key) => {
+        const prepared = await performanceAudio
+          .prepareFingering(key, "")
+          .catch(() => false);
+        if (!canceled) playWhenReady(key, prepared);
+        return prepared;
+      })
+    ).then((resident) => {
+      if (!canceled) requestPreviews(keys.filter((_, i) => !resident[i]));
     });
     return () => {
       canceled = true;
     };
-  }, [previewKeysKey, nativePreview, opened, playWhenReady]);
+  }, [
+    previewKeysKey,
+    nativePreview,
+    opened,
+    playWhenReady,
+    visible.length,
+    requestPreviews
+  ]);
   useEffect(() => {
     if (!opened) {
       pendingPreview.current = null;
@@ -639,10 +702,17 @@ export function ChordSheet({
       setAudition((previous) => ({ ...previous, request: 0 }));
     }
   }, [chord, opened, selectedPage]);
+  const waitingForCache = nativePreview && renderPage?.page !== previewKeysKey;
+  const renderIndices = previewKeys.flatMap((key, index) =>
+    !nativePreview || waitingForCache || renderPage?.keys.includes(key)
+      ? [index]
+      : []
+  );
   return (
     <>
-      {opened && (
+      {opened && (!nativePreview || renderPage !== undefined) && (
         <RhythmPlayer
+          waitingForCache={waitingForCache}
           autoplay
           autoStart={
             !nativePreview &&
@@ -654,11 +724,22 @@ export function ChordSheet({
           stroke={audition.request}
           chords={[chord]}
           capo={capo}
-          fingerings={visible.map((option) => option.frets)}
-          previewKeys={nativePreview ? previewKeys : undefined}
+          fingerings={renderIndices.map((index) => visible[index].frets)}
+          previewKeys={
+            nativePreview
+              ? renderIndices.map((index) => previewKeys[index])
+              : undefined
+          }
           onPreviewReady={(key, wave) => {
             if (!previewVisible.current || !previewKeys.includes(key)) return;
             preparedPreviews.current.set(key, wave);
+            // The sheet retains the WAVs for native eviction recovery. Release
+            // the offline renderer and its decoded bank after the last one.
+            if (
+              renderPage?.page === previewKeysKey &&
+              renderPage.keys.every((id) => preparedPreviews.current.has(id))
+            )
+              setRenderPage((page) => (page === renderPage ? undefined : page));
             void performanceAudio
               .prepareFingering(key, wave)
               .then((prepared) => playWhenReady(key, prepared))
@@ -666,7 +747,9 @@ export function ChordSheet({
           }}
           activeFingering={Math.max(
             0,
-            visible.findIndex((option) => option.index === audition.index)
+            renderIndices.findIndex(
+              (index) => visible[index].index === audition.index
+            )
           )}
           pattern="D-------"
           meter={4}
@@ -699,19 +782,21 @@ export function ChordSheet({
                   pendingPreview.current = key;
                   void performanceAudio
                     .prepareFingering(key, "")
+                    .catch(() => false)
                     .then(async (prepared) => {
-                      if (!prepared) {
+                      if (
+                        !prepared &&
+                        previewOwner.current &&
+                        previewVisible.current &&
+                        pendingPreview.current === key
+                      ) {
                         const wave = preparedPreviews.current.get(key);
-                        if (
-                          wave &&
-                          previewOwner.current &&
-                          previewVisible.current &&
-                          pendingPreview.current === key
-                        )
+                        if (wave)
                           prepared = await performanceAudio.prepareFingering(
                             key,
                             wave
                           );
+                        else requestPreviews([key]);
                       }
                       playWhenReady(key, prepared);
                     })
@@ -1177,45 +1262,70 @@ function SongTablature({
   );
 }
 
-export function SongPlayback({
-  content,
-  value,
-  startIndex = 0,
-  startTick,
-  onPosition,
-  onStopped,
-  onTabPlayback
-}: {
+type SongPlaybackProps = {
   content: string;
+  scoreOnly?: boolean;
   value: SongPreferences;
   startIndex?: number;
   startTick?: number;
   onPosition: (index: number, lineProgress?: number) => void;
   onStopped: () => void;
   onTabPlayback?: (source: PositionSource | undefined) => void;
-}) {
-  const score =
-    value.accompaniment === "pattern" || !tablatureNoteCount(value.tablature)
-      ? undefined
-      : value.tablature;
+};
+
+export function SongPlayback(props: SongPlaybackProps) {
+  const { content, value, startIndex = 0, onPosition, onStopped } = props;
+  if (
+    value.accompaniment !== "pattern" &&
+    value.tablature &&
+    tablatureNoteCount(value.tablature)
+  )
+    return <ScorePlayback {...props} score={value.tablature} />;
+  return (
+    <TransitionPractice
+      content={content}
+      value={value}
+      startIndex={startIndex}
+      onChange={() => {}}
+      onChooseRhythm={onStopped}
+      autoplay
+      onPosition={onPosition}
+      onStopped={onStopped}
+    />
+  );
+}
+
+function ScorePlayback({
+  content,
+  scoreOnly,
+  value,
+  score,
+  startIndex = 0,
+  startTick,
+  onPosition,
+  onStopped,
+  onTabPlayback
+}: SongPlaybackProps & { score: NonNullable<SongPreferences["tablature"]> }) {
   const cursor = useMemo(
     () =>
-      score?.chords?.length
+      score.chords?.length
         ? scorePlaybackCursor(
             score.chords,
-            songPlaybackLines(createSongEditorState(content).text),
+            scoreOnly
+              ? []
+              : songPlaybackLines(createSongEditorState(content).text),
             tablatureLength(score)
           )
         : undefined,
-    [score, content]
+    [score, content, scoreOnly]
   );
   const started = useRef(false);
   const loaded = useRef<{
-    score: NonNullable<typeof score>;
+    score: typeof score;
     start: number;
     transpose: number;
   } | null>(null);
-  const transport = useTablature(!!score, () => {}, false);
+  const transport = useTablature(true, () => {}, false);
   useSongMix(transport, value);
   const {
     replaceTab,
@@ -1226,14 +1336,13 @@ export function SongPlayback({
     error,
     positionSource
   } = transport;
-  const hasScore = !!score;
   useEffect(() => {
-    if (!hasScore || status !== "playing" || !onTabPlayback) return;
+    if (status !== "playing" || !onTabPlayback) return;
     onTabPlayback(positionSource);
     return () => onTabPlayback(undefined);
-  }, [hasScore, status, positionSource, onTabPlayback]);
+  }, [status, positionSource, onTabPlayback]);
   useEffect(() => {
-    if (!score || status !== "playing" || !positionSource) return;
+    if (status !== "playing" || !positionSource) return;
     let previous: number | undefined;
     const publishPosition = () => {
       const tick = positionSource.getSnapshot();
@@ -1254,31 +1363,29 @@ export function SongPlayback({
     return unsubscribe;
   }, [score, cursor, status, positionSource, onPosition]);
   useEffect(() => {
-    if (score) {
-      const start =
-        startTick ??
-        score.chords?.[startIndex]?.tick ??
-        barStart(score, startIndex);
-      const next = songPlaybackTab(score, value.tempo);
-      const previous = loaded.current;
-      const sameMusic =
-        previous &&
-        previous.start === start &&
-        previous.transpose === value.transpose &&
-        sameTablature(previous.score, { ...next, tempo: previous.score.tempo });
-      if (sameMusic) {
-        if (previous.score.tempo === next.tempo) return;
-        loaded.current = { ...previous, score: next };
-        setPlaybackTempo(next.tempo);
-        if (status === "preparing" || status === "countingIn") void play();
-        return;
-      }
-      if (!replaceTab(next, undefined, value.transpose)) return;
-      loaded.current = { score: next, start, transpose: value.transpose };
-      started.current = false;
-      seek(start);
-      void play();
-    } else loaded.current = null;
+    const start =
+      startTick ??
+      score.chords?.[startIndex]?.tick ??
+      barStart(score, startIndex);
+    const next = songPlaybackTab(score, value.tempo);
+    const previous = loaded.current;
+    const sameMusic =
+      previous &&
+      previous.start === start &&
+      previous.transpose === value.transpose &&
+      sameTablature(previous.score, { ...next, tempo: previous.score.tempo });
+    if (sameMusic) {
+      if (previous.score.tempo === next.tempo) return;
+      loaded.current = { ...previous, score: next };
+      setPlaybackTempo(next.tempo);
+      if (status === "preparing" || status === "countingIn") void play();
+      return;
+    }
+    if (!replaceTab(next, undefined, value.transpose)) return;
+    loaded.current = { score: next, start, transpose: value.transpose };
+    started.current = false;
+    seek(start);
+    void play();
   }, [
     score,
     value.tempo,
@@ -1295,19 +1402,7 @@ export function SongPlayback({
     if (status === "playing") started.current = true;
     if (error || (started.current && status === "idle")) onStopped();
   }, [status, error, onStopped]);
-  if (score) return null;
-  return (
-    <TransitionPractice
-      content={content}
-      value={value}
-      startIndex={startIndex}
-      onChange={() => {}}
-      onChooseRhythm={onStopped}
-      autoplay
-      onPosition={onPosition}
-      onStopped={onStopped}
-    />
-  );
+  return null;
 }
 
 function EasierChords({
@@ -1408,6 +1503,24 @@ function EasierChords({
   );
 }
 
+function chordTransposer(semitones: number) {
+  const names = new Map<string, string>();
+  return (chord: string) => {
+    let name = names.get(chord);
+    if (name === undefined) {
+      name = transposeChord(chord, semitones);
+      names.set(chord, name);
+    }
+    return name;
+  };
+}
+
+function fromStart<T>(sequence: T[], start: number) {
+  return start
+    ? sequence.slice(start).concat(sequence.slice(0, start))
+    : sequence;
+}
+
 function TransitionPractice({
   content,
   value,
@@ -1438,28 +1551,13 @@ function TransitionPractice({
       ),
     [content]
   );
-  const entries = useMemo(
-    () =>
-      source.map((entry) => ({
-        ...entry,
-        chord: transposeChord(entry.chord, value.transpose - value.capo)
-      })),
-    [source, value.transpose, value.capo]
-  );
-  const sequence = useMemo(
-    () => entries.map((entry) => entry.chord),
-    [entries]
-  );
+  const sequence = useMemo(() => {
+    const transpose = chordTransposer(value.transpose - value.capo);
+    return source.map((entry) => transpose(entry.chord));
+  }, [source, value.transpose, value.capo]);
   const chords = useMemo(() => [...new Set(sequence)], [sequence]);
   const [start, setStart] = useState(0);
-  const ordered = useMemo(
-    () => [...sequence.slice(start), ...sequence.slice(0, start)],
-    [sequence, start]
-  );
-  const orderedEntries = useMemo(
-    () => [...entries.slice(start), ...entries.slice(0, start)],
-    [entries, start]
-  );
+  const ordered = useMemo(() => fromStart(sequence, start), [sequence, start]);
   const baseRhythm = useMemo(
     () =>
       normalizeRhythm({
@@ -1473,11 +1571,11 @@ function TransitionPractice({
   const arrangements = useMemo(
     () =>
       Object.keys(value.rhythmSections ?? {}).length
-        ? orderedEntries.map(
+        ? fromStart(source, start).map(
             (entry) => value.rhythmSections[entry.section] ?? baseRhythm
           )
         : undefined,
-    [orderedEntries, value.rhythmSections, baseRhythm]
+    [source, start, value.rhythmSections, baseRhythm]
   );
   const timing = autoplay ? value.chordTiming?.cues : undefined;
   const chordBeats = useMemo(
@@ -1514,7 +1612,7 @@ function TransitionPractice({
       playOnce={autoplay}
       chordBeats={chordBeats}
       startIndex={startIndex}
-      onPosition={onPosition && ((index) => onPosition(index))}
+      onPosition={onPosition}
       onStopped={onStopped}
     />
   );
@@ -1522,7 +1620,7 @@ function TransitionPractice({
   return (
     <>
       {value.strum ||
-      entries.some((entry) => value.rhythmSections[entry.section]?.strum) ? (
+      source.some((entry) => value.rhythmSections[entry.section]?.strum) ? (
         player
       ) : (
         <Action label={t("ChooseSongRhythm")} onPress={onChooseRhythm} />
@@ -1605,6 +1703,7 @@ export function RhythmGrid({
 }
 
 function RhythmPlayer({
+  waitingForCache = false,
   pattern,
   meter,
   division = 2,
@@ -1615,6 +1714,7 @@ function RhythmPlayer({
   onStopped,
   onStarted,
   onPosition,
+  onStep,
   playOnce = false,
   startIndex = 0,
   practice,
@@ -1629,6 +1729,7 @@ function RhythmPlayer({
   arrangements,
   chordBeats
 }: {
+  waitingForCache?: boolean;
   arrangements?: SongRhythm[];
   chordBeats?: number[];
   autoplay?: boolean;
@@ -1640,7 +1741,8 @@ function RhythmPlayer({
   autoStart?: boolean;
   onStopped?: () => void;
   onStarted?: () => void;
-  onPosition?: (index: number, step?: number) => void;
+  onPosition?: (index: number) => void;
+  onStep?: (step: number) => void;
   playOnce?: boolean;
   startIndex?: number;
   practice?: string[];
@@ -1661,10 +1763,10 @@ function RhythmPlayer({
   stopPlayback.current = onStopped;
   const [ready, setReady] = useState(false);
   const [preparationError, setPreparationError] = useState(false);
-  const [instrument, setInstrument] = useState<{
-    spec: AcousticInstrument;
-    chunks: string[];
-  } | null>(null);
+  const [preparedSpec, setPreparedSpec] = useState<AcousticInstrument | null>(
+    null
+  );
+  const pendingChunks = useRef<string[] | null>(null);
   const transferToken = useRef(0);
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
@@ -1682,7 +1784,10 @@ function RhythmPlayer({
   const slots =
     Math.ceil(pattern.length / (meter * division)) * meter * division;
   const padded = pattern.padEnd(slots, "-");
-  const progressionKey = (chords.length ? chords : ["C"]).join(" ");
+  const progressionKey = useMemo(
+    () => (chords.length ? chords.join(" ") : "C"),
+    [chords]
+  );
   const progression = useMemo(
     () => progressionKey.split(" "),
     [progressionKey]
@@ -1726,41 +1831,6 @@ function RhythmPlayer({
   }, [progression, distinctChords, shapesKey, fingeringsKey, capo]);
   const fingeringPreview = stroke !== undefined;
   const nativePreview = !!previewKeys?.length;
-  const instrumentSpec = useMemo<AcousticInstrument>(
-    () => ({
-      chords: progression,
-      frequencies,
-      previewKeys: JSON.parse(previewKeysKey),
-      preview: fingeringPreview
-    }),
-    [frequencies, progression, previewKeysKey, fingeringPreview]
-  );
-  useEffect(() => {
-    setInstrument(null);
-    setPreparationError(false);
-    web.current?.injectJavaScript("window.invalidateInstrument?.();true;");
-    if (!active || !frequencies.every((notes) => notes.length)) return;
-    const controller = new AbortController();
-    void prepareAcousticInstrument(instrumentSpec, controller.signal)
-      .then((chunks) => {
-        if (chunks && !controller.signal.aborted)
-          setInstrument({ spec: instrumentSpec, chunks });
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) {
-          console.warn("Rhythm instrument preparation failed", error);
-          setPreparationError(true);
-        }
-      });
-    return () => controller.abort();
-  }, [active, frequencies, instrumentSpec]);
-  const labels = JSON.stringify({
-    play: t(practice ? "StartPractice" : "ListenRhythm"),
-    stop: t("Pause"),
-    error: t("RhythmAudioError"),
-    done: t("PracticeDone"),
-    seconds: t("SecondsShort")
-  });
   const timedPlayback = useMemo(() => {
     if (
       !autoplay ||
@@ -1807,6 +1877,71 @@ function RhythmPlayer({
       )
     };
   }, [autoplay, chordBeats, arrangements, padded, meter, division, tempo]);
+  const usageKey = useMemo(() => {
+    if (!autoplay || !playOnce || fingeringPreview) return;
+    // A partial timing map may repeat a pattern. Use the full bank for it.
+    if (chordBeats?.length && !timedPlayback) return;
+    return JSON.stringify(
+      songSampleUsage(
+        frequencies,
+        (index) => arrangements?.[index]?.strum ?? padded,
+        timedPlayback?.slots
+      )
+    );
+  }, [
+    autoplay,
+    playOnce,
+    fingeringPreview,
+    chordBeats,
+    timedPlayback,
+    frequencies,
+    arrangements,
+    padded
+  ]);
+  const instrumentSpec = useMemo<AcousticInstrument>(
+    () => ({
+      chords: progression,
+      frequencies,
+      previewKeys: JSON.parse(previewKeysKey),
+      preview: fingeringPreview,
+      usage: usageKey ? JSON.parse(usageKey) : undefined
+    }),
+    [frequencies, progression, previewKeysKey, fingeringPreview, usageKey]
+  );
+  useEffect(() => {
+    pendingChunks.current = null;
+    setPreparedSpec(null);
+    setPreparationError(false);
+    web.current?.injectJavaScript("window.invalidateInstrument?.();true;");
+    if (
+      !active ||
+      waitingForCache ||
+      !frequencies.every((notes) => notes.length)
+    )
+      return;
+    const controller = new AbortController();
+    void prepareAcousticInstrument(instrumentSpec, controller.signal)
+      .then((chunks) => {
+        if (chunks && !controller.signal.aborted) {
+          pendingChunks.current = chunks;
+          setPreparedSpec(instrumentSpec);
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          console.warn("Rhythm instrument preparation failed", error);
+          setPreparationError(true);
+        }
+      });
+    return () => controller.abort();
+  }, [active, waitingForCache, frequencies, instrumentSpec]);
+  const labels = JSON.stringify({
+    play: t(practice ? "StartPractice" : "ListenRhythm"),
+    stop: t("Pause"),
+    error: t("RhythmAudioError"),
+    done: t("PracticeDone"),
+    seconds: t("SecondsShort")
+  });
   const playConfig = useMemo(
     () =>
       JSON.stringify({
@@ -1817,8 +1952,10 @@ function RhythmPlayer({
         practice: !!practice,
         stroke: stroke ?? null,
         activeFingering,
-        arrangements,
-        chordBeats,
+        // tickTimed uses the compiled schedule exclusively.
+        arrangements:
+          timedPlayback && !fingeringPreview ? undefined : arrangements,
+        chordBeats: timedPlayback && !fingeringPreview ? undefined : chordBeats,
         timedPlayback,
         startIndex,
         requested: autoplay ? autoStart : null
@@ -1830,6 +1967,7 @@ function RhythmPlayer({
       tempo,
       practice,
       stroke,
+      fingeringPreview,
       activeFingering,
       arrangements,
       chordBeats,
@@ -1839,17 +1977,43 @@ function RhythmPlayer({
       autoStart
     ]
   );
+  const reportPosition = !!onPosition;
+  const reportStep = !!onStep;
+  const showCount = !autoplay && !compact;
   const preview = useMemo(
     () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{background:transparent}body{margin:0;background:transparent;font-family:system-ui;color:${palette.glass.ink}}button{width:100%;height:48px;border:1px solid ${palette.glass.edge};border-radius:14px;background:${palette.glass.play};color:${palette.gold.ink};box-shadow:0 0 12px #ffb00077,inset 0 1px 1px #fff9c9;border-color:#ffe59b;background:linear-gradient(#fff2a6,#ffd65a 16%,#ffbc08 48%,#ffaa00 52%,#ffd34a);font:600 19px system-ui}#count{height:28px;line-height:28px;text-align:center;font-size:13px}${compact ? "button{width:44px;height:44px;border-radius:50%;margin:2px;box-shadow:0 0 2px #ffb00077,inset 0 1px 1px #fff9c9}#count{display:none}" : ""}</style></head><body><button id="play"></button><div id="count"></div><script>
+    const reportPosition=${reportPosition},reportStep=${reportStep},showCount=${showCount};
+    let lastStep=-1;
+    function publish(position,step){
+      const progress=reportPosition&&Math.abs(position-lastPosition)>.01;
+      if(!progress&&!(reportStep&&step!==lastStep))return;
+      lastPosition=position;lastStep=step;
+      window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step}));
+    }
     let context,engine,timer,playing=false,step=0,next=0,start=0,preparing=Promise.resolve(),playToken=0,lastChord=-1,singleStroke=false,activeFingering=0,loading=true,wantsPlay=false,instrumentToken=0,lastPosition=-1;
     let pattern='D-D-D-D-',tempo=80,meter=4,division=2,practice=false,arrangements=[],chordBeats=[],initialBar=0,bar=0,slot=0,patternSlot=0,previousPattern=null,scheduled=[];
     let chords=[],frequencies=[],incomingToken=0,incomingChunks=[],timedPlayback,timedSlot=0,timedChord=0,beatOffset=0;
     const beatCounts=${JSON.stringify(rhythmCounts)};
     const labels=${labels};
     const button=document.getElementById('play'), count=document.getElementById('count');button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);
-    function stop(){playToken++;playing=false;wantsPlay=false;button.disabled=false;clearTimeout(timer);engine?.stop();button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';}
+    let idleTimer;
+    function cancelIdle(){clearTimeout(idleTimer);idleTimer=undefined;}
+    function releaseIdle(seconds){
+      cancelIdle();
+      if(${nativePreview}||context?.state!=='running'||playing||wantsPlay)return;
+      idleTimer=setTimeout(()=>{
+        idleTimer=undefined;
+        if(!playing&&!wantsPlay&&context.state==='running')context.suspend().catch(()=>{});
+      },Math.ceil(seconds*1000));
+    }
+    function stop(){
+      playToken++;playing=false;wantsPlay=false;button.disabled=false;clearTimeout(timer);
+      // Allow the last fade and any room tail to finish before releasing audio.
+      releaseIdle(engine?.stop()||0);
+      button.textContent=${compact ? JSON.stringify("▶") : "labels.play"};button.setAttribute('aria-label',labels.play);count.textContent='';
+    }
     window.stopPlayer=()=>{
-      stop();
+      stop();cancelIdle();
       if(!${nativePreview}&&context&&context.state!=='closed')
         context.suspend().catch(()=>{});
     };
@@ -1872,10 +2036,9 @@ function RhythmPlayer({
       while(timedChord+1<starts.length&&starts[timedChord+1]<=elapsed)timedChord++;
       const duration=(starts[timedChord+1]??timedPlayback.end)-starts[timedChord];
       const position=timedChord+Math.min(.9999,(elapsed-starts[timedChord])/duration);
-      if(now>=start&&Math.abs(position-lastPosition)>.01){
-        lastPosition=position;
-        window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step:0}));
-        count.textContent=chords[timedChord];
+      if(now>=start){
+        publish(position,0);
+        if(showCount&&count.textContent!==chords[timedChord])count.textContent=chords[timedChord];
       }
       timer=setTimeout(tick,20);
     }
@@ -1885,7 +2048,8 @@ function RhythmPlayer({
       if(practice&&now-start>=60){stop();count.textContent=labels.done;return;}
       if(${playOnce}&&bar>=chords.length&&now>=next){stop();window.ReactNativeWebView?.postMessage('stopped');return;}
       if(next<now){const delay=now+.025-next;start+=delay;next+=delay;}
-      while(next<now+.5){
+      const lookahead=.5;
+      while(next<=now+lookahead){
         if(practice&&next>=start+60)break;
         if(${playOnce}&&bar>=chords.length)break;
         const chordIndex=singleStroke?activeFingering:bar%chords.length;
@@ -1910,11 +2074,43 @@ function RhythmPlayer({
       }
       while(scheduled.length>1&&scheduled[1].when<=now)scheduled.shift();
       const current=scheduled[0],elapsed=Math.max(0,now-start);
-      if(current&&current.when<=now){const position=current.chordIndex+Math.min(.9999,current.fraction+(now-current.when)/current.barSeconds);if(Math.abs(position-lastPosition)>.01){lastPosition=position;window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step:current.patternIndex}));}}
-      if(current&&current.when<=now)count.textContent=chords[current.chordIndex]+' · '+current.beat+(practice?' · '+Math.max(0,60-Math.floor(elapsed))+' '+labels.seconds:'');
-      timer=setTimeout(tick,20);
+      if(current&&current.when<=now){
+        if(reportPosition||reportStep){
+          const position=current.chordIndex+Math.min(.9999,current.fraction+(now-current.when)/current.barSeconds);
+          publish(position,current.patternIndex);
+        }
+        if(showCount){
+          const label=chords[current.chordIndex]+' · '+current.beat+(practice?' · '+Math.max(0,60-Math.floor(elapsed))+' '+labels.seconds:'');
+          if(count.textContent!==label)count.textContent=label;
+        }
+      }
+      // The preset and editor need only the next audible step or count.
+      // Keep the half-second audio lookahead and continuous song progress.
+      let delay=20;
+      if(!reportPosition){
+        const finished=${playOnce}&&bar>=chords.length;
+        const cutoff=practice?start+60:Infinity;
+        let due=next>=cutoff?cutoff:finished?next:next-lookahead;
+        if(reportStep||showCount){
+          const visible=current&&current.when>now?current:scheduled[1];
+          if(visible)due=Math.min(due,visible.when);
+          if(showCount&&practice)due=Math.min(due,start+Math.floor(elapsed)+1);
+        }
+        delay=Math.max(20,Math.ceil((due-context.currentTime)*1000));
+      }
+      timer=setTimeout(tick,delay);
     }
-    function prepareAudio(){if(!context){context=${nativePreview ? `new OfflineAudioContext(2,1,${performanceAudio.sampleRate ?? 44100})` : "new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'})"};engine=createAcousticPlayer(context);}return preparing;}
+    function prepareAudio(){
+      if(!context){
+        context=${nativePreview ? `new OfflineAudioContext(2,1,${performanceAudio.sampleRate ?? 44100})` : "new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'})"};
+        engine=createAcousticPlayer(context);
+        if(!${nativePreview}){
+          context.onstatechange=()=>{if(context.state==='running'&&idleTimer===undefined)releaseIdle(0);};
+          releaseIdle(0);
+        }
+      }
+      return preparing;
+    }
     function audioError(error){stop();button.textContent=labels.error;button.setAttribute('aria-label',labels.error);window.ReactNativeWebView?.postMessage(JSON.stringify({type:'audioError',message:String(error)}));}
     async function prepareFingerings(data,token){
       const remaining=new Set(data.previewKeys.map((_,index)=>index));
@@ -1928,12 +2124,13 @@ function RhythmPlayer({
       }
     }
     async function play(){
+      cancelIdle();
       const token=++playToken;wantsPlay=true;button.disabled=true;
       try{
         if(window.navigator?.audioSession)window.navigator.audioSession.type='playback';
         const prepared=prepareAudio();await context.resume();await prepared;
         if(token!==playToken||document.hidden)return;
-        step=0;bar=Math.min(initialBar,chords.length-1);slot=0;patternSlot=0;previousPattern=null;scheduled=[];lastChord=-1;lastPosition=-1;start=context.currentTime+.015;next=start;playing=true;
+        step=0;bar=Math.min(initialBar,chords.length-1);slot=0;patternSlot=0;previousPattern=null;scheduled=[];lastChord=-1;lastPosition=-1;lastStep=-1;start=context.currentTime+.015;next=start;playing=true;
         if(timedPlayback){timedChord=bar;beatOffset=timedPlayback.starts[bar]??0;timedSlot=timedPlayback.slots.findIndex(event=>event.time>=beatOffset);if(timedSlot<0)timedSlot=timedPlayback.slots.length;}
         button.textContent=${compact ? JSON.stringify("❚❚") : "labels.stop"};button.setAttribute('aria-label',labels.stop);tick();window.ReactNativeWebView?.postMessage('started');
       }catch(e){if(token===playToken)audioError(e);}
@@ -1941,6 +2138,7 @@ function RhythmPlayer({
     }
     window.invalidateInstrument=()=>{
       const resume=playing||wantsPlay;stop();wantsPlay=resume;loading=true;
+      engine?.cancelLoad();
       instrumentToken++;incomingToken=0;incomingChunks=[];
     };
     window.beginInstrument=token=>{window.invalidateInstrument();incomingToken=token;};
@@ -1949,7 +2147,14 @@ function RhythmPlayer({
     window.finishInstrument=token=>{
       if(token!==incomingToken)return;
       const encoded=incomingChunks.join('');incomingChunks=[];
-      try{window.loadInstrument(JSON.parse(encoded));}
+      try{
+        const data=JSON.parse(encoded),groups=data.frequencies;
+        // Repeated voicings refer to their first occurrence in this song.
+        for(let i=0;i<groups.length;i++){
+          if(typeof groups[i]==='number')groups[i]=groups[groups[i]];
+        }
+        window.loadInstrument(data);
+      }
       catch(error){loading=true;audioError(error);}
     };
     window.loadInstrument=data=>{
@@ -1972,6 +2177,7 @@ function RhythmPlayer({
     button.onclick=()=>{
       if(playing||wantsPlay){stop();return;}
       if(!loading){play();return;}
+      cancelIdle();
       wantsPlay=true;
       prepareAudio();
       const token=playToken;
@@ -1984,25 +2190,44 @@ function RhythmPlayer({
     try{prepareAudio();window.ReactNativeWebView?.postMessage('ready');}
     catch(error){audioError(error);}
     document.addEventListener('visibilitychange',()=>{if(document.hidden){window.stopPlayer();window.ReactNativeWebView?.postMessage('stopped');}});
-    window.addEventListener('pagehide',()=>{stop();context?.close().catch(()=>{});});
+    window.addEventListener('pagehide',()=>{stop();cancelIdle();context?.close().catch(()=>{});});
   </script></body></html>`,
-    [labels, compact, nativePreview, playOnce]
+    [
+      labels,
+      compact,
+      nativePreview,
+      playOnce,
+      reportPosition,
+      reportStep,
+      showCount
+    ]
   );
   useEffect(() => {
     setReady(false);
   }, [preview, active]);
   useEffect(() => {
-    if (!active || !ready || instrument?.spec !== instrumentSpec) return;
+    if (!active || !ready || waitingForCache || preparedSpec !== instrumentSpec)
+      return;
     const player = web.current;
     if (!player) return;
     const controller = new AbortController();
     const token = ++transferToken.current;
-    void transferAcousticInstrument(
-      instrument.chunks,
-      token,
-      (script) => player.injectJavaScript(script),
-      controller.signal
-    ).catch((error) => {
+    // The initial preparation overlaps WebView startup. Transfer owns the
+    // serialized bank from here on. Only a real reload needs it rebuilt.
+    const send = async () => {
+      const chunks =
+        pendingChunks.current ??
+        (await prepareAcousticInstrument(instrumentSpec, controller.signal));
+      if (!chunks || controller.signal.aborted) return;
+      pendingChunks.current = null;
+      await transferAcousticInstrument(
+        chunks,
+        token,
+        (script) => player.injectJavaScript(script),
+        controller.signal
+      );
+    };
+    void send().catch((error) => {
       if (!controller.signal.aborted) {
         console.warn("Rhythm instrument transfer failed", error);
         setPreparationError(true);
@@ -2012,7 +2237,7 @@ function RhythmPlayer({
       controller.abort();
       player.injectJavaScript(`window.cancelInstrument?.(${token});true;`);
     };
-  }, [active, ready, instrument, instrumentSpec]);
+  }, [active, ready, waitingForCache, preparedSpec, instrumentSpec]);
   useEffect(() => {
     if (ready)
       web.current?.injectJavaScript(
@@ -2020,9 +2245,12 @@ function RhythmPlayer({
       );
   }, [ready, playConfig]);
   const source = useMemo(() => ({ html: preview }), [preview]);
-  const unavailable = [
-    ...new Set(progression.filter((_, index) => !frequencies[index]?.length))
-  ];
+  const unavailable = useMemo(
+    () => [
+      ...new Set(progression.filter((_, index) => !frequencies[index]?.length))
+    ],
+    [progression, frequencies]
+  );
   const failure = preparationError
     ? t("RhythmAudioError")
     : unavailable.length
@@ -2071,13 +2299,11 @@ function RhythmPlayer({
                   message.type === "position" &&
                   Number.isFinite(message.index) &&
                   message.index >= 0
-                )
-                  onPosition?.(
-                    message.index,
-                    Number.isSafeInteger(message.step)
-                      ? message.step
-                      : undefined
-                  );
+                ) {
+                  onPosition?.(message.index);
+                  if (Number.isSafeInteger(message.step))
+                    onStep?.(message.step);
+                }
                 if (message.type === "audioError") {
                   console.warn("Rhythm audio failed", message.message);
                   playerFailed();
@@ -2265,10 +2491,7 @@ function PatternEditor({
   const { t } = useTranslation();
   const sequence = useMemo(() => songChordSequence(content), [content]);
   const chords = useMemo(
-    () =>
-      sequence.map((chord) =>
-        transposeChord(chord, value.transpose - value.capo)
-      ),
+    () => sequence.map(chordTransposer(value.transpose - value.capo)),
     [sequence, value.transpose, value.capo]
   );
   const [kind, setKind] = useState<"strum" | "picking">(
@@ -2286,15 +2509,11 @@ function PatternEditor({
   const [start, setStart] = useState(0);
   const [choosingStart, setChoosingStart] = useState(false);
   const orderedChords = useMemo(
-    () => [...chords.slice(start), ...chords.slice(0, start)],
+    () => fromStart(chords, start),
     [chords, start]
   );
   const orderedArrangements = useMemo(
-    () =>
-      arrangements && [
-        ...arrangements.slice(start),
-        ...arrangements.slice(0, start)
-      ],
+    () => arrangements && fromStart(arrangements, start),
     [arrangements, start]
   );
   const chooseRhythm = (item: (typeof allRhythms)[number]) => {
@@ -2485,7 +2704,7 @@ function PatternEditor({
           shapes={value.shapes}
           arrangements={orderedArrangements}
           playOnce={!repeat}
-          onPosition={(_position, step) => setActiveStep(step)}
+          onStep={setActiveStep}
           onStopped={() => setActiveStep(undefined)}
         />
       )}

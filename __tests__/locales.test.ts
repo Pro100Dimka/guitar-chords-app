@@ -1,4 +1,4 @@
-import { getAllItems, createItem } from "../src/components/database/crud";
+import { getAllItems, createItem, updateItem } from "../src/components/database/crud";
 import i18n, { changeLanguage, initLanguage, langs } from "../src/locales";
 import { extraLocales } from "../src/locales/extra";
 import en from "../src/locales/en.json";
@@ -132,8 +132,9 @@ test("Bhojpuri system language selects the Bhojpuri dictionary", async () => {
     .mockReturnValueOnce([
       { languageCode: "bho" } as ReturnType<typeof getLocales>[number]
     ]);
-  jest.mocked(getAllItems).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  jest.mocked(getAllItems).mockClear().mockResolvedValueOnce([]);
   await initLanguage();
+  expect(getAllItems).toHaveBeenCalledTimes(1);
   expect(i18n.resolvedLanguage).toBe("bh");
   expect(i18n.t("settings")).toBe(extraLocales.bh().settings);
 });
@@ -162,8 +163,15 @@ test("Traditional Chinese system locale selects the Traditional dictionary", asy
       isRTL: false
     }
   ]);
-  jest.mocked(getAllItems).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  jest.mocked(getAllItems).mockClear().mockResolvedValueOnce([{ value: "unknown" }]);
   await initLanguage();
+  expect(getAllItems).toHaveBeenCalledTimes(1);
+  expect(updateItem).toHaveBeenCalledWith({
+    tableName: "settings",
+    data: { value: "zh-Hant" },
+    filters: "key = ?",
+    parameters: ["language"]
+  });
   expect(i18n.resolvedLanguage).toBe("zh-Hant");
   expect(i18n.t("TabViewNotes")).toBe("五線譜");
 });

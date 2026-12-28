@@ -17,6 +17,7 @@ import { defaultTabPractice } from "../src/components/tablature-practice";
 import {
   emptyTablature,
   normalizeTablature,
+  tabNotesByString,
   tablatureLength,
   TAB_MAX_BARS,
   TAB_MAX_NOTES,
@@ -43,6 +44,7 @@ jest.mock("../src/components/performance-audio", () => ({
     hasMetronomeVoice: false,
     drumGrooveLoopSupported: false,
     prepareGuitar: jest.fn(),
+    dynamicGuitarString: jest.fn(),
     prepareGuitarHaptics: jest.fn(),
     startDrumGroove: jest.fn(),
     updateDrumGroove: jest.fn(),
@@ -458,7 +460,8 @@ test("opening queue setup preserves the downbeat established by the count-in", a
   await transport.play();
   expect(performanceAudio.scheduleScoreNotes).not.toHaveBeenCalled();
   clock = 2005;
-  await jest.advanceTimersByTimeAsync(25);
+  // Run the overdue pulse with the simulated audio clock already advanced.
+  await jest.advanceTimersToNextTimerAsync();
   const [, elapsed, notes] = jest.mocked(performanceAudio.scheduleScoreNotes).mock.calls[0];
   expect(notes[0].endMs - elapsed).toBeCloseTo(42.5);
   expect(notes[1].atMs - elapsed).toBeCloseTo(230);
@@ -2717,6 +2720,56 @@ test("changing practice speed refreshes time-dependent expression samples", asyn
   );
 });
 
+test.each([40, 63, 80])("recording at %i BPM wakes only for new cursor ticks", tempo => {
+  transport.replaceTab(emptyTablature(tempo));
+  transport.startRecording();
+  const wake = jest.spyOn(transport as any, "recordProgress");
+  transport.capture([{ string: 0, fret: 3 }]);
+  const ticks: number[] = [];
+  const unsubscribe = transport.subscribe(() => ticks.push(transport.getPosition()));
+  jest.advanceTimersByTime(3000);
+  unsubscribe();
+  const count = Math.floor(3 * tempo * TAB_TICKS_PER_BEAT / 60);
+  expect(wake).toHaveBeenCalledTimes(count);
+  expect(ticks).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+  transport.stopRecording();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each([40, 63, 100, 197, 200])("recording at %i BPM keeps fractional pulse deadlines", tempo => {
+  transport.replaceTab(emptyTablature(tempo, 6, 8));
+  usePreferences.setState({ metronome: { ...defaultMetronome, division: 3 } });
+  transport.setPractice({ ...defaultTabPractice(), metronome: true });
+  const attacks: number[] = [];
+  const beat = jest.mocked(performanceAudio.metronomeBeat);
+  beat.mockImplementation(() => { attacks.push(timerClock().now()); });
+  try {
+    transport.startRecording();
+    const interval = 60000 / (tempo * 2 * 3);
+    jest.advanceTimersByTime(Math.ceil(interval * 18));
+    expect(attacks).toHaveLength(19);
+    attacks.forEach((at, i) => {
+      expect(Math.abs(at - i * interval)).toBeLessThanOrEqual(1);
+    });
+    transport.stopRecording();
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    beat.mockReset();
+  }
+});
+
+test("stopping from a recording cursor listener leaves no late timer", () => {
+  transport.startRecording();
+  transport.capture([{ string: 0, fret: 3 }]);
+  const unsubscribe = transport.subscribe(() => {
+    if (transport.getPosition() > 0) transport.stopRecording();
+  });
+  jest.advanceTimersByTime(52);
+  unsubscribe();
+  expect(transport.getSnapshot().status).toBe("idle");
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 test("recording starts on the first touch and keeps string, fret and musical time", () => {
   transport.startRecording();
   jest.advanceTimersByTime(2000);
@@ -3279,6 +3332,28 @@ test("an explicit rest and empty ending bars remain silent while time advances",
   expect(jest.getTimerCount()).toBe(0);
 });
 
+test("replacing a paused score releases its merged notes and sample indexes", async () => {
+  performanceAudio.multiTrackScoreSupported = true;
+  const part = score(Array.from({ length: 256 }, (_, i) => ({
+    tick: i * 6, duration: 6, string: i % 6, fret: 3
+  })));
+  transport.replaceTab({ ...part, tracks: [part] });
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(100);
+  transport.pause();
+  const merged = Reflect.get(transport, "playbackDocument");
+  expect(merged.notes).toHaveLength(512);
+  expect(Reflect.get(transport, "notesByKey").size).toBeGreaterThan(0);
+  transport.replaceTab(emptyTablature());
+  expect(transport.getSnapshot().canUndo).toBe(false);
+  for (const name of [
+    "playbackSource", "playbackDocument", "boundedTab", "fermataTab", "indexedTab", "keyScore"
+  ]) expect(Reflect.get(transport, name)).toBeUndefined();
+  expect(Reflect.get(transport, "notesByKey").size).toBe(0);
+  expect(Reflect.get(transport, "lastPluck").size).toBe(0);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 test("playback at the end of a long score releases the last note and clears timers", async () => {
   const end = 128 * 96;
   transport.replaceTab({
@@ -3562,6 +3637,23 @@ test.each([12, 18, 30])("a loop starting at tick %i restores one tied voice and 
   expect(performanceAudio.guitarString).not.toHaveBeenCalled();
 });
 
+test("seeking reuses indexed strings and keeps the score's first-attack order", async () => {
+  transport.replaceTab(score([
+    { string: 5, fret: 2, tick: 0, duration: 48 },
+    { string: 1, fret: 3, tick: 6, duration: 42 },
+    { string: 0, fret: 4, tick: 192, duration: 12 }
+  ]));
+  const { notes } = transport.getSnapshot().tab;
+  tabNotesByString(notes);
+  const distantString = jest.fn(() => 0);
+  Object.defineProperty(notes[2], "string", { get: distantString });
+  transport.setRange({ start: 12, end: 48 });
+  await transport.play();
+  expect(jest.mocked(performanceAudio.guitarString).mock.calls.map((call) => call[1]))
+    .toEqual([5, 1]);
+  expect(distantString).not.toHaveBeenCalled();
+});
+
 test("resume rearticulates only the latest still-sustaining note for its remaining time", async () => {
   transport.replaceTab(
     score([
@@ -3675,6 +3767,46 @@ test("count-in starts only after preparation and starts playback on the followin
   });
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
   expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(4);
+});
+
+test.each([
+  ["click", 1],
+  ["wood", 3],
+  ["electric", 2]
+] as const)("count-in prepares only the selected %s bank when playback begins", async (sound, count) => {
+  performanceAudio.hasMetronomeVoice = true;
+  usePreferences.setState({ metronome: { ...defaultMetronome, sound } });
+  transport.replaceTab(score([{ string: 0, fret: 0, tick: 0, duration: 24 }]));
+  transport.setPractice({ ...defaultTabPractice(), metronome: true, countInBars: 1 });
+  expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+  await transport.play();
+  expect(transport.getSnapshot().status).toBe("countingIn");
+  expect(performanceAudio.prepareGuitar).toHaveBeenCalledTimes(count);
+  expect(performanceAudio.prepareGuitarHaptics).not.toHaveBeenCalled();
+  const [key] = jest.mocked(performanceAudio.dynamicGuitarString).mock.calls[0];
+  expect(key).toBe(
+    sound === "click" ? "metronome:wood:accent:guitar-click"
+      : sound === "wood" ? "metronome:wood:accent" : "metronome:wood:recorded-accent"
+  );
+});
+
+test("count-in sleeps between pulses and follows live subdivision changes", async () => {
+  transport.replaceTab(score([{ string: 0, fret: 0, tick: 0, duration: 24 }]));
+  transport.setPractice({ ...defaultTabPractice(), countInBars: 2 });
+  const wake = jest.spyOn(transport as any, "advanceCountIn");
+  await transport.play();
+  await jest.advanceTimersByTimeAsync(3000);
+  expect(wake).toHaveBeenCalledTimes(5);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(5);
+  await jest.advanceTimersByTimeAsync(150);
+  usePreferences.setState({ metronome: { ...defaultMetronome, division: 3 } });
+  await jest.advanceTimersByTimeAsync(99);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(5);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(6);
+  await jest.advanceTimersByTimeAsync(2750);
+  expect(transport.getSnapshot().status).toBe("playing");
+  expect(performanceAudio.metronomeBeat).toHaveBeenCalledTimes(16);
 });
 
 test("two-bar count-in follows eighth-note beats and the shared settings", async () => {
@@ -4427,7 +4559,7 @@ test("a late count-in callback starts the first note instead of skipping the pie
   transport.setPractice({ ...defaultTabPractice(), countInBars: 1 });
   await transport.play();
   time = 6500;
-  await jest.advanceTimersByTimeAsync(25);
+  await jest.advanceTimersToNextTimerAsync();
   expect(transport.getSnapshot()).toMatchObject({ status: "playing", tick: 0 });
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
 });
@@ -4467,7 +4599,7 @@ test("recording after a stalled count-in starts at actual entry and still keeps 
   transport.startRecording();
   expect(transport.getSnapshot().tab).toEqual(original);
   time = 6500;
-  await jest.advanceTimersByTimeAsync(25);
+  await jest.advanceTimersToNextTimerAsync();
   expect(transport.getSnapshot()).toMatchObject({
     status: "recording",
     tick: 0
@@ -4673,6 +4805,81 @@ test("playing a long expressive score prepares the opening phrase before reading
   await transport.play();
   expect(performanceAudio.guitarString).toHaveBeenCalledTimes(1);
   expect(readVelocity).not.toHaveBeenCalled();
+});
+
+test.each(["range", "seek", "start"])(
+  "a repeated phrase only indexes playable upcoming samples on %s",
+  async (mode) => {
+    const start = mode === "start" ? 0 : 2048;
+    transport.replaceTab({
+      ...emptyTablature(120),
+      version: 3,
+      notes: Array.from({ length: 4096 }, (_, i) => ({
+        string: i % 6, tick: i * 2, duration: 2, fret: 0,
+        velocity: i >= start && i < start + 256 ? 80 : 1 + (i % 127)
+      }))
+    });
+    const notes = transport.getSnapshot().tab.notes;
+    const distant = jest.fn(() => 50);
+    for (const index of [start ? 100 : 1600, start + (mode === "range" ? 180 : 600)])
+      Object.defineProperty(notes[index], "velocity", { get: distant });
+    if (mode === "range") transport.setRange({ start: start * 2, end: start * 2 + 300 });
+    if (mode === "seek") transport.seek(start * 2);
+    await transport.play();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(transport.getSnapshot().status).toBe("playing");
+    expect(distant).not.toHaveBeenCalled();
+  }
+);
+
+test("repeated plucks share keys while changes in dynamics and techniques stay audible", async () => {
+  transport.replaceTab({
+    ...emptyTablature(120),
+    version: 3,
+    notes: Array.from({ length: 1024 }, (_, i) => ({
+      string: i % 2, fret: 3, tick: i * 2, duration: 2,
+      velocity: i < 256 ? 80 : 96,
+      pick: "arpeggio", attackKind: "arpeggio",
+      ...(i < 768 ? { attackSeconds: i / 24 } : {}),
+      techniques: [i < 512 ? "vibrato" : "slide"]
+    }))
+  });
+  const keys = jest.spyOn(require("../src/components/guitar-audio"), "guitarNoteKey");
+  try {
+    await transport.play();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(transport.getSnapshot().status).toBe("playing");
+    // Two strings, two expressive changes, then a manually rolled attack.
+    expect(new Set(keys.mock.results.map((result) => result.value)).size).toBe(8);
+    expect(keys).toHaveBeenCalledTimes(8);
+  } finally {
+    keys.mockRestore();
+  }
+});
+
+test("a fully cached phrase reuses its sample window across attacks", async () => {
+  transport.setTab({
+    ...emptyTablature(120),
+    notes: Array.from({ length: 512 }, (_, index) => ({
+      string: index % 3,
+      fret: 2,
+      tick: index * 6,
+      duration: 6
+    }))
+  });
+  const windows = jest.spyOn(
+    transport as unknown as { window: () => unknown },
+    "window"
+  );
+  try {
+    await transport.play();
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(performanceAudio.guitarString).toHaveBeenCalledTimes(33);
+    expect(warmGuitar).toHaveBeenCalledTimes(3);
+    expect(windows).toHaveBeenCalledTimes(2);
+  } finally {
+    windows.mockRestore();
+  }
 });
 
 test("advancing attacks searches sample occurrences without scanning the remaining score", async () => {

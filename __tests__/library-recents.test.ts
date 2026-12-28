@@ -64,6 +64,25 @@ test("filtered recent pages scan each candidate once and skip deleted songs with
   );
 });
 
+test("empty search batches grow, then reset after a dense run without losing results", async () => {
+  const ids = Array.from({ length: 1300 }, (_, i) => i + 1);
+  const wanted = ids.filter((id) => id > 700 && id <= 1100);
+  jest.mocked(getAllItems).mockImplementation(async ({ ids: batch }) =>
+    batch!.filter((id) => id > 700 && id <= 1100).reverse().map(song)
+  );
+  let cursor: RecentSongsCursor = { offset: 0, buffered: [] };
+  const found: number[] = [];
+  for (let page = 0; page < 41; page++) {
+    const result = await recentSongPage(ids, "match", cursor, 10, current);
+    found.push(...result!.songs.map((row) => row.id));
+    cursor = result!.cursor;
+  }
+  expect(found).toEqual(wanted);
+  const batches = jest.mocked(getAllItems).mock.calls.map(([query]) => query.ids!);
+  expect(batches.map((batch) => batch.length)).toEqual([100, 200, 400, 400, 100, 100]);
+  expect(batches.flat()).toEqual(ids);
+});
+
 test("a failed later query leaves the cursor and buffered rows intact for retry", async () => {
   const ids = Array.from({ length: 201 }, (_, index) => index + 1);
   const cursor: RecentSongsCursor = { offset: 0, buffered: [song(400)] };

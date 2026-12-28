@@ -3,6 +3,8 @@ import React from "react";
 import ReactTestRenderer from "react-test-renderer";
 import App from "../src/app";
 import Router from "../src/router";
+import { pendingAnalysis } from "../src/components/modal-analysis";
+import { LocalSongChords } from "../src/screens/library/local-song-chords";
 import { initDatabase } from "../src/components/database";
 import { initLanguage } from "../src/locales";
 import SplashScreen from "react-native-splash-screen";
@@ -25,19 +27,24 @@ jest.mock("@shopify/react-native-skia", () => {
 jest.mock("../assets/fonts", () => ({}));
 
 let mockTunerReady: (() => void) | undefined;
+let mockRouterRenders = 0;
 let mockSaveError = false;
-jest.mock("@react-navigation/native", () => ({
-  useNavigationContainerRef: () => ({
+jest.mock("@react-navigation/native", () => {
+  const navigation = {
     current: { getCurrentRoute: () => ({ name: "tuner" }) }
-  })
-}));
+  };
+  return { useNavigationContainerRef: () => navigation };
+});
 jest.mock("../src/router", () => () => {
+  mockRouterRenders++;
   mockTunerReady = require("react").useContext(
     require("../src/components/startup").TunerReadyContext
   );
   return null;
 });
-jest.mock("../src/screens/library/local-song-chords", () => () => null);
+jest.mock("../src/screens/library/local-song-chords", () => ({
+  LocalSongChords: jest.fn(() => null)
+}));
 jest.mock("../src/screens/song/tools", () => ({
   Sheet: ({ children }: React.PropsWithChildren) => children
 }));
@@ -125,16 +132,18 @@ test("waits for database and language before mounting navigation and hiding spla
     expect(initLanguage).toHaveBeenCalledTimes(1);
     expect(loadPreferences).toHaveBeenCalledTimes(1);
     expect(screen!.root.findAllByType(Router)).toHaveLength(0);
+    mockRouterRenders = 0;
     await ReactTestRenderer.act(async () => finishLanguage());
     expect(screen!.root.findAllByType(Router)).toHaveLength(1);
     expect(SplashScreen.hide).not.toHaveBeenCalled();
+    const callbacks = new Set(
+      screen!.root
+        .findAll((node) => typeof node.props.onLoadEnd === "function")
+        .map((node) => node.props.onLoadEnd)
+    );
+    for (const callback of callbacks)
+      await ReactTestRenderer.act(async () => callback());
     await ReactTestRenderer.act(async () => {
-      const callbacks = new Set(
-        screen!.root
-          .findAll((node) => typeof node.props.onLoadEnd === "function")
-          .map((node) => node.props.onLoadEnd)
-      );
-      callbacks.forEach((callback) => callback());
       screen!.root.findByType(Router).props.onReady();
     });
     await ReactTestRenderer.act(async () => jest.advanceTimersByTime(32));
@@ -142,6 +151,7 @@ test("waits for database and language before mounting navigation and hiding spla
     await ReactTestRenderer.act(async () => mockTunerReady?.());
     await ReactTestRenderer.act(async () => jest.advanceTimersByTime(32));
     expect(SplashScreen.hide).toHaveBeenCalledTimes(1);
+    expect(mockRouterRenders).toBe(1);
   } finally {
     if (screen) await ReactTestRenderer.act(() => screen!.unmount());
     Platform.OS = originalOS;
@@ -269,6 +279,12 @@ test("missing splash art and tuner callbacks cannot block an initialized applica
   const originalOS = Platform.OS;
   Platform.OS = "android";
   jest.mocked(SplashScreen.hide).mockClear();
+  const resume = {
+    job: "pending", hash: "abc", title: "Song", artist: "Artist",
+    expires: Date.now() + 60000, percent: 40
+  };
+  jest.mocked(pendingAnalysis).mockResolvedValueOnce(resume);
+  jest.mocked(LocalSongChords).mockClear();
   let screen: ReactTestRenderer.ReactTestRenderer | undefined;
   try {
     await ReactTestRenderer.act(async () => {
@@ -280,9 +296,11 @@ test("missing splash art and tuner callbacks cannot block an initialized applica
     );
     await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(9999));
     expect(SplashScreen.hide).not.toHaveBeenCalled();
+    expect(LocalSongChords).not.toHaveBeenCalled();
     await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(1));
     await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(32));
     expect(SplashScreen.hide).toHaveBeenCalledTimes(1);
+    expect(screen!.root.findByType(LocalSongChords).props.resume).toBe(resume);
   } finally {
     if (screen) await ReactTestRenderer.act(async () => screen!.unmount());
     Platform.OS = originalOS;

@@ -26,19 +26,22 @@ import { guitarLayout, guitarStringSpan } from "../guitar-layout";
 export const NOTE_BOX_WIDTH = 50;
 const noteBoxRadius = 16;
 
-type StringsProps = {
+type TunerProps = BaseProps & {
+  showNoteLabels?: true;
   rms: SharedValue<number>;
-  plucks: SharedValue<number[]>;
-  bends?: SharedValue<number[]>;
-  pluckLevels?: SharedValue<number[]>;
   note: SharedValue<INote | null>;
   fill: SharedValue<number>;
   fillKey: SharedValue<string>;
-  stringNotes: IString[] | null;
   currString: IString | null;
+};
+
+type BaseProps = {
+  plucks: SharedValue<number[]>;
+  bends?: SharedValue<number[]>;
+  pluckLevels?: SharedValue<number[]>;
+  stringNotes: IString[] | null;
   width: number;
   height: number;
-  showNoteLabels?: boolean;
   labelTopInset?: number;
   zoom?: number;
   complete?: boolean;
@@ -48,15 +51,19 @@ type StringsProps = {
 type Label = { name: SkParagraph | null; number: SkParagraph | null };
 type StringLabel = { normal: Label; active: Label };
 
-const Strings: FC<StringsProps> = (props) =>
+type PlayProps = BaseProps & {
+  showNoteLabels: false;
+  volume: SharedValue<number>;
+};
+const Strings: FC<TunerProps | PlayProps> = (props) =>
   props.showNoteLabels === false ? (
     <StringStage {...props} />
   ) : (
     <LabelledStrings {...props} />
   );
 
-function LabelledStrings(props: StringsProps) {
-  const { stringNotes } = props;
+function LabelledStrings(props: TunerProps) {
+  const { stringNotes, rms, note, plucks } = props;
   const { centered, fonts } = useParagraphBuilder();
   const labels = useMemo(
     () =>
@@ -75,35 +82,6 @@ function LabelledStrings(props: StringsProps) {
       }),
     [centered, stringNotes]
   );
-  return <StringStage {...props} labels={labels} labelsReady={!!fonts} />;
-}
-
-const StringStage: FC<
-  StringsProps & { labels?: StringLabel[]; labelsReady?: boolean }
-> = (props) => {
-  const {
-    note,
-    fill,
-    fillKey,
-    rms,
-    plucks,
-    bends,
-    pluckLevels,
-    stringNotes,
-    currString,
-    width,
-    height,
-    showNoteLabels = true,
-    labelTopInset = 0,
-    zoom,
-    complete = false,
-    labels,
-    labelsReady = false,
-    onReady
-  } = props;
-  useEffect(() => {
-    if ((!showNoteLabels || labelsReady) && stringNotes?.length) onReady?.();
-  }, [showNoteLabels, labelsReady, stringNotes, onReady]);
   const [currentNote, setCurrentNote] = useState<INote | null>(null);
   const microphoneGain = useSharedValue(1);
   useAnimatedReaction(
@@ -129,6 +107,51 @@ const StringStage: FC<
       }
     }
   );
+  return (
+    <StringStage
+      {...props}
+      volume={stringVolume}
+      tuner={{
+        curr: props.currString ?? currentNote,
+        fill: props.fill,
+        fillKey: props.fillKey,
+        labels,
+        ready: !!fonts
+      }}
+    />
+  );
+}
+
+const StringStage: FC<
+  BaseProps & {
+    volume: SharedValue<number>;
+    tuner?: {
+      curr: IString | null;
+      fill: SharedValue<number>;
+      fillKey: SharedValue<string>;
+      labels?: StringLabel[];
+      ready: boolean;
+    };
+  }
+> = (props) => {
+  const {
+    volume,
+    tuner,
+    plucks,
+    bends,
+    pluckLevels,
+    stringNotes,
+    width,
+    height,
+    labelTopInset = 0,
+    zoom,
+    complete = false,
+    onReady
+  } = props;
+  const ready = tuner?.ready ?? true;
+  useEffect(() => {
+    if (ready && stringNotes?.length) onReady?.();
+  }, [ready, stringNotes, onReady]);
   const frame = useMemo(
     () => guitarLayout(width, height, zoom, complete),
     [width, height, zoom, complete]
@@ -145,7 +168,7 @@ const StringStage: FC<
     ? Math.max(15 + labelTopInset, nutY + 8)
     : 15 + labelTopInset;
   const labelSpan = guitarStringSpan(frame, boxTop);
-  const showLabels = showNoteLabels && (!complete || labelSpan.width >= 150);
+  const showLabels = tuner && (!complete || labelSpan.width >= 150);
   const boxWidth = Math.min(NOTE_BOX_WIDTH, labelSpan.width / 5 - 4);
   const stringClip = useMemo(() => {
     const path = Skia.Path.Make();
@@ -167,9 +190,9 @@ const StringStage: FC<
         const x = stringLeft + spacing * i;
         const topX = stringTopLeft + (stringTopWidth / 5) * i;
         const labelX = labelSpan.left + (labelSpan.width / 5) * i;
-        const curr = currString || currentNote;
+        const curr = tuner?.curr;
         const active = s.name === curr?.name && s.octave === curr?.octave;
-        const label = labels?.[i][active ? "active" : "normal"];
+        const label = tuner?.labels?.[i][active ? "active" : "normal"];
         return (
           <Group key={i}>
             <Group clip={stringClip}>
@@ -184,7 +207,7 @@ const StringStage: FC<
                 }
                 baseColor={s.baseColor || [0, 0, 0]}
                 active={active}
-                volume={stringVolume}
+                volume={volume}
                 plucks={plucks}
                 bends={bends}
                 pluckLevels={pluckLevels}
@@ -211,8 +234,8 @@ const StringStage: FC<
                   y={boxTop}
                   width={boxWidth}
                   noteKey={`${s.name}${s.octave}`}
-                  fill={fill}
-                  fillKey={fillKey}
+                  fill={tuner.fill}
+                  fillKey={tuner.fillKey}
                 />
                 <Paragraph
                   x={labelX - boxWidth / 2}

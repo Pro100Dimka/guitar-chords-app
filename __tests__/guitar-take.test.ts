@@ -1,4 +1,5 @@
 import { fromByteArray, toByteArray } from "base64-js";
+import { deflateSync } from "fflate";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { FileSystem } from "react-native-file-access";
 import { GuitarTake, saveGuitarTake } from "../src/components/guitar-take";
@@ -71,6 +72,43 @@ test("a first attack at the recording limit cannot create a silent two-minute WA
   expect(pcm.getInt16(44 + 119950 * 2, true)).toBeGreaterThan(0);
 });
 
+test("short strokes yield between expensive decodes and share repeated sources", async () => {
+  jest.useFakeTimers();
+  const codec = require("../src/components/audio-asset-codec");
+  const decode = codec.decodeAudioAsset;
+  const scheduler = require("scheduler");
+  const onInput = jest.fn();
+  const queueInput = () =>
+    scheduler.unstable_scheduleCallback(scheduler.unstable_UserBlockingPriority, () => {
+      onInput(spy.mock.calls.length);
+    });
+  const spy = jest.spyOn(codec, "decodeAudioAsset").mockImplementation((wave) => {
+    if (spy.mock.calls.length === 1) queueInput();
+    jest.setSystemTime(Date.now() + 5);
+    return decode(wave);
+  });
+  try {
+    const bytes = new Uint8Array(244);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(24, 1000, true);
+    const take = new GuitarTake(0);
+    for (const [index, value] of [500, 600, 500, 700].entries()) {
+      view.setInt16(44, value, true);
+      take.pluck(0, fromByteArray(bytes), index * 20);
+    }
+    const pending = take.render(200);
+    expect(spy).not.toHaveBeenCalled();
+    queueInput();
+    await jest.runAllTimersAsync();
+    expect(await pending).toBeDefined();
+    expect(onInput.mock.calls).toEqual([[0], [1]]);
+    expect(spy).toHaveBeenCalledTimes(3);
+  } finally {
+    spy.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 test("virtual guitar recording mixes simultaneous strings and preserves their attack timing", async () => {
   const bytes = new Uint8Array(44 + 200 * 2);
   const view = new DataView(bytes.buffer);
@@ -115,8 +153,37 @@ test("overlapping loud strokes preserve their relative peaks across the whole ta
   expect(sample(1) / sample(101)).toBeCloseTo(1 / 3, 4);
 });
 
-test("recording a bundled strum exports the same complete WAV as its unpacked PCM", async () => {
+test("short repeated strokes share the longest audible prefix at mixed rates", async () => {
+  const codec = require("../src/components/audio-asset-codec");
   const stroke = require("../assets/guitar-live-strokes/Am.json").down;
+  const raw = audioAssetBase64(stroke);
+  const bytes = new Uint8Array(244);
+  new DataView(bytes.buffer).setUint32(24, 48000, true);
+  const take = new GuitarTake(0);
+  take.pluck(0, fromByteArray(bytes), 0);
+  take.pluck(1, stroke, 3);
+  take.pluck(1, stroke, 27);
+  take.release(1, 147);
+  const full = await take.render(300);
+  const spy = jest.spyOn(codec, "decodeAudioAsset");
+  try {
+    const cached = await take.render(300, wave => wave === stroke ? raw : undefined);
+    expect(cached === full).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const prefix = spy.mock.calls[1][0] as string;
+    expect(raw.startsWith(prefix)).toBe(true);
+    expect(prefix.length).toBeLessThan(raw.length / 4);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a bundled strum exports the same complete WAV with or without compression", async () => {
+  const raw = require("../assets/guitar-live-strokes/Am.json").down;
+  const bytes = toByteArray(raw);
+  const packet = new Uint8Array(bytes.length + 1);
+  packet.set(bytes, 1);
+  const stroke = "z:" + fromByteArray(deflateSync(packet));
   const record = async (wave: string) => {
     const take = new GuitarTake(0);
     take.pluck(1, wave, 0);
@@ -124,7 +191,6 @@ test("recording a bundled strum exports the same complete WAV as its unpacked PC
     return (await take.render(5250))!;
   };
   const actual = await record(stroke);
-  const raw = audioAssetBase64(stroke);
   expect(actual === (await record(raw))).toBe(true);
   const pcm = toByteArray(actual);
   const wav = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);

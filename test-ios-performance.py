@@ -405,6 +405,14 @@ do {
     precondition(abs((player.drumGroove?.currentTime ?? 0) - 0.12) < 0.001)
     precondition(down.isPlaying && down.plays == 1)
 
+    // Switching presets must not silence the current loop while decoding.
+    let previousLoop = player.drumGroove!
+    player.drumWorker.deferAsync = true
+    player.startDrumGroove("AAAA", volume: 0.6)
+    precondition(previousLoop.isPlaying)
+    player.drumWorker.deliverAsync()
+    precondition(!previousLoop.isPlaying && player.drumGroove?.isPlaying == true)
+
     player.drumWorker.deferAsync = true
     player.startDrumGroove("AAAA", volume: 0.9)
     player.stopDrumGroove()

@@ -3145,6 +3145,53 @@ test.each([false, true])(
   }
 );
 
+test("smooth playback only restyles labels entering and leaving the current column", async () => {
+  let tick = 0;
+  const listeners = new Set<() => void>();
+  const tab = {
+    ...example,
+    notes: Array.from({ length: 16 }, (_, i) => ({
+      tick: i * 6, duration: 6, string: 0, fret: i
+    })),
+    chords: Array.from({ length: 16 }, (_, i) => ({ tick: i * 6, name: "Am" }))
+  };
+  const positionSource = {
+    getSnapshot: () => tick,
+    getPlaybackPosition: () => tick,
+    getPlaybackMotion: () => undefined,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    }
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <TablatureBar tab={tab} bar={0} tick={0} smoothPlayback grid={6}
+        positionSource={positionSource} />
+    );
+  });
+  const labels = () => screen!.root.findAllByType(Text)
+    .filter(node => node.props.children === "Am").map(node => node.props.style);
+  const cursor = () => screen!.root.findAllByProps({ testID: "tab-playhead-0" })[0].props.style;
+  const initial = cursor();
+  let previous = labels();
+  expect(previous).toHaveLength(16);
+  let changes = 0;
+  for (let i = 1; i < 16; i++) {
+    await act(async () => {
+      tick = i * 6;
+      for (const notify of [...listeners]) notify();
+    });
+    const next = labels();
+    changes += next.filter((style, j) => style !== previous[j]).length;
+    expect(StyleSheet.flatten(next[i]).color).toBe(palette.glass.accent);
+    expect(StyleSheet.flatten(next[i - 1]).color).not.toBe(palette.glass.accent);
+    previous = next;
+  }
+  expect(changes).toBe(30);
+  expect(cursor()).toBe(initial);
+});
+
 test("clock updates within and between columns move the playhead without rebuilding the string targets", async () => {
   let position = 0;
   const listeners = new Set<() => void>();
@@ -3396,7 +3443,7 @@ test("playback glides between exact attack centers across uneven durations and e
   const moved = jest.fn();
   const positionSource = {
     getSnapshot: () => tick,
-    getPlaybackPosition: () => tick,
+    getPlaybackPosition: jest.fn(() => tick),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -3425,11 +3472,13 @@ test("playback glides between exact attack centers across uneven durations and e
       );
     });
     const start = moved.mock.lastCall![0];
+    positionSource.getPlaybackPosition.mockClear();
+    await act(async () => jest.advanceTimersByTime(1000));
+    expect(positionSource.getPlaybackPosition).not.toHaveBeenCalled();
     const at = async (position: number) => {
       await act(async () => {
         tick = position;
         listeners.forEach((listener) => listener());
-        jest.advanceTimersByTime(20);
       });
       return moved.mock.lastCall![0];
     };
@@ -3610,6 +3659,14 @@ test("selecting and navigating from a late note does not search the entire score
   expect(base.seek).toHaveBeenLastCalledWith(16378);
   expect(reads).toBeLessThan(1000);
   expect(emptyReads).toBeLessThan(1000);
+  const range = screen!.root.findAllByType(TablatureBar)
+    .find(node => typeof node.props.onRange === "function")!;
+  for (const [start, end] of [[16370, 16380], [0, 16380], [8, 16]]) {
+    reads = 0;
+    await act(async () => range.props.onRange({ start, end }, true));
+    expect(base.setRange).toHaveBeenLastCalledWith({ start, end });
+    expect(reads).toBe(0);
+  }
 });
 
 test.each([false, true])("reopening a paused score follows the retained playhead (position source %s)", async live => {
@@ -3652,6 +3709,43 @@ test("pausing far from the editing selection never scrolls back to the old row",
     scroll.mockClear();
     await act(async () => screen!.update(panel("idle")));
     expect(scroll.mock.calls.map(([request]) => request.index)).not.toContain(0);
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
+test("live playback follows staff changes without rebuilding the editor list", async () => {
+  const scroll = jest.spyOn(VirtualizedList.prototype, "scrollToIndex")
+    .mockImplementation(() => {});
+  const listeners = new Set<() => void>();
+  let tick = 0;
+  const transport = {
+    ...mockTransport({ ...example, barCount: 32 }),
+    status: "playing" as const,
+    positionSource: {
+      getSnapshot: () => tick,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    }
+  };
+  try {
+    await act(async () => {
+      screen = Renderer.create(<TablaturePanel {...props(transport)} standalone />);
+    });
+    const list = screen!.root.findByType(VirtualizedList);
+    const renderers = new Set([list.props.renderItem]);
+    scroll.mockClear();
+    for (const row of [1, 2, 3, 2, 1]) {
+      for (const offset of [0, 1]) {
+        tick = list.props.data.get(row).start + offset;
+        await act(async () => { listeners.forEach(listener => listener()); });
+        renderers.add(list.props.renderItem);
+      }
+    }
+    expect(scroll.mock.calls.map(([request]) => request.index)).toEqual([1, 2, 3, 2, 1]);
+    expect(renderers.size).toBe(1);
   } finally {
     scroll.mockRestore();
   }
@@ -5331,6 +5425,35 @@ test("bar actions insert before and duplicate the selected bar", async () => {
   expect(updates.at(-1)!.barCount).toBe(4);
   expect(updates.at(-1)!.notes.every((note) => note.tick >= 96)).toBe(true);
 });
+
+test.each([true, false])(
+  "multi-track edits submit shared notes in one commit (accepted %s)",
+  async (accept) => {
+    const tab = normalizeTablature({ ...example, tracks: [example] })!;
+    const transport = mockTransport(tab);
+    const commit = jest.fn((candidate: Tablature) =>
+      accept ? normalizeTablature(candidate, tab) : undefined
+    );
+    await act(async () => {
+      screen = Renderer.create(
+        <TablaturePanel {...props({ ...transport, commitEditorTab: commit })} />
+      );
+    });
+    await press(screen!, "TabFullView");
+    const staff = screen!.root
+      .findAllByType(TablatureBar)
+      .find((node) => typeof node.props.onBarLongPress === "function")!;
+    await act(async () => staff.props.onBarLongPress(0, { x: 140, y: 400 }));
+    await press(screen!, "TabDuplicateBar");
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(transport.setTab).not.toHaveBeenCalled();
+    const candidate = commit.mock.calls[0][0];
+    expect(candidate.notes[0]).toBe(tab.notes[0]);
+    expect(candidate.tracks![0].notes[0]).toBe(tab.tracks![0].notes[0]);
+    expect(candidate.barCount).toBe(3);
+    expect(tab.barCount).toBe(2);
+  }
+);
 
 test.each([0, 1])(
   "duplicating measured bar %i keeps its pulse across tracks",

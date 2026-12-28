@@ -122,7 +122,7 @@ async function main() {
   await migrate(db);
   assert.equal((await read({ tableName: "bands" })).length, 1);
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 5);
   // Adopt an existing version-one library atomically, including failed upgrades.
   sqlite.exec("DROP INDEX songs_title_order; DROP INDEX songs_title_match; DROP INDEX bands_name_match; DROP INDEX settings_key_nocase; PRAGMA user_version = 1");
   failure = "CREATE INDEX IF NOT EXISTS songs_title_order ON songs(title COLLATE NOCASE, id)";
@@ -131,14 +131,14 @@ async function main() {
   assert.equal((await read({tableName:"bands"})).length, 1);
   failure = undefined;
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 5);
   sqlite.exec("DROP INDEX settings_key_nocase; PRAGMA user_version = 3");
   failure = "CREATE INDEX IF NOT EXISTS settings_key_nocase ON settings(key COLLATE NOCASE)";
   await assert.rejects(migrate(db), /Injected failure/);
   assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 3);
   failure = undefined;
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 5);
   const chunkPlan = sqlite.prepare("EXPLAIN QUERY PLAN DELETE FROM settings WHERE key LIKE ?").all("song:123:%");
   assert.match(chunkPlan.map(row => row.detail).join("\n"), /SEARCH settings USING INDEX settings_key_nocase/);
   const recent = load("src/screens/library/recent-songs.ts");
@@ -147,6 +147,19 @@ async function main() {
   const ids = pageTitles.map(title => Number(sqlite.prepare(
     "INSERT INTO songs(title,content,search_text_lower) VALUES (?,?,?)"
   ).run(title, "Words", title.toLowerCase()).lastInsertRowid));
+  // A failed index replacement must restore the v4 index as well as the data.
+  sqlite.exec("DROP INDEX songs_title_order; CREATE INDEX songs_title_order ON songs(title COLLATE NOCASE, id); PRAGMA user_version = 4");
+  const storedSongs = () => sqlite.prepare("SELECT * FROM songs ORDER BY id").all();
+  const beforeUpgrade = storedSongs();
+  failure = "CREATE INDEX songs_title_order ON songs(title COLLATE NOCASE, id, band_id, search_text_lower)";
+  await assert.rejects(migrate(db), /Injected failure/);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.deepEqual(sqlite.prepare("PRAGMA index_info(songs_title_order)").all().map(row => row.name), ["title","id"]);
+  assert.deepEqual(storedSongs(), beforeUpgrade);
+  failure = undefined;
+  await migrate(db);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.deepEqual(storedSongs(), beforeUpgrade);
   const first = await read({...recent.libraryQuery("wal"), ids, orderBy, limit:2});
   const last = first.at(-1);
   // Deleting a row before the cursor must not skip the next case-insensitive tie.
@@ -159,7 +172,7 @@ async function main() {
   assert.deepEqual(Array.from(first,s=>s.id),ids.slice(0,2));
   assert.deepEqual(Array.from(next,s=>s.id),ids.slice(2));
   const listPlan = sqlite.prepare("EXPLAIN QUERY PLAN "+pageRead.sql).all(...pageRead.args).map(row=>row.detail).join("\n");
-  assert.match(listPlan, /SEARCH s USING INDEX songs_title_order/);
+  assert.match(listPlan, /SEARCH s USING COVERING INDEX songs_title_order/);
   assert.doesNotMatch(listPlan, /TEMP B-TREE/);
   for (const id of ids) sqlite.prepare("DELETE FROM songs WHERE id=?").run(id);
   const restorePlan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT songs.id FROM songs LEFT JOIN bands ON bands.id = songs.band_id WHERE title = ? AND content = ? AND COALESCE(bands.name, '') = ? AND COALESCE(youtube_music, '') = ? AND COALESCE(youtobe_lesson, '') = ? ORDER BY songs.id").all("Title","Words","Band","","").map(row=>row.detail).join("\n");
@@ -176,7 +189,7 @@ async function main() {
   assert.equal(sqlite.prepare("SELECT search_text_lower FROM songs WHERE id = 20001").get().search_text_lower,null);
   failure = undefined;
   await migrate(db);
-  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 5);
   for (const term of ["ФОТОГРАФІЇ", "скрябін", "СКРЯБІН СТАРІ"]) {
     const matches = await read(recent.libraryQuery(term));
     assert.equal(matches.length, 1);
@@ -210,7 +223,11 @@ async function main() {
     if(page.songs.length<10) break;
   }
   assert.deepEqual(filteredRecent,recentIds.filter(id=>id<=10000&&id%173===0),"Sparse recent search preserves ordering across all pages and missing IDs");
-  assert.equal(observedQueries.filter(({sql})=>sql.startsWith("SELECT")).length,Math.ceil(recentIds.length/100),"Filtered pagination scans every candidate only once");
+  const filteredReads = observedQueries.filter(({sql})=>sql.startsWith("SELECT"));
+  const batches = filteredReads.map(({sql}) => sql.match(/s\.id IN \(([\d,]+)\)/)[1].split(",").map(Number));
+  assert.deepEqual(batches.flat(),recentIds,"Filtered pagination scans every candidate only once");
+  assert.ok(batches.every(batch => batch.length <= 400));
+  assert.ok(batches.length < Math.ceil(recentIds.length/100),"Empty ranges need fewer SQLite reads");
   observedQueries=undefined;
   sqlite.exec("DELETE FROM songs");
   console.log("Recent library pagination passed actual SQLite: 10,000 ordered IDs, bounded primary-key reads, sparse filters, missing songs and buffered later pages.");
@@ -533,6 +550,20 @@ async function main() {
   await preferences.flushPreferences();
   await new Promise(resolve => db.transaction(()=>{},undefined,resolve));
   const experience = () => sqlite.prepare("SELECT value FROM settings WHERE key = 'experience'").get().value;
+  const initialZoom = preferences.usePreferences.getState().playGuitarZoom;
+  const zoom = initialZoom === 1 ? 1.1 : 1;
+  preferences.usePreferences.getState().update({playGuitarZoom:zoom});
+  await preferences.flushPreferences();
+  assert.equal(JSON.parse(experience()).playGuitarZoom,zoom);
+  const globalRow = () => sqlite.prepare("SELECT rowid FROM settings WHERE key='experience'").get().rowid;
+  const beforeSongEdit = globalRow();
+  preferences.usePreferences.getState().updateSong(copies[0].id,{position:5});
+  await preferences.flushPreferences();
+  assert.equal(globalRow(),beforeSongEdit,"Song edits must not replace unchanged global settings");
+  preferences.usePreferences.getState().removeSong(copies[0].id);
+  preferences.usePreferences.getState().update({playGuitarZoom:initialZoom});
+  await preferences.flushPreferences();
+  assert.equal(JSON.parse(experience()).playGuitarZoom,initialZoom);
   const damagedRows = () => sqlite.prepare("SELECT value FROM settings WHERE key LIKE 'experience:damaged:%' ORDER BY rowid").all().map(row => row.value);
   const originals = [];
   for (const raw of ['{"songs":{"17":{"tempo":105}}', "null", "[]", "", '{"songs":[{"tempo":105}]}']) {
@@ -1237,8 +1268,13 @@ async function main() {
   const artistId=(await create({tableName:"bands",data:{name:"Tab artist",search_text_lower:"tab artist"}})).insertId;
   const lyricId=(await create({tableName:"songs",data:{title:"Song with lyrics",content:"Am\nKeep my lyrics",band_id:artistId,youtube_music:"https://youtube.com/watch?v=AbCdEfGhI12",search_text_lower:"song with lyrics"}})).insertId;
   preferences.usePreferences.getState().updateSong(lyricId,{capo:3,favorite:true,shapes:{Am:2}});
+  observedQueries = [];
   await preferences.flushPreferences();
   await tabs.saveTablature({id:lyricId,title:"Song with lyrics",tablature:tab});
+  assert.ok(!observedQueries.some(({sql,args}) =>
+    /^(INSERT|DELETE|UPDATE)/.test(sql) && args.some(value => String(value).startsWith(`song:${tabId}:`))
+  ),"Saving a different song must not rewrite the last committed score");
+  observedQueries = undefined;
   const lyricRow=sqlite.prepare("SELECT * FROM songs WHERE id = ?").get(lyricId);
   assert.equal(lyricRow.content,"Am\nKeep my lyrics");
   assert.equal(lyricRow.band_id,artistId);
@@ -1280,6 +1316,21 @@ async function main() {
   const maximumTab=tabModel.normalizeTablature({...tabModel.emptyTablature(),barCount:128,notes:Array.from({length:2048},(_,index)=>({string:index%6,fret:index%25,tick:index*6,duration:6}))});
   const largeDraft={...draft,tab:maximumTab,savedTab:maximumTab,song:{...draft.song,title:largeTitle+"🎸".repeat(500)}};
   await drafts.writeTablatureDraft(largeDraft);
+  observedQueries = [];
+  assert.equal(JSON.stringify(await drafts.readTablatureDraft()),JSON.stringify(largeDraft));
+  const draftPages = observedQueries.filter(({sql}) => sql.startsWith("SELECT key, CASE WHEN length(CAST(value AS BLOB))"));
+  observedQueries = undefined;
+  assert.ok(draftPages.length > 1);
+  const draftPage = draftPages[1];
+  const draftPlan = sqlite.prepare("EXPLAIN QUERY PLAN " + draftPage.sql)
+    .all(...draftPage.args).map(row => row.detail).join("\n");
+  assert.match(draftPlan, /settings_key_nocase/);
+  assert.doesNotMatch(draftPlan, /TEMP B-TREE/);
+  // A duplicate immediately after the last row of page one must be detected.
+  const duplicateKey = draftPage.args[3].toUpperCase();
+  sqlite.prepare("INSERT INTO settings(key, value) VALUES (?, ?)").run(duplicateKey, "bad");
+  await assert.rejects(drafts.readTablatureDraft(), /TabDraftInvalid/);
+  sqlite.prepare("DELETE FROM settings WHERE key = ?").run(duplicateKey);
   assert.equal(JSON.stringify(await drafts.readTablatureDraft()),JSON.stringify(largeDraft));
   const draftChunks=sqlite.prepare("SELECT key,value FROM settings WHERE key GLOB 'tablature-draft:[0-9]*'").all();
   assert.ok(draftChunks.length>1,"A full composition is persisted across bounded chunks");

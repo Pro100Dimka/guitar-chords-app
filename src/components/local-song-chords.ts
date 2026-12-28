@@ -41,6 +41,7 @@ import { lyricSearchIdentity } from "./song-lyrics-reference";
 import {
   decodeLyricWords,
   lyricChordContent,
+  orderedLyricWords,
   type LyricWord
 } from "./song-lyrics";
 
@@ -684,6 +685,24 @@ function musicalSections(
   return sections;
 }
 
+// The draft visits adjacent time ranges in order. Keep events crossing a
+// boundary for the next range too. Preserve input order for unsorted imports.
+function sectionWindow<T extends { start: number; end: number }>(items: T[]) {
+  const sorted = items.every(
+    (item, i) => !i || items[i - 1].start <= item.start
+  );
+  let first = 0;
+  return (start: number, end: number) => {
+    if (!sorted)
+      return items.filter((item) => item.start < end && item.end > start);
+    while (first < items.length && items[first].end <= start) first++;
+    const active: T[] = [];
+    for (let i = first; i < items.length && items[i].start < end; i++)
+      if (items[i].end > start) active.push(items[i]);
+    return active;
+  };
+}
+
 export function localChordDraft(
   result: LocalSongChords,
   fallbackTitle: string,
@@ -729,8 +748,10 @@ export function localChordDraft(
       ? firstWord.start
       : undefined;
   const cues: { chord: string; start: number; end: number }[] = [];
-  const contentFor = (start: number, end: number) => {
-    for (const segment of segments) {
+  const ordered = orderedLyricWords(words);
+  let nextWord = 0;
+  const contentFor = (part: ChordSegment[], start: number, end: number) => {
+    for (const segment of part) {
       if (segment.start < end && segment.end > start && segment.chord !== "N")
         cues.push({
           chord: segment.chord,
@@ -738,7 +759,12 @@ export function localChordDraft(
           end: Math.min(end, segment.end)
         });
     }
-    return lyricChordContent(segments, words, start, end);
+    while (nextWord < ordered.length && ordered[nextWord].start < start)
+      nextWord++;
+    const first = nextWord;
+    while (nextWord < ordered.length && ordered[nextWord].start < end)
+      nextWord++;
+    return lyricChordContent(part, ordered.slice(first, nextWord), start, end);
   };
   let content: string;
   let rhythm: FormValues["rhythm"];
@@ -779,15 +805,19 @@ export function localChordDraft(
     let introPart = 0;
     let vocalPart = 0;
     const counts = new Map<string, number>();
+    const chordsIn = sectionWindow(segments);
+    const rhythmsIn = sectionWindow(rhythmSections);
     content = boundaries
       .slice(0, -1)
       .map((start, index) => {
         const end = boundaries[index + 1];
+        const part = chordsIn(start, end);
+        const rhythms = rhythmsIn(start, end);
         const kind = latestSectionFirst.find(
           (section) => section.start <= start
         )?.kind;
         const overlaps = new Map<string, number>();
-        for (const section of rhythmSections) {
+        for (const section of rhythms) {
           const overlap =
             Math.min(end, section.end) - Math.max(start, section.start);
           if (overlap > 0)
@@ -801,16 +831,9 @@ export function localChordDraft(
           (p) => best && best[1] >= (end - start) * 0.25 && p.id === best[0]
         );
         const phaseSource =
-          preset &&
-          rhythmSections.find(
-            (section) =>
-              section.preset === preset.id &&
-              section.end > start &&
-              section.start < end
-          );
-        const firstSoundingChord = segments.find(
-          (segment) =>
-            segment.chord !== "N" && segment.end > start && segment.start < end
+          preset && rhythms.find((section) => section.preset === preset.id);
+        const firstSoundingChord = part.find(
+          (segment) => segment.chord !== "N"
         );
         let title =
           introEnd !== undefined && start < introEnd
@@ -844,11 +867,11 @@ export function localChordDraft(
           };
         return (
           `{start_of_${kind === "chorus" ? "chorus" : "verse"}:${title}}\n` +
-          contentFor(start, end)
+          contentFor(part, start, end)
         );
       })
       .join("\n\n");
-  } else content = contentFor(0, result.duration);
+  } else content = contentFor(segments, 0, result.duration);
   if (!content.trim() && result.tablature)
     content = normalizedTablatureText(result.tablature);
   const chordTiming =

@@ -135,6 +135,7 @@ test.each<[string, Tablature]>([
     expect(saveTablature).toHaveBeenCalledWith({
       id: undefined,
       title: "Second part",
+      source: "editor",
       tablature: score
     });
     expect(save.props.disabled).toBe(false);
@@ -154,6 +155,7 @@ test("a composed rest-only part can be saved from the library dialog", async () 
   expect(saveTablature).toHaveBeenCalledWith({
     id: undefined,
     title: "Count a rest",
+    source: "editor",
     tablature: silence
   });
 });
@@ -164,7 +166,7 @@ test.each([false, true])(
     await render({ mode: "open" }, strict);
     expect(listTablatureSongs).toHaveBeenCalledWith("", true, 0, true);
     await act(async () => item("Saved riff").props.onPress());
-    expect(getTablatureSong).toHaveBeenCalledWith(7);
+    expect(getTablatureSong).toHaveBeenCalledWith(7, "editor");
     expect(callbacks.onLoad).toHaveBeenCalledTimes(1);
     expect(callbacks.onLoad).toHaveBeenCalledWith(
       expect.objectContaining({ id: 7, title: "Saved riff" }),
@@ -210,11 +212,12 @@ test("identifies equal titles by artist when attaching a score", async () => {
   await act(async () => action("TabAttachSong").props.onPress());
   expect(item("Весна · Первая группа")).toBeDefined();
   await act(async () => item("Весна · Вторая группа").props.onPress());
-  expect(getTablatureSong).toHaveBeenCalledWith(8);
+  expect(getTablatureSong).toHaveBeenCalledWith(8, "editor");
   await act(async () => action("TabSave").props.onPress());
   expect(saveTablature).toHaveBeenCalledWith({
     id: 8,
     title: "Весна",
+    source: "editor",
     tablature: tab
   });
 });
@@ -340,6 +343,7 @@ test("cancelling replacement leaves the previously linked song selected", async 
     tablature: tab
   }));
   await render({ song: original });
+  expect(getTablatureSong).toHaveBeenCalledWith(original.id, "title");
   await act(async () => action("TabAttachSong").props.onPress());
   await loadList();
   expect(listTablatureSongs).toHaveBeenCalledWith("", false, 0, true);
@@ -355,6 +359,7 @@ test("cancelling replacement leaves the previously linked song selected", async 
   expect(saveTablature).toHaveBeenCalledWith({
     id: 17,
     title: original.title,
+    source: "editor",
     tablature: tab
   });
 });
@@ -403,6 +408,7 @@ test.each([false, true])(
     expect(saveTablature).toHaveBeenCalledWith({
       id: 7,
       title: "Renamed in library",
+      source: "editor",
       tablature: tab
     });
     expect(callbacks.onSaved).toHaveBeenCalledWith(
@@ -443,6 +449,7 @@ test("a late retry refresh preserves the title explicitly entered after a read f
   expect(saveTablature).toHaveBeenCalledWith({
     id: 7,
     title: "My explicit new title",
+    source: "editor",
     tablature: tab
   });
 });
@@ -459,6 +466,7 @@ test("a deleted linked song can only be saved as a new song until another target
   expect(saveTablature).toHaveBeenCalledWith({
     id: undefined,
     title: "Removed song",
+    source: "editor",
     tablature: tab
   });
 });

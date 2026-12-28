@@ -111,14 +111,29 @@ function sameEventPositions<T extends { tick: number }>(
 }
 
 export function sameStaffRowInputs(left: Tablature, right: Tablature) {
-  return (
-    tabBarTicks(left) === tabBarTicks(right) &&
-    left.grid === right.grid &&
-    left.keySignature?.fifths === right.keySignature?.fifths &&
-    sameEventPositions(left.notes, right.notes, tabNoteDuration) &&
-    sameEventPositions(staffScore(left).rests, staffScore(right).rests) &&
-    sameEventPositions(left.emptyPositions, right.emptyPositions)
-  );
+  if (
+    tabBarTicks(left) !== tabBarTicks(right) ||
+    left.grid !== right.grid ||
+    (left.grid &&
+      (left.sourceTempo ?? left.tempo) !==
+        (right.sourceTempo ?? right.tempo)) ||
+    left.keySignature?.fifths !== right.keySignature?.fifths ||
+    !sameEventPositions(left.notes, right.notes, tabNoteDuration) ||
+    !sameEventPositions(left.emptyPositions, right.emptyPositions)
+  )
+    return false;
+  const display = staffScore(left);
+  // A fret or technique edit leaves every gap unchanged. Share the
+  // generated rests, but keep the new notes and explicit rests separate.
+  if (
+    display !== left &&
+    left.rests === right.rests &&
+    !right.unmetered &&
+    !displayScores.has(right) &&
+    right.notes.some((note) => note.attackSeconds !== undefined)
+  )
+    displayScores.set(right, { ...right, rests: display.rests });
+  return sameEventPositions(display.rests, staffScore(right).rests);
 }
 
 export function staffNotes(

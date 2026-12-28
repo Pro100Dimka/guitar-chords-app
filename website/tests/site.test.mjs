@@ -223,6 +223,8 @@ test("every app locale has all five pages, valid tool data and a language menu",
     }
 });
 test("mobile tablature editor and score rendering", async () => {
+  const { importMusicXml } = await import("../dist/score/tablature-musicxml-import.js");
+  assert.throws(() => importMusicXml("<!ENTITY", "tab.xml"), /TabXmlInvalid/);
   const m = await import("../dist/score/tablature.js"),
     e = await import("../dist/score/tablature-editor.js"),
     layout = await import("../dist/score/layout.js"),

@@ -1,11 +1,15 @@
 import {
+  backgroundTurn,
   finishParser,
   finishParserAsync,
   type ParserWork
 } from "../../components/cooperative-work";
 import { tablatureLength, type Tablature } from "../../components/tablature";
 
-function* lettersOf(text: string): ParserWork<string[]> {
+// Code point offsets already match string offsets unless a surrogate pair occurs.
+const surrogatePair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+function* lettersOf(text: string): ParserWork<string[] | string> {
+  if (text.length < 4096 && !surrogatePair.test(text)) return text;
   if (text.length < 4096) return [...text];
   const letters: string[] = [];
   for (const letter of text) {
@@ -14,8 +18,14 @@ function* lettersOf(text: string): ParserWork<string[]> {
   }
   return letters;
 }
+function letterSlice(letters: string[] | string, start: number, end?: number) {
+  return typeof letters === "string"
+    ? letters.slice(start, end)
+    : letters.slice(start, end).join("");
+}
 function* letterCount(text: string): ParserWork<number> {
-  if (text.length < 4096) return [...text].length;
+  if (text.length < 4096)
+    return surrogatePair.test(text) ? [...text].length : text.length;
   let length = 0;
   for (const _ of text) {
     if (++length % 4096 === 0) yield;
@@ -65,8 +75,9 @@ export const chordNotationPattern =
   /^(?=.{1,64}$)([A-G])([#b]?)((?:(?:maj|Maj|min|dim|aug|sus|add|omit|no|m|M|Δ|ø|°|\+|-|[\d#b])|\((?:maj\d+|M\d+|[\d#b,+-]+)\))*(?:\/\d+)*)(?:\/([A-G])([#b]?))?$/;
 export function transposeChord(chord: string, semitones: number) {
   chord = normalizeChord(chord);
-  if (semitones === 0 || !chordNotationPattern.test(chord)) return chord;
-  const parsed = chord.match(chordNotationPattern)!;
+  if (semitones === 0) return chord;
+  const parsed = chord.match(chordNotationPattern);
+  if (!parsed) return chord;
   const notes = [parsed[2], parsed[5]].includes("b") ? flatNotes : sharpNotes;
   return chord.replace(
     /(^|\/)([A-G])([#b]?)/g,
@@ -241,6 +252,13 @@ const chordIntervals: Record<string, number[]> = {
 };
 const shapeCache = new Map<string, Frets[]>();
 export const guitarMidi = [40, 45, 50, 55, 59, 64];
+// One base-32 digit per string. Zero is muted, one is open.
+function shapeKey(frets: Frets) {
+  let key = 0;
+  for (const fret of frets) key = key * 32 + (fret === null ? 0 : fret + 1);
+  return key;
+}
+
 function additionalShapes(
   root: number,
   quality: string,
@@ -250,42 +268,58 @@ function additionalShapes(
     (interval) => (root + interval) % 12
   );
   if (!tones.length) return [];
-  const allowed = new Set(bass === undefined ? tones : [...tones, bass]);
-  const required = tones.reduce(
-    (mask, tone) =>
-      tones.length > 4 && tone === (root + 7) % 12 ? mask : mask | (1 << tone),
-    0
-  );
+  const bassBit = bass === undefined ? 0 : 1 << bass;
+  const allowed = tones.reduce((mask, tone) => mask | (1 << tone), bassBit);
+  // Extended chords can omit the fifth unless it is the requested bass.
+  const optional = tones.length > 4 ? 1 << ((root + 7) % 12) : 0;
+  const required = (allowed & ~optional) | bassBit;
+  let count = 0;
+  for (let bits = required; bits; bits &= bits - 1) count++;
   const windows = Array.from({ length: 12 }, (_, index) =>
-    guitarMidi.map((open) =>
-      [0, index + 1, index + 2, index + 3, index + 4].filter((fret) =>
-        allowed.has((open + fret) % 12)
-      )
-    )
+    guitarMidi.map((open) => {
+      const choices: number[] = [];
+      if (allowed & (1 << (open % 12))) choices.push(0);
+      for (let fret = index + 1; fret <= index + 4; fret++) {
+        if (allowed & (1 << ((open + fret) % 12))) choices.push(fret);
+      }
+      return choices;
+    })
   );
   const result: Frets[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   const perPosition = new Uint8Array(16);
   const frets: Frets = Array(6).fill(null);
   // Saved choices use these indices. Keep the stable order of wider voicings
   // first, then fret window, starting string, and ascending frets.
-  for (let strings = 6; strings >= 3; strings--) {
+  for (let strings = 6; strings >= Math.max(3, count); strings--) {
     for (const window of windows) {
       for (let first = 0; first + strings <= 6; first++) {
         const end = first + strings;
         const visit = (
           string: number,
-          mask: number,
+          missing: number,
+          needed: number,
           lowest: number,
           highestFret: number
         ) => {
           if (string < end) {
+            // A later string cannot sound below its open pitch.
+            if (
+              bass !== undefined &&
+              lowest <= guitarMidi[string] &&
+              lowest % 12 !== bass
+            )
+              return;
             for (const fret of window[string]) {
               const pitch = guitarMidi[string] + fret;
+              const added = missing & (1 << (pitch % 12));
+              // With no strings to spare, each must add a missing tone.
+              if (!added && needed === end - string) continue;
               frets[string] = fret;
               visit(
                 string + 1,
-                mask | (1 << (pitch % 12)),
+                missing ^ added,
+                added ? needed - 1 : needed,
                 Math.min(lowest, pitch),
                 Math.max(highestFret, fret)
               );
@@ -294,7 +328,6 @@ function additionalShapes(
             return;
           }
           if (
-            (mask & required) !== required ||
             (bass !== undefined && lowest % 12 !== bass) ||
             perPosition[highestFret] >= 8
           )
@@ -319,13 +352,13 @@ function additionalShapes(
             }
             if (pressed - barreNotes + 1 > 4) return;
           }
-          const key = String(frets);
+          const key = shapeKey(frets);
           if (seen.has(key)) return;
           seen.add(key);
           perPosition[highestFret]++;
           result.push([...frets]);
         };
-        visit(first, 0, Infinity, 0);
+        visit(first, required, count, Infinity, 0);
       }
     }
   }
@@ -365,9 +398,9 @@ export function chordShapes(chord: string): Frets[] {
     ? (roots[match[4]] + (accidentals[match[5]] ?? 0) + 12) % 12
     : undefined;
   shapes.push(...additionalShapes(pitch, quality, bass));
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   const result = shapes.filter((shape) => {
-    const key = String(shape);
+    const key = shapeKey(shape);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -379,6 +412,7 @@ export function chordShapes(chord: string): Frets[] {
 }
 
 export function normalizeChord(chord: string) {
+  if (chord.length < 2 || chord[0] < "A" || chord[0] > "G") return chord;
   return chord.replace(
     /^([A-G][#b]?)(4|2|7\(4\)|7\(9\)|m7\(b5\))(?=\/|$)/,
     (_, root: string, quality: string) =>
@@ -443,17 +477,23 @@ function* reflowChordPairsWork(
 ): ParserWork<string> {
   const lines = content.split("\n");
   const output: string[] = [];
+  // Reuse a repeated accompaniment without retaining every match in the song.
+  let lastRow: string | undefined;
+  let anchors: RegExpExecArray[] = [];
+  const shifted = new Map<string, string>();
   for (let i = 0; i < lines.length; i++) {
     yield;
     const line = lines[i],
       lyrics = lines[i + 1];
-    if (!(yield* isChordLineWork(line))) {
-      output.push(line);
-      continue;
+    if (line !== lastRow) {
+      if (!(yield* isChordLineWork(line))) {
+        output.push(line);
+        continue;
+      }
+      lastRow = line;
+      anchors = yield* collectChordAnchors(line);
     }
-    const anchors = yield* chordRowAnchorsWork(line);
     if (
-      !anchors ||
       !lyrics?.trim() ||
       isSectionBoundary(lyrics) ||
       (yield* isChordLineWork(lyrics)) ||
@@ -466,14 +506,18 @@ function* reflowChordPairsWork(
     const words = yield* lettersOf(lyrics);
     let chords = line.slice(0, anchors[0].index);
     let text =
-      words.slice(0, anchors[0].index).join("") +
+      letterSlice(words, 0, anchors[0].index) +
       " ".repeat(Math.max(0, anchors[0].index - words.length));
     for (let j = 0; j < anchors.length; j++) {
       if (j % 64 === 0) yield;
       const current = anchors[j],
         next = anchors[j + 1];
-      const chord = transposeChord(current[0], semitones);
-      const part = words.slice(current.index, next?.index).join("");
+      let chord = shifted.get(current[0]);
+      if (chord === undefined) {
+        chord = transposeChord(current[0], semitones);
+        shifted.set(current[0], chord);
+      }
+      const part = letterSlice(words, current.index, next?.index);
       if (!next) {
         chords += chord + line.slice(current.index + current[0].length);
         text += part;
@@ -518,20 +562,21 @@ export function isSectionBoundary(line: string) {
     /^\s*\{[^{}]*\}\s*$/.test(line)
   );
 }
-function chordTokens(line: string) {
-  return finishParser(chordTokensWork(line));
-}
-function* chordTokensWork(line: string): ParserWork<string[]> {
-  const tokens: string[] = [];
+// Classifying a lyric only needs the first non-chord. Collect names only
+// for callers that need the entire sequence for playback.
+function* isChordLineWork(line: string, names?: string[]): ParserWork<boolean> {
+  const text = line.includes("[") ? line.replace(sectionPattern, " ") : line;
+  let found = false;
   let units = 0;
-  for (const token of yield* chordLinePartsWork(
-    line.replace(sectionPattern, " ")
-  )) {
-    if (!/^(?:\s+|[|:]+|[-()[\]]+|\(?[xх×]\d+\)?|\(?\d+[xх×]\)?)$/i.test(token))
-      tokens.push(token);
+  for (const match of text.matchAll(/[^\s|:]+/g)) {
     if (++units % 64 === 0) yield;
+    const token = normalizeChord(match[0]);
+    if (/^(?:[-()[\]]+|\(?[xх×]\d+\)?|\(?\d+[xх×]\)?)$/i.test(token)) continue;
+    if (!chordNotationPattern.test(token)) return false;
+    found = true;
+    names?.push(token);
   }
-  return tokens;
+  return found;
 }
 function* sectionChordRowsWork(content: string): ParserWork<string[]> {
   const rows: string[] = [];
@@ -559,6 +604,10 @@ function* chordRowAnchorsWork(
       if (part.trim() && !chordNotationPattern.test(part)) return undefined;
       if (++units % 64 === 0) yield;
     }
+  return yield* collectChordAnchors(line);
+}
+function* collectChordAnchors(line: string): ParserWork<RegExpExecArray[]> {
+  let units = 0;
   const anchors: RegExpExecArray[] = [];
   for (const match of line.matchAll(/[^\s|:]+/g)) {
     if (chordNotationPattern.test(normalizeChord(match[0])))
@@ -578,6 +627,7 @@ function inlineChordLine(line: string): AnchoredLine | undefined {
 function* inlineChordLineWork(
   line: string
 ): ParserWork<AnchoredLine | undefined> {
+  if (!line.includes("[")) return undefined;
   let lyrics = "",
     previous = 0,
     column = 0;
@@ -630,11 +680,11 @@ function* anchoredContentWork(
     if (++units % 64 === 0) yield;
     const position = Math.min(column, letters.length);
     result +=
-      letters.slice(previous, position).join("") +
+      letterSlice(letters, previous, position) +
       `[${transposeChord(chord, semitones)}]`;
     previous = position;
   }
-  return result + letters.slice(previous).join("");
+  return result + letterSlice(letters, previous);
 }
 function* anchoredRowsWork(parsed: AnchoredLine): ParserWork<string[]> {
   const { lyrics, anchors } = parsed;
@@ -686,6 +736,7 @@ export function createSongEditorState(
   if (normalized.includes("\t")) return { text: content, groups: [] };
   let text = "";
   const groups: SongEditorState["groups"] = [];
+  const expandedRows = new Map<string, string>();
   const sectionMarkers: NonNullable<SongEditorState["sectionMarkers"]> = [];
   for (const line of normalized.split("\n")) {
     const heading = readableSections ? chordProSectionHeading(line) : undefined;
@@ -699,11 +750,19 @@ export function createSongEditorState(
       text += display + "\n";
       continue;
     }
-    const display = chordsAboveLyrics(line);
+    // A single row without brackets has no inline anchors, section labels
+    // or following lyric to reflow. Only chord aliases can change its text.
+    let expanded = expandedRows.get(line);
+    if (expanded === undefined) {
+      if (line.includes("[")) expanded = chordsAboveLyrics(line);
+      else if (isChordLine(line)) expanded = chordLineParts(line).join("");
+      if (expanded !== undefined) expandedRows.set(line, expanded);
+      else expanded = line;
+    }
+    const display = expanded.length > 200000 ? line : expanded;
     if (text.length + display.length > 200000)
       return { text: content, groups: [] };
-    const parsed = inlineChordLine(line);
-    if (parsed && display.includes("\n"))
+    if (display.includes("\n") && inlineChordLine(line))
       groups.push({
         start: text.length,
         end: text.length + display.lastIndexOf("\n") + 1
@@ -872,15 +931,26 @@ function* chordsAboveLyricsWork(content: string): ParserWork<string> {
       append(yield* reflowChordPairsWork(normal.join("\n"), 0));
     normal.length = 0;
   };
+  let previousChordRow: string | undefined;
+  let normalizedRow = "";
   for (const line of yield* sectionChordRowsWork(content)) {
     yield;
     if (size > 200000) return content;
-    const parsed = yield* inlineChordLineWork(line);
-    const chordLine = yield* isChordLineWork(line);
-    if (chordLine || !parsed) {
-      normal.push(
-        chordLine ? (yield* chordLinePartsWork(line)).join("") : line
-      );
+    if (line === previousChordRow) {
+      normal.push(normalizedRow);
+      continue;
+    }
+    if (yield* isChordLineWork(line)) {
+      previousChordRow = line;
+      normalizedRow = (yield* chordLinePartsWork(line)).join("");
+      normal.push(normalizedRow);
+      continue;
+    }
+    const parsed = line.includes("[")
+      ? yield* inlineChordLineWork(line)
+      : undefined;
+    if (!parsed) {
+      normal.push(line);
       continue;
     }
     yield* flush();
@@ -927,45 +997,90 @@ function* chordsAboveLyricsWork(content: string): ParserWork<string> {
 export function isChordLine(line: string) {
   return finishParser(isChordLineWork(line));
 }
-function* isChordLineWork(line: string): ParserWork<boolean> {
-  const tokens = yield* chordTokensWork(line);
-  if (!tokens.length) return false;
-  let units = 0;
-  for (const token of tokens) {
-    if (!chordNotationPattern.test(token)) return false;
-    if (++units % 64 === 0) yield;
-  }
-  return true;
-}
-
 function fullLineChords(line: string) {
-  const tokens = chordTokens(line);
-  return tokens.length &&
-    tokens.every((token) => chordNotationPattern.test(token))
-    ? tokens
-    : undefined;
+  const names: string[] = [];
+  return finishParser(isChordLineWork(line, names)) ? names : undefined;
 }
 
 function inlineChordNames(line: string) {
-  return [...line.matchAll(/\[([^\[\]]+)\]/g)]
-    .map((match) => normalizeChord(match[1]))
-    .filter((token) => chordNotationPattern.test(token));
+  const names: string[] = [];
+  for (const match of line.matchAll(/\[([^\[\]]+)\]/g)) {
+    const token = normalizeChord(match[1]);
+    if (chordNotationPattern.test(token)) names.push(token);
+  }
+  return names;
+}
+
+export function firstSongChord(content: string): string | undefined {
+  // Stop before splitting the rest of the song for the fingering preview.
+  for (let start = 0; start < content.length; ) {
+    const end = content.indexOf("\n", start);
+    const line = content.slice(start, end < 0 ? undefined : end);
+    const chord = lineChordSequence(line)[0];
+    if (chord || end < 0) return chord;
+    start = end + 1;
+  }
 }
 
 export function songChordSequence(content: string) {
-  return content
-    .split("\n")
-    .flatMap((line) => fullLineChords(line) ?? inlineChordNames(line));
+  if (!content.includes("\n")) return lineChordSequence(content);
+  const names: string[] = [];
+  let previous: string | undefined;
+  let repeated: string[] = [];
+  for (const line of content.split("\n")) {
+    const chords = line === previous ? repeated : lineChordSequence(line);
+    if (chords.length) {
+      previous = line;
+      repeated = chords;
+      for (const chord of chords) names.push(chord);
+    }
+  }
+  return names;
+}
+
+function lineChordSequence(line: string) {
+  return (
+    fullLineChords(line) ?? (line.includes("[") ? inlineChordNames(line) : [])
+  );
 }
 
 export function songPlaybackLines(text: string) {
+  return playbackTargets(text.split(/\r?\n/));
+}
+
+export function songReadingLines(text: string) {
   const lines = text.split(/\r?\n/);
+  const chordRows = new Set<number>();
+  const playbackLines = playbackTargets(lines, chordRows);
+  return { lines, chordRows, playbackLines };
+}
+
+// The same tokenization determines both the lyric targets and whether
+// the score still matches the text. Keep repeated chord rows local to this pass.
+function playbackTargets(
+  lines: string[],
+  chordRows?: Set<number>,
+  cues?: Tablature["chords"]
+) {
   const targets: number[] = [];
+  const rows = new Map<string, string[]>();
   let pending = 0;
   for (let index = 0; index <= lines.length; index++) {
     const line = lines[index];
-    const chords = line === undefined ? undefined : fullLineChords(line);
+    let chords = rows.get(line);
+    if (line !== undefined && !chords) {
+      chords = fullLineChords(line);
+      if (chords) rows.set(line, chords);
+    }
+    const names =
+      chords ?? (line?.includes("[") ? inlineChordNames(line) : undefined);
+    if (cues && names) {
+      const first = targets.length + pending;
+      for (let i = 0; i < names.length; i++)
+        if (names[i] !== cues[first + i]?.name) return [];
+    }
     if (chords) {
+      chordRows?.add(index);
       pending += chords.length;
       continue;
     }
@@ -975,21 +1090,24 @@ export function songPlaybackLines(text: string) {
       for (let i = 0; i < pending; i++) targets.push(target);
       pending = 0;
     }
-    if (line !== undefined) {
-      const count = inlineChordNames(line).length;
-      for (let i = 0; i < count; i++) targets.push(index);
-    }
+    if (names) for (let i = 0; i < names.length; i++) targets.push(index);
   }
   return targets;
 }
 
 export function songPlaybackChunks(chunks: readonly (readonly string[])[]) {
   // Wrapping changes the layout. Playback still reads each source row in order.
-  return (chunks[0] ?? []).flatMap((_, row) =>
-    chunks.flatMap((lines, chunk) =>
-      songChordSequence(lines[row] ?? "").map(() => chunk)
-    )
-  );
+  const targets: number[] = [];
+  const rows = chunks[0]?.length ?? 0;
+  for (let row = 0; row < rows; row++) {
+    for (let chunk = 0; chunk < chunks.length; chunk++) {
+      const line = chunks[chunk][row];
+      if (!line) continue;
+      const count = songChordSequence(line).length;
+      for (let i = 0; i < count; i++) targets.push(chunk);
+    }
+  }
+  return targets;
 }
 
 /** Place chord labels at the same relative time as their score cues. */
@@ -997,14 +1115,10 @@ export function timedSongContent(content: string, score?: Tablature) {
   const cues = score?.chords;
   if (!score || !cues?.length) return content;
   const display = createSongEditorState(content).text;
-  const targets = songPlaybackLines(display);
-  const names = songChordSequence(display);
-  if (
-    targets.length !== cues.length ||
-    names.some((name, index) => name !== cues[index].name)
-  )
-    return content;
-  const lines = display.split("\n");
+  const chordRows = new Set<number>();
+  const lines = display.split(/\r?\n/);
+  const targets = playbackTargets(lines, chordRows, cues);
+  if (targets.length !== cues.length) return content;
   const replacements = new Map<number, string>();
   const removed = new Set<number>();
   for (let first = 0; first < cues.length; ) {
@@ -1012,10 +1126,10 @@ export function timedSongContent(content: string, score?: Tablature) {
     let next = first + 1;
     while (next < cues.length && targets[next] === line) next++;
     let row = line;
-    while (row > 0 && isChordLine(lines[row - 1])) row--;
+    while (row > 0 && chordRows.has(row - 1)) row--;
     const start = cues[first].tick;
     const end = cues[next]?.tick ?? tablatureLength(score);
-    if (row < line && end > start && !isChordLine(lines[line])) {
+    if (row < line && end > start && !chordRows.has(line)) {
       const length = [...lines[line]].length;
       replacements.set(
         row,
@@ -1182,7 +1296,9 @@ function* transposeContentWork(
     let cached = nextCache?.inline.get(lines[i]);
     if (cached === undefined) cached = cache?.inline.get(lines[i]);
     const parsed =
-      cached === undefined ? yield* inlineChordLineWork(lines[i]) : undefined;
+      cached === undefined && lines[i].includes("[")
+        ? yield* inlineChordLineWork(lines[i])
+        : undefined;
     if ((cached !== undefined && cached !== null) || parsed) {
       yield* flush();
       const inline = cached ?? (yield* anchoredContentWork(parsed!, semitones));
@@ -1205,7 +1321,7 @@ function* transposeContentWork(
         lyrics?.trim() &&
         !isSectionBoundary(lyrics) &&
         !(yield* rowAnchors(lyrics)) &&
-        !(yield* inlineChordLineWork(lyrics)) &&
+        (!lyrics.includes("[") || !(yield* inlineChordLineWork(lyrics))) &&
         !lines[i].includes("\t") &&
         !lyrics.includes("\t")
       ) {
@@ -1373,7 +1489,9 @@ export function hasSongChordsAsync(
   return finishParserAsync(
     hasSongChordsWork(content, requireLyrics),
     signal,
-    false
+    // Early rejection of a lyric row can skip all word-level yields.
+    // Give cancellation a turn before scanning a large inline text.
+    content.length >= 4096
   );
 }
 
@@ -1389,84 +1507,118 @@ type ShapeOption = {
 };
 const defaultOptions = new WeakMap<Frets[], ShapeOption[]>();
 
-export function chordShapeOptions(chord: string, selected?: number) {
-  const shapes = chordShapes(chord);
+function shapeBass(frets: Frets) {
+  let lowest = Infinity;
+  for (let i = 0; i < frets.length; i++) {
+    const fret = frets[i];
+    if (fret !== null) lowest = Math.min(lowest, guitarMidi[i] + fret);
+  }
+  return lowest % 12;
+}
+
+function shapeMetrics(frets: Frets) {
+  let pressed = 0,
+    low = Infinity,
+    high = 0,
+    open = false;
+  for (const fret of frets) {
+    if (fret === 0) open = true;
+    else if (fret !== null && fret > 0) {
+      pressed++;
+      low = Math.min(low, fret);
+      high = Math.max(high, fret);
+    }
+  }
+  return { pressed, low: pressed ? low : 0, high, open };
+}
+
+function shapeOption(frets: Frets, index: number, label: string): ShapeOption {
+  const { low, high, open } = shapeMetrics(frets);
+  const position = open && high <= 4 ? 0 : low;
+  return { frets, index, position, label };
+}
+
+function orderShapes(options: ShapeOption[]) {
+  options.sort((a, b) => a.position - b.position || a.index - b.index);
+  const first: ShapeOption[] = [],
+    rest: ShapeOption[] = [];
+  for (const option of options) {
+    if (first.at(-1)?.position === option.position) rest.push(option);
+    else first.push(option);
+  }
+  return first.concat(rest);
+}
+
+function ordinaryShapes(chord: string, shapes: Frets[]) {
   if (!shapes.length) return [];
   const cached = defaultOptions.get(shapes);
-  if (
-    cached &&
-    (selected === undefined ||
-      cached.some((option) => option.index === selected))
-  )
-    return cached.map((option) => ({ ...option }));
+  if (cached) return cached;
   const match = chord.match(chordPattern);
   if (!match) return [];
   const root = (roots[match[1]] + (accidentals[match[2]] ?? 0) + 12) % 12;
-  const groups = new Map<
-    string,
-    { frets: Frets; index: number; bass: number }
-  >();
+  const groups = new Map<string, { index: number; bass: number }>();
   shapes.forEach((frets, index) => {
+    const bass = shapeBass(frets);
+    if (!match[4] && bass !== root) return;
     // Open and muted strings do not change the fretting-hand shape.
-    const key = frets.map((fret) => (fret && fret > 0 ? fret : 0)).join(",");
-    const pitches = frets.flatMap((fret, string) =>
-      fret === null ? [] : [guitarMidi[string] + fret]
-    );
-    const bass = Math.min(...pitches) % 12;
+    const key = frets.map((fret) => fret ?? 0).join(",");
     const previous = groups.get(key);
-    if (
-      !previous ||
-      index === selected ||
-      (previous.index !== selected && previous.bass !== root && bass === root)
-    ) {
-      groups.set(key, { frets, index, bass });
-    }
+    if (!previous || (previous.bass !== root && bass === root))
+      groups.set(key, { index, bass });
   });
-  const options = [...groups.values()]
-    .filter(
-      ({ bass, index }) => !!match[4] || bass === root || index === selected
+  const ordered = orderShapes(
+    Array.from(groups.values(), ({ index }) =>
+      shapeOption(shapes[index], index, chord)
     )
-    .map(({ frets, index, bass }) => {
-      const pressed = frets.filter(
-        (fret): fret is number => fret !== null && fret > 0
-      );
-      const position =
-        !pressed.length || (frets.includes(0) && Math.max(...pressed) <= 4)
-          ? 0
-          : Math.min(...pressed);
-      const label =
-        !match[4] && bass !== root ? `${chord}/${sharpNotes[bass]}` : chord;
-      return { frets, index, position, label };
-    })
-    .sort((a, b) => a.position - b.position || a.index - b.index);
-  const positions = new Set<number>();
-  const first = options.filter(({ position }) => {
-    if (positions.has(position)) return false;
-    positions.add(position);
-    return true;
-  });
-  const leading = new Set(first.map(({ index }) => index));
-  const ordered = [
-    ...first,
-    ...options.filter(({ index }) => !leading.has(index))
-  ];
-  if (selected === undefined) {
-    defaultOptions.set(shapes, ordered);
-    return ordered.map((option) => ({ ...option }));
-  }
+  );
+  defaultOptions.set(shapes, ordered);
   return ordered;
+}
+
+// Playback already knows the saved or recorded index. It doesn't need
+// the menu's grouping, sorting or copies of the other options.
+export function chordShapeAt(chord: string, index: number) {
+  const shapes = chordShapes(chord);
+  if (Number.isInteger(index) && shapes[index]) {
+    const frets = shapes[index];
+    const match = chord.match(chordPattern)!;
+    const root = (roots[match[1]] + (accidentals[match[2]] ?? 0) + 12) % 12;
+    const bass = shapeBass(frets);
+    const label =
+      !match[4] && bass !== root ? `${chord}/${sharpNotes[bass]}` : chord;
+    return shapeOption(frets, index, label);
+  }
+  const first = ordinaryShapes(chord, shapes)[0];
+  return first && { ...first };
+}
+
+export function chordShapeOptions(chord: string, selected?: number) {
+  const shapes = chordShapes(chord);
+  const options = ordinaryShapes(chord, shapes).map((option) => ({
+    ...option
+  }));
+  if (
+    selected === undefined ||
+    !Number.isInteger(selected) ||
+    !shapes[selected] ||
+    options.some((option) => option.index === selected)
+  )
+    return options;
+  // A saved inversion replaces only its own group. Never mutate the defaults.
+  const chosen = chordShapeAt(chord, selected);
+  const same = options.findIndex(({ frets }) =>
+    frets.every((fret, i) => (fret ?? 0) === (chosen.frets[i] ?? 0))
+  );
+  if (same < 0) options.push(chosen);
+  else options[same] = chosen;
+  return orderShapes(options);
 }
 
 export function easiestShape(chord: string) {
   let best: { frets: Frets; index: number; score: number } | undefined;
-  for (const { frets, index } of chordShapeOptions(chord)) {
-    const pressed = frets.filter(
-      (fret): fret is number => fret !== null && fret > 0
-    );
-    const min = pressed.length ? Math.min(...pressed) : 0;
-    const span = pressed.length ? Math.max(...pressed) - min : 0;
-    const score =
-      pressed.length + span * 2 + min * 0.4 + (frets.includes(0) ? 0 : 4);
+  for (const { frets, index } of ordinaryShapes(chord, chordShapes(chord))) {
+    const { pressed, low, high, open } = shapeMetrics(frets);
+    const score = pressed + (high - low) * 2 + low * 0.4 + (open ? 0 : 4);
     if (!best || score < best.score) best = { frets, index, score };
   }
   return best;
@@ -1532,6 +1684,8 @@ export function easierPositionsAsync(
 ) {
   return finishParserAsync(
     capoPositions(chords, transpose, currentCapo),
-    signal
+    signal,
+    true,
+    backgroundTurn
   );
 }

@@ -1,5 +1,6 @@
+import { toByteArray } from "base64-js";
 import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
-import { cooperativeWork } from "./cooperative-work";
+import { backgroundTurn, cooperativeWork } from "./cooperative-work";
 import { Dirs, FileSystem } from "react-native-file-access";
 
 export const GUITAR_TAKE_LIMIT_MS = 120_000;
@@ -15,6 +16,14 @@ type Attack = {
   gain: number;
   until?: number;
 };
+
+function view(bytes: Uint8Array) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function header(wave: string) {
+  return view(toByteArray(wave.slice(0, 60)));
+}
 
 export class GuitarTake {
   private readonly attacks: Attack[] = [];
@@ -44,38 +53,77 @@ export class GuitarTake {
     this.strings.delete(string);
   }
 
-  async render(now = clock.performance.now()): Promise<string | undefined> {
+  async render(
+    now = clock.performance.now(),
+    unpacked?: (wave: string) => string | undefined
+  ): Promise<string | undefined> {
     if (!this.attacks.length) return;
     const duration = Math.min(
       GUITAR_TAKE_LIMIT_MS,
       Math.max(now - this.began, this.attacks.at(-1)!.at + 80)
     );
-    const audio = new Map<string, DataView>();
-    const sample = (wave: string) => {
-      let pcm = audio.get(wave);
-      if (!pcm) {
-        const bytes = decodeAudioAsset(wave);
-        pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        audio.set(wave, pcm);
-      }
-      return pcm;
-    };
-    const first = sample(this.attacks[0].wave);
+    // Let the record button and saving indicator update before the first
+    // decode. The stop time above must stay fixed while this task waits.
+    await backgroundTurn();
+    const checkpoint = cooperativeWork(backgroundTurn);
+    const resolve = (wave: string) =>
+      wave.startsWith("z:") ? (unpacked?.(wave) ?? wave) : wave;
+    const initial = resolve(this.attacks[0].wave);
+    const compressed = initial.startsWith("z:");
+    const first = compressed
+      ? view(decodeAudioAsset(initial))
+      : header(initial);
     const rate = first.getUint32(24, true);
     const frames = Math.max(1, Math.ceil((duration * rate) / 1000));
+    const totalBytes = 44 + frames * 2;
+    // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
+    const bytes = new Uint8Array(Math.min(98_304, totalBytes));
+    bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
     const mix = new Float32Array(frames);
     const fadeFrames = Math.max(1, Math.round(rate * 0.016));
-    let remaining = 32_768;
-    const checkpoint = cooperativeWork();
-    for (const attack of this.attacks) {
-      const pcm = sample(attack.wave);
-      const start = Math.round((attack.at * rate) / 1000);
-      const end = Math.min(
+    const startFrame = (attack: Attack) =>
+      Math.round((attack.at * rate) / 1000);
+    const endFrame = (attack: Attack) =>
+      Math.min(
         frames,
         attack.until === undefined
           ? frames
           : Math.round((attack.until * rate) / 1000) + fadeFrames
       );
+    // Decode each source up to its longest audible use, including release.
+    const audio = new Map<
+      string,
+      { last: Attack; length: number; pcm?: DataView }
+    >();
+    for (const attack of this.attacks) {
+      const length = endFrame(attack) - startFrame(attack);
+      const entry = audio.get(attack.wave);
+      if (entry) {
+        entry.last = attack;
+        entry.length = Math.max(entry.length, length);
+      } else audio.set(attack.wave, { last: attack, length });
+    }
+    if (compressed) audio.get(this.attacks[0].wave)!.pcm = first;
+    let remaining = 32_768;
+    for (const attack of this.attacks) {
+      const entry = audio.get(attack.wave)!;
+      let pcm = entry.pcm;
+      if (!pcm) {
+        const pause = checkpoint();
+        if (pause) await pause;
+        let wave = resolve(attack.wave);
+        if (!wave.startsWith("z:")) {
+          const ratio = header(wave).getUint32(24, true) / rate;
+          // Include the interpolation neighbour. Six bytes align both
+          // 16-bit samples and base64 triplets.
+          const count = Math.ceil(entry.length * ratio) + 1;
+          wave = wave.slice(0, 8 * Math.ceil((44 + 2 * count) / 6));
+        }
+        pcm = entry.pcm = view(decodeAudioAsset(wave));
+      }
+      if (entry.last === attack) audio.delete(attack.wave);
+      const start = startFrame(attack);
+      const end = endFrame(attack);
       const rateRatio = pcm.getUint32(24, true) / rate;
       const sourceFrames = (pcm.byteLength - 44) / 2;
       const length = Math.min(end - start, Math.ceil(sourceFrames / rateRatio));
@@ -118,10 +166,6 @@ export class GuitarTake {
       if (pause) await pause;
     }
     const pcmScale = 32767 / peak;
-    const totalBytes = 44 + frames * 2;
-    // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
-    const bytes = new Uint8Array(Math.min(98_304, totalBytes));
-    bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
     const wav = new DataView(bytes.buffer);
     wav.setUint32(4, totalBytes - 8, true);
     wav.setUint32(40, frames * 2, true);

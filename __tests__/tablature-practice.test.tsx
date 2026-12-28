@@ -5,10 +5,14 @@ import Renderer, { act } from "react-test-renderer";
 import { FlatList, Modal, StyleSheet, useWindowDimensions } from "react-native";
 import {
   TablaturePractice,
-  splitPracticeScore
+  practiceRows
 } from "../src/screens/play/tablature-practice";
+import { staffNotes, staffRests, staffScore } from "../src/screens/play/tablature-rows";
+import { barStart } from "../src/components/score-grid";
 import {
   TablatureBar,
+  tablatureSystemHeight,
+  widestMeasure,
   tablatureSystemLayout
 } from "../src/screens/play/tablature-panel";
 import { defaultTabPractice } from "../src/components/tablature-practice";
@@ -33,6 +37,18 @@ jest.mock("../src/screens/song/tools", () => ({
 }));
 
 type Transport = React.ComponentProps<typeof TablaturePractice>["transport"];
+function visibleSystems(tab: Transport["tab"], bars: number, columns: number) {
+  const display = staffScore(tab);
+  return practiceRows(tab, bars, columns).rows.map((row) => {
+    const start = barStart(tab, row[0]);
+    const end = barStart(tab, row[0] + row.length);
+    return {
+      ...tab,
+      notes: staffNotes(display.notes, start, end),
+      rests: staffRests(display.rests, start, end)
+    };
+  });
+}
 const example = normalizeTablature({
   version: 2,
   tempo: 80,
@@ -62,13 +78,21 @@ test("practice systems preserve the layout, fractional attacks, continuing notes
     ],
     rests: [{ tick: 380, duration: 48 }]
   })!;
+  for (const scale of [0.85, 1, 1.2, 2]) {
+    expect(widestMeasure(score, 8, scale)).toBe(Math.max(
+      ...Array.from({ length: 8 }, (_, i) => tablatureSystemLayout(score, i, 1, scale).minimumWidth)
+    ));
+  }
   for (const width of [1, 2, 3, 4]) {
-    const systems = splitPracticeScore(score, 8, width);
+    const systems = visibleSystems(score, 8, width);
     systems.forEach((system, index) => {
       const first = index * width,
         count = Math.min(width, 8 - first);
       expect(tablatureSystemLayout(system, first, count, 1.2)).toEqual(
         tablatureSystemLayout(score, first, count, 1.2)
+      );
+      expect(tablatureSystemHeight(score, first, count, 1.2)).toBe(
+        tablatureSystemLayout(system, first, count, 1.2).height
       );
       expect(system.notes).toEqual(
         score.notes.filter(
@@ -381,7 +405,7 @@ test("manual vertical or horizontal scrolling stops following until Follow is pr
 test("a meter change starts a new staff and preserves sustained notes and rests", () => {
   const note = { string: 1, fret: 2, tick: 60, duration: 24 };
   const rest = { tick: 120, duration: 36 };
-  const systems = splitPracticeScore(
+  const systems = visibleSystems(
     {
       ...example,
       version: 3,
@@ -410,6 +434,30 @@ test("a meter change starts a new staff and preserves sustained notes and rests"
   );
   expect(systems.map((system) => system.notes)).toEqual([[note], [note]]);
   expect(systems.map((system) => system.rests)).toEqual([[], [rest]]);
+});
+
+test("transcribed practice rows share one score including auto rests and a silent bar", async () => {
+  const tab = {
+    ...example,
+    version: 3 as const,
+    grid: Array.from({ length: 8 }, (_, i) => ({
+      tick: i * 96,
+      numerator: 4,
+      denominator: 4 as const,
+      beats: [0, 0.5, 1, 1.5, 2].map((beat) => beat + i * 2)
+    })),
+    notes: [{ string: 0, fret: 3, tick: 0, duration: 12, attackSeconds: 0 }]
+  };
+  await mount(mockTransport({ tab }));
+  const visible = screen!.root.findAllByType(TablatureBar);
+  expect(visible.length).toBeGreaterThan(1);
+  for (const bar of visible) expect(bar.props.tab).toBe(tab);
+  const list = screen!.root.findByType(FlatList);
+  const rows = list.props.data as number[][];
+  rows.forEach((row, index) => {
+    const expected = tablatureSystemLayout(tab, row[0], row.length, 1);
+    expect(list.props.getItemLayout(null, index).length).toBe(expected.height + 12);
+  });
 });
 
 test("count-in shows the meter at the playback position in a mixed score", async () => {
@@ -514,6 +562,52 @@ test("bounds prevent impossible ranges, out-of-range seeking and excessive pract
     });
   }
   expect(button("TabCountInBetweenLoops").props.disabled).toBe(true);
+});
+
+test("live bar changes scroll the reader without rendering the list again", async () => {
+  let tick = 0;
+  const listeners = new Set<() => void>();
+  const transport = mockTransport({
+    status: "playing",
+    positionSource: {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => tick,
+      getPlaybackPosition: () => tick,
+      getPlaybackMotion: () => undefined
+    }
+  });
+  await mount(transport);
+  const reader = () => screen!.root.findByType(FlatList);
+  await act(async () => reader().props.onLayout());
+  followScroll.mockClear();
+  const render = jest.spyOn(reader().instance, "render");
+  const enlarge = button("TabPracticeLarger").props.onPress;
+  try {
+    for (let i = 1; i <= 24; i++) {
+      await act(async () => {
+        tick = (i % 8) * 96;
+        for (const notify of [...listeners]) notify();
+      });
+      if (i === 5) {
+        const counter = label("TabBarOf", { current: 6, total: 8 });
+        expect(screen!.root.findAll((node) => node.props.children === counter).length)
+          .toBeGreaterThan(0);
+      }
+    }
+    expect(followScroll).toHaveBeenCalledTimes(12);
+    expect(followScroll).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+    expect(render).not.toHaveBeenCalled();
+    expect(button("TabPracticeLarger").props.onPress).toBe(enlarge);
+    await update({ ...transport, completedLoops: 3 });
+    expect(render).not.toHaveBeenCalled();
+    await act(async () => reader().props.onScrollBeginDrag());
+    expect(screen!.root.findAllByType(TablatureBar)[0].props.followPlayback).toBe(false);
+  } finally {
+    render.mockRestore();
+  }
 });
 
 test("Play and repeat keep the practice cursor subscribed and seek with the current status", async () => {

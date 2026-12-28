@@ -18,12 +18,128 @@ import {
   durationTicks,
   insertTabBar,
   pasteTabBar,
+  pitchFingerings,
+  putScoreEvents,
   putTabNote,
   putTabRest
 } from "../src/screens/play/tablature-editor";
 
 const score = (patch: Partial<Tablature> = {}) =>
   normalizeTablature({ ...emptyTablature(), ...patch })!;
+
+test("fingerings respect simultaneous attacks and the longest dotted release", () => {
+  const tab = score({
+    notes: [
+      {
+        string: 0,
+        fret: 3,
+        tick: 0,
+        duration: durationTicks(1, "doubleDotted")
+      },
+      { string: 2, fret: 14, tick: 167, duration: 1 },
+      { string: 4, fret: 5, tick: 167, duration: 1 }
+    ]
+  });
+  const selected = tab.notes[1];
+  const choices = pitchFingerings(tab, selected, 64, selected);
+  expect(choices.map((note) => note.string)).toEqual([5, 3, 2, 1]);
+  expect(pitchFingerings(tab, { tick: 168, string: 0 }, 64)).toContainEqual({
+    string: 0,
+    fret: 24
+  });
+});
+
+test("a chord splits only covered rests and leaves the undo snapshot intact", () => {
+  const tab = score({
+    notes: [{ tick: 96, string: 0, fret: 1, duration: 6 }],
+    rests: [0, 24, 48, 72].map((tick) => ({ tick, duration: 24 }))
+  });
+  const chord = [3, 1].map((string) => ({
+    string,
+    fret: 3,
+    tick: 30,
+    duration: 30
+  }));
+  const edited = putScoreEvents(tab, chord, "C").tab!;
+  expect(edited.rests).toEqual([
+    { tick: 0, duration: 24 },
+    { tick: 24, duration: 6 },
+    { tick: 60, duration: 12 },
+    { tick: 72, duration: 24 }
+  ]);
+  expect(edited.notes).toEqual([chord[1], chord[0], tab.notes[0]]);
+  expect(tab.rests?.map((rest) => rest.duration)).toEqual([24, 24, 24, 24]);
+});
+
+test("local edits keep fractional chords ordered before transport validation", () => {
+  const tab = score({
+    version: 3,
+    notes: [0, 2, 5].flatMap((string) =>
+      [0, 57.6, 96].map((tick) => ({ string, tick, fret: 3, duration: 6 }))
+    )
+  });
+  const original = tab.notes.slice();
+  for (const previous of [undefined, tab.notes[1], tab.notes[7]]) {
+    const note = { string: 1, tick: 38.4 + 19.2, fret: 7, duration: 6 };
+    const result = putTabNote(tab, note, previous, (candidate) => {
+      const ordered = [...candidate.notes].sort(
+        (a, b) => Math.round(a.tick * 960) - Math.round(b.tick * 960) || a.string - b.string
+      );
+      expect(candidate.notes).toEqual(ordered);
+      return normalizeTablature(candidate, tab);
+    });
+    expect(result.tab?.notes).toContainEqual({ ...note, tick: 57.6 });
+    expect(result.tab?.notes.at(-1)).toBe(original.at(-1));
+    expect(tab.notes).toEqual(original);
+  }
+});
+
+test("bar edits keep untouched notes shared and clipboard attacks ordered", () => {
+  const tab = score({
+    version: 3,
+    notes: [
+      { string: 0, tick: 0, duration: 12, fret: 2 },
+      { string: 1, tick: 90.5, duration: 12, fret: 3 },
+      { string: 2, tick: 96, duration: 6, fret: 4 },
+      { string: 3, tick: 192, duration: 6, fret: 5 }
+    ]
+  });
+  const clip = copyTabBar(tab, 0);
+  const finish = (candidate: Tablature) => {
+    expect(candidate.notes).toEqual(
+      [...candidate.notes].sort((a, b) => a.tick - b.tick || a.string - b.string)
+    );
+    return normalizeTablature(candidate, tab);
+  };
+  for (const result of [
+    insertTabBar(tab, 1, clip, finish),
+    pasteTabBar(tab, 1, clip, finish),
+    deleteTabBar(tab, 1, finish)
+  ]) {
+    expect(result.tab?.notes[0]).toBe(tab.notes[0]);
+    expect(result.tab?.notes[1].duration).toBe(5.5);
+  }
+  const appended = insertTabBar(tab, 3, undefined, finish);
+  tab.notes.forEach((note, i) => expect(appended.tab?.notes[i]).toBe(note));
+  expect(tab.notes[1].duration).toBe(12);
+});
+
+test("inserting a longer clipboard preserves the last attack at an overlap", () => {
+  const tab = score({
+    barCount: 3,
+    notes: [
+      { string: 1, tick: 96, duration: 12, fret: 2 },
+      { string: 1, tick: 192, duration: 12, fret: 4 }
+    ]
+  });
+  const clip = copyTabBars(tab, 1, 2);
+  const inserted = insertTabBar(tab, 1, clip);
+  expect(inserted.tab?.notes.map(({ tick, fret }) => [tick, fret])).toEqual([
+    [96, 2],
+    [192, 4],
+    [288, 4]
+  ]);
+});
 
 test("inserting and moving notes never overwrites an occupied string onset", () => {
   const tab = score({ notes: [{ string: 5, fret: 3, tick: 0, duration: 12 }] });

@@ -1,6 +1,14 @@
-import { pcmWave } from "./pcm-wave";
-import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
-import { finishParser, finishParserAsync } from "./cooperative-work";
+import { fromByteArray, toByteArray } from "base64-js";
+import { pcmWave, writePcmHeader } from "./pcm-wave";
+import {
+  encodeAudioBase64,
+  decodeAudioAssetInChunks
+} from "./audio-asset-codec";
+import {
+  backgroundTurn,
+  finishParser,
+  finishParserAsync
+} from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
 import { drumScoreKey, TAB_DRUMS } from "./tablature-drums";
 import hits from "../../assets/metronome/yamaha-kit-hits.json";
@@ -158,14 +166,26 @@ export function yamahaPattern(
   );
 }
 
-function monoHit(instrument: Instrument) {
-  const cached = decoded.get(instrument);
-  if (cached) return cached;
-  const bytes = decodeAudioAsset(hits[instrument]);
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function* decodeHit(instrument: Instrument) {
+  const bytes = yield* decodeAudioAssetInChunks(hits[instrument]);
+  // The mixer only reads the decoded recording. Share its storage when
+  // native signed samples already match the packed PCM layout.
+  if (littleEndian && bytes.byteOffset % 2 === 0) {
+    const pcm = new Int16Array(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.length / 2
+    );
+    decoded.set(instrument, pcm);
+    return pcm;
+  }
   const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const result = new Int16Array(bytes.length / 2);
   for (let i = 0; i < result.length; i++) {
     result[i] = source.getInt16(i * 2, true);
+    if ((i & 16383) === 16383) yield;
   }
   decoded.set(instrument, result);
   return result;
@@ -178,7 +198,7 @@ const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
 export function yamahaHitWave(instrument: Instrument, volume = 100) {
   const cached = hitWaves.get(instrument);
   if (cached?.volume === volume) return cached.wave;
-  const pcm = monoHit(instrument);
+  const pcm = decoded.get(instrument) ?? finishParser(decodeHit(instrument));
   const bytes = pcmWave(pcm.length, kitRate(instrument));
   const wav = new DataView(bytes.buffer);
   for (let i = 0; i < pcm.length; i++) {
@@ -218,6 +238,76 @@ export async function prepareScoreDrum(
     throw new Error("Drum preparation failed");
 }
 
+// Joining an existing chord clock only moves the seam of a native loop.
+// Copy aligned base64 runs directly. At other tempos rotate the exact PCM
+// frames, never rounding the pickup to an encoding boundary.
+function* rotateLoop(wave: string, frames: number, offset: number) {
+  const cut = offset * 2;
+  if (!cut) return wave;
+  if (cut % 3 === 0 && frames % 3 === 0) {
+    // The 44-byte header shares its final quartet with the first PCM byte.
+    const first = 56;
+    const seam = first + (cut / 3) * 4;
+    const head = toByteArray(wave.slice(first, first + 4));
+    const split = toByteArray(wave.slice(seam, seam + 4));
+    const tail = toByteArray(wave.slice(-4));
+    return (
+      wave.slice(0, first) +
+      fromByteArray(Uint8Array.of(head[0], head[1], split[2])) +
+      wave.slice(seam + 4, -4) +
+      fromByteArray(Uint8Array.of(tail[0], tail[1], head[2])) +
+      wave.slice(first + 4, seam) +
+      fromByteArray(split.subarray(0, 2))
+    );
+  }
+  const bytes = new Uint8Array(44 + frames * 2);
+  const end = bytes.length - cut;
+  for (let i = 0; i < wave.length; i += 16384) {
+    const block = toByteArray(wave.slice(i, i + 16384));
+    const start = (i / 4) * 3;
+    if (!start) bytes.set(block.subarray(0, 44));
+    const from = Math.max(44 - start, 0);
+    const split = Math.min(block.length, Math.max(0, 44 + cut - start));
+    if (from < split)
+      bytes.set(block.subarray(from, split), end + start + from - 44);
+    if (split < block.length)
+      bytes.set(block.subarray(split), start + split - cut);
+    yield;
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 12288) {
+    parts.push(encodeAudioBase64(bytes.subarray(i, i + 12288)));
+    yield;
+  }
+  return parts.join("");
+}
+
+// Keep per-sample counters local instead of in the suspended generator.
+function mixBlock(
+  mix: Float32Array,
+  target: number,
+  pcm: Int16Array | Float32Array,
+  frame: number,
+  end: number,
+  gain: number
+) {
+  while (frame < end) mix[target++] += pcm[frame++] * gain;
+}
+
+function blockPeak(
+  mix: Float32Array,
+  start: number,
+  end: number,
+  peak: number
+) {
+  for (let i = start; i < end; i++) {
+    const value = mix[i];
+    if (value > peak) peak = value;
+    else if (value < -peak) peak = -value;
+  }
+  return peak;
+}
+
 function* renderYamahaGroove(
   groove: Groove,
   beatMs: number,
@@ -233,6 +323,8 @@ function* renderYamahaGroove(
   // A full slow phrase can exceed the native bridge's 8 MB base64 limit.
   const outputRate = Math.min(48000, Math.floor(2_990_000 / seconds));
   const frames = Math.round(seconds * outputRate);
+  if (!Number.isFinite(frames) || frames < 1)
+    throw new RangeError("Invalid drum loop duration");
   const playbackKey = legacy
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
     : String(loopOffset);
@@ -241,13 +333,26 @@ function* renderYamahaGroove(
     lastLoop.meterKey === meterKey &&
     lastLoop.frames === frames &&
     lastLoop.outputRate === outputRate &&
-    lastLoop.guitarMix === guitarMix &&
-    lastLoop.playbackKey === playbackKey
+    lastLoop.guitarMix === guitarMix
   ) {
-    return lastLoop.wave;
+    if (lastLoop.playbackKey === playbackKey) return lastLoop.wave;
+    if (!legacy && !lastLoop.playbackKey.includes(":")) {
+      const cached = lastLoop;
+      const previous = Math.round(
+        (Number(cached.playbackKey) * frames) / pattern.beats
+      );
+      const next = Math.round((loopOffset * frames) / pattern.beats);
+      const wave = yield* rotateLoop(
+        cached.wave,
+        frames,
+        (next - previous + frames) % frames
+      );
+      lastLoop = { ...cached, playbackKey, wave };
+      return wave;
+    }
   }
   const mix = new Float32Array(frames);
-  const { floor, min, max, abs, round } = Math;
+  const { floor, min, round } = Math;
   // Resample a recording once per loop, even when a groove repeats it hundreds of times.
   const converted = new Map<Instrument, Float32Array>();
   const closures = pattern.hits
@@ -257,7 +362,7 @@ function* renderYamahaGroove(
   const fade = Math.round(outputRate * 0.025);
   for (const [beat, instrument, gain] of pattern.hits) {
     const start = Math.round((beat * frames) / pattern.beats);
-    const original = monoHit(instrument);
+    const original = decoded.get(instrument) ?? (yield* decodeHit(instrument));
     const stride = kitRate(instrument) / outputRate;
     let pcm: Float32Array | Int16Array = original;
     if (stride !== 1) {
@@ -288,15 +393,23 @@ function* renderYamahaGroove(
       length = Math.min(length, close + fade);
     }
     let target = start % frames;
-    for (let frame = 0; frame < length; frame++) {
+    // Stop each run at the loop seam or the start of the hi-hat fade.
+    // The common mixing path needs no per-sample wrap or envelope checks.
+    for (let frame = 0; frame < length; ) {
       if (target === frames) target = 0;
-      let sample = pcm[frame];
-      if (frame >= close)
-        sample *= Math.cos(((frame - close) * Math.PI) / (2 * fade)) ** 2;
-      mix[target++] += sample * gain;
-      if ((frame & 65535) === 65535) yield;
+      const end = min(length, frame + frames - target, frame + 16384);
+      const dryEnd = min(end, close);
+      if (frame < dryEnd) {
+        mixBlock(mix, target, pcm, frame, dryEnd, gain);
+        target += dryEnd - frame;
+        frame = dryEnd;
+      }
+      while (frame < end) {
+        const level = Math.cos(((frame - close) * Math.PI) / (2 * fade)) ** 2;
+        mix[target++] += pcm[frame++] * level * gain;
+      }
+      yield;
     }
-    yield;
   }
   if (guitarMix) {
     const markerFrames = Math.round(outputRate * 0.018);
@@ -320,14 +433,19 @@ function* renderYamahaGroove(
   const samplesPerChunk = 16384;
   for (let start = 0; start < mix.length; start += samplesPerChunk) {
     const end = Math.min(mix.length, start + samplesPerChunk);
-    for (let i = start; i < end; i++) peak = max(peak, abs(mix[i]));
+    peak = blockPeak(mix, start, end, peak);
     yield;
   }
   const scale = 32767 / peak;
   const firstFrame = Math.round(
     ((legacy?.offset ?? 0) * frames) / pattern.beats
   );
-  const bytes = pcmWave(frames - firstFrame, outputRate);
+  // Reuse one block across beats. Full blocks end on base64 triples so
+  // padding is added only to the final partial block.
+  const encoded: string[] = [];
+  const bytes = new Uint8Array(12288);
+  writePcmHeader(bytes, (frames - firstFrame) * 2, outputRate, 1);
+  const samples = littleEndian ? new Int16Array(bytes.buffer) : undefined;
   const wav = new DataView(bytes.buffer);
   let index = 44;
   const firstBeat = legacy?.offset ?? loopOffset;
@@ -341,25 +459,31 @@ function* renderYamahaGroove(
       (beat - legacy.offset + legacy.barPhase) % legacy.beatsPerBar !== 0
         ? 0.85
         : 1;
-    for (let chunk = start; chunk < end; chunk += samplesPerChunk) {
-      const limit = Math.min(end, chunk + samplesPerChunk);
-      for (let i = chunk; i < limit; i++) {
-        const sample = round(mix[i] * scale * accentGain);
-        wav.setInt16(index, sample, true);
-        index += 2;
+    for (let chunk = start; chunk < end; ) {
+      const limit = Math.min(end, chunk + (bytes.length - index) / 2);
+      if (samples) {
+        let out = index / 2;
+        for (let i = chunk; i < limit; i++)
+          samples[out++] = round(mix[i] * scale * accentGain);
+      } else {
+        for (let i = chunk; i < limit; i++)
+          wav.setInt16(
+            index + (i - chunk) * 2,
+            round(mix[i] * scale * accentGain),
+            true
+          );
       }
-      yield;
+      index += (limit - chunk) * 2;
+      chunk = limit;
+      if (index === bytes.length) {
+        encoded.push(encodeAudioBase64(bytes));
+        index = 0;
+        yield;
+      }
     }
   }
-  // Non-final chunks must end on complete base64 groups.
-  const encoded: string[] = [];
-  const bytesPerChunk = 49152;
-  for (let start = 0; start < bytes.length; start += bytesPerChunk) {
-    encoded.push(
-      encodeAudioBase64(bytes.subarray(start, start + bytesPerChunk))
-    );
-    yield;
-  }
+  if (index) encoded.push(encodeAudioBase64(bytes.subarray(0, index)));
+  yield;
   const wave = encoded.join("");
   lastLoop = {
     groove,
@@ -383,7 +507,39 @@ export function prepareYamahaGrooveWave(
   signal: AbortSignal,
   ...args: Parameters<typeof renderYamahaGroove>
 ) {
-  return finishParserAsync(renderYamahaGroove(...args), signal);
+  // The native React scheduler can drain successive low-priority tasks in
+  // one frame. Yield to the event loop between slices so touches and beat
+  // timers run while the replacement is mixed. Cache hits finish immediately.
+  return finishParserAsync(
+    renderYamahaGroove(...args),
+    signal,
+    false,
+    undefined,
+    10
+  );
+}
+
+// A running chord clock cannot wait for an async render at its next beat.
+// Warm the same iterator that the deadline can finish synchronously. Aborting
+// the background waiter resumes its cleanup only after this JS turn.
+export function preloadYamahaGrooveWave(
+  ...args: Parameters<typeof renderYamahaGroove>
+) {
+  const work = renderYamahaGroove(...args);
+  const controller = new AbortController();
+  void finishParserAsync(work, controller.signal, true, backgroundTurn).catch(
+    (error) => {
+      if (!controller.signal.aborted)
+        console.warn("Could not preload drum pickup", error);
+    }
+  );
+  return {
+    cancel: () => controller.abort(),
+    finish: () => {
+      controller.abort();
+      finishParser(work);
+    }
+  };
 }
 
 export function yamahaHitMask(instrument: Instrument) {

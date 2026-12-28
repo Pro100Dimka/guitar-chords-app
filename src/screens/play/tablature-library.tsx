@@ -70,6 +70,7 @@ export function TablatureLibrary({
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
   const inFlight = useRef(false);
+  const parsing = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const editedTitle = useRef(false);
   const lastSearch = useRef("");
@@ -80,6 +81,7 @@ export function TablatureLibrary({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      parsing.current?.abort();
     };
   }, []);
 
@@ -93,7 +95,7 @@ export function TablatureLibrary({
     setRefreshing(true);
     setRefreshError("");
     setError("");
-    void getTablatureSong(linkedId)
+    void getTablatureSong(linkedId, "title")
       .then((found) => {
         if (!current) return;
         if (!found) throw new Error("SongMissing");
@@ -163,9 +165,16 @@ export function TablatureLibrary({
     try {
       const file = await readLibraryFile("score");
       if (!mounted.current) return;
-      const { importMusicXml } =
+      const { importMusicXmlAsync } =
         require("../../components/tablature-musicxml-import") as typeof import("../../components/tablature-musicxml-import");
-      const { title, tab } = importMusicXml(file.text, file.name);
+      const controller = new AbortController();
+      parsing.current = controller;
+      const { title, tab } = await importMusicXmlAsync(
+        file.text,
+        file.name,
+        controller.signal
+      );
+      if (!mounted.current || controller.signal.aborted) return;
       const id = await saveTablature({ title, tablature: tab });
       if (!mounted.current) return;
       setSearch("");
@@ -185,6 +194,7 @@ export function TablatureLibrary({
               : "TabXmlReadFailed"
       );
     } finally {
+      parsing.current = null;
       inFlight.current = false;
       if (mounted.current) setBusy(false);
     }
@@ -196,7 +206,7 @@ export function TablatureLibrary({
     setBusy(true);
     setError("");
     try {
-      const found = await getTablatureSong(id);
+      const found = await getTablatureSong(id, "editor");
       if (!mounted.current) return;
       if (!found) throw new Error("SongMissing");
       if (mode === "open") {
@@ -243,6 +253,7 @@ export function TablatureLibrary({
     try {
       const id = await saveTablature({
         id: target,
+        source: "editor",
         title,
         tablature: tab,
         ...(practice === undefined ? {} : { practice })

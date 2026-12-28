@@ -585,8 +585,13 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         guitarClickVoice = nil
     }
     @objc func startDrumGroove(_ wave: String, volume: Double) {
-        stopDrumGroove()
-        guard canPlayInstrument, recorder == nil, volume.isFinite else { return }
+        guard canPlayInstrument, recorder == nil, volume.isFinite else {
+            stopDrumGroove()
+            return
+        }
+        // Invalidate stale decodes, but keep the current rhythm audible until
+        // the replacement has been prepared and accepted by AVAudioPlayer.
+        drumGrooveGeneration &+= 1
         let generation = drumGrooveGeneration
         let startedAt = ProcessInfo.processInfo.systemUptime
         drumGrooveGain = Float(min(1, max(0, volume)))
@@ -626,6 +631,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
                 audio.currentTime = elapsed.truncatingRemainder(dividingBy: audio.duration)
             }
             guard audio.play() else { return }
+            drumGroove?.stop()
             drumGroove = audio
         } catch { return }
     }

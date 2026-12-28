@@ -15,6 +15,7 @@ import { performanceAudio } from "../src/components/performance-audio";
 import { DrumGroovePattern } from "../src/screens/metronome/drum-kit";
 import {
   playMetronomePulse,
+  prepareMetronomeSounds,
   prepareDrumLoop,
   stopMetronomeSounds
 } from "../src/components/metronome-audio";
@@ -46,6 +47,32 @@ jest.mock("../src/components/metronome-audio", () => ({
   prepareDrumLoop: jest.fn(),
   stopMetronomeSounds: jest.fn()
 }));
+
+test("hidden metronome skips Play wheel updates and shows the current tempo on return", async () => {
+  const original = usePreferences.getState().metronome;
+  const commits = jest.fn();
+  const tree = () => <React.Profiler id="metronome" onRender={commits}><Metronome /></React.Profiler>;
+  let renderer!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => { renderer = Renderer.create(tree()); });
+    mockFocused = false;
+    await act(async () => renderer.update(tree()));
+    commits.mockClear();
+    for (let bpm = 101; bpm <= 120; bpm++) {
+      await act(async () => usePreferences.setState({ metronome: { ...original, bpm } }));
+    }
+    expect(commits).not.toHaveBeenCalled();
+    mockFocused = true;
+    await act(async () => renderer.update(tree()));
+    expect(renderer.root.findAll(node =>
+      node.props.accessibilityValue?.text === "120 BPM"
+    ).length).toBeGreaterThan(0);
+  } finally {
+    mockFocused = true;
+    await act(async () => renderer.unmount());
+    usePreferences.setState({ metronome: original });
+  }
+});
 
 test("holding the volume at its limit does not republish metronome settings", () => {
   jest.useFakeTimers();
@@ -209,6 +236,34 @@ test("a delayed start request cannot play the metronome in the background", () =
     AppState.currentState = previousState;
     play.mockClear();
     jest.mocked(stopMetronomeSounds).mockClear();
+  }
+});
+
+test("only a visible metronome requests haptic preparation when vibration is enabled", () => {
+  const prepare = jest.mocked(prepareMetronomeSounds);
+  prepare.mockClear();
+  function Harness({ vibration }: { vibration: boolean }) {
+    useMetronome({ ...defaultMetronome, vibration });
+    return null;
+  }
+  let renderer!: Renderer.ReactTestRenderer;
+  try {
+    act(() => { renderer = Renderer.create(<Harness vibration={false} />); });
+    expect(prepare).toHaveBeenLastCalledWith({ standalone: true }, defaultMetronome);
+    mockFocused = false;
+    prepare.mockClear();
+    act(() => renderer.update(<Harness vibration />));
+    expect(prepare).not.toHaveBeenCalled();
+    mockFocused = true;
+    act(() => renderer.update(<Harness vibration />));
+    expect(prepare).toHaveBeenCalledWith({ standalone: true }, {
+      ...defaultMetronome,
+      vibration: true
+    });
+  } finally {
+    mockFocused = true;
+    act(() => renderer.unmount());
+    prepare.mockClear();
   }
 });
 
@@ -422,6 +477,42 @@ test.each(["button", "background"] as const)(
     }
   }
 );
+
+test("a groove switch keeps the old beat until the latest replacement is ready", async () => {
+  jest.useFakeTimers();
+  const prepare = jest.mocked(prepareDrumLoop);
+  const play = jest.mocked(playMetronomePulse);
+  const stop = jest.mocked(stopMetronomeSounds);
+  const pending: Array<() => void> = [];
+  prepare.mockImplementation(() => new Promise(resolve => pending.push(() => resolve("wave"))));
+  let transport!: ReturnType<typeof useMetronome>;
+  let renderer!: Renderer.ReactTestRenderer;
+  function Harness({ groove }: { groove: typeof drumGrooves[number] }) {
+    transport = useMetronome({ ...defaultMetronome, sound: "drums", groove });
+    return null;
+  }
+  try {
+    await act(async () => { renderer = Renderer.create(<Harness groove="original" />); });
+    await act(async () => transport.setRunning(true));
+    await act(async () => pending[0]());
+    stop.mockClear();
+    await act(async () => renderer.update(<Harness groove="1" />));
+    await act(async () => renderer.update(<Harness groove="2" />));
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => pending[1]());
+    await act(async () => jest.advanceTimersByTimeAsync(750));
+    expect(play.mock.lastCall![0].groove).toBe("original");
+    await act(async () => pending[2]());
+    await act(async () => jest.advanceTimersByTimeAsync(750));
+    expect(play.mock.lastCall![0].groove).toBe("2");
+    expect(play.mock.lastCall![1]).toBe(0);
+    expect(stop).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => renderer.unmount());
+    prepare.mockReset();
+    jest.useRealTimers();
+  }
+});
 
 test("starting drums reuses preparation already in progress", async () => {
   jest.useFakeTimers();

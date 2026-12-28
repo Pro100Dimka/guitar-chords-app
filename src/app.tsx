@@ -1,5 +1,12 @@
 import { finishPendingRecordingDeletions } from "./components/library-files";
-import React, { FC, useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  FC,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import {
   ActivityIndicator,
   AccessibilityInfo,
@@ -10,6 +17,7 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  useAnimatedValue,
   useWindowDimensions,
   View
 } from "react-native";
@@ -25,7 +33,7 @@ import {
   pendingAnalysis,
   type PendingAnalysis
 } from "./components/modal-analysis";
-import LocalSongChords from "./screens/library/local-song-chords";
+import { LocalSongChords } from "./screens/library/local-song-chords";
 import { Sheet } from "./screens/song/tools";
 import {
   pageBackground,
@@ -156,15 +164,24 @@ const App: FC = () => {
   const [navigationReady, setNavigationReady] = useState(false);
   const [launching, setLaunching] = useState(true);
   const [launchExpired, setLaunchExpired] = useState(false);
-  const [loadedArt, setLoadedArt] = useState<Record<string, boolean>>({});
-  const artReady = ["background", "dawn", "mark", "wordmark"].every(
-    (key) => loadedArt[key]
-  );
+  const [artReady, setArtReady] = useState(false);
+  const pendingArt = useRef({
+    background: true,
+    dawn: true,
+    mark: true,
+    wordmark: true
+  });
+  const markArtReady = useCallback((key: keyof typeof pendingArt.current) => {
+    const pending = pendingArt.current;
+    if (!pending[key]) return;
+    pending[key] = false;
+    if (!Object.values(pending).some(Boolean)) setArtReady(true);
+  }, []);
   const canReveal =
     launchExpired ||
     (artReady &&
       (failed || (ready && navigationReady && (!waitForTuner || tunerReady))));
-  const launchOpacity = useRef(new Animated.Value(1)).current;
+  const launchOpacity = useAnimatedValue(1);
   const reduceLaunchMotion = useRef(true);
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(
@@ -255,6 +272,29 @@ const App: FC = () => {
     };
   }, [canReveal, launching, launchOpacity]);
 
+  // Keep splash progress and dismissal local to the overlay.
+  const main = useMemo(
+    () =>
+      ready && (
+        <>
+          <Support />
+          <Router
+            ref={navigation}
+            onReady={() => {
+              setWaitForTuner(
+                navigation.current?.getCurrentRoute()?.name === "tuner"
+              );
+              setNavigationReady(true);
+              void pendingAnalysis().then(setResume);
+            }}
+            fallback={<View style={styles.flex} />}
+            linking={linking}
+          />
+        </>
+      ),
+    [navigation, ready]
+  );
+
   return (
     <SafeAreaProvider>
       <SystemBars style="light" />
@@ -265,9 +305,7 @@ const App: FC = () => {
             style={[styles.flex, styles.background]}
             imageStyle={pageBackgroundImageStyle}
             resizeMode="stretch"
-            onLoadEnd={() =>
-              setLoadedArt((value) => ({ ...value, background: true }))
-            }
+            onLoadEnd={() => markArtReady("background")}
           >
             <View style={styles.overlay} />
             {failed && (
@@ -290,21 +328,7 @@ const App: FC = () => {
                 color={palette.colors.white}
               />
             )}
-            {ready && <Support />}
-            {ready && (
-              <Router
-                ref={navigation}
-                onReady={() => {
-                  setWaitForTuner(
-                    navigation.current?.getCurrentRoute()?.name === "tuner"
-                  );
-                  setNavigationReady(true);
-                  void pendingAnalysis().then(setResume);
-                }}
-                fallback={<View style={styles.flex} />}
-                linking={linking}
-              />
-            )}
+            {main}
             {!launching && (resume || recovered) && (
               <Sheet
                 visible={!!resume}
@@ -346,16 +370,10 @@ const App: FC = () => {
                 source={require("../assets/images/screen-background/splash-premium.webp")}
                 style={styles.launchArt}
                 resizeMode="cover"
-                onLoadEnd={() =>
-                  setLoadedArt((value) => ({ ...value, dawn: true }))
-                }
+                onLoadEnd={() => markArtReady("dawn")}
               >
                 <View style={styles.launchShade} />
-                <LaunchBrand
-                  onLoad={(key) =>
-                    setLoadedArt((value) => ({ ...value, [key]: true }))
-                  }
-                />
+                <LaunchBrand onLoad={markArtReady} />
               </ImageBackground>
             </Animated.View>
           )}

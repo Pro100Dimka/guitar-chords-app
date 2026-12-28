@@ -17,6 +17,65 @@ jest.mock("../src/components/performance-audio", () => ({
 }));
 
 const first = { tick: 0, fret: 0, string: 0, duration: 24 };
+
+test("concurrent bass voices share only the source PCM within one playback", async () => {
+  const codec = require("../src/components/audio-asset-codec");
+  const decode = jest.spyOn(codec, "decodeAudioAssetInChunks");
+  const play = performanceAudio.prepareGuitar as jest.Mock;
+  const { signal } = new AbortController();
+  const next = { ...first, fret: 1 };
+  play.mockClear();
+  try {
+    await Promise.all([
+      prepareBassNote(first, 0, 28, 50, signal),
+      prepareBassNote(next, 0, 28, 100, signal),
+      prepareBassNote(next, 0, 28, 100, new AbortController().signal)
+    ]);
+    expect(decode).toHaveBeenCalledTimes(2);
+    const full = play.mock.calls.filter(([key]) => key === bassNoteKey(next, 0, 28));
+    expect(full).toHaveLength(2);
+    expect(full[0][1] === full[1][1]).toBe(true);
+    const half = play.mock.calls.find(([key]) => key === bassNoteKey(first, 0, 28, 50))!;
+    const original = new DataView(toByteArray(full[0][1]).buffer);
+    const quieter = new DataView(toByteArray(half[1]).buffer);
+    expect(original.getUint32(24, true)).toBe(50854);
+    expect(quieter.getUint32(24, true)).toBe(48000);
+    for (let i = 44; i < original.byteLength; i += 2) {
+      if (quieter.getInt16(i, true) !== Math.round(original.getInt16(i, true) / 2))
+        throw new Error(`Bass gain mismatch at byte ${i}`);
+    }
+    await prepareBassNote(first, 0, 28, 50, signal);
+    expect(decode).toHaveBeenCalledTimes(3);
+  } finally {
+    decode.mockRestore();
+    play.mockClear();
+  }
+});
+
+test("a cancelled bass preview stops between encoded blocks before a native write", async () => {
+  const codec = require("../src/components/audio-asset-codec");
+  const encode = codec.encodeAudioBase64;
+  const controller = new AbortController();
+  const play = performanceAudio.prepareGuitar as jest.Mock;
+  play.mockClear();
+  jest.useFakeTimers();
+  const spy = jest.spyOn(codec, "encodeAudioBase64").mockImplementation((bytes) => {
+    const block = encode(bytes);
+    jest.setSystemTime(Date.now() + 5);
+    controller.abort();
+    return block;
+  });
+  try {
+    await expect(prepareBassNote(first, 0, 28, 75, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(play).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 test("bass keeps four strings in saved tabs and reserves playback channels before another part", () => {
   const guitar = { ...emptyTablature(), notes: [{ ...first, string: 5 }] };
   const bass = normalizeTablature({

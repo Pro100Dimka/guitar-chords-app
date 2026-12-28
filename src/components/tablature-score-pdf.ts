@@ -1,4 +1,9 @@
-import { tablatureMusicXml } from "./tablature-score";
+import { musicXmlWork } from "./tablature-score";
+import {
+  backgroundTurn,
+  finishParser,
+  finishParserAsync
+} from "./cooperative-work";
 import type { Tablature } from "./tablature";
 import glyphTable from "../../assets/score-font-paths.json";
 
@@ -23,6 +28,25 @@ type ScoreSystem = {
 type JpegPage = { bytes: Uint8Array; width: number; height: number };
 
 export function prepareScorePages(tab: Tablature, title: string) {
+  return finishParser(scorePageWork(tab, title));
+}
+
+export function prepareScorePagesAsync(
+  tab: Tablature,
+  title: string,
+  signal?: AbortSignal
+) {
+  return finishParserAsync(
+    scorePageWork(tab, title),
+    signal,
+    true,
+    backgroundTurn
+  );
+}
+
+function* scorePageWork(tab: Tablature, title: string) {
+  const xml = yield* musicXmlWork(tab, title, false, false);
+  yield;
   const encoding = require("@sinonjs/text-encoding") as Pick<
     typeof globalThis,
     "TextEncoder" | "TextDecoder"
@@ -36,10 +60,11 @@ export function prepareScorePages(tab: Tablature, title: string) {
   settings.core.enableLazyLoading = true;
   settings.display.staveProfile = alpha.StaveProfile.Score;
   settings.display.padding = [4, 12, 4, 8];
-  const score = alpha.importer.ScoreLoader.loadScoreFromBytes(
-    new TextEncoder().encode(tablatureMusicXml(tab, title)),
-    settings
-  );
+  const bytes = new TextEncoder().encode(xml);
+  yield;
+  const score = alpha.importer.ScoreLoader.loadScoreFromBytes(bytes, settings);
+  // Cancellation here skips layout before any renderer needs disposal.
+  yield;
   settings.notation.elements.set(
     alpha.NotationElement.TrackNames,
     score.tracks.length > 1

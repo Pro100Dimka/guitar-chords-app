@@ -81,8 +81,12 @@ test("unmetered audio survives submit, teardown, load and actual transport sched
   });
   jest
     .mocked(getAllItems)
-    .mockImplementation(async ({ filters }) =>
-      filters?.startsWith("key LIKE ?") ? rows : []
+    .mockImplementation(async ({ filters, parameters, limit }) =>
+      filters === "key > ? AND key < ?"
+        ? rows
+            .filter(({ key }) => key > String(parameters?.[0]) && key < String(parameters?.[1]))
+            .slice(0, limit)
+        : []
     );
   const result = await recognizeLocalSong(() => {});
   expect(result.tempo).toBeUndefined();

@@ -1814,6 +1814,34 @@ test.each([200, 240, 300])(
   }
 );
 
+test("section boundaries retain overlapping words in print order and split sustaining chords", () => {
+  const draft = localChordDraft({
+    title: "Test",
+    artist: "",
+    duration: 8,
+    segments: [{ start: 0, end: 8, chord: "Am", confidence: 1 }],
+    lyricWords: [
+      { word: "First", start: 0, end: 1 },
+      { word: "Second", start: 4, end: 5 },
+      { word: "Third", start: 3.9, end: 5.5 }
+    ],
+    accompaniment: {
+      tempo: 120,
+      sections: [
+        { start: 0, end: 4, preset: "six", kind: "strum", phase: 0, fit: 1 },
+        { start: 4, end: 8, preset: "eighth", kind: "strum", phase: 4, fit: 1 }
+      ]
+    }
+  }, "Untitled");
+  expect(draft.content).toBe(
+    "{start_of_verse:Part 1}\n[Am]First\n\n{start_of_verse:Part 2}\n[Am]Second Third"
+  );
+  expect(draft.chordTiming?.cues).toEqual([
+    { chord: "Am", beats: 8 },
+    { chord: "Am", beats: 8 }
+  ]);
+});
+
 test("preserves the introductory chord timeline before the first measured vocal", () => {
   const song = {
     title: "Test",

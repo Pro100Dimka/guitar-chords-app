@@ -10,7 +10,7 @@ import type { RouteProp } from "@react-navigation/native";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import {
   emptyTablature,
-  normalizeTablature,
+  editorTablatureSnapshot,
   sameTablature
 } from "../../components/tablature";
 import type { Tablature } from "../../components/tablature";
@@ -79,7 +79,7 @@ export function useTablatureSession(
     tab: Tablature,
     practice?: TabPracticeSettings
   ) => {
-    if (!transport.replaceTab(tab, setSavedTab)) return false;
+    if (!transport.loadEditorTab(tab, setSavedTab)) return false;
     sessionRevision.current++;
     // The transport may notify before React publishes the new song link.
     // Never save the newly loaded settings to the previous song in that render.
@@ -110,7 +110,7 @@ export function useTablatureSession(
     practiceOwner.current = stored.song?.id ?? null;
     const settings = normalizeTabPractice(stored.practice);
     appliedPractice.current = JSON.stringify(settings);
-    transport.replaceTab(stored.tab);
+    transport.loadEditorTab(stored.tab);
     transport.setPractice(settings);
     setSong(stored.song);
     setSavedTab(stored.savedTab);
@@ -213,7 +213,7 @@ export function useTablatureSession(
       current.current.stop();
       const original = current.current.tab;
       try {
-        const found = await getTablatureSong(requestedId);
+        const found = await getTablatureSong(requestedId, "editor");
         if (!alive) return;
         // A later New/Open/Save/Record action supersedes this navigation even
         // when the two scores happen to contain exactly the same notes.
@@ -288,7 +288,7 @@ export function useTablatureSession(
     saved: (link: TabSongLink, tab: Tablature) => {
       if (!mounted.current || callbackRevision !== sessionRevision.current)
         return;
-      const normalized = normalizeTablature(tab);
+      const normalized = editorTablatureSnapshot(tab);
       if (!normalized) return;
       sessionRevision.current++;
       practiceOwner.current = link.id;

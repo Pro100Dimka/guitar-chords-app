@@ -2,6 +2,7 @@ import { fromByteArray } from "base64-js";
 import { deflateSync } from "fflate";
 import {
   audioAssetBase64,
+  decodeAudioAssetInChunks,
   encodeAudioBase64,
   unpackAudioBase64,
   decodeAudioAsset
@@ -19,6 +20,22 @@ test("audio encoding matches base64 across subarrays, silent blocks and padding"
   }
 });
 
+test("alternating full, silent and partial blocks preserve every encoded byte", () => {
+  const data = new Uint8Array(12288 * 3 + 2);
+  data.fill(255, 0, 12288);
+  data.fill(42, 12288 * 2);
+  const first = encodeAudioBase64(data.subarray(0, 12288));
+  for (const bytes of [
+    data.subarray(12288, 24576),
+    data.subarray(12288),
+    data.subarray(24576, 24576 + 195),
+    data
+  ]) {
+    expect(encodeAudioBase64(bytes)).toBe(fromByteArray(bytes));
+  }
+  expect(first).toBe(fromByteArray(data.subarray(0, 12288)));
+});
+
 test("ready-to-play assets pass through without rebuilding the payload", () => {
   const audio = fromByteArray(new Uint8Array(25000));
   expect(unpackAudioBase64(audio).next()).toEqual({ done: true, value: audio });
@@ -26,6 +43,63 @@ test("ready-to-play assets pass through without rebuilding the payload", () => {
 
 const pack = (packet: number[]) =>
   `z:${fromByteArray(deflateSync(Uint8Array.from(packet)))}`;
+
+test.each([1, 2])("in-place decoding keeps the last high bytes for %i channels", channels => {
+  for (const frames of [0, 1, 2, 3, 4097, 16385]) {
+    const count = frames * channels;
+    const low = Array.from({ length: count }, (_, i) => (i * 73 + 7) & 255);
+    const high = low.map(b => b ^ 255);
+    const asset = pack([1, 3, channels, 0, 9, 8, 7, ...low, ...high]);
+    const work = decodeAudioAssetInChunks(asset);
+    let step = work.next();
+    while (!step.done) step = work.next();
+    const bytes = step.value;
+    expect(Array.from(bytes.subarray(0, 3))).toEqual([9, 8, 7]);
+    expect(bytes.length).toBe(3 + 2 * count);
+    expect(low.every((b, i) =>
+      bytes[3 + i * 2] === b && bytes[4 + i * 2] === high[i]
+    )).toBe(true);
+  }
+});
+
+test.each([1, 2, 3, 4])("mono order %i carries wrapping deltas across blocks", (order) => {
+  const samples = Uint16Array.from({ length: 16411 }, (_, i) =>
+    (i * 3571) ^ (i * i) ^ (i >> 3)
+  );
+  const deltas = samples.slice();
+  for (let pass = 0; pass < order; pass++)
+    for (let i = deltas.length - 1; i > 0; i--) deltas[i] -= deltas[i - 1];
+  const asset = pack([
+    1, 1, 1, order, 71,
+    ...deltas.map(value => value & 255),
+    ...deltas.map(value => value >> 8)
+  ]);
+  const decoded = decodeAudioAsset(asset);
+  expect(decoded[0]).toBe(71);
+  const view = new DataView(decoded.buffer, decoded.byteOffset + 1);
+  expect(samples.every((value, i) => view.getUint16(i * 2, true) === value)).toBe(true);
+});
+
+test.each([0, 1, 2, 3, 4])("stereo order %i preserves both channels across blocks", (order) => {
+  const samples = Uint16Array.from({ length: 16410 }, (_, i) =>
+    (i * 7919) ^ (i * i) ^ (i >> 5)
+  );
+  for (const mode of [1, 2]) {
+    const deltas = samples.slice();
+    if (mode === 2)
+      for (let i = 1; i < deltas.length; i += 2) deltas[i] -= deltas[i - 1];
+    for (let pass = 0; pass < order; pass++)
+      for (let i = deltas.length - 1; i >= 2; i--) deltas[i] -= deltas[i - 2];
+    const decoded = decodeAudioAsset(pack([
+      mode, 1, 2, order, 71,
+      ...deltas.map(value => value & 255),
+      ...deltas.map(value => value >> 8)
+    ]));
+    expect(decoded[0]).toBe(71);
+    const view = new DataView(decoded.buffer, decoded.byteOffset + 1);
+    expect(samples.every((value, i) => view.getUint16(i * 2, true) === value)).toBe(true);
+  }
+});
 
 test("the exact original encoded audio reaches the player", () => {
   const original = Uint8Array.from([73, 68, 51, 4, 0, 0, 251, 24]);
