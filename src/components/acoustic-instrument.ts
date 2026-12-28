@@ -2,7 +2,24 @@ import { acousticBank, recordedVoicings, voicingKey } from "./acoustic-player";
 import { backgroundTurn } from "./cooperative-work";
 
 type Note = { frequency: number; string: number };
-type Usage = { down: number; up: number; strings: boolean };
+type Usage = { down: number; up: number; soft: number; medium: number };
+// Low bits follow the engine's string indices. Bass depends on the voicing.
+const allStrings = 0b111111;
+const bassHit = 1 << 6;
+const alternateHit = 1 << 7;
+function selectedStrings(mask: number, notes: Note[]) {
+  if (!(mask & (bassHit | alternateHit)) || !notes.length) return mask;
+  const bass = notes.reduce((a, b) => (b.frequency < a.frequency ? b : a));
+  if (mask & bassHit) mask |= 1 << bass.string;
+  if (mask & alternateHit) {
+    const alt =
+      notes.find((note) => note.string === 2 && note !== bass) ??
+      notes.find((note) => note.string <= 2 && note !== bass) ??
+      bass;
+    mask |= 1 << alt.string;
+  }
+  return mask & allStrings;
+}
 const recordingKeys = new Set(recordedVoicings.map(({ key }) => key));
 // Each bundled fingering cycles through three recordings per direction.
 export const strokeVariants = 3;
@@ -18,7 +35,7 @@ export interface AcousticInstrument {
 export function songSampleUsage(
   frequencies: Note[][],
   patternAt: (index: number) => string,
-  slots?: readonly { chordIndex: number; hit: string }[]
+  slots?: readonly { chordIndex: number; hit: string; pattern?: string }[]
 ) {
   const usage: Record<string, Usage> = {};
   const byNotes = new Map<Note[], Usage>();
@@ -26,32 +43,47 @@ export function songSampleUsage(
     let group = byNotes.get(notes);
     if (!group) {
       // Match the engine cursor even when two names share a fingering.
-      group = usage[voicingKey(notes)] ??= { down: 0, up: 0, strings: false };
+      group = usage[voicingKey(notes)] ??= {
+        down: 0,
+        up: 0,
+        soft: 0,
+        medium: 0
+      };
       byNotes.set(notes, group);
     }
     return group;
   });
-  const add = (group: Usage, hit: string) => {
+  const add = (group: Usage, hit: string, pattern: string) => {
     if (hit === "-") return;
     if (hit === "U") group.up++;
-    else if (/[AB1-6]/.test(hit)) group.strings = true;
+    else if (hit === "B" || hit === "A") {
+      // The engine uses the soft bass whenever the pattern includes picking.
+      group[/[1-6]/.test(pattern) ? "soft" : "medium"] |=
+        hit === "B" ? bassHit : alternateHit;
+    } else if (/[1-6]/.test(hit)) group.soft |= 1 << (6 - Number(hit));
     else group.down++; // Muted strokes also advance the downstroke cursor.
   };
   if (slots) {
-    for (const event of slots) add(groups[event.chordIndex], event.hit);
+    for (const event of slots)
+      add(
+        groups[event.chordIndex],
+        event.hit,
+        event.pattern ?? patternAt(event.chordIndex)
+      );
   } else {
     const patterns = new Map<string, Usage>();
     groups.forEach((group, index) => {
       const pattern = patternAt(index);
       let counts = patterns.get(pattern);
       if (!counts) {
-        counts = { down: 0, up: 0, strings: false };
-        for (const hit of pattern) add(counts, hit);
+        counts = { down: 0, up: 0, soft: 0, medium: 0 };
+        for (const hit of pattern) add(counts, hit, pattern);
         patterns.set(pattern, counts);
       }
       group.down += counts.down;
       group.up += counts.up;
-      group.strings ||= counts.strings;
+      group.soft |= counts.soft;
+      group.medium |= counts.medium;
     });
   }
   // The player receives the rhythm separately. Its bank only changes when
@@ -61,7 +93,7 @@ export function songSampleUsage(
       group.down = Math.min(group.down, strokeVariants);
       group.up = Math.min(group.up, strokeVariants);
     } else {
-      group.strings ||= group.down > 0 || group.up > 0;
+      if (group.down || group.up) group.soft = group.medium = allStrings;
       group.down = group.up = 0;
     }
   }
@@ -70,8 +102,23 @@ export function songSampleUsage(
 
 const messageSize = 64 * 1024;
 
-// Only bundled base64 strokes have a JSON-safe alphabet. User text and
-// the final JavaScript bridge messages still go through JSON.stringify.
+// Bundled base64 samples have a JSON-safe alphabet.
+function encodeStringSample({
+  soft,
+  medium,
+  ...metadata
+}: {
+  soft?: string;
+  medium?: string;
+}) {
+  return (
+    JSON.stringify(metadata).slice(0, -1) +
+    (soft === undefined ? "" : ',"soft":"' + soft + '"') +
+    (medium === undefined ? "" : ',"medium":"' + medium + '"') +
+    "}"
+  );
+}
+
 function encodeStroke(sample: { audio: string; level: number }) {
   return [
     '{"audio":"',
@@ -82,12 +129,17 @@ function encodeStroke(sample: { audio: string; level: number }) {
   ].join("");
 }
 
+export interface PreparedInstrument {
+  chunks: string[];
+  bankStart: number;
+}
+
 // Build one voicing at a time and never join the complete multi-megabyte
 // instrument on React Native's JS thread. The WebView assembles the chunks.
 export async function prepareAcousticInstrument(
   instrument: AcousticInstrument,
   signal: AbortSignal
-): Promise<string[] | undefined> {
+): Promise<PreparedInstrument | undefined> {
   // Leave the opening render and any immediate close ahead of the first
   // module load. Later batches can use spare scheduler turns.
   if (signal.aborted) return;
@@ -96,6 +148,8 @@ export async function prepareAcousticInstrument(
   const { frequencies, preview } = instrument;
   const previewOnly = preview && instrument.previewKeys.length > 0;
   const usage = preview ? undefined : instrument.usage;
+  let soft = 0,
+    medium = 0;
   let bank: ReturnType<typeof acousticBank> | undefined;
   const samples = new Map<
     string,
@@ -125,18 +179,30 @@ export async function prepareAcousticInstrument(
         const voicing = voicingKey(group);
         const needs = usage?.[voicing];
         const sweeps = !needs || needs.down > 0 || needs.up > 0;
-        const strings =
-          (needs?.strings ?? !previewOnly) ||
-          (sweeps && !recordingKeys.has(voicing));
+        const fallback = sweeps && !recordingKeys.has(voicing);
+        const full = fallback || (!needs && !previewOnly);
+        const quiet = full
+          ? allStrings
+          : selectedStrings(needs?.soft ?? 0, group);
+        const normal = full
+          ? allStrings
+          : selectedStrings(needs?.medium ?? 0, group);
+        const strings = quiet | normal;
         bank = acousticBank(
-          strings ? group : [],
+          strings === allStrings
+            ? group
+            : group.filter((note) => strings & (1 << note.string)),
           sweeps ? [group] : [],
           preview,
           samples
         );
-        bank.samples.forEach((sample) =>
-          samples.set(`${sample.string}:${sample.midi}`, sample)
-        );
+        bank.samples.forEach((sample) => {
+          // Muted strings cannot contribute a layer to another voicing.
+          const bit = 1 << sample.string;
+          soft |= quiet & bit;
+          medium |= normal & bit;
+          samples.set(`${sample.string}:${sample.midi}`, sample);
+        });
         bank.recordings.forEach((recording) =>
           recordings.set(recording.key, recording)
         );
@@ -190,13 +256,16 @@ export async function prepareAcousticInstrument(
   append(',"previewKeys":');
   if (!(await array(instrument.previewKeys))) return;
   append(',"bank":{"samples":');
-  // Native fingering previews render a single downstroke. Only the full
-  // rhythm player uses the soft layer for upstrokes and fingerpicking.
-  const strings = [...samples.values()];
-  const layers = previewOnly
-    ? strings.map((sample) => ({ ...sample, soft: undefined }))
-    : strings;
-  if (!(await array(layers))) return;
+  // Keep the entire mixed chunk on the escaped path, even for long titles
+  // or preview keys spanning several messages.
+  const bankStart = chunks.length + (pending.length ? 1 : 0);
+  // Merge usage across voicings before dropping any shared layer.
+  const layers = [...samples.values()].map((sample) => ({
+    ...sample,
+    soft: !previewOnly && soft & (1 << sample.string) ? sample.soft : undefined,
+    medium: medium & (1 << sample.string) ? sample.medium : undefined
+  }));
+  if (!(await array(layers, encodeStringSample))) return;
   append(',"impulse":');
   append(JSON.stringify(bank.impulse));
   if (Date.now() - started >= 4) {
@@ -222,12 +291,12 @@ export async function prepareAcousticInstrument(
   append("]}}");
   if (signal.aborted) return;
   if (pending) chunks.push(pending);
-  return chunks;
+  return { chunks, bankStart };
 }
 
 /** Takes ownership of the chunks. A reload prepares a fresh bank. */
 export async function transferAcousticInstrument(
-  chunks: string[],
+  { chunks, bankStart }: PreparedInstrument,
   token: number,
   inject: (script: string) => void,
   signal: AbortSignal
@@ -240,7 +309,12 @@ export async function transferAcousticInstrument(
     const started = Date.now();
     let batch = 0;
     do {
-      const encoded = JSON.stringify(chunks[index]);
+      // Only the bundled bank follows this boundary. Its JSON contains
+      // fixed field names, numeric voicings and base64, never user text.
+      const encoded =
+        index >= bankStart
+          ? `'${chunks[index]}'`
+          : JSON.stringify(chunks[index]);
       // Release the source as the WebView accumulates its copy.
       chunks[index++] = "";
       inject(`window.appendInstrument(${token},${encoded});true;`);

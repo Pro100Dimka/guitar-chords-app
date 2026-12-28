@@ -1,7 +1,7 @@
 import { yamahaHitWave } from "../src/components/yamaha-groove";
 import { toByteArray } from "base64-js";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
-import { sustainWave } from "../src/components/guitar-sustain";
+import { expiredBrush, sustainWave } from "../src/components/guitar-sustain";
 import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar, releaseGuitarPreviews, liveBrushKey } from "../src/components/guitar-audio";
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
@@ -19,6 +19,20 @@ test("extra guitar slots use their own tuning and the physical string of the sam
     expect(guitarNoteKey(slot, 90, merged, 72, string)).toBe(
       guitarNoteKey(note, 90, tuning, 72)
     );
+  }
+});
+
+test("the FLAC cutoff agrees with the PCM splice at the last playable millisecond", () => {
+  for (const source of [
+    require("../assets/guitar-live-strokes/C.json").down,
+    require("../assets/guitar-live-strokes/Am.json").up,
+    require("../assets/guitar-live-strokes/G.json").down
+  ]) {
+    const wave = audioAssetBase64(source);
+    const header = new DataView(toByteArray(wave.slice(0, 60)).buffer);
+    const end = Math.round(header.getUint32(40, true) * 500 / header.getUint32(24, true)) - 40;
+    for (const age of [0, end - 2, end - 1, end, end + 1, end + 2])
+      expect(expiredBrush(source, age)).toBe(sustainWave(wave, age) === undefined);
   }
 });
 

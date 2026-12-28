@@ -201,6 +201,15 @@ type Brush = { direction: BrushDirection; strings: readonly number[] };
 
 const pickAttacks = new Map<BrushDirection, Float32Array>();
 
+// Keep the current and upcoming strings, the latest preview and any audio
+// still being prepared. Leave native voices and recording references intact.
+export function trimGuitarPreviews(wanted: ReadonlySet<string>) {
+  const keys = Array.from(previews.keys());
+  keys.pop();
+  for (const key of keys)
+    if (!wanted.has(key) && !warming.has(key)) previews.delete(key);
+}
+
 // Only discard reproducible data. Recordings and pending voices keep
 // their own references to the audio they already use.
 export function releaseGuitarPreviews() {

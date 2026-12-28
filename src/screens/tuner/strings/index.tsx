@@ -8,7 +8,10 @@ import {
   type SkParagraph
 } from "@shopify/react-native-skia";
 import palette from "../../../theme/palette";
-import StringWithVibration from "./string-vibration";
+import StringWithVibration, {
+  ParallelStrings,
+  parallelStringEffect
+} from "./string-vibration";
 import {
   SharedValue,
   cancelAnimation,
@@ -171,19 +174,45 @@ const StringStage: FC<
   const showLabels = tuner && (!complete || labelSpan.width >= 150);
   const boxWidth = Math.min(NOTE_BOX_WIDTH, labelSpan.width / 5 - 4);
   const stringClip = useMemo(() => {
+    if (!showLabels) return undefined;
     const path = Skia.Path.Make();
-    path.addRect({ x: 0, y: 0, width, height: showLabels ? boxTop : height });
-    if (showLabels)
-      path.addRect({
-        x: 0,
-        y: boxTop + 50,
-        width,
-        height: Math.max(0, bottom - boxTop - 50 + 12)
-      });
+    path.addRect({ x: 0, y: 0, width, height: boxTop });
+    path.addRect({
+      x: 0,
+      y: boxTop + 50,
+      width,
+      height: Math.max(0, bottom - boxTop - 50 + 12)
+    });
     return path;
-  }, [width, height, showLabels, boxTop, bottom]);
+  }, [width, showLabels, boxTop, bottom]);
   if (!stringNotes) return null;
   const spacing = stringWidth / Math.max(1, stringNotes.length - 1);
+  // Allow 16 points of bend and 3 for the stroke and its antialiased edge
+  // on each side. Shorter strings have steeper slopes and need wider edges.
+  const shader =
+    !tuner &&
+    bends &&
+    !complete &&
+    stringNotes.length === 6 &&
+    spacing >= 38 &&
+    bottom >= 100 &&
+    stringNotes.every((note) => (note.thickness || 1) <= 4)
+      ? parallelStringEffect(stringNotes)
+      : null;
+  if (shader)
+    return (
+      <ParallelStrings
+        shader={shader}
+        notes={stringNotes}
+        left={stringLeft}
+        spacing={spacing}
+        bottom={bottom}
+        plucks={plucks}
+        bends={bends}
+        pluckLevels={pluckLevels}
+        volume={volume}
+      />
+    );
   return (
     <Group>
       {stringNotes.map((s, i) => {

@@ -162,12 +162,21 @@ function SupportSession({ visible }: { visible: boolean }) {
     onError: () => setStatus("SupportUnavailable")
   });
   const refresh = useCallback(() => {
-    if (refreshOperation.current) return refreshOperation.current;
+    if (refreshOperation.current) {
+      // A newly opened sheet can join an otherwise silent receipt check.
+      if (useSupport.getState().visible && refreshing.current) {
+        updateState();
+        setStatus("SupportLoading");
+      }
+      return refreshOperation.current;
+    }
     const task = (async () => {
       refreshing.current++;
       setStoreChecked(false);
-      updateState();
-      setStatus("SupportLoading");
+      if (useSupport.getState().visible) {
+        updateState();
+        setStatus("SupportLoading");
+      }
       try {
         if (!connected && !(await reconnect())) {
           setProducts([]);
@@ -176,23 +185,29 @@ function SupportSession({ visible }: { visible: boolean }) {
         }
         // useIAP.products keeps the first price per SKU across refreshes.
         // Replace the list even if the store withdraws every offer.
-        let hasOffer = false;
-        try {
-          const skus = SUPPORT_PRODUCTS;
-          const offers = await fetchProducts({ skus, type: "in-app" });
-          const priced = skus.flatMap((id) => {
-            const product = offers?.find(
-              (item) => item.id === id && item.displayPrice.trim()
-            );
-            return product ? [product] : [];
-          });
-          setProducts(priced);
-          hasOffer = priced.length > 0;
-        } catch {
-          // Receipt recovery must still run when the catalog is unavailable.
-          setProducts([]);
-          setStatus("SupportUnavailable");
-        }
+        const loadPrices = async () => {
+          try {
+            const skus = SUPPORT_PRODUCTS;
+            const offers = await fetchProducts({ skus, type: "in-app" });
+            const priced = skus.flatMap((id) => {
+              const product = offers?.find(
+                (item) => item.id === id && item.displayPrice.trim()
+              );
+              return product ? [product] : [];
+            });
+            setProducts(priced);
+            return priced.length > 0;
+          } catch {
+            // Receipt recovery must still run when the catalog is unavailable.
+            setProducts([]);
+            setStatus("SupportUnavailable");
+            return false;
+          }
+        };
+        // A hidden session only needs receipts. Opening the sheet shares
+        // this operation, even when the store query is still in flight.
+        const showOffers = useSupport.getState().visible;
+        let hasOffer = showOffers && (await loadPrices());
         const pendingAtQuery = new Map(pendingPurchases.current);
         const storePurchases = await (Platform.OS === "ios"
           ? getPendingTransactionsIOS()
@@ -214,7 +229,13 @@ function SupportSession({ visible }: { visible: boolean }) {
           ...processing.current.values(),
           ...purchases.map(complete)
         ]);
-        if (!foregroundRefresh.current) setStoreChecked(true);
+        if (
+          !showOffers &&
+          !foregroundRefresh.current &&
+          useSupport.getState().visible
+        )
+          hasOffer = await loadPrices();
+        if (hasOffer && !foregroundRefresh.current) setStoreChecked(true);
         setStatus((current) =>
           current === "SupportLoading" ? "SupportUnavailable" : current
         );

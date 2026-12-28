@@ -171,6 +171,21 @@ test("large bank reloads reuse all active recordings and release retired ones", 
   expect(decodeAudioData).toHaveBeenCalledTimes(75);
 });
 
+test("switching picking and strums only decodes missing string layers", async () => {
+  const node = () => ({
+    connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const decodeAudioData = jest.fn(async () => ({ duration: 1 }));
+  const engine = new Function("atob", `return (${acousticEngine})`)(atob)({
+    createGain: node, createDynamicsCompressor: node, decodeAudioData
+  });
+  const sample = { string: 3, midi: 55, soft: "YQ==", medium: "Yg==" };
+  await engine.loadBank({ samples: [{ ...sample, medium: undefined }] });
+  await engine.loadBank({ samples: [sample] });
+  await engine.loadBank({ samples: [{ ...sample, soft: undefined }] });
+  expect(decodeAudioData).toHaveBeenCalledTimes(2);
+});
+
 test("repeated strokes reuse gain curves without mixing bass and treble or changing a fade", async () => {
   const events: number[][] = [];
   const stamp = (value: number, time: number) => events.push([value, time]);

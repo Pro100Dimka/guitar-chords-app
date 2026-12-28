@@ -341,7 +341,7 @@ def read_stem(path):
             # Discard the low byte belonging to the preceding sample.
             data = b"\0"+w.readframes(len(chunk))
             samples = np.ndarray(chunk.shape, "<i4", data, strides=(6, 3))
-            chunk[:] = samples >> 8
+            np.right_shift(samples, 8, out=chunk)
             chunk *= 2**-23
     return out
 
@@ -382,13 +382,20 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
 
     def references():
         names = [name for i, name in enumerate(LABELS) if i != 4 and active & (1 << i)]
+        if not diagnostics and len(original) < MIN_CLEAN_SAMPLES:
+            return
+        # Read serially on phones without retaining the last Future or PCM.
+        width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(3, max(1, 320_000_000 // x.nbytes))
+        if width == 1 and not diagnostics:
+            for name in names:
+                yield name, read_stem(folder / (name + ".wav"))
+            return
 
         def read(name):
             audio = read_stem(folder / (name + ".wav"))
             return audio, scene(observe(audio)) if diagnostics else None
 
         # Retain the original cleanup order. Limit concurrent decoded PCM.
-        width = 1 if sys.platform == "ios" or hasattr(sys, "getandroidapilevel") else min(3, max(1, 320_000_000 // x.nbytes))
         with ThreadPoolExecutor(width) as pool:
             for j in range(0, len(names), width):
                 group = names[j:j+width]
@@ -398,7 +405,7 @@ def refine(lib, x, panorama, folder, active, *, on_cleaned=None, diagnostics=Tru
 
     guitar = folder / "Гитары.wav"
     if guitar.exists():
-        from cleanup import clean
+        from cleanup import MIN_CLEAN_SAMPLES, clean
         from polish import polish
         # Only compare against sibling stems from this inference, never
         # arbitrary files in the input directory. Keep the original bus.

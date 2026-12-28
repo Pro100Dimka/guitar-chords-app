@@ -186,14 +186,16 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
     if(bank.wetGain>0)impulseReady??=decode(bank.impulse).then(buffer=>{room.buffer=buffer;}).catch(error=>{impulseReady=undefined;throw error;});
     const jobs=[],strings=[],chords=[],needed=new Set();
     bank.samples.forEach((sample,i)=>{
-      const previewOnly=sample.soft===undefined;
-      const key=sample.string+':'+sample.midi+(previewOnly?':preview':'');
-      needed.add(key);
+      const key=sample.string+':'+sample.midi;
+      const softKey=key+':soft',mediumKey=key+':medium';
+      if(sample.soft!==undefined)needed.add(softKey);
+      if(sample.medium!==undefined)needed.add(mediumKey);
       jobs.push(async()=>{
-        strings[i]=await cached(key,async()=>{
-          const [soft,medium]=await Promise.all([previewOnly?undefined:decode(sample.soft),decode(sample.medium)]);
-          return {...sample,soft,medium};
-        });
+        const [soft,medium]=await Promise.all([
+          sample.soft===undefined?undefined:cached(softKey,()=>decode(sample.soft)),
+          sample.medium===undefined?undefined:cached(mediumKey,()=>decode(sample.medium))
+        ]);
+        strings[i]={...sample,soft,medium};
       });
     });
     for(const recording of bank.recordings||[]){

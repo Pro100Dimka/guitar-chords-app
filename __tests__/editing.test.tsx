@@ -772,6 +772,34 @@ test("an early edit action cannot strand a pending song load", async () => {
   expect(screen!.root.findAllByType(Editor).length).toBe(1);
 });
 
+test("plain lyrics outside playback skip layout tracking and keep blank lines", async () => {
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    { id: 1, title: "Reading", content: "Opening words\n\nNext line" }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const rows = screen!.root.findAllByType(Text)
+    .filter(row => row.props.testID === "song-lyric-row");
+  expect(rows.map(row => textContent(row.props.children))).toEqual([
+    "Opening words", " ", "Next line"
+  ]);
+  expect(rows.every(row => !row.props.onLayout && !row.props.onPress)).toBe(true);
+});
+
+test("multi-screen lyrics keep the full text without mounting every line", async () => {
+  const lines = Array.from({ length: 180 }, (_, i) => `Reading line ${i}`);
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    { id: 1, title: "Reading", content: lines.join("\n") }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const list = screen!.root.findByType(FlatList);
+  expect(list.props.data.map(([row]: [{ line: string }]) => row.line)).toEqual(lines);
+  expect(list.props.initialNumToRender).toBeLessThan(lines.length);
+});
+
 test("independent chord runs produce bounded virtualized items", async () => {
   jest.useFakeTimers();
   require("../src/components/preferences")
@@ -1220,6 +1248,7 @@ test("song reading saves the final native offset even when the last scroll event
       .findAllByType(Text)
       .find((node) => node.props.testID === "song-chord-row")!.props.onPress;
   const initialPress = linePress();
+  const initialScroll = scroll.props.onScroll;
   expect(initialPress).toEqual(expect.any(Function));
   await act(async () => {
     scroll.props.onScrollBeginDrag();
@@ -1236,6 +1265,7 @@ test("song reading saves the final native offset even when the last scroll event
     })
   );
   expect(usePreferences.getState().songs[1].position).toBe(410);
+  expect(scroll.props.onScroll).toBe(initialScroll);
 });
 
 test("accompaniment offers published patterns without starting playback", async () => {
@@ -2321,6 +2351,12 @@ test("lyric highlighting reuses the player and closed chord sheet across chord c
     });
     expect(moveX.mock.calls.flat()).toEqual([34, 8, 23, 34]);
     expect(moveY.mock.calls.flat()).toEqual([0, 24, 0]);
+    await act(async () => player.props.onPosition(0, 0.1));
+    moveX.mockClear();
+    moveY.mockClear();
+    await act(async () => player.props.onPosition(0, 0.8));
+    expect(moveX).not.toHaveBeenCalled();
+    expect(moveY).not.toHaveBeenCalled();
     await act(async () => {
       usePreferences.getState().updateSong(1, { tempo: 107 });
     });
@@ -4082,7 +4118,11 @@ test.each(["close", "background", "change"] as const)(
       .mockImplementation(
         (spec, signal) =>
           new Promise((resolve) => {
-            requests.push({ signal, chords: spec.chords, finish: resolve });
+            requests.push({
+              signal,
+              chords: spec.chords,
+              finish: (chunks) => resolve({ chunks, bankStart: chunks.length })
+            });
           })
       );
     const injectJavaScript = jest.fn();

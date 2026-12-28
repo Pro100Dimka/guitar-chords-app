@@ -10,14 +10,28 @@ import {
   useReducedMotion
 } from "react-native-reanimated";
 import {
+  type SkRuntimeEffect,
   Circle,
+  Rect,
   Path,
   Shader,
   Skia,
   usePathInterpolation
 } from "@shopify/react-native-skia";
+import { PixelRatio, Platform } from "react-native";
 import { FC, memo, useEffect, useMemo } from "react";
-import { StringWithVibrationProps } from "@/@interfaces";
+import { IString, StringWithVibrationProps } from "@/@interfaces";
+const metal = `
+  vec3 stringColor(float across, float y, float thickness, vec3 baseColor, float wound) {
+    float cylinder = sqrt(max(0.0, 1.0 - across * across));
+    float coil = 0.5 + 0.5 * sin((y / max(1.2, thickness * 0.65) + across * 0.12) * 6.2831853);
+    float groove = pow(coil, 10.0) * wound;
+    vec3 color = baseColor * (0.78 + cylinder * 0.28) * (1.0 - groove * 0.22);
+    float specular = exp(-pow((across + 0.24) / 0.3, 2.0));
+    color += vec3(0.98, 0.97, 0.93) * specular * mix(0.22, 0.16, wound);
+    return clamp(color, 0.0, 1.0);
+  }
+`;
 const effect = Skia.RuntimeEffect.Make(`
   uniform float thickness;
   uniform vec3 baseColor;
@@ -27,21 +41,18 @@ const effect = Skia.RuntimeEffect.Make(`
   uniform float top;
   uniform float bottom;
   uniform float amplitude;
+  ${metal}
   half4 main(vec2 xy) {
     float along = clamp((xy.y - top) / max(1.0, bottom - top), 0.0, 1.0);
     float visibleAlong = clamp((xy.y - max(0.0, top)) / max(1.0, bottom - max(0.0, top)), 0.0, 1.0);
     float center = mix(topX, stringX, along) + amplitude * sin(visibleAlong * 3.14159265);
     float across = clamp((xy.x - center) / max(0.5, thickness * 0.5), -1.0, 1.0);
-    float cylinder = sqrt(max(0.0, 1.0 - across * across));
-    float coil = 0.5 + 0.5 * sin((xy.y / max(1.2, thickness * 0.65) + across * 0.12) * 6.2831853);
-    float groove = pow(coil, 10.0) * wound;
-    vec3 color = baseColor * (0.78 + cylinder * 0.28) * (1.0 - groove * 0.22);
-    float specular = exp(-pow((across + 0.24) / 0.3, 2.0));
-    color += vec3(0.98, 0.97, 0.93) * specular * mix(0.22, 0.16, wound);
-    return half4(clamp(color, 0.0, 1.0), 1.0);
+    return half4(stringColor(across, xy.y, thickness, baseColor, wound), 1.0);
   }
 `);
 const vibrationRange = [0, 1];
+const playPathWidth = 20;
+const vibrationThreshold = 0.003;
 
 const getStringPath = (
   x: number,
@@ -64,49 +75,41 @@ const getStringPath = (
   }
   return path;
 };
-const StringWithVibration: FC<StringWithVibrationProps> = ({
-  x,
-  topX = x,
-  top,
-  bottom,
-  thickness,
-  baseColor,
+function useStringMotion({
   active,
   volume,
   plucks,
   bends,
   pluckLevels,
-  index
-}) => {
+  index,
+  thickness
+}: Omit<
+  StringWithVibrationProps,
+  "x" | "topX" | "top" | "bottom" | "baseColor"
+>) {
   const reducedMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const pluckAmplitude = useSharedValue(0);
-  const lastPluck = useSharedValue(0);
-  const oscillating = useSharedValue(false);
   const oscillationWidth = bends
     ? Math.min(14, 10 + thickness)
     : Math.min(9, 4 + thickness);
-  const pathWidth = bends ? Math.max(20, oscillationWidth) : oscillationWidth;
-  const paths = useMemo(
-    () => [
-      getStringPath(x, top, bottom, -pathWidth, topX),
-      getStringPath(x, top, bottom, pathWidth, topX)
-    ],
-    [x, topX, top, bottom, pathWidth]
-  );
+  const pathWidth = bends ? playPathWidth : oscillationWidth;
   useAnimatedReaction(
     () => plucks.value[index] ?? 0,
-    (next) => {
-      if (next === lastPluck.value) return;
-      lastPluck.value = next;
-      if (!next) {
+    (next, previous) => {
+      if (next === (previous ?? 0)) return;
+      const level = pluckLevels?.value[index] ?? 1;
+      if (!next || level <= vibrationThreshold) {
         pluckAmplitude.value = 0;
         return;
       }
-      pluckAmplitude.value = pluckLevels?.value[index] ?? 1;
+      // The original decay is level * 2^(-10t). Keep its timing until the
+      // oscillator stops, then settle at the center without drawing a tail.
+      const end = Math.min(1, Math.log2(level / vibrationThreshold) / 10);
+      pluckAmplitude.value = level;
       pluckAmplitude.value = withTiming(0, {
-        duration: reducedMotion ? 450 : 3000,
-        easing: Easing.out(Easing.exp),
+        duration: (reducedMotion ? 450 : 3000) * end,
+        easing: (t) => 1 - Math.pow(2, -10 * end * t),
         // Functional touch feedback must not disappear when Android disables
         // decorative animations. Reduced motion gets one small settling bend.
         reduceMotion: ReduceMotion.Never
@@ -114,10 +117,11 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
     }
   );
   useAnimatedReaction(
-    () => (active && volume.value > 0.003) || pluckAmplitude.value > 0.003,
-    (sounding) => {
-      if (sounding === oscillating.value) return;
-      oscillating.value = sounding;
+    () =>
+      (active && volume.value > vibrationThreshold) ||
+      pluckAmplitude.value > vibrationThreshold,
+    (sounding, previous) => {
+      if (sounding === (previous ?? false)) return;
       if (sounding) {
         if (reducedMotion) {
           progress.value = 1;
@@ -165,6 +169,39 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
         pathWidth
     );
   });
+  return { vibration, pathWidth };
+}
+
+const StringWithVibration: FC<StringWithVibrationProps> = ({
+  x,
+  topX = x,
+  top,
+  bottom,
+  thickness,
+  baseColor,
+  active,
+  volume,
+  plucks,
+  bends,
+  pluckLevels,
+  index
+}) => {
+  const { vibration, pathWidth } = useStringMotion({
+    active,
+    volume,
+    plucks,
+    bends,
+    pluckLevels,
+    index,
+    thickness
+  });
+  const paths = useMemo(
+    () => [
+      getStringPath(x, top, bottom, -pathWidth, topX),
+      getStringPath(x, top, bottom, pathWidth, topX)
+    ],
+    [x, topX, top, bottom, pathWidth]
+  );
   // The metal highlight follows the same displaced centerline as the vibrating path.
   const uniforms = useDerivedValue(() => ({
     thickness,
@@ -193,3 +230,115 @@ const StringWithVibration: FC<StringWithVibrationProps> = ({
 };
 
 export default memo(StringWithVibration);
+
+// Parallel strings in Play can share one fragment pass while every possible
+// bend stays in its own lane. The tuner and overlapping lanes use paths.
+// The instrument owns immutable string definitions. Compile their fixed
+// materials once instead of passing 24 floats across JSI on every frame.
+const effects = new WeakMap<IString[], SkRuntimeEffect | null>();
+export function parallelStringEffect(notes: IString[]) {
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return null;
+  const cached = effects.get(notes);
+  if (cached !== undefined) return cached;
+  const material = notes
+    .map((note, i) => {
+      const data = [...(note.baseColor ?? [0, 0, 0]), note.thickness || 1];
+      return `const float4 tone${i} = float4(${data.map((value) => value.toFixed(8)).join(",")});`;
+    })
+    .join("\n");
+  const shader = Skia.RuntimeEffect.Make(`
+  uniform float4 stage;
+  uniform float3 low;
+  uniform float3 high;
+  ${material}
+  ${metal}
+  half4 main(vec2 xy) {
+    float i = clamp(floor((xy.x - stage.x) / stage.y + 0.5), 0.0, 5.0);
+    float a = i < 0.5 ? low.x : i < 1.5 ? low.y : i < 2.5 ? low.z
+            : i < 3.5 ? high.x : i < 4.5 ? high.y : high.z;
+    float x = xy.x - (stage.x + stage.y * i);
+    if (abs(x) > abs(a) + 3.0) return half4(0.0);
+    float4 tone = i < 0.5 ? tone0 : i < 1.5 ? tone1 : i < 2.5 ? tone2
+                : i < 3.5 ? tone3 : i < 4.5 ? tone4 : tone5;
+    float angle = xy.y * 3.14159265 / stage.z;
+    float displacement = a * sin(angle);
+    float dx = x - displacement;
+    float radius = tone.w * 0.5;
+    float k = 3.14159265 / stage.z;
+    float halfWidth = radius * sqrt(1.0 + k * k * (a * a - displacement * displacement));
+    float coverage = clamp(0.5 + stage.w * (halfWidth - abs(dx)), 0.0, 1.0);
+    if (coverage <= 0.0) return half4(0.0);
+    float across = clamp(dx / max(0.5, radius), -1.0, 1.0);
+    vec3 color = stringColor(across, xy.y, tone.w, tone.rgb, i < 3.5 ? 1.0 : 0.0);
+    return half4(color * coverage, coverage);
+  }
+`);
+  effects.set(notes, shader);
+  return shader;
+}
+
+type ParallelProps = Pick<
+  StringWithVibrationProps,
+  "plucks" | "bends" | "pluckLevels" | "volume"
+> & {
+  shader: SkRuntimeEffect;
+  notes: IString[];
+  left: number;
+  spacing: number;
+  bottom: number;
+};
+
+function useLane(props: ParallelProps, index: number) {
+  const { plucks, bends, pluckLevels, volume, notes } = props;
+  return useStringMotion({
+    active: false,
+    plucks,
+    bends,
+    pluckLevels,
+    volume,
+    index,
+    thickness: notes[index].thickness || 1
+  }).vibration;
+}
+
+export function ParallelStrings(props: ParallelProps) {
+  const { left, spacing, bottom } = props;
+  const px = PixelRatio.get();
+  const a = useLane(props, 0),
+    b = useLane(props, 1),
+    c = useLane(props, 2);
+  const d = useLane(props, 3),
+    e = useLane(props, 4),
+    f = useLane(props, 5);
+  const uniforms = useDerivedValue(() => ({
+    stage: [left, spacing, bottom, px],
+    low: [
+      (a.value - 0.5) * (2 * playPathWidth),
+      (b.value - 0.5) * (2 * playPathWidth),
+      (c.value - 0.5) * (2 * playPathWidth)
+    ],
+    high: [
+      (d.value - 0.5) * (2 * playPathWidth),
+      (e.value - 0.5) * (2 * playPathWidth),
+      (f.value - 0.5) * (2 * playPathWidth)
+    ]
+  }));
+  const tips = useMemo(() => {
+    const path = Skia.Path.Make();
+    for (let i = 0; i < 6; i++) path.addCircle(left + spacing * i, bottom, 1.5);
+    return path;
+  }, [left, spacing, bottom]);
+  return (
+    <>
+      <Rect
+        x={left - playPathWidth}
+        y={0}
+        width={spacing * 5 + 2 * playPathWidth}
+        height={bottom}
+      >
+        <Shader source={props.shader} uniforms={uniforms} />
+      </Rect>
+      <Path path={tips} color="#514033" />
+    </>
+  );
+}

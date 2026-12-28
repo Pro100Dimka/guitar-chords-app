@@ -798,16 +798,19 @@ test.each(["guitar", "chromatic"] as const)(
         direction: "=" as const, rms: 0.1, diff: 0
       };
       const silence = { ...sample, note: "Silence", octave: 0, pitch: 0, refFreq: 0, rms: 0 };
+      const gauge = screen.root.findAll(node => node.props.rms !== undefined)[0].props.rms;
       for (let pass = 0; pass < 2; pass++) {
         await act(async () => {
           jest.advanceTimersByTime(1000);
-          receive(silence);
+          receive({ ...silence, rms: pass ? 0.003 : 0.0001 });
         });
+        expect(gauge.value).toBe(0);
         expect(reading()).toBe("TunerListening");
         await act(async () => {
           jest.advanceTimersByTime(67);
           receive(sample);
         });
+        expect(gauge.value).toBe(sample.rms);
         expect(reading()).toContain("110.0");
         await act(async () => {
           jest.advanceTimersByTime(67);

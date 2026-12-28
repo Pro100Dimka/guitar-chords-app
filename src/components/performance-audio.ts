@@ -5,12 +5,30 @@ import {
   unpackAudioBase64
 } from "./audio-asset-codec";
 import { backgroundTurn, cooperativeWork, inputTurn } from "./cooperative-work";
+import { expiredBrush } from "./guitar-sustain";
 import {
   prioritizeGuitarTouch,
   waitForGuitarTouch
 } from "./guitar-preparation";
 
 const decodedBrushes = new Map<string, { source: string; decoded: string }>();
+function reuseBrush(key: string, source: string) {
+  const cached = decodedBrushes.get(key);
+  if (cached?.source !== source) return;
+  // Keep recently played strokes ahead of older entries without growing
+  // the cache. Recording exports should not affect playback priority.
+  decodedBrushes.delete(key);
+  decodedBrushes.set(key, cached);
+  return cached.decoded;
+}
+
+function rememberBrush(key: string, source: string, decoded: string) {
+  decodedBrushes.delete(key);
+  decodedBrushes.set(key, { source, decoded });
+  if (decodedBrushes.size > 8)
+    decodedBrushes.delete(decodedBrushes.keys().next().value!);
+}
+
 const preparingStrokes = new Map<
   string,
   {
@@ -150,7 +168,29 @@ export const performanceAudio = {
     return pendingGuitarWrites ? undefined : guitarCacheRevision;
   },
   preparedBrush: (key: string) => decodedBrushes.get(key)?.decoded,
-  releaseDecodedBrushes: () => decodedBrushes.clear(),
+  async sustainBrush(
+    key: string,
+    source: string,
+    ageMs: number,
+    ringing: () => boolean
+  ) {
+    if (!ringing()) return;
+    if (!isPackedAudio(source)) return source;
+    const cached = reuseBrush(key, source);
+    if (cached !== undefined) return cached;
+    if (expiredBrush(source, ageMs)) return;
+    // A new stroke may replace this voice without changing the chord.
+    const wave = await unpackStroke(source, ringing, () => true);
+    if (!wave || !ringing()) return;
+    rememberBrush(key, source, wave);
+    return wave;
+  },
+  releaseDecodedBrushes: (keepChord?: string) => {
+    if (!keepChord) return decodedBrushes.clear();
+    const prefix = `live-brush:${keepChord}:`;
+    for (const key of decodedBrushes.keys())
+      if (!key.startsWith(prefix)) decodedBrushes.delete(key);
+  },
   // Resolve only at mix time so a recording never pins evicted samples.
   unpackedBrush: (wave: string) => {
     for (const brush of decodedBrushes.values())
@@ -192,8 +232,8 @@ export const performanceAudio = {
     // key has a background decode pending.
     if (!wave) return native.prepareFingering(key, wave);
     if (!isPackedAudio(wave)) return storeFingering(key, wave);
-    const cached = decodedBrushes.get(key);
-    if (cached?.source === wave) return storeFingering(key, cached.decoded);
+    const cached = reuseBrush(key, wave);
+    if (cached !== undefined) return storeFingering(key, cached);
     const release =
       immediate && signal ? prioritizeGuitarTouch(signal) : undefined;
     const pending = preparingStrokes.get(key);
@@ -228,11 +268,7 @@ export const performanceAudio = {
         promote?.signal
       );
       if (!decoded || !active()) return false;
-      if (key.startsWith("live-brush:")) {
-        decodedBrushes.set(key, { source: wave, decoded });
-        if (decodedBrushes.size > 8)
-          decodedBrushes.delete(decodedBrushes.keys().next().value!);
-      }
+      if (key.startsWith("live-brush:")) rememberBrush(key, wave, decoded);
       return storeFingering(key, decoded);
     };
     const promise = prepare().finally(() => {

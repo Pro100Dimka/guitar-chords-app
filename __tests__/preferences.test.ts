@@ -349,6 +349,26 @@ test.each(["null", "[]", "123"])(
   }
 );
 
+test("saved rhythms keep the first 128 valid section names and independent defaults", () => {
+  const rhythmSections = Object.fromEntries([
+    ["", {}],
+    ["x".repeat(101), {}],
+    ["__proto__", { strumMeter: "3", strumDivision: "3" }],
+    ...Array.from({ length: 128 }, (_, i) => [`verse${i}`, null])
+  ]);
+  const song = normalizeSongPreferences({ rhythmSections });
+  const sections = song.rhythmSections;
+  expect(Object.keys(sections)).toHaveLength(128);
+  expect(Object.getPrototypeOf(sections)).toBe(Object.prototype);
+  expect(sections["__proto__"]).toMatchObject({
+    strumMeter: 4,
+    strumDivision: 3
+  });
+  expect(sections.verse126).toMatchObject({ strumMeter: 4, strumDivision: 2 });
+  expect(sections.verse127).toBeUndefined();
+  expect(sections.verse0).not.toBe(sections.verse1);
+});
+
 test("malformed rhythm division in a saved song cannot block the library", async () => {
   const invalid = { toString: null, valueOf: null };
   const raw = {
@@ -1083,6 +1103,45 @@ test("local saves compare only edited songs and a replaced library still reconci
   expect(rows()).toEqual(expect.arrayContaining(["song:1:%", "song:3:0", "song:4:%"]));
 });
 
+test.each(["song", "settings", "replacement"])(
+  "a pending %s save tracks later local edits and detects library replacement",
+  async (kind) => {
+    const { updateSong, removeSong, update } = usePreferences.getState();
+    for (const id of [11, 12, 13]) updateSong(id, { tempo: 90 });
+    await flushPreferences();
+    const commits: (() => void)[] = [];
+    const writes: string[][] = [];
+    jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+      const keys: string[] = [];
+      writes.push(keys);
+      body({ executeSql: (_sql, args) => keys.push(String(args?.[0])) });
+      commits.push(() => success?.());
+    });
+    if (kind === "settings") update({ tunerSound: !usePreferences.getState().tunerSound });
+    else updateSong(11, { position: 10 });
+    const pending = flushPreferences();
+    const first = usePreferences.getState().songs;
+    if (kind === "replacement") usePreferences.setState({ songs: { 11: first[11] } });
+    updateSong(11, { position: 20 });
+    removeSong(12);
+    updateSong(14, { tempo: 110 });
+    const latest = usePreferences.getState().songs;
+    const keys = jest.spyOn(Object, "keys");
+    let scans;
+    try {
+      commits[0]();
+      commits[1]();
+      await pending;
+      scans = keys.mock.calls.filter(([obj]) => obj === first || obj === latest).length;
+    } finally {
+      keys.mockRestore();
+    }
+    expect(writes[1]).toEqual(expect.arrayContaining(["song:11:0", "song:12:%", "song:14:0"]));
+    if (kind === "replacement") expect(writes[1]).toContain("song:13:%");
+    else expect(scans).toBe(0);
+  }
+);
+
 test("preference flushes serialize pending transactions and save the latest revision", () => {
   const commits: (() => void)[] = [];
   jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
@@ -1149,6 +1208,37 @@ test("repeated position saves replace only the known row for a short song", asyn
   expect(writes.map(([, args]) => args[0])).toEqual(["song:711:0"]);
   expect(JSON.parse(writes[0][1][1]).position).toBe(2);
 });
+
+test.each([false, true])(
+  "preview recovery uses only surviving imports after merging IDs (legacy: %s)",
+  async (legacy) => {
+    const imported = { tablature: { ...tablature, sourceText: "e|--0--|" } };
+    const document = JSON.stringify({
+      songs: { 12: imported, 13: imported }
+    });
+    const rows = ["0010", "0011", "010", "11", "12", "14", "9007199254740992"].map(
+      (id) => ({
+        key: `song:${id}:0`,
+        value: JSON.stringify(id === "11" || id === "12" ? {} : imported)
+      })
+    );
+    const requests: number[][] = [];
+    jest.mocked(getAllItems).mockImplementation(async (query) => {
+      if (query.parameters?.[0] === "experience" && legacy)
+        return [{ length: document.length, value: document }];
+      if (query.parameters?.[1] === "song;") return rows;
+      if (query.tableName === "songs") requests.push(query.ids ?? []);
+      return [];
+    });
+    jest.mocked(db.transaction).mockImplementation((body, _error, success) => {
+      body({ executeSql: jest.fn() });
+      success?.();
+    });
+    await loadPreferences();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].sort()).toEqual(legacy ? [10, 13, 14] : [10, 14]);
+  }
+);
 
 test("position saves reuse loaded notes and keep separate score chunks when switching songs", async () => {
   const rows = [631, 632].map((id, index) => ({

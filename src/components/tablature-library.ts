@@ -2,7 +2,7 @@ import { tablatureHasEvents } from "./tablature-tracks";
 import { fitsSongRow, songFieldLimits } from "../@interfaces";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
-import { songSearchFilter } from "./database/crud/query";
+import { afterSongFilter, songSearchFilter } from "./database/crud/query";
 import {
   prepareTablatureForWrite,
   SongPreferences,
@@ -51,13 +51,20 @@ function tablatureIds() {
 export async function listTablatureSongs(
   search = "",
   onlyTabs = true,
-  offset = 0,
+  start: number | Pick<TablatureSong, "title" | "id"> = 0,
   includeNext = false
 ): Promise<TablatureSong[]> {
-  if (!Number.isSafeInteger(offset) || offset < 0)
-    throw new Error("Invalid pagination");
   const filters: string[] = [];
   const args: (string | number)[] = [];
+  const offset = typeof start === "number" ? start : 0;
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new Error("Invalid pagination");
+  if (typeof start !== "number") {
+    if (!start || !validId(start.id) || typeof start.title !== "string")
+      throw new Error("Invalid pagination");
+    filters.push(afterSongFilter);
+    args.push(start.title, start.id);
+  }
   const term = search.trim().toLowerCase();
   if (term) {
     filters.push(songSearchFilter);

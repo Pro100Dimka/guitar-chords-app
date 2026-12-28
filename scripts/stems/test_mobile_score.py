@@ -163,6 +163,18 @@ class IOSAdapterTest(unittest.TestCase):
 
 
 class PitchSchedulingTest(unittest.TestCase):
+    def test_pcm16_rounding_and_saturation_across_blocks(self):
+        from mobile_score import _pcm16
+        audio = np.random.default_rng(7).uniform(-1.5, 1.5, 131079).astype('f')
+        audio[65532:65540] = np.array([-32769, -32768, -1.5, -.5, .5, 1.5, 32766.5, 32768])/32768
+        expected = np.clip(np.rint(audio*32768), -32768, 32767).astype('<i2')
+        audio.flags.writeable = False
+        for view in (slice(None), slice(None, None, -1), slice(0, 1), slice(0, 0)):
+            pcm = _pcm16(audio[view])
+            self.assertEqual(pcm.dtype, np.dtype('<i2'))
+            self.assertTrue(pcm.flags.c_contiguous)
+            np.testing.assert_array_equal(pcm, expected[view])
+
     def test_parallel_tracks_preserve_order_and_inputs(self):
         from threading import Event
         from mobile_score import _pitch_frames

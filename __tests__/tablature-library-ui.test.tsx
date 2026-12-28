@@ -230,15 +230,19 @@ test("a failed search cannot page through the preceding results", async () => {
   jest
     .mocked(listTablatureSongs)
     .mockResolvedValueOnce(songs)
+    .mockResolvedValueOnce(songs.slice(30))
     .mockRejectedValueOnce(new Error("read failed"))
     .mockResolvedValueOnce(songs.slice(0, 1));
   await render({ mode: "open" });
   expect(action("TabLibraryNext").props.disabled).toBe(false);
+  await act(async () => action("TabLibraryNext").props.onPress());
+  expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, songs[29], true);
   await act(async () =>
     screen!.root.findByType(TextInput).props.onChangeText("Song 0")
   );
   await loadList();
   expect(action("TabLibraryNext")).toBeUndefined();
+  expect(action("TabLibraryPrevious")).toBeUndefined();
   await act(async () => action("Retry").props.onPress());
   expect(listTablatureSongs).toHaveBeenLastCalledWith("Song 0", true, 0, true);
   expect(item("Song 0")).toBeDefined();
@@ -258,7 +262,7 @@ test("lists immediately on open and clearing, and debounces typed searches", asy
   expect(item("Saved riff")).toBeDefined();
 });
 
-test.each([29, 30, 31, 60])(
+test.each([29, 30, 31, 60, 61, 90])(
   "pagination offers only nonempty pages for %i songs",
   async (count) => {
     const songs = Array.from({ length: count }, (_, i) => ({
@@ -268,8 +272,10 @@ test.each([29, 30, 31, 60])(
     jest
       .mocked(listTablatureSongs)
       .mockImplementation(
-        async (_search, _onlyTabs, offset = 0, includeNext = false) =>
-          songs.slice(offset, offset + (includeNext ? 31 : 30))
+        async (_search, _onlyTabs, start = 0, includeNext = false) => {
+          const offset = typeof start === "number" ? start : start.id;
+          return songs.slice(offset, offset + (includeNext ? 31 : 30));
+        }
       );
     await render({ mode: "open" });
     expect(item("Riff 1")).toBeDefined();
@@ -279,9 +285,20 @@ test.each([29, 30, 31, 60])(
       return;
     }
     await act(async () => action("TabLibraryNext").props.onPress());
+    expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, songs[29], true);
     expect(item("Riff 31")).toBeDefined();
+    if (count > 60) {
+      await act(async () => action("TabLibraryNext").props.onPress());
+      expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, songs[59], true);
+      expect(item("Riff 61")).toBeDefined();
+    }
     expect(item(`Riff ${count}`)).toBeDefined();
     expect(action("TabLibraryNext").props.disabled).toBe(true);
+    if (count > 60) {
+      await act(async () => action("TabLibraryPrevious").props.onPress());
+      expect(listTablatureSongs).toHaveBeenLastCalledWith("", true, songs[29], true);
+      expect(item("Riff 31")).toBeDefined();
+    }
     await act(async () => action("TabLibraryPrevious").props.onPress());
     expect(item("Riff 30")).toBeDefined();
   }

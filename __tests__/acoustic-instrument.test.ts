@@ -42,7 +42,12 @@ test.each([false, true])(
     };
     const task = prepareAcousticInstrument(spec, new AbortController().signal);
     await jest.runAllTimersAsync();
-    const chunks = (await task)!;
+    const { chunks, bankStart } = (await task)!;
+    expect(bankStart).toBeGreaterThan(0);
+    expect(bankStart).toBeLessThan(chunks.length);
+    for (const chunk of chunks.slice(bankStart)) {
+      expect(/['\\\r\n\u2028\u2029]/.test(chunk)).toBe(false);
+    }
     expect(chunks.length).toBeGreaterThan(10);
     expect(chunks.every((chunk) => chunk.length <= 64 * 1024)).toBe(true);
     const expected = JSON.stringify({
@@ -52,6 +57,12 @@ test.each([false, true])(
       bank: acoustic.acousticBank(frequencies.flat(), frequencies, preview)
     });
     const received = JSON.parse(chunks.join(""));
+    for (const sample of received.bank.samples) {
+      for (const layer of [sample.soft, sample.medium]) {
+        expect(typeof layer).toBe("string");
+        expect(/[^A-Za-z0-9+/=]/.test(layer)).toBe(false);
+      }
+    }
     for (const recording of received.bank.recordings) {
       if (!preview) {
         expect(recording.down).toHaveLength(strokeVariants);
@@ -82,7 +93,7 @@ test("repeated voicings use the first matching notes even under different names"
     new AbortController().signal
   );
   await jest.runAllTimersAsync();
-  const received = JSON.parse((await task)!.join(""));
+  const received = JSON.parse((await task)!.chunks.join(""));
   expect(received.frequencies).toEqual([first, second, 0, 1, 0]);
 });
 
@@ -94,7 +105,7 @@ test("native previews send only the downstroke layer without changing the bank",
     new AbortController().signal
   );
   await jest.runAllTimersAsync();
-  const received = JSON.parse((await task)!.join("")).bank;
+  const received = JSON.parse((await task)!.chunks.join("")).bank;
   const full = acoustic.acousticBank(notes, [notes], true);
   expect(received.samples).toHaveLength(full.samples.length);
   full.samples.forEach((sample, index) => {
@@ -114,7 +125,7 @@ test("recorded previews skip unused string layers even on a mixed page", async (
       previewKeys: frequencies.map((_, i) => String(i)), preview: true
     }, new AbortController().signal);
     await jest.runAllTimersAsync();
-    const bank = JSON.parse((await task)!.join("")).bank;
+    const bank = JSON.parse((await task)!.chunks.join("")).bank;
     expect(bank.samples.map((s: {string: number}) => s.string))
       .toEqual(frequencies.length === 1 ? [] : [0]);
     expect(digest(JSON.stringify(bank.recordings))).toBe(
@@ -139,9 +150,11 @@ test.each([
     previewKeys: [], preview: false, usage: songSampleUsage(frequencies, () => hits.repeat(4))
   }, new AbortController().signal);
   await jest.runAllTimersAsync();
-  const received = JSON.parse((await task)!.join("")).bank;
+  const received = JSON.parse((await task)!.chunks.join("")).bank;
   const full = acoustic.acousticBank([...notes, ...other], [notes, other]);
-  const expected = strings ? full.samples : acoustic.acousticBank(other).samples;
+  const expected = !strings ? acoustic.acousticBank(other).samples :
+    full.samples.filter(s => hits === "BA123456" || s.string === 5 || s.string === 0)
+      .map(s => hits === "1UX" && s.string === 0 ? s : {...s, medium: undefined});
   expect(digest(JSON.stringify(received.samples))).toBe(digest(JSON.stringify(expected)));
   expect(received.recordings).toHaveLength(down || up ? 1 : 0);
   for (const direction of ["down", "up"] as const) {
@@ -149,6 +162,27 @@ test.each([
     expect(digest(JSON.stringify(received.recordings[0]?.[direction] ?? [])))
       .toBe(digest(JSON.stringify(used ? full.recordings[0][direction] : [])));
   }
+});
+
+test("timed bass and picking merge layers across voicings, including alternate and muted strings", async () => {
+  const frequencies = [notesFor("C"), notesFor("D"), notesFor("Am")];
+  const usage = songSampleUsage(frequencies, () => "-", [
+    { chordIndex: 0, pattern: "B-A-", hit: "B" },
+    { chordIndex: 0, pattern: "B-A-", hit: "A" },
+    { chordIndex: 1, pattern: "A-6-", hit: "A" },
+    { chordIndex: 1, pattern: "A-6-", hit: "6" },
+    { chordIndex: 2, pattern: "B-1-", hit: "B" },
+    { chordIndex: 2, pattern: "B-1-", hit: "1" }
+  ]);
+  const task = prepareAcousticInstrument({
+    chords: ["C", "D", "Am"], frequencies, previewKeys: [], preview: false, usage
+  }, new AbortController().signal);
+  await jest.runAllTimersAsync();
+  const bank = JSON.parse((await task)!.chunks.join("")).bank;
+  expect(bank.samples.map((s: any) => [s.string, !!s.soft, !!s.medium])).toEqual([
+    [1, true, true], [2, true, true], [5, true, false]
+  ]);
+  expect(bank.recordings).toEqual([]);
 });
 
 test("a one-pass song loads just the rotations needed by each voicing", async () => {
@@ -164,7 +198,7 @@ test("a one-pass song loads just the rotations needed by each voicing", async ()
     ])
   }, new AbortController().signal);
   await jest.runAllTimersAsync();
-  const bank = JSON.parse((await task)!.join("")).bank;
+  const bank = JSON.parse((await task)!.chunks.join("")).bank;
   expect(bank.recordings.map((r: any) => [r.down.length, r.up.length]))
     .toEqual([[2, 0], [0, 1]]);
   const originals = acoustic.acousticBank([...c, ...am], [c, am]).recordings;
@@ -195,6 +229,34 @@ test("closing bank preparation cancels the next voicing", async () => {
   expect(bank).toHaveBeenCalledTimes(1);
 });
 
+test("only bundled audio can bypass escaping across chunk boundaries", async () => {
+  const text = "🎸".repeat(70000) + "');window.changed=true;//\n\\\"";
+  const signal = new AbortController().signal;
+  const task = prepareAcousticInstrument({
+    chords: [text], previewKeys: [text], frequencies: [notesFor("C")], preview: false
+  }, signal);
+  await jest.runAllTimersAsync();
+  const prepared = (await task)!;
+  expect(prepared.bankStart).toBeGreaterThan(4);
+  expect(prepared.bankStart).toBeLessThan(prepared.chunks.length);
+  const expected = prepared.chunks.join("");
+  const received: string[] = [];
+  const runtime = {
+    changed: false,
+    beginInstrument() {},
+    appendInstrument: (_token: number, chunk: string) => received.push(chunk),
+    finishInstrument() {}
+  };
+  const context = require("node:vm").createContext({ window: runtime });
+  const transfer = transferAcousticInstrument(prepared, 1,
+    script => require("node:vm").runInContext(script, context), signal);
+  await jest.runAllTimersAsync();
+  await transfer;
+  expect(runtime.changed).toBe(false);
+  expect(digest(received.join(""))).toBe(digest(expected));
+  expect(JSON.parse(received.join("")).previewKeys).toEqual([text]);
+});
+
 test("chunk transfers preserve order and finish atomically", async () => {
   const input = ["first", 'second "quoted"', "third\nline", "fourth\\", "fifth"];
   const pending = [...input];
@@ -218,7 +280,7 @@ test("chunk transfers preserve order and finish atomically", async () => {
   const inject = (script: string) =>
     require("node:vm").runInNewContext(script, { window: runtime });
   const task = transferAcousticInstrument(
-    pending,
+    { chunks: pending, bankStart: pending.length },
     17,
     inject,
     new AbortController().signal
@@ -234,7 +296,7 @@ test("input can cancel between batches even when the full bank is ready", async 
   const controller = new AbortController();
   const received: string[] = [];
   const task = transferAcousticInstrument(
-    Array(20).fill("payload"),
+    { chunks: Array(20).fill("payload"), bankStart: 20 },
     1,
     (script) => {
       received.push(script);
@@ -257,7 +319,7 @@ test("canceling transfer drops remaining chunks and commit", async () => {
   const controller = new AbortController();
   const scripts: string[] = [];
   const task = transferAcousticInstrument(
-    Array(20).fill("payload"),
+    { chunks: Array(20).fill("payload"), bankStart: 20 },
     1,
     (script) => {
       scripts.push(script);

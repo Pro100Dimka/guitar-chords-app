@@ -17,6 +17,7 @@ import {
   BackHandler,
   type LayoutRectangle,
   NativeModules,
+  PixelRatio,
   Platform,
   Pressable,
   ScrollView,
@@ -26,7 +27,7 @@ import {
 } from "react-native";
 import { TextInput } from "../../components/fields/themed-text-input";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
-import { Canvas } from "@shopify/react-native-skia";
+import { Canvas, Group } from "@shopify/react-native-skia";
 import {
   Gesture,
   GestureDetector,
@@ -73,6 +74,7 @@ import {
   preparedGuitarWave,
   prepareLiveBrush,
   releaseGuitarPreviews,
+  trimGuitarPreviews,
   warmGuitar
 } from "../../components/guitar-audio";
 import {
@@ -87,11 +89,6 @@ import {
   saveGuitarTake
 } from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
-import {
-  isPackedAudio,
-  unpackAudioBase64
-} from "../../components/audio-asset-codec";
-import { finishParserAsync } from "../../components/cooperative-work";
 import { sustainWave } from "../../components/guitar-sustain";
 import {
   preloadClick,
@@ -160,6 +157,25 @@ function chordAt(clock: ChordClock, time: number) {
     Math.max(0, (time - origin) / beatMs),
     beats
   );
+}
+
+const playClockNow = () => {
+  "worklet";
+  return (
+    globalThis as typeof globalThis & { performance: { now(): number } }
+  ).performance.now();
+};
+
+function showChord(
+  highlight: SharedValue<{ index: number; part: number }>,
+  next: { index: number; part: number },
+  expiresAt?: number
+) {
+  "worklet";
+  if (expiresAt !== undefined && playClockNow() >= expiresAt) return;
+  const current = highlight.value;
+  if (next.index !== current.index || next.part !== current.part)
+    highlight.value = next;
 }
 
 type ChordCardProps = Omit<
@@ -453,13 +469,6 @@ const chordPartMinWidth = 54;
 const transportPanelHeight = 116;
 const fingeringMaxHeight = 102;
 
-const playClockNow = () => {
-  "worklet";
-  return (
-    globalThis as typeof globalThis & { performance: { now(): number } }
-  ).performance.now();
-};
-
 // The parent hides the entire stage on blur. Apply the latest controls
 // together on focus instead of reconciling offscreen gestures and labels.
 const PlayDock = React.memo(
@@ -553,8 +562,13 @@ export default function PlayGuitar() {
   );
   const active = focused && foreground;
   useEffect(() => {
-    if (active) return;
     const listener = AppState.addEventListener("memoryWarning", () => {
+      prepared.current.clear();
+      if (active) {
+        performanceAudio.releaseDecodedBrushes?.(activeRecording.current.chord);
+        trimGuitarPreviews(wantedStrings.current);
+        return;
+      }
       releaseGuitarPreviews();
       performanceAudio.releaseDecodedBrushes?.();
       releaseMetronomePreviews(AppState.currentState === "background");
@@ -956,9 +970,7 @@ export default function PlayGuitar() {
       const clock = timedFrets.value;
       if (!clock) return;
       const next = chordAt(clock, now);
-      const current = highlight.value;
-      if (next.index !== current.index || next.part !== current.part)
-        highlight.value = next;
+      showChord(highlight, next);
       // Anchor to the transport so a missed frame never shifts the next beat.
       const elapsed = Math.max(0, now - clock.origin) / clock.beatMs;
       const bar = Math.floor(elapsed / clock.beats);
@@ -1030,6 +1042,7 @@ export default function PlayGuitar() {
   const currentPitches = useRef(pitches);
   const previousPitches = useRef(pitches);
   const prepared = useRef(new Map<string, number | undefined>());
+  const wantedStrings = useRef(new Set<string>());
   const warmingChord = useSharedValue(false);
   const pendingPlucks = useRef(
     new Map<
@@ -1192,8 +1205,9 @@ export default function PlayGuitar() {
     !practiceOpen;
   const tabWindowOpen =
     tabToolsOpen || !!tabSession.dialog || practiceOpen || waitingForTab;
-  // Reuse a single row of controls across tab switches. Release long rails,
-  // dialogs and all graphics when leaving the app or opening the editor.
+  const showGuitar = active && !tabWindowOpen;
+  // Keep only a short row of controls behind the editor or another tab.
+  // Release artwork, strings and fret overlays whenever the guitar is hidden.
   const keepControls =
     foreground &&
     layout.width > 0 &&
@@ -1308,6 +1322,7 @@ export default function PlayGuitar() {
       const next = state === "active";
       const leaving = foregroundAudio.current && !next;
       foregroundAudio.current = next;
+      if (leaving) prepared.current.clear();
       if (leaving && focused) {
         stopMetronomeSounds(metronomeVoice);
         stopBacking();
@@ -1319,7 +1334,6 @@ export default function PlayGuitar() {
   useEffect(() => {
     if (!active) {
       setZoomAdjusting(false);
-      prepared.current.clear();
       setPlaying(false);
       setMetronome(false);
       linkedMetronome.current = false;
@@ -1344,9 +1358,12 @@ export default function PlayGuitar() {
       : null;
   const legacyDrumAccent =
     !performanceAudio.drumGrooveLoopSupported && clickSettings.accent;
+  // Opening the editor cancels speculative warming only. Keep an explicitly
+  // requested loop and its downbeat until another transport takes over.
+  const needsDrums = wantsClick || (active && !tabOwnsAudio && !tabWindowOpen);
   const drumRequest = useMemo(
     () =>
-      active && !tabOwnsAudio && !tabWindowOpen && drumGroove
+      needsDrums && drumGroove
         ? {
             groove: drumGroove,
             accent: legacyDrumAccent,
@@ -1355,16 +1372,7 @@ export default function PlayGuitar() {
             measureBeatMs
           }
         : null,
-    [
-      active,
-      tabOwnsAudio,
-      tabWindowOpen,
-      drumGroove,
-      legacyDrumAccent,
-      playMeter,
-      beats,
-      measureBeatMs
-    ]
+    [needsDrums, drumGroove, legacyDrumAccent, playMeter, beats, measureBeatMs]
   );
   const drumWork = useRef<{
     controller: AbortController;
@@ -1386,14 +1394,19 @@ export default function PlayGuitar() {
     !tabOwnsAudio &&
     (!waitingForDrums || clock.current.playing);
   useLayoutEffect(() => {
-    if (!runChords) highlight.value = { index: selected, part: selectedPart };
+    if (!runChords)
+      scheduleOnUI(showChord, highlight, {
+        index: selected,
+        part: selectedPart
+      });
   }, [runChords, selected, selectedPart, highlight]);
   const changingChords =
     runChords && (progression.length > 1 || progression[0].length > 1);
   useEffect(() => {
-    highlightClock.setActive(changingChords);
+    // Only the visible chord strip needs frame-accurate highlighting.
+    highlightClock.setActive(changingChords && !tabWindowOpen);
     return () => highlightClock.setActive(false);
-  }, [highlightClock, changingChords]);
+  }, [highlightClock, changingChords, tabWindowOpen]);
   useEffect(() => {
     if (active && !runClick && !tabOwnsAudio && !tabWindowOpen)
       return preloadClick(clickSettings, beats, measureBeatMs);
@@ -1534,7 +1547,7 @@ export default function PlayGuitar() {
     const { origin, beatMs, firstChord } = clock.current;
     // Keep the entire progression on the gesture thread. Even if JS misses
     // multiple boundaries, each crossing uses the shape at its own timestamp.
-    if (changingChords) {
+    if (changingChords && !tabWindowOpen) {
       const open = [0, 0, 0, 0, 0, 0];
       timedFrets.value = {
         measures: progression.map((parts) =>
@@ -1551,21 +1564,26 @@ export default function PlayGuitar() {
     const advance = () => {
       const elapsed = Math.max(0, (playClockNow() - origin) / beatMs);
       const position = measurePosition(progression, firstChord, elapsed, beats);
-      // Keep the strip moving even when frame callbacks are suspended.
-      highlight.value = position;
+      const parts = progression[position.index].length;
+      const next =
+        (Math.floor(elapsed / beats) + (position.part + 1) / parts) * beats;
+      const boundary = origin + next * beatMs;
+      // The UI clock may already have painted this boundary. Compare on
+      // that thread so the fallback never blocks JS or repaints every label.
+      scheduleOnUI(showChord, highlight, position, boundary);
       // The chord display and ringing strings share this selection. A deferred
       // transition can stay pending while the player keeps strumming.
       setSelected(position.index);
       setSelectedPart(position.part);
-      const parts = progression[position.index].length;
-      if (progression.length === 1 && parts === 1) return;
-      const next =
-        (Math.floor(elapsed / beats) + (position.part + 1) / parts) * beats;
+      if (tabWindowOpen || (progression.length === 1 && parts === 1)) return;
       timer = setTimeout(
         advance,
-        Math.max(1, Math.ceil(origin + next * beatMs - playClockNow()))
+        Math.max(1, Math.ceil(boundary - playClockNow()))
       );
     };
+    // The audio clock keeps running. Catch up once on close or interruption
+    // instead of rerendering the editor at every hidden chord boundary.
+    if (tabWindowOpen) return advance;
     advance();
     return () => {
       clearTimeout(timer);
@@ -1581,6 +1599,7 @@ export default function PlayGuitar() {
     shapeForChord,
     highlight,
     changingChords,
+    tabWindowOpen,
     nextHighlight,
     timedFrets
   ]);
@@ -1626,15 +1645,13 @@ export default function PlayGuitar() {
             key = `live-brush:${recordedStrokeChord}:${direction}`;
             const source = readLiveStrokes(recordedStrokeChord)?.[direction];
             // A natively prepared FLAC needs PCM only for this sustain cut.
-            wave =
-              source && isPackedAudio(source)
-                ? (performanceAudio.preparedBrush?.(key) ??
-                  (await finishParserAsync(
-                    unpackAudioBase64(source),
-                    signal,
-                    false
-                  )))
-                : source;
+            if (source)
+              wave = await performanceAudio.sustainBrush(
+                key,
+                source,
+                Math.round(playClockNow() - started),
+                valid
+              );
           } else {
             key = liveBrushKey(shape, direction);
             wave =
@@ -1693,20 +1710,41 @@ export default function PlayGuitar() {
   useEffect(() => {
     if (!active || tabPlayback || tabWindowOpen) {
       warmingChord.value = false;
-      prepared.current.clear();
+      // A tab switch stops playback but keeps native samples. Retain only
+      // the current shapes' keys. Clearing wantedStrings forces a revision
+      // check on return, including for strings common to both shapes.
+      if (
+        !active &&
+        foregroundAudio.current &&
+        !tabPlayback &&
+        !tabWindowOpen
+      ) {
+        for (const key of prepared.current.keys())
+          if (!wantedStrings.current.has(key)) prepared.current.delete(key);
+      } else prepared.current.clear();
+      wantedStrings.current.clear();
       return;
     }
     const controller = new AbortController();
     const notes = currentPitches.current;
-    // Only the current and upcoming shape are guaranteed to stay resident.
+    // Keep PCM only for the two active shapes under memory pressure. A
+    // confirmed native key can outlive its JS audio until the next write.
     const wanted = new Set<string>();
     for (const shape of [notes, upcomingPitches]) {
       shape?.forEach((midi, index) => {
         if (midi !== null) wanted.add(`440:${midi}:string${index}`);
       });
     }
-    for (const key of prepared.current.keys())
-      if (!wanted.has(key)) prepared.current.delete(key);
+    const currentRevision = performanceAudio.preparedFingeringSupported
+      ? performanceAudio.guitarCacheRevision
+      : undefined;
+    for (const [key, revision] of prepared.current)
+      if (
+        (!wanted.has(key) || !wantedStrings.current.has(key)) &&
+        (revision === undefined || revision !== currentRevision)
+      )
+        prepared.current.delete(key);
+    wantedStrings.current = wanted;
     warmingChord.value = true;
     notes.forEach((midi, index) => {
       if (previousPitches.current[index] !== midi) {
@@ -1753,6 +1791,35 @@ export default function PlayGuitar() {
             }
           }
         }
+        // Later uploads invalidate earlier residency checks. Confirm only
+        // stale voices of the current chord before the first attack.
+        const revision = performanceAudio.guitarCacheRevision;
+        if (
+          controller.signal.aborted ||
+          !performanceAudio.preparedFingeringSupported ||
+          revision === undefined
+        )
+          return;
+        notes.forEach((midi, index) => {
+          if (midi === null) return;
+          const key = `440:${midi}:string${index}`;
+          if (
+            !prepared.current.has(key) ||
+            prepared.current.get(key) === revision
+          )
+            return;
+          void performanceAudio
+            .prepareFingering(key, "")
+            .then((ready) => {
+              if (
+                ready &&
+                !controller.signal.aborted &&
+                performanceAudio.guitarCacheRevision === revision
+              )
+                prepared.current.set(key, revision);
+            })
+            .catch(() => {});
+        });
       } finally {
         if (!controller.signal.aborted) warmingChord.value = false;
       }
@@ -1777,6 +1844,15 @@ export default function PlayGuitar() {
       return;
     const controller = new AbortController();
     const prepare = setTimeout(() => {
+      const resident = async (key: string) => {
+        const revision = performanceAudio.guitarCacheRevision;
+        if (revision !== undefined && prepared.current.get(key) === revision)
+          return true;
+        const ready = await performanceAudio.prepareFingering(key, "");
+        if (ready && revision !== undefined && !controller.signal.aborted)
+          prepared.current.set(key, revision);
+        return ready;
+      };
       const voicings = [
         { chord: recordedStrokeChord, pitches },
         ...(nextStroke && nextStroke.pitches.join(",") !== pitchKey
@@ -1812,9 +1888,7 @@ export default function PlayGuitar() {
         for (const { pending, pitches } of sources) {
           for (const stroke of pending) {
             if (controller.signal.aborted) return;
-            const ready = await performanceAudio
-              .prepareFingering(stroke.key, "")
-              .catch(() => false);
+            const ready = await resident(stroke.key).catch(() => false);
             if (!ready && !controller.signal.aborted)
               await performanceAudio
                 .prepareFingering(stroke.key, stroke.wave, controller.signal)
@@ -1826,7 +1900,7 @@ export default function PlayGuitar() {
             if (controller.signal.aborted) return;
             const key = liveBrushKey(pitches, direction);
             try {
-              if (await performanceAudio.prepareFingering(key, "")) continue;
+              if (await resident(key)) continue;
               const wave = await prepareLiveBrush(
                 pitches,
                 direction,
@@ -3026,16 +3100,30 @@ export default function PlayGuitar() {
   const { status: tabStatus, stopRecording: stopTabRecording } = tablature;
   const { draftReady, dirty } = tabSession;
   const sideTop = controlsLayout.tabsTop + insets.top;
-  const stringsLayer = useMemo(
-    () => (
+  const stringsLayer = useMemo(() => {
+    // Keep the gesture coordinates full-size. Only allocate drawable pixels
+    // around the strings, including 16 points of bend and the bridge tips.
+    const left = PixelRatio.roundToNearestPixel(
+      Math.max(0, Math.floor(frame.stringLeft - 20))
+    );
+    const right = Math.ceil(frame.stringLeft + frame.stringWidth + 20);
+    return (
       <GestureDetector gesture={gesture}>
-        <Canvas style={StyleSheet.absoluteFill} accessible={false}>
-          {stringScene}
-        </Canvas>
+        <View style={StyleSheet.absoluteFill} collapsable={false}>
+          <Canvas
+            style={{
+              left,
+              width: right - left,
+              height: Math.ceil(frame.stringBottom + 3)
+            }}
+            accessible={false}
+          >
+            <Group transform={[{ translateX: -left }]}>{stringScene}</Group>
+          </Canvas>
+        </View>
       </GestureDetector>
-    ),
-    [gesture, stringScene]
-  );
+    );
+  }, [frame, gesture, stringScene]);
   const sideControls = useMemo(
     () => (
       <>
@@ -3439,8 +3527,8 @@ export default function PlayGuitar() {
         </View>
       )}
       <GuitarSurface
-        hidden={tabWindowOpen || (!active && !keepControls)}
-        suspended={!active}
+        hidden={!showGuitar && !keepControls}
+        suspended={!showGuitar}
         testID="play-guitar-stage"
         artwork={frame.artwork}
         topInset={insets.top}
@@ -3452,8 +3540,8 @@ export default function PlayGuitar() {
           )
         }
       >
-        {active && layout.width > 0 && stringsLayer}
-        {active && layout.width > 0 && (
+        {showGuitar && layout.width > 0 && stringsLayer}
+        {showGuitar && layout.width > 0 && (
           <FretOverlay
             cues={cues}
             frets={tabPlayback || !chord ? undefined : frets}
@@ -3477,7 +3565,7 @@ export default function PlayGuitar() {
           </View>
         )}
         <PlayDock
-          suspended={!active}
+          suspended={!showGuitar}
           style={[styles.playDock, { top: dockTop }]}
           onLayout={({ nativeEvent }) =>
             setDockHeight(nativeEvent.layout.height)

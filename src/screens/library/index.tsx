@@ -29,6 +29,7 @@ import palette from "../../theme/palette";
 import { ISong } from "@/@interfaces";
 import { getAllItems } from "@/components/database/crud";
 import { usePreferences } from "@/components/preferences";
+import { recentSongIds } from "../../components/recent-song-ids";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { Sheet, Action } from "../song/tools";
 import { NavigationProp, RootStackParamList } from "@/router";
@@ -126,23 +127,15 @@ const Library: React.FC = () => {
   );
   const selectedIds = useMemo(() => {
     if (!saved) return [];
-    const recent = collection === "RecentSongs";
-    const entries: { id: number; opened: number }[] = [];
+    if (collection === "RecentSongs") return recentSongIds(saved);
     const ids: number[] = [];
     let aliases = false;
     for (const key of Object.keys(saved)) {
-      const song = saved[key];
-      const opened = recent ? song.opened : 0;
-      if (recent ? !(opened > 0) : !song.favorite) continue;
+      if (!saved[key].favorite) continue;
       const id = Number(key);
       if (!Number.isSafeInteger(id) || id <= 0) continue;
       if (String(id) !== key) aliases = true;
-      if (recent) entries.push({ id, opened });
-      else ids.push(id);
-    }
-    if (recent) {
-      entries.sort((a, b) => b.opened - a.opened);
-      for (const entry of entries) ids.push(entry.id);
+      ids.push(id);
     }
     // Only legacy keys such as "01" can duplicate a numeric ID.
     return aliases ? [...new Set(ids)] : ids;

@@ -10,6 +10,7 @@ import numpy as np
 
 # Per import, scoped to the calling thread. Other mobile callers stay serial.
 mobile_workers = ContextVar("mobile_workers", default=1)
+MIN_CLEAN_SAMPLES = 4*44100
 
 
 def windowed_fft(frames, window):
@@ -93,14 +94,24 @@ def echo(x, fixed=None):
     return lag, gain
 
 
-def _probes(audio):
+def _probes(audio, subtract=None):
     """Compact half-second observations, independent of the reference stem."""
     window = np.hanning(4096).astype('f')
     if len(audio) < len(window):
         return ()
-    frames = np.lib.stride_tricks.sliding_window_view(audio, len(window), axis=0)[::22050]
-    return [np.fft.rfft(frames[i:i+32]*window, axis=-1)[:, :, 8:650].copy()
-            for i in range(0, len(frames), 32)]
+    def windows(x):
+        return np.lib.stride_tricks.sliding_window_view(x, len(window), axis=0)[::22050]
+
+    frames = windows(audio)
+    other = windows(subtract) if subtract is not None else None
+    probes = []
+    for i in range(0, len(frames), 32):
+        block = frames[i:i+32]
+        if other is not None:
+            # Only the sampled windows need a residual, not the whole song.
+            block = block-other[i:i+32]
+        probes.append(np.fft.rfft(block*window, axis=-1)[:, :, 8:650].copy())
+    return probes
 
 
 def leakage(x, ref, local=None):
@@ -388,14 +399,9 @@ def recover(x, ref, mix, expected):
 def clean(x, references, mix=None, report=None):
     if report is None:
         report = {}
-    previous = guitar = None
-    for label, ref in references:
-        if len(ref) != len(x) or len(x) < 176400:
-            continue
+
+    def remove_leakage(x, label, ref, guitar):
         local = []
-        if previous is not x:
-            guitar = _probes(x)
-            previous = x
         probes = _probes(ref)
         gain, stability = _probe_leakage(guitar, probes, local)
         row = report[label] = dict(gain=gain, stability=stability, removed=False)
@@ -404,30 +410,45 @@ def clean(x, references, mix=None, report=None):
         # Do not add the entire other stem (it can contain keys or vocals).
         if mix is not None and label == "Прочие звуки":
             lost, confidence = _probe_leakage(probes, guitar)
-            observed, consistency = _probe_leakage(_probes(mix-x), guitar)
+            observed, consistency = _probe_leakage(_probes(mix, x), guitar)
             row.update(guitar_copy=lost, original_excess=observed, restored=False)
             if (.04 <= lost <= .35 and min(confidence, consistency) >= .75
                     and abs(observed-lost) < .2*lost):
                 correction = recover(x, ref, mix, lost)
                 candidate = x+correction
-                if (abs(_probe_leakage(_probes(mix-candidate), guitar)[0]) < .25*lost
+                if (abs(_probe_leakage(_probes(mix, candidate), guitar)[0]) < .25*lost
                         and safe(x, candidate, correction)):
                     x = candidate
                     row["restored"] = True
-                continue
+                return x
         if not (.025 <= gain <= .35 and stability >= .7):
             if label != "Прочие звуки":
                 candidate = local_copy(x, ref, local)
                 row["local_removed"] = candidate is not x
                 x = candidate if candidate is not x else spectral_copy(
                     x, ref, row, bass=label == "Бас", vocal=label == "Вокал")
-            continue
+            return x
         y = x - np.float32(gain)*ref
         if abs(_probe_leakage(_probes(y), probes)[0]) < gain*.25 and safe(x, y, np.float32(gain)*ref):
             print("Leakage", label, round(gain, 3))
             row["removed"] = True
             x = y
-    if len(x) < 176400:
+        return x
+
+    guitar = None
+    for label, ref in references:
+        if len(ref) == len(x) and len(x) >= MIN_CLEAN_SAMPLES:
+            if guitar is None:
+                guitar = _probes(x)
+            cleaned = remove_leakage(x, label, ref, guitar)
+            if cleaned is not x:
+                guitar = None
+                x = cleaned
+            del cleaned
+        # Release this stem before advancing the lazy WAV reader.
+        del ref
+    del guitar
+    if len(x) < MIN_CLEAN_SAMPLES:
         return x
     lag, gain = echo(x)
     report["delay"] = dict(samples=lag, gain=gain, removed=False)

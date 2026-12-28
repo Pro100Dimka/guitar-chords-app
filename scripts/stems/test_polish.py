@@ -1,7 +1,7 @@
 """Stereo cleanup checks. No note recognition or score input."""
 import numpy as np
-from polish import polish, rattle_loss
-from cleanup import clean, spectral_copy, flux, overlap_frames, inverse_fft, windowed_fft
+from polish import HOP, _guard, polish, rattle_loss
+from cleanup import _probes, clean, spectral_copy, flux, overlap_frames, inverse_fft, windowed_fft
 from reflections import ringing
 
 rate = 44100
@@ -31,6 +31,34 @@ def check_overlap():
 
 
 check_overlap()
+
+
+def check_cleanup_blocks():
+    random = np.random.default_rng(108)
+    source = random.uniform(-.4, .4, (33*22050+4096, 2)).astype('f')
+    result = source + random.uniform(-.1, .1, source.shape).astype('f')
+    result[128*HOP-1, 1] = -1
+    result[128*HOP, 0] = 1
+    expected = _probes(result-source)
+    actual = _probes(result, source)
+    for a, b in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(a, b)
+    for n in (128*HOP-1, 128*HOP, 128*HOP+1, 259*HOP+7):
+        bursts = np.arange((n+HOP-1)//HOP) % 3 == 0
+        gains, changes = _guard(result[:n], source[:n], bursts)
+        def energy(x):
+            return np.array([np.sum(x[i:min(i+HOP, n)]**2) for i in range(0, n, HOP)])
+
+        limit = .0225*energy(source)
+        limit[bursts] *= 9
+        np.testing.assert_array_equal(changes, energy(result[:n]-source[:n]))
+        expected = np.minimum(1, np.sqrt((limit+1e-14)/(changes+1e-14)))
+        if n >= 128*HOP:
+            expected[127:129] = 0
+        np.testing.assert_array_equal(gains, expected)
+
+
+check_cleanup_blocks()
 # Evaluation downmixes separated WAVs to one channel. Mono must have
 # exactly the same clock as stereo, including across internal blocks.
 probe = np.zeros((260*1024+13, 1), dtype="f")

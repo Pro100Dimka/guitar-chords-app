@@ -3,6 +3,7 @@ import { deflateSync } from "fflate";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { FileSystem } from "react-native-file-access";
 import { GuitarTake, saveGuitarTake } from "../src/components/guitar-take";
+import { pcmWave } from "../src/components/pcm-wave";
 
 jest.mock("react-native-file-access", () => ({
   Dirs: { DocumentDir: "/docs" },
@@ -214,6 +215,44 @@ test("short FLAC takes limit even the first stroke to the audible frames", async
     spy.mockRestore();
   }
 });
+
+test.each([11025, 22050, 44100, 48000])(
+  "native clips retain the longest use, interpolation and release at %i Hz",
+  async sourceRate => {
+    const makeWave = (frames: number, rate: number) => {
+      const bytes = pcmWave(frames, rate);
+      for (let i = 44; i < bytes.length; i++) bytes[i] = (i * 37) % 256;
+      return fromByteArray(bytes);
+    };
+    const original = [makeWave(92, 22050), makeWave(sourceRate, sourceRate)];
+    const record = (waves: string[]) => {
+      const take = new GuitarTake(0);
+      take.pluck(0, waves[0], 0);
+      take.pluck(1, waves[1], 22);
+      take.pluck(1, waves[1], 53);
+      take.release(1, 247);
+      take.pluck(1, waves[1], 290);
+      return take;
+    };
+    const full = await record(original).render(391);
+    const mix = jest.fn(async (plan: Record<string, unknown>) => {
+      const waves = plan.waves as string[];
+      expect(waves).toHaveLength(2);
+      expect(waves[0]).toBe(original[0]);
+      expect(waves[1].length).toBeLessThan(original[1].length / 4);
+      const bytes = toByteArray(waves[1]);
+      const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+      expect(header.getUint32(4, true)).toBe(bytes.length - 8);
+      expect(header.getUint32(40, true)).toBe(bytes.length - 44);
+      expect(header.getUint32(24, true)).toBe(sourceRate);
+      expect(bytes.slice(44)).toEqual(toByteArray(original[1]).slice(44, bytes.length));
+      return record(waves).render(391);
+    });
+    const result = await record(original).render(391, undefined, mix);
+    expect(mix).toHaveBeenCalledTimes(1);
+    expect(result === full).toBe(true);
+  }
+);
 
 test("native export shares strokes, preserves release frames and falls back on invalid output", async () => {
   const {down,up}=require("../assets/guitar-live-strokes/Am.json");

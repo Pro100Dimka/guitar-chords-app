@@ -18,7 +18,7 @@ const spectrumAt = (samples: number[], rate: number, band: number) => {
   );
 };
 
-test.each([8000, 11025, 44100, 48000])(
+test.each([8000, 11025, 12000, 44100, 48000])(
   "cached spectrum agrees with a direct Fourier calculation at %s Hz",
   (rate) => {
     for (const length of [64, 256, 512]) {
@@ -34,6 +34,7 @@ test.each([8000, 11025, 44100, 48000])(
         spectrumAt(samples, rate, band)
       );
       const actual = signalLevels(samples, rate, true);
+      expect(actual).toHaveLength(expected.length);
       actual.forEach((level, band) =>
         expect(level).toBeCloseTo(expected[band], 8)
       );

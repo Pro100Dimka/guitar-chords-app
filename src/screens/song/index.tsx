@@ -89,6 +89,7 @@ import { indexStaffRows, type StaffRow } from "../play/tablature-rows";
 import type { PositionSource } from "../play/use-tablature";
 import SongTabStrip from "./tab-strip";
 import { createStore, useStore, type StoreApi } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { useListJump } from "../../components/use-list-jump";
 import {
   compactStackedChords,
@@ -104,7 +105,11 @@ const SongDetail: React.FC = () => {
   const { t } = useTranslation();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const { width: screenWidth, fontScale } = useWindowDimensions();
+  const {
+    width: screenWidth,
+    height: screenHeight,
+    fontScale
+  } = useWindowDimensions();
   const readingStyle = [
     styles.scroll,
     { paddingLeft: insets.left + 20, paddingRight: insets.right + 20 }
@@ -143,14 +148,22 @@ const SongDetail: React.FC = () => {
     [playing, scrollCursor]
   );
   const [highlight] = useState(() => createStore<Highlight>(() => null));
-  const playhead = useAnimatedValue(0);
-  const playheadProgress = useRef(0);
+  // Only the visible cursor needs progress. Animate its coordinates directly.
+  const [playhead] = useState(() => createStore<number>(() => 0));
   const blockPositions = useRef(new Map<number, number>());
   const [tools, setTools] = useState<false | "reading" | "rhythm">(false);
   const [tuner, setTuner] = useState(false);
   const [chord, setChord] = useState("");
+  // Live scroll offsets belong to metrics. Saving them must not rerender
+  // the list or change the playback inputs at the end of every gesture.
+  const [initialPosition] = useState(
+    () => usePreferences.getState().songs[songId]?.position ?? 0
+  );
   const preferences = usePreferences(
-    (state) => state.songs[songId] ?? defaultSongPreferences
+    useShallow((state) => ({
+      ...(state.songs[songId] ?? defaultSongPreferences),
+      position: initialPosition
+    }))
   );
   const updateSong = usePreferences((state) => state.updateSong);
   const [verifiedTabPreview, setVerifiedTabPreview] = useState<{
@@ -689,10 +702,7 @@ const SongDetail: React.FC = () => {
       const progress =
         lineProgress ??
         Math.max(0, Math.min(1, (position - first) / (end - first)));
-      if (progress !== playheadProgress.current) {
-        playheadProgress.current = progress;
-        playhead.setValue(progress);
-      }
+      playhead.setState(progress, true);
       const current = highlight.getState();
       if (current?.line !== line || current.chord !== chord)
         highlight.setState({ line, chord }, true);
@@ -780,6 +790,13 @@ const SongDetail: React.FC = () => {
     [savedTabPreview, selectPlaybackLine]
   );
   const introLabel = t("LocalChordsIntro");
+  // Keep the scroll container stable across rotation and font changes.
+  const initialRows = useRef(
+    Math.max(
+      4,
+      Math.ceil(screenHeight / (preferences.fontSize * fontScale * 1.65))
+    )
+  ).current;
   const content = useMemo(() => {
     const blocks: SongRow[][] = [];
     const blockForLine = new Map<number, number>();
@@ -833,7 +850,7 @@ const SongDetail: React.FC = () => {
         heading: intro ? title.replace(/\s+\d+$/, "") : heading
       });
     });
-    const virtualized = rows.length > 200 || display.text.length > 20000;
+    const large = rows.length > 200 || display.text.length > 20000;
     for (let index = 0; index < rows.length; ) {
       const row = rows[index];
       blockForLine.set(row.index, blocks.length);
@@ -849,7 +866,7 @@ const SongDetail: React.FC = () => {
         rows[end].index === rows[end - 1].index + 1 &&
         (row.pair >= 0
           ? rows[end].pair === row.pair
-          : rows[end].pair < 0 && (!virtualized || end - index < 8))
+          : rows[end].pair < 0 && (!large || end - index < 8))
       )
         end++;
       if (
@@ -865,8 +882,13 @@ const SongDetail: React.FC = () => {
       blocks.push(rows.slice(index, end));
       index = end;
     }
-    return { blocks, virtualized, blockForLine };
-  }, [display, introLabel]);
+    return {
+      blocks,
+      virtualized: large || blocks.length > initialRows * 3,
+      initialBatch: large || display.chordRows.size ? 4 : initialRows,
+      blockForLine
+    };
+  }, [display, introLabel, initialRows]);
   const columns = Math.floor(
     (screenWidth - insets.left - insets.right - 40) /
       (preferences.fontSize * fontScale * 0.62)
@@ -884,24 +906,40 @@ const SongDetail: React.FC = () => {
       : "SongPlayFromLine"
   );
   const fingeringLabel = t("Fingering");
-  const renderBlock = (block: SongRow[]) => (
-    <SongReadingBlock
-      key={block[0].index}
-      block={block}
-      columns={columns}
-      fontSize={preferences.fontSize}
-      selectHint={selectHint}
-      fingeringLabel={fingeringLabel}
-      ranges={playbackRanges}
-      playbackLines={playbackLines}
-      highlight={highlight}
-      playhead={playhead}
-      playheadProgress={playheadProgress}
-      onSelect={selectPlaybackLine}
-      onChord={showChord}
-      onLayout={measureBlock}
-    />
-  );
+  const renderBlock = (block: SongRow[]) => {
+    const row = block[0];
+    // Only playback targets need measured offsets and highlight subscriptions.
+    if (
+      !row.onlyChords &&
+      row.heading === undefined &&
+      !row.line.includes("[") &&
+      !playbackRanges.has(row.index)
+    )
+      return (
+        <PlainLyric
+          key={row.index}
+          line={row.line}
+          fontSize={preferences.fontSize}
+        />
+      );
+    return (
+      <SongReadingBlock
+        key={block[0].index}
+        block={block}
+        columns={columns}
+        fontSize={preferences.fontSize}
+        selectHint={selectHint}
+        fingeringLabel={fingeringLabel}
+        ranges={playbackRanges}
+        playbackLines={playbackLines}
+        highlight={highlight}
+        playhead={playhead}
+        onSelect={selectPlaybackLine}
+        onChord={showChord}
+        onLayout={content.virtualized ? undefined : measureBlock}
+      />
+    );
+  };
   const scorePlayback = savedTabRows ? tabPlayback : undefined;
   const waitingToFollow = accompaniment && followDeadline !== 0;
   useEffect(() => {
@@ -1002,22 +1040,23 @@ const SongDetail: React.FC = () => {
     onScroll: updateScrollPosition,
     onScrollBeginDrag: () => {
       autoscrollInterruptedByDrag.current = true;
-      pauseFollowingUntil(Infinity);
+      if (accompaniment) pauseFollowingUntil(Infinity);
       cancelRowJump();
       metrics.current.restored = true;
       setPlaying(false);
     },
     onScrollEndDrag: (event) => {
-      pauseFollowingUntil(Date.now() + 750);
+      if (accompaniment) pauseFollowingUntil(Date.now() + 750);
       updateScrollPosition(event);
       savePosition();
     },
     onMomentumScrollBegin: () => {
-      if (Date.now() < followBlockedUntil.current)
+      if (accompaniment && Date.now() < followBlockedUntil.current)
         pauseFollowingUntil(Infinity);
     },
     onMomentumScrollEnd: (event) => {
-      if (followBlockedUntil.current !== 0) pauseFollowingUntil(Date.now());
+      if (accompaniment && followBlockedUntil.current !== 0)
+        pauseFollowingUntil(Date.now());
       updateScrollPosition(event);
       savePosition();
     }
@@ -1209,7 +1248,7 @@ const SongDetail: React.FC = () => {
               onViewableItemsChanged={viewableItemsChanged}
               keyExtractor={(block) => String(block[0].index)}
               renderItem={({ item }) => renderBlock(item)}
-              initialNumToRender={4}
+              initialNumToRender={content.initialBatch}
               maxToRenderPerBatch={4}
               windowSize={3}
               contentContainerStyle={[readingStyle, styles.virtualScroll]}
@@ -1359,6 +1398,23 @@ function indexRanges(values: number[]) {
   return ranges;
 }
 
+const PlainLyric = React.memo(function PlainLyric({
+  line,
+  fontSize
+}: {
+  line: string;
+  fontSize: number;
+}) {
+  return (
+    <Text
+      testID="song-lyric-row"
+      style={[styles.content, { fontSize, lineHeight: fontSize * 1.65 }]}
+    >
+      {line || " "}
+    </Text>
+  );
+});
+
 const SongReadingBlock = React.memo(function SongReadingBlock({
   block,
   columns,
@@ -1369,7 +1425,6 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
   playbackLines,
   highlight,
   playhead,
-  playheadProgress,
   onSelect,
   onChord,
   onLayout
@@ -1382,11 +1437,10 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
   ranges: ReturnType<typeof indexRanges>;
   playbackLines: number[];
   highlight: StoreApi<Highlight>;
-  playhead: Animated.Value;
-  playheadProgress: React.RefObject<number>;
+  playhead: StoreApi<number>;
   onSelect: (index: number) => void;
   onChord: (chord: string) => void;
-  onLayout: (index: number, y: number) => void;
+  onLayout?: (index: number, y: number) => void;
 }) {
   const chunks = useMemo(
     () =>
@@ -1482,9 +1536,10 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
             onPress: () => onSelect(start)
           }
         : {}),
-      onLayout: paired
-        ? undefined
-        : ({ nativeEvent }) => onLayout(index, nativeEvent.layout.y),
+      onLayout:
+        paired || !onLayout
+          ? undefined
+          : ({ nativeEvent }) => onLayout(index, nativeEvent.layout.y),
       style: [
         styles.content,
         {
@@ -1512,7 +1567,6 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
         key={index}
         {...props}
         progress={playhead}
-        progressValue={playheadProgress}
         progressRange={progressRange}
         background={!paired}
       >
@@ -1546,7 +1600,10 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
       key={row.index}
       testID="song-line-pair"
       style={styles.pairedLines}
-      onLayout={({ nativeEvent }) => onLayout(row.index, nativeEvent.layout.y)}
+      onLayout={
+        onLayout &&
+        (({ nativeEvent }) => onLayout(row.index, nativeEvent.layout.y))
+      }
     >
       {chunks.map((lines, chunk) => {
         const sequence = compactChords[chunk];
@@ -1612,14 +1669,12 @@ const SongReadingBlock = React.memo(function SongReadingBlock({
 
 function PlaybackLyricLine({
   progress,
-  progressValue,
   background = true,
   progressRange,
   onLayout,
   ...props
 }: TextProps & {
-  progress: Animated.Value;
-  progressValue: React.RefObject<number>;
+  progress: StoreApi<number>;
   progressRange?: { start: number; end: number };
   background?: boolean;
 }) {
@@ -1632,7 +1687,7 @@ function PlaybackLyricLine({
   const placed = useRef({ x: 0, y: 0 });
   const [height, setHeight] = useState(24);
   const place = useCallback(
-    ({ value }: { value: number }) => {
+    (value: number) => {
       const localProgress = progressRange
         ? (value - progressRange.start) /
           (progressRange.end - progressRange.start)
@@ -1660,10 +1715,9 @@ function PlaybackLyricLine({
     [x, y, progressRange]
   );
   useEffect(() => {
-    const id = progress.addListener(place);
-    place({ value: progressValue.current });
-    return () => progress.removeListener(id);
-  }, [progress, progressValue, place]);
+    place(progress.getState());
+    return progress.subscribe(place);
+  }, [progress, place]);
   return (
     <View
       onLayout={onLayout}
@@ -1678,7 +1732,7 @@ function PlaybackLyricLine({
             0
           );
           setHeight(nativeEvent.lines[0]?.height ?? 24);
-          place({ value: progressValue.current });
+          place(progress.getState());
         }}
       />
       <Animated.View

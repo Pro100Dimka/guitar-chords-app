@@ -1,5 +1,6 @@
 import { isCatalogPage } from "./song-autofill/catalog-page";
 import { chordPattern } from "./chord-theory";
+import { trackRecentEdit } from "./recent-song-ids";
 import { backgroundTurn, cooperativeWork } from "./cooperative-work";
 import {
   defaultMetronome,
@@ -113,17 +114,27 @@ let savedRevision = 0;
 let recoveryKey: string | undefined;
 let savedSongs: Record<string, SongPreferences> = {};
 // Only local edits descended from the committed snapshot have a known delta.
-// Imported libraries and overlapping saves fall back to a full comparison.
+// Imported libraries fall back to a full comparison.
 let editedIds = new WeakMap<Preferences["songs"], Set<string>>();
-function markSongsSaved(songs: Preferences["songs"]) {
+function markSongsSaved(
+  songs: Preferences["songs"],
+  latest?: Preferences["songs"]
+) {
+  // Local edits share a set until commit. If both snapshots belong to that
+  // chain, it also covers changes made while SQLite was writing. The next
+  // comparison skips IDs whose song was already committed.
+  const ids = latest && latest !== songs ? editedIds.get(latest) : undefined;
+  const sameChain = songs === savedSongs || editedIds.get(songs) === ids;
   savedSongs = songs;
   editedIds = new WeakMap();
+  if (latest && ids && sameChain) editedIds.set(latest, ids);
 }
 function trackSongEdit(
   previous: Preferences["songs"],
   songs: Preferences["songs"],
   id: number
 ) {
+  trackRecentEdit(previous, songs, id);
   const ids =
     previous === savedSongs ? new Set<string>() : editedIds.get(previous);
   if (ids) {
@@ -299,7 +310,7 @@ export function flushPreferences(retry = false) {
       saving = undefined;
       savedRevision = savingRevision;
       recoveryKey = undefined;
-      markSongsSaved(state.songs);
+      markSongsSaved(state.songs, usePreferences.getState().songs);
       // Use chunks as a baseline only after SQLite has committed them.
       for (const [id, parts] of changedParts) {
         committedSongParts.delete(id);
@@ -516,10 +527,12 @@ function normalizeSongFields(
   song: Record<string, unknown>,
   tablature: Tablature | undefined
 ): SongPreferences {
-  const source = record(song.contentSource) ? song.contentSource : {};
+  const source = record(song.contentSource) ? song.contentSource : undefined;
   const shapes: Record<string, number> = {};
-  if (record(song.shapes))
-    Object.entries(song.shapes).forEach(([chord, index]) => {
+  const savedShapes = song.shapes;
+  if (record(savedShapes))
+    for (const chord of Object.keys(savedShapes)) {
+      const index = savedShapes[chord];
       if (
         typeof index === "number" &&
         Number.isInteger(index) &&
@@ -527,14 +540,34 @@ function normalizeSongFields(
         index < 256
       )
         shapes[chord] = index;
-    });
+    }
+  const sections = song.rhythmSections;
+  const rhythmSections: Record<string, SongRhythm> = {};
+  if (record(sections)) {
+    let count = 0;
+    for (const key of Object.keys(sections)) {
+      if (!key || key.length > 100) continue;
+      const value = normalizeRhythm(sections[key]);
+      // Preserve arbitrary section names as data, including "__proto__".
+      if (key === "__proto__")
+        Object.defineProperty(rhythmSections, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      else rhythmSections[key] = value;
+      if (++count === 128) break;
+    }
+  }
   return {
     tablature,
     chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
-    accompaniment: (["tabs", "pattern"] as const).find(
-      (mode) => mode === song.accompaniment
-    ),
+    accompaniment:
+      song.accompaniment === "tabs" || song.accompaniment === "pattern"
+        ? song.accompaniment
+        : undefined,
     tabPractice:
       song.tabPractice === undefined
         ? undefined
@@ -549,7 +582,7 @@ function normalizeSongFields(
         ? song.sourceTuning.slice(0, 100)
         : undefined,
     contentSource:
-      typeof source.name === "string" &&
+      typeof source?.name === "string" &&
       typeof source.url === "string" &&
       source.url.length < 1000 &&
       knownSongSource(source.name, source.url)
@@ -577,12 +610,7 @@ function normalizeSongFields(
     opened: number(song.opened, 0, 0, Number.MAX_SAFE_INTEGER),
     shapes,
     ...normalizeRhythm(song),
-    rhythmSections: Object.fromEntries(
-      Object.entries(record(song.rhythmSections) ? song.rhythmSections : {})
-        .filter(([key]) => key.length > 0 && key.length <= 100)
-        .slice(0, 128)
-        .map(([key, rhythm]) => [key, normalizeRhythm(rhythm)])
-    ),
+    rhythmSections,
     tempo: tablature?.unmetered
       ? tablature.tempo
       : number(song.tempo, 80, 30, 300)
@@ -592,7 +620,7 @@ function normalizeSongFields(
 export function normalizeRhythm(value: unknown): SongRhythm {
   const rhythm = record(value) ? value : {};
   let strum =
-    typeof rhythm.strum === "string"
+    typeof rhythm.strum === "string" && rhythm.strum
       ? rhythm.strum.replace(/[^DUXBA1-6-]/g, "").slice(0, MAX_RHYTHM_STEPS)
       : "";
   const updatedPreset =
@@ -611,14 +639,13 @@ export function normalizeRhythm(value: unknown): SongRhythm {
     typeof division === "number" || typeof division === "string"
       ? Number(division)
       : NaN;
+  const meter = rhythm.strumMeter;
   return {
     strum,
-    strumMeter:
-      ([2, 3, 4] as const).find((meter) => meter === rhythm.strumMeter) ?? 4,
+    strumMeter: meter === 2 || meter === 3 ? meter : 4,
     strumDivision:
       updatedPreset?.division ??
-      [2, 3, 4].find((entry) => entry === numericDivision) ??
-      2,
+      (numericDivision === 3 || numericDivision === 4 ? numericDivision : 2),
     strumPreset:
       updatedPreset?.id ??
       (typeof rhythm.strumPreset === "string"
@@ -721,6 +748,13 @@ export async function loadPreferences() {
       if (pause) await pause;
     }
   let conflictingVersions = false;
+  const migrate = record(data.songs);
+  const importedIds: number[] = [];
+  function rememberImport(key: string, song: SongPreferences) {
+    if (!song.tablature?.sourceText) return;
+    const id = Number(key);
+    if (Number.isSafeInteger(id) && id > 0) importedIds.push(id);
+  }
   let songId: string | undefined;
   const parts = new Map<number, string>();
   const finishSong = () => {
@@ -752,6 +786,7 @@ export async function loadPreferences() {
         Number(songId) > 0
       )
         aliases.add(songId);
+      else if (!migrate) rememberImport(songId, current);
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
@@ -797,7 +832,6 @@ export async function loadPreferences() {
   finishSong();
   // The library treats padded IDs as the same song. Keep the canonical
   // arrangement, but retain membership in Favorites and the last visit.
-  const migrate = record(data.songs);
   const songChanges = new Map<string, string[]>();
   for (const alias of aliases) {
     const id = String(Number(alias));
@@ -809,7 +843,10 @@ export async function loadPreferences() {
         saveError = true;
       current.favorite ||= previous.favorite;
       current.opened = Math.max(current.opened, previous.opened);
-    } else songs[id] = previous;
+    } else {
+      songs[id] = previous;
+      if (!migrate) rememberImport(id, previous);
+    }
     delete songs[alias];
     if (!migrate) songChanges.set(id, songPreferenceParts(songs[id]));
     const pause = checkpoint();
@@ -887,12 +924,18 @@ export async function loadPreferences() {
         ? data.tab
         : "play"
   };
+  // Only the merged legacy snapshot needs another traversal. Collect its
+  // imports while preparing the migration, after resolving all conflicts.
+  if (migrate) {
+    for (const id of Object.keys(songs)) {
+      rememberImport(id, songs[id]);
+      songChanges.set(id, songPreferenceParts(songs[id]));
+      const pause = checkpoint();
+      if (pause) await pause;
+    }
+  }
   // Older editor saves stripped all six ASCII rows even when no lyrics
   // remained. Recover only empty rows with a surviving imported score.
-  const importedIds = Object.keys(songs)
-    .filter((id) => songs[id].tablature?.sourceText)
-    .map(Number)
-    .filter((id) => Number.isSafeInteger(id) && id > 0);
   const previews = new Map<number, string>();
   if (importedIds.length) {
     const emptyRows = await getAllItems<{ id: number }>({
@@ -906,15 +949,6 @@ export async function loadPreferences() {
       const tab = songs[id]?.tablature;
       if (tab && tablatureHasEvents(tab))
         previews.set(id, normalizedTablatureText(tab));
-      const pause = checkpoint();
-      if (pause) await pause;
-    }
-  }
-  // Prepare the legacy snapshot in slices. The WebSQL transaction itself
-  // must remain synchronous and publish all rows together.
-  if (migrate) {
-    for (const id of Object.keys(songs)) {
-      songChanges.set(id, songPreferenceParts(songs[id]));
       const pause = checkpoint();
       if (pause) await pause;
     }

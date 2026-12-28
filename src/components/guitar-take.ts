@@ -31,6 +31,31 @@ function header(wave: string) {
   return view(toByteArray(wave.slice(0, 60)));
 }
 
+function audiblePrefix(
+  wave: string,
+  length: number,
+  rate: number,
+  native: boolean
+) {
+  const info = header(wave);
+  const ratio = info.getUint32(24, true) / rate;
+  // Include the interpolation neighbour and end on both a PCM frame and a
+  // base64 triplet. The caller already included the release fade in length.
+  const count = Math.ceil(length * ratio) + 1;
+  const bytes = 6 * Math.ceil((44 + 2 * count) / 6);
+  const end = (bytes / 3) * 4;
+  if (end >= wave.length) return wave;
+  if (!native) return wave.slice(0, end);
+  // Native readers require a complete WAV. Rewrite only the first 45 bytes,
+  // retaining the first PCM byte and copying the remaining base64 verbatim.
+  info.setUint32(4, bytes - 8, true);
+  info.setUint32(40, bytes - 44, true);
+  return (
+    encodeAudioBase64(new Uint8Array(info.buffer, info.byteOffset, 45)) +
+    wave.slice(60, end)
+  );
+}
+
 export class GuitarTake {
   private readonly attacks: Attack[] = [];
   private readonly strings = new Map<number, Attack>();
@@ -84,16 +109,6 @@ export class GuitarTake {
     const rate = first ? first.getUint32(24, true) : strokeRate(initial);
     const frames = Math.max(1, Math.ceil((duration * rate) / 1000));
     const totalBytes = 44 + frames * 2;
-    // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
-    const bytes = new Uint8Array(Math.min(98_304, totalBytes));
-    if (first) bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
-    else writePcmHeader(bytes, totalBytes - 44, rate, 1);
-    // Match the encoded blocks, including the 22 sample slots occupied by
-    // the WAV header. Empty stretches of a take need no Float32 storage.
-    const blockFrames = bytes.length / 2;
-    const blocks: (Float32Array | undefined)[] = new Array(
-      Math.ceil(totalBytes / bytes.length)
-    );
     const fadeFrames = Math.max(1, Math.round(rate * 0.016));
     const startFrame = (attack: Attack) =>
       Math.round((attack.at * rate) / 1000);
@@ -105,24 +120,47 @@ export class GuitarTake {
           : Math.round((attack.until * rate) / 1000) + fadeFrames
       );
     if (mixTake && this.attacks.every((a) => !a.wave.startsWith("z:"))) {
-      const indexes = new Map<string, number>();
+      const sources = new Map<string, { index: number; length: number }>();
       const events = this.attacks.map((attack) => {
-        if (!indexes.has(attack.wave)) indexes.set(attack.wave, indexes.size);
-        return [
-          indexes.get(attack.wave)!,
-          startFrame(attack),
-          endFrame(attack),
-          attack.gain
-        ];
+        const start = startFrame(attack);
+        const end = endFrame(attack);
+        let source = sources.get(attack.wave);
+        if (!source) {
+          source = { index: sources.size, length: end - start };
+          sources.set(attack.wave, source);
+        } else source.length = Math.max(source.length, end - start);
+        return [source.index, start, end, attack.gain];
       });
-      const waves = [...indexes.keys()];
+      const waves: string[] = [];
+      let total = 0;
+      for (const [wave, source] of sources) {
+        const clip = isPackedAudio(wave)
+          ? wave
+          : audiblePrefix(wave, source.length, rate, true);
+        total += clip.length;
+        if (total > 16_000_000) break;
+        waves.push(clip);
+        const pause = checkpoint();
+        if (pause) await pause;
+      }
       // Keep unusually large bridge transfers on the bounded streaming path.
-      if (waves.reduce((total, wave) => total + wave.length, 0) <= 16_000_000) {
+      if (waves.length === sources.size) {
         const result = await mixTake({ frames, rate, waves, events });
         if (result && result.length === 4 * Math.ceil(totalBytes / 3))
           return result;
       }
     }
+    // Allocate output blocks only for the JS fallback. Full blocks end on
+    // a PCM frame and a base64 triplet. Only the last gets padding.
+    const bytes = new Uint8Array(Math.min(98_304, totalBytes));
+    if (first) bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
+    else writePcmHeader(bytes, totalBytes - 44, rate, 1);
+    // Match the encoded blocks, including the 22 sample slots occupied by
+    // the WAV header. Empty stretches of a take need no Float32 storage.
+    const blockFrames = bytes.length / 2;
+    const blocks: (Float32Array | undefined)[] = new Array(
+      Math.ceil(totalBytes / bytes.length)
+    );
     // Decode each source up to its longest audible use, including release.
     const audio = new Map<
       string,
@@ -146,13 +184,8 @@ export class GuitarTake {
         const pause = checkpoint();
         if (pause) await pause;
         let wave = resolve(attack.wave);
-        if (!isPackedAudio(wave)) {
-          const ratio = header(wave).getUint32(24, true) / rate;
-          // Include the interpolation neighbour. Six bytes align both
-          // 16-bit samples and base64 triplets.
-          const count = Math.ceil(entry.length * ratio) + 1;
-          wave = wave.slice(0, 8 * Math.ceil((44 + 2 * count) / 6));
-        }
+        if (!isPackedAudio(wave))
+          wave = audiblePrefix(wave, entry.length, rate, false);
         const limit = wave.startsWith("fw:")
           ? Math.ceil(entry.length * (strokeRate(wave) / rate)) + 1
           : undefined;

@@ -156,6 +156,38 @@ test.each(["preset", "editor", "song", "timed"])(
     if (mode === "editor") expect(positions.map(p => p.step)).toEqual([0,1,2,3,4,5,6,7]);
     expect(writes).toBe(mode === "editor" ? 8 : 0);
     if (!song) expect(callbacks).toBeLessThanOrEqual(18);
+    if (song) {
+      const attacks: number[] = [];
+      player.attack = (when: number) => {
+        expect(when).toBeGreaterThanOrEqual(time);
+        attacks.push(when);
+      };
+      vm.runInContext("engine.stroke=(_,hit,when)=>window.attack(when)", sandbox);
+      for (const tempo of [60, 87, 193]) {
+        time = 0;
+        attacks.length = positions.length = 0;
+        const slots = Array.from({length: 8}, (_, i) => ({
+          time: i, chordIndex: i >> 2, position: i % 4, hit: "D", pattern: "D-D-D-D-"
+        }));
+        player.configurePlayer({
+          requested: true, pattern: "D-D-D-D-", tempo, division: 2, meter: 4, stroke: null,
+          timedPlayback: mode === "timed" ? {starts: [0, 4], end: 8, slots} : undefined
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        let ticks = 0;
+        while (delay > 0 && ticks < 500) {
+          time += (delay + (ticks++ % 3) * 2) / 1000;
+          tick();
+        }
+        expect(attacks).toHaveLength(8);
+        attacks.forEach((when, i) => expect(when).toBeCloseTo(.015 + i * 60 / tempo, 8));
+        expect(time).toBeGreaterThanOrEqual(.015 + 480 / tempo);
+        expect(time).toBeLessThan(.041 + 480 / tempo);
+        expect(positions.at(-1)!.index).toBeGreaterThan(1.97);
+        expect(positions.length).toBeGreaterThan(90);
+        if (tempo === 60) expect(ticks).toBeLessThan(225);
+      }
+    }
     if (mode === "preset") {
       const attacks: number[] = [];
       player.attack = (when: number) => {
@@ -306,7 +338,7 @@ test("song playback does not use the repeating strum step as lyric progress", as
 
 test("a WebView reload rebuilds the released bank, while repeated ready messages reuse the player", async () => {
   const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument)
-    .mockResolvedValueOnce(["first"]).mockResolvedValueOnce(["reload"]);
+    .mockResolvedValueOnce({ chunks: ["first"], bankStart: 1 }).mockResolvedValueOnce({ chunks: ["reload"], bankStart: 1 });
   const transfer = jest.spyOn(acousticInstrument, "transferAcousticInstrument")
     .mockResolvedValue(undefined);
   await act(async () => {
@@ -320,11 +352,11 @@ test("a WebView reload rebuilds the released bank, while repeated ready messages
   await ready();
   await ready();
   expect(prepare).toHaveBeenCalledTimes(1);
-  expect(transfer.mock.calls.map(([chunks]) => chunks)).toEqual([["first"]]);
+  expect(transfer.mock.calls.map(([prepared]) => prepared.chunks)).toEqual([["first"]]);
   await act(async () => player.props.onLoadStart());
   await ready();
   expect(prepare).toHaveBeenCalledTimes(2);
-  expect(transfer.mock.calls.map(([chunks]) => chunks)).toEqual([["first"], ["reload"]]);
+  expect(transfer.mock.calls.map(([prepared]) => prepared.chunks)).toEqual([["first"], ["reload"]]);
 });
 
 test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderProcessGone", "onContentProcessDidTerminate"])("song playback reports a %s failure and stops once", async (stage) => {
@@ -335,7 +367,7 @@ test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderP
   const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument);
   if (stage === "prepare") prepare.mockRejectedValueOnce(failure);
   if (stage === "transfer") {
-    prepare.mockResolvedValueOnce(["{}"]);
+    prepare.mockResolvedValueOnce({ chunks: ["{}"], bankStart: 1 });
     jest.spyOn(acousticInstrument, "transferAcousticInstrument").mockRejectedValueOnce(failure);
   }
   await act(async () => {
@@ -633,13 +665,13 @@ test("song playback covers all section hits and reuses the bank across timing ed
   );
   await act(async () => { screen = Renderer.create(render("D-------")); });
   expect(Object.values(prepare.mock.calls[0][0].usage!)).toEqual([
-    {down: 1, up: 0, strings: false}, {down: 1, up: 1, strings: true}
+    {down: 1, up: 0, soft: 0, medium: 0}, {down: 1, up: 1, soft: 32, medium: 0}
   ]);
   await act(async () => screen!.update(render("--D-----")));
   expect(prepare).toHaveBeenCalledTimes(1);
   await act(async () => screen!.update(render("B-A-----")));
   expect(Object.values(prepare.mock.calls[1][0].usage!)).toEqual([
-    {down: 0, up: 0, strings: true}, {down: 1, up: 1, strings: true}
+    {down: 0, up: 0, soft: 0, medium: 192}, {down: 1, up: 1, soft: 32, medium: 0}
   ]);
 });
 

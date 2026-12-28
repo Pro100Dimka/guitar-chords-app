@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AADF70000000000000000001 /* Ionicons.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 683482C3D8AD4AF0A7E311C8; };
+		AADF70000000000000000002 /* MaterialCommunityIcons.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 75C6D5920B3245BCADB23071; };
+		AADF70000000000000000003 /* Icon-licenses.txt in Resources */ = {isa = PBXBuildFile; fileRef = AADF70000000000000000004; };
 		AAC400000000000000000072 /* ControlSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAC400000000000000000071; };
 		AAC400000000000000000073 /* ControlSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAC400000000000000000071; };
         AADE10000000000000000001 /* StemEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = AADE10000000000000000002; };
@@ -81,8 +84,9 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 		5D75797D868545FDB8873037 /* AntDesign.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = AntDesign.ttf; path = "../node_modules/react-native-vector-icons/Fonts/AntDesign.ttf"; sourceTree = "<group>"; };
 		5F266ADC9EE64F71B57AB476 /* Foundation.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = Foundation.ttf; path = "../node_modules/react-native-vector-icons/Fonts/Foundation.ttf"; sourceTree = "<group>"; };
 		652DB7BF37BC47B4A14DD2C1 /* Entypo.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = Entypo.ttf; path = "../node_modules/react-native-vector-icons/Fonts/Entypo.ttf"; sourceTree = "<group>"; };
-		683482C3D8AD4AF0A7E311C8 /* Ionicons.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = Ionicons.ttf; path = "../node_modules/react-native-vector-icons/Fonts/Ionicons.ttf"; sourceTree = "<group>"; };
-		75C6D5920B3245BCADB23071 /* MaterialCommunityIcons.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = MaterialCommunityIcons.ttf; path = "../node_modules/react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf"; sourceTree = "<group>"; };
+		683482C3D8AD4AF0A7E311C8 /* Ionicons.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = Ionicons.ttf; path = "../assets/icon-fonts/Ionicons.ttf"; sourceTree = "<group>"; };
+		75C6D5920B3245BCADB23071 /* MaterialCommunityIcons.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = MaterialCommunityIcons.ttf; path = "../assets/icon-fonts/MaterialCommunityIcons.ttf"; sourceTree = "<group>"; };
+		AADF70000000000000000004 /* Icon-licenses.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Icon-licenses.txt"; path = "../assets/icon-fonts/Icon-licenses.txt"; sourceTree = "<group>"; };
 		761780EC2CA45674006654EE /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = freetune/AppDelegate.swift; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = freetune/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		83B6A763E8DE447F92BA6EE5 /* FontAwesome6_Solid.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = FontAwesome6_Solid.ttf; path = "../node_modules/react-native-vector-icons/Fonts/FontAwesome6_Solid.ttf"; sourceTree = "<group>"; };
@@ -225,6 +229,7 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 				5D75797D868545FDB8873037 /* AntDesign.ttf */,
 				5F266ADC9EE64F71B57AB476 /* Foundation.ttf */,
 				683482C3D8AD4AF0A7E311C8 /* Ionicons.ttf */,
+				AADF70000000000000000004 /* Icon-licenses.txt */,
 				28CBFD41DEC2428A97C4525B /* FontAwesome5_Solid.ttf */,
 				AC000D74B3FE4E29AB1DF469 /* FontAwesome5_Regular.ttf */,
 				D18DBC8FD77A41F2BBE3C23B /* FontAwesome.ttf */,
@@ -309,6 +314,9 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			buildActionMask = 2147483647;
 			files = (
 				81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */,
+				AADF70000000000000000001 /* Ionicons.ttf in Resources */,
+				AADF70000000000000000002 /* MaterialCommunityIcons.ttf in Resources */,
+				AADF70000000000000000003 /* Icon-licenses.txt in Resources */,
                 AAB100000000000000000003 /* tuner_success.m4a in Resources */,
 				AAB200000000000000000002 /* Manrope-Regular.ttf in Resources */,
                 AAB200000000000000000004 /* Manrope-SemiBold.ttf in Resources */,

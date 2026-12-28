@@ -1,6 +1,9 @@
 import { ISong } from "../../@interfaces";
 import { getAllItems } from "../../components/database/crud";
-import { songSearchFilter } from "../../components/database/crud/query";
+import {
+  afterSongFilter,
+  songSearchFilter
+} from "../../components/database/crud/query";
 
 export function libraryQuery(
   search: string,
@@ -13,8 +16,7 @@ export function libraryQuery(
     parameters.push(search.toLowerCase());
   }
   if (after) {
-    // Put the collation on the bound value so SQLite seeks the title index.
-    filters.push("(s.title, s.id) > (? COLLATE NOCASE, ?)");
+    filters.push(afterSongFilter);
     parameters.push(after.title, after.id);
   }
   return {

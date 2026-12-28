@@ -44,6 +44,51 @@ test("native mix cancellation applies only to the pending request", async () => 
   await expect(performanceAudio.mixTake!({})).resolves.toBeUndefined();
 });
 
+test("a new stroke stops an obsolete sustain decode before the next block", async () => {
+  const key = "live-brush:G:up";
+  const source = require("../assets/guitar-live-strokes/G.json").up;
+  let ringing = true;
+  const resumed = jest.fn();
+  const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64")
+    .mockImplementationOnce(function* () {
+      ringing = false;
+      yield;
+      resumed();
+      return "obsolete";
+    });
+  performanceAudio.releaseDecodedBrushes();
+  try {
+    const result = await performanceAudio.sustainBrush(key, source, 500, () => ringing);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
+    expect(performanceAudio.preparedBrush(key)).toBeUndefined();
+  } finally {
+    decoder.mockRestore();
+  }
+});
+
+test("recorded sustain rejects expired FLAC and decodes a ringing brush only once", async () => {
+  const ringing = () => true;
+  const key = "live-brush:C:down";
+  const source = require("../assets/guitar-live-strokes/C.json").down;
+  const other = require("../assets/guitar-live-strokes/G.json").up;
+  const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64");
+  performanceAudio.releaseDecodedBrushes();
+  try {
+    expect(await performanceAudio.sustainBrush(key, source, 2800, ringing)).toBeUndefined();
+    expect(decoder).not.toHaveBeenCalled();
+    const first = await performanceAudio.sustainBrush(key, source, 500, ringing);
+    expect(first === audioAssetBase64(source)).toBe(true);
+    expect((await performanceAudio.sustainBrush(key, source, 750, ringing)) === first).toBe(true);
+    expect(decoder).toHaveBeenCalledTimes(1);
+    expect((await performanceAudio.sustainBrush(key, other, 500, ringing)) === audioAssetBase64(other)).toBe(true);
+    expect(decoder).toHaveBeenCalledTimes(2);
+  } finally {
+    decoder.mockRestore();
+    performanceAudio.releaseDecodedBrushes();
+  }
+});
+
 // Keep exercising the packed path independently of the shipping asset format.
 function packedStrokes({ down, up }: { down: string; up: string }) {
   const pack = (wave: string) => {
@@ -67,6 +112,39 @@ test("uncompressed live strokes reach native without a second JS copy", async ()
 // Sixteen 22.05 kHz mono samples with PCM bytes 0..31.
 const flac = "fw:ZkxhQwAAACIQABAAAAARAAARBWIg8AAAABC0/8sjc3zsMVpKTRqipiDOhAAADgYAAABmZm1wZWcAAAAA//hmCAAP4hWAgAMCAH/+LxU=";
 const pcm = "UklGRkQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YSAAAAAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHw==";
+
+test.each(["sustain", "preload"])(
+  "the eight-stroke limit protects a recent %s and pressure keeps only the current chord",
+  async mode => {
+    const source = require("../assets/guitar-live-strokes/Am.json").down;
+    const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64")
+      .mockImplementation(function* () { return pcm; });
+    native.prepareFingering = jest.fn().mockResolvedValue(true);
+    performanceAudio.releaseDecodedBrushes();
+    const sustain = (key: string) => performanceAudio.sustainBrush(key, source, 120, () => true);
+    const current = "live-brush:A:down";
+    const oldest = "live-brush:Am:down";
+    try {
+      for (const chord of ["A", "Am", "C", "D", "E", "F", "G", "B"])
+        await sustain(`live-brush:${chord}:down`);
+      if (mode === "sustain") await sustain(current);
+      else await performanceAudio.prepareFingering(current, source);
+      await sustain("live-brush:A:up");
+      expect(await sustain(current)).toBe(pcm);
+      expect(decoder).toHaveBeenCalledTimes(9);
+      expect(performanceAudio.preparedBrush(oldest)).toBeUndefined();
+      await sustain(oldest);
+      performanceAudio.releaseDecodedBrushes("A");
+      expect(performanceAudio.preparedBrush(current)).toBe(pcm);
+      expect(performanceAudio.preparedBrush("live-brush:A:up")).toBe(pcm);
+      expect(performanceAudio.preparedBrush(oldest)).toBeUndefined();
+      expect(performanceAudio.preparedBrush("live-brush:G:down")).toBeUndefined();
+    } finally {
+      performanceAudio.releaseDecodedBrushes();
+      decoder.mockRestore();
+    }
+  }
+);
 
 test("iOS shares a single native FLAC upload and skips PCM decoding", async () => {
   const key = "live-brush:direct:down";

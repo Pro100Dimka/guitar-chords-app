@@ -1,6 +1,10 @@
 import type { ISong } from "../src/@interfaces";
 import { getAllItems } from "../src/components/database/crud";
 import {
+  recentSongIds,
+  trackRecentEdit
+} from "../src/components/recent-song-ids";
+import {
   recentSongPage,
   type RecentSongsCursor
 } from "../src/screens/library/recent-songs";
@@ -12,6 +16,59 @@ jest.mock("../src/components/database/crud", () => ({
 const song = (id: number) => ({ id, title: `Song ${id}` }) as ISong;
 const current = () => true;
 afterEach(() => jest.resetAllMocks());
+
+test("opening a song and scrolling preserve the previous list and skip rereading other timestamps", () => {
+  const read = jest.fn(() => 2);
+  const first = {
+    1: { opened: 4 },
+    2: {
+      get opened() {
+        return read();
+      }
+    },
+    3: { opened: 1 }
+  };
+  const original = recentSongIds(first);
+  read.mockClear();
+  const opened = { ...first, 3: { opened: 5 } };
+  trackRecentEdit(first, opened, 3);
+  const scrolled = { ...opened, 3: { opened: 5, position: 120 } };
+  trackRecentEdit(opened, scrolled, 3);
+  const ids = recentSongIds(scrolled);
+  expect(ids).toEqual([3, 1, 2]);
+  expect(original).toEqual([1, 2, 3]);
+  expect(read).not.toHaveBeenCalled();
+  const again = { ...scrolled, 3: { opened: 6 } };
+  trackRecentEdit(scrolled, again, 3);
+  expect(recentSongIds(again)).toBe(ids);
+});
+
+test("recent order matches a full sort across ties, deletions, aliases, clock changes and multiple opens", () => {
+  let songs: Record<string, { opened: number }> = {};
+  const check = () => {
+    const expected = Object.keys(songs)
+      .filter((key) => songs[key].opened > 0)
+      .sort((a, b) => songs[b].opened - songs[a].opened)
+      .map(Number);
+    expect(recentSongIds(songs)).toEqual([...new Set(expected)]);
+  };
+  check();
+  for (let i = 0; i < 200; i++) {
+    const id = ((i * 7) % 19) + 1;
+    const next = { ...songs };
+    if (i % 9 === 0) delete next[id];
+    else next[id] = { opened: i % 3 === 0 ? i % 5 : i };
+    trackRecentEdit(songs, next, id);
+    songs = next;
+    if (i % 4 !== 0) check();
+  }
+  songs = { ...songs, "01": { opened: 500 } };
+  check();
+  const next = { ...songs, 2: { opened: 600 } };
+  trackRecentEdit(songs, next, 2);
+  songs = next;
+  check();
+});
 
 test("ten thousand recent songs use bounded primary-key reads and retain recent order", async () => {
   const ids = Array.from({ length: 10000 }, (_, index) => 10000 - index);

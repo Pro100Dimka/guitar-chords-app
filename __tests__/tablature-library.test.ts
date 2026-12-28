@@ -371,6 +371,27 @@ test("tab library uses literal bound search, stable pagination and more than 999
   expect(sql).not.toContain("100%_! Love");
 });
 
+test("the picker seeks through equal titles and keeps the literal artist filter on SQLite", async () => {
+  const cursor = { id: 2, title: "O'ne" };
+  await listTablatureSongs("A_B", false, cursor, true);
+  const [sql, args] = executeSql.mock.calls[0];
+  expect(args).toEqual([cursor.title, 2, "a_b", TAB_LIBRARY_PAGE_SIZE + 1, 0]);
+  const script = `
+    const db = new (require('node:sqlite').DatabaseSync)(':memory:');
+    db.exec("CREATE TABLE songs(id INTEGER PRIMARY KEY,title TEXT,band_id INTEGER,search_text_lower TEXT);" +
+      "CREATE TABLE bands(id INTEGER PRIMARY KEY,name TEXT,search_text_lower TEXT);" +
+      "CREATE INDEX songs_title_order ON songs(title COLLATE NOCASE,id,band_id,search_text_lower);" +
+      "INSERT INTO bands VALUES(1,'A_B','a_b'),(2,'AXB','axb')");
+    ["O'NE","O'ne","o'ne","Test","Test","Before"].forEach((title, i) =>
+      db.prepare("INSERT INTO songs VALUES(?,?,?,?)").run(i+1,title,i===3?2:1,title.toLowerCase()));
+    const rows = db.prepare(${JSON.stringify(sql)}).all(...${JSON.stringify(args)});
+    process.stdout.write(JSON.stringify(rows.map(row=>row.id)));
+  `;
+  expect(JSON.parse(require("node:child_process").execFileSync(
+    require("node:process").execPath, ["-e", script], { encoding: "utf8", timeout: 4000 }
+  ))).toEqual([3, 5]);
+});
+
 test("empty tab collections avoid a query while all-song selection remains available", async () => {
   await expect(listTablatureSongs()).resolves.toEqual([]);
   expect(db.transaction).not.toHaveBeenCalled();

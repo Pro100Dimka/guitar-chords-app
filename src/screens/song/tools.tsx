@@ -58,6 +58,7 @@ import {
 } from "../../components/acoustic-player";
 import {
   AcousticInstrument,
+  PreparedInstrument,
   prepareAcousticInstrument,
   songSampleUsage,
   transferAcousticInstrument
@@ -1766,7 +1767,7 @@ function RhythmPlayer({
   const [preparedSpec, setPreparedSpec] = useState<AcousticInstrument | null>(
     null
   );
-  const pendingChunks = useRef<string[] | null>(null);
+  const pendingChunks = useRef<PreparedInstrument | null>(null);
   const transferToken = useRef(0);
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
@@ -1984,8 +1985,17 @@ function RhythmPlayer({
     () => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{background:transparent}body{margin:0;background:transparent;font-family:system-ui;color:${palette.glass.ink}}button{width:100%;height:48px;border:1px solid ${palette.glass.edge};border-radius:14px;background:${palette.glass.play};color:${palette.gold.ink};box-shadow:0 0 12px #ffb00077,inset 0 1px 1px #fff9c9;border-color:#ffe59b;background:linear-gradient(#fff2a6,#ffd65a 16%,#ffbc08 48%,#ffaa00 52%,#ffd34a);font:600 19px system-ui}#count{height:28px;line-height:28px;text-align:center;font-size:13px}${compact ? "button{width:44px;height:44px;border-radius:50%;margin:2px;box-shadow:0 0 2px #ffb00077,inset 0 1px 1px #fff9c9}#count{display:none}" : ""}</style></head><body><button id="play"></button><div id="count"></div><script>
     const reportPosition=${reportPosition},reportStep=${reportStep},showCount=${showCount};
     let lastStep=-1;
+    const progressStep=.01;
+    function progressDelay(position,seconds){
+      // Wake for the next visible change or chord boundary. Stay well
+      // inside the half-second audio queue even on a long held chord.
+      const untilChange=(progressStep-(position-lastPosition))*seconds*1000;
+      const boundary=Math.ceil((1-position%1)*seconds*1000);
+      // Preserve the existing 20 ms cadence of messages to React Native.
+      return Math.max(20,Math.min(200,boundary,Math.ceil(untilChange/20)*20));
+    }
     function publish(position,step){
-      const progress=reportPosition&&Math.abs(position-lastPosition)>.01;
+      const progress=reportPosition&&Math.abs(position-lastPosition)>progressStep;
       if(!progress&&!(reportStep&&step!==lastStep))return;
       lastPosition=position;lastStep=step;
       window.ReactNativeWebView?.postMessage(JSON.stringify({type:'position',index:position,step}));
@@ -2040,7 +2050,7 @@ function RhythmPlayer({
         publish(position,0);
         if(showCount&&count.textContent!==chords[timedChord])count.textContent=chords[timedChord];
       }
-      timer=setTimeout(tick,20);
+      timer=setTimeout(tick,reportPosition&&now>=start?progressDelay(position,duration*secondsPerBeat):20);
     }
     function tick(){
       if(!playing)return;const now=context.currentTime;
@@ -2074,10 +2084,12 @@ function RhythmPlayer({
       }
       while(scheduled.length>1&&scheduled[1].when<=now)scheduled.shift();
       const current=scheduled[0],elapsed=Math.max(0,now-start);
+      let delay=20;
       if(current&&current.when<=now){
         if(reportPosition||reportStep){
           const position=current.chordIndex+Math.min(.9999,current.fraction+(now-current.when)/current.barSeconds);
           publish(position,current.patternIndex);
+          if(reportPosition&&!reportStep&&!showCount&&!practice)delay=progressDelay(position,current.barSeconds);
         }
         if(showCount){
           const label=chords[current.chordIndex]+' · '+current.beat+(practice?' · '+Math.max(0,60-Math.floor(elapsed))+' '+labels.seconds:'');
@@ -2086,7 +2098,6 @@ function RhythmPlayer({
       }
       // The preset and editor need only the next audible step or count.
       // Keep the half-second audio lookahead and continuous song progress.
-      let delay=20;
       if(!reportPosition){
         const finished=${playOnce}&&bar>=chords.length;
         const cutoff=practice?start+60:Infinity;

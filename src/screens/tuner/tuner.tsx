@@ -551,15 +551,19 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       )
         return;
       const state = tuningState.current;
-      if (state.level !== buffer.rms) {
-        state.level = buffer.rms;
-        rms.value = buffer.rms;
+      // Keep the gauge still below the tuner's existing signal threshold.
+      // The detector and chromatic waveform still receive the raw input.
+      const audible = buffer.rms > 0.003;
+      const level = audible ? buffer.rms : 0;
+      if (state.level !== level) {
+        state.level = level;
+        rms.value = level;
       }
       const cents =
         buffer.pitch > 0 && buffer.refFreq > 0
           ? 1200 * Math.log2(buffer.pitch / buffer.refFreq)
           : NaN;
-      const valid = Number.isFinite(cents) && buffer.rms > 0.003;
+      const valid = Number.isFinite(cents) && audible;
       const octave = octaveRef.current;
       if (chromatic && octave !== null && buffer.octave !== octave) {
         if (valid && state.key) {

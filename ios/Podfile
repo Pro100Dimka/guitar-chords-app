@@ -35,11 +35,11 @@ target 'freetune' do
   ])
 
   pre_install do |installer|
-    # Match the icon families used by FreeTune and registered in UIAppFonts.
+    # The app target copies the two subset fonts registered in UIAppFonts.
     installer.pod_targets.each do |pod|
       next unless pod.pod_name == 'RNVectorIcons'
 
-      pod.root_spec.resources = %w[Fonts/MaterialCommunityIcons.ttf Fonts/Ionicons.ttf]
+      pod.root_spec.resources = []
     end
   end
 
