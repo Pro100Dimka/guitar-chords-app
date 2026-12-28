@@ -791,6 +791,12 @@ export function startFreePlayMetronome(
   const scheduleFallback = (played?: number) => {
     let pulse = nextPulse();
     let wait = delay(pulse);
+    // Once the native bar is running, subdivisions need no JS callback.
+    // The first mid-bar start still has to land on the next subdivision.
+    if (clickLoopKey && settings.vibration && division > 1) {
+      pulse = Math.ceil(pulse / division) * division;
+      wait = origin + pulse * interval - now();
+    }
     // Native loops already own every onset. Without haptics or beat lights
     // only the downbeat and the return to normal gain need JS updates.
     if (

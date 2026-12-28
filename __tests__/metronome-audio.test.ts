@@ -1050,6 +1050,47 @@ describe("free-play guitar metronome", () => {
     }
   );
 
+  test.each([2, 3, 4] as const)("native click with division %i wakes JS only on haptic beats", division => {
+    const old = performanceAudio.drumGrooveLoopSupported;
+    performanceAudio.drumGrooveLoopSupported = true;
+    const ticks = jest.spyOn(global, "setTimeout");
+    try {
+      const settings = { ...defaultMetronome, division, vibration: true };
+      const stop = startFreePlayMetronome(settings, 4, 480, 0, true, voice, Date.now);
+      ticks.mockClear();
+      jest.advanceTimersByTime(1920);
+      expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+      expect(jest.mocked(performanceAudio.updateDrumGroove).mock.calls.map(c => c[1]))
+        .toEqual([0.82, 0.48, 0.48, 0.48, 0.82]);
+      expect(ticks).toHaveBeenCalledTimes(4);
+      stop();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ticks.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = old;
+    }
+  });
+
+  test("a native bar starts on a subdivision and vibrates at the next whole beat", () => {
+    const old = performanceAudio.drumGrooveLoopSupported;
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      const settings = { ...defaultMetronome, division: 4, vibration: true } as const;
+      const stop = startFreePlayMetronome(settings, 4, 480, -30, false, voice, Date.now);
+      jest.advanceTimersByTime(89);
+      expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(359);
+      expect(performanceAudio.updateDrumGroove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(performanceAudio.updateDrumGroove).toHaveBeenCalledWith(settings.volume, 0.48);
+      stop();
+    } finally {
+      performanceAudio.drumGrooveLoopSupported = old;
+    }
+  });
+
   test("enabling vibration silently mid-bar preserves the next native subdivision", () => {
     jest.setSystemTime(1090);
     const settings = {
