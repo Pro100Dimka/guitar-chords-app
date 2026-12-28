@@ -150,6 +150,7 @@ export const performanceAudio = {
     return pendingGuitarWrites ? undefined : guitarCacheRevision;
   },
   preparedBrush: (key: string) => decodedBrushes.get(key)?.decoded,
+  releaseDecodedBrushes: () => decodedBrushes.clear(),
   // Resolve only at mix time so a recording never pins evicted samples.
   unpackedBrush: (wave: string) => {
     for (const brush of decodedBrushes.values())

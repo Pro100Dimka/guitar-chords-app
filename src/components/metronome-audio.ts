@@ -23,6 +23,7 @@ import {
   preloadYamahaGrooveWave,
   grooveOffsetSeconds,
   prepareYamahaGrooveWave,
+  releaseDrumSamples,
   releasePreviousGroove,
   yamahaGrooveWave,
   yamahaHitMask,
@@ -485,6 +486,17 @@ let pendingClick:
       work: ReturnType<typeof renderClickLoop>;
     }
   | undefined;
+
+export function releaseMetronomePreviews(background: boolean) {
+  const idle = background && !activeVoice && !freePlayRun;
+  releaseDrumSamples(idle);
+  if (!idle) return;
+  pendingClick?.controller.abort();
+  pendingClick = undefined;
+  cachedClick = undefined;
+  electricSamples.clear();
+  sampleCache.clear();
+}
 
 function clickKey(settings: MetronomeSettings, beats: number, beatMs: number) {
   return [

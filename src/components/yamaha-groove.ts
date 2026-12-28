@@ -200,8 +200,9 @@ function* decodeHit(instrument: Instrument) {
 // A slider sweep must not retain a copy of the kit for every volume.
 const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
 
-export function releaseDrumSamples() {
-  // Keep the current prepared loop: the transport may already rely on it.
+export function releaseDrumSamples(dropLoop = false) {
+  // A foreground transport may already rely on its prepared loop.
+  if (dropLoop) lastLoop = undefined;
   decoded.clear();
   hitWaves.clear();
   releasePreviousGroove();

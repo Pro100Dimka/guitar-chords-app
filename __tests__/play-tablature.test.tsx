@@ -526,6 +526,16 @@ test("memory pressure releases idle guitar previews without changing regenerated
   encode.mockClear();
   expect(kit.yamahaHitWave("kick") === hit).toBe(true);
   expect(encode).toHaveBeenCalledTimes(1);
+  const loop = kit.yamahaGrooveWave("original", 451, false);
+  encode.mockClear();
+  listeners.forEach(fn => fn());
+  expect(kit.yamahaGrooveWave("original", 451, false) === loop).toBe(true);
+  expect(encode).not.toHaveBeenCalled();
+  AppState.currentState = "background";
+  listeners.forEach(fn => fn());
+  AppState.currentState = "active";
+  expect(kit.yamahaGrooveWave("original", 451, false) === loop).toBe(true);
+  expect(encode).toHaveBeenCalled();
   encode.mockRestore();
   mockFocused = true;
   await act(async () => screen!.update(<PlayGuitar />));

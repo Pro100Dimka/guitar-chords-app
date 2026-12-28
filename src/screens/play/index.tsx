@@ -92,10 +92,10 @@ import {
 } from "../../components/audio-asset-codec";
 import { finishParserAsync } from "../../components/cooperative-work";
 import { sustainWave } from "../../components/guitar-sustain";
-import { releaseDrumSamples } from "../../components/yamaha-groove";
 import {
   preloadClick,
   prepareDrumLoop,
+  releaseMetronomePreviews,
   startFreePlayMetronome,
   stopMetronomeSounds,
   type MetronomeVoice
@@ -555,7 +555,8 @@ export default function PlayGuitar() {
     if (active) return;
     const listener = AppState.addEventListener("memoryWarning", () => {
       releaseGuitarPreviews();
-      releaseDrumSamples();
+      performanceAudio.releaseDecodedBrushes?.();
+      releaseMetronomePreviews(AppState.currentState === "background");
     });
     return () => listener.remove();
   }, [active]);

@@ -91,6 +91,9 @@ test.each(["refused", "rejected", "android"])("FLAC can use the original PCM WAV
     mode === "android" ? [[key, pcm]] : [[key, flac.slice(3)], [key, pcm]]
   );
   expect(performanceAudio.preparedBrush(key)).toBe(pcm);
+  performanceAudio.releaseDecodedBrushes();
+  expect(performanceAudio.preparedBrush(key)).toBeUndefined();
+  expect(performanceAudio.unpackedBrush(flac)).toBeUndefined();
 });
 
 afterEach(() => {
