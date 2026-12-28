@@ -31,7 +31,7 @@ export function buildChords() {
       between(
         read("screens/song/tools.tsx").split("export function Diagram(")[1],
         "const positive",
-        "return (",
+        "const stroke =",
       ) +
       "return {start,fretCount,bottom,viewLeft,viewTop,viewWidth,viewHeight,height}}",
     read("theme/palette.ts"),

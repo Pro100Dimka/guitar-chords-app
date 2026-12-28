@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { decodeSample } from "./build-audio.mjs";
 import { mobile } from "./build-languages.mjs";
 const read = (file) => readFileSync("../" + file, "utf8").replaceAll("\r\n", "\n");
 const play = (file) => read("src/screens/play/tablature-" + file);
@@ -124,13 +124,6 @@ export async function buildTabs() {
   write("layout.js", strip(model));
   const glyphs = JSON.parse(read("assets/notation-symbols.json")).glyphs;
   write("glyphs.js", "export default " + JSON.stringify(glyphs));
-  const unpackCode = components("audio-asset-codec").match(
-    /^function\* unpack\([\s\S]*?^}/m,
-  )[0];
-  const { unpack } = await import(
-    "data:text/javascript;base64," +
-      Buffer.from(strip("export " + unpackCode)).toString("base64")
-  );
   const frets = JSON.parse(
     components("bass-audio").match(/const frets = (\[.*?\]);/)[1],
   );
@@ -138,12 +131,7 @@ export async function buildTabs() {
   for (let i = 0; i < 4; i++) {
     const blocks = JSON.parse(read("assets/bass/finger-" + i + ".json"));
     for (const [index, s] of blocks.entries()) {
-      const it = unpack(inflateRawSync(Buffer.from(s.slice(2), "base64")));
-      let next;
-      do {
-        next = it.next();
-      } while (!next.done);
-      write("bass-" + i + "-" + index + ".pcm", next.value);
+      write("bass-" + i + "-" + index + ".pcm", decodeSample(s));
     }
   }
 }
