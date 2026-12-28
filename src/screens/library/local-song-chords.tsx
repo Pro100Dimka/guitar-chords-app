@@ -76,6 +76,8 @@ function overlapsNotes(tab: Tablature, range: ChordRange) {
   );
 }
 
+// Metro can inline the named import at the point where the sheet opens.
+export { LocalSongChords };
 export default function LocalSongChords({
   onEdit,
   resume,

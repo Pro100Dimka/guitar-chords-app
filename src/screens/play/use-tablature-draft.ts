@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { sameTablature } from "../../components/tablature";
 import {
+  DraftBaseline,
   readTablatureDraft,
   writeTablatureDraft,
   TablatureDraft
@@ -41,6 +42,7 @@ export function useTablatureDraft(
   const mounted = useRef(false);
   const hydrated = useRef(false);
   const saved = useRef<TablatureDraft | null>(null);
+  const baseline = useRef<DraftBaseline["current"]>(undefined);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const firstUnsavedAt = useRef<number | null>(null);
   const request = useRef(0);
@@ -87,7 +89,7 @@ export function useTablatureDraft(
       const generation = ++write.current;
       firstUnsavedAt.current = null;
       if (mounted.current) setStatus("saving");
-      const result = writeTablatureDraft(value).then(
+      const result = writeTablatureDraft(value, baseline).then(
         () => {
           // An earlier queued write can commit even when a newer one fails.
           // Track what is actually on disk before updating the latest UI status.

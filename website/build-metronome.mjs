@@ -1,7 +1,7 @@
 import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { decodeSample } from "./build-audio.mjs";
 const read = (f) => readFileSync("../src/" + f, "utf8"),
   screen = (f) => read("screens/metronome/" + f),
   component = (f) => read("components/" + f + ".ts");
@@ -53,8 +53,8 @@ export async function buildMetronome() {
   const patterns = readFileSync(asset("yamaha-groove-events.json"), "utf8");
   const rhythm = groove.slice(
     groove.indexOf("const meterAccents"),
-    groove.indexOf("function monoHit"),
-  );
+    groove.indexOf("const littleEndian"),
+  ).replace(/^\s*const patterns: .*? = require\(.*?\);/m, "");
   write(
     "model.js",
     strip(
@@ -66,10 +66,7 @@ export async function buildMetronome() {
         groove.slice(groove.indexOf("export function yamahaHitMask")),
     ),
   );
-  const { unpack, woodSample, kitRate } = await moduleFrom(
-    "export " +
-      extract(component("audio-asset-codec"), "unpack") +
-      "\n" +
+  const { woodSample, kitRate } = await moduleFrom(
       audio.slice(
         audio.indexOf("const woodKeys"),
         audio.indexOf("export type MetronomeVoice"),
@@ -89,19 +86,12 @@ export async function buildMetronome() {
     for (const [key, block] of Object.entries(
       JSON.parse(readFileSync(asset(bank + ".json"))),
     )) {
-      if (!block.startsWith("z:")) throw Error("Unknown sample " + key);
-      const iter = unpack(
-        inflateRawSync(Buffer.from(block.slice(2), "base64")),
-      );
-      let step;
-      do {
-        step = iter.next();
-      } while (!step.done);
+      const sample = decodeSample(block);
       if (bank === "recorded-electric")
-        write("electric" + { accent: 2, beat: 1 }[key] + ".wav", step.value);
+        write("electric" + { accent: 2, beat: 1 }[key] + ".wav", sample);
       else {
         rates[key] = kitRate(key);
-        write(key + ".pcm", step.value);
+        write(key + ".pcm", sample);
       }
     }
   }

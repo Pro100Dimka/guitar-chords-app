@@ -17,6 +17,25 @@ chaquopy {
 }
 
 
+// Filter a separate copy so pip's installation stays intact and Chaquopy
+// computes its checksums from the files that actually ship.
+afterEvaluate {
+    android.applicationVariants.all { variant ->
+        def suffix = variant.name.capitalize()
+        def runtimeDir = layout.buildDirectory.dir("python/runtime/${variant.name}")
+        def requirements = tasks.named("install${suffix}PythonRequirements")
+        def runtimeFiles = tasks.register("stage${suffix}PythonRuntime", Sync) {
+            from(requirements)
+            exclude("*/numpy/**/tests/**", "*/numpy/**/*.pyi")
+            into(runtimeDir)
+        }
+        tasks.named("generate${suffix}PythonRequirementsAssets").configure {
+            dependsOn(runtimeFiles)
+            inputDir.set(runtimeDir)
+        }
+    }
+}
+
 react {
     autolinkLibrariesWithApp()
     enableBundleCompression = true
@@ -119,7 +138,10 @@ dependencies {
         implementation jscFlavor
     }
 }
-project.ext.vectoricons = [iconFontNames: ["MaterialCommunityIcons.ttf", "Ionicons.ttf"]]
+project.ext.vectoricons = [
+    iconFontsDir: "../../assets/icon-fonts",
+    iconFontNames: ["MaterialCommunityIcons.ttf", "Ionicons.ttf", "Icon-licenses.txt"]
+]
 apply from: "../../node_modules/react-native-vector-icons/fonts.gradle"
 
 tasks.register("buildSongFingerprintNative", Exec) {

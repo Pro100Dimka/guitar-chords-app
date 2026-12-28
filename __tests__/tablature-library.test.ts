@@ -78,6 +78,62 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+test("saving a new score validates its notes once for both preview and storage", async () => {
+  const normalize = jest.spyOn(
+    require("../src/components/tablature"),
+    "normalizeTablature"
+  );
+  try {
+    const score = { ...tab, notes: [...tab.notes].reverse() };
+    const pending = saveTablature({ title: "Phrase", tablature: score });
+    score.notes[0] = { ...score.notes[0], fret: 9 };
+    const id = await pending;
+    expect(usePreferences.getState().songs[id].tablature).toEqual(tab);
+    expect(normalize.mock.calls.filter(([input]) => input)).toHaveLength(1);
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
+test("editor saves reuse validated scores and never replace edits to the generated text", async () => {
+  const value = normalizeTablature(tab)!;
+  const first = { source: "editor" as const, title: "Phrase", tablature: value };
+  const id = await saveTablature(first);
+  expect(usePreferences.getState().songs[id].tablature).toBe(value);
+  content = tablatureText(value);
+  const format = jest.spyOn(
+    require("../src/components/tablature"),
+    "normalizedTablatureText"
+  );
+  try {
+    await saveTablature({ ...first, id, title: "Renamed" });
+    expect(format).not.toHaveBeenCalled();
+    content += "\nNotes from rehearsal";
+    executeSql.mockClear();
+    await saveTablature({ ...first, id, tablature: changed });
+    const update = executeSql.mock.calls.find(([sql]) => sql.startsWith("UPDATE songs"));
+    expect(update?.[1]?.[1]).toBe(content);
+    expect(format).not.toHaveBeenCalled();
+    await expect(saveTablature({ ...first, id, tablature: { ...value, tempo: -1 } }))
+      .rejects.toThrow("TablatureInvalid");
+  } finally {
+    format.mockRestore();
+  }
+});
+
+test("an unmetered score owns the tempo in memory and on disk", async () => {
+  const id = await saveTablature({
+    title: "Free time",
+    tablature: { ...tab, unmetered: true, tempo: 109 }
+  });
+  const row = executeSql.mock.calls.find(
+    ([sql, args]) =>
+      sql.startsWith("INSERT OR REPLACE") && args?.[0] === `song:${id}:0`
+  )!;
+  expect(usePreferences.getState().songs[id].tempo).toBe(109);
+  expect(JSON.parse(String(row[1]?.[1])).tempo).toBe(109);
+});
+
 test("practice preferences commit with a saved tab and survive later score-only saves", async () => {
   const practice = {
     ...defaultTabPractice(),
@@ -239,6 +295,23 @@ test.each([false, true])(
   }
 );
 
+test("saving tabs over song lyrics skips formatting an unused preview", async () => {
+  const format = jest.spyOn(
+    require("../src/components/tablature"),
+    "normalizedTablatureText"
+  );
+  try {
+    content = "Original lyrics";
+    usePreferences.setState({
+      songs: { 7: { ...defaultSongPreferences, tablature: tab } }
+    });
+    await saveTablature({ id: 7, title: "Riff", tablature: changed });
+    expect(format).not.toHaveBeenCalled();
+  } finally {
+    format.mockRestore();
+  }
+});
+
 test("saving a deleted song rejects without creating a replacement or orphan preferences", async () => {
   missing = true;
   await expect(
@@ -298,11 +371,78 @@ test("tab library uses literal bound search, stable pagination and more than 999
   expect(sql).not.toContain("100%_! Love");
 });
 
+test("the picker seeks through equal titles and keeps the literal artist filter on SQLite", async () => {
+  const cursor = { id: 2, title: "O'ne" };
+  await listTablatureSongs("A_B", false, cursor, true);
+  const [sql, args] = executeSql.mock.calls[0];
+  expect(args).toEqual([cursor.title, 2, "a_b", TAB_LIBRARY_PAGE_SIZE + 1, 0]);
+  const script = `
+    const db = new (require('node:sqlite').DatabaseSync)(':memory:');
+    db.exec("CREATE TABLE songs(id INTEGER PRIMARY KEY,title TEXT,band_id INTEGER,search_text_lower TEXT);" +
+      "CREATE TABLE bands(id INTEGER PRIMARY KEY,name TEXT,search_text_lower TEXT);" +
+      "CREATE INDEX songs_title_order ON songs(title COLLATE NOCASE,id,band_id,search_text_lower);" +
+      "INSERT INTO bands VALUES(1,'A_B','a_b'),(2,'AXB','axb')");
+    ["O'NE","O'ne","o'ne","Test","Test","Before"].forEach((title, i) =>
+      db.prepare("INSERT INTO songs VALUES(?,?,?,?)").run(i+1,title,i===3?2:1,title.toLowerCase()));
+    const rows = db.prepare(${JSON.stringify(sql)}).all(...${JSON.stringify(args)});
+    process.stdout.write(JSON.stringify(rows.map(row=>row.id)));
+  `;
+  expect(JSON.parse(require("node:child_process").execFileSync(
+    require("node:process").execPath, ["-e", script], { encoding: "utf8", timeout: 4000 }
+  ))).toEqual([3, 5]);
+});
+
 test("empty tab collections avoid a query while all-song selection remains available", async () => {
   await expect(listTablatureSongs()).resolves.toEqual([]);
   expect(db.transaction).not.toHaveBeenCalled();
   await listTablatureSongs("", false);
   expect(executeSql.mock.calls[0][0]).not.toContain("IN (");
+});
+
+test("the picker scans tabs only once per library snapshot and skips empty searches", async () => {
+  const readTab = jest.fn(() => tab);
+  const song = {
+    ...defaultSongPreferences,
+    get tablature() {
+      return readTab();
+    }
+  };
+  usePreferences.setState({ songs: { 7: song } });
+  await listTablatureSongs("  ", false, 30, true);
+  expect(readTab).not.toHaveBeenCalled();
+  expect(executeSql.mock.calls[0][0]).not.toContain("WHERE");
+  expect(executeSql.mock.calls[0][1]).toEqual([TAB_LIBRARY_PAGE_SIZE + 1, 30]);
+  await listTablatureSongs();
+  await listTablatureSongs("riff", true, 30);
+  expect(readTab).toHaveBeenCalledTimes(1);
+  expect(executeSql.mock.calls[1][0]).toContain("WHERE s.id IN (7)");
+  expect(executeSql.mock.calls[2][0]).toContain("AND s.id IN (7)");
+  usePreferences.setState({ songs: { 8: song } });
+  await listTablatureSongs();
+  expect(executeSql.mock.calls[3][0]).toContain("WHERE s.id IN (8)");
+  usePreferences.setState({ songs: {} });
+  await expect(listTablatureSongs()).resolves.toEqual([]);
+  expect(executeSql).toHaveBeenCalledTimes(4);
+});
+
+test("title refresh skips the score and only the editor shares a validated snapshot", async () => {
+  const readTab = jest.fn(() => tab);
+  const song = {
+    ...defaultSongPreferences,
+    get tablature() {
+      return readTab();
+    }
+  };
+  usePreferences.setState({ songs: { 7: song } });
+  jest.mocked(getAllItems).mockResolvedValue([{ id: 7, title: "Riff" }]);
+  await expect(getTablatureSong(7, "title")).resolves.toEqual({ id: 7, title: "Riff" });
+  expect(readTab).not.toHaveBeenCalled();
+  expect((await getTablatureSong(7, "editor"))?.tablature).toBe(tab);
+  const copy = (await getTablatureSong(7))!.tablature!;
+  expect(copy.notes).not.toBe(tab.notes);
+  expect(copy).toEqual(tab);
+  readTab.mockReturnValue({ ...tab, tempo: -1 });
+  expect((await getTablatureSong(7, "editor"))?.tablature).toBeUndefined();
 });
 
 test("opening a library song returns its saved tabs and rejects stale IDs", async () => {

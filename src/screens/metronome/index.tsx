@@ -84,7 +84,11 @@ export default function Metronome() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const settings = usePreferences((state) => state.metronome);
+  // The guitar shares this tempo. Ignore wheel steps while this tab is
+  // hidden and read the latest settings on the first focused render.
+  const settings =
+    usePreferences((state) => (focused ? state.metronome : null)) ??
+    usePreferences.getState().metronome;
   const { running, setRunning, swing, beatLight, drumLights, beatCountLights } =
     useMetronome(settings);
   const enabledAccents = metronomeAccentBeats(settings);

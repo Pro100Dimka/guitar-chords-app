@@ -4,8 +4,33 @@ import models from "../models";
 export const songSearchFilter =
   "INSTR(LOWER(COALESCE(b.search_text_lower, '') || ' ' || COALESCE(s.search_text_lower, s.title)), ?) > 0";
 
+// Match songs_title_order. Put the collation on the bound value so SQLite
+// can seek the index and use the ID to break ties between equal titles.
+export const afterSongFilter = "(s.title, s.id) > (? COLLATE NOCASE, ?)";
+
 const identifier = "[a-zA-Z_][a-zA-Z_0-9]*";
 const reference = `${identifier}(?:\\.${identifier})?`;
+const tablePattern = new RegExp(`^(${identifier})(?: (${identifier}))?$`);
+const referencePattern = new RegExp(`^${reference}$`);
+const joinPattern = new RegExp(
+  `^LEFT JOIN (${identifier}(?: ${identifier})?) ON (${reference}) = (${reference})$`
+);
+const fieldPattern = new RegExp(
+  `^(\\*|${identifier}\\.\\*|${reference}|(?:length|substr|COALESCE)\\(${reference}(?:, (?:[0-9]+|''))*\\))(?: (?:[aA][sS] )?${identifier})?$`,
+  "i"
+);
+const boundPattern = new RegExp(`^(${reference}) (?:>=|>|<) \\?$`);
+const conditionPattern = new RegExp(
+  `^(?:lower\\((${reference})\\)|(${reference})) (?:=|LIKE|IN) (\\?|\\((?:\\?(?:,\\?)*|NULL)\\))$`,
+  "i"
+);
+const orderPattern = new RegExp(
+  `^(${reference})(?: COLLATE NOCASE)?(?: (?:ASC|DESC))?$`,
+  "i"
+);
+const casePattern = new RegExp(
+  `^CASE (${reference})((?: WHEN [0-9]+ THEN [0-9]+)+) END$`
+);
 const invalid = () => {
   throw new Error("Invalid database query");
 };
@@ -13,9 +38,7 @@ const invalid = () => {
 export function queryScope(table: string, joins: string[] = []) {
   const tables: Record<string, string> = {};
   const addTable = (value: string) => {
-    const match = value.match(
-      new RegExp(`^(${identifier})(?: (${identifier}))?$`)
-    );
+    const match = value.match(tablePattern);
     if (!match || !Object.hasOwn(models, match[1])) return invalid();
     tables[match[2] ?? match[1]] = match[1];
   };
@@ -24,7 +47,7 @@ export function queryScope(table: string, joins: string[] = []) {
     const parts = value.split(".");
     const [owner, name] = parts.length === 2 ? parts : ["", parts[0]];
     if (
-      !new RegExp(`^${reference}$`).test(value) ||
+      !referencePattern.test(value) ||
       !(owner
         ? tables[owner] && Object.hasOwn(models[tables[owner]].fields, name)
         : Object.values(tables).some((key) =>
@@ -34,11 +57,7 @@ export function queryScope(table: string, joins: string[] = []) {
       invalid();
   };
   for (const join of joins) {
-    const match = join.match(
-      new RegExp(
-        `^LEFT JOIN (${identifier}(?: ${identifier})?) ON (${reference}) = (${reference})$`
-      )
-    );
+    const match = join.match(joinPattern);
     if (!match) return invalid();
     addTable(match[1]);
     column(match[2]);
@@ -48,14 +67,7 @@ export function queryScope(table: string, joins: string[] = []) {
     const parts = value.match(/(?:[^,()]|\([^()]*\))+/g) ?? [];
     if (parts.join(",") !== value) return invalid();
     for (const part of parts) {
-      const match = part
-        .trim()
-        .match(
-          new RegExp(
-            `^(\\*|${identifier}\\.\\*|${reference}|(?:length|substr|COALESCE)\\(${reference}(?:, (?:[0-9]+|''))*\\))(?: (?:[aA][sS] )?${identifier})?$`,
-            "i"
-          )
-        );
+      const match = part.trim().match(fieldPattern);
       if (!match) return invalid();
       const expression = match[1];
       if (expression === "*") continue;
@@ -72,7 +84,7 @@ export function queryScope(table: string, joins: string[] = []) {
   };
   const where = (value: string, parameters: (string | number | null)[]) => {
     for (const part of value ? value.split(" AND ") : []) {
-      if (part === "(s.title, s.id) > (? COLLATE NOCASE, ?)") {
+      if (part === afterSongFilter) {
         column("s.title");
         column("s.id");
         continue;
@@ -83,17 +95,12 @@ export function queryScope(table: string, joins: string[] = []) {
         column("s.title");
         continue;
       }
-      const bound = part.match(new RegExp(`^(${reference}) (?:>=|>|<) \\?$`));
+      const bound = part.match(boundPattern);
       if (bound) {
         column(bound[1]);
         continue;
       }
-      const match = part.match(
-        new RegExp(
-          `^(?:lower\\((${reference})\\)|(${reference})) (?:=|LIKE|IN) (\\?|\\((?:\\?(?:,\\?)*|NULL)\\))$`,
-          "i"
-        )
-      );
+      const match = part.match(conditionPattern);
       if (!match) return invalid();
       column(match[1] ?? match[2]);
     }
@@ -110,21 +117,12 @@ export function queryScope(table: string, joins: string[] = []) {
   };
   const order = (value: string) => {
     for (const part of value.split(",")) {
-      const match = part
-        .trim()
-        .match(
-          new RegExp(
-            `^(${reference})(?: COLLATE NOCASE)?(?: (?:ASC|DESC))?$`,
-            "i"
-          )
-        );
+      const match = part.trim().match(orderPattern);
       if (match) {
         column(match[1]);
         continue;
       }
-      const cases = part.match(
-        new RegExp(`^CASE (${reference})((?: WHEN [0-9]+ THEN [0-9]+)+) END$`)
-      );
+      const cases = part.match(casePattern);
       if (!cases) return invalid();
       column(cases[1]);
     }

@@ -89,26 +89,84 @@ export function audibleParts(tab: Tablature) {
   return parts.map((part) => (solo ? !!part.solo : !part.muted));
 }
 
+type PartCursor = {
+  notes: TabNote[];
+  offset: number;
+  base: number;
+  tick: number;
+};
+
+// Each part owns a disjoint block of string slots. At a shared onset all
+// notes of an earlier part precede every note of a later one.
+const compareParts = (a: PartCursor, b: PartCursor) =>
+  a.tick - b.tick || a.base - b.base;
+
 export function scorePlaybackTab(
   tab: Tablature,
   includeSilent = false
 ): Tablature {
   if (!tab.tracks?.length) return tab;
   const tuning = [...slotTuning(tab), 0];
-  const enabled = audibleParts(tab);
-  const notes: TabNote[] = includeSilent || enabled[0] ? [...tab.notes] : [];
-  tab.tracks.forEach((track, index) => {
-    // Preserve physical string slot numbers even when a part is muted.
-    tuning.push(...slotTuning(track));
-    if (!includeSilent && !enabled[index + 1]) return;
-    for (const note of track.notes)
-      notes.push({ ...note, string: scoreStringSlot(index + 1, note.string) });
-  });
-  return {
-    ...tab,
-    tuning,
-    notes: notes.sort((a, b) => a.tick - b.tick || a.string - b.string)
-  };
+  const enabled = includeSilent ? null : audibleParts(tab);
+  const heap: PartCursor[] = [];
+  let count = 0;
+  for (const [part, track] of [tab, ...tab.tracks].entries()) {
+    if (part) tuning.push(...slotTuning(track));
+    if ((enabled && !enabled[part]) || !track.notes.length) continue;
+    heap.push({
+      notes: track.notes,
+      offset: 0,
+      base: scoreStringSlot(part, 0),
+      tick: track.notes[0].tick
+    });
+    count += track.notes.length;
+  }
+
+  return { ...tab, tuning, notes: mergeParts(heap, count) };
+}
+
+// Merge the ordered tracks with one heap entry per nonempty part.
+function mergeParts(heap: PartCursor[], count: number): TabNote[] {
+  heap.sort(compareParts);
+  const notes = new Array<TabNote>(count);
+  let ordered = true;
+  for (let i = 0; i < count; i++) {
+    let cursor = heap[0];
+    const note = cursor.notes[cursor.offset++];
+    notes[i] = cursor.base
+      ? { ...note, string: cursor.base + note.string }
+      : note;
+    if (cursor.offset < cursor.notes.length) {
+      const next = cursor.notes[cursor.offset];
+      if (
+        next.tick < note.tick ||
+        (next.tick === note.tick && next.string < note.string)
+      )
+        ordered = false;
+      if (next.tick === note.tick) continue;
+      cursor.tick = next.tick;
+    } else {
+      cursor = heap.pop()!;
+      if (!heap.length) break;
+    }
+    // Only the root changed. Move it down to the next valid position.
+    let parent = 0;
+    while (parent * 2 + 1 < heap.length) {
+      let child = parent * 2 + 1;
+      if (
+        child + 1 < heap.length &&
+        compareParts(heap[child + 1], heap[child]) < 0
+      )
+        child++;
+      if (compareParts(heap[child], cursor) >= 0) break;
+      heap[parent] = heap[child];
+      parent = child;
+    }
+    heap[parent] = cursor;
+  }
+  // Callers can also pass an unnormalized score.
+  if (!ordered) notes.sort((a, b) => a.tick - b.tick || a.string - b.string);
+  return notes;
 }
 
 export function tablatureHasEvents(tab?: Tablature | null) {

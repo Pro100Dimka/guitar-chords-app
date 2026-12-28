@@ -1,5 +1,7 @@
+import sys
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +11,39 @@ import separate
 
 
 class SingleGuitarBusTests(unittest.TestCase):
+    def test_mobile_releases_each_reference_before_loading_the_next(self):
+        from cleanup import MIN_CLEAN_SAMPLES
+
+        for n in (MIN_CLEAN_SAMPLES-1, MIN_CLEAN_SAMPLES):
+            with self.subTest(samples=n), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "Гитары.wav").touch()
+                mix = np.zeros((n, 2), dtype="f")
+                loaded = {}
+
+                def read(path):
+                    if path.stem == "Гитары":
+                        return mix
+                    self.assertTrue(all(ref() is None for ref in loaded.values()))
+                    audio = np.zeros_like(mix)
+                    loaded[path.stem] = weakref.ref(audio)
+                    return audio
+
+                def echo(audio):
+                    self.assertTrue(all(ref() is None for ref in loaded.values()))
+                    return 0, 0
+
+                with (
+                    patch.object(sys, "getandroidapilevel", create=True),
+                    patch.object(separate, "read_stem", read),
+                    patch("cleanup.spectral_copy", lambda x, *args, **kwargs: x),
+                    patch("cleanup.echo", echo),
+                    patch("polish.polish", lambda x, report: x),
+                ):
+                    separate.refine(None, mix, None, folder, 63, diagnostics=False, single_bus=True)
+                names = [name for name in separate.LABELS if name != "Гитары"]
+                self.assertEqual(list(loaded), names if n >= MIN_CLEAN_SAMPLES else [])
+
     def test_panorama_only_for_diagnostics_or_split(self):
         audio = np.zeros((64, 2), dtype="f")
         for diagnostics, single_bus in [(False, True), (True, True), (False, False)]:

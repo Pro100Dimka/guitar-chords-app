@@ -1,4 +1,5 @@
 import { readGrid } from "./score-grid";
+import { backgroundTurn } from "./cooperative-work";
 import { TAB_MAX_BARS } from "./tablature";
 import { chordPattern } from "./chord-theory";
 import { allRhythms } from "./accompaniment-patterns.ts";
@@ -22,9 +23,8 @@ export interface SongAccompaniment {
 interface Attack {
   time: number;
   weight: number;
-  notes: number;
   pitches: number[];
-  strings?: { string: number; midi: number }[];
+  voicing?: { pitches: Record<string, number>; classes: number };
   root?: number;
 }
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -32,7 +32,7 @@ const object = (value: unknown): value is Record<string, unknown> =>
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-function attacksFrom(
+function noteAttacks(
   value: unknown,
   duration: number,
   maxAttackSpan = 0.045
@@ -74,27 +74,33 @@ function attacksFrom(
   }
   notes.sort((a, b) => a.time - b.time);
   const attacks: Attack[] = [];
-  let pitches = new Set<number>();
   for (const note of notes) {
     const last = attacks[attacks.length - 1];
     if (last && note.time - last.time <= maxAttackSpan) {
-      pitches.add(note.midi);
-      last.notes = pitches.size;
-      last.pitches = [...pitches];
+      if (!last.pitches.includes(note.midi)) last.pitches.push(note.midi);
       last.weight = Math.max(last.weight, note.weight);
     } else {
-      pitches = new Set([note.midi]);
       attacks.push({
         time: note.time,
         weight: note.weight,
-        notes: 1,
         pitches: [note.midi]
       });
     }
   }
-  if (Array.isArray(value.segments) && value.segments.length <= 15000) {
+  return attacks;
+}
+
+// Boundary recovery only needs measured pitches. Resolve chord shapes
+// separately for rhythm matching, where string assignments are used.
+function attacksFrom(value: unknown, duration: number, maxAttackSpan = 0.045) {
+  const attacks = noteAttacks(value, duration, maxAttackSpan);
+  if (
+    object(value) &&
+    Array.isArray(value.segments) &&
+    value.segments.length <= 15000
+  ) {
     const segments = value.segments;
-    const voicings = new Map<string, Attack["strings"]>();
+    const voicings = new Map<string, Attack["voicing"]>();
     const tuning = [40, 45, 50, 55, 59, 64];
     let index = 0;
     for (const attack of attacks) {
@@ -119,14 +125,15 @@ function attacksFrom(
         continue;
       if (!voicings.has(segment.chord)) {
         const shape = selectedChordShape(segment.chord);
+        const notes = shape?.frets.flatMap((fret, string) =>
+          fret === null ? [] : [{ string, midi: tuning[string] + fret }]
+        );
         voicings.set(
           segment.chord,
-          shape?.frets.flatMap((fret, string) =>
-            fret === null ? [] : [{ string, midi: tuning[string] + fret }]
-          )
+          notes?.length ? chordVoicing(notes) : undefined
         );
       }
-      attack.strings = voicings.get(segment.chord);
+      attack.voicing = voicings.get(segment.chord);
       attack.root = chordRoot(segment.chord);
     }
   }
@@ -197,9 +204,7 @@ function recoverMaskedProgression(
         .split("|")
         .map(Number);
       if (chordRoot(segment.chord) !== lastRoot) continue;
-      const near = attacks.filter(
-        ({ time }) => time >= start - 0.24 && time < end
-      );
+      const near = attackWindow(attacks, start - 0.24, end);
       const first = near.find(
         (attack) => attack.time <= start + 0.2 && bass(attack, firstRoot, 43)
       );
@@ -278,11 +283,8 @@ function recoverMaskedProgression(
       const priorPower = labels
         .map((row) => row[0])
         .find((label) => label.endsWith("5"));
-      const priorBass = attacks.filter(
-        (attack) =>
-          attack.time >= before.start &&
-          attack.time < firstTime &&
-          bass(attack, priorRoot, 45)
+      const priorBass = attackWindow(attacks, before.start, firstTime).filter(
+        (attack) => bass(attack, priorRoot, 45)
       );
       const priorStart = priorBass[0]?.time;
       if (
@@ -294,9 +296,7 @@ function recoverMaskedProgression(
         firstTime - priorStart >= 0.55 &&
         priorBass.length >= 3
       ) {
-        const priorStereo = stereo.filter(
-          ({ time }) => time >= priorStart && time < firstTime
-        );
+        const priorStereo = attackWindow(stereo, priorStart, firstTime);
         const voiced = (interval: number) =>
           priorStereo.filter(({ pitches }) =>
             pitches.some((pitch) => pitch % 12 === (priorRoot + interval) % 12)
@@ -334,12 +334,12 @@ export function recoverRecurringChordChanges(
   segments: ChordSegment[],
   duration: number
 ): ChordSegment[] {
-  const attacks = attacksFrom(raw, duration);
+  const attacks = noteAttacks(raw, duration);
   if (!attacks.length) return segments;
   const stereo = object(raw) ? raw.stereoNoteEvidence : undefined;
   const stereoAttacks =
     object(stereo) && stereo.noteEventsTruncated !== true
-      ? attacksFrom(stereo, duration)
+      ? noteAttacks(stereo, duration)
       : [];
   segments = recoverMaskedProgression(segments, attacks, stereoAttacks);
   const recurring = new Map<string, Map<number, string[]>>();
@@ -360,11 +360,15 @@ export function recoverRecurringChordChanges(
       continue;
     const key = `${before.chord}|${after.chord}`;
     const choices = recurring.get(key) ?? new Map<number, string[]>();
-    choices.set(root, [...(choices.get(root) ?? []), middle.chord]);
+    const labels = choices.get(root) ?? [];
+    labels.push(middle.chord);
+    choices.set(root, labels);
     recurring.set(key, choices);
     const rootPair = `${chordRoot(before.chord)}|${chordRoot(after.chord)}`;
     const roots = recurringRoots.get(rootPair) ?? new Map<number, string[]>();
-    roots.set(root, [...(roots.get(root) ?? []), middle.chord]);
+    const rootLabels = roots.get(root) ?? [];
+    rootLabels.push(middle.chord);
+    roots.set(root, rootLabels);
     recurringRoots.set(rootPair, roots);
   }
   const result: ChordSegment[] = [];
@@ -389,11 +393,12 @@ export function recoverRecurringChordChanges(
         powerChord &&
         (labels?.filter((label) => label === powerChord).length ?? 0) >= 2
       ) {
-        const tail = stereoAttacks.filter(
-          ({ time, pitches }) =>
-            time >= after.end - 1.1 &&
-            time < after.end &&
-            pitches.some((pitch) => pitch <= 55 && pitch % 12 === root)
+        const tail = attackWindow(
+          stereoAttacks,
+          after.end - 1.1,
+          after.end
+        ).filter(({ pitches }) =>
+          pitches.some((pitch) => pitch <= 55 && pitch % 12 === root)
         );
         const start = tail[0]?.time;
         if (
@@ -450,11 +455,12 @@ export function recoverRecurringChordChanges(
       if (choices.length === 1) {
         const [root, labels] = choices[0];
         const powerChord = labels.find((label) => label.endsWith("5"));
-        const rootPulses = attacks.filter(
-          ({ time, pitches }) =>
-            time >= after.start - 0.06 &&
-            time < after.end &&
-            pitches.some((pitch) => pitch <= 52 && pitch % 12 === root)
+        const rootPulses = attackWindow(
+          attacks,
+          after.start - 0.06,
+          after.end
+        ).filter(({ pitches }) =>
+          pitches.some((pitch) => pitch <= 52 && pitch % 12 === root)
         );
         const sustainedFifth = raw.noteEvents.some(
           (note) =>
@@ -527,17 +533,21 @@ export function recoverRecurringChordChanges(
     const lowRoot = (attack: Attack, pitchClass: number) =>
       attack.pitches.some((pitch) => pitch <= 55 && pitch % 12 === pitchClass);
     const fifth = (root + 7) % 12;
-    const start = attacks.find(
+    // The final confirmation can fall exactly on the inclusive upper limit.
+    const nearby = attacks.slice(
+      firstAttackAt(attacks, after.start - 0.1),
+      firstAttackAt(attacks, after.end + 0.02, true)
+    );
+    const start = nearby.find(
       ({ time, weight, pitches }) =>
         time > before.start + 0.1 &&
-        time >= after.start - 0.1 &&
         time <= after.start + 0.35 &&
         weight >= 0.65 &&
         pitches.some((pitch) => pitch <= 55 && pitch % 12 === root)
     );
     const end =
       start &&
-      attacks.find(
+      nearby.find(
         (attack) =>
           attack.time >= start.time + 0.45 &&
           attack.time <= Math.min(after.end + 0.02, start.time + 1.5) &&
@@ -549,7 +559,7 @@ export function recoverRecurringChordChanges(
     if (
       !start ||
       !end ||
-      !attacks.some(
+      !nearby.some(
         ({ time, pitches }) =>
           time >= start.time &&
           time < end.time &&
@@ -576,7 +586,7 @@ export function recoverRecurringChordChanges(
   if (object(panned) && panned.noteEventsTruncated !== true)
     advanceLateChordChanges(
       result,
-      attacksFrom(panned, duration, 0),
+      noteAttacks(panned, duration, 0),
       stereoAttacks
     );
   return result;
@@ -594,10 +604,8 @@ function advanceLateChordChanges(
     from: number,
     to: number
   ) =>
-    channel.filter(
-      ({ time, weight, pitches }) =>
-        time >= from &&
-        time < to &&
+    attackWindow(channel, from, to).filter(
+      ({ weight, pitches }) =>
         weight >= 0.52 &&
         pitches.some(
           (pitch) => pitch >= 40 && pitch <= 55 && pitch % 12 === root
@@ -655,7 +663,7 @@ export function refineChordChangesNearEstimatedWords(
 ): ChordSegment[] {
   const estimated = words.filter((word) => word.timingEstimated);
   if (!estimated.length) return segments;
-  const attacks = attacksFrom(raw, duration);
+  const attacks = noteAttacks(raw, duration);
   if (!attacks.length) return segments;
   const result = segments.map((segment) => ({ ...segment }));
   for (let index = 1; index < result.length; index++) {
@@ -704,67 +712,121 @@ export function refineChordChangesNearEstimatedWords(
   return result;
 }
 
-function expectedPitch(attack: Attack, symbol: string): number | undefined {
-  const notes = attack.strings;
-  if (!notes?.length) return;
+// All attacks of a chord use the same strings, basses and pitch classes.
+function chordVoicing(notes: { string: number; midi: number }[]) {
   const bass = notes.reduce((a, b) => (a.midi < b.midi ? a : b));
-  if (symbol === "B") return bass.midi;
-  if (symbol === "A")
-    return (
-      notes.find((n) => n.string === 2 && n !== bass) ??
-      notes.find((n) => n.string <= 2 && n !== bass) ??
-      bass
-    ).midi;
-  if (/^[1-6]$/.test(symbol))
-    return notes.find((n) => n.string === 6 - Number(symbol))?.midi;
+  const alternate =
+    notes.find((n) => n.string === 2 && n !== bass) ??
+    notes.find((n) => n.string <= 2 && n !== bass) ??
+    bass;
+  const pitches: Record<string, number> = { B: bass.midi, A: alternate.midi };
+  let classes = 0;
+  for (const { string, midi } of notes) {
+    pitches[6 - string] = midi;
+    classes |= 1 << (midi % 12);
+  }
+  return { pitches, classes };
 }
 
 function pitchMatch(attack: Attack, midi: number | undefined): number {
   if (midi === undefined || attack.pitches.length > 2) return 0;
-  return Math.max(
-    0,
-    ...attack.pitches.map((pitch) =>
-      pitch === midi ? 1 : Math.abs(pitch - midi) === 12 ? 0.35 : 0
-    )
-  );
+  let score = 0;
+  for (const pitch of attack.pitches) {
+    if (pitch === midi) return 1;
+    if (Math.abs(pitch - midi) === 12) score = 0.35;
+  }
+  return score;
 }
 
 type Candidate = AccompanimentSection & { score: number; chordFit: number };
 
-// All attack streams are time-sorted by attacksFrom. Include the start
+// All attack streams are time-sorted by noteAttacks. Include the start
 // of the window and leave attacks on its end for the following window.
-function firstAttackAt(attacks: Attack[], time: number) {
+function firstAttackAt(attacks: Attack[], time: number, skipEqual = false) {
   let low = 0,
     high = attacks.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (attacks[middle].time < time) low = middle + 1;
+    const at = attacks[middle].time;
+    if (at < time || (skipEqual && at === time)) low = middle + 1;
     else high = middle;
   }
   return low;
 }
 
-// Presets with the same subdivision and phase share the same input grid.
+function attackWindow(attacks: Attack[], start: number, end: number) {
+  return attacks.slice(
+    firstAttackAt(attacks, start),
+    firstAttackAt(attacks, end)
+  );
+}
+
+const rhythmTemplates = new Map(
+  allRhythms.map((preset) => {
+    const mask = [...preset.pattern].map((symbol) => symbol !== "-");
+    const sameDivision = allRhythms.filter(
+      (other) => other.division === preset.division
+    );
+    return [
+      preset,
+      {
+        mask,
+        density: mask.filter(Boolean).length / mask.length,
+        phases: Math.max(
+          ...sameDivision.map((other) => other.pattern.length * 4)
+        ),
+        pickingPhases: Math.max(
+          0,
+          ...sameDivision
+            .filter((other) => other.id.startsWith("pick-"))
+            .map((other) => other.pattern.length * 4)
+        )
+      }
+    ] as const;
+  })
+);
+
+// Later phases can only lose slots. Pack their exact ranges together
+// without rounding the time comparisons at the window boundary.
+function phaseGrids(span: number, step: number, phases: number) {
+  let slots = 0;
+  while (slots * step < span) slots++;
+  const offsets = [0];
+  for (let i = 0; i < phases; i++) {
+    const phase = (i * step) / 4;
+    while (slots && phase + (slots - 1) * step >= span) slots--;
+    offsets.push(offsets[i] + slots);
+  }
+  const size = offsets[phases];
+  return {
+    offsets,
+    observed: 0,
+    support: new Float64Array(size),
+    chords: new Float32Array(size),
+    strongest: new Uint16Array(size)
+  };
+}
+
 function observePhase(
+  grid: ReturnType<typeof phaseGrids>,
+  offset: number,
   attacks: Attack[],
   chordAttacks: boolean[],
   start: number,
-  end: number,
   step: number,
   phase: number
 ) {
-  let slots = 0;
-  while (phase + slots * step < end - start) slots++;
-  const support = new Float64Array(slots);
-  const chords = new Float32Array(slots);
-  const strongest = new Uint16Array(slots);
+  const { support, chords, strongest } = grid;
+  const base = grid.offsets[offset];
+  const slots = grid.offsets[offset + 1] - base;
   const tolerance = Math.min(0.1, step * 0.32);
   for (let attackIndex = 0; attackIndex < attacks.length; attackIndex++) {
     const attack = attacks[attackIndex];
     const position = (attack.time - start - phase) / step;
-    const index = Math.round(position);
-    const error = Math.abs(position - index) * step;
-    if (index < 0 || index >= slots || error > tolerance) continue;
+    const slot = Math.round(position);
+    const error = Math.abs(position - slot) * step;
+    if (slot < 0 || slot >= slots || error > tolerance) continue;
+    const index = base + slot;
     const weight = attack.weight * (1 - (0.5 * error) / tolerance);
     if (chordAttacks[attackIndex])
       chords[index] = Math.max(chords[index], weight);
@@ -774,7 +836,7 @@ function observePhase(
       strongest[index] = attackIndex;
     }
   }
-  return { support, chords, strongest };
+  grid.observed = offset + 1;
 }
 
 function choose(
@@ -784,27 +846,29 @@ function choose(
   tempo: number,
   partialStrum?: string | true
 ): Candidate[] {
-  const local = attacks.slice(
-    firstAttackAt(attacks, start),
-    firstAttackAt(attacks, end)
-  );
+  const local = attackWindow(attacks, start, end);
   if (local.length < 4) return [];
   // Missing model notes are NOT evidence of fingerpicking. Only positive
   // harmonic clusters support strumming; picking needs a repeating pitch order.
   const chordAttacks = local.map((attack) => {
-    const classes = new Set(
-      attack.pitches
-        .filter((pitch) =>
-          attack.strings?.some((note) => note.midi % 12 === pitch % 12)
-        )
-        .map((pitch) => pitch % 12)
-    );
+    if (!attack.voicing || attack.pitches.length < 2) return false;
+    let classes = 0,
+      count = 0;
+    for (const pitch of attack.pitches) {
+      const bit = 1 << (pitch % 12);
+      if (bit & attack.voicing.classes && !(bit & classes)) {
+        classes |= bit;
+        count++;
+      }
+    }
     // Distorted guitar often plays a root/fifth power chord. Repeated
     // octaves of a single bass note still count as only one pitch class.
     const root = attack.root ?? -1;
     return (
-      classes.size >= (partialStrum ? 2 : 3) ||
-      (root >= 0 && classes.has(root) && classes.has((root + 7) % 12))
+      count >= (partialStrum ? 2 : 3) ||
+      (root >= 0 &&
+        !!(classes & (1 << root)) &&
+        !!(classes & (1 << ((root + 7) % 12))))
     );
   });
   const stacked = chordAttacks.filter(Boolean).length / local.length;
@@ -814,9 +878,16 @@ function choose(
   );
   const total = local.reduce((sum, attack) => sum + attack.weight, 0);
   const pitchScores = new Map<string, number[]>();
-  const grids = new Map<number, ReturnType<typeof observePhase>[]>();
+  const grids = new Map<number, ReturnType<typeof phaseGrids>>();
   const candidates: Candidate[] = [];
+  const skipStrum = stacked < 0.12 || local.length * stacked < 5;
+  // Without a pitch score every picking phase fails the sequence lift check.
+  const skipPicking = !local.some(
+    (attack) => attack.voicing && attack.pitches.length <= 2
+  );
   for (const preset of allRhythms) {
+    const { mask, density, phases, pickingPhases } =
+      rhythmTemplates.get(preset)!;
     let winner: Candidate | undefined;
     const kind = preset.id.startsWith("pick-") ? "picking" : "strum";
     if (
@@ -825,11 +896,10 @@ function choose(
         (typeof partialStrum === "string" && preset.id !== partialStrum))
     )
       continue;
-    if (kind === "strum" && (stacked < 0.12 || local.length * stacked < 5))
-      continue;
+    if (kind === "strum" && skipStrum) continue;
+    if (kind === "picking" && skipPicking) continue;
     const step = 60 / tempo / preset.division;
     const cycle = step * preset.pattern.length;
-    const mask = [...preset.pattern].map((symbol) => symbol !== "-");
     // Picking patterns frequently share the same string symbols. Their pitch
     // evidence depends on the attack and symbol, never on the preset or phase.
     const pitchForPosition =
@@ -838,7 +908,7 @@ function choose(
             let scores = pitchScores.get(symbol);
             if (!scores) {
               scores = local.map((attack) =>
-                pitchMatch(attack, expectedPitch(attack, symbol))
+                pitchMatch(attack, attack.voicing?.pitches[symbol])
               );
               pitchScores.set(symbol, scores);
             }
@@ -853,11 +923,18 @@ function choose(
             hitPositions.length
         )
       : undefined;
-    const density = mask.filter(Boolean).length / mask.length;
-    let gridsForStep = grids.get(step);
-    if (!gridsForStep) {
-      gridsForStep = [];
-      grids.set(step, gridsForStep);
+    let grid = grids.get(step);
+    if (!grid) {
+      grid = phaseGrids(
+        end - start,
+        step,
+        typeof partialStrum === "string"
+          ? preset.pattern.length * 4
+          : skipStrum
+            ? pickingPhases
+            : phases
+      );
+      grids.set(step, grid);
     }
     const subdivisions = new Float32Array(
       kind === "strum" && preset.division > 2
@@ -868,14 +945,10 @@ function choose(
     );
     for (let offset = 0; offset < preset.pattern.length * 4; offset++) {
       const phase = (offset * step) / 4;
-      const grid = (gridsForStep[offset] ??= observePhase(
-        local,
-        chordAttacks,
-        start,
-        end,
-        step,
-        phase
-      ));
+      const base = grid.offsets[offset];
+      const slots = grid.offsets[offset + 1] - base;
+      if (offset >= grid.observed)
+        observePhase(grid, offset, local, chordAttacks, start, step, phase);
       subdivisions.fill(0);
       let expected = 0,
         supported = 0,
@@ -884,17 +957,18 @@ function choose(
         restSlots = 0,
         restSupport = 0,
         chordSupport = 0;
-      for (let i = 0; i < grid.support.length; i++) {
-        const weight = grid.support[i];
+      for (let i = 0; i < slots; i++) {
+        const weight = grid.support[base + i];
         const observed = Math.fround(weight);
         const position = i % mask.length;
         if (mask[position]) {
           expected++;
           supported += observed;
-          subdivisions[i % subdivisions.length] += observed;
-          chordSupport += grid.chords[i];
+          if (subdivisions.length > 1)
+            subdivisions[i % subdivisions.length] += observed;
+          chordSupport += grid.chords[base + i];
           if (weight && pitchForPosition && pitchBaseline) {
-            const attack = grid.strongest[i];
+            const attack = grid.strongest[base + i];
             matchedPitch += Math.fround(
               weight * pitchForPosition[position][attack]
             );
@@ -911,7 +985,9 @@ function choose(
       // because both put attacks on the same eighths.
       if (
         subdivisions.length > 1 &&
-        matched - Math.max(...subdivisions) < Math.max(1.1, matched * 0.12)
+        matched -
+          Math.max(subdivisions[0], subdivisions[1], subdivisions[2] ?? 0) <
+          Math.max(1.1, matched * 0.12)
       )
         continue;
       const precision = matched / Math.max(0.001, total);
@@ -1085,6 +1161,8 @@ function measuredWindows(value: unknown, duration: number, lastAttack: number) {
   return windows;
 }
 
+const minimumAttacks = 8;
+
 function* accompanimentWork(
   value: unknown,
   duration: number
@@ -1102,7 +1180,7 @@ function* accompanimentWork(
     return;
   const tempo = value.tempo;
   const attacks = attacksFrom(value, duration);
-  if (attacks.length < 8) return;
+  if (attacks.length < minimumAttacks) return;
   const measured = measuredWindows(
     value.rhythmGrid,
     duration,
@@ -1510,18 +1588,34 @@ export async function inferSongAccompanimentAsync(
   cancelled: () => boolean
 ): Promise<SongAccompaniment | undefined> {
   if (cancelled()) throw new Error("Cancelled");
+  // Each attack needs at least one note. Skip scheduling when the import
+  // cannot supply enough attacks even before grouping simultaneous notes.
+  if (
+    !object(value) ||
+    value.noteEventsVersion !== 1 ||
+    !Array.isArray(value.noteEvents) ||
+    value.noteEvents.length < minimumAttacks
+  )
+    return;
+  // Give the caller a turn before sorting notes and scoring the first window.
+  await backgroundTurn();
+  if (cancelled()) throw new Error("Cancelled");
+  // Let an already queued cancel run before publishing even a short result.
+  // The timer can elapse while the first windows are being scored.
+  const inputTurn = new Promise<void>((resolve) => setTimeout(resolve, 0));
   const work = accompanimentWork(value, duration);
-  let deadline = 0;
+  let deadline = performance.now() + 4;
   let step = work.next();
   while (!step.done) {
     if (cancelled()) throw new Error("Cancelled");
     if (performance.now() >= deadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await backgroundTurn();
       if (cancelled()) throw new Error("Cancelled");
-      deadline = performance.now() + 6;
+      deadline = performance.now() + 4;
     }
     step = work.next();
   }
+  await inputTurn;
   if (cancelled()) throw new Error("Cancelled");
   return step.value;
 }

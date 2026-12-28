@@ -46,6 +46,12 @@ const migrations: (string[] | ((tx: SQLTransaction) => void))[] = [
   // replacements and startup prefix lookups into bounded key range scans.
   [
     "CREATE INDEX IF NOT EXISTS settings_key_nocase ON settings(key COLLATE NOCASE)"
+  ],
+  // Cover both the artist join and literal search without reading the
+  // much larger song records. Keep the title/id prefix for cursor paging.
+  [
+    "DROP INDEX IF EXISTS songs_title_order",
+    "CREATE INDEX songs_title_order ON songs(title COLLATE NOCASE, id, band_id, search_text_lower)"
   ]
 ];
 

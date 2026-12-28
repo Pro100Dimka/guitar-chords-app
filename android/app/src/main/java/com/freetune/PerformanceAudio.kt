@@ -12,6 +12,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -20,6 +21,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.*
 import com.facebook.react.common.LifecycleState
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -37,13 +39,19 @@ import java.nio.ByteOrder
 private const val PREPARED_GUITARS_LIMIT = 12
 
 class PerformanceAudio(private val context: ReactApplicationContext) :
-    ReactContextBaseJavaModule(context), LifecycleEventListener {
+    ReactContextBaseJavaModule(context), LifecycleEventListener, MemoryPressureListener {
+    private val memoryRouter = (context.applicationContext as? ReactApplication)?.reactHost?.memoryPressureRouter
+    private var sampleGeneration = 0L
     private var recorder: PolishedRecorder? = null
     private var player: MediaPlayer? = null
     private var cue: MediaPlayer? = null
     private var guitar: GuitarVoice? = null
     private var metronome: AudioTrack? = null
     private var drumGroove: AudioTrack? = null
+    private var drumGeneration = 0L
+    private var drumGain = 0f
+    private val drumWorker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(1))
+        .apply { allowCoreThreadTimeOut(true) }
     private val metronomeBeats = mutableMapOf<Int, AudioTrack>()
     private val recordedMetronomeBeats = mutableMapOf<String, AudioTrack>()
     private var recordedMetronomeBeat: AudioTrack? = null
@@ -105,12 +113,14 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
     init {
         context.addLifecycleEventListener(this)
+        memoryRouter?.addMemoryPressureListener(this)
         filesWorker.execute { try { reconcileRecordings() } catch (_: Exception) { emit("error") } }
     }
     override fun getName() = "PerformanceAudio"
     override fun getConstants(): Map<String, Any> = mapOf(
         "sampleRate" to instrumentSampleRate,
         "hasMetronomeVoice" to true,
+        "hasInstrumentFLAC" to true,
         "hasExtendedScoreQueue" to true,
         "hasScorePresentationTime" to true,
         "hasMultiTrackScore" to true
@@ -367,10 +377,25 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             return track
         } catch (error: Exception) { track.release(); throw error }
     }
-    @ReactMethod @Synchronized fun startDrumGroove(wave: String, volume: Double) {
-        stopDrumGroove()
+    @ReactMethod fun startDrumGroove(wave: String, volume: Double) {
+        startDrumGrooveAt(wave, volume, 0.0)
+    }
+    @ReactMethod @Synchronized fun startDrumGrooveAt(wave: String, volume: Double, offset: Double) {
         if (!instrumentPlaybackActive || recorder != null ||
-            !volume.isFinite() || wave.length > 8_000_000) return
+            !volume.isFinite() || !offset.isFinite() || offset < 0 || wave.length > 8_000_000) {
+            stopDrumGroove()
+            return
+        }
+        val generation = ++drumGeneration
+        val started = SystemClock.elapsedRealtimeNanos()
+        drumGain = volume.coerceIn(0.0, 1.0).toFloat()
+        // Only the newest pending change matters. Keep the audible track until
+        // its replacement has decoded, accepted the PCM and started playing.
+        drumWorker.queue.clear()
+        drumWorker.execute { prepareDrumGroove(wave, offset, generation, started) }
+    }
+    private fun prepareDrumGroove(wave: String, offset: Double, generation: Long, started: Long) {
+        var pending: AudioTrack? = null
         try {
             val bytes = android.util.Base64.decode(wave, android.util.Base64.DEFAULT)
             require(bytes.size > 44)
@@ -380,18 +405,34 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             require(rate in 8000..192000 && channels in 1..2 && wav.getShort(34).toInt() == 16)
             val frames = (bytes.size - 44) / (channels * 2)
             val track = pcmTrack(bytes, rate, channels, offset = 44, usage = AudioAttributes.USAGE_MEDIA)
-            drumGroove = track
+            pending = track
             check(track.setLoopPoints(0, frames, -1) == AudioTrack.SUCCESS)
-            track.setVolume(volume.coerceIn(0.0, 1.0).toFloat())
-            track.play()
-        } catch (_: Exception) { stopDrumGroove() }
+            synchronized(this) {
+                if (generation != drumGeneration || !instrumentPlaybackActive || recorder != null) return
+                val elapsed = (SystemClock.elapsedRealtimeNanos() - started) / 1e9
+                val phase = offset + if (elapsed > 0.025) elapsed else 0.0
+                val position = Math.round(phase * rate).rem(frames.toLong()).toInt()
+                if (position > 0) check(track.setPlaybackHeadPosition(position) == AudioTrack.SUCCESS)
+                track.setVolume(drumGain)
+                track.play()
+                val previous = drumGroove
+                drumGroove = track
+                pending = null
+                previous?.release()
+            }
+        } catch (_: Exception) {
+            // Retain the last usable loop if the output route rejected this one.
+        } finally { pending?.release() }
     }
     @ReactMethod @Synchronized fun updateDrumGroove(volume: Double, haptics: Double) {
         if (!volume.isFinite() || !haptics.isFinite()) return
-        drumGroove?.setVolume(volume.coerceIn(0.0, 1.0).toFloat())
+        drumGain = volume.coerceIn(0.0, 1.0).toFloat()
+        drumGroove?.setVolume(drumGain)
         if (drumGroove != null && haptics > 0) guitarImpact(0, haptics.coerceIn(0.0, 1.0).toFloat())
     }
     @ReactMethod @Synchronized fun stopDrumGroove() {
+        drumGeneration++
+        drumWorker.queue.clear()
         drumGroove?.release()
         drumGroove = null
     }
@@ -500,19 +541,20 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             if (bytes != null) guitarPcm[key] = bytes
             promise.resolve(bytes != null); return
         }
+        val generation = sampleGeneration
         try { samplerWorker.execute {
             var prepared: GuitarVoice? = null
             var ready = false
             try {
                 val bytes = synchronized(this) {
-                    if (invalidated) { promise.resolve(false); return@execute }
+                    if (invalidated || generation != sampleGeneration) { promise.resolve(false); return@execute }
                     if (preparedGuitars.containsKey(key)) { promise.resolve(true); return@execute }
                     guitarPcm[key]
-                } ?: android.util.Base64.decode(wave, android.util.Base64.DEFAULT)
+                } ?: instrumentSample(wave)
                 require(bytes.size > 44)
                 prepared = guitarTrack(bytes)
                 synchronized(this) {
-                    if (!invalidated) {
+                    if (!invalidated && generation == sampleGeneration) {
                         guitarPcm.remove(key); guitarPcm[key] = bytes
                         if (!preparedGuitars.containsKey(key)) {
                             preparedGuitars[key] = prepared!!
@@ -773,12 +815,32 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         finishTake(); stopPlayback()
         if (!invalidated && context.hasActiveReactInstance()) emit("playbackInterrupted")
     }
+    @Synchronized override fun handleMemoryPressure(level: Int) {
+        // UI_HIDDEN alone is an ordinary app switch. Keep that return path warm.
+        if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || invalidated || instrumentPlaybackActive ||
+            context.lifecycleState == LifecycleState.RESUMED) return
+        clearGuitars()
+        GuitarRender.clear()
+        if (context.hasActiveReactInstance()) {
+            context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("memoryWarning", null)
+        }
+    }
     @Synchronized private fun clearGuitars() {
+        sampleGeneration++
         preparedGuitars.values.forEach { it.release() }
         preparedGuitars.clear(); guitarPcm.clear(); preparingGuitars.clear()
     }
     @Synchronized override fun onHostDestroy() { instrumentPlaybackActive = false; finishTake(); stopPlayback() }
-    @Synchronized override fun invalidate() { invalidated = true; instrumentPlaybackActive = false; finishTake(); stopPlayback(); clearGuitars(); guitarMixer.close(); worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); context.removeLifecycleEventListener(this); super.invalidate() }
+    @Synchronized override fun invalidate() {
+        invalidated = true
+        instrumentPlaybackActive = false
+        memoryRouter?.removeMemoryPressureListener(this)
+        finishTake(); stopPlayback(); clearGuitars(); guitarMixer.close()
+        worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); drumWorker.shutdown()
+        context.removeLifecycleEventListener(this)
+        super.invalidate()
+    }
     @ReactMethod fun addListener(name: String) {}
     @ReactMethod fun removeListeners(count: Int) {}
 }

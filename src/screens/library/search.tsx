@@ -20,10 +20,17 @@ const SearchBar = ({
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const input = useRef<TextInput>(null);
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
-    const timer = setTimeout(() => setFilters(query.trim()), 250);
-    return () => clearTimeout(timer);
-  }, [query, setFilters]);
+    return () => clearTimeout(pending.current);
+  }, []);
+  const applySearch = (text: string, immediate: boolean) => {
+    clearTimeout(pending.current);
+    setQuery(text);
+    const term = text.trim();
+    if (immediate) setFilters(term);
+    else pending.current = setTimeout(() => setFilters(term), 250);
+  };
   return (
     <View style={styles.row}>
       <View style={styles.search}>
@@ -35,7 +42,7 @@ const SearchBar = ({
           placeholderTextColor={palette.glass.muted}
           style={styles.input}
           value={query}
-          onChangeText={setQuery}
+          onChangeText={(text) => applySearch(text, false)}
           keyboardAppearance="dark"
           selectionColor={palette.glass.accent}
           underlineColorAndroid="transparent"
@@ -43,8 +50,7 @@ const SearchBar = ({
           autoCapitalize="none"
           returnKeyType="search"
           onSubmitEditing={({ nativeEvent: { text } }) => {
-            setQuery(text);
-            setFilters(text.trim());
+            applySearch(text, true);
             Keyboard.dismiss();
           }}
         />
@@ -55,8 +61,7 @@ const SearchBar = ({
             hitSlop={6}
             style={({ pressed }) => [styles.clear, pressed && styles.pressed]}
             onPress={() => {
-              setQuery("");
-              setFilters("");
+              applySearch("", true);
               input.current?.focus();
             }}
           >

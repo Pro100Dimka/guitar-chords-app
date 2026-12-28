@@ -96,6 +96,8 @@ const dottedDurations = new Set(
   ])
 );
 
+const longestDotted = Math.max(...dottedDurations);
+
 /** A dotted sustain reserves its string until the exact release tick. */
 export function dottedNoteEnd(note: TabNote): number | undefined {
   const duration = tabNoteDuration(note);
@@ -113,6 +115,7 @@ export function reservedDottedEnd(
     index--
   ) {
     const note = notes[index];
+    if (tabTickEnd(note.tick, longestDotted) <= position.tick) break;
     if (note.string === position.string)
       return Math.max(position.tick, dottedNoteEnd(note) ?? position.tick);
   }
@@ -161,9 +164,9 @@ export function putTabNote(
   previous?: Pick<TabNote, "tick" | "string">,
   finish?: FinishTabEdit
 ): TabEditResult {
-  const notes = tab.notes.filter(
-    (entry) => !previous || !sameNote(previous, entry)
-  );
+  const notes = previous
+    ? tab.notes.filter((entry) => !sameNote(previous, entry))
+    : tab.notes.slice();
   if (
     notes.some((entry) => sameNote(note, entry)) ||
     (tab.instrument !== "drums" &&
@@ -171,9 +174,16 @@ export function putTabNote(
       reservedDottedEnd(notes, note) > note.tick)
   )
     return { error: "TabNoteCollision" };
+  // Preserve the editor's tick/string order so a local edit does not force
+  // the normalizer to deduplicate and sort the entire score.
+  const tick = roundTabTick(note.tick);
+  let index = tabEventOffset(notes, tick);
+  while (notes[index]?.tick === tick && notes[index].string < note.string)
+    index++;
+  notes.splice(index, 0, note);
   return result(finish, {
     ...tab,
-    notes: [...notes, note],
+    notes,
     emptyPositions: tab.emptyPositions?.filter(
       (entry) => !sameNote(entry, note)
     )
@@ -186,17 +196,21 @@ export function pitchFingerings(
   midi: number,
   previous?: TabNote
 ) {
+  const occupied = new Set<number>();
+  for (
+    let i = tabEventOffset(tab.notes, position.tick);
+    tab.notes[i]?.tick === position.tick;
+    i++
+  ) {
+    const note = tab.notes[i];
+    if (note !== previous) occupied.add(note.string);
+  }
   return (tab.tuning ?? TAB_TUNING)
     .flatMap((open, string) => {
       const fret = midi - open;
       return fret >= 0 &&
         fret <= 24 &&
-        !tab.notes.some(
-          (note) =>
-            note !== previous &&
-            note.string === string &&
-            note.tick === position.tick
-        ) &&
+        !occupied.has(string) &&
         reservedDottedEnd(tab.notes, { tick: position.tick, string }) ===
           position.tick
         ? [{ string, fret }]
@@ -246,6 +260,26 @@ export function scoreChordFrets(
     : frets?.slice(0, tuning.length);
 }
 
+// Normalized rests are ordered and disjoint. Only the two boundary
+// rests can leave a fragment after an insertion.
+function clearRests(rests: TabRest[], note: TabNote) {
+  const end = tabTickEnd(note.tick, tabNoteDuration(note));
+  let first = tabEventOffset(rests, note.tick);
+  const before = rests[first - 1];
+  if (before && tabTickEnd(before.tick, before.duration) > note.tick) first--;
+  const after = tabEventOffset(rests, end);
+  if (after <= first) return rests;
+  const left = rests[first];
+  const right = rests[after - 1];
+  const release = tabTickEnd(right.tick, right.duration);
+  const result = rests.slice(0, first);
+  if (left.tick < note.tick)
+    result.push({ ...left, duration: roundTabTick(note.tick - left.tick) });
+  if (release > end)
+    result.push({ tick: end, duration: roundTabTick(release - end) });
+  return result.concat(rests.slice(after));
+}
+
 export function putScoreEvents(
   tab: Tablature,
   notes: TabNote[],
@@ -262,25 +296,21 @@ export function putScoreEvents(
     )
   );
   if (collision) return { error: "TabNoteCollision" };
-  const rests = notes.reduce((remaining, note) => {
-    const end = tabTickEnd(note.tick, tabNoteDuration(note));
-    return remaining.flatMap((rest) => {
-      const restEnd = tabTickEnd(rest.tick, rest.duration);
-      if (restEnd <= note.tick || rest.tick >= end) return [rest];
-      return [
-        ...(rest.tick < note.tick
-          ? [{ ...rest, duration: roundTabTick(note.tick - rest.tick) }]
-          : []),
-        ...(restEnd > end
-          ? [{ tick: end, duration: roundTabTick(restEnd - end) }]
-          : [])
-      ];
-    });
-  }, tab.rests ?? []);
+  const rests = notes.reduce(clearRests, tab.rests ?? []);
+  const merged = tab.notes.slice();
+  for (const note of notes) {
+    let index = tabEventOffset(merged, note.tick);
+    while (
+      merged[index]?.tick === note.tick &&
+      merged[index].string <= note.string
+    )
+      index++;
+    merged.splice(index, 0, note);
+  }
   return result(finish, {
     ...tab,
     version: 3,
-    notes: [...tab.notes, ...notes],
+    notes: merged,
     ...(tab.rests ? { rests } : {}),
     ...(chord
       ? {
@@ -472,10 +502,40 @@ export function copyTabBars(
   };
 }
 
-const clipNote = (note: TabNote, end: number): TabNote => ({
-  ...note,
-  duration: roundTabTick(Math.min(tabNoteDuration(note), end - note.tick))
-});
+function spliceBarNotes(
+  notes: TabNote[],
+  start: number,
+  end: number,
+  shift: number,
+  copied: TabNote[] = []
+) {
+  const edited: TabNote[] = [];
+  // Keep overlapping clipboard data last so normalization still resolves
+  // duplicate attacks in favor of the paste.
+  let pending = copied.length > 0;
+  const fits = copied.every(
+    (note) => roundTabTick(note.tick + start) < roundTabTick(end + shift)
+  );
+  const paste = () => {
+    for (const note of copied)
+      edited.push({ ...note, tick: note.tick + start });
+    pending = false;
+  };
+  for (const note of notes) {
+    if (note.tick < start) {
+      const duration = roundTabTick(
+        Math.min(tabNoteDuration(note), start - note.tick)
+      );
+      edited.push(duration === note.duration ? note : { ...note, duration });
+    } else if (note.tick >= end) {
+      if (pending && fits) paste();
+      edited.push(shift ? { ...note, tick: note.tick + shift } : note);
+    }
+  }
+  if (pending) paste();
+  return edited;
+}
+
 const clipRest = <T extends TabRest>(rest: T, end: number): T => ({
   ...rest,
   duration: Math.min(rest.duration, end - rest.tick)
@@ -606,17 +666,7 @@ export function insertTabBar(
         tick: chord.tick + start
       }))
     ].sort((a, b) => a.tick - b.tick),
-    notes: [
-      ...tab.notes.map((note) =>
-        note.tick >= start
-          ? { ...note, tick: note.tick + ticks }
-          : clipNote(note, start)
-      ),
-      ...(clipboard?.notes.map((note) => ({
-        ...note,
-        tick: note.tick + start
-      })) ?? [])
-    ],
+    notes: spliceBarNotes(tab.notes, start, start, ticks, clipboard?.notes),
     rests: [
       ...(tab.rests ?? []).map((rest) =>
         rest.tick >= start
@@ -665,13 +715,7 @@ export function deleteTabBar(
       .map((chord) =>
         chord.tick >= end ? { ...chord, tick: chord.tick - ticks } : chord
       ),
-    notes: tab.notes
-      .filter((note) => note.tick < start || note.tick >= end)
-      .map((note) =>
-        note.tick >= end
-          ? { ...note, tick: note.tick - ticks }
-          : clipNote(note, start)
-      ),
+    notes: spliceBarNotes(tab.notes, start, end, -ticks),
     rests: (tab.rests ?? [])
       .filter((rest) => rest.tick < start || rest.tick >= end)
       .map((rest) =>
@@ -722,12 +766,7 @@ export function pasteTabBar(
         tick: chord.tick + start
       }))
     ].sort((a, b) => a.tick - b.tick),
-    notes: [
-      ...tab.notes
-        .filter((note) => note.tick < start || note.tick >= end)
-        .map((note) => (note.tick < start ? clipNote(note, start) : note)),
-      ...clipboard.notes.map((note) => ({ ...note, tick: note.tick + start }))
-    ],
+    notes: spliceBarNotes(tab.notes, start, end, 0, clipboard.notes),
     rests: [
       ...(tab.rests ?? [])
         .filter((rest) => rest.tick < start || rest.tick >= end)

@@ -231,7 +231,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     @objc override static func requiresMainQueueSetup() -> Bool { true }
     @objc override func constantsToExport() -> [AnyHashable: Any] {
         ["hasMetronomeVoice": true, "hasMultiTrackScore": true, "hasExtendedScoreQueue": true,
-         "hasScorePresentationTime": true]
+         "hasScorePresentationTime": true, "hasInstrumentFLAC": true]
     }
     override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio", "onScorePresentation"] }
@@ -585,8 +585,16 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         guitarClickVoice = nil
     }
     @objc func startDrumGroove(_ wave: String, volume: Double) {
-        stopDrumGroove()
-        guard canPlayInstrument, recorder == nil, volume.isFinite else { return }
+        startDrumGrooveAt(wave, volume: volume, offset: 0)
+    }
+    @objc func startDrumGrooveAt(_ wave: String, volume: Double, offset: Double) {
+        guard canPlayInstrument, recorder == nil, volume.isFinite, offset.isFinite, offset >= 0 else {
+            stopDrumGroove()
+            return
+        }
+        // Invalidate stale decodes, but keep the current rhythm audible until
+        // the replacement has been prepared and accepted by AVAudioPlayer.
+        drumGrooveGeneration &+= 1
         let generation = drumGrooveGeneration
         let startedAt = ProcessInfo.processInfo.systemUptime
         drumGrooveGain = Float(min(1, max(0, volume)))
@@ -596,7 +604,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             self?.control.async { [weak self] in
                 guard let self, self.drumGrooveGeneration == generation,
                       self.canPlayInstrument, self.recorder == nil else { return }
-                self.playDrumGroove(audio, startedAt: startedAt)
+                self.playDrumGroove(audio, startedAt: startedAt, offset: offset)
             }
         }
     }
@@ -611,7 +619,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         try session.setActive(true)
     }
 
-    private func playDrumGroove(_ audio: AVAudioPlayer, startedAt: TimeInterval) {
+    private func playDrumGroove(_ audio: AVAudioPlayer, startedAt: TimeInterval, offset: TimeInterval) {
         do {
             if !stringSessionActive {
                 try activateInstrumentSession()
@@ -622,10 +630,12 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
             guard audio.prepareToPlay() else { return }
             let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
             // Preserve the clock phase if preparing the loop missed its downbeat.
-            if elapsed > 0.025, audio.duration > 0 {
-                audio.currentTime = elapsed.truncatingRemainder(dividingBy: audio.duration)
+            if (offset > 0 || elapsed > 0.025), audio.duration > 0 {
+                let phase = offset + (elapsed > 0.025 ? elapsed : 0)
+                audio.currentTime = phase.truncatingRemainder(dividingBy: audio.duration)
             }
             guard audio.play() else { return }
+            drumGroove?.stop()
             drumGroove = audio
         } catch { return }
     }
@@ -786,7 +796,17 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         pendingFingerings[key] = [resolve]
         worker.async { [weak self] in
             let prepared: (AVAudioPlayer, AVAudioPlayer, Int)? = {
-                guard let data = Data(base64Encoded: wave),
+                let data: Data?
+                let drum = wave.hasPrefix("drum-flac:")
+                if drum || wave.hasPrefix("bass-flac:") {
+                    let parts = wave.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+                    guard parts.count == 4, let rate = Int32(parts[1]),
+                          let gain = Double(parts[2]) else { return nil }
+                    data = FTInstrumentWave(String(parts[3]), rate, gain, drum)
+                } else {
+                    data = Data(base64Encoded: wave)
+                }
+                guard let data,
                       let first = try? AVAudioPlayer(data: data), let second = try? AVAudioPlayer(data: data),
                       first.prepareToPlay(), second.prepareToPlay() else { return nil }
                 return (first, second, data.count * 2)

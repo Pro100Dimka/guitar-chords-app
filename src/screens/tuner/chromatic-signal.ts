@@ -28,7 +28,7 @@ let spectrumPlan:
       rate: number;
       window: Float64Array;
       coefficients: Float64Array;
-      samples: Float64Array;
+      samples: number[];
     }
   | undefined;
 
@@ -69,33 +69,47 @@ export function signalLevels(
         const frequency = 55 * (Math.min(5000, rate * 0.45) / 55) ** (i / 31);
         return 2 * Math.cos((2 * Math.PI * frequency) / rate);
       }),
-      samples: new Float64Array(length)
+      samples: new Array<number>(length)
     };
   }
-  const plan = spectrumPlan;
+  const { samples: windowed, window, coefficients } = spectrumPlan;
   for (let i = 0; i < length; i++)
-    plan.samples[i] = cleanSample(samples[offset + i]) * plan.window[i];
+    windowed[i] = cleanSample(samples[offset + i]) * window[i];
   // The independent Goertzel recurrences can share each windowed sample read.
   const levels: number[] = [];
-  for (let band = 0; band < plan.coefficients.length; band += 2) {
-    const first = plan.coefficients[band];
-    const second = plan.coefficients[band + 1];
+  for (let band = 0; band < coefficients.length; band += 4) {
+    const first = coefficients[band];
+    const second = coefficients[band + 1];
+    const third = coefficients[band + 2];
+    const fourth = coefficients[band + 3];
     let previousA = 0;
     let beforeA = 0;
     let previousB = 0;
     let beforeB = 0;
+    let previousC = 0;
+    let beforeC = 0;
+    let previousD = 0;
+    let beforeD = 0;
     for (let j = 0; j < length; j++) {
-      const sample = plan.samples[j];
+      const sample = windowed[j];
       const nextA = sample + first * previousA - beforeA;
       const nextB = sample + second * previousB - beforeB;
+      const nextC = sample + third * previousC - beforeC;
+      const nextD = sample + fourth * previousD - beforeD;
       beforeA = previousA;
       previousA = nextA;
       beforeB = previousB;
       previousB = nextB;
+      beforeC = previousC;
+      previousC = nextC;
+      beforeD = previousD;
+      previousD = nextD;
     }
     levels.push(
       spectrumLevel(previousA, beforeA, first, length),
-      spectrumLevel(previousB, beforeB, second, length)
+      spectrumLevel(previousB, beforeB, second, length),
+      spectrumLevel(previousC, beforeC, third, length),
+      spectrumLevel(previousD, beforeD, fourth, length)
     );
   }
   return levels;

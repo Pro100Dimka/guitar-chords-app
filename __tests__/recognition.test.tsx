@@ -13,6 +13,7 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import glyphs from "react-native-vector-icons/glyphmaps/MaterialCommunityIcons.json";
 import {
   Alert,
+  Animated,
   AppState,
   type AppStateStatus,
   AccessibilityInfo,
@@ -504,6 +505,34 @@ test.each(["android", "ios"])(
     );
   }
 );
+
+test("the listening pulse sleeps while inactive and stops during song analysis", async () => {
+  jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(false);
+  const capture = deferred<{ title: string; artist: string; source: string }>();
+  NativeModules.SongRecognition.recognizeMicrophone.mockReturnValue(capture.promise);
+  const analysis = deferred<Awaited<ReturnType<typeof localChords.recognizeMatchedLocalSong>>>();
+  const match = jest.spyOn(localChords, "recognizeMatchedLocalSong").mockReturnValueOnce(analysis.promise);
+  const stop = jest.fn();
+  const start = jest.fn();
+  jest.spyOn(Animated, "loop").mockReturnValue({ start, stop, reset: jest.fn() });
+  const listeners = new Set<(state: AppStateStatus) => void>();
+  jest.spyOn(AppState, "addEventListener").mockImplementation((_, listener) => {
+    listeners.add(listener);
+    return { remove: () => listeners.delete(listener) };
+  });
+  await act(async () => { screen = Renderer.create(<RecognizeSong />); });
+  await press("AddSongStart");
+  expect(start).toHaveBeenCalledTimes(1);
+  await act(async () => listeners.forEach(listener => listener("inactive")));
+  expect(stop).toHaveBeenCalledTimes(1);
+  await act(async () => listeners.forEach(listener => listener("active")));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(NativeModules.SongRecognition.cancel).not.toHaveBeenCalled();
+  await act(async () => capture.resolve({ title: "Track", artist: "Artist", source: "Shazam" }));
+  expect(match).toHaveBeenCalledTimes(1);
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(match.mock.calls[0][2].aborted).toBe(false);
+});
 
 test("a tile launch starts once and opening its notification preserves active capture", async () => {
   mockMode = "playback";

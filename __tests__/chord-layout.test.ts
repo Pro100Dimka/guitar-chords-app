@@ -5,7 +5,11 @@ import {
   songContentFromEditor,
   createSongEditorState,
   hasSongChordsAsync,
+  firstSongChord,
   songChordSequence,
+  songPlaybackLines,
+  songReadingLines,
+  isChordLine,
   chordShapeOptions,
   chordShapes,
   easierPositions,
@@ -13,12 +17,56 @@ import {
   timedSongContent
 } from "../src/screens/song/chords";
 import { emptyTablature } from "../src/components/tablature";
+import { selectedChordShape } from "../src/components/acoustic-player";
 import { importedSong } from "../src/components/library-files";
+
+test("reading and playback agree on repeated rows, sections and inline chords", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const lines = ["[Intro]", "G D", "G D", "Words", "", "[Em]more", "C", ""];
+    const text = lines.join(newline);
+    const reading = songReadingLines(text);
+    expect(reading.lines).toEqual(lines);
+    expect(reading.playbackLines).toEqual([3, 3, 3, 3, 5, 6]);
+    expect(lines.map((_, i) => reading.chordRows.has(i))).toEqual(lines.map(isChordLine));
+  }
+});
 
 jest.mock("../src/components/database", () => ({
   db: { transaction: jest.fn() }
 }));
 jest.mock("../src/locales", () => ({ t: String }));
+
+test.each([
+  ["", undefined],
+  ["[Verse]\r\nAm words\r\nplain lyrics", undefined],
+  ["A word [G/B]here\nC", "G/B"],
+  ["[Verse] C4 G\nwords\nC4 G", "Csus4"],
+  ["\r\n| Am : G |\r\nlyrics [C]", "Am"]
+] as const)("the fingering preview starts at the first playable chord in %j", (text, expected) => {
+  expect(firstSongChord(text)).toBe(expected);
+  expect(firstSongChord(text)).toBe(songChordSequence(text)[0]);
+});
+
+test("repeated chord rows keep independent timing and reject a late mismatch", () => {
+  const content = "Am G\r\nabcdefghijkl\r\nAm G\r\nmnopqrstuvwx";
+  const score = {
+    ...emptyTablature(),
+    barCount: 2,
+    chords: [
+      { name: "Am", tick: 0 },
+      { name: "G", tick: 24 },
+      { name: "Am", tick: 96 },
+      { name: "G", tick: 168 }
+    ]
+  };
+  const aligned = timedSongContent(content, score);
+  const { text } = createSongEditorState(aligned);
+  expect(songPlaybackLines(text)).toEqual([1, 1, 3, 3]);
+  expect(text.split("\n")[0].indexOf("G")).toBe(3);
+  expect(text.split("\n")[2].indexOf("G")).toBe(9);
+  score.chords[3].name = "C";
+  expect(timedSongContent(content, score)).toBe(content);
+});
 
 test("unequal chord durations determine lyric columns without changing the words", () => {
   const content = "Am C G\nabcdefghijklmnopqrstuvwx\n\nF\nNext line";
@@ -65,6 +113,25 @@ test("a saved inversion stays selectable without replacing the default fingering
   expect(chordShapeOptions("G13")).toEqual(ordinary);
 });
 
+test.each(["Am", "C/E", "G13", "Bbmaj7", "F#m7"])(
+  "direct playback matches the menu for every saved %s fingering without changing defaults",
+  (chord) => {
+    const defaults = chordShapeOptions(chord);
+    const shapes = chordShapes(chord);
+    expect(shapes.length).toBeGreaterThan(0);
+    shapes.forEach((frets, index) => {
+      const menu = chordShapeOptions(chord, index);
+      const selected = selectedChordShape(chord, index);
+      expect(selected).toEqual(menu.find((option) => option.index === index));
+      expect(selected.frets).toEqual(frets);
+      selected.label = "changed";
+      menu[0].position = -1;
+    });
+    expect(chordShapeOptions(chord)).toEqual(defaults);
+    expect(selectedChordShape(chord, shapes.length)).toEqual(selectedChordShape(chord));
+  }
+);
+
 test("capo suggestions yield to input and abandon superseded requests", async () => {
   const chords = [
     "Dm9",
@@ -77,15 +144,15 @@ test("capo suggestions yield to input and abandon superseded requests", async ()
     "A7b9"
   ];
   const controller = new AbortController();
-  jest.useFakeTimers();
+  const scheduler = require("scheduler");
+  const cancel = jest.spyOn(scheduler, "unstable_cancelCallback");
   try {
     const running = easierPositionsAsync(chords, 0, 0, controller.signal);
-    expect(jest.getTimerCount()).toBeGreaterThan(0);
     controller.abort();
     await expect(running).rejects.toMatchObject({ name: "AbortError" });
-    expect(jest.getTimerCount()).toBe(0);
+    expect(cancel).toHaveBeenCalledTimes(1);
   } finally {
-    jest.useRealTimers();
+    cancel.mockRestore();
   }
   await expect(
     easierPositionsAsync(chords, 0, 0, new AbortController().signal)
@@ -458,6 +525,16 @@ test.each(["По[C]ве[Am]рь", "🎵По[C]ве[Am]рь", "[C]а[Am]б[Dm]в"
     );
   }
 );
+
+test("repeated chord rows align independently over Unicode lyrics", () => {
+  const source = "C    G\n🎵 утро\nC    G\nночь здесь\nDm   A\nдень там";
+  const blocks = source.match(/[^\n]+\n[^\n]+/g)!;
+  for (const shift of [0, 1, -2]) {
+    expect(transposeSong(source, shift)).toBe(
+      blocks.map((block) => transposeSong(block, shift)).join("\n")
+    );
+  }
+});
 
 test("extremely dense internal anchors keep the presentation bounded", () => {
   const source = "я".repeat(150000) + "[C]".repeat(10000) + "я";

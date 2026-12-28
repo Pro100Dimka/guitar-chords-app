@@ -1,4 +1,10 @@
-import { DomUtils, parseDocument } from "htmlparser2";
+import { DomHandler, DomUtils, Parser } from "htmlparser2";
+import {
+  backgroundTurn,
+  finishParser,
+  finishParserAsync,
+  type ParserWork
+} from "./cooperative-work";
 import type { Element } from "domhandler";
 import { songFieldLimits } from "../@interfaces";
 import { drumPosition, TAB_DRUMS } from "./tablature-drums";
@@ -35,12 +41,20 @@ type VoiceNote = {
 const invalid = (): never => {
   throw new Error("TabXmlInvalid");
 };
-const name = (node: Element) => node.name.split(":").at(-1);
-const children = (node: Xml | undefined, tag?: string) =>
-  node?.children
-    .filter(DomUtils.isTag)
-    .filter((el) => !tag || name(el) === tag) ?? [];
-const child = (node: Xml | undefined, tag: string) => children(node, tag)[0];
+const localName = (tag: string) => tag.slice(tag.lastIndexOf(":") + 1);
+const name = (node: Element) => localName(node.name);
+function children(node: Xml | undefined, tag?: string) {
+  const result: Element[] = [];
+  if (node)
+    for (const el of node.children)
+      if (DomUtils.isTag(el) && (!tag || name(el) === tag)) result.push(el);
+  return result;
+}
+function child(node: Xml | undefined, tag: string) {
+  if (node)
+    for (const el of node.children)
+      if (DomUtils.isTag(el) && name(el) === tag) return el;
+}
 const text = (node: Element | undefined) =>
   node ? DomUtils.textContent(node).trim() : "";
 const number = (node: Element | undefined) =>
@@ -163,7 +177,7 @@ const drumAliases = new Map([
   [59, 51] // ride 2
 ]);
 
-function readPart(
+function* readPart(
   bars: Xml[],
   info: Element | undefined,
   drumOffset: number,
@@ -175,14 +189,19 @@ function readPart(
   const tabStaff = clefs.find(
     (clef) => text(child(clef, "sign")).toUpperCase() === "TAB"
   );
-  const preferredStaff = bars
-    .flatMap((bar) => children(bar, "note"))
-    .find((note) => child(technical(note), "string"));
-  const staff = tabStaff
-    ? staffNumber(tabStaff)
-    : preferredStaff
-      ? noteStaff(preferredStaff)
-      : "1";
+  let staff = tabStaff ? staffNumber(tabStaff) : "1";
+  if (!tabStaff) {
+    for (const bar of bars) {
+      yield;
+      const preferred = children(bar, "note").find((note) =>
+        child(technical(note), "string")
+      );
+      if (preferred) {
+        staff = noteStaff(preferred);
+        break;
+      }
+    }
+  }
   const program = Number(
     text(child(child(info, "midi-instrument"), "midi-program"))
   );
@@ -235,7 +254,8 @@ function readPart(
     transpose = 0;
   let meter: Meter = { numerator: 4, denominator: 4 };
   let keySignature: Tablature["keySignature"];
-  bars.forEach((bar, index) => {
+  for (const [index, bar] of bars.entries()) {
+    yield;
     let cursor = 0,
       chordTime = 0,
       attack = 0,
@@ -399,7 +419,7 @@ function readPart(
     const sharedLength = common?.length ?? length;
     measures.push({ ...meter, tick, length: sharedLength });
     tick = roundTabTick(tick + sharedLength);
-  });
+  }
 
   const percussion = events.some(
     ({ element }) => !!child(element, "unpitched")
@@ -408,7 +428,9 @@ function readPart(
   const rests: TabRest[] = [];
   const toms: VoiceNote[] = [];
   const drumRows = new Map<number, Set<number>>();
+  let processed = 0;
   for (const { tick, duration, element, transpose } of events) {
+    if (++processed % 64 === 0) yield;
     if (child(element, "rest")) {
       rests.push({ tick, duration });
       continue;
@@ -545,10 +567,10 @@ function compactDirectNotes(notes: (TabNote & TabRest)[]) {
   return attacks;
 }
 
-function assignPositions(
+function* assignPositions(
   notes: VoiceNote[],
   tuning: number[]
-): (TabNote & TabRest)[] {
+): ParserWork<(TabNote & TabRest)[]> {
   // Reserve explicit positions first, then let ties keep their strings
   // before assigning new attacks at the same tick.
   notes.sort(
@@ -636,6 +658,7 @@ function assignPositions(
       result.push(note);
     });
     first = end;
+    if (result.length % 64 < group.length) yield;
   }
   return result;
 }
@@ -680,7 +703,89 @@ function silentRests(rests: TabRest[], notes: TabRest[]): TabRest[] {
 }
 
 export function importMusicXml(xml: string, fileName: string) {
-  const document = parseDocument(xml, { xmlMode: true });
+  return finishParser(parseMusicXml(xml, fileName));
+}
+
+export function importMusicXmlAsync(
+  xml: string,
+  fileName: string,
+  signal?: AbortSignal
+) {
+  return finishParserAsync(
+    parseMusicXml(xml, fileName),
+    signal,
+    true,
+    backgroundTurn
+  );
+}
+
+// These containers have element-only content. Leave all text in titles,
+// directions and other value fields intact, even across parser chunks.
+const containers = new Set([
+  "part",
+  "measure",
+  "note",
+  "pitch",
+  "unpitched",
+  "notations",
+  "technical"
+]);
+class ScoreHandler extends DomHandler {
+  inPartwiseRoot() {
+    const root = this.tagStack[1];
+    return (
+      this.tagStack.length === 2 &&
+      DomUtils.isTag(root) &&
+      name(root) === "score-partwise"
+    );
+  }
+
+  override ontext(data: string) {
+    const parent = this.tagStack[this.tagStack.length - 1];
+    if (DomUtils.isTag(parent) && containers.has(name(parent)) && !data.trim())
+      return;
+    super.ontext(data);
+  }
+}
+
+// A verified snapshot supplies the notes. Still parse the complete XML to
+// check the root and read titles, including entities and namespaced tags.
+function snapshotHandler(handler: ScoreHandler) {
+  let skipped = 0;
+  return {
+    onopentag(tag: string, attributes: Record<string, string>) {
+      if (skipped || (localName(tag) === "part" && handler.inPartwiseRoot())) {
+        skipped++;
+        return;
+      }
+      handler.onopentag(tag, attributes);
+    },
+    onclosetag() {
+      if (skipped) skipped--;
+      else handler.onclosetag();
+    },
+    ontext(data: string) {
+      if (!skipped) handler.ontext(data);
+    }
+  };
+}
+
+function* parseMusicXml(xml: string, fileName: string) {
+  const snapshot = yield* readTabSnapshot(xml);
+  if (snapshot) yield;
+  const options = { xmlMode: true };
+  const handler = new ScoreHandler(undefined, options);
+  const parser = new Parser(
+    snapshot ? snapshotHandler(handler) : handler,
+    options
+  );
+  const chunk = 16 * 1024;
+  for (let offset = 0; offset < xml.length; offset += chunk) {
+    parser.write(xml.slice(offset, offset + chunk));
+    yield;
+  }
+  parser.end();
+  const document = handler.root;
   const roots = document.children.filter(DomUtils.isTag);
   if (roots.length !== 1) return invalid();
   const root = roots[0];
@@ -693,7 +798,6 @@ export function importMusicXml(xml: string, fileName: string) {
     )
       .trim()
       .slice(0, songFieldLimits.title) || "MusicXML";
-  const snapshot = readTabSnapshot(xml);
   if (snapshot && name(root) === "score-partwise")
     return { title, tab: snapshot };
   const metadata = new Map(
@@ -714,12 +818,24 @@ export function importMusicXml(xml: string, fileName: string) {
   )
     ? 0
     : 1;
-  const first = readPart(timeline.bars, metadata.get(timeline.id), drumOffset);
-  const parts = sources.map((part) =>
-    part === timeline
-      ? first
-      : readPart(part.bars, metadata.get(part.id), drumOffset, first.measures)
+  const first = yield* readPart(
+    timeline.bars,
+    metadata.get(timeline.id),
+    drumOffset
   );
+  const parts = [];
+  for (const part of sources) {
+    parts.push(
+      part === timeline
+        ? first
+        : yield* readPart(
+            part.bars,
+            metadata.get(part.id),
+            drumOffset,
+            first.measures
+          )
+    );
+  }
   const originalMeasures = first.measures;
   const { numerator: beatsPerBar, denominator: beatUnit } = originalMeasures[0];
   // The editor stores partial measures in whole beats. Right-align a shorter
@@ -801,15 +917,16 @@ export function importMusicXml(xml: string, fileName: string) {
   const direct = children(encoding, "software").some(
     (entry) => text(entry) === "FreeTune Direct"
   );
-  const tracks = parts.map((part) => {
-    const positioned = assignPositions(part.notes, part.tuning);
+  const tracks = [];
+  for (const part of parts) {
+    const positioned = yield* assignPositions(part.notes, part.tuning);
     const notes =
       direct && !part.percussion ? compactDirectNotes(positioned) : positioned;
     const rests = silentRests(part.rests, notes);
     if (lead)
       for (const event of [...notes, ...rests])
         event.tick = roundTabTick(event.tick + lead);
-    return {
+    tracks.push({
       version: 3 as const,
       tempo,
       beatUnit,
@@ -832,8 +949,9 @@ export function importMusicXml(xml: string, fileName: string) {
       chords: [...part.chords]
         .sort(([a], [b]) => a - b)
         .map(([tick, name]) => ({ tick: roundTabTick(tick + lead), name }))
-    };
-  });
+    });
+    yield;
+  }
   if (!tracks.some((track) => track.notes.length || track.rests.length))
     return invalid();
   const tab = normalizeTablature({

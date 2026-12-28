@@ -49,6 +49,32 @@ test("multitrack MusicXML and persisted JSON preserve every part", () => {
   expect(musicxml).toContain('<part id="P9">');
 });
 
+test.each([true, false])("playback preserves simultaneous strings and slot gaps (ordered: %s)", ordered => {
+  const base = emptyTablature();
+  const note = (tick: number, string: number) => ({ tick, string, fret: 2, duration: 6 });
+  const first = [note(0, 0), note(0, 4), note(24, 3)];
+  const last = [note(0, 1), note(12.5, 4), note(24, 0), note(24, 5)];
+  const score = {
+    ...base,
+    notes: ordered ? first : [...first].reverse(),
+    tracks: [
+      { ...base, muted: true, instrument: "bass" as const, notes: [note(0, 2)] },
+      { ...base, notes: [note(12.5, 1)] },
+      base,
+      { ...base, notes: ordered ? last : [...last].reverse() }
+    ]
+  };
+  const playback = scorePlaybackTab(score);
+  expect(playback.notes.map(n => [n.tick, n.string])).toEqual([
+    [0, 0], [0, 4], [0, 26], [12.5, 14], [12.5, 29], [24, 3], [24, 25], [24, 30]
+  ]);
+  expect(playback.notes[0]).toBe(first[0]);
+  expect(scorePlaybackTab(score, true).notes.map(n => n.string)).toEqual(
+    [0, 4, 9, 26, 14, 29, 3, 25, 30]
+  );
+  expect(last.map(n => n.string)).toEqual([1, 4, 0, 5]);
+});
+
 test("legacy one-track scores remain unchanged", () => {
   const legacy = emptyTablature();
   legacy.notes = [{ string: 0, fret: 0, tick: 0, duration: 24 }];

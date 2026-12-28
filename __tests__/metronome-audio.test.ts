@@ -14,6 +14,8 @@ import {
 } from "../src/components/metronome-settings";
 import {
   prepareYamahaGrooveWave,
+  prepareScoreDrum,
+  releasePreviousGroove,
   yamahaGrooveWave,
   yamahaHitWave,
   yamahaPattern
@@ -41,6 +43,33 @@ jest.mock("../src/components/performance-audio", () => ({
     stopGuitarString: jest.fn()
   }
 }));
+
+test("opening Play and preparing a plain click do not load the other sound banks", () => {
+  const banks = [
+    "../assets/metronome/recorded-electric.json",
+    "../assets/metronome/yamaha-groove-events.json",
+    "../assets/metronome/yamaha-kit-hits.json"
+  ];
+  const loaded: string[] = [];
+  try {
+    for (const path of banks) jest.doMock(path, () => {
+      loaded.push(path);
+      return jest.requireActual(path);
+    });
+    jest.isolateModules(() => {
+      const audio = require("../src/components/metronome-audio");
+      const kit = require("../src/components/yamaha-groove");
+      audio.prepareMetronomeSounds({ standalone: true }, defaultMetronome);
+      expect(loaded).toEqual([]);
+      kit.yamahaPattern("original");
+      expect(loaded).toEqual([banks[1]]);
+      kit.yamahaHitWave("kick");
+      expect(loaded).toEqual([banks[1], banks[2]]);
+    });
+  } finally {
+    for (const path of banks) jest.dontMock(path);
+  }
+});
 
 test("score drums retain mono PCM and the full cymbal sample rate", () => {
   const waves = TAB_DRUMS.map(({ sample }) => yamahaHitWave(sample));
@@ -296,6 +325,81 @@ test("starting drums at a score position preserves the phase of audio and drum l
   }
 });
 
+test.each([750, 60000 / 137, 60000 / 91, 501.43])(
+  "cached drum pickups match fresh PCM exactly at %f ms per beat",
+  (ms) => {
+    const render = (offset: number) => yamahaGrooveWave("original", ms, false, undefined, "4/4", 4, offset);
+    const offsets = [0, 3, 7, 1, 0];
+    const fresh = offsets.map(offset => {
+      yamahaGrooveWave("original", 300, false);
+      return render(offset);
+    });
+    offsets.forEach((offset, index) => expect(render(offset) === fresh[index]).toBe(true));
+  }
+);
+
+test("switching back reuses the previous native groove until release", () => {
+  const codec = require("../src/components/audio-asset-codec");
+  const render = (groove: "2" | "4", ms = 421) => yamahaGrooveWave(groove, ms, false);
+  const first = render("4");
+  const second = render("2");
+  const spy = jest.spyOn(codec, "encodeAudioBase64");
+  try {
+    expect(render("4") === first).toBe(true);
+    expect(render("2") === second).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    releasePreviousGroove();
+    expect(render("4") === first).toBe(true);
+    expect(spy).toHaveBeenCalled();
+    expect(render("2", 440) === second).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("an individual drum uses compressed PCM preparation with an exact fallback", async () => {
+  const {hasInstrumentFLAC,preparedFingeringSupported,prepareFingering}=performanceAudio;
+  const prepare=jest.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("codec")).mockResolvedValueOnce(true);
+  try {
+    Object.assign(performanceAudio,{hasInstrumentFLAC:true,preparedFingeringSupported:true,prepareFingering:prepare});
+    await prepareScoreDrum(0,undefined,65);
+    expect(prepare.mock.calls[1][1]).toMatch(/^drum-flac:(22050|48000):65:ZkxhQw/);
+    expect(prepare.mock.calls[2][1]===yamahaHitWave(TAB_DRUMS[0].sample,65)).toBe(true);
+  } finally {
+    Object.assign(performanceAudio,{hasInstrumentFLAC,preparedFingeringSupported,prepareFingering});
+  }
+});
+
+test("a native drum request populates the shared cache only while current", async () => {
+  const controller = new AbortController();
+  const previous = performanceAudio.mixDrums;
+  const render = () => yamahaGrooveWave("4", 403, false);
+  const reference = render();
+  yamahaGrooveWave("1", 452, false);
+  const mix = jest.fn().mockImplementationOnce(async () => {
+    controller.abort();
+    return reference;
+  }).mockResolvedValue(reference);
+  performanceAudio.mixDrums = mix;
+  try {
+    await expect(prepareYamahaGrooveWave(controller.signal,"4",403,false))
+      .rejects.toHaveProperty("name","AbortError");
+    const current = new AbortController().signal;
+    const result = await prepareYamahaGrooveWave(current,"4",403,false);
+    expect(result === reference).toBe(true);
+    expect(render() === result).toBe(true);
+    await prepareYamahaGrooveWave(current,"4",403,false);
+    expect(mix).toHaveBeenCalledTimes(2);
+    const {samples,events,frames,rate} = mix.mock.calls[1][0];
+    expect(rate).toBe(48000);
+    expect(frames).toBe(619008);
+    expect(samples.length).toBe(3);
+    expect(events.length).toBe(yamahaPattern("4","4/4",4).hits.length);
+  } finally {
+    performanceAudio.mixDrums = previous;
+  }
+});
+
 test("interruptible drum rendering matches the synchronous waveform and honors cancellation", async () => {
   const original = yamahaGrooveWave("2", 400, false, undefined, "6/8");
   yamahaGrooveWave("original", 300, false);
@@ -320,6 +424,25 @@ test("interruptible drum rendering matches the synchronous waveform and honors c
   );
   aborted.abort();
   await expect(stale).rejects.toHaveProperty("name", "AbortError");
+});
+
+test("a tempo change can cancel drum encoding before the next block", async () => {
+  const controller = new AbortController();
+  const codec = require("../src/components/audio-asset-codec");
+  const encode = codec.encodeAudioBase64;
+  const spy = jest.spyOn(codec, "encodeAudioBase64").mockImplementation((bytes) => {
+    const encoded = encode(bytes);
+    controller.abort();
+    return encoded;
+  });
+  try {
+    await expect(
+      prepareYamahaGrooveWave(controller.signal, "3", 433, true, undefined, "7/8")
+    ).rejects.toHaveProperty("name", "AbortError");
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("every adapted groove keeps its eighth-note cymbal pulse", () => {
@@ -646,7 +769,7 @@ test("guitar uses a short electric click at the selected volume and prepares it 
   const voice = { guitarMix: true };
   const settings = { ...defaultMetronome, sound: "electric" } as const;
   jest.clearAllMocks();
-  prepareMetronomeSounds(voice);
+  prepareMetronomeSounds(voice, settings);
   playMetronomePulse(settings, 0, 4, voice);
   playMetronomePulse(settings, 1, 4, voice);
   playMetronomePulse(settings, 2, 4, voice);
@@ -726,6 +849,167 @@ describe("free-play guitar metronome", () => {
     jest.useRealTimers();
   });
 
+  test.each([750, 60000 / 137, 60000 / 91])("native seek joins without re-encoding at %f ms per beat", async ms => {
+    const previous = performanceAudio.startDrumGrooveAt;
+    const seek = jest.fn();
+    performanceAudio.startDrumGrooveAt = seek;
+    performanceAudio.drumGrooveLoopSupported = true;
+    const settings = { ...defaultMetronome, sound: "drums", groove: "4" } as const;
+    const wave = yamahaGrooveWave("4", ms, true);
+    const encoder = jest.spyOn(require("../src/components/audio-asset-codec"), "encodeAudioBase64");
+    try {
+      startFreePlayMetronome(settings, 4, ms, -0.2 * ms, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(Math.ceil(ms * 0.8));
+      expect(encoder).not.toHaveBeenCalled();
+      expect(seek).toHaveBeenCalledTimes(1);
+      expect(seek.mock.calls[0][0] === wave).toBe(true);
+      const frames = Math.round(32 * ms / 1000 * 48000);
+      expect(seek.mock.calls[0][2]).toBe(Math.round(frames / 32) / 48000);
+    } finally {
+      encoder.mockRestore();
+      performanceAudio.startDrumGrooveAt = previous;
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([[12, 0.5], [75, 0.575]])("native pickup accounts for %i ms of timer lateness", (late, expected) => {
+    const previous = performanceAudio.startDrumGrooveAt;
+    const seek = jest.fn();
+    performanceAudio.startDrumGrooveAt = seek;
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      playMetronomePulse({...defaultMetronome, sound:"drums", groove:"original"},1,4,voice,500,late);
+      expect(seek.mock.calls[0][2]).toBeCloseTo(expected, 8);
+    } finally {
+      performanceAudio.startDrumGrooveAt = previous;
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([false, true])("a partial drum pickup resumes once or is discarded on stop (%s)", async (stop) => {
+    performanceAudio.drumGrooveLoopSupported = true;
+    const codec = require("../src/components/audio-asset-codec");
+    const encode = jest.spyOn(codec, "encodeAudioBase64");
+    const settings = { ...defaultMetronome, sound: "drums", groove: "original" } as const;
+    try {
+      const expected = yamahaGrooveWave("original", 510, true, undefined, "4/4", 4, 1);
+      yamahaGrooveWave("original", 300, false);
+      encode.mockClear();
+      const encodeBlock = encode.getMockImplementation()!;
+      encode.mockImplementationOnce((bytes) => {
+        jest.setSystemTime(Date.now() + 11);
+        return encodeBlock(bytes);
+      });
+      const cancel = startFreePlayMetronome(settings, 4, 510, 0, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(encode).toHaveBeenCalledTimes(1);
+      if (stop) cancel();
+      await jest.advanceTimersByTimeAsync(510);
+      if (stop) {
+        expect(encode).toHaveBeenCalledTimes(1);
+        expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      } else {
+        expect(encode).toHaveBeenCalledTimes(Math.ceil(expected.length / 16384));
+        expect(jest.mocked(performanceAudio.startDrumGroove).mock.lastCall?.[0] === expected).toBe(true);
+      }
+    } finally {
+      encode.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([true, false])("an unfinished pickup can defer only one beat and respects stop (%s)", async (stop) => {
+    performanceAudio.drumGrooveLoopSupported = true;
+    const kit = require("../src/components/yamaha-groove");
+    const preload = jest.spyOn(kit, "preloadYamahaGrooveWave");
+    const first = { ready: false, cancel: jest.fn(), finish: jest.fn() };
+    const retry = { ready: false, cancel: jest.fn(), finish: jest.fn() };
+    preload.mockReturnValueOnce(first).mockReturnValueOnce(retry);
+    const settings = { ...defaultMetronome, sound: "drums" } as const;
+    try {
+      const expected = yamahaGrooveWave("original", 501, true, undefined, "4/4", 4, 4);
+      yamahaGrooveWave("original", 501, true);
+      const cancel = startFreePlayMetronome(settings, 4, 501, -1502, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(first.cancel).toHaveBeenCalledTimes(1);
+      expect(first.finish).not.toHaveBeenCalled();
+      expect(preload.mock.calls.map(call => call[6])).toEqual([3, 4]);
+      if (stop) cancel();
+      await jest.advanceTimersByTimeAsync(500);
+      expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(preload).toHaveBeenCalledTimes(2);
+      if (stop) {
+        expect(retry.cancel).toHaveBeenCalledTimes(1);
+        expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      } else {
+        expect(retry.finish).toHaveBeenCalledTimes(1);
+        const calls = jest.mocked(performanceAudio.startDrumGroove).mock.calls;
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0] === expected).toBe(true);
+        expect(calls[0][1]).toBe(settings.volume);
+      }
+    } finally {
+      preload.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([true, false])("drums enter mid-bar using the prepared offset (native %s)", async (native) => {
+    performanceAudio.drumGrooveLoopSupported = native;
+    const codec = require("../src/components/audio-asset-codec");
+    const encode = jest.spyOn(codec, "encodeAudioBase64");
+    const settings = { ...defaultMetronome, sound: "drums", groove: "original" } as const;
+    try {
+      const expected = yamahaGrooveWave("original", 500, true,
+        native ? undefined : { offset: 2, beatsPerBar: 4, barPhase: 2, accent: true },
+        "4/4", 4, 2);
+      yamahaGrooveWave("original", 300, false);
+      encode.mockClear();
+      startFreePlayMetronome(settings, 4, 500, -625, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(374);
+      expect(encode).toHaveBeenCalled();
+      expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+      encode.mockClear();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(encode).not.toHaveBeenCalled();
+      const wave = native
+        ? jest.mocked(performanceAudio.startDrumGroove).mock.lastCall?.[0]
+        : jest.mocked(performanceAudio.prepareGuitar).mock.lastCall?.[1];
+      expect(wave === expected).toBe(true);
+    } finally {
+      encode.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([
+    [true, false, 3],
+    [false, false, 0],
+    [false, true, 8]
+  ] as const)("native drums update only for gain or haptics (accent %s, vibrate %s)", (accent, vibration, count) => {
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      const settings = { ...defaultMetronome, sound: "drums", accent, vibration } as const;
+      startFreePlayMetronome(settings, 4, 500, 0, true, voice, Date.now);
+      const initialGain = jest.mocked(performanceAudio.startDrumGroove).mock.lastCall![1];
+      expect(initialGain).toBe(settings.volume);
+      const updates = jest.mocked(performanceAudio.updateDrumGroove);
+      for (let beat = 0; beat < 8; beat++) {
+        if (beat) jest.advanceTimersByTime(500);
+        const strong = accent && beat % 4 === 0;
+        expect(updates.mock.lastCall ?? [initialGain, 0]).toEqual([
+          settings.volume * (accent && !strong ? 0.85 : 1),
+          vibration ? (strong ? 0.82 : 0.48) : 0
+        ]);
+      }
+      expect(updates).toHaveBeenCalledTimes(count);
+    } finally {
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
   test.each([
     {
       sound: "click",
@@ -792,6 +1076,47 @@ describe("free-play guitar metronome", () => {
       expect(performanceAudio.stopGuitarString).toHaveBeenCalledWith(6);
     }
   );
+
+  test.each([2, 3, 4] as const)("native click with division %i wakes JS only on haptic beats", division => {
+    const old = performanceAudio.drumGrooveLoopSupported;
+    performanceAudio.drumGrooveLoopSupported = true;
+    const ticks = jest.spyOn(global, "setTimeout");
+    try {
+      const settings = { ...defaultMetronome, division, vibration: true };
+      const stop = startFreePlayMetronome(settings, 4, 480, 0, true, voice, Date.now);
+      ticks.mockClear();
+      jest.advanceTimersByTime(1920);
+      expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+      expect(jest.mocked(performanceAudio.updateDrumGroove).mock.calls.map(c => c[1]))
+        .toEqual([0.82, 0.48, 0.48, 0.48, 0.82]);
+      expect(ticks).toHaveBeenCalledTimes(4);
+      stop();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ticks.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = old;
+    }
+  });
+
+  test("a native bar starts on a subdivision and vibrates at the next whole beat", () => {
+    const old = performanceAudio.drumGrooveLoopSupported;
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      const settings = { ...defaultMetronome, division: 4, vibration: true } as const;
+      const stop = startFreePlayMetronome(settings, 4, 480, -30, false, voice, Date.now);
+      jest.advanceTimersByTime(89);
+      expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(359);
+      expect(performanceAudio.updateDrumGroove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(performanceAudio.updateDrumGroove).toHaveBeenCalledWith(settings.volume, 0.48);
+      stop();
+    } finally {
+      performanceAudio.drumGrooveLoopSupported = old;
+    }
+  });
 
   test("enabling vibration silently mid-bar preserves the next native subdivision", () => {
     jest.setSystemTime(1090);
@@ -1023,6 +1348,176 @@ describe("free-play guitar metronome", () => {
     expect(performanceAudio.stopGuitarClick).toHaveBeenCalledTimes(2);
   });
 });
+
+test("a muted click loop keeps its phase and forwards only gain changes and haptics", () => {
+  jest.clearAllMocks();
+  const voice = { standalone: true };
+  performanceAudio.drumGrooveLoopSupported = true;
+  try {
+    for (let pulse = 0; pulse < 32; pulse++) {
+      playMetronomePulse({
+        ...defaultMetronome,
+        division: 4,
+        volume: pulse < 10 || pulse >= 19 ? 0 : 0.25,
+        vibration: pulse >= 16
+      }, pulse, 4, voice, 500);
+    }
+    expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.startDrumGroove).toHaveBeenCalledWith(expect.any(String), 0);
+    expect(jest.mocked(performanceAudio.updateDrumGroove).mock.calls).toEqual([
+      [0.25, 0], [0.25, 0.82], [0, 0], [0, 0.48], [0, 0.48], [0, 0.48]
+    ]);
+    stopMetronomeSounds(voice);
+    expect(performanceAudio.stopDrumGroove).toHaveBeenCalledTimes(1);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    jest.clearAllMocks();
+  }
+});
+
+test("standalone native loops prepare individual sounds only for fallback playback", () => {
+  const voice = { standalone: true };
+  const settings = { ...defaultMetronome, sound: "electric" as const };
+  jest.clearAllMocks();
+  performanceAudio.drumGrooveLoopSupported = true;
+  try {
+    prepareMetronomeSounds(voice, settings);
+    expect(performanceAudio.prepareGuitarHaptics).not.toHaveBeenCalled();
+    prepareMetronomeSounds(voice, { ...settings, vibration: true });
+    expect(performanceAudio.prepareGuitarHaptics).toHaveBeenCalledTimes(1);
+    playMetronomePulse(settings, 0, 4, voice, 500);
+    expect(performanceAudio.prepareGuitar).not.toHaveBeenCalled();
+    expect(performanceAudio.startDrumGroove).toHaveBeenCalledTimes(1);
+    playMetronomePulse(settings, 0, 32, voice, 2000);
+    expect(performanceAudio.prepareGuitar).toHaveBeenCalledTimes(1);
+    expect(performanceAudio.prepareGuitar).toHaveBeenCalledWith(
+      "metronome:wood:recorded-accent", expect.any(String)
+    );
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenCalledTimes(1);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    jest.clearAllMocks();
+  }
+});
+
+test.each([false, true])("partially encoded click bars cancel or resume on Play (cancel %s)", async cancel => {
+  jest.useFakeTimers();
+  const voice = { standalone: true };
+  const settings = { ...defaultMetronome, sound: "electric" as const };
+  const codec = require("../src/components/audio-asset-codec");
+  const encode = jest.spyOn(codec, "encodeAudioBase64");
+  const turn = jest.spyOn(require("../src/components/cooperative-work"), "backgroundTurn");
+  const ms = cancel ? 513 : 517;
+  const start = jest.mocked(performanceAudio.startDrumGroove);
+  performanceAudio.drumGrooveLoopSupported = true;
+  try {
+    // Build a reference, then evict it from the single-bar cache.
+    playMetronomePulse(settings, 0, 3, voice, ms);
+    const expected = start.mock.calls.at(-1)![0];
+    const blocks = encode.mock.calls.length;
+    playMetronomePulse(settings, 0, 3, voice, 509);
+    stopMetronomeSounds(voice);
+    encode.mockClear();
+    start.mockClear();
+    const encodeBlock = encode.getMockImplementation()!;
+    encode.mockImplementationOnce(bytes => {
+      jest.setSystemTime(Date.now() + 5);
+      return encodeBlock(bytes);
+    });
+    turn.mockImplementationOnce((signal: unknown) => new Promise<void>(resolve =>
+      (signal as AbortSignal).addEventListener("abort", () => resolve())
+    ));
+    const cleanup = preloadClick(settings, 3, ms);
+    jest.advanceTimersByTime(120);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    if (cancel) cleanup?.();
+    playMetronomePulse(settings, 0, 3, voice, ms);
+    cleanup?.();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(start.mock.calls.at(-1)![0] === expected).toBe(true);
+    expect(encode).toHaveBeenCalledTimes(blocks + Number(cancel));
+  } finally {
+    turn.mockRestore();
+    encode.mockRestore();
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    jest.clearAllMocks();
+    jest.useRealTimers();
+  }
+});
+
+test("dense click bars reuse matching pulses and a cold start satisfies queued preload", () => {
+  jest.useFakeTimers();
+  const voice = { standalone: true };
+  const settings = {
+    ...defaultMetronome,
+    sound: "electric" as const,
+    division: 4 as const
+  };
+  const codec = require("../src/components/audio-asset-codec");
+  const encode = jest.spyOn(codec, "encodeAudioBase64");
+  performanceAudio.drumGrooveLoopSupported = true;
+  try {
+    preloadClick(settings, 12, 500);
+    playMetronomePulse(settings, 0, 12, voice, 500);
+    const start = jest.mocked(performanceAudio.startDrumGroove);
+    const wave = start.mock.calls.at(-1)![0];
+    expect(encode.mock.calls.length).toBeGreaterThan(0);
+    expect(encode.mock.calls.length).toBeLessThan(48);
+    encode.mockClear();
+    jest.advanceTimersByTime(150);
+    stopMetronomeSounds(voice);
+    playMetronomePulse(settings, 0, 12, voice, 500);
+    expect(encode).not.toHaveBeenCalled();
+    expect(start.mock.calls.at(-1)![0] === wave).toBe(true);
+    stopMetronomeSounds(voice);
+    playMetronomePulse(settings, 1, 12, voice, 500);
+    expect(start.mock.calls.at(-1)![0] === wave).toBe(false);
+  } finally {
+    stopMetronomeSounds(voice);
+    performanceAudio.drumGrooveLoopSupported = false;
+    encode.mockRestore();
+    jest.clearAllMocks();
+    jest.useRealTimers();
+  }
+});
+
+test.each([50.01, 743.17])(
+  "fractional intervals keep electric attacks aligned across base64 blocks at %s ms",
+  (ms) => {
+    const voice = { standalone: true };
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      const settings = {
+        ...defaultMetronome,
+        sound: "electric" as const,
+        accent: false
+      };
+      playMetronomePulse(settings, 0, 7, voice, ms);
+      const wave = jest
+        .mocked(performanceAudio.startDrumGroove)
+        .mock.calls.at(-1)![0];
+      const bytes = toByteArray(wave);
+      const header = new DataView(bytes.buffer);
+      const stride = header.getUint16(32, true);
+      const rate = header.getUint32(24, true);
+      const offset = (i: number) =>
+        44 + Math.round((i * rate * ms) / 1000) * stride;
+      expect(bytes.length).toBe(offset(7));
+      const attack = bytes.slice(44, 44 + Math.round(rate * 0.03) * stride);
+      expect(attack.some(Boolean)).toBe(true);
+      for (let i = 1; i < 7; i++)
+        expect(attack.every((v, j) => bytes[offset(i) + j] === v)).toBe(true);
+    } finally {
+      stopMetronomeSounds(voice);
+      performanceAudio.drumGrooveLoopSupported = false;
+      jest.clearAllMocks();
+    }
+  }
+);
 
 test.each(["click", "wood", "electric"] as const)(
   "%s stays on the audio clock through late UI ticks and strumming",

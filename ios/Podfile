@@ -34,6 +34,15 @@ target 'freetune' do
     'Microphone',
   ])
 
+  pre_install do |installer|
+    # The app target copies the two subset fonts registered in UIAppFonts.
+    installer.pod_targets.each do |pod|
+      next unless pod.pod_name == 'RNVectorIcons'
+
+      pod.root_spec.resources = []
+    end
+  end
+
   post_install do |installer|
     react_native_post_install(
       installer,

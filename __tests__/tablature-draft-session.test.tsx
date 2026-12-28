@@ -131,7 +131,7 @@ test("typing is debounced and saves the most recent complete document", async ()
   expect(state.status).toBe("saving");
   await advance(200);
   expect(writeTablatureDraft).toHaveBeenCalledTimes(1);
-  expect(writeTablatureDraft).toHaveBeenCalledWith(document);
+  expect(writeTablatureDraft).toHaveBeenCalledWith(document, expect.any(Object));
   expect(state.status).toBe("saved");
 });
 
@@ -150,7 +150,7 @@ test.each(["background", "blur", "unmount"])(
       }
     });
     expect(writeTablatureDraft).toHaveBeenCalledTimes(1);
-    expect(writeTablatureDraft).toHaveBeenCalledWith(riff());
+    expect(writeTablatureDraft).toHaveBeenCalledWith(riff(), expect.any(Object));
   }
 );
 
@@ -169,7 +169,7 @@ test("continuous playing checkpoints within two seconds without waiting for sile
     await advance(300);
   }
   expect(writeTablatureDraft).toHaveBeenCalledTimes(1);
-  expect(writeTablatureDraft).toHaveBeenLastCalledWith(document);
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(document, expect.any(Object));
   expect(state.status).toBe("saved");
 });
 
@@ -219,7 +219,7 @@ test("a slow save coalesces intermediate snapshots and flushes the final edit af
   expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
   await act(async () => finish());
   expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
-  expect(writeTablatureDraft).toHaveBeenLastCalledWith(latest);
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(latest, expect.any(Object));
 });
 
 test("background queues the latest edit even if a previous write later fails", async () => {
@@ -250,7 +250,7 @@ test("background queues the latest edit even if a previous write later fails", a
     onAppState("background");
   });
   expect(writeTablatureDraft).toHaveBeenCalledTimes(2);
-  expect(writeTablatureDraft).toHaveBeenLastCalledWith(document);
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(document, expect.any(Object));
   await act(async () => failPrevious(new Error("busy")));
   expect(state.status).toBe("saving");
   await act(async () => finishLatest());
@@ -299,7 +299,7 @@ test("retry persists an undo after an earlier queued edit commits but the undo w
   expect(state.status).toBe("writeError");
   await act(async () => state.retry());
   expect(writeTablatureDraft).toHaveBeenCalledTimes(3);
-  expect(writeTablatureDraft).toHaveBeenLastCalledWith(empty());
+  expect(writeTablatureDraft).toHaveBeenLastCalledWith(empty(), expect.any(Object));
   expect(state.status).toBe("saved");
 });
 

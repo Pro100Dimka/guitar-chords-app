@@ -19,14 +19,18 @@ import {
   CanvasRef,
   ColorType
 } from "@shopify/react-native-skia";
-import { useSharedValue, withTiming } from "react-native-reanimated";
+import {
+  type SharedValue,
+  useSharedValue,
+  withTiming
+} from "react-native-reanimated";
 import Strings from "./strings";
 import GuitarSurface from "../../components/guitar-surface";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { guitarLayout } from "./guitar-layout";
 import NoteIndicator from "./note-indicator";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { runOnJS } from "react-native-worklets";
+import { runOnJS, scheduleOnUI } from "react-native-worklets";
 import {
   stringAttackStrength,
   stringHapticIntensity,
@@ -60,6 +64,35 @@ import { Action, Sheet } from "../song/tools";
 import { useTranslation } from "react-i18next";
 import palette from "../../theme/palette";
 import { TunerReadyContext } from "../../components/startup";
+
+function showTunerPluck(
+  plucks: SharedValue<number[]>,
+  pluckLevels: SharedValue<number[]>,
+  index: number,
+  strength: number
+) {
+  "worklet";
+  const counts = [...plucks.value];
+  const levels = [...pluckLevels.value];
+  counts[index] = (counts[index] ?? 0) + 1;
+  levels[index] = 0.4 + 0.6 * strength;
+  pluckLevels.value = levels;
+  plucks.value = counts;
+}
+
+// Keep the last UI targets on JS. Reading shared values here can block on
+// the UI thread, and even identical writes schedule work on that thread.
+const initialMeasurement = {
+  key: "",
+  since: 0,
+  lastFrame: 0,
+  confirmed: "",
+  outsideSince: 0,
+  ignoreUntil: 0,
+  level: undefined as number | undefined,
+  displayed: null as INote | null,
+  progress: 0
+};
 
 const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   active,
@@ -112,14 +145,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
   const [chooseTuning, setChooseTuning] = useState(false);
   const fill = useSharedValue(0);
   const fillKey = useSharedValue("");
-  const tuningState = useRef({
-    key: "",
-    since: 0,
-    lastFrame: 0,
-    confirmed: "",
-    outsideSince: 0,
-    ignoreUntil: 0
-  });
+  const tuningState = useRef({ ...initialMeasurement });
   const cueTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const selectedString = usePreferences((state) => state.stringIndex);
   const instrument = usePreferences((state) => state.instrument);
@@ -275,7 +301,10 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     return () => cancelAnimationFrame(frame);
   }, [painted, reportReady]);
   const stageWidth = layout.width;
-  const guitar = guitarLayout(stageWidth, layout.height);
+  const guitar = useMemo(
+    () => guitarLayout(stageWidth, layout.height),
+    [stageWidth, layout.height]
+  );
   useEffect(() => {
     if (!active) return;
     MicrophoneStream.setKeepAwake(true, "tuner");
@@ -376,18 +405,27 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     tunerReference
   ]);
   const previewReference = isChromatic ? tunerReference : 440;
+  const previewUntil = useRef(0);
+  const lastPreviewedString = useRef<number | undefined>(undefined);
+  const stopReference = useCallback(() => {
+    const preview = pendingPreview.current;
+    const string = lastPreviewedString.current;
+    pendingPreview.current = null;
+    lastPreviewedString.current = undefined;
+    preview?.abort();
+    previewUntil.current = Math.min(previewUntil.current, Date.now() + 180);
+    if (referenceTimer.current !== undefined)
+      clearTimeout(referenceTimer.current);
+    referenceTimer.current = undefined;
+    if (string !== undefined) performanceAudio.stopGuitarString(string);
+    else if (preview) performanceAudio.stopPlayback();
+    setReferencePlaying(false);
+  }, []);
   const resetMeasurement = useCallback(() => {
     note.value = null;
     readingUpdatedAt.current = 0;
     setAccessibleReading(null);
-    tuningState.current = {
-      key: "",
-      since: 0,
-      lastFrame: 0,
-      confirmed: "",
-      outsideSince: 0,
-      ignoreUntil: 0
-    };
+    tuningState.current = { ...initialMeasurement };
     fill.value = 0;
     fillKey.value = "";
     if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
@@ -432,6 +470,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     let attempts = 0;
     let nextAttemptAt = 0;
     let lastSignalAt = -Infinity;
+    let emptySignal = true;
     let lastSpectrum = spectrumRef.current;
     let queuedSignal: AudioBufferEvent | undefined;
     let signalTimer: ReturnType<typeof setTimeout> | undefined;
@@ -450,6 +489,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         return;
       lastSignalAt = now;
       lastSpectrum = spectrumRef.current;
+      if (emptySignal && !input.samples?.length) return;
+      emptySignal = !input.samples?.length;
       signal.value = signalLevels(
         input.samples ?? [],
         input.sampleRate ?? 44100,
@@ -464,6 +505,8 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         captureState = "running";
         attempts = 0;
         nextAttemptAt = 0;
+        lastBufferAt = now;
+        scheduleRecovery();
         setCaptureFailed(false);
       }
       const calibrated = chromatic
@@ -507,25 +550,35 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         )
       )
         return;
-      rms.value = buffer.rms;
+      const state = tuningState.current;
+      // Keep the gauge still below the tuner's existing signal threshold.
+      // The detector and chromatic waveform still receive the raw input.
+      const audible = buffer.rms > 0.003;
+      const level = audible ? buffer.rms : 0;
+      if (state.level !== level) {
+        state.level = level;
+        rms.value = level;
+      }
       const cents =
         buffer.pitch > 0 && buffer.refFreq > 0
           ? 1200 * Math.log2(buffer.pitch / buffer.refFreq)
           : NaN;
-      const valid = Number.isFinite(cents) && buffer.rms > 0.003;
+      const valid = Number.isFinite(cents) && audible;
       const octave = octaveRef.current;
       if (chromatic && octave !== null && buffer.octave !== octave) {
-        if (valid && tuningState.current.key) {
+        if (valid && state.key) {
           resetMeasurement();
         } else {
-          note.value = null;
+          if (state.displayed) {
+            state.displayed = null;
+            note.value = null;
+          }
           readingUpdatedAt.current = 0;
           setAccessibleReading(null);
         }
         return;
       }
       const key = `${buffer.note}${buffer.octave}`;
-      const state = tuningState.current;
       if (now < Math.max(state.ignoreUntil, previewUntil.current)) return;
       if (now - readingUpdatedAt.current >= 1000) {
         // Silence must not consume the next pitch announcement.
@@ -553,6 +606,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         state.confirmed = "";
         state.outsideSince = 0;
         fillKey.value = key;
+        state.progress = 0;
         fill.value = 0;
       }
       if (valid && Math.abs(cents) <= 5) {
@@ -560,7 +614,10 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
         state.outsideSince = 0;
         const progress =
           state.confirmed === key ? 1 : Math.min(1, (now - state.since) / 1100);
-        fill.value = withTiming(progress, { duration: 90 });
+        if (state.progress !== progress) {
+          state.progress = progress;
+          fill.value = withTiming(progress, { duration: 90 });
+        }
         if (progress === 1 && state.confirmed !== key) {
           state.confirmed = key;
           if (
@@ -587,31 +644,50 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
           if (!state.outsideSince) state.outsideSince = now;
           if (now - state.outsideSince >= 450) state.confirmed = "";
         }
-        if (!state.confirmed) fill.value = withTiming(0, { duration: 180 });
+        if (!state.confirmed && state.progress !== 0) {
+          state.progress = 0;
+          fill.value = withTiming(0, { duration: 180 });
+        }
       }
       state.lastFrame = now;
-      note.value = {
+      const previous = state.displayed;
+      if (
+        previous &&
+        previous.name === buffer.note &&
+        previous.refFreq === buffer.refFreq &&
+        previous.direction === buffer.direction &&
+        previous.octave === buffer.octave &&
+        previous.pitch === buffer.pitch
+      )
+        return;
+      state.displayed = {
         name: buffer.note,
         refFreq: buffer.refFreq,
         direction: buffer.direction,
         octave: buffer.octave,
         pitch: buffer.pitch
       };
+      note.value = state.displayed;
     });
     try {
       MicrophoneStream.startRecording();
     } catch (error) {
       console.warn("Microphone start failed", error);
     }
-    const recoveryTimer = setInterval(() => {
-      const now = Date.now();
-      if (
-        captureState !== "running" ||
-        !tunerForeground.current ||
-        now - lastBufferAt < 3000 ||
-        now < nextAttemptAt
-      )
-        return;
+    // Buffer callbacks only move the deadline. Do not recreate a native
+    // timer at audio frequency or poll while waiting for a restart.
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const remaining = () =>
+      Math.max(lastBufferAt + 3000, nextAttemptAt) - Date.now();
+    function scheduleRecovery() {
+      if (captureState !== "running" || !tunerForeground.current) return;
+      clearTimeout(recoveryTimer);
+      recoveryTimer = setTimeout(checkRecovery, Math.max(0, remaining()));
+    }
+    function checkRecovery() {
+      recoveryTimer = undefined;
+      if (captureState !== "running" || !tunerForeground.current) return;
+      if (remaining() > 0) return scheduleRecovery();
       resetMeasurement();
       rms.value = 0;
       signal.value = [];
@@ -636,6 +712,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             captureState = "running";
             if (started === undefined) {
               attempts--;
+              nextAttemptAt = Date.now() + 1500;
               return;
             }
             lastBufferAt = Date.now();
@@ -649,11 +726,25 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
             nextAttemptAt = Date.now() + 1500 * 2 ** (attempts - 1);
             console.warn("Microphone recovery failed", error);
           }
-        );
-    }, 1500);
+        )
+        .then(scheduleRecovery);
+    }
+    tunerForeground.current =
+      AppState.currentState !== "background" &&
+      AppState.currentState !== "inactive";
+    scheduleRecovery();
+    const subscription = AppState.addEventListener("change", (state) => {
+      tunerForeground.current = state === "active";
+      if (tunerForeground.current) scheduleRecovery();
+      else {
+        clearTimeout(recoveryTimer);
+        stopReference();
+      }
+    });
     return () => {
       captureState = "stopped";
-      clearInterval(recoveryTimer);
+      subscription.remove();
+      clearTimeout(recoveryTimer);
       clearQueuedSignal();
       if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
       MicrophoneStream.removeListener(id);
@@ -669,11 +760,10 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     signal,
     captureAttempt,
     readings,
+    stopReference,
     resetMeasurement,
     setAccessibleReading
   ]);
-  const previewUntil = useRef(0);
-  const lastPreviewedString = useRef<number | undefined>(undefined);
   const stringTouch = useSharedValue<{
     id: number;
     index: number;
@@ -686,179 +776,242 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     if (active && !isChromatic && guitarHaptics)
       performanceAudio.prepareGuitarHaptics();
   }, [active, isChromatic, guitarHaptics]);
-  const selectString = (
-    index: number,
-    strength = stringAttackStrength(0.65, sensitivity)
-  ) => {
-    if (
-      !tunerForeground.current ||
-      !previewContext ||
-      committedPreviewContext.current !== previewContext
-    )
-      return;
-    const string = strings?.[index];
-    if (!string) return;
-    resetMeasurement();
-    rms.value = 0;
-    previewUntil.current = Date.now() + 3100;
-    pendingPreview.current?.abort();
-    const preview = new AbortController();
-    pendingPreview.current = preview;
-    if (
-      lastPreviewedString.current !== undefined &&
-      lastPreviewedString.current !== index
-    )
-      performanceAudio.stopGuitarString(lastPreviewedString.current);
-    lastPreviewedString.current = index;
-    playGuitar(
-      [(string.octave + 1) * 12 + noteNames.indexOf(string.name)],
-      440,
-      preview.signal,
-      {
-        string: index,
-        gain: 0.24 + 0.76 * Math.pow(strength, 0.7),
-        onAttack: () => {
-          const counts = [...plucks.value];
-          const levels = [...pluckLevels.value];
-          counts[index] = (counts[index] ?? 0) + 1;
-          levels[index] = 0.4 + 0.6 * strength;
-          pluckLevels.value = levels;
-          plucks.value = counts;
-        },
-        haptics: guitarHaptics
-          ? stringHapticIntensity(
-              hapticStrength,
-              strength,
-              Platform.OS === "ios"
-            )
-          : 0
-      }
-    );
-    referenceWarmup.current?.abort();
-    usePreferences.getState().update({ stringIndex: index, autoDetect: false });
-  };
+  const selectString = useCallback(
+    (index: number, strength = stringAttackStrength(0.65, sensitivity)) => {
+      if (
+        !tunerForeground.current ||
+        !previewContext ||
+        committedPreviewContext.current !== previewContext
+      )
+        return;
+      const string = strings?.[index];
+      if (!string) return;
+      resetMeasurement();
+      rms.value = 0;
+      previewUntil.current = Date.now() + 3100;
+      pendingPreview.current?.abort();
+      const preview = new AbortController();
+      pendingPreview.current = preview;
+      if (
+        lastPreviewedString.current !== undefined &&
+        lastPreviewedString.current !== index
+      )
+        performanceAudio.stopGuitarString(lastPreviewedString.current);
+      lastPreviewedString.current = index;
+      playGuitar(
+        [(string.octave + 1) * 12 + noteNames.indexOf(string.name)],
+        440,
+        preview.signal,
+        {
+          string: index,
+          gain: 0.24 + 0.76 * Math.pow(strength, 0.7),
+          onAttack: () =>
+            scheduleOnUI(showTunerPluck, plucks, pluckLevels, index, strength),
+          haptics: guitarHaptics
+            ? stringHapticIntensity(
+                hapticStrength,
+                strength,
+                Platform.OS === "ios"
+              )
+            : 0
+        }
+      );
+      referenceWarmup.current?.abort();
+      usePreferences
+        .getState()
+        .update({ stringIndex: index, autoDetect: false });
+    },
+    [
+      sensitivity,
+      previewContext,
+      strings,
+      resetMeasurement,
+      rms,
+      plucks,
+      pluckLevels,
+      guitarHaptics,
+      hapticStrength
+    ]
+  );
   const stringCount = strings?.length ?? 0;
   const spacing = guitar.stringWidth / Math.max(1, stringCount - 1);
-  const pluckGesture = Gesture.Manual()
-    .enabled(active && !isChromatic)
-    .onTouchesDown(({ changedTouches }, manager) => {
-      "worklet";
-      if (stringTouch.value) return;
-      const touch = changedTouches[0];
-      if (!touch || !stringCount) return;
-      const index = Math.round((touch.x - guitar.stringLeft) / spacing);
-      if (
-        index < 0 ||
-        index >= stringCount ||
-        touch.y < 0 ||
-        touch.y > Math.min(layout.height, guitar.stringBottom + 10)
-      ) {
-        manager.fail();
-        return;
-      }
-      stringTouch.value = {
-        id: touch.id,
-        index,
-        x: touch.x,
-        lastX: touch.x,
-        time: Date.now(),
-        played: false
-      };
-      manager.begin();
-      manager.activate();
-    })
-    .onTouchesMove(({ changedTouches }) => {
-      "worklet";
-      const start = stringTouch.value;
-      if (!start || start.played) return;
-      const touch = changedTouches.find(({ id }) => id === start.id);
-      if (!touch) return;
-      const distance = touch.x - start.x;
-      const time = Date.now();
-      if (Math.abs(distance) < spacing * stringReleaseDistance(tension)) {
-        const offsets = [...stringBends.value];
-        offsets[start.index] = Math.max(-16, Math.min(16, distance));
-        stringBends.value = offsets;
-        stringTouch.value = { ...start, lastX: touch.x, time };
-        return;
-      }
-      stringBends.value = [];
-      stringTouch.value = { ...start, played: true };
-      runOnJS(selectString)(
-        start.index,
-        stringSweepStrength(
-          touch.x - start.lastX,
-          time - start.time,
-          sensitivity
-        )
-      );
-    })
-    .onTouchesUp(({ changedTouches }, manager) => {
-      "worklet";
-      const start = stringTouch.value;
-      if (!start) return;
-      const touch = changedTouches.find(({ id }) => id === start.id);
-      if (!touch) return;
-      stringBends.value = [];
-      if (!start.played) {
-        const distance = touch.x - start.x;
-        const strength =
-          Math.abs(distance) >= spacing * stringReleaseDistance(tension)
-            ? stringSweepStrength(
-                touch.x - start.lastX,
-                Date.now() - start.time,
-                sensitivity
-              )
-            : undefined;
-        runOnJS(selectString)(start.index, strength);
-      }
-      stringTouch.value = null;
-      manager.end();
-    })
-    .onFinalize(() => {
-      "worklet";
-      stringTouch.value = null;
-      stringBends.value = [];
-    });
+  const pluckGesture = useMemo(
+    () =>
+      Gesture.Manual()
+        .enabled(active && !isChromatic)
+        .onTouchesDown(({ changedTouches }, manager) => {
+          "worklet";
+          if (stringTouch.value) return;
+          const touch = changedTouches[0];
+          if (!touch || !stringCount) return;
+          const index = Math.round((touch.x - guitar.stringLeft) / spacing);
+          if (
+            index < 0 ||
+            index >= stringCount ||
+            touch.y < 0 ||
+            touch.y > Math.min(layout.height, guitar.stringBottom + 10)
+          ) {
+            manager.fail();
+            return;
+          }
+          stringTouch.value = {
+            id: touch.id,
+            index,
+            x: touch.x,
+            lastX: touch.x,
+            time: Date.now(),
+            played: false
+          };
+          manager.begin();
+          manager.activate();
+        })
+        .onTouchesMove(({ changedTouches }) => {
+          "worklet";
+          const start = stringTouch.value;
+          if (!start || start.played) return;
+          const touch = changedTouches.find(({ id }) => id === start.id);
+          if (!touch) return;
+          const distance = touch.x - start.x;
+          const time = Date.now();
+          if (Math.abs(distance) < spacing * stringReleaseDistance(tension)) {
+            const offsets = [...stringBends.value];
+            offsets[start.index] = Math.max(-16, Math.min(16, distance));
+            stringBends.value = offsets;
+            stringTouch.value = { ...start, lastX: touch.x, time };
+            return;
+          }
+          stringBends.value = [];
+          stringTouch.value = { ...start, played: true };
+          runOnJS(selectString)(
+            start.index,
+            stringSweepStrength(
+              touch.x - start.lastX,
+              time - start.time,
+              sensitivity
+            )
+          );
+        })
+        .onTouchesUp(({ changedTouches }, manager) => {
+          "worklet";
+          const start = stringTouch.value;
+          if (!start) return;
+          const touch = changedTouches.find(({ id }) => id === start.id);
+          if (!touch) return;
+          stringBends.value = [];
+          if (!start.played) {
+            const distance = touch.x - start.x;
+            const strength =
+              Math.abs(distance) >= spacing * stringReleaseDistance(tension)
+                ? stringSweepStrength(
+                    touch.x - start.lastX,
+                    Date.now() - start.time,
+                    sensitivity
+                  )
+                : undefined;
+            runOnJS(selectString)(start.index, strength);
+          }
+          stringTouch.value = null;
+          manager.end();
+        })
+        .onFinalize(() => {
+          "worklet";
+          stringTouch.value = null;
+          stringBends.value = [];
+        }),
+    [
+      active,
+      isChromatic,
+      stringTouch,
+      stringCount,
+      guitar,
+      spacing,
+      layout.height,
+      tension,
+      stringBends,
+      selectString,
+      sensitivity
+    ]
+  );
 
   const currString = stringNotes?.length === 1 ? stringNotes[0] : null;
+  // Skia submits a new scene when the children change. Live readings
+  // already reach the canvas through shared values.
+  const scene = useMemo(
+    () =>
+      !isChromatic ? (
+        <>
+          <NoteIndicator
+            onReady={markDialReady}
+            note={note}
+            fill={fill}
+            rms={rms}
+            currString={currString}
+            width={stageWidth}
+            height={layout.height}
+          />
+          <Strings
+            labelTopInset={labelInset}
+            onReady={markStringsReady}
+            width={stageWidth}
+            height={layout.height}
+            rms={rms}
+            plucks={plucks}
+            pluckLevels={pluckLevels}
+            bends={stringBends}
+            fill={fill}
+            fillKey={fillKey}
+            note={note}
+            stringNotes={strings}
+            currString={currString}
+          />
+        </>
+      ) : (
+        <ChromaticWheel
+          onReady={markChromaticReady}
+          note={note}
+          fill={fill}
+          rms={rms}
+          signal={signal}
+          width={stageWidth}
+          height={chromaticHeight}
+        />
+      ),
+    [
+      isChromatic,
+      markDialReady,
+      note,
+      fill,
+      rms,
+      currString,
+      stageWidth,
+      layout.height,
+      labelInset,
+      markStringsReady,
+      plucks,
+      pluckLevels,
+      stringBends,
+      fillKey,
+      strings,
+      markChromaticReady,
+      signal,
+      chromaticHeight
+    ]
+  );
   const octaveLayout = chromaticLayout(stageWidth, chromaticHeight);
   const readingFrame = isChromatic ? octaveLayout.hole : guitar.hole;
   const selectOctave = (value: number | null) => {
     stopReference();
+    tuningState.current.displayed = null;
     note.value = null;
     usePreferences.getState().update({ chromaticOctave: value });
     setChooseOctave(false);
   };
-  const stopReference = useCallback(() => {
-    const preview = pendingPreview.current;
-    const string = lastPreviewedString.current;
-    pendingPreview.current = null;
-    lastPreviewedString.current = undefined;
-    preview?.abort();
-    previewUntil.current = Math.min(previewUntil.current, Date.now() + 180);
-    if (referenceTimer.current !== undefined)
-      clearTimeout(referenceTimer.current);
-    referenceTimer.current = undefined;
-    if (string !== undefined) performanceAudio.stopGuitarString(string);
-    else if (preview) performanceAudio.stopPlayback();
-    setReferencePlaying(false);
-  }, []);
   useLayoutEffect(() => {
     if (active) return stopReference;
   }, [active, isChromatic, stopReference]);
   useLayoutEffect(() => {
     stopReference();
   }, [chromaticOctave, tuning, customTuning, previewReference, stopReference]);
-  useEffect(() => {
-    if (!active) return;
-    tunerForeground.current = true;
-    const subscription = AppState.addEventListener("change", (state) => {
-      tunerForeground.current = state === "active";
-      if (!tunerForeground.current) stopReference();
-    });
-    return () => subscription.remove();
-  }, [active, stopReference]);
   const playReference = () => {
     if (
       !tunerForeground.current ||
@@ -948,44 +1101,7 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
               style={styles.flex}
               accessible={false}
             >
-              {config.selectedInstrument === "guitar" ? (
-                <>
-                  <NoteIndicator
-                    onReady={markDialReady}
-                    note={note}
-                    fill={fill}
-                    rms={rms}
-                    currString={currString}
-                    width={stageWidth}
-                    height={layout.height}
-                  />
-                  <Strings
-                    labelTopInset={labelInset}
-                    onReady={markStringsReady}
-                    width={stageWidth}
-                    height={layout.height}
-                    rms={rms}
-                    plucks={plucks}
-                    pluckLevels={pluckLevels}
-                    bends={stringBends}
-                    fill={fill}
-                    fillKey={fillKey}
-                    note={note}
-                    stringNotes={strings}
-                    currString={currString}
-                  />
-                </>
-              ) : (
-                <ChromaticWheel
-                  onReady={markChromaticReady}
-                  note={note}
-                  fill={fill}
-                  rms={rms}
-                  signal={signal}
-                  width={stageWidth}
-                  height={chromaticHeight}
-                />
-              )}
+              {scene}
             </Canvas>
           </GestureDetector>
           <TunerMeasurement

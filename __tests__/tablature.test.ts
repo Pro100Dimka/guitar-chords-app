@@ -49,7 +49,7 @@ test("score comparison skips shared notes when another track changes", () => {
   expect(sameTablature(score, restored)).toBe(true);
 });
 
-test("score comparison serializes only the amended section of a shared score", () => {
+test("distant edits skip shared notes even after reverting the first edit", () => {
   const original = {
     ...emptyTablature(),
     notes: Array.from({ length: 8192 }, (_, index) => ({
@@ -59,7 +59,8 @@ test("score comparison serializes only the amended section of a shared score", (
     }))
   };
   const notes = original.notes.slice();
-  notes[4096] = { ...notes[4096], fret: 24 };
+  notes[0] = { ...notes[0] };
+  notes[8191] = { ...notes[8191], fret: 24 };
   const edited = { ...original, notes };
   const restored = JSON.parse(JSON.stringify(edited));
   const stringify = jest.spyOn(JSON, "stringify");
@@ -74,9 +75,37 @@ test("score comparison serializes only the amended section of a shared score", (
   } finally {
     stringify.mockRestore();
   }
-  expect(sizes).toEqual([1, 1]);
+  expect(sizes).toEqual([]);
   expect(equal).toBe(false);
   expect(sameTablature(edited, restored)).toBe(true);
+  restored.notes[4096].tuplet = { actual: 3, normal: 2, denominator: 8 };
+  expect(sameTablature(edited, restored)).toBe(false);
+  const copy = JSON.parse(JSON.stringify(restored));
+  expect(sameTablature(copy, restored)).toBe(true);
+  copy.notes[4096].tuplet.actual = 5;
+  expect(sameTablature(copy, restored)).toBe(false);
+});
+
+test("empty positions respect rounded attacks on each string and the last duration", () => {
+  const tab = normalizeTablature({
+    ...emptyTablature(),
+    version: 3,
+    notes: [
+      { string: 5, tick: 1.5, fret: 1, duration: 1 },
+      { string: 0, tick: 1.5, fret: 3, duration: 1 }
+    ],
+    emptyPositions: [
+      { string: 5, tick: 1.5001, duration: 1 },
+      { string: 0, tick: 1.5, duration: 1 },
+      { string: 2, tick: 1.5, duration: 2 },
+      { string: 5, tick: 4, duration: 1 },
+      { string: 2, tick: 1.4999, duration: 3 }
+    ]
+  });
+  expect(tab?.emptyPositions).toEqual([
+    { string: 2, tick: 1.5, duration: 3 },
+    { string: 5, tick: 4, duration: 1 }
+  ]);
 });
 
 test("editing another part reuses validated primary notes until the tick bounds change", () => {
@@ -113,6 +142,32 @@ test("editing another part reuses validated primary notes until the tick bounds 
       edited
     )
   ).toBeUndefined();
+});
+
+test("note edits share validated rests and chords but still check collisions and bounds", () => {
+  const tick = TAB_MAX_BARS * 48 + 24;
+  const previous = normalizeTablature({
+    ...emptyTablature(),
+    rests: [{ tick, duration: 24 }],
+    chords: [{ tick, name: "Am" }]
+  })!;
+  const note = { string: 0, fret: 5, tick: tick - 24, duration: 24 };
+  const edited = normalizeTablature({ ...previous, notes: [note] }, previous)!;
+  expect(edited.rests).toBe(previous.rests);
+  expect(edited.chords).toBe(previous.chords);
+  for (const start of [tick - 23, tick, tick + 23]) {
+    expect(
+      normalizeTablature(
+        { ...previous, notes: [{ ...note, tick: start }] },
+        previous
+      )
+    ).toBeUndefined();
+  }
+  for (const change of [{ rests: [] }, { chords: [] }]) {
+    expect(
+      normalizeTablature({ ...previous, ...change, beatsPerBar: 2 }, previous)
+    ).toBeUndefined();
+  }
 });
 
 test("editing an attack shares untouched notes without shortening the undo snapshot", () => {
@@ -439,6 +494,19 @@ test("expressive notes survive a document round trip without mutating their sett
   expect(normalized?.notes[0]).not.toBe(note);
 });
 
+test("note expression keeps zero and false values and copies techniques in first-use order", () => {
+  const techniques = ["bend", "vibrato", "bend"];
+  const note = {
+    string: 0, fret: 3, tick: 0, duration: 12,
+    techniques, tie: false, bendRelease: false, fermata: false,
+    attackSeconds: 0, offsetEvidence: 0, gateRatio: 1,
+    sourceFret: 0, bend: 0, velocity: 127, accidental: "flat-flat"
+  };
+  const result = normalizeTablature({ ...emptyTablature(), version: 3, notes: [note] });
+  expect(result?.notes[0]).toEqual({ ...note, techniques: ["bend", "vibrato"] });
+  expect(techniques).toEqual(["bend", "vibrato", "bend"]);
+});
+
 test("the new score format supports short and tuplet note values", () => {
   const input = {
     ...emptyTablature(),
@@ -450,6 +518,15 @@ test("the new score format supports short and tuplet note values", () => {
 
 test.each([
   { velocity: 0 },
+  { attackKind: "unknown" },
+  { attackSeconds: -1 },
+  { soundingSeconds: 0 },
+  { gateRatio: 0 },
+  { offsetEvidence: Infinity },
+  { ringTicks: 1 / 1920 },
+  { bendRelease: 0 },
+  { fermata: null },
+  { techniques: new Array(1) },
   { velocity: 128 },
   { voice: 0 },
   { leftFinger: 5 },
@@ -488,6 +565,27 @@ test("ties and let-ring notes stop at the next physical attack or rest", () => {
   expect(tabNoteEnd(tied, tied.notes[0])).toBe(72);
   tied.rests = [{ tick: 60, duration: 12 }];
   expect(tabNoteEnd(tied, tied.notes[0])).toBe(60);
+});
+
+test("playing through a tie reuses its end but applies rests per position", () => {
+  let reads = 0;
+  const notes: TabNote[] = Array.from({ length: 256 }, (_, i) => ({
+    string: 0,
+    get fret() {
+      reads++;
+      return 2;
+    },
+    tick: i * 6,
+    duration: 6,
+    tie: i !== 255
+  }));
+  const tab = { ...emptyTablature(), notes, rests: [{ tick: 96, duration: 6 }] };
+  const ends = notes.map((note) => tabNoteEnd(tab, note));
+  expect(reads).toBeLessThan(notes.length * 10);
+  expect(ends).toEqual(notes.map(({ tick }) => (tick <= 96 ? 96 : 1536)));
+  const edited = { ...tab, notes: notes.slice(0, 128) };
+  expect(tabNoteEnd(edited, notes[32])).toBe(768);
+  expect(tabNoteEnd(tab, { ...notes[32], fret: 3 })).toBe(198);
 });
 
 test("repeated let-ring calculations skip the other strings", () => {

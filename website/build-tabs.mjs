@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { decodeSample } from "./build-audio.mjs";
 import { mobile } from "./build-languages.mjs";
 const read = (file) => readFileSync("../" + file, "utf8").replaceAll("\r\n", "\n");
 const play = (file) => read("src/screens/play/tablature-" + file);
@@ -27,6 +27,10 @@ export async function buildTabs() {
     dir + "notation-symbols.LICENSE.txt",
   );
   const write = (file, data) => writeFileSync(dir + file, data);
+  write(
+    "cooperative-work.js",
+    strip(section(components("cooperative-work"), "export function finishParser<", "const parserAborted")),
+  );
   // Use the application modules directly. Type-only imports disappear before the browser loads them.
   for (const name of [
     "tablature",
@@ -43,15 +47,28 @@ export async function buildTabs() {
       name === "tablature-editor" || name === "tablature-rows"
         ? play(name.slice(10) + ".ts")
         : components(name);
+    if (name === "tablature-musicxml-import") {
+      // The browser uses DOMParser and the synchronous score reader.
+      code = code
+        .replace(
+          section(code, "import { DomHandler", "import type { Element"),
+          'import {DomUtils,parseDocument} from "./xml.js";\n' +
+            'import {finishParser} from "./cooperative-work";\n',
+        )
+        .replace(
+          'import { readTabSnapshot } from "./tablature-xml-snapshot";',
+          ""
+        )
+        .replace(
+          section(
+            code,
+            "export function importMusicXmlAsync",
+            "  const roots = document.children"
+          ),
+          "function* parseMusicXml(xml,fileName){\n  const document = parseDocument(xml);\n  const snapshot = undefined;\n"
+        );
+    }
     code = code
-      .replace(
-        'import { DomUtils, parseDocument } from "htmlparser2";',
-        'import {DomUtils,parseDocument} from "./xml.js";',
-      )
-      .replace(
-        'import { readTabSnapshot } from "./tablature-xml-snapshot";',
-        "const readTabSnapshot=()=>undefined;",
-      )
       .replace(
         'import { songFieldLimits } from "../@interfaces";',
         read("src/@interfaces.ts").match(
@@ -67,9 +84,9 @@ export async function buildTabs() {
         s.replace(/^(  )(TabNote|TabRest|Tablature)(,?)$/gm, "$1type $2$3"),
       )
       // Browser export is standard MusicXML, without the native compressed project attachment.
-      .replace(/import \{ withTabSnapshot \}.*$/m, "")
+      .replace(/import \{ tabSnapshotWork \}.*$/m, "")
       .replace(
-        "return asTab ? withTabSnapshot(score, tab) : score;",
+        "return asTab ? yield* tabSnapshotWork(score, tab) : score;",
         "return score;",
       );
     write(name + ".js", strip(code));
@@ -107,13 +124,6 @@ export async function buildTabs() {
   write("layout.js", strip(model));
   const glyphs = JSON.parse(read("assets/notation-symbols.json")).glyphs;
   write("glyphs.js", "export default " + JSON.stringify(glyphs));
-  const unpackCode = components("audio-asset-codec").match(
-    /^function\* unpack\([\s\S]*?^}/m,
-  )[0];
-  const { unpack } = await import(
-    "data:text/javascript;base64," +
-      Buffer.from(strip("export " + unpackCode)).toString("base64")
-  );
   const frets = JSON.parse(
     components("bass-audio").match(/const frets = (\[.*?\]);/)[1],
   );
@@ -121,12 +131,7 @@ export async function buildTabs() {
   for (let i = 0; i < 4; i++) {
     const blocks = JSON.parse(read("assets/bass/finger-" + i + ".json"));
     for (const [index, s] of blocks.entries()) {
-      const it = unpack(inflateRawSync(Buffer.from(s.slice(2), "base64")));
-      let next;
-      do {
-        next = it.next();
-      } while (!next.done);
-      write("bass-" + i + "-" + index + ".pcm", next.value);
+      write("bass-" + i + "-" + index + ".pcm", decodeSample(s));
     }
   }
 }

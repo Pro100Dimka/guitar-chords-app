@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import {
   Action,
+  Diagram,
   ChordSheet,
   SongTools,
   SongPlayback
@@ -17,6 +18,7 @@ import {
 import { emptyTablature } from "../src/components/tablature";
 import { TablatureBar } from "../src/screens/play/tablature-panel";
 import { WebView } from "react-native-webview";
+import { Circle, Text as SvgText } from "react-native-svg";
 import SongRecorder from "../src/screens/song/recorder";
 import { defaultSongPreferences } from "../src/components/preferences";
 import * as acousticPlayer from "../src/components/acoustic-player";
@@ -72,6 +74,203 @@ const content = Array.from(
 const settings = { ...defaultSongPreferences, strum: "D-D-D-D-" };
 const onChange = jest.fn();
 const onClose = jest.fn();
+
+test("changing chord diagrams reuses string labels until the fret span changes", async () => {
+  const draw = (frets: (number | null)[]) => <Diagram compact selected frets={frets} />;
+  const labels = () => screen!.root.findAllByType(SvgText)
+    .filter(node => node.props.fontSize === 10).map(node => node.props);
+  await act(async () => { screen = Renderer.create(draw([null, 0, 2, 2, 1, 0])); });
+  const initial = labels();
+  const unchanged = screen!.root.findAllByType(Circle)[0].props;
+  expect(initial.map(label => label.children)).toEqual(["E", "A", "D", "G", "B", "e"]);
+  await act(async () => screen!.update(draw([0, 2, 2, 0, 0, 0])));
+  expect(screen!.root.findAllByType(Circle)).toHaveLength(2);
+  expect(screen!.root.findAllByType(Circle)[1].props).toBe(unchanged);
+  labels().forEach((label, i) => expect(label).toBe(initial[i]));
+  await act(async () => screen!.update(draw([2, 4, 6, 0, 0, 0])));
+  expect(labels()[0].y).toBe(initial[0].y + 24);
+  expect(screen!.root.findAllByType(Circle).map(node => node.props.cy)).toEqual([42, 90, 138]);
+});
+
+test.each(["preset", "editor", "song", "timed"])(
+  "the %s player publishes only the position updates its UI uses",
+  async mode => {
+    const song = mode === "song" || mode === "timed";
+    await act(async () => {
+      screen = Renderer.create(song ? (
+        <SongPlayback content="[Am]Words [C]more" value={settings} onPosition={jest.fn()} onStopped={onClose} />
+      ) : (
+        <SongTools initialTab="rhythm" content="[Am]Words [C]more" value={mode === "preset" ? defaultSongPreferences : settings} onChange={onChange} onClose={onClose} />
+      ));
+    });
+    if (mode === "editor") await act(async () =>
+      screen!.root.findAllByType(Action).find(node => node.props.label === "EditRhythm")!.props.onPress()
+    );
+    const html = screen!.root.findByType(WebView).props.source.html;
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const positions: {index: number; step: number}[] = [];
+    let text = "", writes = 0, time = 0, tick = () => {}, delay = 0;
+    const count = {
+      get textContent() { return text; },
+      set textContent(value: string) { text = value; writes++; }
+    };
+    const node = () => ({connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}});
+    const player: any = {
+      AudioContext: class {
+        get currentTime() { return time; }
+        resume = async () => {};
+        createGain = node;
+        createConvolver = node;
+        createDynamicsCompressor = node;
+      },
+      ReactNativeWebView: { postMessage(value: string) {
+        if (value.startsWith("{") && JSON.parse(value).type === "position") positions.push(JSON.parse(value));
+      } },
+      addEventListener() {}
+    };
+    const vm = require("node:vm");
+    const sandbox = vm.createContext({
+      window: player,
+      document: {getElementById: (id: string) => id === "count" ? count : {setAttribute() {}}, addEventListener() {}},
+      setTimeout: (work: () => void, ms: number) => { tick = work; delay = ms; },
+      clearTimeout() { delay = 0; }
+    });
+    vm.runInContext(script, sandbox);
+    player.loadInstrument({chords: ["Am", "C"], frequencies: [[], []], previewKeys: [], bank: { samples: [] }});
+    player.configurePlayer({
+      requested: true, pattern: "--------", tempo: 120, division: 2, meter: 4, stroke: null,
+      timedPlayback: mode === "timed" ? { starts: [0, 4], end: 8, slots: [] } : undefined
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    writes = 0;
+    let callbacks = 0;
+    while (delay > 0 && time + delay / 1000 <= 2.001 && callbacks < 150) {
+      time += delay / 1000;
+      callbacks++;
+      tick();
+    }
+    if (song) {
+      expect(positions.length).toBeGreaterThan(40);
+      expect(positions.at(-1)!.index).toBeGreaterThan(0.97);
+    } else expect(positions).toHaveLength(mode === "editor" ? 8 : 0);
+    if (mode === "editor") expect(positions.map(p => p.step)).toEqual([0,1,2,3,4,5,6,7]);
+    expect(writes).toBe(mode === "editor" ? 8 : 0);
+    if (!song) expect(callbacks).toBeLessThanOrEqual(18);
+    if (song) {
+      const attacks: number[] = [];
+      player.attack = (when: number) => {
+        expect(when).toBeGreaterThanOrEqual(time);
+        attacks.push(when);
+      };
+      vm.runInContext("engine.stroke=(_,hit,when)=>window.attack(when)", sandbox);
+      for (const tempo of [60, 87, 193]) {
+        time = 0;
+        attacks.length = positions.length = 0;
+        const slots = Array.from({length: 8}, (_, i) => ({
+          time: i, chordIndex: i >> 2, position: i % 4, hit: "D", pattern: "D-D-D-D-"
+        }));
+        player.configurePlayer({
+          requested: true, pattern: "D-D-D-D-", tempo, division: 2, meter: 4, stroke: null,
+          timedPlayback: mode === "timed" ? {starts: [0, 4], end: 8, slots} : undefined
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        let ticks = 0;
+        while (delay > 0 && ticks < 500) {
+          time += (delay + (ticks++ % 3) * 2) / 1000;
+          tick();
+        }
+        expect(attacks).toHaveLength(8);
+        attacks.forEach((when, i) => expect(when).toBeCloseTo(.015 + i * 60 / tempo, 8));
+        expect(time).toBeGreaterThanOrEqual(.015 + 480 / tempo);
+        expect(time).toBeLessThan(.041 + 480 / tempo);
+        expect(positions.at(-1)!.index).toBeGreaterThan(1.97);
+        expect(positions.length).toBeGreaterThan(90);
+        if (tempo === 60) expect(ticks).toBeLessThan(225);
+      }
+    }
+    if (mode === "preset") {
+      const attacks: number[] = [];
+      player.attack = (when: number) => {
+        expect(when).toBeGreaterThanOrEqual(time);
+        attacks.push(when);
+      };
+      vm.runInContext("engine.stroke=(_,hit,when)=>window.attack(when)", sandbox);
+      for (const tempo of [67, 137, 210]) {
+        attacks.length = 0;
+        time = 0;
+        player.configurePlayer({
+          requested: true, pattern: "D---U---", tempo, division: 2, meter: 4,
+          stroke: null, practice: true
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        let ticks = 0;
+        while (delay > 0 && time < 61) {
+          time += (delay + (ticks++ % 4) * 3) / 1000;
+          tick();
+        }
+        expect(time).toBeGreaterThanOrEqual(60.015);
+        expect(time).toBeLessThan(60.05);
+        expect(attacks).toHaveLength(Math.ceil(tempo / 2));
+        attacks.forEach((when, i) =>
+          expect(when).toBeCloseTo(.015 + i * 120 / tempo, 8)
+        );
+        expect(ticks).toBeLessThan(1000);
+      }
+    }
+  }
+);
+
+test("a visible rhythm player releases idle audio and cancels a pending suspension on replay", async () => {
+  await act(async () => {
+    screen = Renderer.create(
+      <SongTools initialTab="rhythm" content="[Am]Words" value={defaultSongPreferences}
+        onChange={onChange} onClose={onClose} />
+    );
+  });
+  const html = screen!.root.findByType(WebView).props.source.html;
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const node = () => ({ connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} });
+  let running = true;
+  const suspend = jest.fn(async () => { running = false; });
+  const button: any = { setAttribute() {} };
+  const player: any = {
+    AudioContext: class {
+      get state() { return running ? "running" : "suspended"; }
+      get currentTime() { return Date.now() / 1000; }
+      resume = async () => { running = true; };
+      suspend = suspend;
+      createGain = node;
+      createDynamicsCompressor = node;
+    },
+    addEventListener() {}
+  };
+  jest.useFakeTimers();
+  require("node:vm").runInNewContext(script, {
+    window: player, document: {
+      getElementById: (id: string) => id === "play" ? button : {}, addEventListener() {}
+    }, setTimeout, clearTimeout
+  });
+  player.loadInstrument({chords: ["Am"], frequencies: [[]], previewKeys: [], bank: {samples: []}});
+  player.configurePlayer({requested: false, pattern: "--------", tempo: 120, division: 2, meter: 4, stroke: null});
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(suspend).toHaveBeenCalledTimes(1);
+  const toggle = async () => {
+    button.onclick();
+    await jest.advanceTimersByTimeAsync(100);
+  };
+  await toggle();
+  expect(running).toBe(true);
+  await toggle();
+  expect(running).toBe(true);
+  await toggle();
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(suspend).toHaveBeenCalledTimes(1);
+  await toggle();
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(suspend).toHaveBeenCalledTimes(2);
+  expect(running).toBe(false);
+  expect(jest.getTimerCount()).toBe(0);
+});
 
 test("changing the capo cancels old suggestions and exposes only the new position", async () => {
   type Positions = Awaited<ReturnType<typeof chordTools.easierPositionsAsync>>;
@@ -137,6 +336,29 @@ test("song playback does not use the repeating strum step as lyric progress", as
   expect(onPosition.mock.calls).toEqual([[0.2], [0.5], [0.8]]);
 });
 
+test("a WebView reload rebuilds the released bank, while repeated ready messages reuse the player", async () => {
+  const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument)
+    .mockResolvedValueOnce({ chunks: ["first"], bankStart: 1 }).mockResolvedValueOnce({ chunks: ["reload"], bankStart: 1 });
+  const transfer = jest.spyOn(acousticInstrument, "transferAcousticInstrument")
+    .mockResolvedValue(undefined);
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback content="[Am]Words" value={settings} onPosition={jest.fn()} onStopped={onClose} />,
+      { createNodeMock: () => ({injectJavaScript: jest.fn()}) }
+    );
+  });
+  const player = screen!.root.findByType(WebView);
+  const ready = () => act(async () => player.props.onMessage({nativeEvent: {data: "ready"}}));
+  await ready();
+  await ready();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(transfer.mock.calls.map(([prepared]) => prepared.chunks)).toEqual([["first"]]);
+  await act(async () => player.props.onLoadStart());
+  await ready();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(transfer.mock.calls.map(([prepared]) => prepared.chunks)).toEqual([["first"], ["reload"]]);
+});
+
 test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderProcessGone", "onContentProcessDidTerminate"])("song playback reports a %s failure and stops once", async (stage) => {
   const failure = new Error("audio unavailable");
   const onStopped = jest.fn();
@@ -145,7 +367,7 @@ test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderP
   const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument);
   if (stage === "prepare") prepare.mockRejectedValueOnce(failure);
   if (stage === "transfer") {
-    prepare.mockResolvedValueOnce(["{}"]);
+    prepare.mockResolvedValueOnce({ chunks: ["{}"], bankStart: 1 });
     jest.spyOn(acousticInstrument, "transferAcousticInstrument").mockRejectedValueOnce(failure);
   }
   await act(async () => {
@@ -185,6 +407,30 @@ test.each(["prepare", "transfer", "audioError", "context", "onError", "onRenderP
   expect(onStopped).toHaveBeenCalledTimes(1);
   expect(alert).toHaveBeenCalledTimes(1);
   expect(alert.mock.calls[0][0]).toBe("RhythmAudioError");
+});
+
+test("the WebView expands repeated voicings before playback and preview", async () => {
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback content="[Am]Words" value={settings} onPosition={jest.fn()} onStopped={jest.fn()} />
+    );
+  });
+  const script = screen!.root.findByType(WebView).props.source.html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const load = jest.fn();
+  const context = require("node:vm").createContext({
+    window: { addEventListener: jest.fn() },
+    document: { getElementById: () => ({ setAttribute: jest.fn() }), addEventListener: jest.fn() },
+    setTimeout: jest.fn(), clearTimeout: jest.fn()
+  });
+  require("node:vm").runInContext(script, context);
+  const player = context.window;
+  player.loadInstrument = load;
+  const a = [{ frequency: 440, string: 1 }];
+  const b = [{ frequency: 220, string: 2 }];
+  player.beginInstrument(1);
+  player.appendInstrument(1, JSON.stringify({ frequencies: [a, b, 1, 0] }));
+  player.finishInstrument(1);
+  expect(load).toHaveBeenCalledWith({ frequencies: [a, b, b, a] });
 });
 
 test.each([
@@ -405,7 +651,74 @@ test("song tabs release sounding notes immediately on background without restart
   expect(attack).toHaveBeenCalledTimes(1);
 });
 
+test("song playback covers all section hits and reuses the bank across timing edits", async () => {
+  const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument);
+  const render = (strum: string) => (
+    <SongPlayback
+      content={"[Am]start\n[Chorus]\n[C]more"}
+      value={{...settings, strum, rhythmSections: {
+        chorus: { strum: "U-1-X---", strumDivision: 2, strumMeter: 4, strumPreset: "" }
+      }}}
+      onPosition={jest.fn()}
+      onStopped={onClose}
+    />
+  );
+  await act(async () => { screen = Renderer.create(render("D-------")); });
+  expect(Object.values(prepare.mock.calls[0][0].usage!)).toEqual([
+    {down: 1, up: 0, soft: 0, medium: 0}, {down: 1, up: 1, soft: 32, medium: 0}
+  ]);
+  await act(async () => screen!.update(render("--D-----")));
+  expect(prepare).toHaveBeenCalledTimes(1);
+  await act(async () => screen!.update(render("B-A-----")));
+  expect(Object.values(prepare.mock.calls[1][0].usage!)).toEqual([
+    {down: 0, up: 0, soft: 0, medium: 192}, {down: 1, up: 1, soft: 32, medium: 0}
+  ]);
+});
+
+test.each([0, 1])("rhythm edits reuse identical audio layers at capo %i", async (capo) => {
+  const prepare = jest.mocked(acousticInstrument.prepareAcousticInstrument);
+  const render = (strum: string) => (
+    <SongPlayback content="[Am]start" value={{...settings, capo, strum}}
+      onPosition={jest.fn()} onStopped={onClose} />
+  );
+  await act(async () => { screen = Renderer.create(render("D-D-D---")); });
+  await act(async () => screen!.update(render("DDDDDDDD")));
+  expect(prepare).toHaveBeenCalledTimes(1);
+  await act(async () => screen!.update(render("DUDUDUDU")));
+  // Moving the open Am fingering up a fret uses the same string samples
+  // for both strokes. The recorded open shape also needs the upstrokes.
+  expect(prepare).toHaveBeenCalledTimes(capo ? 1 : 2);
+});
+
+test("timed playback sends the compiled schedule without duplicate per-chord settings", async () => {
+  const injectJavaScript = jest.fn();
+  const cues = Array.from({length: 256}, (_, i) => ({
+    chord: i % 2 ? "Am" : "C", beats: 1 + i % 4
+  }));
+  const {strum, strumDivision, strumMeter, strumPreset} = settings;
+  const value = {
+    ...settings, tempo: 120, chordTiming: {tempo: 120, cues},
+    rhythmSections: {verse: {strum, strumDivision, strumMeter, strumPreset}}
+  };
+  await act(async () => {
+    screen = Renderer.create(
+      <SongPlayback content={cues.map(cue => `[${cue.chord}]word`).join(" ")}
+        value={value} onPosition={jest.fn()} onStopped={onClose} />,
+      {createNodeMock: () => ({injectJavaScript})}
+    );
+  });
+  await act(async () => screen!.root.findByType(WebView).props.onMessage({nativeEvent: {data: "ready"}}));
+  const script = injectJavaScript.mock.calls.find(([s]) => s.startsWith("window.configurePlayer("))![0];
+  const config = JSON.parse(script.slice("window.configurePlayer(".length, -");true;".length));
+  expect(config.timedPlayback.starts).toHaveLength(cues.length);
+  expect(config.timedPlayback.end).toBe(640);
+  expect(config.timedPlayback.slots.length).toBeGreaterThan(0);
+  expect(config.arrangements).toBeUndefined();
+  expect(config.chordBeats).toBeUndefined();
+});
+
 test("a timed pattern reuses its slots while the parent updates the reading position", async () => {
+  const transport = jest.spyOn(require("../src/screens/play/use-tablature"), "useTablature");
   const slots = jest.spyOn(timed, "timedRhythmSlots");
   const cues = [
     { chord: "Am", beats: 2 },
@@ -431,6 +744,7 @@ test("a timed pattern reuses its slots while the parent updates the reading posi
   expect(slots).not.toHaveBeenCalled();
   await act(async () => screen!.update(render(120)));
   expect(slots).toHaveBeenCalledTimes(1);
+  expect(transport).not.toHaveBeenCalled();
 });
 
 test("the song playhead advances without re-rendering the player or recalculating score length", async () => {
@@ -592,6 +906,7 @@ test.each(["rhythm", "reading"])(
 );
 
 test("rhythm preparation resolves each distinct voicing once and preserves the full progression", async () => {
+  const transpose = jest.spyOn(chordTools, "transposeChord");
   const selectedShape = acousticPlayer.selectedChordShape;
   const select = jest.spyOn(acousticPlayer, "selectedChordShape");
   await act(async () => {
@@ -607,6 +922,7 @@ test("rhythm preparation resolves each distinct voicing once and preserves the f
   });
   // One availability check and one frequency resolution per distinct chord.
   expect(select).toHaveBeenCalledTimes(8);
+  expect(transpose).toHaveBeenCalledTimes(4);
   const instrument = jest.mocked(acousticInstrument.prepareAcousticInstrument)
     .mock.calls[0][0];
   const expected = chordTools.songChordSequence(content);
@@ -946,6 +1262,155 @@ test("a recording finalized while its list is opening refreshes after the sheet 
   expect(screen!.root.findByType(FlatList).props.data).toEqual([saved]);
 });
 
+test.each(["Am", "G7", "Csus4"])("only missing %s previews are rendered, including later evictions", async chord => {
+  jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
+  const keys: string[] = [];
+  const missing = new Set<string>();
+  jest.mocked(performanceAudio.prepareFingering).mockImplementation(async (key, wave) => {
+    if (!keys.includes(key)) {
+      keys.push(key);
+      if (keys.length === 3) missing.add(key);
+    }
+    if (wave) missing.delete(key);
+    return !missing.has(key);
+  });
+  await act(async () => {
+    screen = Renderer.create(<ChordSheet chord={chord} onChange={onChange} onClose={onClose} />);
+  });
+  const calls = jest.mocked(acousticInstrument.prepareAcousticInstrument).mock.calls;
+  expect(keys).toHaveLength(4);
+  expect(calls).toHaveLength(1);
+  expect(calls[0][0].previewKeys).toEqual([keys[2]]);
+  const frets = JSON.parse(keys[2].slice("fingering:".length)).slice(1);
+  const notes = frets.flatMap((fret: number | null, string: number) =>
+    fret === null ? [] : [{ string, frequency: 440 * 2 ** (([40, 45, 50, 55, 59, 64][string] + fret - 69) / 12) }]
+  );
+  expect(calls[0][0].frequencies).toEqual([notes]);
+  await act(async () => screen!.root.findByType(WebView).props.onMessage({
+    nativeEvent: { data: JSON.stringify({ type: "fingering", key: keys[2], wave: "AAAA" }) }
+  }));
+  const cards = screen!.root.findAll(node => typeof node.props.onPressIn === "function" &&
+    String(node.props.accessibilityLabel).startsWith("Fingering "));
+  missing.add(keys[1]);
+  await act(async () => cards[1].props.onPressIn());
+  expect(calls).toHaveLength(2);
+  expect(calls[1][0].previewKeys).toEqual([keys[1]]);
+  expect(performanceAudio.playPreparedGuitar).not.toHaveBeenCalled();
+  await act(async () => screen!.root.findByType(WebView).props.onMessage({
+    nativeEvent: { data: JSON.stringify({ type: "fingering", key: keys[1], wave: "BBBB" }) }
+  }));
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledWith(keys[1]);
+});
+
+test("a tap can render before slow page probes finish without repeating the completed preview", async () => {
+  jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
+  let finish!: (hit: boolean) => void;
+  const slow = new Promise<boolean>(resolve => { finish = resolve; });
+  const probe = jest.mocked(performanceAudio.prepareFingering)
+    .mockImplementation(async (_, wave) => !!wave)
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  await act(async () => {
+    screen = Renderer.create(<ChordSheet chord="C" onChange={onChange} onClose={onClose} />);
+  });
+  const keys = probe.mock.calls.map(([key]) => key);
+  const card = screen!.root.findAll(node => typeof node.props.onPressIn === "function" &&
+    String(node.props.accessibilityLabel).startsWith("Fingering "))[0];
+  await act(async () => card.props.onPressIn());
+  const calls = jest.mocked(acousticInstrument.prepareAcousticInstrument).mock.calls;
+  expect(calls[0][0].previewKeys).toEqual([keys[0]]);
+  await act(async () => screen!.root.findByType(WebView).props.onMessage({
+    nativeEvent: { data: JSON.stringify({ type: "fingering", key: keys[0], wave: "AAAA" }) }
+  }));
+  await act(async () => finish(false));
+  expect(calls[1][0].previewKeys).toEqual([keys[3]]);
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledWith(keys[0]);
+});
+
+test.each(["C", "Bm", "G7"])("release the %s renderer after the final WAV and reuse it after eviction", async chord => {
+  jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
+  const resident = new Set<string>();
+  const prepare = jest.mocked(performanceAudio.prepareFingering)
+    .mockImplementation(async (key, wave) => {
+      if (wave) resident.add(key);
+      return resident.has(key);
+    });
+  await act(async () => {
+    screen = Renderer.create(<ChordSheet chord={chord} onChange={onChange} onClose={onClose} />);
+  });
+  const keys = prepare.mock.calls.map(([key]) => key);
+  expect(keys).toHaveLength(4);
+  const renderer = screen!.root.findByType(WebView);
+  const send = async (index: number) => act(async () => renderer.props.onMessage({
+    nativeEvent: { data: JSON.stringify({ type: "fingering", key: keys[index], wave: "AAA" + index }) }
+  }));
+  for (const index of [2, 0, 3]) await send(index);
+  expect(screen!.root.findByType(WebView) === renderer).toBe(true);
+  await send(1);
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+  const card = screen!.root.findAll(node => typeof node.props.onPressIn === "function" &&
+    String(node.props.accessibilityLabel).startsWith("Fingering "))[0];
+  await act(async () => card.props.onPressIn());
+  resident.clear();
+  await act(async () => card.props.onPressIn());
+  expect(prepare).toHaveBeenLastCalledWith(keys[0], "AAA0");
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledTimes(2);
+  expect(acousticInstrument.prepareAcousticInstrument).toHaveBeenCalledTimes(1);
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+});
+
+test("cold fingering pages share one WebView until a fully cached page", async () => {
+  jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
+  const probe = jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(false);
+  const render = (chord: string) => (
+    <ChordSheet chord={chord} onChange={onChange} onClose={onClose} />
+  );
+  await act(async () => { screen = Renderer.create(render("Am")); });
+  const first = screen!.root.findByType(WebView);
+  await act(async () => screen!.update(render("C")));
+  expect(screen!.root.findByType(WebView) === first).toBe(true);
+  expect(acousticInstrument.prepareAcousticInstrument).toHaveBeenCalledTimes(2);
+  probe.mockResolvedValue(true);
+  await act(async () => screen!.update(render("G")));
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+  expect(acousticInstrument.prepareAcousticInstrument).toHaveBeenCalledTimes(2);
+});
+
+test("resident fingerings skip the WebView and recover if evicted before a tap", async () => {
+  jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
+  let resident = true;
+  const prepare = jest.mocked(performanceAudio.prepareFingering)
+    .mockImplementation(async (_, wave) => resident || !!wave);
+  await act(async () => {
+    screen = Renderer.create(
+      <ChordSheet chord="Am" onChange={onChange} onClose={onClose} />
+    );
+  });
+  expect(prepare.mock.calls.length).toBeGreaterThan(1);
+  expect(acousticInstrument.prepareAcousticInstrument).not.toHaveBeenCalled();
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+  const card = screen!.root.findAll(
+    node => typeof node.props.onPressIn === "function" &&
+      String(node.props.accessibilityLabel).startsWith("Fingering ")
+  )[0];
+  const key = prepare.mock.calls[0][0];
+  await act(async () => card.props.onPressIn());
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledWith(key);
+  expect(screen!.root.findAllByType(WebView)).toHaveLength(0);
+  resident = false;
+  await act(async () => card.props.onPressIn());
+  expect(acousticInstrument.prepareAcousticInstrument).toHaveBeenCalledTimes(1);
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledTimes(1);
+  await act(async () => screen!.root.findByType(WebView).props.onMessage({
+    nativeEvent: { data: JSON.stringify({ type: "fingering", key, wave: "AAAA" }) }
+  }));
+  expect(prepare).toHaveBeenCalledWith(key, "AAAA");
+  expect(performanceAudio.playPreparedGuitar).toHaveBeenCalledTimes(2);
+});
+
 test.each([false, true])(
   "fingering taps upload the retained waveform only after native eviction: %s",
   async (evicted) => {
@@ -997,7 +1462,7 @@ test.each([false, true])(
 
 test("a closed fingering sheet does not upload a waveform after its cache probe completes", async () => {
   jest.replaceProperty(performanceAudio, "preparedFingeringSupported", true);
-  jest.mocked(performanceAudio.prepareFingering).mockResolvedValue(true);
+  jest.mocked(performanceAudio.prepareFingering).mockImplementation(async (_, wave) => !!wave);
   const render = (visible: boolean) => (
     <ChordSheet
       chord="Am"

@@ -157,7 +157,7 @@ function EditorSafeArea({ children }: { children: React.ReactNode }) {
 
 type Transport = Omit<
   ReturnType<typeof useTablature>,
-  "commitEditorTab" | "toggleTrackMix"
+  "commitEditorTab" | "toggleTrackMix" | "loadEditorTab"
 > & {
   toggleTrackMix?: ReturnType<typeof useTablature>["toggleTrackMix"];
   commitEditorTab?: FinishTabEdit;
@@ -404,22 +404,81 @@ export function tablatureSystemLayout(
   return staffLayout(staffScore(tab), bar, bars, scale);
 }
 
+function staffDimensions(tab: Tablature, notes: TabNote[], scale: number) {
+  let low = 37,
+    high = 37;
+  for (const note of notes) {
+    const step = writtenPitch(note, tab.tuning, tab.keySignature).step;
+    low = Math.min(low, step);
+    high = Math.max(high, step);
+  }
+  const top = Math.max(18, (high - 45) * 3 + 26);
+  // Allow a downward stem (21) and the beam margin (2) below a bass
+  // when upper notes in the same system can pull the stem down.
+  const below = high > 41 ? 23 : 10;
+  const notationHeight = top + 24 + Math.max(12, (37 - low) * 3 + below);
+  const effects = lineTechniques.filter((technique) =>
+    notes.some((note) => note.techniques?.includes(technique))
+  ).length;
+  return {
+    top: top * scale,
+    notationHeight: notationHeight * scale,
+    height: (16 + notationHeight + 84) * scale + effects * 16 + 8
+  };
+}
+
+export function tablatureSystemHeight(
+  tab: Tablature,
+  bar: number,
+  bars: number,
+  scale: number
+) {
+  const notes = staffNotes(
+    tab.notes,
+    barStart(tab, bar),
+    barStart(tab, bar + bars)
+  );
+  return staffDimensions(tab, notes, scale).height;
+}
+
+const staffWidth = (columns: number, scale: number) =>
+  Math.max(160 * scale, 24 + columns * 18 * scale);
+
+function addBeatColumns(
+  columns: Set<number>,
+  tab: Tablature,
+  start: number,
+  end: number
+) {
+  const beat = beatAt(tab, start);
+  for (let at = start; at < end; at += beat) columns.add(at);
+}
+
+// A carried note shares the first beat's column. For width alone we only
+// need the ordered starts, so visit each note and rest once across all bars.
+export function widestMeasure(tab: Tablature, bars: number, scale: number) {
+  const { notes, rests = [] } = staffScore(tab);
+  const columns = new Set<number>();
+  let note = 0,
+    rest = 0,
+    widest = 0;
+  for (let bar = 0; bar < bars; bar++) {
+    const end = barStart(tab, bar + 1);
+    columns.clear();
+    addBeatColumns(columns, tab, barStart(tab, bar), end);
+    while (note < notes.length && notes[note].tick < end)
+      columns.add(notes[note++].tick);
+    while (rest < rests.length && rests[rest].tick < end)
+      columns.add(rests[rest++].tick);
+    widest = Math.max(widest, columns.size);
+  }
+  return staffWidth(widest, scale);
+}
+
 function staffLayout(tab: Tablature, bar: number, bars: number, scale: number) {
   const start = barStart(tab, bar),
     end = barStart(tab, bar + bars);
   const notes = staffNotes(tab.notes, start, end);
-  const steps = notes.map(
-    (note) => writtenPitch(note, tab.tuning, tab.keySignature).step
-  );
-  const top = Math.max(18, (Math.max(37, ...steps) - 45) * 3 + 26);
-  // Allow a downward stem (21) and the beam margin (2) below a bass
-  // when upper notes in the same system can pull the stem down.
-  const below = steps.some((step) => step > 41) ? 23 : 10;
-  const notationHeight =
-    top + 24 + Math.max(12, (37 - Math.min(37, ...steps)) * 3 + below);
-  const effects = lineTechniques.filter((technique) =>
-    notes.some((note) => note.techniques?.includes(technique))
-  ).length;
   // A shared accent belongs to the attack, never to its carried frets.
   const accents = new Map<number, string>();
   for (const note of notes) {
@@ -430,20 +489,16 @@ function staffLayout(tab: Tablature, bar: number, bars: number, scale: number) {
   }
   const columns = new Set<number>();
   for (let i = bar; i < bar + bars; i++) {
-    const from = barStart(tab, i),
-      to = barStart(tab, i + 1);
-    for (let at = from; at < to; at += beatAt(tab, from)) columns.add(at);
+    addBeatColumns(columns, tab, barStart(tab, i), barStart(tab, i + 1));
   }
   notes.forEach((note) => columns.add(Math.max(start, note.tick)));
   staffRests(tab.rests, start, end)?.forEach((rest) => {
     if (rest.tick >= start) columns.add(rest.tick);
   });
   return {
-    minimumWidth: Math.max(160 * scale, 24 + columns.size * 18 * scale),
-    top: top * scale,
-    notationHeight: notationHeight * scale,
+    minimumWidth: staffWidth(columns.size, scale),
     accents,
-    height: (16 + notationHeight + 84) * scale + effects * 16 + 8
+    ...staffDimensions(tab, notes, scale)
   };
 }
 type NoteHead = { note: TabNote; x: number; y: number };
@@ -1390,7 +1445,7 @@ function StaffPlayhead({
 }) {
   const { t } = useTranslation();
   // Subscribe before Play. Audio starts before React commits the controls.
-  const preparing = useContext(ActiveStaffColumn) === preparingStaff;
+  const preparing = useContext(StaffCursorState) === "preparing";
   const returning = preparing
     ? positionSource?.getQueuedLoop?.(end)
     : undefined;
@@ -1560,9 +1615,7 @@ function StaffPlayhead({
         animation?.stop();
       };
     }
-    // Read the audio transport directly, including holds, loops and tempo changes.
-    // Only the overlay moves per frame. The score updates on note boundaries.
-    let frame: number;
+    // Silent autoscroll publishes each frame itself, including seeks.
     let previous = NaN;
     const update = () => {
       const next = positionAt(readPlayback());
@@ -1571,10 +1624,9 @@ function StaffPlayhead({
         offset.setValue(next);
         onPosition?.(next);
       }
-      frame = requestAnimationFrame(update);
     };
     update();
-    return () => cancelAnimationFrame(frame);
+    return positionSource?.subscribe(update);
   }, [
     cellWidth,
     columns,
@@ -1692,6 +1744,9 @@ function StaffPlayhead({
 }
 
 const ActiveStaffColumn = createContext(-1);
+const StaffCursorState = createContext<"hidden" | "preparing" | "active">(
+  "hidden"
+);
 const preparingStaff = -2;
 const MovingStaffCursor = createContext(false);
 type PendingCursor = {
@@ -1706,11 +1761,32 @@ const CursorHandoff = createContext<{
 
 function StaffCursors({
   moving,
+  alignmentKey,
+  rows,
+  tick,
+  positionSource,
+  onFollow,
   children
 }: {
   moving: boolean;
+  alignmentKey: string;
+  rows: ReturnType<typeof indexStaffRows> | null;
+  tick: number;
+  positionSource?: PositionSource;
+  onFollow: (row: number, advanced: boolean) => void | (() => void);
   children: React.ReactNode;
 }) {
+  // Row changes should move the list without recreating its cells or controls.
+  const row = useTablaturePosition(
+    { tick, positionSource },
+    (at) => rows?.atTick(at) ?? -1
+  );
+  const previous = useRef(-1);
+  useEffect(() => {
+    const advanced = previous.current >= 0 && row === previous.current + 1;
+    previous.current = moving ? row : -1;
+    return onFollow(row, advanced);
+  }, [moving, row, onFollow, alignmentKey]);
   const [pending, publish] = useState<PendingCursor | null>(null);
   const handoff = useMemo(() => ({ pending, publish }), [pending]);
   return (
@@ -1789,16 +1865,26 @@ function StaffCursorScope({
     const position = moving || playback ? onsets[columnAtTick(onsets, at)] : at;
     return columnAtTick(columns, position);
   });
+  // The playhead follows the transport directly. Only its handoff between
+  // rows depends on the selected column.
+  const state =
+    active === -1
+      ? "hidden"
+      : active === preparingStaff
+        ? "preparing"
+        : "active";
   return (
-    <ActiveStaffColumn.Provider value={active}>
-      {children}
-    </ActiveStaffColumn.Provider>
+    <StaffCursorState.Provider value={state}>
+      <ActiveStaffColumn.Provider value={active}>
+        {children}
+      </ActiveStaffColumn.Provider>
+    </StaffCursorState.Provider>
   );
 }
 
 function StaffCursor(props: React.ComponentProps<typeof StaffPlayhead>) {
   const moving = useContext(MovingStaffCursor);
-  return useContext(ActiveStaffColumn) === -1 ? null : (
+  return useContext(StaffCursorState) === "hidden" ? null : (
     <StaffPlayhead
       {...props}
       scheduled={moving && !!props.positionSource?.getPlaybackMotion}
@@ -1824,15 +1910,14 @@ function StaffBeat(
   return <Text {...text} />;
 }
 
-function HighlightedBeat({
-  column,
-  style,
-  ...props
-}: React.ComponentProps<typeof Text> & { column: number }) {
-  const active = useContext(ActiveStaffColumn);
-  return (
-    <Text {...props} style={[style, column === active && styles.activeBeat]} />
-  );
+function HighlightedBeat(
+  props: React.ComponentProps<typeof Text> & { column: number }
+) {
+  const highlighted = useContext(ActiveStaffColumn) === props.column;
+  return useMemo(() => {
+    const { column: _, style, ...text } = props;
+    return <Text {...text} style={[style, highlighted && styles.activeBeat]} />;
+  }, [props, highlighted]);
 }
 
 // Keep callbacks installed on virtualized rows stable while using the latest edit state.
@@ -4281,8 +4366,9 @@ export function TablaturePanel({
   );
 
   const [full, setFull] = useState(standalone);
-  const playbackBar = useTablaturePosition(transport, (tick) =>
-    full ? -1 : barAt(tab, tick)
+  const playbackBar = useTablaturePosition(
+    full ? { tick: -1 } : transport,
+    (tick) => (full ? -1 : barAt(tab, tick))
   );
   const [scoreMode, setScoreMode] =
     useState<(typeof scoreModes)[number]["key"]>("combined");
@@ -4799,9 +4885,21 @@ export function TablaturePanel({
     if (added) transport.seek(position);
     return added;
   };
+  // Dragging a range only changes its bounds. Materialize notes when an
+  // edit needs them, using the same half-open interval as copyTabSelection.
+  const scopedNotes = () =>
+    noteRange
+      ? tab.notes.slice(
+          tabEventOffset(tab.notes, noteRange.start),
+          tabEventOffset(tab.notes, noteRange.end)
+        )
+      : selected
+        ? fingeringNotes
+        : [];
+  const hasSelection = !!(selected || selectedRest || noteRange);
   const removeSelection = (wholePosition = false) => {
     const removed =
-      wholePosition || noteRange ? scopedNotes : selected ? [selected] : [];
+      wholePosition || noteRange ? scopedNotes() : selected ? [selected] : [];
     if (readOnly || (!removed.length && !noteRange && !selectedRest)) return;
     cancelPreview();
     fretInput.current = null;
@@ -4992,17 +5090,6 @@ export function TablaturePanel({
     transport.setRange(bounded);
   };
   const noteSettings = selected ?? insertSettings;
-  const scopedNotes = useMemo(
-    () =>
-      noteRange
-        ? tab.notes.filter(
-            (note) => note.tick >= noteRange.start && note.tick < noteRange.end
-          )
-        : selected
-          ? fingeringNotes
-          : [],
-    [noteRange, selected, fingeringNotes, tab.notes]
-  );
   const patchSettings = (patch: NoteSettings, selectedStringOnly = false) => {
     if (readOnly || selectedRest) return;
     if (!selected) {
@@ -5041,13 +5128,12 @@ export function TablaturePanel({
       noteRange?.end ??
         tabTickEnd(
           position,
-          Math.max(duration, ...scopedNotes.map(tabNoteDuration))
+          Math.max(duration, ...scopedNotes().map(tabNoteDuration))
         ),
       !noteRange && selected ? { tick: selected.tick } : undefined
     );
   const saveNotesToClipboard = (cut = false) => {
-    if (readOnly || (!scopedNotes.length && !selectedRest && !noteRange))
-      return;
+    if (readOnly || !hasSelection) return;
     setNoteClipboard(selectedClipboard());
     if (cut) removeSelection(true);
   };
@@ -5078,12 +5164,13 @@ export function TablaturePanel({
   };
   const convertToRest = () => {
     if (readOnly || selectedRest) return;
-    const scoped = new Set(scopedNotes);
+    const selectedNotes = scopedNotes();
+    const scoped = new Set(selectedNotes);
     const notes = tab.notes.filter((note) => !scoped.has(note));
     const at = position;
-    const restDuration = Math.max(
-      duration,
-      ...scopedNotes.map(tabNoteDuration)
+    const restDuration = selectedNotes.reduce(
+      (longest, note) => Math.max(longest, tabNoteDuration(note)),
+      duration
     );
     if (
       edit((finish) =>
@@ -5202,10 +5289,17 @@ export function TablaturePanel({
         : insertTabBar(part, at, copied, finish, operation);
     if (!score.tracks?.length)
       return keepRepeatStart(edit((finish) => change(tab, clipboard, finish)));
+    // The transport validates the entire score against its previous snapshot.
+    // Keep each part's original note references until that single commit.
+    const commit = scoreTransport.commitEditorTab;
+    const finishPart: FinishTabEdit = commit
+      ? (part) => part
+      : normalizeTablature;
     const parts = Array.from({ length: score.tracks.length + 1 }, (_, index) =>
       change(
         tablatureTrack(score, index),
-        index === trackIndex ? clipboard : undefined
+        index === trackIndex ? clipboard : undefined,
+        finishPart
       )
     );
     const failure = parts.find((part) => !part.tab);
@@ -5215,12 +5309,17 @@ export function TablaturePanel({
     }
     const [first, ...rest] = parts.map((part) => part.tab!);
     const next = { ...first, tracks: rest };
-    if (!scoreTransport.setTab(next)) {
-      setEditError("TabInvalidData");
+    const applied = commit ? commit(next) : scoreTransport.setTab(next) && next;
+    if (!applied) {
+      setEditError(
+        commit && parts.some((part) => !normalizeTablature(part.tab))
+          ? "TabRestCollision"
+          : "TabInvalidData"
+      );
       return;
     }
     setEditError(null);
-    return keepRepeatStart(tablatureTrack(next, trackIndex));
+    return keepRepeatStart(tablatureTrack(applied, trackIndex));
   };
   const editBar = (
     action: "copy" | "cut" | "delete" | "paste" | "insert" | "duplicate"
@@ -5278,10 +5377,6 @@ export function TablaturePanel({
   // Following the stale selection would unmount the current playback window.
   const followClock =
     moving || wasMoving.current || barAt(tab, position) !== bar;
-  const followRow = useTablaturePosition(transport, (tick) => {
-    const at = followClock ? tick : position;
-    return editorRows?.atTick(at) ?? -1;
-  });
   const waitingToFollow = moving && resumeScrollAt !== 0;
   useEffect(() => {
     if (!full) {
@@ -5300,65 +5395,57 @@ export function TablaturePanel({
     );
     return () => clearTimeout(timeout);
   }, [full, resumeScrollAt, waitingToFollow]);
-  const priorPlayingRow = useRef(-1);
-  useEffect(() => {
-    const advanced =
-      priorPlayingRow.current >= 0 && followRow === priorPlayingRow.current + 1;
-    priorPlayingRow.current = playingScore ? followRow : -1;
-    if (
-      full &&
-      followRow >= 0 &&
-      manualScrollUntil.current !== Infinity &&
-      !waitingToFollow
-    ) {
-      if (pendingWindowAlignment.current !== followRow) cancelWindowAlignment();
-      // Recentring an already visible row on pause or preparation mounts
-      // another batch of notation just as the user may resume playback.
-      const visible = visibleStaffRows.current;
-      if (visible.has(followRow)) {
-        // Scroll while the last visible staff is playing, before its successor starts.
-        if (
-          playingScore &&
-          advanced &&
-          visible.has(followRow - 1) &&
-          !visible.has(followRow + 1) &&
-          followRow + 1 < getEditorRowCount()
-        ) {
-          jumpToRow({ index: followRow, animated: true, viewPosition: 0 });
-          return cancelRowJump;
+  const followStaff = useCallback(
+    (followRow: number, advanced: boolean) => {
+      if (
+        full &&
+        followRow >= 0 &&
+        manualScrollUntil.current !== Infinity &&
+        !waitingToFollow
+      ) {
+        if (pendingWindowAlignment.current !== followRow)
+          cancelWindowAlignment();
+        // Recentring an already visible row on pause or preparation mounts
+        // another batch of notation just as the user may resume playback.
+        const visible = visibleStaffRows.current;
+        if (visible.has(followRow)) {
+          // Scroll while the last visible staff is playing, before its successor starts.
+          if (
+            playingScore &&
+            advanced &&
+            visible.has(followRow - 1) &&
+            !visible.has(followRow + 1) &&
+            followRow + 1 < getEditorRowCount()
+          ) {
+            jumpToRow({ index: followRow, animated: true, viewPosition: 0 });
+            return cancelRowJump;
+          }
+          return;
         }
-        return;
+        if (editorWindowStart.current - followRow > editorInitialRows) {
+          cancelRowJump();
+          openEditorWindow(followRow);
+          return;
+        }
+        jumpToRow({
+          index: followRow,
+          animated: false,
+          viewPosition: 0.25
+        });
+        return cancelRowJump;
       }
-      if (editorWindowStart.current - followRow > editorInitialRows) {
-        cancelRowJump();
-        openEditorWindow(followRow);
-        return;
-      }
-      jumpToRow({
-        index: followRow,
-        animated: false,
-        viewPosition: 0.25
-      });
-      return cancelRowJump;
-    }
-  }, [
-    full,
-    followRow,
-    playingScore,
-    getEditorRowCount,
-    trackIndex,
-    editorWidth,
-    height,
-    grid,
-    scoreMode,
-    status,
-    moving,
-    waitingToFollow,
-    jumpToRow,
-    cancelRowJump,
-    cancelWindowAlignment,
-    openEditorWindow
-  ]);
+    },
+    [
+      full,
+      playingScore,
+      getEditorRowCount,
+      waitingToFollow,
+      jumpToRow,
+      cancelRowJump,
+      cancelWindowAlignment,
+      openEditorWindow
+    ]
+  );
   const playback = (
     <Action
       glass
@@ -6769,10 +6856,7 @@ export function TablaturePanel({
                           {
                             icon: "music-note-eighth",
                             label: "TabKeypadMarks",
-                            disabled:
-                              !scopedNotes.length &&
-                              !selectedRest &&
-                              !noteRange,
+                            disabled: !hasSelection,
                             action: () => {
                               setKeypadMode("marks");
                               setKeypadExpanded(true);
@@ -6781,16 +6865,13 @@ export function TablaturePanel({
                           {
                             icon: "content-copy",
                             label: "TabCopyNotes",
-                            disabled:
-                              !scopedNotes.length &&
-                              !selectedRest &&
-                              !noteRange,
+                            disabled: !hasSelection,
                             action: () => saveNotesToClipboard()
                           },
                           {
                             icon: "content-cut",
                             label: "TabCutNotes",
-                            disabled: !scopedNotes.length && !noteRange,
+                            disabled: !selected && !noteRange,
                             action: () => saveNotesToClipboard(true)
                           },
                           {
@@ -6802,19 +6883,13 @@ export function TablaturePanel({
                           {
                             icon: "content-duplicate",
                             label: "TabDuplicateNotes",
-                            disabled:
-                              !scopedNotes.length &&
-                              !selectedRest &&
-                              !noteRange,
+                            disabled: !hasSelection,
                             action: () => pasteNotes(true)
                           },
                           {
                             icon: "trash-can-outline",
                             label: "TabDeleteNote",
-                            disabled:
-                              !scopedNotes.length &&
-                              !selectedRest &&
-                              !noteRange,
+                            disabled: !hasSelection,
                             action: () => removeSelection(true)
                           }
                         ]
@@ -6883,7 +6958,16 @@ export function TablaturePanel({
                 setEntryWorkspaceHeight(nativeEvent.layout.height)
               }
             >
-              <StaffCursors moving={playingScore}>
+              <StaffCursors
+                moving={playingScore}
+                alignmentKey={`${trackIndex}:${editorWidth}:${height}:${grid}:${scoreMode}:${status}:${moving}`}
+                rows={editorRows}
+                tick={followClock ? transport.tick : position}
+                positionSource={
+                  followClock ? transport.positionSource : undefined
+                }
+                onFollow={followStaff}
+              >
                 <VirtualizedList<StaffRow>
                   key={editorListStart}
                   ref={editorList}

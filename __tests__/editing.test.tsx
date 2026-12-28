@@ -772,6 +772,34 @@ test("an early edit action cannot strand a pending song load", async () => {
   expect(screen!.root.findAllByType(Editor).length).toBe(1);
 });
 
+test("plain lyrics outside playback skip layout tracking and keep blank lines", async () => {
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    { id: 1, title: "Reading", content: "Opening words\n\nNext line" }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const rows = screen!.root.findAllByType(Text)
+    .filter(row => row.props.testID === "song-lyric-row");
+  expect(rows.map(row => textContent(row.props.children))).toEqual([
+    "Opening words", " ", "Next line"
+  ]);
+  expect(rows.every(row => !row.props.onLayout && !row.props.onPress)).toBe(true);
+});
+
+test("multi-screen lyrics keep the full text without mounting every line", async () => {
+  const lines = Array.from({ length: 180 }, (_, i) => `Reading line ${i}`);
+  jest.mocked(crud.getAllItems).mockResolvedValue([
+    { id: 1, title: "Reading", content: lines.join("\n") }
+  ]);
+  await act(async () => {
+    screen = Renderer.create(<Song />);
+  });
+  const list = screen!.root.findByType(FlatList);
+  expect(list.props.data.map(([row]: [{ line: string }]) => row.line)).toEqual(lines);
+  expect(list.props.initialNumToRender).toBeLessThan(lines.length);
+});
+
 test("independent chord runs produce bounded virtualized items", async () => {
   jest.useFakeTimers();
   require("../src/components/preferences")
@@ -1220,6 +1248,7 @@ test("song reading saves the final native offset even when the last scroll event
       .findAllByType(Text)
       .find((node) => node.props.testID === "song-chord-row")!.props.onPress;
   const initialPress = linePress();
+  const initialScroll = scroll.props.onScroll;
   expect(initialPress).toEqual(expect.any(Function));
   await act(async () => {
     scroll.props.onScrollBeginDrag();
@@ -1236,6 +1265,7 @@ test("song reading saves the final native offset even when the last scroll event
     })
   );
   expect(usePreferences.getState().songs[1].position).toBe(410);
+  expect(scroll.props.onScroll).toBe(initialScroll);
 });
 
 test("accompaniment offers published patterns without starting playback", async () => {
@@ -1424,6 +1454,7 @@ test("opening song tools mounts the controls before preparing the audio bank", a
 });
 test("each rhythm can be selected once through its full pattern and applied", async () => {
   jest.useFakeTimers();
+  const transfers = jest.spyOn(acousticInstrument, "transferAcousticInstrument");
   const change = jest.fn();
   const injectJavaScript = jest.fn();
 
@@ -1483,6 +1514,9 @@ test("each rhythm can be selected once through its full pattern and applied", as
   }
   await act(async () => jest.runAllTimersAsync());
   await act(async () => jest.runAllTimersAsync());
+  // Scheduler callbacks run independently of the fake timer queue. Wait for
+  // the player to receive the bank before selecting a card closes the panel.
+  await Promise.all(transfers.mock.results.map((result) => result.value));
   const html = screen!.root.findByType(WebView).props.source.html;
   for (let index = 0; index < rhythms.length; index++) {
     expect(cards()[index].findAllByType(RhythmGrid)).toHaveLength(1);
@@ -1513,8 +1547,7 @@ test("each rhythm can be selected once through its full pattern and applied", as
     strumPreset: rhythms[7].id
   });
   await act(async () => jest.runAllTimersAsync());
-  // Publishing prepared chunks commits before the transfer effect schedules its timers.
-  await act(async () => jest.runAllTimersAsync());
+  await Promise.all(transfers.mock.results.map((result) => result.value));
   const source = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const sources: any[] = [];
   const audioSession = { type: "auto" };
@@ -2009,6 +2042,10 @@ test.each(["drag", "blur"] as const)(
         { id: 1, title: "Long score", content: tablatureText(tablature) }
       ]);
     expect(isTablaturePreview(tablatureText(tablature), tablature)).toBe(true);
+    const parser = jest.spyOn(
+      require("../src/screens/song/chords"),
+      "createSongEditorState"
+    );
     const scroll = jest
       .spyOn(VirtualizedList.prototype, "scrollToIndex")
       .mockImplementation(() => {});
@@ -2018,6 +2055,10 @@ test.each(["drag", "blur"] as const)(
     await act(async () => {
       screen = Renderer.create(<Song />);
     });
+    const preview = tablatureText(tablature);
+    const parsedPreview = parser.mock.calls.some(([text]) => text === preview);
+    parser.mockRestore();
+    expect(parsedPreview).toBe(false);
     const list = screen!.root.findByType(VirtualizedList);
     const rows = list.props.data;
     expect(Array.isArray(rows)).toBe(false);
@@ -2033,12 +2074,36 @@ test.each(["drag", "blur"] as const)(
         .props.onPress()
     );
     await act(async () => jest.advanceTimersByTimeAsync(700));
+    expect(screen!.root.findByType(SongPlayback).props.scoreOnly).toBe(true);
+    let position = 0;
+    const listeners = new Set<() => void>();
+    const seek = async (tick: number) => {
+      position = tick;
+      await act(async () => {
+        listeners.forEach((listener) => listener());
+      });
+    };
     await act(async () =>
       screen!.root.findByType(SongPlayback).props.onTabPlayback({
-        subscribe: () => () => {},
-        getSnapshot: () => lastBar
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        getSnapshot: () => position
       })
     );
+    const renderers = new Set([list.props.renderItem]);
+    scroll.mockClear();
+    for (const row of [1, 2, 3, 2, 1]) {
+      await seek(rows.get(row).start);
+      await seek(rows.get(row).start + 1);
+      renderers.add(list.props.renderItem);
+    }
+    expect(scroll.mock.calls.map(([jump]) => jump.index)).toEqual([
+      1, 2, 3, 2, 1
+    ]);
+    expect(renderers.size).toBe(1);
+    await seek(lastBar);
     expect(scroll).toHaveBeenLastCalledWith({
       index: rows.atTick(lastBar),
       viewPosition: 0.3,
@@ -2074,10 +2139,23 @@ test.each(["drag", "blur"] as const)(
       } else {
         await act(async () => list.props.onScrollBeginDrag());
       }
+      const beforeSeek = scroll.mock.calls.length;
+      await seek(rows.get(2).start);
       await act(async () => jest.advanceTimersByTimeAsync(400));
+      expect(scroll).toHaveBeenCalledTimes(beforeSeek);
       expect(
         scroll.mock.calls.filter(([options]) => options.index === index)
       ).toHaveLength(2);
+      if (interrupt === "drag") {
+        await act(async () =>
+          list.props.onScrollEndDrag({ nativeEvent: { contentOffset: { y: 100 } } })
+        );
+        await seek(rows.get(4).start);
+        await act(async () => jest.advanceTimersByTimeAsync(749));
+        expect(scroll).toHaveBeenCalledTimes(beforeSeek);
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(scroll.mock.lastCall![0].index).toBe(4);
+      }
     } finally {
       mockSongFocused = true;
     }
@@ -2143,6 +2221,154 @@ test("autoscroll starts when a shortened score is already visible before layout"
   });
   await act(async () => jest.advanceTimersByTime(5000));
   expect(usePreferences.getState().songs[1].position).toBe(0);
+});
+
+test("the lyric cursor follows wrapped runs in both directions", async () => {
+  jest.useFakeTimers();
+  const previous = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    usePreferences.getState().updateSong(1, {
+      fontSize: 16,
+      accompaniment: "pattern",
+      strum: "D-D-D-D-"
+    });
+    jest.mocked(crud.getAllItems).mockResolvedValue([{
+      id: 1,
+      title: "Wrapped",
+      content: "[Am]One [C]two " + "middle ".repeat(30) + "[G]ending"
+    }]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    await act(async () =>
+      screen!.root.findAllByType(Action)
+        .find((action) => action.props.accessibilityLabel === "SongAccompaniment")!
+        .props.onPress()
+    );
+    const player = screen!.root.findByType(SongPlayback);
+    const layouts = new Set();
+    for (const position of [0, 1, 2, 1, 0]) {
+      await act(async () => player.props.onPosition(position));
+      const active = screen!.root.findAllByType(Text).filter(
+        (node) => node.props.testID === "song-lyric-row" && node.props.onTextLayout
+      );
+      expect(active).toHaveLength(1);
+      expect(textContent(active[0].props.children)).toContain(
+        position === 2 ? "ending" : "One"
+      );
+      layouts.add(active[0].props.onTextLayout);
+    }
+    expect(layouts.size).toBe(3);
+  } finally {
+    AppState.currentState = previous;
+  }
+});
+
+test("lyric highlighting reuses the player and closed chord sheet across chord changes", async () => {
+  jest.useFakeTimers();
+  const previous = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    usePreferences.getState().updateSong(1, {
+      accompaniment: "pattern",
+      playOnLineSelect: true,
+      strum: "D-D-D-D-"
+    });
+    jest.mocked(crud.getAllItems).mockResolvedValue([
+      {
+        id: 1,
+        title: "Reading",
+        content: Array.from(
+          { length: 12 },
+          (_, i) => `[Am]Line ${i} [C]words`
+        ).join("\n")
+      }
+    ]);
+    await act(async () => {
+      screen = Renderer.create(<Song />);
+    });
+    await act(async () =>
+      screen!.root
+        .findAllByType(Action)
+        .find(
+          (action) => action.props.accessibilityLabel === "SongAccompaniment"
+        )!
+        .props.onPress()
+    );
+    const player = screen!.root.findByType(SongPlayback);
+    const handlers = new Set();
+    const sheets = new Set();
+    const controls = new Set();
+    const activeRows = new Set();
+    const toolsButton = screen!.root
+      .findAllByType(Action)
+      .find((action) => action.props.accessibilityLabel === "SongTools")!;
+    for (const position of [
+      ...Array.from({ length: 24 }, (_, i) => i),
+      0,
+      7,
+      23
+    ]) {
+      await act(async () => player.props.onPosition(position));
+      handlers.add(player.findByType(WebView).props.onMessage);
+      sheets.add(screen!.root.findByType(ChordSheet).props);
+      controls.add(toolsButton.props);
+      const rows = screen!.root
+        .findAllByType(Text)
+        .filter((node) => node.props.testID === "song-lyric-row");
+      const highlighted = rows.filter((node) => node.props.onTextLayout);
+      expect(highlighted).toHaveLength(1);
+      expect(rows.indexOf(highlighted[0])).toBe(Math.floor(position / 2));
+      activeRows.add(highlighted[0].props.onTextLayout);
+    }
+    expect([handlers.size, sheets.size, controls.size]).toEqual([1, 1, 1]);
+    // One layout handler per line plus the three jumps back and forth.
+    expect(activeRows.size).toBe(12 + 3);
+    const row = screen!.root
+      .findAllByType(Text)
+      .find(
+        (node) =>
+          node.props.testID === "song-lyric-row" && node.props.onTextLayout
+      )!;
+    await act(async () =>
+      row.props.onTextLayout({
+        nativeEvent: {
+          lines: [
+            { text: "abc", x: 4, y: 0, width: 60, height: 24 },
+            { text: "def", x: 8, y: 24, width: 30, height: 24 }
+          ]
+        }
+      })
+    );
+    const cursor = screen!.root.findByProps({ testID: "song-playback-cursor" });
+    const transform = StyleSheet.flatten(cursor.props.style).transform;
+    const moveX = jest.spyOn(transform[0].translateX, "setValue");
+    const moveY = jest.spyOn(transform[1].translateY, "setValue");
+    await act(async () => {
+      for (const progress of [0.25, 0.25, 0.5, 0.75, 0.75, 0.25])
+        player.props.onPosition(23, progress);
+    });
+    expect(moveX.mock.calls.flat()).toEqual([34, 8, 23, 34]);
+    expect(moveY.mock.calls.flat()).toEqual([0, 24, 0]);
+    await act(async () => player.props.onPosition(0, 0.1));
+    moveX.mockClear();
+    moveY.mockClear();
+    await act(async () => player.props.onPosition(0, 0.8));
+    expect(moveX).not.toHaveBeenCalled();
+    expect(moveY).not.toHaveBeenCalled();
+    await act(async () => {
+      usePreferences.getState().updateSong(1, { tempo: 107 });
+    });
+    expect(player.props.value.tempo).toBe(107);
+    await act(async () => player.props.onStopped());
+    expect(screen!.root.findAllByType(SongPlayback)).toHaveLength(0);
+    expect(
+      screen!.root.findAllByProps({ testID: "song-playback-cursor" })
+    ).toHaveLength(0);
+  } finally {
+    AppState.currentState = previous;
+  }
 });
 
 test("virtualized lyrics recover from an unmeasured playback row", async () => {
@@ -2309,9 +2535,13 @@ test("the song reader's tab strip starts open and can be collapsed", async () =>
 
 test("slow song autoscroll accumulates fractional motion without sending a native command each frame", async () => {
   jest.useFakeTimers();
+  const frames = jest.spyOn(global, "requestAnimationFrame").mockImplementation(
+    callback => setTimeout(() => callback(Date.now()), 16) as unknown as number
+  );
   jest.spyOn(PixelRatio, "get").mockReturnValue(1);
-  const { usePreferences } = require("../src/components/preferences");
-  usePreferences.getState().updateSong(1, { speed: 4, position: 0 });
+  usePreferences.setState({
+    songs: { 1: { ...defaultSongPreferences, speed: 4, position: 0 } }
+  });
   jest
     .mocked(crud.getAllItems)
     .mockResolvedValue([{ id: 1, title: "Song", content: "Am\nWords" }]);
@@ -2329,7 +2559,10 @@ test("slow song autoscroll accumulates fractional motion without sending a nativ
       .props.onPress();
   });
   scroll.mockClear();
+  frames.mockClear();
   await act(async () => jest.advanceTimersByTime(1000));
+  expect(frames.mock.calls.length).toBeLessThanOrEqual(20);
+  frames.mockRestore();
   expect(scroll.mock.calls.length).toBeLessThanOrEqual(5);
   expect(scroll.mock.lastCall?.[0]).toMatchObject({
     y: expect.any(Number),
@@ -2974,6 +3207,37 @@ test.each([false, true])(
   }
 );
 
+test("the recording clock wakes at displayed seconds and stops with the take", async () => {
+  jest.useFakeTimers();
+  jest.mocked(performanceAudio.stop).mockResolvedValue("song-1-123.m4a");
+  jest.spyOn(require("../src/components/permissions"), "default").mockResolvedValue(true);
+  jest.mocked(performanceAudio.list).mockResolvedValue([]);
+  jest.mocked(performanceAudio.start).mockResolvedValue("song-1-123.m4a");
+  const previous = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    await act(async () => {
+      screen = Renderer.create(<SongRecorder songId={1} active open onStart={() => {}} />);
+    });
+    const button = (label: string) => screen!.root.find(node =>
+      node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+    );
+    await act(async () => button("StartRecording").props.onPress());
+    const scheduled = jest.spyOn(global, "setTimeout");
+    const canceled = jest.spyOn(global, "clearTimeout");
+    const before = Date.now();
+    await act(async () => jest.advanceTimersToNextTimer());
+    expect(Date.now() - before).toBe(1000);
+    expect(button("StopRecording").props.label).toContain("0:01");
+    const next = scheduled.mock.calls.findIndex(([, delay]) => delay === 1000);
+    expect(next).toBeGreaterThanOrEqual(0);
+    await act(async () => button("StopRecording").props.onPress());
+    expect(canceled).toHaveBeenCalledWith(scheduled.mock.results[next].value);
+  } finally {
+    AppState.currentState = previous;
+  }
+});
+
 test("finishing a stop after switching songs cannot reload the old recordings", async () => {
   jest
     .spyOn(require("../src/components/permissions"), "default")
@@ -3280,6 +3544,9 @@ test.each([
         activeFingering: 0,
         lastChord: -1,
         lastPosition: -1,
+        reportPosition: false,
+        reportStep: false,
+        showCount: true,
         window: { ReactNativeWebView: { postMessage: jest.fn() } },
         arrangements: [],
         chordBeats: [],
@@ -3851,7 +4118,11 @@ test.each(["close", "background", "change"] as const)(
       .mockImplementation(
         (spec, signal) =>
           new Promise((resolve) => {
-            requests.push({ signal, chords: spec.chords, finish: resolve });
+            requests.push({
+              signal,
+              chords: spec.chords,
+              finish: (chunks) => resolve({ chunks, bankStart: chunks.length })
+            });
           })
       );
     const injectJavaScript = jest.fn();

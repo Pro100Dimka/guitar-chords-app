@@ -58,7 +58,10 @@ export function TablatureLibrary({
   const [target, setTarget] = useState<number | undefined>(song?.id);
   const [choosing, setChoosing] = useState(mode === "open");
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  // Retain only the last visible song of each preceding page, not its rows.
+  const [cursors, setCursors] = useState<TablatureSong[]>([]);
+  const page = cursors.length;
+  const after = cursors.at(-1) ?? 0;
   const [reload, setReload] = useState(0);
   const [items, setItems] = useState<TablatureSong[]>([]);
   const hasNext = items.length > TAB_LIBRARY_PAGE_SIZE;
@@ -70,6 +73,7 @@ export function TablatureLibrary({
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
   const inFlight = useRef(false);
+  const parsing = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const editedTitle = useRef(false);
   const lastSearch = useRef("");
@@ -80,6 +84,7 @@ export function TablatureLibrary({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      parsing.current?.abort();
     };
   }, []);
 
@@ -93,7 +98,7 @@ export function TablatureLibrary({
     setRefreshing(true);
     setRefreshError("");
     setError("");
-    void getTablatureSong(linkedId)
+    void getTablatureSong(linkedId, "title")
       .then((found) => {
         if (!current) return;
         if (!found) throw new Error("SongMissing");
@@ -124,12 +129,7 @@ export function TablatureLibrary({
     setLoading(true);
     setError("");
     const load = () => {
-      void listTablatureSongs(
-        search,
-        mode === "open",
-        page * TAB_LIBRARY_PAGE_SIZE,
-        true
-      )
+      void listTablatureSongs(search, mode === "open", after, true)
         .then((rows) => {
           if (current) setItems(rows);
         })
@@ -150,7 +150,7 @@ export function TablatureLibrary({
       current = false;
       clearTimeout(timer);
     };
-  }, [choosing, mode, page, reload, search]);
+  }, [choosing, mode, after, reload, search]);
 
   const importScore = async () => {
     if (inFlight.current) return;
@@ -163,13 +163,20 @@ export function TablatureLibrary({
     try {
       const file = await readLibraryFile("score");
       if (!mounted.current) return;
-      const { importMusicXml } =
+      const { importMusicXmlAsync } =
         require("../../components/tablature-musicxml-import") as typeof import("../../components/tablature-musicxml-import");
-      const { title, tab } = importMusicXml(file.text, file.name);
+      const controller = new AbortController();
+      parsing.current = controller;
+      const { title, tab } = await importMusicXmlAsync(
+        file.text,
+        file.name,
+        controller.signal
+      );
+      if (!mounted.current || controller.signal.aborted) return;
       const id = await saveTablature({ title, tablature: tab });
       if (!mounted.current) return;
       setSearch("");
-      setPage(0);
+      setCursors([]);
       setReload((value) => value + 1);
       onLoad({ id, title }, tab);
     } catch (failure) {
@@ -185,6 +192,7 @@ export function TablatureLibrary({
               : "TabXmlReadFailed"
       );
     } finally {
+      parsing.current = null;
       inFlight.current = false;
       if (mounted.current) setBusy(false);
     }
@@ -196,7 +204,7 @@ export function TablatureLibrary({
     setBusy(true);
     setError("");
     try {
-      const found = await getTablatureSong(id);
+      const found = await getTablatureSong(id, "editor");
       if (!mounted.current) return;
       if (!found) throw new Error("SongMissing");
       if (mode === "open") {
@@ -243,6 +251,7 @@ export function TablatureLibrary({
     try {
       const id = await saveTablature({
         id: target,
+        source: "editor",
         title,
         tablature: tab,
         ...(practice === undefined ? {} : { practice })
@@ -319,7 +328,7 @@ export function TablatureLibrary({
             editable={!blocked}
             onChangeText={(value) => {
               setSearch(value);
-              setPage(0);
+              setCursors([]);
             }}
           />
           {(loading || busy) && (
@@ -386,7 +395,7 @@ export function TablatureLibrary({
                 label={t("TabLibraryPrevious")}
                 icon="chevron-left"
                 disabled={page === 0 || busy || loading}
-                onPress={() => setPage(page - 1)}
+                onPress={() => setCursors(cursors.slice(0, -1))}
               />
               <Text style={styles.hint}>{page + 1}</Text>
               <Action
@@ -394,7 +403,10 @@ export function TablatureLibrary({
                 label={t("TabLibraryNext")}
                 icon="chevron-right"
                 disabled={!hasNext || busy || loading}
-                onPress={() => setPage(page + 1)}
+                onPress={() => {
+                  if (hasNext)
+                    setCursors([...cursors, items[TAB_LIBRARY_PAGE_SIZE - 1]]);
+                }}
               />
             </View>
           )}
@@ -436,7 +448,7 @@ export function TablatureLibrary({
                 icon: "music-box-outline",
                 selected: target !== undefined,
                 onPress: () => {
-                  setPage(0);
+                  setCursors([]);
                   setSearch("");
                   setChoosing(true);
                 }

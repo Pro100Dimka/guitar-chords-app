@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -30,6 +31,15 @@ def main():
     if not compiler:
         raise SystemExit("Requires Swift compiler. No native performance checks ran.")
     root = Path(__file__).resolve().parent
+    if sys.platform == "darwin" and not args.source:
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "instrument-mixer"
+            subprocess.run([
+                "xcrun", "clang", "-O2", "-fobjc-arc", "-framework", "Foundation",
+                "-framework", "AudioToolbox", "-Iios", "scripts/test-instrument-mixer.m",
+                "ios/InstrumentWave.m", "-o", str(probe)
+            ], cwd=root, check=True)
+            subprocess.run([str(probe)], cwd=root, check=True)
     source = (args.source or root / "ios/PerformanceAudio.swift").read_text(encoding="utf-8")
     production = "\n".join(method(source, name) for name in ["playGuitarString", "pluckGuitarString", "playDynamicGuitarString", "stopGuitarString", "stopPlayback", "startDrumGroove", "updateDrumGroove", "stopDrumGroove", "stopMetronomeBeats", "prepareFingering", "playPreparedGuitar", "scheduleScoreNotes", "cancelScoreNotes", "releaseScoreString", "startGuitarClick", "stopGuitarClick"])
     production += "\n" + method(source, "activateInstrumentSession", "private")
@@ -39,6 +49,7 @@ def main():
         production += "\n    override " + method(source, "invalidate", "override").strip()
     production += "\n" + method(source, "startTake") + "\n" + method(source, "playTake")
     production += "\n" + method(source, "playDrumGroove", "private")
+    production += "\n" + method(source, "startDrumGrooveAt")
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "guitarImpact", "private")
     production += "\n" + method(source, "resetGuitarClick", "private")
@@ -59,6 +70,10 @@ def main():
     swift = r'''
 import Foundation
 import Dispatch
+func FTInstrumentWave(_ encoded: String, _ rate: Int32, _ gain: Double, _ drum: Bool) -> Data? {
+    guard encoded == "ZkxhQw==", rate == 50854, gain == 0.625 else { return nil }
+    return Data([1, 2, 3, 4])
+}
 typealias RCTPromiseResolveBlock = (Any?) -> Void
 typealias RCTPromiseRejectBlock = (String?, String?, Error?) -> Void
 let AVAudioSessionInterruptionTypeKey = "type"
@@ -405,11 +420,44 @@ do {
     precondition(abs((player.drumGroove?.currentTime ?? 0) - 0.12) < 0.001)
     precondition(down.isPlaying && down.plays == 1)
 
+    // Switching presets must not silence the current loop while decoding.
+    let previousLoop = player.drumGroove!
+    player.drumWorker.deferAsync = true
+    player.startDrumGroove("AAAA", volume: 0.6)
+    precondition(previousLoop.isPlaying)
+    player.drumWorker.deliverAsync()
+    precondition(!previousLoop.isPlaying && player.drumGroove?.isPlaying == true)
+
+    // Join an existing chord clock across the seam of a two-second loop.
+    player.drumWorker.deferAsync = true
+    player.startDrumGrooveAt("AAAA", volume: 0.6, offset: 1.95)
+    player.control.stall(0.12)
+    player.drumWorker.deliverAsync()
+    precondition(abs((player.drumGroove?.currentTime ?? 0) - 0.07) < 0.001)
+
     player.drumWorker.deferAsync = true
     player.startDrumGroove("AAAA", volume: 0.9)
     player.stopDrumGroove()
     player.drumWorker.deliverAsync()
     precondition(player.drumGroove == nil)
+}
+
+// A compressed bass request runs on the existing worker and caches both voices.
+do {
+    let (player, _, _) = fresh()
+    player.worker.deferAsync = true
+    var results: [Bool] = []
+    let done: RCTPromiseResolveBlock = { results.append($0 as? Bool == true) }
+    let reject: RCTPromiseRejectBlock = { _, _, _ in fatalError("Bass preparation failed") }
+    player.prepareFingering("bass", wave: "bass-flac:50854:0.625:ZkxhQw==", resolver: done, rejecter: reject)
+    player.prepareFingering("invalid", wave: "bass-flac:bad", resolver: done, rejecter: reject)
+    precondition(results.isEmpty)
+    player.worker.deliverAsync()
+    precondition(results == [true, false])
+    precondition(player.preparedStrings["bass"]?.data == Data([1, 2, 3, 4]))
+    precondition(player.preparedAlternates["bass"]?.data == Data([1, 2, 3, 4]))
+    player.prepareFingering("bass", wave: "", resolver: done, rejecter: reject)
+    precondition(results == [true, false, true])
 }
 
 // Concurrent warm-up and touch requests share the same native voice pair.

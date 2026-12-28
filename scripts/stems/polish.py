@@ -180,6 +180,32 @@ def mask(z):
     return np.maximum(loss, rattle), isolated, int(rattle.any(1).sum())
 
 
+def _guard(result, source, bursts):
+    """Keep each stereo interval intact while bounding scratch space."""
+    def block_gain(result, source, bursts):
+        def energy(y):
+            end = len(y)//HOP*HOP
+            values = (y[:end].reshape(-1, HOP*2)**2).sum(1)
+            return np.r_[values, np.sum(y[end:]**2)] if end < len(y) else values
+
+        change = energy(result-source)
+        limit = .0225*energy(source)
+        limit[bursts] *= 9  # 45% RMS only at isolated burst centers
+        amount = np.minimum(1, np.sqrt((limit+EPS)/(change+EPS)))
+        # Existing clipped samples must not veto a whole recording. Revert
+        # only the affected block, with a shared ramp on both channels.
+        peaks = np.flatnonzero(abs(result) > 1-2**-23)
+        # Flat indices include both interleaved channels.
+        amount[peaks//(2*HOP)] = 0
+        return amount, change
+
+    amounts, changes = zip(*(
+        block_gain(result[i*HOP:(i+128)*HOP], source[i*HOP:(i+128)*HOP], bursts[i:i+128])
+        for i in range(0, len(bursts), 128)
+    ))
+    return np.concatenate(amounts), np.concatenate(changes)
+
+
 def polish(x, report):
     if len(x) < 2*SIZE or not np.any(x):
         return x
@@ -218,19 +244,7 @@ def polish(x, report):
                 bursts[idx[(idx >= 0) & (idx < len(bursts))]] = True
     # Local guard in every 12 ms interval, without a loudness threshold.
     # Blend back continuously where the candidate removes too much.
-    end = len(x)//HOP*HOP
-    def energy(y):
-        values = (y[:end].reshape(-1, HOP*2)**2).sum(1)
-        return np.r_[values, np.sum(y[end:]**2)] if end < len(y) else values
-    change = energy(result-source)
-    limit = .0225*energy(source)
-    limit[bursts] *= 9  # 45% RMS only at isolated burst centers
-    amount = np.minimum(1, np.sqrt((limit+EPS)/(change+EPS)))
-    # Existing clipped samples must not veto a whole recording. Revert
-    # only the affected block, with a shared ramp on both channels.
-    peaks = np.flatnonzero(abs(result) > 1-2**-23)
-    # Flat indices include both interleaved channels.
-    amount[peaks//(2*HOP)] = 0
+    amount, change = _guard(result, source, bursts)
     protected = int(np.sum(amount < 1))
     if protected:
         neighbors = np.minimum(amount, np.r_[amount[1:], amount[-1]])

@@ -65,15 +65,17 @@ const selectLanguage = async (language: string) => {
   await i18n.changeLanguage(language);
 };
 
-export const changeLanguage = async (lng: string) => {
-  if (!langs.includes(lng)) return;
-  const existing = await getAllItems({
+const readLanguage = async () => {
+  const [row] = await getAllItems<{ value: string }>({
     tableName: "settings",
     filters: "key = ?",
     parameters: ["language"]
   });
+  return row;
+};
 
-  if (existing.length) {
+const saveLanguage = async (lng: string, exists: boolean) => {
+  if (exists) {
     await updateItem({
       tableName: "settings",
       data: { value: lng },
@@ -88,15 +90,16 @@ export const changeLanguage = async (lng: string) => {
   }
   await selectLanguage(lng);
 };
+export const changeLanguage = async (lng: string) => {
+  if (!langs.includes(lng)) return;
+  const existing = await readLanguage();
+  await saveLanguage(lng, !!existing);
+};
 export const initLanguage = async () => {
-  const [res] = await getAllItems<{ value: string }>({
-    tableName: "settings",
-    filters: "key = ?",
-    parameters: ["language"]
-  });
+  const res = await readLanguage();
   const saved = res ? catalogCode(res.value) : undefined;
   if (saved && langs.includes(saved)) await selectLanguage(saved);
-  else await changeLanguage(deviceLanguage());
+  else await saveLanguage(deviceLanguage(), !!res);
 };
 
 export default i18n;

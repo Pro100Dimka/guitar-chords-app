@@ -1,11 +1,16 @@
-import { NativeModules } from "react-native";
+import { NativeModules, Platform } from "react-native";
+import { fromByteArray } from "base64-js";
+import { deflateSync } from "fflate";
 import { prioritizeGuitarTouch } from "../src/components/guitar-preparation";
 import { performanceAudio } from "../src/components/performance-audio";
+import { audioAssetBase64, decodeAudioAsset } from "../src/components/audio-asset-codec";
 
 const mockAddListener = jest.fn();
 jest.unmock("../src/components/performance-audio");
 jest.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   NativeModules: {
+    InstrumentMixer: {mixDrums: jest.fn(), cancelDrums: jest.fn(), mixTake: jest.fn()},
     PerformanceAudio: {
       setScoreSampleCount: jest.fn(),
       playMetronomeBeat: jest.fn(),
@@ -20,6 +25,170 @@ jest.mock("react-native", () => ({
 }));
 
 const native = NativeModules.PerformanceAudio;
+
+test("native mix cancellation applies only to the pending request", async () => {
+  const mixer=NativeModules.InstrumentMixer;
+  const first=new AbortController();
+  const second=new AbortController();
+  mixer.mixDrums.mockResolvedValueOnce(null).mockResolvedValueOnce("wave");
+  const a=performanceAudio.mixDrums!({},first.signal);
+  const b=performanceAudio.mixDrums!({},second.signal);
+  first.abort();
+  expect(mixer.cancelDrums).toHaveBeenCalledWith(mixer.mixDrums.mock.calls[0][0]);
+  expect(mixer.mixDrums.mock.calls[0][0]).not.toBe(mixer.mixDrums.mock.calls[1][0]);
+  await expect(a).resolves.toBeUndefined();
+  await expect(b).resolves.toBe("wave");
+  second.abort();
+  expect(mixer.cancelDrums).toHaveBeenCalledTimes(1);
+  mixer.mixTake.mockRejectedValueOnce(new Error("unsupported"));
+  await expect(performanceAudio.mixTake!({})).resolves.toBeUndefined();
+});
+
+test("a new stroke stops an obsolete sustain decode before the next block", async () => {
+  const key = "live-brush:G:up";
+  const source = require("../assets/guitar-live-strokes/G.json").up;
+  let ringing = true;
+  const resumed = jest.fn();
+  const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64")
+    .mockImplementationOnce(function* () {
+      ringing = false;
+      yield;
+      resumed();
+      return "obsolete";
+    });
+  performanceAudio.releaseDecodedBrushes();
+  try {
+    const result = await performanceAudio.sustainBrush(key, source, 500, () => ringing);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
+    expect(performanceAudio.preparedBrush(key)).toBeUndefined();
+  } finally {
+    decoder.mockRestore();
+  }
+});
+
+test("recorded sustain rejects expired FLAC and decodes a ringing brush only once", async () => {
+  const ringing = () => true;
+  const key = "live-brush:C:down";
+  const source = require("../assets/guitar-live-strokes/C.json").down;
+  const other = require("../assets/guitar-live-strokes/G.json").up;
+  const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64");
+  performanceAudio.releaseDecodedBrushes();
+  try {
+    expect(await performanceAudio.sustainBrush(key, source, 2800, ringing)).toBeUndefined();
+    expect(decoder).not.toHaveBeenCalled();
+    const first = await performanceAudio.sustainBrush(key, source, 500, ringing);
+    expect(first === audioAssetBase64(source)).toBe(true);
+    expect((await performanceAudio.sustainBrush(key, source, 750, ringing)) === first).toBe(true);
+    expect(decoder).toHaveBeenCalledTimes(1);
+    expect((await performanceAudio.sustainBrush(key, other, 500, ringing)) === audioAssetBase64(other)).toBe(true);
+    expect(decoder).toHaveBeenCalledTimes(2);
+  } finally {
+    decoder.mockRestore();
+    performanceAudio.releaseDecodedBrushes();
+  }
+});
+
+// Keep exercising the packed path independently of the shipping asset format.
+function packedStrokes({ down, up }: { down: string; up: string }) {
+  const pack = (wave: string) => {
+    const bytes = decodeAudioAsset(wave);
+    const packet = new Uint8Array(bytes.length + 1);
+    packet.set(bytes, 1);
+    return "z:" + fromByteArray(deflateSync(packet, { level: 0 }));
+  };
+  return { down: pack(down), up: pack(up) };
+}
+
+test("uncompressed live strokes reach native without a second JS copy", async () => {
+  const down = audioAssetBase64(require("../assets/guitar-live-strokes/Am.json").down);
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  expect(down.startsWith("UklGR")).toBe(true);
+  const result = performanceAudio.prepareFingering("live-brush:Am:down", down);
+  expect(native.prepareFingering).toHaveBeenCalledWith("live-brush:Am:down", down);
+  await expect(result).resolves.toBe(true);
+});
+
+// Sixteen 22.05 kHz mono samples with PCM bytes 0..31.
+const flac = "fw:ZkxhQwAAACIQABAAAAARAAARBWIg8AAAABC0/8sjc3zsMVpKTRqipiDOhAAADgYAAABmZm1wZWcAAAAA//hmCAAP4hWAgAMCAH/+LxU=";
+const pcm = "UklGRkQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YSAAAAAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHw==";
+
+test.each(["sustain", "preload"])(
+  "the eight-stroke limit protects a recent %s and pressure keeps only the current chord",
+  async mode => {
+    const source = require("../assets/guitar-live-strokes/Am.json").down;
+    const decoder = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64")
+      .mockImplementation(function* () { return pcm; });
+    native.prepareFingering = jest.fn().mockResolvedValue(true);
+    performanceAudio.releaseDecodedBrushes();
+    const sustain = (key: string) => performanceAudio.sustainBrush(key, source, 120, () => true);
+    const current = "live-brush:A:down";
+    const oldest = "live-brush:Am:down";
+    try {
+      for (const chord of ["A", "Am", "C", "D", "E", "F", "G", "B"])
+        await sustain(`live-brush:${chord}:down`);
+      if (mode === "sustain") await sustain(current);
+      else await performanceAudio.prepareFingering(current, source);
+      await sustain("live-brush:A:up");
+      expect(await sustain(current)).toBe(pcm);
+      expect(decoder).toHaveBeenCalledTimes(9);
+      expect(performanceAudio.preparedBrush(oldest)).toBeUndefined();
+      await sustain(oldest);
+      performanceAudio.releaseDecodedBrushes("A");
+      expect(performanceAudio.preparedBrush(current)).toBe(pcm);
+      expect(performanceAudio.preparedBrush("live-brush:A:up")).toBe(pcm);
+      expect(performanceAudio.preparedBrush(oldest)).toBeUndefined();
+      expect(performanceAudio.preparedBrush("live-brush:G:down")).toBeUndefined();
+    } finally {
+      performanceAudio.releaseDecodedBrushes();
+      decoder.mockRestore();
+    }
+  }
+);
+
+test("iOS shares a single native FLAC upload and skips PCM decoding", async () => {
+  const key = "live-brush:direct:down";
+  const decode = jest.spyOn(require("../src/components/audio-asset-codec"), "unpackAudioBase64");
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  const preload = performanceAudio.prepareFingering(key, flac);
+  const touch = performanceAudio.prepareFingering(key, flac, undefined, true);
+  expect(native.prepareFingering).toHaveBeenCalledWith(key, flac.slice(3));
+  expect(await Promise.all([preload, touch])).toEqual([true, true]);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+  expect(decode).not.toHaveBeenCalled();
+});
+
+test.each([true, false])("Android passes tagged FLAC to a capable sampler and handles acceptance=%s", async accepted => {
+  jest.replaceProperty(Platform, "OS", "android");
+  native.hasInstrumentFLAC = true;
+  const key = `live-brush:android:${accepted}`;
+  native.prepareFingering = jest.fn().mockResolvedValueOnce(accepted).mockResolvedValue(true);
+  try {
+    await expect(performanceAudio.prepareFingering(key, flac)).resolves.toBe(true);
+    expect(native.prepareFingering.mock.calls).toEqual(
+      accepted ? [[key, flac]] : [[key, flac], [key, pcm]]
+    );
+  } finally {
+    delete native.hasInstrumentFLAC;
+    performanceAudio.releaseDecodedBrushes();
+  }
+});
+
+test.each(["refused", "rejected", "android"])("FLAC can use the original PCM WAV (%s)", async mode => {
+  const key = `live-brush:${mode}:down`;
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  if (mode === "android") jest.replaceProperty(Platform, "OS", "android");
+  if (mode === "refused") native.prepareFingering.mockResolvedValueOnce(false);
+  if (mode === "rejected") native.prepareFingering.mockRejectedValueOnce(new Error("Unsupported format"));
+  await expect(performanceAudio.prepareFingering(key, flac)).resolves.toBe(true);
+  expect(native.prepareFingering.mock.calls).toEqual(
+    mode === "android" ? [[key, pcm]] : [[key, flac.slice(3)], [key, pcm]]
+  );
+  expect(performanceAudio.preparedBrush(key)).toBe(pcm);
+  performanceAudio.releaseDecodedBrushes();
+  expect(performanceAudio.preparedBrush(key)).toBeUndefined();
+  expect(performanceAudio.unpackedBrush(flac)).toBeUndefined();
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -62,6 +231,21 @@ test("resizing the score reservation invalidates live guitar residency", () => {
   expect(native.setScoreSampleCount.mock.calls).toEqual([[60], [28]]);
   expect(expanded).not.toBe(before);
   expect(performanceAudio.guitarCacheRevision).not.toBe(expanded);
+});
+
+test("overlapping live strokes send one WAV and keep native probes independent", async () => {
+  let finish!: (ready: boolean) => void;
+  native.prepareFingering = jest.fn().mockResolvedValue(false)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const wave = "UklG" + "A".repeat(200000);
+  const prefetch = performanceAudio.prepareFingering("live-brush:C:down", wave);
+  const touch = performanceAudio.prepareFingering("live-brush:C:down", wave);
+  const probe = performanceAudio.prepareFingering("live-brush:C:down", "");
+  finish(true);
+  expect(await Promise.all([prefetch, touch, probe])).toEqual([true, true, false]);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(2);
+  expect(await performanceAudio.prepareFingering("live-brush:C:down", wave)).toBe(false);
+  expect(native.prepareFingering).toHaveBeenCalledTimes(3);
 });
 
 test("native cache hits stay valid only between completed sample writes", async () => {
@@ -172,10 +356,21 @@ test("bar-aware native metronome receives the meter and phase instead of looping
   }
 });
 
+test("a prepared brush can be reused only for its original compressed source", async () => {
+  const { down, up } = packedStrokes(require("../assets/guitar-live-strokes/Am.json"));
+  const key = "live-brush:test:down";
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  await performanceAudio.prepareFingering(key, down);
+  expect(performanceAudio.unpackedBrush(down) === audioAssetBase64(down)).toBe(true);
+  expect(performanceAudio.unpackedBrush(up)).toBeUndefined();
+  await performanceAudio.prepareFingering(key, up);
+  expect(performanceAudio.unpackedBrush(down)).toBeUndefined();
+  expect(performanceAudio.preparedBrush(key) === audioAssetBase64(up)).toBe(true);
+});
+
 test("a cached native stroke responds to a probe while a cold decode is queued", async () => {
   jest.useFakeTimers();
-  const { audioAssetBase64 } = require("../src/components/audio-asset-codec");
-  const { down } = require("../assets/guitar-live-strokes/Am.json");
+  const { down } = packedStrokes(require("../assets/guitar-live-strokes/Am.json"));
   native.prepareFingering = jest.fn().mockResolvedValue(true);
   const first = performanceAudio.prepareFingering("Am-down", down);
   const second = performanceAudio.prepareFingering("Am-down", down);
@@ -191,7 +386,7 @@ test("a cached native stroke responds to a probe while a cold decode is queued",
 
 test("a cancelled chord discards its packed stroke while a shared active consumer retains it", async () => {
   jest.useFakeTimers();
-  const { down } = require("../assets/guitar-live-strokes/C.json");
+  const { down } = packedStrokes(require("../assets/guitar-live-strokes/C.json"));
   native.prepareFingering = jest.fn().mockResolvedValue(true);
   const first = new AbortController();
   const abandoned = performanceAudio.prepareFingering("cancel", down, first.signal);
@@ -210,10 +405,33 @@ test("a cancelled chord discards its packed stroke while a shared active consume
   expect(native.prepareFingering).toHaveBeenCalledTimes(1);
 });
 
+test("a touch releases its own queued prefetch without waiting for the background turn", async () => {
+  jest.useFakeTimers();
+  const work = require("../src/components/cooperative-work");
+  const { down } = packedStrokes(require("../assets/guitar-live-strokes/Am.json"));
+  native.prepareFingering = jest.fn().mockResolvedValue(true);
+  let resume!: () => void;
+  jest.spyOn(work, "backgroundTurn").mockImplementationOnce((signal: unknown) =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+      (signal as AbortSignal | undefined)?.addEventListener("abort", resolve.bind(null, undefined));
+    })
+  );
+  const queued = performanceAudio.prepareFingering("promote", down);
+  const touch = performanceAudio.prepareFingering("promote", down, new AbortController().signal, true);
+  try {
+    await jest.runAllTimersAsync();
+    expect(native.prepareFingering).toHaveBeenCalledTimes(1);
+  } finally {
+    resume();
+    await jest.runAllTimersAsync();
+    await Promise.all([queued, touch]);
+  }
+});
+
 test("an actual brush promotes its parked prefetch and plays before unrelated background work", async () => {
   jest.useFakeTimers();
-  const { down } = require("../assets/guitar-live-strokes/Am.json");
-  const { audioAssetBase64 } = require("../src/components/audio-asset-codec");
+  const { down } = packedStrokes(require("../assets/guitar-live-strokes/Am.json"));
   native.prepareFingering = jest.fn().mockResolvedValue(true);
   const releaseOtherTouch = prioritizeGuitarTouch(new AbortController().signal);
   try {

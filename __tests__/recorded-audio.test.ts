@@ -128,6 +128,164 @@ test("recorded strokes rotate, keep original speed and schedule without new deco
   expect(sources[0].stop).toHaveBeenCalledWith(5.22);
 });
 
+test.each(["replace", "cancel"])("large banks bound pending decodes and stop dispatching stale strokes on %s", async action => {
+  const node = () => ({
+    connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const pending: (() => void)[] = [];
+  const decodeAudioData = jest.fn(() => new Promise<void>(resolve => pending.push(resolve)));
+  const engine = new Function("atob", `return (${acousticEngine})`)(() => "a")({
+    createGain: node, createDynamicsCompressor: node, decodeAudioData
+  });
+  const recordings = Array.from({length: 24}, (_, i) => ({
+    key: String(i), down: [{audio: "YQ==", level: .1}], up: []
+  }));
+  const previous = engine.loadBank({samples: [], recordings});
+  const started = pending.length;
+  expect(started).toBeGreaterThan(0);
+  expect(started).toBeLessThanOrEqual(4);
+  if (action === "replace") await engine.loadBank({samples: [], recordings: []});
+  else engine.cancelLoad();
+  pending.splice(0).forEach(finish => finish());
+  await previous;
+  expect(decodeAudioData).toHaveBeenCalledTimes(started);
+});
+
+test("large bank reloads reuse all active recordings and release retired ones", async () => {
+  const node = () => ({
+    connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const decodeAudioData = jest.fn(async () => ({ duration: 1 }));
+  const engine = new Function("atob", `return (${acousticEngine})`)(() => "a")({
+    createGain: node, createDynamicsCompressor: node, decodeAudioData
+  });
+  const recordings = Array.from({length: 24}, (_, i) => ({
+    key: String(i), down: Array(3).fill({audio: "YQ==", level: .1}), up: []
+  }));
+  await engine.loadBank({samples: [], recordings});
+  expect(decodeAudioData).toHaveBeenCalledTimes(72);
+  await engine.loadBank({samples: [], recordings: [...recordings].reverse()});
+  expect(decodeAudioData).toHaveBeenCalledTimes(72);
+  await engine.loadBank({samples: [], recordings: recordings.slice(1)});
+  await engine.loadBank({samples: [], recordings});
+  expect(decodeAudioData).toHaveBeenCalledTimes(75);
+});
+
+test("switching picking and strums only decodes missing string layers", async () => {
+  const node = () => ({
+    connect() {}, gain: {}, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const decodeAudioData = jest.fn(async () => ({ duration: 1 }));
+  const engine = new Function("atob", `return (${acousticEngine})`)(atob)({
+    createGain: node, createDynamicsCompressor: node, decodeAudioData
+  });
+  const sample = { string: 3, midi: 55, soft: "YQ==", medium: "Yg==" };
+  await engine.loadBank({ samples: [{ ...sample, medium: undefined }] });
+  await engine.loadBank({ samples: [sample] });
+  await engine.loadBank({ samples: [{ ...sample, soft: undefined }] });
+  expect(decodeAudioData).toHaveBeenCalledTimes(2);
+});
+
+test("repeated strokes reuse gain curves without mixing bass and treble or changing a fade", async () => {
+  const events: number[][] = [];
+  const stamp = (value: number, time: number) => events.push([value, time]);
+  const node = () => ({
+    connect() {}, start() {}, stop() {}, playbackRate: {},
+    gain: { setValueAtTime: stamp, linearRampToValueAtTime: stamp, cancelAndHoldAtTime() {} },
+    threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const math = Object.create(Math);
+  math.exp = jest.fn(Math.exp);
+  const engine = new Function("Math", "atob", `return (${acousticEngine})`)(math, () => "a")({
+    currentTime: 0, createGain: node, createConvolver: node, createBufferSource: node,
+    createDynamicsCompressor: node, decodeAudioData: async () => ({ duration: 4 })
+  });
+  const notes = notesFor("Am").slice(0, 2);
+  await engine.loadBank({
+    samples: notes.map(({ string }) => ({
+      string, midi: 69, soft: "YQ==", medium: "YQ=="
+    }))
+  });
+  const unison = notes.map(({ string }) => ({ string, frequency: 440 }));
+  const play = () => {
+    events.length = 0;
+    engine.stroke(unison, "D", 0, 0, false, "DD");
+    engine.stroke(unison, "D", 0.4, 1, false, "DD");
+    engine.stop();
+    return events.slice();
+  };
+  const first = play();
+  expect(first[64][0] / first[0][0]).toBeLessThan(first[193][0] / first[129][0]);
+  const cold = math.exp.mock.calls.length;
+  math.exp.mockClear();
+  expect(play()).toEqual(first);
+  expect(math.exp.mock.calls.length).toBeLessThan(cold / 2);
+});
+
+test("WebView codecs preserve sample bytes and stereo previews across base64 boundaries", async () => {
+  const { Buffer } = require("node:buffer");
+  const channel = Float32Array.from({ length: 12345 }, (_, i) => (i % 7) / 7);
+  const gain = { setValueAtTime() {}, linearRampToValueAtTime() {} };
+  const node = () => ({
+    connect() {}, start() {}, gain, playbackRate: {},
+    threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}
+  });
+  const input = Uint8Array.from({ length: 257 }, (_, i) => i);
+  const encoded = Buffer.from(input).toString("base64");
+  const frames: number[] = [];
+  const convolver = jest.fn(node);
+  const audio = {
+    sampleRate: 48000,
+    createGain: node, createConvolver: convolver, createBufferSource: node,
+    createDynamicsCompressor: node,
+    decodeAudioData: async (data: ArrayBuffer) => {
+      expect(new Uint8Array(data)).toEqual(input);
+      return { duration: 1 };
+    },
+    startRendering: async () => ({
+      length: channel.length, getChannelData: () => channel
+    })
+  };
+  class LegacyBytes extends Uint8Array {}
+  Object.defineProperty(LegacyBytes, "fromBase64", { value: undefined });
+  Object.defineProperty(LegacyBytes.prototype, "toBase64", { value: undefined });
+  class ModernBytes extends Uint8Array {
+    static fromBase64(text: string) {
+      return new ModernBytes(Buffer.from(text, "base64"));
+    }
+    toBase64() { return Buffer.from(this).toString("base64"); }
+  }
+  const preview = async (modern: boolean, previewOnly = false, wetGain = 0, recorded = false) => {
+    const create = new Function(
+      "Uint8Array", "OfflineAudioContext", "atob", "btoa",
+      `return (${acousticEngine})`
+    )(
+      modern ? ModernBytes : LegacyBytes,
+      function (_channels: number, length: number) { frames.push(length); return audio; },
+      modern ? undefined : (s: string) => Buffer.from(s, "base64").toString("binary"),
+      modern ? undefined : (s: string) => Buffer.from(s, "binary").toString("base64")
+    );
+    const engine = create(audio);
+    await engine.loadBank({
+      wetGain, impulse: encoded,
+      recordings: recorded ? [{key: "0:40", down: [{audio: encoded, level: .1}], up: []}] : [],
+      samples: recorded ? [] : [{ midi: 40, string: 0, soft: previewOnly ? undefined : encoded, medium: encoded }]
+    });
+    return engine.renderPreview([{ string: 0, frequency: 82.4 }]);
+  };
+  const wav = await preview(false);
+  expect(wav === (await preview(true))).toBe(true);
+  expect(wav === (await preview(true, true))).toBe(true);
+  expect(frames[0] / audio.sampleRate).toBeCloseTo(1.1, 2);
+  expect(convolver).not.toHaveBeenCalled();
+  await preview(true, true, 0.25);
+  expect(convolver).toHaveBeenCalledTimes(2);
+  expect(frames[3] - frames[0]).toBe(1.7 * audio.sampleRate);
+  expect(wav === (await preview(true, true, 0, true))).toBe(true);
+  expect(frames[4] / audio.sampleRate).toBeCloseTo(1.1, 4);
+  expect(Buffer.from(wav, "base64").length).toBe(44 + (channel.length - 288) * 4);
+});
+
 test("rhythm timing survives preference normalization and legacy songs use eighth notes", () => {
   expect(normalizeSongPreferences({}).strumDivision).toBe(2);
   expect(rhythms[0].id).toBe("six");

@@ -261,6 +261,55 @@ test("Android dev startup leaves billing idle and opening support recovers purch
   });
 });
 
+test("a hidden foreground check with no receipts leaves the support UI asleep", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  useSupport.setState({ visible: false });
+  const emit = observeAppState();
+  await open();
+  const callbacks = mockCallbacks;
+  await act(async () => {
+    emit("background");
+    emit("active");
+  });
+  expect(getPendingTransactionsIOS).toHaveBeenCalledTimes(2);
+  expect(mockCallbacks).toBe(callbacks);
+});
+
+test("iOS recovers receipts at launch and on resume without querying hidden prices", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  useSupport.setState({ visible: false });
+  const emit = observeAppState();
+  jest.mocked(getPendingTransactionsIOS).mockResolvedValueOnce([iosPurchase]);
+  await open();
+  expect(finishTransaction).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    emit("background");
+    emit("active");
+  });
+  expect(getPendingTransactionsIOS).toHaveBeenCalledTimes(2);
+  expect(mockFetchProducts).not.toHaveBeenCalled();
+  await act(async () => useSupport.setState({ visible: true }));
+  expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+  expect(payButton().props.disabled).toBe(false);
+  expect(mockRequestPurchase).not.toHaveBeenCalled();
+});
+
+test("opening during a hidden receipt check loads prices without another receipt query", async () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  useSupport.setState({ visible: false });
+  let finish!: () => void;
+  jest.mocked(getPendingTransactionsIOS).mockReturnValueOnce(
+    new Promise(resolve => { finish = () => resolve([]); })
+  );
+  await open();
+  expect(mockFetchProducts).not.toHaveBeenCalled();
+  await act(async () => useSupport.setState({ visible: true }));
+  await act(async () => finish());
+  expect(getPendingTransactionsIOS).toHaveBeenCalledTimes(1);
+  expect(mockFetchProducts).toHaveBeenCalledTimes(1);
+  expect(payButton().props.disabled).toBe(false);
+});
+
 test("foreground alone reconciles missed purchases while support stays closed", async () => {
   const emit = observeAppState();
   await open();
@@ -273,6 +322,7 @@ test("foreground alone reconciles missed purchases while support stays closed", 
   expect(getAvailablePurchases).toHaveBeenCalledTimes(2);
   expect(finishTransaction).toHaveBeenCalledTimes(1);
   expect(useSupport.getState().visible).toBe(false);
+  expect(mockFetchProducts).toHaveBeenCalledTimes(1);
 });
 
 test("foreground and opening events share one pending store refresh", async () => {

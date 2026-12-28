@@ -1,5 +1,26 @@
 import { fromByteArray, toByteArray } from "base64-js";
 
+// Skip whole base64 triplets and whole frames, including the transient.
+function sustainSkip(rate: number, frames: number, ageMs: number) {
+  const skip = 3 * Math.floor((rate * Math.max(80, ageMs)) / 3000);
+  return frames - skip < rate * 0.04 ? undefined : skip;
+}
+
+// The bundled mono PCM16 FLACs carry the exact frame count in STREAMINFO.
+// Leave other encodings and unknown lengths to the normal decoder.
+export function expiredBrush(source: string, ageMs: number) {
+  if (!source.startsWith("fw:") || source.length < 39) return false;
+  const bytes = toByteArray(source.slice(3, 39));
+  const info = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const format = info.getUint32(18);
+  const frames = info.getUint32(22);
+  return (
+    (format & 4095) === 240 &&
+    frames > 0 &&
+    sustainSkip(format >>> 12, frames, ageMs) === undefined
+  );
+}
+
 // The guitar renderer and the bundled brushes use a 44-byte PCM16 WAV header.
 // Copy only the splice into JS. The rest stays encoded, including on slow devices.
 export function sustainWave(wave: string, ageMs: number) {
@@ -20,12 +41,11 @@ export function sustainWave(wave: string, ageMs: number) {
     !rate
   )
     return;
-  // Skip whole base64 triplets and whole frames. A very recent attack
-  // still needs to skip the transient of the replacement recording.
-  const skip = 6 * Math.floor((rate * Math.max(80, ageMs)) / 3000);
-  const remaining = view.getUint32(40, true) - skip;
-  if (remaining < rate * 0.08) return;
-  const offset = (skip / 3) * 4;
+  const size = view.getUint32(40, true);
+  const skip = sustainSkip(rate, size / 2, ageMs);
+  if (skip === undefined) return;
+  const remaining = size - skip * 2;
+  const offset = (skip / 3) * 8;
   const length = Math.ceil((44 + 2 * Math.ceil(rate * 0.008)) / 6) * 6;
   const splice = toByteArray(wave.slice(offset, offset + (length / 3) * 4));
   if (splice.length < length) return;

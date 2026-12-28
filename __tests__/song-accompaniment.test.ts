@@ -217,6 +217,24 @@ test("restores a recurring chord only when audio confirms the skipped transition
     expect.objectContaining({ start: 1.19, end: 2, chord: "E" }),
     chord(2, 2.2, "Am")
   ]);
+  // Both limits are inclusive, even with unsorted input and duplicate pitches.
+  const limit = segments[1].end + 0.02;
+  const atBoundary = (time: number) =>
+    recoverRecurringChordChanges(
+      {
+        ...evidence,
+        noteEvents: [
+          note(time, 45), note(time, 48), note(time, 45),
+          note(1.73, 59), note(segments[1].start - 0.1, 40)
+        ]
+      },
+      segments,
+      12
+    );
+  expect(atBoundary(limit)[1]).toMatchObject({
+    start: 0.9, end: 2.2, chord: "E"
+  });
+  expect(atBoundary(limit + 0.0001)).toEqual(segments);
   expect(
     recoverRecurringChordChanges(
       {
@@ -630,6 +648,22 @@ test("saves section patterns through the existing editable song preferences with
     }
   });
   expect(changed.rhythmSections[sections[2].id].strumPreset).toBe("quarter");
+});
+
+test("immediate cancellation skips note sorting and the first scoring window", async () => {
+  const raw = evidence();
+  const first = raw.noteEvents[0];
+  const read = jest.fn(() => first);
+  Object.defineProperty(raw.noteEvents, 0, { get: read });
+  let cancelled = false;
+  const pending = inferSongAccompanimentAsync(
+    raw,
+    32,
+    () => cancelled
+  );
+  cancelled = true;
+  await expect(pending).rejects.toThrow("Cancelled");
+  expect(read).not.toHaveBeenCalled();
 });
 
 test("async phone analysis matches the desktop and honours cancellation between windows", async () => {

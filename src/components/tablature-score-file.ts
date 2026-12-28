@@ -1,5 +1,6 @@
 import { fromByteArray } from "base64-js";
-import { tablatureMusicXml } from "./tablature-score";
+import { musicXmlWork } from "./tablature-score";
+import { backgroundTurn, finishParserAsync } from "./cooperative-work";
 import type { Tablature } from "./tablature";
 
 let exportSequence = 0;
@@ -12,19 +13,22 @@ async function renderPdf(
 ) {
   const { Skia, ImageFormat } =
     require("@shopify/react-native-skia") as typeof import("@shopify/react-native-skia");
-  const { prepareScorePages, writeScorePdf } =
+  const { prepareScorePagesAsync, writeScorePdf } =
     require("./tablature-score-pdf") as typeof import("./tablature-score-pdf");
   const pixelRatio = 2.5;
-  const fontManager = Skia.FontMgr.System();
-  const { pages, dispose } = prepareScorePages(tab, title);
+  const { pages, dispose } = await prepareScorePagesAsync(tab, title, signal);
   try {
+    if (signal?.aborted) return;
+    const fontManager = Skia.FontMgr.System();
     await writeScorePdf(
       pages.length,
       title,
       async (index) => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await backgroundTurn(signal);
         if (signal?.aborted) throw new Error("ScoreExportCancelled");
         const page = pages[index]();
+        await backgroundTurn(signal);
+        if (signal?.aborted) throw new Error("ScoreExportCancelled");
         const width = Math.round(page.width * pixelRatio);
         const height = Math.round(page.height * pixelRatio);
         const svg = Skia.SVG.MakeFromString(page.svg, fontManager);
@@ -85,6 +89,8 @@ export async function saveTablatureScore(
         tab,
         title,
         async (bytes) => {
+          // Keep JPEG conversion and the base64 handoff in separate turns.
+          if (!first) await backgroundTurn(signal);
           if (signal?.aborted) throw new Error("ScoreExportCancelled");
           const encoded = fromByteArray(bytes);
           if (first) {
@@ -94,12 +100,16 @@ export async function saveTablatureScore(
         },
         signal
       );
-    } else
-      await FileSystem.writeFile(
-        path,
-        tablatureMusicXml(tab, title, true, true),
-        "utf8"
+    } else {
+      const xml = await finishParserAsync(
+        musicXmlWork(tab, title, true, true),
+        signal,
+        false,
+        backgroundTurn
       );
+      if (signal?.aborted) return;
+      await FileSystem.writeFile(path, xml, "utf8");
+    }
     if (signal?.aborted) return;
     const results = await saveDocuments({
       sourceUris: [encodeURI(`file://${path}`)],

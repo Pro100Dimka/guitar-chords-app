@@ -34,6 +34,7 @@ const GuitarArtwork = React.memo(function GuitarArtwork({
 export default function GuitarSurface({
   artwork,
   hidden = false,
+  suspended = false,
   chromatic = false,
   topInset = 0,
   imageKey,
@@ -45,19 +46,32 @@ export default function GuitarSurface({
 }: ViewProps &
   GuitarArtworkProps & {
     hidden?: boolean;
+    suspended?: boolean;
     chromatic?: boolean;
     topInset?: number;
   }) {
   if (hidden) return null;
 
   return (
-    <View {...props} style={[styles.surface, style]}>
-      <GuitarArtwork
-        artwork={artwork}
-        imageKey={imageKey}
-        onBackgroundLoad={onBackgroundLoad}
-        onBackgroundError={onBackgroundError}
-      />
+    <View
+      {...props}
+      pointerEvents={suspended ? "none" : props.pointerEvents}
+      accessibilityElementsHidden={
+        suspended || props.accessibilityElementsHidden
+      }
+      importantForAccessibility={
+        suspended ? "no-hide-descendants" : props.importantForAccessibility
+      }
+      style={[styles.surface, style, suspended && styles.suspended]}
+    >
+      {!suspended && (
+        <GuitarArtwork
+          artwork={artwork}
+          imageKey={imageKey}
+          onBackgroundLoad={onBackgroundLoad}
+          onBackgroundError={onBackgroundError}
+        />
+      )}
       {chromatic && (
         <LinearGradient
           pointerEvents="none"
@@ -82,6 +96,7 @@ export default function GuitarSurface({
 
 const styles = StyleSheet.create({
   surface: { flex: 1, overflow: "hidden" },
+  suspended: { opacity: 0 },
   artwork: { position: "absolute" },
   statusShade: {
     position: "absolute",

@@ -1,10 +1,44 @@
-import { emptyTablature } from "../src/components/tablature";
+import { emptyTablature, normalizeTablature } from "../src/components/tablature";
 import {
   indexStaffRows,
+  sameStaffRowInputs,
   staffNotes,
   staffScore,
   staffRests
 } from "../src/screens/play/tablature-rows";
+
+test("fret edits share the document grid and display gaps until timing changes", () => {
+  const grid = [
+    { tick: 0, numerator: 4, denominator: 4, beats: [0, 1, 2, 3, 4] }
+  ];
+  const note = { tick: 0, duration: 12, string: 1, fret: 3, attackSeconds: 0 };
+  const original = normalizeTablature({
+    ...emptyTablature(),
+    grid,
+    notes: [note],
+    tracks: [emptyTablature()]
+  })!;
+  grid[0].beats[1] = 0;
+  expect(original.grid![0].beats[1]).toBe(1);
+  expect(original.tracks![0].grid).toBe(original.grid);
+  const edited = normalizeTablature(
+    { ...original, notes: [{ ...note, fret: 7 }] },
+    original
+  )!;
+  expect(edited.tracks![0]).toBe(original.tracks![0]);
+  expect(sameStaffRowInputs(original, edited)).toBe(true);
+  expect(staffScore(edited).rests).toBe(staffScore(original).rests);
+  expect(staffScore(edited).notes[0].fret).toBe(7);
+  expect(edited.rests).toEqual([]);
+  expect(normalizeTablature({ ...edited, grid }, edited)).toBeUndefined();
+  expect(sameStaffRowInputs(edited, { ...edited, sourceTempo: 77 })).toBe(false);
+  const manual = { ...edited, notes: [{ ...note, attackSeconds: undefined }] };
+  expect(sameStaffRowInputs(edited, manual)).toBe(false);
+  expect(staffScore(manual)).toBe(manual);
+  const longer = { ...edited, notes: [{ ...note, duration: 24 }] };
+  expect(sameStaffRowInputs(edited, longer)).toBe(false);
+  expect(staffScore(longer).rests![0].tick).toBe(24);
+});
 
 test.each([327, 328, 329, 720])("bars per row respect the exact width boundary at %i", width => {
   const tab = { ...emptyTablature(), barCount: 7 };

@@ -136,6 +136,28 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+test("changing the focused tab updates safe edges without rebuilding navigator options", async () => {
+  const previous = usePreferences.getState();
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    usePreferences.setState({ tab: "library" });
+    await act(() => { screen = Renderer.create(<Tabs />); });
+    const navigator = () => screen.root.findByType(createBottomTabNavigator().Navigator).props;
+    const initial = navigator();
+    for (const name of ["play", "tuner", "Metronome", "guide", "library"]) {
+      await act(() => initial.screenListeners({ route: { name } }).focus());
+      expect(usePreferences.getState().tab).toBe(name === "Metronome" ? "play" : name);
+      const edges = screen.root.findAllByType(View)[0].props.edges;
+      expect(edges.includes("top")).toBe(["guide", "library"].includes(name));
+      expect(navigator().initialRouteName).toBe("library");
+      expect(navigator().screenOptions).toBe(initial.screenOptions);
+    }
+  } finally {
+    if (screen) await act(() => screen.unmount());
+    usePreferences.setState(previous);
+  }
+});
+
 test.each([
   ["play", "guitar", true],
   ["tuner", "guitar", true],

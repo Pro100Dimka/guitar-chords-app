@@ -263,15 +263,17 @@ export default function SongRecorder({
     }
   }, [active, stopOwnedPlayback, stopOwnedRecording]);
   useEffect(() => {
-    if (!recording) return;
+    if (!recording || !active) return;
     const started = Date.now();
-    setSeconds(0);
-    const timer = setInterval(
-      () => setSeconds(Math.floor((Date.now() - started) / 1000)),
-      500
-    );
-    return () => clearInterval(timer);
-  }, [recording]);
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      const elapsed = Math.max(0, Date.now() - started);
+      setSeconds(Math.floor(elapsed / 1000));
+      timer = setTimeout(update, 1000 - (elapsed % 1000));
+    };
+    update();
+    return () => clearTimeout(timer);
+  }, [recording, active]);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   useEffect(() => {
     onRecordingChange?.(recording);

@@ -1,6 +1,7 @@
 import { isCatalogPage } from "./song-autofill/catalog-page";
 import { chordPattern } from "./chord-theory";
-import { cooperativeWork } from "./cooperative-work";
+import { trackRecentEdit } from "./recent-song-ids";
+import { backgroundTurn, cooperativeWork } from "./cooperative-work";
 import {
   defaultMetronome,
   normalizeMetronome,
@@ -16,6 +17,7 @@ import type { SQLTransaction } from "react-native-sqlite-2";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
 import {
+  editorTablatureSnapshot,
   normalizedTablatureText,
   normalizeTablature,
   Tablature
@@ -111,8 +113,41 @@ let revision = 0;
 let savedRevision = 0;
 let recoveryKey: string | undefined;
 let savedSongs: Record<string, SongPreferences> = {};
+// Only local edits descended from the committed snapshot have a known delta.
+// Imported libraries fall back to a full comparison.
+let editedIds = new WeakMap<Preferences["songs"], Set<string>>();
+function markSongsSaved(
+  songs: Preferences["songs"],
+  latest?: Preferences["songs"]
+) {
+  // Local edits share a set until commit. If both snapshots belong to that
+  // chain, it also covers changes made while SQLite was writing. The next
+  // comparison skips IDs whose song was already committed.
+  const ids = latest && latest !== songs ? editedIds.get(latest) : undefined;
+  const sameChain = songs === savedSongs || editedIds.get(songs) === ids;
+  savedSongs = songs;
+  editedIds = new WeakMap();
+  if (latest && ids && sameChain) editedIds.set(latest, ids);
+}
+function trackSongEdit(
+  previous: Preferences["songs"],
+  songs: Preferences["songs"],
+  id: number
+) {
+  trackRecentEdit(previous, songs, id);
+  const ids =
+    previous === savedSongs ? new Set<string>() : editedIds.get(previous);
+  if (ids) {
+    ids.add(String(id));
+    editedIds.set(songs, ids);
+  }
+  return { songs };
+}
 const committedSongParts = new Map<string, string[]>();
-let serializedTab: { tab: Tablature; text: string } | undefined;
+// The existing four-entry commit cache owns the lifetime of these prefixes.
+const scoreByParts = new WeakMap<string[], ReturnType<typeof scoreChunks>>();
+const loadedScores = new WeakSet<Tablature>();
+let serializedTab: ReturnType<typeof scoreChunks> | undefined;
 const defaultGuitarFeel = {
   guitarHaptics: true,
   guitarHapticStrength: 0.85,
@@ -155,7 +190,7 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
   chromaticOctave: null,
   autoDetect: true,
   stringIndex: 0,
-  tab: "tuner",
+  tab: "play",
   songs: {},
   saveError: false,
   update: (patch) => {
@@ -175,7 +210,7 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
     set((state) => {
       const songs = { ...state.songs };
       delete songs[id];
-      return { songs };
+      return trackSongEdit(state.songs, songs, id);
     });
     scheduleSave();
   },
@@ -193,12 +228,13 @@ export const usePreferences = create<PreferencesStore>((set, get) => ({
     // into the queue if the user explicitly edited them during the save.
     for (const edits of pendingEdits)
       edits.set(id, mergeSongEdits(edits.get(id), patch));
-    set((state) => ({
-      songs: {
+    set((state) => {
+      const songs = {
         ...state.songs,
         [id]: { ...defaultSongPreferences, ...mergeSongEdits(previous, patch) }
-      }
-    }));
+      };
+      return trackSongEdit(state.songs, songs, id);
+    });
     scheduleSave();
   }
 }));
@@ -218,7 +254,7 @@ export function suspendPreferenceSaving() {
   const edits = new Map<number, Partial<SongPreferences>>();
   pendingEdits.add(edits);
   const resume = (persistedSongs?: Record<string, SongPreferences>) => {
-    if (persistedSongs) savedSongs = { ...savedSongs, ...persistedSongs };
+    if (persistedSongs) markSongsSaved({ ...savedSongs, ...persistedSongs });
     committedSongParts.clear();
     pendingEdits.delete(edits);
     libraryRevision++;
@@ -226,13 +262,16 @@ export function suspendPreferenceSaving() {
   };
   // The committed snapshot is already normalized. Keep later edits intact
   // until the next save validates them, just as updateSong does.
-  resume.merge = (
-    id: number,
-    persisted?: SongPreferences
-  ): SongPreferences => ({
-    ...defaultSongPreferences,
-    ...mergeSongEdits(persisted, edits.get(id) ?? {})
-  });
+  resume.merge = (id: number, persisted?: SongPreferences): SongPreferences => {
+    // The next transaction detects changes by identity. Publishing a copy
+    // here would rewrite every previously saved score on subsequent saves.
+    const patch = edits.get(id);
+    if (persisted && !patch) return persisted;
+    return {
+      ...defaultSongPreferences,
+      ...mergeSongEdits(persisted, patch ?? {})
+    };
+  };
   return resume;
 }
 export function flushPreferences(retry = false) {
@@ -271,11 +310,11 @@ export function flushPreferences(retry = false) {
       saving = undefined;
       savedRevision = savingRevision;
       recoveryKey = undefined;
-      savedSongs = state.songs;
+      markSongsSaved(state.songs, usePreferences.getState().songs);
       // Use chunks as a baseline only after SQLite has committed them.
       for (const [id, parts] of changedParts) {
         committedSongParts.delete(id);
-        if (parts.length > 1) committedSongParts.set(id, parts);
+        if (parts.length) committedSongParts.set(id, parts);
       }
       while (committedSongParts.size > 4)
         committedSongParts.delete(committedSongParts.keys().next().value!);
@@ -293,21 +332,62 @@ export function writePreferences(tx: SQLTransaction, state: Preferences) {
   preparePreferenceWrite(state)(tx);
 }
 
-function songPreferenceText(song: SongPreferences) {
+// The preview and the SQLite transaction must refer to the same snapshot,
+// even if editing continues while the insert is pending.
+export function prepareTablatureForWrite(value: Tablature, source?: "editor") {
+  const tab =
+    source === "editor"
+      ? editorTablatureSnapshot(value)
+      : normalizeTablature(value);
+  if (!tab) throw new Error("TablatureInvalid");
+  return {
+    tab,
+    preferences: (metadata: Partial<SongPreferences>) =>
+      checkedSongForWrite(metadata, tab)
+  };
+}
+
+function splitSongText(text: string, parts: string[] = []) {
+  for (let start = 0; start < text.length; ) {
+    let end = Math.min(text.length, start + 65536);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    parts.push(text.slice(start, end));
+    start = end;
+  }
+  return parts;
+}
+
+function scoreChunks(tab: Tablature, normalized = tab) {
+  const parts = splitSongText(`{"tablature":${JSON.stringify(normalized)},`);
+  const tail = parts.pop()!;
+  return { tab, parts, tail };
+}
+
+function songPreferenceParts(song: SongPreferences, previous?: string[]) {
   const metadata = JSON.stringify(
     songPreferencesForWrite({ ...song, tablature: undefined })
   );
-  if (song.tablature === undefined) return metadata;
-  if (serializedTab?.tab !== song.tablature) {
-    const tab = normalizeTablature(song.tablature);
+  const score = song.tablature;
+  if (score === undefined) return splitSongText(metadata);
+  const cached = previous && scoreByParts.get(previous);
+  if (cached?.tab === score) serializedTab = cached;
+  if (serializedTab?.tab !== score) {
+    // Loaded snapshots already passed validation. Reuse their notes and
+    // rests while checking the surrounding metadata and timing as usual.
+    const tab = normalizeTablature(
+      score,
+      loadedScores.has(score) ? score : undefined
+    );
     if (!tab) throw new Error("TablatureInvalid");
-    serializedTab = {
-      tab: song.tablature,
-      text: JSON.stringify(tab)
-    };
+    serializedTab = scoreChunks(score, tab);
   }
-  // Store the score first so changes to reading settings leave its chunks intact.
-  return `{"tablature":${serializedTab.text},${metadata.slice(1)}`;
+  // Only the last score chunk shares space with mutable reading settings.
+  const parts = splitSongText(
+    serializedTab.tail + metadata.slice(1),
+    serializedTab.parts.slice()
+  );
+  scoreByParts.set(parts, serializedTab);
+  return parts;
 }
 
 // WebSQL invokes the transaction body asynchronously. Validate the snapshot
@@ -317,22 +397,33 @@ export function preparePreferenceWrite(
   changedParts?: Map<string, string[]>
 ) {
   const { songs } = state;
-  const changes = new Map<string, string>();
+  const changes = new Map<string, string[]>();
+  const ids = changedParts && editedIds.get(songs);
+  const candidates = ids && Array.from(ids);
   if (songs !== savedSongs)
-    for (const [id, song] of Object.entries(songs))
-      if (savedSongs[id] !== song) changes.set(id, songPreferenceText(song));
+    for (const id of candidates ?? Object.keys(songs)) {
+      if (id in songs && savedSongs[id] !== songs[id])
+        changes.set(
+          id,
+          songPreferenceParts(
+            songs[id],
+            changedParts && committedSongParts.get(id)
+          )
+        );
+    }
   return (tx: SQLTransaction) => {
     // Import and editor transactions can replace rows outside the save queue.
     if (!changedParts) committedSongParts.clear();
-    writePreferenceRows(tx, state, changes, changedParts);
+    writePreferenceRows(tx, state, changes, changedParts, candidates);
   };
 }
 
 function writePreferenceRows(
   tx: SQLTransaction,
   state: Preferences,
-  changes: Map<string, string>,
-  changedParts?: Map<string, string[]>
+  changes: Map<string, string[]>,
+  changedParts?: Map<string, string[]>,
+  candidates?: string[]
 ) {
   const { songs } = state;
   const settings = Object.fromEntries(
@@ -348,14 +439,18 @@ function writePreferenceRows(
       "UPDATE settings SET key = ? WHERE key = 'experience' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?)",
       [recoveryKey, recoveryKey]
     );
-  tx.executeSql("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [
-    "experience",
-    JSON.stringify(settings)
-  ]);
+  // Check the actual row inside this transaction. Imports and recovery can
+  // replace it independently of the last successful preference flush.
+  tx.executeSql(
+    "INSERT OR REPLACE INTO settings (key, value) " +
+      "SELECT k, v FROM (SELECT ? AS k, ? AS v) " +
+      "WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = k AND value = v)",
+    ["experience", JSON.stringify(settings)]
+  );
   if (songs === savedSongs) return;
   writeSongChanges(tx, changes, changedParts);
-  for (const id of Object.keys(savedSongs)) {
-    if (!(id in songs)) {
+  for (const id of candidates ?? Object.keys(savedSongs)) {
+    if (!(id in songs) && id in savedSongs) {
       tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
       changedParts?.set(id, []);
     }
@@ -364,26 +459,20 @@ function writePreferenceRows(
 
 function writeSongChanges(
   tx: SQLTransaction,
-  changes: Map<string, string>,
+  changes: Map<string, string[]>,
   changedParts?: Map<string, string[]>
 ) {
-  for (const [id, text] of changes) {
+  for (const [id, parts] of changes) {
     const previous = changedParts && committedSongParts.get(id);
     if (!previous)
       tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [`song:${id}:%`]);
-    const parts: string[] = [];
-    for (let start = 0; start < text.length; ) {
-      let end = Math.min(text.length, start + 65536);
-      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-      const part = parts.length;
-      const value = text.slice(start, end);
+    for (let part = 0; part < parts.length; part++) {
+      const value = parts[part];
       if (previous?.[part] !== value)
         tx.executeSql(
           "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
           [`song:${id}:${part}`, value]
         );
-      parts.push(value);
-      start = end;
     }
     for (let part = parts.length; part < (previous?.length ?? 0); part++)
       tx.executeSql("DELETE FROM settings WHERE key = ?", [
@@ -431,10 +520,19 @@ function normalizeChordTiming(value: unknown): SongPreferences["chordTiming"] {
 
 export function normalizeSongPreferences(value: unknown): SongPreferences {
   const song = record(value) ? value : {};
-  const source = record(song.contentSource) ? song.contentSource : {};
+  return normalizeSongFields(song, normalizeTablature(song.tablature));
+}
+
+function normalizeSongFields(
+  song: Record<string, unknown>,
+  tablature: Tablature | undefined
+): SongPreferences {
+  const source = record(song.contentSource) ? song.contentSource : undefined;
   const shapes: Record<string, number> = {};
-  if (record(song.shapes))
-    Object.entries(song.shapes).forEach(([chord, index]) => {
+  const savedShapes = song.shapes;
+  if (record(savedShapes))
+    for (const chord of Object.keys(savedShapes)) {
+      const index = savedShapes[chord];
       if (
         typeof index === "number" &&
         Number.isInteger(index) &&
@@ -442,15 +540,34 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         index < 256
       )
         shapes[chord] = index;
-    });
-  const tablature = normalizeTablature(song.tablature);
+    }
+  const sections = song.rhythmSections;
+  const rhythmSections: Record<string, SongRhythm> = {};
+  if (record(sections)) {
+    let count = 0;
+    for (const key of Object.keys(sections)) {
+      if (!key || key.length > 100) continue;
+      const value = normalizeRhythm(sections[key]);
+      // Preserve arbitrary section names as data, including "__proto__".
+      if (key === "__proto__")
+        Object.defineProperty(rhythmSections, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      else rhythmSections[key] = value;
+      if (++count === 128) break;
+    }
+  }
   return {
     tablature,
     chordTiming: normalizeChordTiming(song.chordTiming),
     playOnLineSelect: song.playOnLineSelect !== false,
-    accompaniment: (["tabs", "pattern"] as const).find(
-      (mode) => mode === song.accompaniment
-    ),
+    accompaniment:
+      song.accompaniment === "tabs" || song.accompaniment === "pattern"
+        ? song.accompaniment
+        : undefined,
     tabPractice:
       song.tabPractice === undefined
         ? undefined
@@ -465,7 +582,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
         ? song.sourceTuning.slice(0, 100)
         : undefined,
     contentSource:
-      typeof source.name === "string" &&
+      typeof source?.name === "string" &&
       typeof source.url === "string" &&
       source.url.length < 1000 &&
       knownSongSource(source.name, source.url)
@@ -493,12 +610,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
     opened: number(song.opened, 0, 0, Number.MAX_SAFE_INTEGER),
     shapes,
     ...normalizeRhythm(song),
-    rhythmSections: Object.fromEntries(
-      Object.entries(record(song.rhythmSections) ? song.rhythmSections : {})
-        .filter(([key]) => key.length > 0 && key.length <= 100)
-        .slice(0, 128)
-        .map(([key, rhythm]) => [key, normalizeRhythm(rhythm)])
-    ),
+    rhythmSections,
     tempo: tablature?.unmetered
       ? tablature.tempo
       : number(song.tempo, 80, 30, 300)
@@ -508,7 +620,7 @@ export function normalizeSongPreferences(value: unknown): SongPreferences {
 export function normalizeRhythm(value: unknown): SongRhythm {
   const rhythm = record(value) ? value : {};
   let strum =
-    typeof rhythm.strum === "string"
+    typeof rhythm.strum === "string" && rhythm.strum
       ? rhythm.strum.replace(/[^DUXBA1-6-]/g, "").slice(0, MAX_RHYTHM_STEPS)
       : "";
   const updatedPreset =
@@ -527,14 +639,13 @@ export function normalizeRhythm(value: unknown): SongRhythm {
     typeof division === "number" || typeof division === "string"
       ? Number(division)
       : NaN;
+  const meter = rhythm.strumMeter;
   return {
     strum,
-    strumMeter:
-      ([2, 3, 4] as const).find((meter) => meter === rhythm.strumMeter) ?? 4,
+    strumMeter: meter === 2 || meter === 3 ? meter : 4,
     strumDivision:
       updatedPreset?.division ??
-      [2, 3, 4].find((entry) => entry === numericDivision) ??
-      2,
+      (numericDivision === 3 || numericDivision === 4 ? numericDivision : 2),
     strumPreset:
       updatedPreset?.id ??
       (typeof rhythm.strumPreset === "string"
@@ -561,13 +672,19 @@ export function lostArrangementData(
 }
 
 export function songPreferencesForWrite(value: Partial<SongPreferences>) {
-  const song = normalizeSongPreferences(value);
+  return checkedSongForWrite(value, normalizeTablature(value.tablature));
+}
+
+function checkedSongForWrite(
+  value: Partial<SongPreferences>,
+  tab: Tablature | undefined
+) {
+  if (value.tablature !== undefined && !tab)
+    throw new Error("TablatureInvalid");
+  const song = normalizeSongFields(value, tab);
   if (lostArrangementData(value, song))
-    throw new Error(
-      value.tablature !== undefined && !song.tablature
-        ? "TablatureInvalid"
-        : "SongPreferencesInvalid"
-    );
+    throw new Error("SongPreferencesInvalid");
+  if (tab && serializedTab?.tab !== tab) serializedTab = scoreChunks(tab);
   return song;
 }
 
@@ -577,6 +694,7 @@ function readSavedSong(value: unknown): SongPreferences {
     const song = normalizeSongPreferences(value);
     if (lostArrangementData(value, song))
       throw new Error("PreferenceReadFailed");
+    if (song.tablature) loadedScores.add(song.tablature);
     return song;
   } catch {
     usePreferences.setState({ saveError: true });
@@ -584,17 +702,16 @@ function readSavedSong(value: unknown): SongPreferences {
   }
 }
 export async function loadPreferences() {
-  // A cheap settings row should not cost a timer turn of its own. Expensive
-  // scores and covers still yield as soon as the shared 4 ms budget expires.
-  const checkpoint = cooperativeWork(undefined, 128);
-  const [size] = await getAllItems<{ length: number }>({
+  // Most installations fit in one read. Keep offsets in SQLite characters
+  // for legacy documents containing non-BMP text.
+  const [first] = await getAllItems<{ length: number; value: string }>({
     tableName: "settings",
-    fields: "length(value) AS length",
+    fields: "length(value) AS length, substr(value, 1, 65536) AS value",
     filters: "key = ?",
     parameters: ["experience"]
   });
-  let text = "";
-  for (let offset = 1; offset <= (size?.length ?? 0); offset += 65536) {
+  let text = first?.value ?? "";
+  for (let offset = 65537; offset <= (first?.length ?? 0); offset += 65536) {
     const [chunk] = await getAllItems<{ value: string }>({
       tableName: "settings",
       fields: `substr(value, ${offset}, 65536) AS value`,
@@ -604,10 +721,11 @@ export async function loadPreferences() {
     if (!chunk) throw new Error("PreferenceReadFailed");
     text += chunk.value;
   }
+  let checkpoint = cooperativeWork(backgroundTurn, 128);
   let data: Record<string, unknown> = {};
   let saveError = false;
   try {
-    const parsed: unknown = size ? JSON.parse(text) : {};
+    const parsed: unknown = first ? JSON.parse(text) : {};
     if (!record(parsed)) throw new Error("PreferenceReadFailed");
     data = parsed;
     if (data.songs !== undefined && !record(data.songs)) saveError = true;
@@ -630,16 +748,27 @@ export async function loadPreferences() {
       if (pause) await pause;
     }
   let conflictingVersions = false;
+  const migrate = record(data.songs);
+  const importedIds: number[] = [];
+  function rememberImport(key: string, song: SongPreferences) {
+    if (!song.tablature?.sourceText) return;
+    const id = Number(key);
+    if (Number.isSafeInteger(id) && id > 0) importedIds.push(id);
+  }
   let songId: string | undefined;
   const parts = new Map<number, string>();
   const finishSong = () => {
     if (songId === undefined) return;
     try {
-      const document = Array.from({ length: parts.size }, (_, index) => {
-        const part = parts.get(index);
-        if (part === undefined) throw new Error("PreferenceReadFailed");
-        return part;
-      }).join("");
+      const document =
+        parts.size === 1
+          ? parts.get(0)
+          : Array.from({ length: parts.size }, (_, index) => {
+              const part = parts.get(index);
+              if (part === undefined) throw new Error("PreferenceReadFailed");
+              return part;
+            }).join("");
+      if (document === undefined) throw new Error("PreferenceReadFailed");
       const current = readSavedSong(JSON.parse(document));
       // Chunked rows take precedence, but migration must not erase a
       // different arrangement still present in the legacy document.
@@ -657,6 +786,7 @@ export async function loadPreferences() {
         Number(songId) > 0
       )
         aliases.add(songId);
+      else if (!migrate) rememberImport(songId, current);
     } catch {
       usePreferences.setState({ saveError: true });
       throw new Error("PreferenceReadFailed");
@@ -666,17 +796,20 @@ export async function loadPreferences() {
   // A long library can contain thousands of score chunks. Bound each native
   // query result and resume from its last key using the settings index.
   const pageSize = 32;
-  const songKeys = "key LIKE ? AND key >= ? AND key < ?";
-  const songRange = ["song:%", "song:", "song;"];
-  let after: string | undefined;
-  do {
+  // In binary key order 'song;' immediately follows the 'song:' prefix.
+  // A second lower bound can make SQLite seek back to page one every time.
+  let after = "song:";
+  for (;;) {
     const rows = await getAllItems<{ key: string; value: string }>({
       tableName: "settings",
-      filters: after ? `${songKeys} AND key > ?` : songKeys,
-      parameters: after ? [...songRange, after] : songRange,
+      filters: "key > ? AND key < ?",
+      parameters: [after, "song;"],
       orderBy: "key",
       limit: pageSize
     });
+    // A native read already gave the UI a turn. Charge only this page's
+    // parsing to the JS budget, including a song spanning several pages.
+    checkpoint = cooperativeWork(backgroundTurn, 128);
     for (const row of rows) {
       const pause = checkpoint();
       if (pause) await pause;
@@ -693,12 +826,13 @@ export async function loadPreferences() {
       songId = id;
       parts.set(Number(part), row.value);
     }
-    after = rows.length === pageSize ? rows.at(-1)?.key : undefined;
-  } while (after);
+    if (rows.length < pageSize) break;
+    after = rows[rows.length - 1].key;
+  }
   finishSong();
   // The library treats padded IDs as the same song. Keep the canonical
   // arrangement, but retain membership in Favorites and the last visit.
-  const aliasChanges = new Map<string, string>();
+  const songChanges = new Map<string, string[]>();
   for (const alias of aliases) {
     const id = String(Number(alias));
     const previous = songs[alias];
@@ -709,10 +843,14 @@ export async function loadPreferences() {
         saveError = true;
       current.favorite ||= previous.favorite;
       current.opened = Math.max(current.opened, previous.opened);
-    } else songs[id] = previous;
+    } else {
+      songs[id] = previous;
+      if (!migrate) rememberImport(id, previous);
+    }
     delete songs[alias];
-    if (!record(data.songs))
-      aliasChanges.set(id, songPreferenceText(songs[id]));
+    if (!migrate) songChanges.set(id, songPreferenceParts(songs[id]));
+    const pause = checkpoint();
+    if (pause) await pause;
   }
   const pauseAfterSongs = checkpoint();
   if (pauseAfterSongs) await pauseAfterSongs;
@@ -784,14 +922,20 @@ export async function loadPreferences() {
       typeof data.tab === "string" &&
       ["tuner", "play", "library", "settings", "guide"].includes(data.tab)
         ? data.tab
-        : "tuner"
+        : "play"
   };
+  // Only the merged legacy snapshot needs another traversal. Collect its
+  // imports while preparing the migration, after resolving all conflicts.
+  if (migrate) {
+    for (const id of Object.keys(songs)) {
+      rememberImport(id, songs[id]);
+      songChanges.set(id, songPreferenceParts(songs[id]));
+      const pause = checkpoint();
+      if (pause) await pause;
+    }
+  }
   // Older editor saves stripped all six ASCII rows even when no lyrics
   // remained. Recover only empty rows with a surviving imported score.
-  const importedIds = Object.keys(songs)
-    .filter((id) => songs[id].tablature?.sourceText)
-    .map(Number)
-    .filter((id) => Number.isSafeInteger(id) && id > 0);
   const previews = new Map<number, string>();
   if (importedIds.length) {
     const emptyRows = await getAllItems<{ id: number }>({
@@ -813,10 +957,7 @@ export async function loadPreferences() {
     saveError || conflictingVersions
       ? `experience:damaged:${Date.now()}-${Math.random().toString(36).slice(2)}`
       : undefined;
-  if (record(data.songs) || previews.size || aliases.size) {
-    const migrate = record(data.songs)
-      ? preparePreferenceWrite(state)
-      : undefined;
+  if (migrate || previews.size || aliases.size) {
     await new Promise<void>((resolve, reject) =>
       db.transaction(
         (tx) => {
@@ -829,8 +970,10 @@ export async function loadPreferences() {
               );
             else tx.executeSql("DELETE FROM settings WHERE key LIKE ?", [key]);
           }
-          writeSongChanges(tx, aliasChanges);
-          migrate?.(tx);
+          if (migrate) {
+            committedSongParts.clear();
+            writePreferenceRows(tx, state, songChanges);
+          } else writeSongChanges(tx, songChanges);
           for (const [id, preview] of previews)
             tx.executeSql(
               "UPDATE songs SET content = ? WHERE id = ? AND content = ''",
@@ -842,7 +985,7 @@ export async function loadPreferences() {
       )
     );
   }
-  savedSongs = songs;
+  markSongsSaved(songs);
   committedSongParts.clear();
   usePreferences.setState({ ...state, saveError });
 }

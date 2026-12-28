@@ -1,7 +1,7 @@
 import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { decodeSample } from "./build-audio.mjs";
 const read = (path) => readFileSync("../" + path, "utf8");
 const native = "src/screens/tuner/";
 const src = (name) => read(native + name + ".ts");
@@ -61,30 +61,12 @@ export async function buildTuner() {
     "roboto.ttf": "assets/fonts/Roboto/Roboto-Regular.ttf",
   }))
     cpSync("../" + source, "dist/tuner-assets/" + file);
-  // Reuse the lossless PCM decoder and onset trimming from the mobile player.
-  // Extract only these self-contained functions; don't load the native audio engine.
-  const codec = read("src/components/audio-asset-codec.ts").match(
-    /^function\* unpack\([\s\S]*?^}/m,
-  )[0];
   const trim = read("src/components/guitar-audio.ts").match(
     /^function trimGuitarLeadIn\([\s\S]*?^}/m,
   )[0];
-  const { unpack, trimGuitarLeadIn } = await moduleFrom(
-    "export " + codec + "\nexport " + trim,
-  );
+  const { trimGuitarLeadIn } = await moduleFrom("export " + trim);
   for (const [index, ref] of refs.entries()) {
-    const blocks = json("assets/guitar-samples/" + index + ".json").map(
-      (block) => {
-        if (!block.startsWith("z:"))
-          throw Error("Unexpected guitar bank format");
-        const iter = unpack(
-          inflateRawSync(Buffer.from(block.slice(2), "base64")),
-        );
-        let next = iter.next();
-        while (!next.done) next = iter.next();
-        return next.value;
-      },
-    );
+    const blocks = json("assets/guitar-samples/" + index + ".json").map(decodeSample);
     const data = Buffer.concat(blocks);
     if (data.length !== ref.frames * 2)
       throw Error("Incomplete string " + index);

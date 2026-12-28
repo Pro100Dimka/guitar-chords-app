@@ -1,17 +1,40 @@
-import { NativeEventEmitter, NativeModules } from "react-native";
-import { audioAssetBase64, unpackAudioBase64 } from "./audio-asset-codec";
-import { cooperativeWork } from "./cooperative-work";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
+import {
+  audioAssetBase64,
+  isPackedAudio,
+  unpackAudioBase64
+} from "./audio-asset-codec";
+import { backgroundTurn, cooperativeWork, inputTurn } from "./cooperative-work";
+import { expiredBrush } from "./guitar-sustain";
 import {
   prioritizeGuitarTouch,
   waitForGuitarTouch
 } from "./guitar-preparation";
 
-const decodedBrushes = new Map<string, string>();
+const decodedBrushes = new Map<string, { source: string; decoded: string }>();
+function reuseBrush(key: string, source: string) {
+  const cached = decodedBrushes.get(key);
+  if (cached?.source !== source) return;
+  // Keep recently played strokes ahead of older entries without growing
+  // the cache. Recording exports should not affect playback priority.
+  decodedBrushes.delete(key);
+  decodedBrushes.set(key, cached);
+  return cached.decoded;
+}
+
+function rememberBrush(key: string, source: string, decoded: string) {
+  decodedBrushes.delete(key);
+  decodedBrushes.set(key, { source, decoded });
+  if (decodedBrushes.size > 8)
+    decodedBrushes.delete(decodedBrushes.keys().next().value!);
+}
+
 const preparingStrokes = new Map<
   string,
   {
     consumers: Set<AbortSignal | undefined>;
     urgent: Set<AbortSignal | undefined>;
+    promote?: AbortController;
     active: () => boolean;
     promise: Promise<boolean>;
   }
@@ -20,12 +43,20 @@ const preparingStrokes = new Map<
 async function unpackStroke(
   wave: string,
   active: () => boolean,
-  urgent: () => boolean
+  urgent: () => boolean,
+  promotion?: AbortSignal
 ) {
-  // Give a touch already queued while opening Play first access to the sampler.
-  if (!urgent()) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  // Promotion cancels only the low-priority wait. The touch continues
+  // the same decoder, including when it was paused between chunks.
+  if (promotion) await backgroundTurn(promotion);
   const work = unpackAudioBase64(wave);
-  const checkpoint = cooperativeWork(undefined, 64);
+  const checkpoint = cooperativeWork(
+    () =>
+      urgent()
+        ? inputTurn()
+        : backgroundTurn(promotion?.aborted ? undefined : promotion),
+    64
+  );
   while (active()) {
     const userInput = !urgent() && waitForGuitarTouch();
     if (userInput) {
@@ -65,12 +96,57 @@ export interface PerformanceEvent {
   uri?: string;
 }
 const native = NativeModules.PerformanceAudio;
+const mixer = NativeModules.InstrumentMixer;
+let drumJob = 0;
+
+// Older Dev installations and other platforms retain the same JS renderers.
+async function mixDrums(
+  plan: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  if (signal.aborted) return;
+  const key = String(++drumJob);
+  const cancel = () => mixer.cancelDrums(key);
+  signal.addEventListener("abort", cancel);
+  try {
+    return (await mixer.mixDrums(key, plan)) ?? undefined;
+  } catch {
+    return undefined;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+function nativeRender(name: "mixTake" | "mixBrush") {
+  if (typeof mixer?.[name] !== "function") return undefined;
+  return async (plan: Record<string, unknown>): Promise<string | undefined> => {
+    try {
+      return (await mixer[name](plan)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
 const emitter = new NativeEventEmitter(native);
 // Only a sample write can evict another key. A worker may commit the write
 // at any point before its promise resolves, so don't certify hits meanwhile.
 let guitarCacheRevision = 0;
 let pendingGuitarWrites = 0;
-async function storeFingering(key: string, wave: string): Promise<boolean> {
+const uploads = new Map<string, { wave: string; task: Promise<boolean> }>();
+
+function storeFingering(key: string, wave: string): Promise<boolean> {
+  // Native workers already share decoding by key. Join before the bridge
+  // so a touch during preload doesn't copy the same WAV a second time.
+  const pending = uploads.get(key);
+  if (pending?.wave === wave) return pending.task;
+  const task = writeFingering(key, wave).finally(() => {
+    if (uploads.get(key)?.task === task) uploads.delete(key);
+  });
+  uploads.set(key, { wave, task });
+  return task;
+}
+
+async function writeFingering(key: string, wave: string): Promise<boolean> {
   guitarCacheRevision++;
   pendingGuitarWrites++;
   try {
@@ -80,10 +156,46 @@ async function storeFingering(key: string, wave: string): Promise<boolean> {
   }
 }
 export const performanceAudio = {
+  hasInstrumentFLAC: native.hasInstrumentFLAC === true,
+  mixDrums:
+    typeof mixer?.mixDrums === "function" &&
+    typeof mixer.cancelDrums === "function"
+      ? mixDrums
+      : undefined,
+  mixTake: nativeRender("mixTake"),
+  mixBrush: nativeRender("mixBrush"),
   get guitarCacheRevision() {
     return pendingGuitarWrites ? undefined : guitarCacheRevision;
   },
-  preparedBrush: (key: string) => decodedBrushes.get(key),
+  preparedBrush: (key: string) => decodedBrushes.get(key)?.decoded,
+  async sustainBrush(
+    key: string,
+    source: string,
+    ageMs: number,
+    ringing: () => boolean
+  ) {
+    if (!ringing()) return;
+    if (!isPackedAudio(source)) return source;
+    const cached = reuseBrush(key, source);
+    if (cached !== undefined) return cached;
+    if (expiredBrush(source, ageMs)) return;
+    // A new stroke may replace this voice without changing the chord.
+    const wave = await unpackStroke(source, ringing, () => true);
+    if (!wave || !ringing()) return;
+    rememberBrush(key, source, wave);
+    return wave;
+  },
+  releaseDecodedBrushes: (keepChord?: string) => {
+    if (!keepChord) return decodedBrushes.clear();
+    const prefix = `live-brush:${keepChord}:`;
+    for (const key of decodedBrushes.keys())
+      if (!key.startsWith(prefix)) decodedBrushes.delete(key);
+  },
+  // Resolve only at mix time so a recording never pins evicted samples.
+  unpackedBrush: (wave: string) => {
+    for (const brush of decodedBrushes.values())
+      if (brush.source === wave) return brush.decoded;
+  },
   sampleRate: native.sampleRate,
   hasMetronomeVoice: native.hasMetronomeVoice === true,
   listenScoreDelay: (
@@ -119,35 +231,51 @@ export const performanceAudio = {
     // A residency probe always reaches native immediately, even if the same
     // key has a background decode pending.
     if (!wave) return native.prepareFingering(key, wave);
-    if (!wave.startsWith("z:")) return storeFingering(key, wave);
+    if (!isPackedAudio(wave)) return storeFingering(key, wave);
+    const cached = reuseBrush(key, wave);
+    if (cached !== undefined) return storeFingering(key, cached);
     const release =
       immediate && signal ? prioritizeGuitarTouch(signal) : undefined;
     const pending = preparingStrokes.get(key);
     if (pending?.active()) {
       pending.consumers.add(signal);
-      if (immediate) pending.urgent.add(signal);
+      if (immediate) {
+        pending.urgent.add(signal);
+        pending.promote?.abort();
+      }
       return release ? pending.promise.finally(release) : pending.promise;
     }
     const consumers = new Set([signal]);
     const urgent = new Set(immediate ? [signal] : []);
     const active = () => [...consumers].some((consumer) => !consumer?.aborted);
-    const promise = unpackStroke(wave, active, () =>
-      [...urgent].some((consumer) => !consumer?.aborted)
-    )
-      .then((decoded) => {
-        if (!decoded || !active()) return false;
-        if (key.startsWith("live-brush:")) {
-          decodedBrushes.set(key, decoded);
-          if (decodedBrushes.size > 8)
-            decodedBrushes.delete(decodedBrushes.keys().next().value!);
-        }
-        return storeFingering(key, decoded);
-      })
-      .finally(() => {
-        if (preparingStrokes.get(key)?.consumers === consumers)
-          preparingStrokes.delete(key);
-      });
-    preparingStrokes.set(key, { consumers, urgent, active, promise });
+    const promote = immediate ? undefined : new AbortController();
+    const prepare = async () => {
+      // iOS accepts raw FLAC. Android's sampler uses the tagged recording.
+      if (
+        wave.startsWith("fw:") &&
+        (Platform.OS === "ios" || native.hasInstrumentFLAC === true)
+      ) {
+        const ready = await storeFingering(
+          key,
+          Platform.OS === "ios" ? wave.slice(3) : wave
+        ).catch(() => false);
+        if (ready || !active()) return ready;
+      }
+      const decoded = await unpackStroke(
+        wave,
+        active,
+        () => [...urgent].some((consumer) => !consumer?.aborted),
+        promote?.signal
+      );
+      if (!decoded || !active()) return false;
+      if (key.startsWith("live-brush:")) rememberBrush(key, wave, decoded);
+      return storeFingering(key, decoded);
+    };
+    const promise = prepare().finally(() => {
+      if (preparingStrokes.get(key)?.consumers === consumers)
+        preparingStrokes.delete(key);
+    });
+    preparingStrokes.set(key, { consumers, urgent, promote, active, promise });
     return release ? promise.finally(release) : promise;
   },
   playPreparedGuitar: (key: string) => native.playPreparedGuitar?.(key),
@@ -225,6 +353,11 @@ export const performanceAudio = {
     ),
   stopGuitarClick: (): void => native.stopGuitarClick(),
   drumGrooveLoopSupported: typeof native.startDrumGroove === "function",
+  startDrumGrooveAt:
+    typeof native.startDrumGrooveAt === "function"
+      ? (wave: string, volume: number, seconds: number) =>
+          native.startDrumGrooveAt(wave, volume, seconds)
+      : undefined,
   startDrumGroove: (wave: string, volume: number) =>
     native.startDrumGroove?.(wave, volume),
   updateDrumGroove: (volume: number, haptics: number) =>

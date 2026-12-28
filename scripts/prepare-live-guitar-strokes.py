@@ -1,4 +1,4 @@
-"""Make native PCM previews from the recorded downstrokes and upstrokes."""
+"""Make lossless FLAC previews from the recorded downstrokes and upstrokes."""
 
 import base64
 import io
@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+from audio_asset_codec import pack_flac
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,10 @@ def main():
     output.mkdir(exist_ok=True)
     for path in sorted(sources.glob("*.json")):
         source = json.loads(path.read_text(encoding="utf-8"))
-        strokes = {direction: make_wave(source[direction][0]) for direction in ("down", "up")}
+        strokes = {
+            direction: pack_flac(make_wave(source[direction][0]), RATE, 1, wav=True)
+            for direction in ("down", "up")
+        }
         (output / path.name).write_text(json.dumps(strokes, separators=(",", ":")), encoding="utf-8")
 
 

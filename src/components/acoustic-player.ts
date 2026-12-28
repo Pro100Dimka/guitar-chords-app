@@ -1,4 +1,4 @@
-import { chordShapes, chordShapeOptions } from "../screens/song/chords";
+import { chordShapes, chordShapeAt } from "../screens/song/chords";
 import { audioAssetBase64 } from "./audio-asset-codec";
 export const recordedChordFrets: Record<string, (number | null)[]> = {
   C: [null, 3, 2, 0, 1, 0],
@@ -32,11 +32,12 @@ export function selectedChordShape(chord: string, selected?: number) {
   const index =
     selected !== undefined && shapes[selected]
       ? selected
-      : shapes.findIndex((frets) =>
-          recorded?.every((fret, string) => frets[string] === fret)
-        );
-  const options = chordShapeOptions(chord, index >= 0 ? index : undefined);
-  return options.find((option) => option.index === index) ?? options[0];
+      : recorded
+        ? shapes.findIndex((frets) =>
+            recorded.every((fret, string) => frets[string] === fret)
+          )
+        : -1;
+  return chordShapeAt(chord, index);
 }
 const recordedAudio: Record<
   string,
@@ -68,7 +69,17 @@ const recordedAudio: Record<
   Bm: () => require("../../assets/guitar-recordings/Bm.json")
 };
 const stringMidi = [40, 45, 50, 55, 59, 64];
-const voicingKey = (notes: { frequency: number; string: number }[]) =>
+export const recordedVoicings = Object.entries(recordedChordFrets).map(
+  ([chord, frets]) => ({
+    chord,
+    key: frets
+      .flatMap((fret, string) =>
+        fret === null ? [] : [`${string}:${stringMidi[string] + fret}`]
+      )
+      .join(",")
+  })
+);
+export const voicingKey = (notes: { frequency: number; string: number }[]) =>
   notes
     .map(
       (note) =>
@@ -110,12 +121,7 @@ export function acousticBank(
     ),
     impulse: audioAssetBase64(bank.impulse),
     wetGain: bank.wetGain,
-    recordings: Object.entries(recordedChordFrets).flatMap(([chord, frets]) => {
-      const key = frets
-        .flatMap((fret, string) =>
-          fret === null ? [] : [`${string}:${stringMidi[string] + fret}`]
-        )
-        .join(",");
+    recordings: recordedVoicings.flatMap(({ chord, key }) => {
       if (!keys.has(key)) return [];
       const audio = recordedAudio[chord]();
       const unpack = (sample: (typeof audio.down)[number]) => ({
@@ -135,56 +141,122 @@ export function acousticBank(
 
 // Shared by rhythm practice and fingering previews in the Web Audio player.
 export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
-  const output=audio.createGain(), wet=audio.createGain(), room=audio.createConvolver(), roomInput=audio.createGain();
-  roomInput.channelCount=1;roomInput.channelCountMode='explicit';roomInput.connect(room);
-  output.gain.value=.7;wet.gain.value=0;room.normalize=false;
+  const output=audio.createGain();
+  output.gain.value=.7;
+  let wet,room,roomInput;
+  function setRoom(level){
+    if(level>0&&!room){
+      wet=audio.createGain();room=audio.createConvolver();roomInput=audio.createGain();
+      roomInput.channelCount=1;roomInput.channelCountMode='explicit';room.normalize=false;
+      roomInput.connect(room);room.connect(wet);wet.connect(output);
+    }
+    if(wet)wet.gain.value=level||0;
+  }
   const safety=audio.createDynamicsCompressor();
   safety.threshold.value=-2;safety.knee.value=2;safety.ratio.value=8;
   safety.attack.value=.003;safety.release.value=.18;
   output.connect(safety);safety.connect(audio.destination);
-  room.connect(wet);wet.connect(output);
   let buffers=prepared?.buffers||[],recordings=prepared?.recordings||[],voices=[],seed=78;
   const cursors=new Map();
-  if(prepared){room.buffer=prepared.impulse;wet.gain.value=prepared.wetGain;}
+  if(prepared?.wetGain>0){setRoom(prepared.wetGain);room.buffer=prepared.impulse;}
   const sounding=new Set();
   const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
   const decode=encoded=>{
+    if(typeof Uint8Array.fromBase64==='function')
+      return audio.decodeAudioData(Uint8Array.fromBase64(encoded).buffer);
     const raw=atob(encoded),bytes=new Uint8Array(raw.length);
     for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
     return audio.decodeAudioData(bytes.buffer);
   };
   const decoded=new Map();let impulseReady,loadToken=0;
-  function loadBank(bank){
-    const token=++loadToken;wet.gain.value=bank.wetGain;
+  const bassCurves=new Map(),stringCurves=new Map();
+  function cached(key,create){
+    if(decoded.has(key))return decoded.get(key);
+    const pending=create().catch(error=>{
+      if(decoded.get(key)===pending)decoded.delete(key);
+      throw error;
+    });
+    decoded.set(key,pending);
+    return pending;
+  }
+  function cancelLoad(){loadToken++;}
+  async function loadBank(bank){
+    bassCurves.clear();stringCurves.clear();
+    const token=++loadToken;setRoom(bank.wetGain);
     if(bank.wetGain>0)impulseReady??=decode(bank.impulse).then(buffer=>{room.buffer=buffer;}).catch(error=>{impulseReady=undefined;throw error;});
-    return Promise.all([
-      impulseReady,
-      Promise.all(bank.samples.map(sample=>{
-        const key=sample.string+':'+sample.midi;
-        if(!decoded.has(key))decoded.set(key,Promise.all([decode(sample.soft),decode(sample.medium)])
-          .then(([soft,medium])=>({...sample,soft,medium}))
-          .catch(error=>{decoded.delete(key);throw error;}));
-        return decoded.get(key);
-      })),
-      Promise.all((bank.recordings||[]).map(async recording=>{
-        const result={key:recording.key};
-        await Promise.all(['down','up'].map(async direction=>{
-          result[direction]=await Promise.all(recording[direction].map((sample,index)=>{
-            const key=recording.key+':'+direction+':'+index;
-            if(!decoded.has(key))decoded.set(key,decode(sample.audio).catch(error=>{decoded.delete(key);throw error;}));
-            return decoded.get(key).then(buffer=>({buffer,level:sample.level}));
-          }));
-        }));return result;
-      }))
-    ]).then(([,value,chords])=>{if(token===loadToken){buffers=value;recordings=chords;while(decoded.size>48)decoded.delete(decoded.keys().next().value);}});
+    const jobs=[],strings=[],chords=[],needed=new Set();
+    bank.samples.forEach((sample,i)=>{
+      const key=sample.string+':'+sample.midi;
+      const softKey=key+':soft',mediumKey=key+':medium';
+      if(sample.soft!==undefined)needed.add(softKey);
+      if(sample.medium!==undefined)needed.add(mediumKey);
+      jobs.push(async()=>{
+        const [soft,medium]=await Promise.all([
+          sample.soft===undefined?undefined:cached(softKey,()=>decode(sample.soft)),
+          sample.medium===undefined?undefined:cached(mediumKey,()=>decode(sample.medium))
+        ]);
+        strings[i]={...sample,soft,medium};
+      });
+    });
+    for(const recording of bank.recordings||[]){
+      const result={key:recording.key,down:[],up:[]};
+      chords.push(result);
+      for(const direction of ['down','up']){
+        recording[direction].forEach((sample,index)=>{
+          const key=recording.key+':'+direction+':'+index;
+          needed.add(key);
+          jobs.push(async()=>{
+            const buffer=await cached(key,()=>decode(sample.audio));
+            result[direction][index]={buffer,level:sample.level};
+          });
+        });
+      }
+    }
+    // Keep the same buffers the player needs, including shared in-flight
+    // decodes. Voices finishing their fade retain their own source buffers.
+    buffers=[];recordings=[];
+    for(const key of decoded.keys())if(!needed.has(key))decoded.delete(key);
+    // Bound base64 conversion and native requests. Fill the original slots
+    // so that decode completion order never changes stroke rotation.
+    let next=0;
+    async function worker(){
+      while(token===loadToken&&next<jobs.length)await jobs[next++]();
+    }
+    try{
+      await Promise.all([impulseReady,...Array.from({length:Math.min(4,jobs.length)},worker)]);
+      if(token===loadToken){buffers=strings;recordings=chords;}
+    }catch(error){
+      if(token===loadToken)cancelLoad();
+      throw error;
+    }
   }
-  function levelAt(voice,age){
+  function liftAt(bass,age){
+    const lift=6*(1-Math.exp(-age/.32))*Math.exp(-Math.max(age-2,0)/1.5)*(bass ? .45 : 1);
+    return Math.pow(10,lift/20);
+  }
+  function levelAt(voice,age,lift){
     if(voice.recorded)return voice.level;
-    const lift=6*(1-Math.exp(-age/.32))*Math.exp(-Math.max(age-2,0)/1.5)*(voice.bass ? .45 : 1);
-    const mute=voice.muted?Math.exp(-Math.max(0,age-.006)*90):1;
-    return voice.level*Math.pow(10,lift/20)*mute;
+    return voice.level*(lift??liftAt(voice.bass,age))*(voice.muted?Math.exp(-Math.max(0,age-.006)*90):1);
   }
-  function damp(voice,when,fade=.22){
+  function scheduleLevel(voice,duration){
+    // Equal durations share the same gain multipliers. Keep attack strength,
+    // mute and release timing separate for every voice.
+    const curves=voice.bass?bassCurves:stringCurves;
+    const curve=curves.get(duration);
+    // A one-shot offline preview has no subsequent strokes to reuse it.
+    const next=curve||prepared?null:new Float64Array(128);
+    const gain=voice.gain.gain;
+    gain.setValueAtTime(voice.level,voice.when);
+    for(let i=0;i<128;i++){
+      const age=duration*(i+1)/128;
+      const lift=curve?curve[i]:liftAt(voice.bass,age);
+      if(next)next[i]=lift;
+      gain.linearRampToValueAtTime(levelAt(voice,age,lift),voice.when+age);
+    }
+    if(next)curves.set(duration,next);
+  }
+  const releaseSeconds=.22;
+  function damp(voice,when,fade=releaseSeconds){
     if(!voice||voice.stoppedAt<=when+fade)return;
     if(when<=voice.when){voice.stoppedAt=when;voice.source.stop(when);return;}
     const gain=voice.gain.gain;
@@ -198,7 +270,10 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
     voice.fadeStart=when;voice.fadeLevel=level;voice.fadeDuration=fade;
     voice.source.stop(when+fade);voice.stoppedAt=when+fade;
   }
-  function stop(){sounding.forEach(voice=>damp(voice,audio.currentTime));voices=[];seed=78;cursors.clear();}
+  function stop(){
+    sounding.forEach(voice=>damp(voice,audio.currentTime));voices=[];seed=78;cursors.clear();
+    return releaseSeconds+(wet?.gain.value>0?room.buffer?.duration||0:0)+safety.release.value;
+  }
   function stroke(notes,hit,when,position,changed,pattern){
     if(!notes.length)return;
     if(changed){
@@ -253,9 +328,8 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
       source.buffer=buffer;source.playbackRate.value=rate;
       const voice={source,gain,when:at,level:.5/Math.sqrt(notes.length)*strength*motion*(.96+random()*.08)*[.82,.82,.94,1,1.08,1.08][note.string],bass:note.string===notes[0].string,muted,stoppedAt:Infinity};
       const noteDuration=muted?.11:buffer.duration/rate;
-      gain.gain.setValueAtTime(levelAt(voice,0),at);
-      for(let j=1;j<=128;j++)gain.gain.linearRampToValueAtTime(levelAt(voice,noteDuration*j/128),at+noteDuration*j/128);
-      source.connect(gain);gain.connect(output);gain.connect(roomInput);
+      scheduleLevel(voice,noteDuration);
+      source.connect(gain);gain.connect(output);if(wet?.gain.value>0)gain.connect(roomInput);
       voices[note.string]=voice;sounding.add(voice);
       source.onended=()=>{sounding.delete(voice);source.disconnect();gain.disconnect();if(voices[note.string]===voice)voices[note.string]=null;};
       source.start(at);if(muted){source.stop(at+noteDuration);voice.stoppedAt=at+noteDuration;}
@@ -264,20 +338,22 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
     return end;
   }
   async function renderPreview(notes){
-    if(!notes.length||!buffers.length)throw Error('Missing fingering audio');
-    let duration=0;
-    notes.forEach(note=>{
+    const key=notes.map(note=>note.string+':'+Math.round(69+12*Math.log2(note.frequency/440))).join(',');
+    const recorded=recordings.find(item=>item.key===key);
+    if(!notes.length||(!recorded&&!buffers.length))throw Error('Missing fingering audio');
+    let duration=recorded?recorded.down[0].buffer.duration:0;
+    if(!recorded)notes.forEach(note=>{
       const midi=69+12*Math.log2(note.frequency/440);
       const distance=sample=>Math.abs(sample.midi-midi)+(sample.string===note.string?0:1000);
       const sample=buffers.reduce((best,item)=>distance(item)<distance(best)?item:best);
       duration=Math.max(duration,sample.medium.duration/Math.pow(2,(midi-(sample.mediumMidi??sample.midi))/12));
     });
-    const key=notes.map(note=>note.string+':'+Math.round(69+12*Math.log2(note.frequency/440))).join(',');
-    const recorded=recordings.find(item=>item.key===key);
-    if(recorded)duration=Math.max(duration,recorded.down[0].buffer.duration);
     const rate=audio.sampleRate;
-    const offline=new OfflineAudioContext(2,Math.ceil((duration+.1+1.7)*rate),rate);
-    const engine=createAcousticPlayer(offline,{buffers:buffers.slice(),recordings,impulse:room.buffer,wetGain:wet.gain.value});
+    // The downstroke takes at most 69 ms plus compressor latency. Only
+    // a wet mix needs extra frames for the convolution tail.
+    const wetGain=wet?.gain.value||0;
+    const offline=new OfflineAudioContext(2,Math.ceil((duration+.1+(wetGain>0?1.7:0))*rate),rate);
+    const engine=createAcousticPlayer(offline,{buffers:buffers.slice(),recordings,impulse:room?.buffer,wetGain});
     engine.stroke(notes,'D',0,0,false,'D-------');
     const rendered=await offline.startRendering(),skip=Math.round(.006*rate),length=rendered.length-skip;
     const bytes=new Uint8Array(44+length*4),view=new DataView(bytes.buffer);
@@ -291,9 +367,12 @@ export const acousticEngine = `function createAcousticPlayer(audio, prepared) {
       view.setInt16(44+i*4,Math.round(Math.max(-1,Math.min(1,left[i+skip]))*32767),true);
       view.setInt16(46+i*4,Math.round(Math.max(-1,Math.min(1,right[i+skip]))*32767),true);
     }
-    const chunks=[];
-    for(let i=0;i<bytes.length;i+=16384)chunks.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
-    return btoa(chunks.join(''));
+    if(typeof bytes.toBase64==='function')return bytes.toBase64();
+    // Complete base64 triplets keep padding out of intermediate chunks.
+    const chunks=[],size=16383;
+    for(let i=0;i<bytes.length;i+=size)
+      chunks.push(btoa(String.fromCharCode.apply(null,bytes.subarray(i,i+size))));
+    return chunks.join('');
   }
-  return {loadBank,stroke,stop,renderPreview};
+  return {loadBank,cancelLoad,stroke,stop,renderPreview};
 }`;

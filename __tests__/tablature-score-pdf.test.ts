@@ -5,9 +5,10 @@ import {
 import { emptyTablature } from "../src/components/tablature";
 import { tablatureMusicXml } from "../src/components/tablature-score";
 import { saveTablatureScore } from "../src/components/tablature-score-file";
+import * as work from "../src/components/cooperative-work";
 import { saveDocuments } from "@react-native-documents/picker";
 import { FileSystem } from "react-native-file-access";
-import { Environment, rendering, WebPlatform } from "@coderline/alphatab";
+import { Environment, importer, rendering, WebPlatform } from "@coderline/alphatab";
 import { Skia } from "@shopify/react-native-skia";
 
 jest.mock("@shopify/react-native-skia", () => ({
@@ -116,6 +117,26 @@ test("PDF export engraves both guitar parts and saves a named PDF", async () => 
   );
 });
 
+test("cancelling MusicXML preparation skips the write and picker and cleans up", async () => {
+  jest.mocked(FileSystem.writeFile).mockClear();
+  jest.mocked(FileSystem.unlink).mockClear();
+  jest.mocked(saveDocuments).mockClear();
+  const controller = new AbortController();
+  const turn = jest.spyOn(work, "backgroundTurn").mockImplementation(async () => {
+    controller.abort();
+  });
+  try {
+    const tab = { ...emptyTablature(), barCount: 1024 };
+    await saveTablatureScore(tab, "Cancel", "musicxml", controller.signal);
+    expect(turn).toHaveBeenCalled();
+    expect(FileSystem.writeFile).not.toHaveBeenCalled();
+    expect(saveDocuments).not.toHaveBeenCalled();
+    expect(FileSystem.unlink).toHaveBeenCalledTimes(2);
+  } finally {
+    turn.mockRestore();
+  }
+});
+
 test("simultaneous score exports use independent temporary files", async () => {
   jest.mocked(FileSystem.writeFile).mockClear();
   jest.mocked(FileSystem.unlink).mockClear();
@@ -209,6 +230,30 @@ test("aborting a PDF export removes the partial file before opening the picker",
   expect(saveDocuments).not.toHaveBeenCalled();
   expect(FileSystem.unlink).toHaveBeenCalledWith(path);
   expect(FileSystem.unlink).toHaveBeenCalledWith(path.replace(/\/[^/]+$/, ""));
+});
+
+test("cancelling after PDF score loading skips layout and file creation", async () => {
+  const controller = new AbortController();
+  const load = importer.ScoreLoader.loadScoreFromBytes;
+  const loader = jest.spyOn(importer.ScoreLoader, "loadScoreFromBytes")
+    .mockImplementationOnce((data, settings) => {
+      const score = load.call(importer.ScoreLoader, data, settings);
+      controller.abort();
+      return score;
+    });
+  const layout = jest.spyOn(rendering.ScoreRenderer.prototype, "renderScore");
+  jest.mocked(FileSystem.writeFile).mockClear();
+  jest.mocked(saveDocuments).mockClear();
+  try {
+    await saveTablatureScore(emptyTablature(), "Cancel", "pdf", controller.signal);
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(layout).not.toHaveBeenCalled();
+    expect(FileSystem.writeFile).not.toHaveBeenCalled();
+    expect(saveDocuments).not.toHaveBeenCalled();
+  } finally {
+    loader.mockRestore();
+    layout.mockRestore();
+  }
 });
 
 test("cancelling a multi-page PDF leaves a concurrent export complete", async () => {

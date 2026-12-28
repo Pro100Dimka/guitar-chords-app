@@ -2,6 +2,7 @@ import { pick } from "@react-native-documents/picker";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  ActivityIndicator,
   AppState,
   FlatList,
   Image,
@@ -42,6 +43,7 @@ jest.mock("../src/screens/tuner/MicrophoneStream", () => ({
 }));
 jest.mock("react-native-vector-icons/Ionicons", () => "Icon");
 jest.mock("@react-navigation/native", () => ({
+  useIsFocused: () => mockFocused,
   useNavigation: () => ({
     navigate: mockNavigate,
     isFocused: () => mockFocused
@@ -549,6 +551,94 @@ test.each(["Favorites", "RecentSongs"])(
   }
 );
 
+test.each(["Favorites", "RecentSongs"])(
+  "%s keeps the same query for unchanged IDs and reads each timestamp once",
+  async (collection) => {
+    const previous = usePreferences.getState().songs;
+    const read = jest.fn();
+    const entry = (value: number) => ({
+      ...defaultSongPreferences,
+      favorite: true,
+      get opened() {
+        read();
+        return value;
+      }
+    });
+    const saved = { 1: entry(1), 2: entry(3), 3: entry(3), "01": entry(2) };
+    usePreferences.setState({ songs: saved });
+    const fetch = jest.mocked(getAllItems).mockResolvedValue([]);
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onFilter());
+      read.mockClear();
+      await act(async () =>
+        screen.root.findAllByType(Action)
+          .find((node) => node.props.label === collection)!.props.onPress()
+      );
+      expect(fetch.mock.calls.at(-1)![0].ids).toEqual(
+        collection === "Favorites" ? [1, 2, 3] : [2, 3, 1]
+      );
+      expect(read).toHaveBeenCalledTimes(collection === "Favorites" ? 0 : 4);
+      fetch.mockClear();
+      await act(async () => {
+        usePreferences.setState({ songs: { ...saved, 1: entry(1) } });
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => usePreferences.setState({ songs: previous }));
+    }
+  }
+);
+
+test("favorites reuse bounded reads and discard buffered songs on a new search", async () => {
+  const previous = usePreferences.getState().songs;
+  const catalog = Array.from({ length: 85 }, (_, index) => ({
+    id: index + 1,
+    title: `Song ${String(index + 1).padStart(2, "0")}`
+  }));
+  const favorite = { ...defaultSongPreferences, favorite: true };
+  usePreferences.setState({
+    songs: Object.fromEntries(catalog.map(({ id }) => [id, favorite]))
+  });
+  const fetch = jest.mocked(getAllItems).mockImplementation(
+    async ({ ids, limit, parameters }) => {
+      if (!ids) return [];
+      const cursor = parameters?.at(-1);
+      const offset = typeof cursor === "number" ? cursor : 0;
+      const rows = parameters?.[0] === "match" ? catalog.slice(10, 35) : catalog;
+      return rows.filter(({ id }) => id > offset).slice(0, limit);
+    }
+  );
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Library />);
+    });
+    await act(async () => screen.root.findByType(SearchBar).props.onFilter());
+    fetch.mockClear();
+    await act(async () =>
+      screen.root.findAllByType(Action)
+        .find((node) => node.props.label === "Favorites")!.props.onPress()
+    );
+    const list = () => screen.root.findByType(FlatList).props;
+    for (let count = 20; count <= 60; count += 10) {
+      await act(async () => list().onEndReached());
+      expect(list().data).toEqual(catalog.slice(0, count));
+    }
+    expect(fetch.mock.calls.map(([query]) => query.limit)).toEqual([10, 40, 40]);
+    fetch.mockClear();
+    await act(async () => screen.root.findByType(SearchBar).props.setFilters("match"));
+    expect(list().data).toEqual(catalog.slice(10, 20));
+    for (let page = 0; page < 3; page++)
+      await act(async () => list().onEndReached());
+    expect(list().data).toEqual(catalog.slice(10, 35));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => usePreferences.setState({ songs: previous }));
+  }
+});
+
 test("a queued scroll cannot retry a failed page or change its cursor", async () => {
   const last = { id: 10, title: "Last" };
   const fetch = jest
@@ -672,6 +762,30 @@ test("live search joins bands and binds apostrophes as data", async () => {
   );
 });
 
+test.each(["initial", "next"])(
+  "leaving the library stops the %s page spinner even if the read is pending",
+  async (page) => {
+    let finish!: (rows: typeof songs) => void;
+    const fetch = jest.mocked(getAllItems);
+    if (page === "next") fetch.mockResolvedValueOnce(songs);
+    fetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue(songs);
+    await act(async () => { screen = Renderer.create(<Library />); });
+    if (page === "next")
+      await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+    const spinners = () => screen.root.findAllByType(ActivityIndicator);
+    expect(spinners()).toHaveLength(1);
+    mockFocused = false;
+    await act(async () => screen.update(<Library />));
+    expect(spinners()).toHaveLength(0);
+    await act(async () => finish([]));
+    mockFocused = true;
+    await act(async () => screen.update(<Library />));
+    expect(screen.root.findByType(FlatList).props.data).toEqual(songs);
+    expect(spinners()).toHaveLength(0);
+  }
+);
+
 test("repeated end events share one pending page request", async () => {
   let finish!: (rows: typeof songs) => void;
   jest
@@ -693,6 +807,94 @@ test("repeated end events share one pending page request", async () => {
   expect(getAllItems).toHaveBeenCalledTimes(2);
   await act(async () => finish([{ id: 10, title: "Last" }]));
   expect(screen.root.findByType(FlatList).props.data).toHaveLength(11);
+});
+
+test.each(["Favorites", "RecentSongs"])(
+  "%s does not scan the hidden library and refreshes on return",
+  async (collection) => {
+    const previous = usePreferences.getState().songs;
+    const fetch = jest.mocked(getAllItems).mockResolvedValue([]);
+    const read = jest.fn();
+    const watched = {
+      ...defaultSongPreferences,
+      get favorite() {
+        read();
+        return true;
+      },
+      get opened() {
+        read();
+        return 1;
+      }
+    };
+    usePreferences.setState({ songs: { 1: watched } });
+    try {
+      await act(async () => {
+        screen = Renderer.create(<Library />);
+      });
+      await act(async () => screen.root.findByType(SearchBar).props.onFilter());
+      await act(async () =>
+        screen.root.findAllByType(Action)
+          .find((node) => node.props.label === collection)!.props.onPress()
+      );
+      mockFocused = false;
+      await act(async () => screen.update(<Library />));
+      read.mockClear();
+      fetch.mockClear();
+      await act(async () => {
+        usePreferences.setState({
+          songs: {
+            1: watched,
+            2: { ...defaultSongPreferences, favorite: true, opened: 2 }
+          }
+        });
+      });
+      expect(read).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      mockFocused = true;
+      await act(async () => screen.update(<Library />));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][0].ids).toEqual(
+        collection === "Favorites" ? [1, 2] : [2, 1]
+      );
+    } finally {
+      mockFocused = true;
+      usePreferences.setState({ songs: previous });
+    }
+  }
+);
+
+test("an unchanged refresh keeps the list and scroll callbacks stable", async () => {
+  jest.mocked(getAllItems).mockImplementation(async () => songs.map(song => ({ ...song })));
+  await act(async () => { screen = Renderer.create(<Library />); });
+  const before = screen.root.findByType(FlatList).props;
+  mockFocused = false;
+  await act(async () => screen.update(<Library />));
+  mockFocused = true;
+  await act(async () => screen.update(<Library />));
+  const after = screen.root.findByType(FlatList).props;
+  expect(after.data).toBe(before.data);
+  expect(after.onEndReached).toBe(before.onEndReached);
+  expect(after.keyExtractor).toBe(before.keyExtractor);
+});
+
+test("submitting a pending search leaves no duplicate filter callback", async () => {
+  jest.useFakeTimers();
+  const setFilters = jest.fn();
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <SearchBar setFilters={setFilters} onAdd={jest.fn()} onFilter={jest.fn()} filtered={false} />
+      );
+    });
+    const input = screen.root.findByType(TextInput);
+    await act(async () => input.props.onChangeText("old"));
+    await act(async () => input.props.onSubmitEditing({ nativeEvent: { text: "new" } }));
+    await act(async () => jest.advanceTimersByTimeAsync(300));
+    expect(setFilters.mock.calls).toEqual([["new"]]);
+  } finally {
+    await act(async () => screen.unmount());
+    jest.useRealTimers();
+  }
 });
 
 test("refocusing the library refreshes the already loaded window without trimming it", async () => {
@@ -731,6 +933,25 @@ test("refocusing the library refreshes the already loaded window without trimmin
   expect(after[0]).not.toBe(before[0]);
   expect(after[1]).not.toBe(before[1]);
   expect(after[2]).toBe(before[2]);
+});
+
+test("changing the search after two pages resets both the cursor and the page size", async () => {
+  const second = songs.map(({ id }) => ({ id: id + 10, title: `Song ${id + 10}` }));
+  const matches = [{ id: 42, title: "Match" }];
+  const fetch = jest.mocked(getAllItems)
+    .mockResolvedValueOnce(songs)
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce(matches);
+  await act(async () => {
+    screen = Renderer.create(<Library />);
+  });
+  await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+  expect(screen.root.findByType(FlatList).props.data).toHaveLength(20);
+  await act(async () => screen.root.findByType(SearchBar).props.setFilters("Match"));
+  expect(fetch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ limit: 10, parameters: ["match"] })
+  );
+  expect(screen.root.findByType(FlatList).props.data).toEqual(matches);
 });
 
 test("refreshes a large loaded library in bounded, ordered batches", async () => {

@@ -168,8 +168,18 @@ def _resample_blocks(x, source, target, out, first, radius, bank):
                 np.einsum('ijk,k->ij', windows[pos::step][:len(dest)], bank[k], out=dest)
 
 
+def _pcm16(audio):
+    # Only the native input must be contiguous for the entire track.
+    x = np.empty(len(audio), '<i2')
+    for start in range(0, len(audio), 65536):
+        block = audio[start:start+65536]*32768
+        np.rint(block, out=block)
+        np.clip(block, -32768, 32767, out=x[start:start+65536], casting='unsafe')
+    return x
+
+
 def observe(lib, audio, pitch):
-    x = np.clip(np.rint(audio*32768), -32768, 32767).astype('<i2')
+    x = _pcm16(audio)
     width = (2, 177, 128)[int(pitch)]
     data = np.empty((len(x)//150+256)*width, 'f')
     fn = lib.stem_features
@@ -515,6 +525,8 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
                 refine(lib, mix, panorama(mix), folder, rendered, on_cleaned=cleaned, diagnostics=False)
         finally:
             mobile_workers.reset(token)
+        # The rhythm worker reads original, never the resampled separator mix.
+        del mix
         mark('split')
         model.completed(windows+3., total)
         paths = sorted(folder.glob("Гитар*.wav"))
@@ -557,7 +569,7 @@ def recognize(folder, rate, model, streaming=False, *, early_renderer=None):
         from performance_passes import guitar_accents
         for track, channel in zip(score.get("tracks", []), guitars):
             guitar_accents(track["notes"], channel)
-        del stereo, guitars, frames, rhythm, beats, backing, beat_job, mix, original
+        del stereo, guitars, frames, rhythm, beats, backing, beat_job, original
         if bass is not None and score.get("clock"):
             score["bass"] = bass_score.arrange(bass_score.detect(bass), score["clock"])
         del bass

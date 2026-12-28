@@ -25,16 +25,13 @@ import { useTranslation } from "react-i18next";
 import { ValueWheel } from "../../components/value-wheel";
 import Text from "../../components/styled-text";
 import { usePreferences } from "../../components/preferences";
-import {
-  tablatureLength,
-  tabNoteDuration,
-  type Tablature
-} from "../../components/tablature";
+import { tablatureLength, type Tablature } from "../../components/tablature";
 import type { TabPracticeSettings } from "../../components/tablature-practice";
 import palette from "../../theme/palette";
 import {
   TablatureBar,
-  tablatureSystemLayout,
+  tablatureSystemHeight,
+  widestMeasure,
   useEditorEvent
 } from "./tablature-panel";
 import { useTablaturePosition } from "./use-tablature";
@@ -43,7 +40,7 @@ import type { useTablature } from "./use-tablature";
 type Transport = Omit<ReturnType<typeof useTablature>, "commitEditorTab">;
 const sizes = [0.85, 1, 1.2, 1.4];
 
-function practiceRows(tab: Tablature, bars: number, columns: number) {
+export function practiceRows(tab: Tablature, bars: number, columns: number) {
   const rows: number[][] = [];
   const rowAt: number[] = [];
   for (let bar = 0; bar < bars; bar++) {
@@ -63,33 +60,6 @@ function practiceRows(tab: Tablature, bars: number, columns: number) {
     rows[rows.length - 1].push(bar);
   }
   return { rows, rowAt };
-}
-
-/** Keep absolute ticks and include sustains in every system they cross. */
-export function splitPracticeScore(
-  tab: Tablature,
-  bars: number,
-  columns: number,
-  { rows, rowAt } = practiceRows(tab, bars, columns)
-) {
-  const systems = rows.map(() => ({
-    ...tab,
-    notes: [] as Tablature["notes"],
-    rests: [] as NonNullable<Tablature["rests"]>
-  }));
-  const lastRow = (end: number) =>
-    rowAt[Math.min(bars, measureCount(tab, end)) - 1];
-  for (const note of tab.notes) {
-    const first = rowAt[barAt(tab, note.tick)];
-    const last = lastRow(note.tick + tabNoteDuration(note));
-    for (let i = first; i <= last; i++) systems[i].notes.push(note);
-  }
-  for (const rest of tab.rests ?? []) {
-    const first = rowAt[barAt(tab, rest.tick)];
-    const last = lastRow(rest.tick + rest.duration);
-    for (let i = first; i <= last; i++) systems[i].rests.push(rest);
-  }
-  return systems;
 }
 
 /** A performance surface: the score can only be read or used to seek. */
@@ -122,52 +92,31 @@ export function TablaturePractice({
   );
   const scale = sizes[size] * (landscape ? 0.8 : 1) * fontScale;
 
-  const playbackBar = useTablaturePosition(transport, (tick) =>
-    barAt(tab, tick)
-  );
   const length = useMemo(() => tablatureLength(tab), [tab]);
   const bars = measureCount(tab, length);
-  const measures = useMemo(() => splitPracticeScore(tab, bars, 1), [tab, bars]);
   const barWidth = useMemo(
-    () =>
-      Math.max(
-        ...measures.map(
-          (measure, bar) =>
-            tablatureSystemLayout(measure, bar, 1, scale).minimumWidth
-        )
-      ),
-    [measures, scale]
+    () => widestMeasure(tab, bars, scale),
+    [tab, bars, scale]
   );
   const columns = Math.max(
     1,
     Math.min(4, Math.floor((width - (landscape ? 124 : 0) - 20) / barWidth))
   );
-  const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
-  const measure = tab.grid?.[countIn?.target === "record" ? 0 : currentBar];
-  const beatsPerBar = measure?.numerator ?? tab.beatsPerBar;
-  const beatUnit = measure?.denominator ?? tab.beatUnit ?? 4;
   const layout = useMemo(
     () => practiceRows(tab, bars, columns),
     [tab, bars, columns]
   );
   const { rows, rowAt } = layout;
-  const currentRow = rowAt[currentBar];
-  const systems = useMemo(
-    () =>
-      columns === 1 ? measures : splitPracticeScore(tab, bars, columns, layout),
-    [bars, columns, layout, measures, tab]
-  );
   const layouts = useMemo(() => {
     let offset = 0;
     return rows.map((row, index) => {
-      const length =
-        tablatureSystemLayout(systems[index], row[0], row.length, scale)
-          .height + 12;
+      const height = tablatureSystemHeight(tab, row[0], row.length, scale);
+      const length = height + 12;
       const layout = { length, offset, index };
       offset += length;
       return layout;
     });
-  }, [rows, systems, scale]);
+  }, [rows, tab, scale]);
   const counting = status === "countingIn";
   const preparing = status === "preparing";
   const running = status === "playing" || preparing || counting;
@@ -188,14 +137,17 @@ export function TablaturePractice({
           : "TabPlay"
   );
 
-  useEffect(() => {
-    if (!active || !following || !laidOut) return;
-    list.current?.scrollToIndex({
-      index: currentRow,
-      animated: true,
-      viewPosition: 0
-    });
-  }, [active, currentRow, following, laidOut, layouts]);
+  const followRow = useCallback(
+    (row: number) => {
+      if (!active || !laidOut) return;
+      list.current?.scrollToIndex({
+        index: layouts[row].index,
+        animated: true,
+        viewPosition: 0
+      });
+    },
+    [active, laidOut, layouts]
+  );
 
   const updatePractice = (patch: Partial<TabPracticeSettings>) => {
     if (!settingsLocked) transport.setPractice({ ...practice, ...patch });
@@ -220,6 +172,62 @@ export function TablaturePractice({
     }
     setFollowing(true);
   });
+
+  // Each staff subscribes to playback directly. Bar changes only move the
+  // list and update the counter, leaving the visible cells mounted.
+  const { positionSource } = transport;
+  const fallbackTick = positionSource ? 0 : transport.tick;
+  const reader = useMemo(
+    () => (
+      <FlatList
+        ref={list}
+        testID="practice-bars"
+        data={rows}
+        keyExtractor={(row) => String(row[0])}
+        style={styles.barList}
+        contentContainerStyle={styles.barListContent}
+        initialNumToRender={3}
+        windowSize={5}
+        maxToRenderPerBatch={4}
+        getItemLayout={(_, index) => layouts[index]}
+        onLayout={() => setLaidOut(true)}
+        onScrollBeginDrag={stopFollowing}
+        renderItem={({ item, index }) => (
+          <View style={[styles.barRow, { height: layouts[index].length }]}>
+            <TablatureBar
+              tab={tab}
+              bar={item[0]}
+              barCount={item.length}
+              tick={fallbackTick}
+              positionSource={positionSource}
+              smoothPlayback
+              readOnly
+              notation
+              readingScale={scale}
+              disabled={locked}
+              selectedRange={range}
+              followPlayback={following}
+              onManualScroll={stopFollowing}
+              onSeek={seek}
+            />
+          </View>
+        )}
+      />
+    ),
+    [
+      rows,
+      layouts,
+      stopFollowing,
+      tab,
+      fallbackTick,
+      positionSource,
+      scale,
+      locked,
+      range,
+      following,
+      seek
+    ]
+  );
 
   return (
     <Modal
@@ -278,74 +286,13 @@ export function TablaturePractice({
           </View>
           <View style={[styles.workspace, landscape && styles.landscape]}>
             <View style={styles.reading}>
-              <View style={styles.summary}>
-                <Text
-                  style={styles.tempo}
-                  accessibilityLabel={t("TabPracticeTempo", {
-                    bpm: Math.round(transport.practiceBpm)
-                  })}
-                >
-                  ♩ {Math.round(transport.practiceBpm)} BPM
-                </Text>
-                <Text style={styles.caption}>
-                  {beatsPerBar}/{beatUnit}
-                </Text>
-                <Text style={styles.caption}>
-                  {t("TabBarOf", { current: currentBar + 1, total: bars })}
-                </Text>
-                <Text style={styles.caption}>
-                  {t("TabPracticeRepeats", { count: transport.completedLoops })}
-                </Text>
-                {!following && (
-                  <Text style={styles.manual}>{t("TabPracticeBrowsing")}</Text>
-                )}
-              </View>
-              {counting && countIn && (
-                <View
-                  style={styles.countIn}
-                  accessibilityLiveRegion="polite"
-                  accessibilityLabel={t("TabCountInStatus", {
-                    ...countIn,
-                    beats: beatsPerBar
-                  })}
-                >
-                  <Text style={styles.caption}>
-                    {t("TabCountInProgress", {
-                      bar: countIn.bar,
-                      bars: countIn.bars
-                    })}
-                  </Text>
-                  <View style={styles.beats}>
-                    {Array.from({ length: beatsPerBar }, (_, index) => (
-                      <View
-                        key={index}
-                        testID={`practice-count-beat-${index + 1}`}
-                        style={[
-                          styles.countBeat,
-                          {
-                            minWidth: Math.max(30, 24 * fontScale),
-                            height: 34 * Math.max(1, fontScale)
-                          },
-                          beatsPerBar === 6 &&
-                            beatUnit === 8 &&
-                            index === 3 &&
-                            styles.compoundBeat,
-                          countIn.beat === index + 1 && styles.countBeatActive
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.countNumber,
-                            countIn.beat === index + 1 && styles.selectedText
-                          ]}
-                        >
-                          {index + 1}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              )}
+              <PracticeProgress
+                transport={transport}
+                fontScale={fontScale}
+                following={following}
+                rowAt={rowAt}
+                onFollow={followRow}
+              />
               {preparing && (
                 <Text accessibilityLiveRegion="polite" style={styles.notice}>
                   {t("TabPreparing")}
@@ -356,49 +303,7 @@ export function TablaturePractice({
                   {t(transport.error)}
                 </Text>
               )}
-              <FlatList
-                ref={list}
-                testID="practice-bars"
-                data={rows}
-                keyExtractor={(row) => String(row[0])}
-                extraData={{
-                  currentBar,
-                  following,
-                  scale,
-                  range,
-                  locked
-                }}
-                style={styles.barList}
-                contentContainerStyle={styles.barListContent}
-                initialNumToRender={3}
-                windowSize={5}
-                maxToRenderPerBatch={4}
-                getItemLayout={(_, index) => layouts[index]}
-                onLayout={() => setLaidOut(true)}
-                onScrollBeginDrag={stopFollowing}
-                renderItem={({ item, index }) => (
-                  <View
-                    style={[styles.barRow, { height: layouts[index].length }]}
-                  >
-                    <TablatureBar
-                      tab={systems[index]}
-                      bar={item[0]}
-                      barCount={item.length}
-                      tick={transport.positionSource ? 0 : transport.tick}
-                      positionSource={transport.positionSource}
-                      smoothPlayback
-                      readOnly
-                      notation
-                      readingScale={scale}
-                      disabled={locked}
-                      selectedRange={range}
-                      followPlayback={following}
-                      onManualScroll={stopFollowing}
-                      onSeek={seek}
-                    />
-                  </View>
-                )}
-              />
+              {reader}
             </View>
             <View style={[styles.transport, landscape && styles.transportRail]}>
               <PracticeButton
@@ -659,6 +564,110 @@ export function TablaturePractice({
         )}
       </SafeAreaView>
     </Modal>
+  );
+}
+
+// Only the progress display needs a new render at each bar boundary.
+function PracticeProgress({
+  transport,
+  fontScale,
+  following,
+  rowAt,
+  onFollow
+}: {
+  transport: Transport;
+  fontScale: number;
+  following: boolean;
+  rowAt: number[];
+  onFollow: (row: number) => void;
+}) {
+  const { t } = useTranslation();
+  const { tab, countIn } = transport;
+  const counting = transport.status === "countingIn";
+  const bars = rowAt.length;
+  const playbackBar = useTablaturePosition(transport, (tick) =>
+    barAt(tab, tick)
+  );
+  const currentBar = Math.max(0, Math.min(bars - 1, playbackBar));
+  const measure = tab.grid?.[countIn?.target === "record" ? 0 : currentBar];
+  const beatsPerBar = measure?.numerator ?? tab.beatsPerBar;
+  const beatUnit = measure?.denominator ?? tab.beatUnit ?? 4;
+
+  const currentRow = rowAt[currentBar];
+  useEffect(() => {
+    if (following) onFollow(currentRow);
+  }, [currentRow, following, onFollow]);
+  return (
+    <>
+      <View style={styles.summary}>
+        <Text
+          style={styles.tempo}
+          accessibilityLabel={t("TabPracticeTempo", {
+            bpm: Math.round(transport.practiceBpm)
+          })}
+        >
+          ♩ {Math.round(transport.practiceBpm)} BPM
+        </Text>
+        <Text style={styles.caption}>
+          {beatsPerBar}/{beatUnit}
+        </Text>
+        <Text style={styles.caption}>
+          {t("TabBarOf", { current: currentBar + 1, total: bars })}
+        </Text>
+        <Text style={styles.caption}>
+          {t("TabPracticeRepeats", { count: transport.completedLoops })}
+        </Text>
+        {!following && (
+          <Text style={styles.manual}>{t("TabPracticeBrowsing")}</Text>
+        )}
+      </View>
+      {counting && countIn && (
+        <View
+          style={styles.countIn}
+          accessibilityLiveRegion="polite"
+          accessibilityLabel={t("TabCountInStatus", {
+            ...countIn,
+            beats: beatsPerBar
+          })}
+        >
+          <Text style={styles.caption}>
+            {t("TabCountInProgress", {
+              bar: countIn.bar,
+              bars: countIn.bars
+            })}
+          </Text>
+          <View style={styles.beats}>
+            {Array.from({ length: beatsPerBar }, (_, index) => (
+              <View
+                key={index}
+                testID={`practice-count-beat-${index + 1}`}
+                style={[
+                  styles.countBeat,
+                  {
+                    minWidth: Math.max(30, 24 * fontScale),
+                    height: 34 * Math.max(1, fontScale)
+                  },
+                  beatsPerBar === 6 &&
+                    beatUnit === 8 &&
+                    index === 3 &&
+                    styles.compoundBeat,
+                  countIn.beat === index + 1 && styles.countBeatActive
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.countNumber,
+                    countIn.beat === index + 1 && styles.selectedText
+                  ]}
+                >
+                  {index + 1}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+    </>
   );
 }
 

@@ -2,15 +2,16 @@ import { tablatureHasEvents } from "./tablature-tracks";
 import { fitsSongRow, songFieldLimits } from "../@interfaces";
 import { db } from "./database";
 import { getAllItems } from "./database/crud";
-import { songSearchFilter } from "./database/crud/query";
+import { afterSongFilter, songSearchFilter } from "./database/crud/query";
 import {
-  songPreferencesForWrite,
+  prepareTablatureForWrite,
   SongPreferences,
   suspendPreferenceSaving,
   usePreferences,
   writePreferences
 } from "./preferences";
 import {
+  editorTablatureSnapshot,
   isTablaturePreview,
   normalizeTablature,
   Tablature,
@@ -30,27 +31,59 @@ export interface TablatureSong {
 
 const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
 
+// Preference updates replace the songs object. Reuse the validated IDs
+// across searches and pages without retaining previous library snapshots.
+const tabIds = new WeakMap<Record<string, SongPreferences>, string>();
+function tablatureIds() {
+  const { songs } = usePreferences.getState();
+  const cached = tabIds.get(songs);
+  if (cached !== undefined) return cached;
+  const ids: number[] = [];
+  for (const key of Object.keys(songs)) {
+    const id = Number(key);
+    if (validId(id) && tablatureHasEvents(songs[key].tablature)) ids.push(id);
+  }
+  const result = ids.join(",");
+  tabIds.set(songs, result);
+  return result;
+}
+
 export async function listTablatureSongs(
   search = "",
   onlyTabs = true,
-  offset = 0,
+  start: number | Pick<TablatureSong, "title" | "id"> = 0,
   includeNext = false
 ): Promise<TablatureSong[]> {
+  const filters: string[] = [];
+  const args: (string | number)[] = [];
+  const offset = typeof start === "number" ? start : 0;
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new Error("Invalid pagination");
-  const ids = Object.entries(usePreferences.getState().songs)
-    .filter(([, song]) => tablatureHasEvents(song.tablature))
-    .map(([id]) => Number(id))
-    .filter(validId);
-  if (onlyTabs && !ids.length) return [];
+  if (typeof start !== "number") {
+    if (!start || !validId(start.id) || typeof start.title !== "string")
+      throw new Error("Invalid pagination");
+    filters.push(afterSongFilter);
+    args.push(start.title, start.id);
+  }
   const term = search.trim().toLowerCase();
+  if (term) {
+    filters.push(songSearchFilter);
+    args.push(term);
+  }
+  if (onlyTabs) {
+    const ids = tablatureIds();
+    if (!ids) return [];
+    filters.push(`s.id IN (${ids})`);
+  }
+  const where = filters.length ? ` WHERE ${filters.join(" AND ")}` : "";
+  args.push(TAB_LIBRARY_PAGE_SIZE + (includeNext ? 1 : 0), offset);
   const rows: TablatureSong[] = [];
   await new Promise<void>((resolve, reject) =>
     db.transaction(
       (tx) =>
         tx.executeSql(
-          `SELECT s.id, s.title, b.name AS band_name FROM songs s LEFT JOIN bands b ON s.band_id = b.id WHERE ${songSearchFilter}${onlyTabs ? ` AND s.id IN (${ids.join(",")})` : ""} ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?`,
-          [term, TAB_LIBRARY_PAGE_SIZE + (includeNext ? 1 : 0), offset],
+          `SELECT s.id, s.title, b.name AS band_name FROM songs s LEFT JOIN bands b ON s.band_id = b.id${where} ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?`,
+          args,
           (_, result) => {
             for (let index = 0; index < result.rows.length; index++)
               rows.push(result.rows.item(index));
@@ -64,7 +97,8 @@ export async function listTablatureSongs(
 }
 
 export async function getTablatureSong(
-  id: number
+  id: number,
+  mode: "copy" | "editor" | "title" = "copy"
 ): Promise<
   | (TablatureSong & { tablature?: Tablature; practice?: TabPracticeSettings })
   | undefined
@@ -78,21 +112,21 @@ export async function getTablatureSong(
     parameters: [id],
     limit: 1
   });
-  return song
-    ? {
-        ...song,
-        tablature: normalizeTablature(
-          usePreferences.getState().songs[id]?.tablature
-        ),
-        ...(usePreferences.getState().songs[id]?.tabPractice === undefined
-          ? {}
-          : {
-              practice: normalizeTabPractice(
-                usePreferences.getState().songs[id].tabPractice
-              )
-            })
-      }
-    : undefined;
+  if (!song || mode === "title") return song;
+  const settings = usePreferences.getState().songs[id];
+  const score = settings?.tablature;
+  // The editor replaces immutable snapshots on edit. Other callers still
+  // receive an independent copy, and unvalidated input goes through parsing.
+  return {
+    ...song,
+    tablature:
+      mode === "editor" && score
+        ? editorTablatureSnapshot(score)
+        : normalizeTablature(score),
+    ...(settings?.tabPractice === undefined
+      ? {}
+      : { practice: normalizeTabPractice(settings.tabPractice) })
+  };
 }
 
 export async function refreshSongArrangement(
@@ -145,25 +179,41 @@ export async function refreshSongArrangement(
   }
 }
 
+// Retain at most one generated preview. A save after a small edit can
+// verify the previous text without formatting the previous score again.
+let lastPreview = new WeakMap<Tablature, string>();
+
 export async function saveTablature({
   id,
   title,
   tablature,
+  source,
   practice
 }: {
   id?: number;
   title: string;
   tablature: Tablature;
+  /** Only the editor keeps its score immutable throughout the transaction. */
+  source?: "editor";
   practice?: TabPracticeSettings;
 }): Promise<number> {
-  const tab = normalizeTablature(tablature);
-  if (!tab || !tablatureHasEvents(tab)) throw new Error("TablatureInvalid");
+  const prepared = prepareTablatureForWrite(tablature, source);
+  const { tab } = prepared;
+  if (!tablatureHasEvents(tab)) throw new Error("TablatureInvalid");
   const name = title.trim();
   if (!name) throw new Error("FieldRequired");
   if (name.length > songFieldLimits.title) throw new Error("FileTooLarge");
   if (id !== undefined && !validId(id)) throw new Error("SongMissing");
-  const preview = normalizedTablatureText(tab);
-  if (preview.length > songFieldLimits.content) throw new Error("FileTooLarge");
+  // Existing lyrics are preserved, so only format an updated preview if the
+  // row actually contains a generated one.
+  const preview = () => {
+    const cached = lastPreview.get(tab);
+    if (cached !== undefined) return cached;
+    const text = normalizedTablatureText(tab);
+    if (text.length > songFieldLimits.content) throw new Error("FileTooLarge");
+    lastPreview = new WeakMap([[tab, text]]);
+    return text;
+  };
   const resume = suspendPreferenceSaving();
   let savedId = id ?? 0;
   let persisted: Record<string, SongPreferences> | undefined;
@@ -176,12 +226,9 @@ export async function saveTablature({
             savedId = songId;
             const state = usePreferences.getState();
             persisted = {
-              [songId]: songPreferencesForWrite({
+              [songId]: prepared.preferences({
                 ...state.songs[songId],
-                tablature: tab,
-                ...(practice === undefined
-                  ? {}
-                  : { tabPractice: normalizeTabPractice(practice) })
+                ...(practice === undefined ? {} : { tabPractice: practice })
               })
             };
             writePreferences(tx, {
@@ -192,7 +239,7 @@ export async function saveTablature({
           if (id === undefined) {
             tx.executeSql(
               "INSERT INTO songs (title, content, band_id, youtube_music, youtobe_lesson, search_text_lower) VALUES (?, ?, ?, ?, ?, ?)",
-              [name, preview, null, "", "", name.toLowerCase()],
+              [name, preview(), null, "", "", name.toLowerCase()],
               (_, result) => savePreferences(result.insertId)
             );
             return;
@@ -206,8 +253,10 @@ export async function saveTablature({
               const original = row.content as string;
               const previous = usePreferences.getState().songs[id]?.tablature;
               const content =
-                previous && isTablaturePreview(original, previous)
-                  ? preview
+                previous &&
+                ((original && lastPreview.get(previous) === original) ||
+                  isTablaturePreview(original, previous))
+                  ? preview()
                   : original;
               if (!fitsSongRow({ ...row, title: name, content }))
                 throw new Error("FileTooLarge");

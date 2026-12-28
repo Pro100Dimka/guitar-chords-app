@@ -110,8 +110,11 @@ export default function RecognizeSong() {
   const identifiedSong = useRef(false);
   const awaitingMicStart = useRef(false);
   const controller = useRef<AbortController | null>(null);
-  const pulse = useRef(new Animated.Value(0)).current;
+  const [pulse] = useState(() => new Animated.Value(0));
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [foreground, setForeground] = useState(
+    () => AppState.currentState === "active"
+  );
   const stop = useCallback(() => {
     if (cancellation.current) return cancellation.current;
     generation.current++;
@@ -148,11 +151,9 @@ export default function RecognizeSong() {
     );
     return () => subscription.remove();
   }, []);
+  const showPulse = busy && !found && foreground && !reduceMotion;
   useEffect(() => {
-    if (!busy || reduceMotion) {
-      pulse.setValue(0);
-      return;
-    }
+    if (!showPulse) return;
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
@@ -168,10 +169,14 @@ export default function RecognizeSong() {
       ])
     );
     animation.start();
-    return () => animation.stop();
-  }, [busy, pulse, reduceMotion]);
+    return () => {
+      animation.stop();
+      pulse.setValue(0);
+    };
+  }, [pulse, showPulse]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
+      setForeground(state === "active");
       if (
         state === "background" &&
         running.current &&

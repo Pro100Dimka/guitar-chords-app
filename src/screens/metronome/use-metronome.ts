@@ -53,9 +53,11 @@ export function useMetronome(settings: MetronomeSettings) {
   const { running } = run;
   const [foreground, setForeground] = useState(() => !appInBackground());
   const activeRun = useRef<AbortController | null>(null);
+  const playingGroove = useRef<MetronomeSettings["groove"] | null>(null);
+  const nextGroove = useRef<MetronomeSettings["groove"] | null>(null);
   const drumPreload = useRef<DrumPreload | null>(null);
-  const swing = useRef(new Animated.Value(0)).current;
-  const beatLight = useRef(new Animated.Value(0)).current;
+  const [swing] = useState(() => new Animated.Value(0));
+  const [beatLight] = useState(() => new Animated.Value(0));
   const [beatCountLights] = useState(() =>
     divisions.map(() => new Animated.Value(0))
   );
@@ -92,9 +94,9 @@ export function useMetronome(settings: MetronomeSettings) {
   }, [beatMs, beats, focused, foreground, running, settings]);
 
   useEffect(() => {
-    if (focused) prepareMetronomeSounds(voice);
+    if (focused && foreground) prepareMetronomeSounds(voice, current.current);
     else setRunning(false);
-  }, [focused, voice]);
+  }, [focused, foreground, settings.sound, settings.vibration, voice]);
 
   useEffect(() => {
     if (!foreground || !focused || running || !selectedGroove) return;
@@ -174,7 +176,7 @@ export function useMetronome(settings: MetronomeSettings) {
       !preload.controller.signal.aborted &&
       preload.beatMs === beatMs &&
       preload.settings.meter === meter &&
-      preload.settings.groove === selectedGroove &&
+      preload.settings.groove === current.current.groove &&
       (performanceAudio.drumGrooveLoopSupported ||
         preload.settings.accent === current.current.accent)
         ? preload
@@ -187,15 +189,31 @@ export function useMetronome(settings: MetronomeSettings) {
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       if (preparation.signal.aborted) return;
-      const elapsed = metronomeNow() - origin;
-      const index = Math.max(0, Math.floor(elapsed / pulseMs));
+      let elapsed = metronomeNow() - origin;
+      let index = Math.max(0, Math.floor(elapsed / pulseMs));
       if (index > last) {
+        if (
+          nextGroove.current &&
+          nextGroove.current === current.current.groove
+        ) {
+          // The replacement starts on a beat. Keep the old loop and lights
+          // running until the complete new waveform is available.
+          playingGroove.current = nextGroove.current;
+          nextGroove.current = null;
+          origin += index * pulseMs;
+          elapsed -= index * pulseMs;
+          index = 0;
+          last = -1;
+        }
         const beat = Math.floor(index / division);
         const lateness = elapsed - index * pulseMs;
         // Drum loops use late ticks to update their phase and kit lights.
         if (drumsSelected || lateness <= Math.min(100, pulseMs / 2)) {
           playMetronomePulse(
-            current.current,
+            playingGroove.current &&
+              playingGroove.current !== current.current.groove
+              ? { ...current.current, groove: playingGroove.current }
+              : current.current,
             index,
             beats,
             voice,
@@ -203,10 +221,10 @@ export function useMetronome(settings: MetronomeSettings) {
             lateness
           );
         }
-        if (Math.floor(last / division) !== beat) {
+        if (!drumsSelected && Math.floor(last / division) !== beat) {
           const beatInBar = beat % beats;
           const countLight = beatCountLights[beatInBar];
-          if (countLight && !drumsSelected) {
+          if (countLight) {
             countLight.setValue(1);
             Animated.timing(countLight, {
               toValue: 0,
@@ -241,6 +259,7 @@ export function useMetronome(settings: MetronomeSettings) {
     };
     const start = () => {
       if (preparation.signal.aborted || !canStart()) return;
+      if (drumsSelected) playingGroove.current = current.current.groove;
       origin = metronomeNow();
       tick();
     };
@@ -254,8 +273,9 @@ export function useMetronome(settings: MetronomeSettings) {
           pending = undefined;
           // Older bridges bake the accent into the prepared audio.
           if (
-            performanceAudio.drumGrooveLoopSupported ||
-            snapshot.accent === current.current.accent
+            snapshot.groove === current.current.groove &&
+            (performanceAudio.drumGrooveLoopSupported ||
+              snapshot.accent === current.current.accent)
           )
             return;
         }
@@ -270,8 +290,12 @@ export function useMetronome(settings: MetronomeSettings) {
     } else start();
     return () => {
       preparation.abort();
+      playingGroove.current = null;
+      nextGroove.current = null;
       if (activeRun.current === preparation) activeRun.current = null;
       clearTimeout(timer);
+      stopMetronomeSounds(voice);
+      if (drumsSelected) return;
       swing.stopAnimation();
       swing.setValue(0);
       beatLight.stopAnimation();
@@ -280,7 +304,6 @@ export function useMetronome(settings: MetronomeSettings) {
         light.stopAnimation();
         light.setValue(0);
       });
-      stopMetronomeSounds(voice);
     };
   }, [
     beatLight,
@@ -292,10 +315,37 @@ export function useMetronome(settings: MetronomeSettings) {
     focused,
     meter,
     run,
-    selectedGroove,
     swing,
     voice
   ]);
+
+  useLayoutEffect(() => {
+    const owner = activeRun.current;
+    if (
+      !owner ||
+      !playingGroove.current ||
+      !selectedGroove ||
+      playingGroove.current === selectedGroove
+    )
+      return;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    owner.signal.addEventListener("abort", cancel);
+    void prepareDrumLoop(current.current, beatMs, beats, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) nextGroove.current = selectedGroove;
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        console.warn("Could not prepare drum change", error);
+        setRunning(false);
+      });
+    return () => {
+      owner.signal.removeEventListener("abort", cancel);
+      cancel();
+      nextGroove.current = null;
+    };
+  }, [selectedGroove, beatMs, beats, legacyDrumAccent]);
 
   return { running, setRunning, swing, beatLight, drumLights, beatCountLights };
 }

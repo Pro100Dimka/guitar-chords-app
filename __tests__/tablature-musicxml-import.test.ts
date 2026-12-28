@@ -1,5 +1,6 @@
-import { importMusicXml } from "../src/components/tablature-musicxml-import";
+import { importMusicXml, importMusicXmlAsync } from "../src/components/tablature-musicxml-import";
 import { tablatureMusicXml } from "../src/components/tablature-score";
+import { withTabSnapshot } from "../src/components/tablature-xml-snapshot";
 import { performedTick } from "../src/components/score-grid";
 import { importer, Settings } from "@coderline/alphatab";
 import {
@@ -26,6 +27,31 @@ const guitar: Tablature = {
   ],
   repeats: [{ startBar: 0, endBar: 1, passes: 3 }]
 };
+
+test("a fractional chord offset on the last track keeps full resolution for all parts", () => {
+  const second = { ...guitar, chords: [{ tick: 96.125, name: "Am" }] };
+  const xml = tablatureMusicXml({ ...guitar, tracks: [second] }, "Band", true, true);
+  expect(xml.match(/<divisions>23040<\/divisions>/g)).toHaveLength(2);
+  expect(xml).toContain("<offset>120</offset>");
+});
+
+test("background import keeps title entities and spaces across XML chunks", async () => {
+  const xml = tablatureMusicXml(guitar, "A & B", true).split("<!--")[0];
+  const expected = importMusicXml(xml, "tab.xml");
+  expect(expected.title).toBe("A & B");
+  for (const offset of [0, 2, 5]) {
+    const padding = 16384 - xml.indexOf("&amp;") - offset;
+    const padded = xml.replace("<work>", " ".repeat(padding) + "<work>");
+    await expect(importMusicXmlAsync(padded, "tab.xml")).resolves.toEqual(expected);
+  }
+});
+
+test("leaving the library cancels queued MusicXML parsing", async () => {
+  const controller = new AbortController();
+  const loading = importMusicXmlAsync("<invalid/>", "tab.xml", controller.signal);
+  controller.abort();
+  await expect(loading).rejects.toMatchObject({ name: "AbortError" });
+});
 
 test.each([false, true])("default bass tuning matches explicit tuning in MusicXML (TAB: %s)", asTab => {
   const bass: Tablature = {
@@ -220,6 +246,20 @@ test("Direct joins a held string across an intervening attack but keeps re-pluck
     [6, 6, 4],
     [12, 6, 5]
   ]);
+});
+
+test("snapshot import checks all roots and reads titles after a namespaced part", async () => {
+  const score = `<m:score-partwise xmlns:m="urn:musicxml">
+    <m:part><m:measure><m:note/><m:note/></m:measure></m:part>
+    <m:work><m:work-title>A <![CDATA[&]]> B</m:work-title></m:work>
+  </m:score-partwise>`;
+  const xml = withTabSnapshot(score, guitar);
+  await expect(importMusicXmlAsync(xml, "tab.xml")).resolves.toEqual({
+    title: "A & B",
+    tab: normalizeTablature(guitar)
+  });
+  const extra = withTabSnapshot(score + "<other/>", guitar);
+  expect(() => importMusicXml(extra, "tab.xml")).toThrow("TabXmlInvalid");
 });
 
 test("edited scores and damaged snapshots fall back to the portable notes", () => {

@@ -79,7 +79,7 @@ for (const lang of langs)
       const desc = detail ? detail.pattern + ". " + detail.tip : index ? t.desc[i] : t.intro;
       const alternate = [...primary, "x-default"].map((l) => [
         l,
-        base + path(l === "x-default" ? (detail ? "uk" : "") : l, slug),
+        base + path(l === "x-default" ? "uk" : l, slug),
       ]);
       const title = detail?.title ?? t.title[index];
       const heading = detail?.heading ?? t.heads[i];
@@ -145,16 +145,18 @@ ${(index && t.toolFaq ? [t.toolFaq[i], ...t.faq] : t.faq).map(([q, a]) => `<deta
         mkdirSync(entry, { recursive: true });
         writeFileSync(entry + "index.html", html);
       }
-      if (primary.includes(lang))
-        map.push(
-          `<url><loc>${canonical}</loc>${alternate.map(([l, h]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${h}"/>`).join("")}</url>`,
-        );
+      if (primary.includes(lang)) map.push(canonical);
     }
   }
+if (new Set(map).size !== map.length) throw Error("Duplicate sitemap URL");
+// Keep hreflang in the HTML. Both discovery formats share one canonical list.
 writeFileSync(
   "dist/sitemap.xml",
-  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">${map.join("\n")}</urlset>`,
+  '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    map.map(url => '<url><loc>' + url.replaceAll('&', '&amp;') + '</loc></url>').join('\n') +
+    '\n</urlset>\n',
 );
+writeFileSync("dist/sitemap.txt", map.join("\n") + "\n");
 writeFileSync(
   "dist/robots.txt",
   "User-agent: *\nAllow: /\nSitemap: " + base + "/sitemap.xml\n",
