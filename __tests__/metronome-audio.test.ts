@@ -822,6 +822,43 @@ describe("free-play guitar metronome", () => {
     jest.useRealTimers();
   });
 
+  test.each([750, 60000 / 137, 60000 / 91])("native seek joins without re-encoding at %f ms per beat", async ms => {
+    const previous = performanceAudio.startDrumGrooveAt;
+    const seek = jest.fn();
+    performanceAudio.startDrumGrooveAt = seek;
+    performanceAudio.drumGrooveLoopSupported = true;
+    const settings = { ...defaultMetronome, sound: "drums", groove: "4" } as const;
+    const wave = yamahaGrooveWave("4", ms, true);
+    const encoder = jest.spyOn(require("../src/components/audio-asset-codec"), "encodeAudioBase64");
+    try {
+      startFreePlayMetronome(settings, 4, ms, -0.2 * ms, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(Math.ceil(ms * 0.8));
+      expect(encoder).not.toHaveBeenCalled();
+      expect(seek).toHaveBeenCalledTimes(1);
+      expect(seek.mock.calls[0][0] === wave).toBe(true);
+      const frames = Math.round(32 * ms / 1000 * 48000);
+      expect(seek.mock.calls[0][2]).toBe(Math.round(frames / 32) / 48000);
+    } finally {
+      encoder.mockRestore();
+      performanceAudio.startDrumGrooveAt = previous;
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
+  test.each([[12, 0.5], [75, 0.575]])("native pickup accounts for %i ms of timer lateness", (late, expected) => {
+    const previous = performanceAudio.startDrumGrooveAt;
+    const seek = jest.fn();
+    performanceAudio.startDrumGrooveAt = seek;
+    performanceAudio.drumGrooveLoopSupported = true;
+    try {
+      playMetronomePulse({...defaultMetronome, sound:"drums", groove:"original"},1,4,voice,500,late);
+      expect(seek.mock.calls[0][2]).toBeCloseTo(expected, 8);
+    } finally {
+      performanceAudio.startDrumGrooveAt = previous;
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
   test.each([false, true])("a partial drum pickup resumes once or is discarded on stop (%s)", async (stop) => {
     performanceAudio.drumGrooveLoopSupported = true;
     const codec = require("../src/components/audio-asset-codec");

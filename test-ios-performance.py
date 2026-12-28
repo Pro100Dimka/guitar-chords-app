@@ -49,6 +49,7 @@ def main():
         production += "\n    override " + method(source, "invalidate", "override").strip()
     production += "\n" + method(source, "startTake") + "\n" + method(source, "playTake")
     production += "\n" + method(source, "playDrumGroove", "private")
+    production += "\n" + method(source, "startDrumGrooveAt")
     production += "\n" + method(source, "attackGuitarString", "private")
     production += "\n" + method(source, "guitarImpact", "private")
     production += "\n" + method(source, "resetGuitarClick", "private")
@@ -426,6 +427,13 @@ do {
     precondition(previousLoop.isPlaying)
     player.drumWorker.deliverAsync()
     precondition(!previousLoop.isPlaying && player.drumGroove?.isPlaying == true)
+
+    // Join an existing chord clock across the seam of a two-second loop.
+    player.drumWorker.deferAsync = true
+    player.startDrumGrooveAt("AAAA", volume: 0.6, offset: 1.95)
+    player.control.stall(0.12)
+    player.drumWorker.deliverAsync()
+    precondition(abs((player.drumGroove?.currentTime ?? 0) - 0.07) < 0.001)
 
     player.drumWorker.deferAsync = true
     player.startDrumGroove("AAAA", volume: 0.9)

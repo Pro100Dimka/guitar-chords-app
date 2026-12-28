@@ -21,6 +21,7 @@ import {
 import recordedElectric from "../../assets/metronome/recorded-electric.json";
 import {
   preloadYamahaGrooveWave,
+  grooveOffsetSeconds,
   prepareYamahaGrooveWave,
   releasePreviousGroove,
   yamahaGrooveWave,
@@ -260,18 +261,26 @@ function playDrumPulse(
   const beat = grooveBeat % pattern.beats;
   if (performanceAudio.drumGrooveLoopSupported) {
     if (restart || nativeGrooveGain === undefined) {
-      performanceAudio.startDrumGroove(
-        yamahaGrooveWave(
-          groove,
-          beatMs,
-          Boolean(controller.guitarMix),
-          undefined,
-          meter,
-          beatsPerBar,
-          beat
-        ),
-        gain
+      const seek = performanceAudio.startDrumGrooveAt;
+      const wave = yamahaGrooveWave(
+        groove,
+        beatMs,
+        Boolean(controller.guitarMix),
+        undefined,
+        meter,
+        beatsPerBar,
+        seek ? 0 : beat
       );
+      // As in the iOS player, retain the attack for small scheduling jitter.
+      // Longer stalls must not shift every following beat away from the chords.
+      const late = latenessMs > 25 ? latenessMs / 1000 : 0;
+      if (seek && (beat || late))
+        seek(
+          wave,
+          gain,
+          grooveOffsetSeconds(beat, pattern.beats, beatMs) + late
+        );
+      else performanceAudio.startDrumGroove(wave, gain);
       nativeGrooveGain = gain;
     }
     updateNativeGroove(gain, haptics);
@@ -749,6 +758,7 @@ export function startFreePlayMetronome(
   let deferredPickup = false;
   let needsPickup =
     !downbeat &&
+    !performanceAudio.startDrumGrooveAt &&
     settings.sound === "drums" &&
     performanceAudio.hasMetronomeVoice &&
     (settings.volume > 0 || performanceAudio.drumGrooveLoopSupported);

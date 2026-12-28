@@ -363,6 +363,25 @@ function blockPeak(
   return peak;
 }
 
+function loopTiming(beats: number, beatMs: number) {
+  const seconds = (beats * beatMs) / 1000;
+  // A full slow phrase can exceed the native bridge's 8 MB base64 limit.
+  const outputRate = Math.min(48000, Math.floor(2_990_000 / seconds));
+  const frames = Math.round(seconds * outputRate);
+  if (!Number.isFinite(frames) || frames < 1)
+    throw new RangeError("Invalid drum loop duration");
+  return { frames, outputRate };
+}
+
+export function grooveOffsetSeconds(
+  beat: number,
+  beats: number,
+  beatMs: number
+) {
+  const { frames, outputRate } = loopTiming(beats, beatMs);
+  return Math.round((beat * frames) / beats) / outputRate;
+}
+
 function groovePlan(
   groove: Groove,
   beatMs: number,
@@ -374,12 +393,7 @@ function groovePlan(
 ) {
   const meterKey = `${meter}:${beats}`;
   const pattern = yamahaPattern(groove, meter, beats);
-  const seconds = (pattern.beats * beatMs) / 1000;
-  // A full slow phrase can exceed the native bridge's 8 MB base64 limit.
-  const outputRate = Math.min(48000, Math.floor(2_990_000 / seconds));
-  const frames = Math.round(seconds * outputRate);
-  if (!Number.isFinite(frames) || frames < 1)
-    throw new RangeError("Invalid drum loop duration");
+  const { frames, outputRate } = loopTiming(pattern.beats, beatMs);
   const playbackKey = legacy
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
     : String(loopOffset);
