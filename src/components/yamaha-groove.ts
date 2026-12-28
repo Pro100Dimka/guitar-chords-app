@@ -31,6 +31,7 @@ const decoded = new Map<Instrument, Int16Array>();
 let lastLoop:
   | {
       groove: Groove;
+      beatMs: number;
       meterKey: string;
       frames: number;
       outputRate: number;
@@ -39,6 +40,14 @@ let lastLoop:
       wave: string;
     }
   | undefined;
+
+// Keep just the previous native rhythm while comparing patterns. Bound
+// the extra base64 string and drop it when playback stops.
+let previousLoop: typeof lastLoop;
+const previousLoopLimit = 3 * 1024 * 1024;
+export function releasePreviousGroove() {
+  previousLoop = undefined;
+}
 
 const meterAccents: Partial<
   Record<PlaybackMeter, { kick: readonly number[]; snare: readonly number[] }>
@@ -349,6 +358,23 @@ function* renderYamahaGroove(
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
     : String(loopOffset);
   if (
+    !legacy &&
+    previousLoop?.groove === groove &&
+    previousLoop.meterKey === meterKey &&
+    previousLoop.frames === frames &&
+    previousLoop.outputRate === outputRate &&
+    previousLoop.guitarMix === guitarMix &&
+    previousLoop.playbackKey === playbackKey
+  ) {
+    const hit = previousLoop;
+    previousLoop =
+      lastLoop && lastLoop.wave.length <= previousLoopLimit
+        ? lastLoop
+        : undefined;
+    lastLoop = hit;
+    return hit.wave;
+  }
+  if (
     lastLoop?.groove === groove &&
     lastLoop.meterKey === meterKey &&
     lastLoop.frames === frames &&
@@ -505,8 +531,21 @@ function* renderYamahaGroove(
   if (index) encoded.push(encodeAudioBase64(bytes.subarray(0, index)));
   yield;
   const wave = encoded.join("");
+  previousLoop =
+    !legacy &&
+    lastLoop &&
+    !lastLoop.playbackKey.includes(":") &&
+    lastLoop.groove !== groove &&
+    lastLoop.beatMs === beatMs &&
+    lastLoop.meterKey === meterKey &&
+    lastLoop.outputRate === outputRate &&
+    lastLoop.guitarMix === guitarMix &&
+    lastLoop.wave.length <= previousLoopLimit
+      ? lastLoop
+      : undefined;
   lastLoop = {
     groove,
+    beatMs,
     meterKey,
     frames,
     outputRate,

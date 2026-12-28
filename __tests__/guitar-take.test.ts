@@ -196,6 +196,25 @@ test("short repeated strokes share the longest audible prefix at mixed rates", a
   }
 });
 
+test("short FLAC takes limit even the first stroke to the audible frames", async () => {
+  const codec = require("../src/components/audio-asset-codec");
+  const {down, up} = require("../assets/guitar-live-strokes/E.json");
+  const render = (a: string, b: string) => {
+    const take = new GuitarTake(0);
+    take.pluck(0, a, 0);
+    take.pluck(0, b, 90);
+    return take.render(180);
+  };
+  const expected = await render(audioAssetBase64(down), audioAssetBase64(up));
+  const spy = jest.spyOn(codec, "decodeAudioAsset");
+  try {
+    expect(await render(down, up) === expected).toBe(true);
+    expect(spy.mock.calls.map(call => call[1])).toEqual([2339,1985]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("a bundled strum exports the same complete WAV with or without compression", async () => {
   const bundled = require("../assets/guitar-live-strokes/Am.json").down;
   const raw = audioAssetBase64(bundled);

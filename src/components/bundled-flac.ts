@@ -1,6 +1,36 @@
 import { toByteArray } from "base64-js";
 import { writePcmHeader } from "./pcm-wave";
 
+export function strokeRate(asset: string) {
+  const info = toByteArray(asset.slice(3, 35));
+  return (
+    new DataView(info.buffer, info.byteOffset, info.byteLength).getUint32(
+      18
+    ) >>> 12
+  );
+}
+
+// STREAMINFO bounds the encoded size of every fixed block. Keep the full
+// stream if a future encoder omits this bound or adds longer metadata.
+function prefixEnd(asset: string, start: number, limit: number) {
+  const data = toByteArray(asset.slice(start, start + 128));
+  if (data.length < 42) return asset.length;
+  const info = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const block = info.getUint16(8);
+  const maxBytes = info.getUint32(14) & 0xffffff;
+  if (!block || !maxBytes) return asset.length;
+  let pos = 4;
+  while (pos + 4 <= data.length) {
+    const header = info.getUint32(pos);
+    pos += 4 + (header & 0xffffff);
+    if (header >>> 31) {
+      const length = pos + Math.ceil(limit / block) * maxBytes;
+      return Math.min(asset.length, start + Math.ceil(length / 3) * 4);
+    }
+  }
+  return asset.length;
+}
+
 // Only the fixed-predictor, independent 16-bit channels produced and
 // verified by scripts/audio_asset_codec.py. Never used for imported files.
 export function* decodeBundledFlac(
@@ -10,10 +40,13 @@ export function* decodeBundledFlac(
 ): Generator<void, Uint8Array> {
   const wav = asset.startsWith("fw:");
   const start = wav ? 3 : 2;
-  const bytes = new Uint8Array(((asset.length - start) / 4) * 3 + 4);
+  const end = Number.isFinite(limit)
+    ? prefixEnd(asset, start, limit)
+    : asset.length;
+  const bytes = new Uint8Array(((end - start) / 4) * 3 + 4);
   let length = 0;
-  for (let i = start; i < asset.length; i += blockChars) {
-    const chunk = toByteArray(asset.slice(i, i + blockChars));
+  for (let i = start; i < end; i += blockChars) {
+    const chunk = toByteArray(asset.slice(i, Math.min(end, i + blockChars)));
     bytes.set(chunk, length);
     length += chunk.length;
     yield;

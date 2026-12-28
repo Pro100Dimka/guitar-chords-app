@@ -22,6 +22,7 @@ import recordedElectric from "../../assets/metronome/recorded-electric.json";
 import {
   preloadYamahaGrooveWave,
   prepareYamahaGrooveWave,
+  releasePreviousGroove,
   yamahaGrooveWave,
   yamahaHitMask,
   yamahaPattern
@@ -899,6 +900,7 @@ export function stopMetronomeSounds(voice: MetronomeVoice) {
   }
   if (activeVoice !== voice) return;
   activeVoice = undefined;
+  releasePreviousGroove();
   if (guitarClickOwner === voice) {
     performanceAudio.stopGuitarClick();
     guitarClickOwner = undefined;

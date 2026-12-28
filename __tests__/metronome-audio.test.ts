@@ -14,6 +14,7 @@ import {
 } from "../src/components/metronome-settings";
 import {
   prepareYamahaGrooveWave,
+  releasePreviousGroove,
   yamahaGrooveWave,
   yamahaHitWave,
   yamahaPattern
@@ -308,6 +309,25 @@ test.each([750, 60000 / 137, 60000 / 91, 501.43])(
     offsets.forEach((offset, index) => expect(render(offset) === fresh[index]).toBe(true));
   }
 );
+
+test("switching back reuses the previous native groove until release", () => {
+  const codec = require("../src/components/audio-asset-codec");
+  const render = (groove: "2" | "4", ms = 421) => yamahaGrooveWave(groove, ms, false);
+  const first = render("4");
+  const second = render("2");
+  const spy = jest.spyOn(codec, "encodeAudioBase64");
+  try {
+    expect(render("4") === first).toBe(true);
+    expect(render("2") === second).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    releasePreviousGroove();
+    expect(render("4") === first).toBe(true);
+    expect(spy).toHaveBeenCalled();
+    expect(render("2", 440) === second).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 test("interruptible drum rendering matches the synchronous waveform and honors cancellation", async () => {
   const original = yamahaGrooveWave("2", 400, false, undefined, "6/8");

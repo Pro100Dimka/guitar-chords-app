@@ -1,4 +1,6 @@
 import { toByteArray } from "base64-js";
+import { strokeRate } from "./bundled-flac";
+import { writePcmHeader } from "./pcm-wave";
 import {
   encodeAudioBase64,
   decodeAudioAsset,
@@ -73,16 +75,18 @@ export class GuitarTake {
     const resolve = (wave: string) =>
       isPackedAudio(wave) ? (unpacked?.(wave) ?? wave) : wave;
     const initial = resolve(this.attacks[0].wave);
-    const compressed = isPackedAudio(initial);
-    const first = compressed
-      ? view(decodeAudioAsset(initial))
-      : header(initial);
-    const rate = first.getUint32(24, true);
+    const first = initial.startsWith("fw:")
+      ? undefined
+      : isPackedAudio(initial)
+        ? view(decodeAudioAsset(initial))
+        : header(initial);
+    const rate = first ? first.getUint32(24, true) : strokeRate(initial);
     const frames = Math.max(1, Math.ceil((duration * rate) / 1000));
     const totalBytes = 44 + frames * 2;
     // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
     const bytes = new Uint8Array(Math.min(98_304, totalBytes));
-    bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
+    if (first) bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
+    else writePcmHeader(bytes, totalBytes - 44, rate, 1);
     // Match the encoded blocks, including the 22 sample slots occupied by
     // the WAV header. Empty stretches of a take need no Float32 storage.
     const blockFrames = bytes.length / 2;
@@ -112,7 +116,8 @@ export class GuitarTake {
         entry.length = Math.max(entry.length, length);
       } else audio.set(attack.wave, { last: attack, length });
     }
-    if (compressed) audio.get(this.attacks[0].wave)!.pcm = first;
+    if (first && isPackedAudio(initial))
+      audio.get(this.attacks[0].wave)!.pcm = first;
     let remaining = 32_768;
     for (const attack of this.attacks) {
       const entry = audio.get(attack.wave)!;
@@ -128,7 +133,10 @@ export class GuitarTake {
           const count = Math.ceil(entry.length * ratio) + 1;
           wave = wave.slice(0, 8 * Math.ceil((44 + 2 * count) / 6));
         }
-        pcm = entry.pcm = view(decodeAudioAsset(wave));
+        const limit = wave.startsWith("fw:")
+          ? Math.ceil(entry.length * (strokeRate(wave) / rate)) + 1
+          : undefined;
+        pcm = entry.pcm = view(decodeAudioAsset(wave, limit));
       }
       if (entry.last === attack) audio.delete(attack.wave);
       const start = startFrame(attack);
