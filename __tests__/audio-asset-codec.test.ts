@@ -44,6 +44,23 @@ test("ready-to-play assets pass through without rebuilding the payload", () => {
 const pack = (packet: number[]) =>
   `z:${fromByteArray(deflateSync(Uint8Array.from(packet)))}`;
 
+test.each([8192, 32768] as const)("streaming across %i-character chunks preserves split samples", chunk => {
+  let seed = 31;
+  const bytes = Array.from({ length: 65548 }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  });
+  for (const header of [[0], [1, 3, 1, 0], [1, 3, 1, 4], [1, 3, 2, 3], [2, 3, 2, 1]]) {
+    const encoded = pack([...header, 9, 8, 7, ...bytes]);
+    expect(encoded.length).toBeGreaterThan(chunk * 2);
+    const expected = decodeAudioAsset(encoded);
+    const iterator = decodeAudioAssetInChunks(encoded, chunk);
+    let step = iterator.next();
+    while (!step.done) step = iterator.next();
+    expect(Buffer.compare(expected, step.value)).toBe(0);
+  }
+});
+
 test.each([1, 2])("in-place decoding keeps the last high bytes for %i channels", channels => {
   for (const frames of [0, 1, 2, 3, 4097, 16385]) {
     const count = frames * channels;

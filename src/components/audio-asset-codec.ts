@@ -66,6 +66,11 @@ export function* decodeAudioAssetInChunks(
   blockChars: 8192 | 32768 = 32768
 ): Generator<void, Uint8Array> {
   if (!encoded.startsWith(prefix)) return toByteArray(encoded);
+  if (encoded.length - prefix.length <= blockChars) {
+    const packet = inflateSync(toByteArray(encoded.slice(prefix.length)));
+    yield;
+    return yield* unpack(packet);
+  }
   const parts: Uint8Array[] = [];
   let length = 0;
   const inflater = new Inflate((part) => {
@@ -80,7 +85,10 @@ export function* decodeAudioAssetInChunks(
     );
     yield;
   }
-  if (parts.length === 1) return yield* unpack(parts[0]);
+  // Only raw data or a split header needs a contiguous packet.
+  const head = parts[0];
+  if (head.length >= 4 && head[0] && head.length >= 4 + head[1])
+    return yield* unpack(head, parts, length);
   const packet = new Uint8Array(length);
   let offset = 0;
   for (const part of parts) {
@@ -91,7 +99,36 @@ export function* decodeAudioAssetInChunks(
   return yield* unpack(packet);
 }
 
-function* unpack(packet: Uint8Array): Generator<void, Uint8Array> {
+// Read one byte plane sequentially. Only a block spanning inflater chunks
+// needs a scratch copy. Both readers advance independently.
+function planeReader(parts: Uint8Array[], offset: number) {
+  let index = 0;
+  let scratch: Uint8Array | undefined;
+  return (count: number) => {
+    let copied = 0;
+    while (copied < count) {
+      const part = parts[index];
+      if (offset >= part.length) {
+        offset -= part.length;
+        index++;
+        continue;
+      }
+      const size = Math.min(count - copied, part.length - offset);
+      const bytes = part.subarray(offset, offset + size);
+      offset += size;
+      if (size === count) return bytes;
+      (scratch ??= new Uint8Array(8192)).set(bytes, copied);
+      copied += size;
+    }
+    return scratch!;
+  };
+}
+
+function* unpack(
+  packet: Uint8Array,
+  parts?: Uint8Array[],
+  size = packet.length
+): Generator<void, Uint8Array> {
   if (packet[0] === 0) return packet.subarray(1);
 
   const [mode, headerLength, channels, order] = packet;
@@ -101,56 +138,51 @@ function* unpack(packet: Uint8Array): Generator<void, Uint8Array> {
     (channels !== 1 && channels !== 2) ||
     (mode === 2 && channels !== 2) ||
     order > 4 ||
-    body > packet.length ||
-    (packet.length - body) % (channels * 2) !== 0
+    body > size ||
+    (size - body) % (channels * 2) !== 0
   ) {
     throw new Error("Invalid bundled audio asset");
   }
-  const length = (packet.length - body) / 2;
-  // The inflater owns this packet. Save only the low bytes, then expand
-  // forward in place. Even the final stereo write ends at 2 * length - 1,
-  // after both high bytes for that frame have already been read.
-  const low = packet.slice(body, body + length);
-  const high = packet.subarray(body + length);
-  const result = packet.subarray(4);
+  const length = (size - body) / 2;
+  // A single packet can be expanded in place by saving just the low
+  // bytes. For streamed input, reconstruct directly into the final PCM.
+  const result = parts ? new Uint8Array(size - 4) : packet.subarray(4);
+  if (parts) result.set(packet.subarray(4, body));
+  const readLow = parts
+    ? planeReader(parts, body)
+    : planeReader([packet.slice(body, body + length)], 0);
+  const readHigh = planeReader(parts ?? [packet], body + length);
   const samples = new DataView(result.buffer, result.byteOffset + headerLength);
-  if (channels === 1 && order > 0) {
-    // Each delta pass needs only its own previous sample. Carry those
-    // values across blocks and write the reconstructed mono PCM once.
-    let first = 0,
-      second = 0,
-      third = 0,
-      fourth = 0;
-    for (let block = 0; block < length; block += 8192) {
-      yield;
-      const end = Math.min(length, block + 8192);
-      for (let i = block; i < end; i++) {
+  // Delta predictors persist across blocks. Mono uses the left channel.
+  let l1 = 0,
+    l2 = 0,
+    l3 = 0,
+    l4 = 0;
+  let r1 = 0,
+    r2 = 0,
+    r3 = 0,
+    r4 = 0;
+  for (let block = 0; block < length; block += 8192) {
+    yield;
+    const end = Math.min(length - block, 8192);
+    const low = readLow(end);
+    const high = readHigh(end);
+    if (channels === 1 && order === 0) {
+      for (let i = 0; i < end; i++)
+        samples.setUint16((block + i) * 2, low[i] | (high[i] << 8), true);
+    } else if (channels === 1) {
+      for (let i = 0; i < end; i++) {
         const delta = low[i] | (high[i] << 8);
-        let value = (first + delta) & 0xffff;
-        first = value;
-        if (order > 1) value = second = (second + value) & 0xffff;
-        if (order > 2) value = third = (third + value) & 0xffff;
-        if (order > 3) value = fourth = (fourth + value) & 0xffff;
-        samples.setUint16(i * 2, value, true);
+        let value = (l1 + delta) & 0xffff;
+        l1 = value;
+        if (order > 1) value = l2 = (l2 + value) & 0xffff;
+        if (order > 2) value = l3 = (l3 + value) & 0xffff;
+        if (order > 3) value = l4 = (l4 + value) & 0xffff;
+        samples.setUint16((block + i) * 2, value, true);
       }
-    }
-    return result;
-  }
-  if (channels === 2) {
-    // Keep each channel's predictors independent. Mode 2 stores R-L,
-    // so add the left sample only after updating the right predictor.
-    let l1 = 0,
-      l2 = 0,
-      l3 = 0,
-      l4 = 0;
-    let r1 = 0,
-      r2 = 0,
-      r3 = 0,
-      r4 = 0;
-    for (let block = 0; block < length; block += 8192) {
-      yield;
-      const end = Math.min(length, block + 8192);
-      for (let i = block; i < end; i += 2) {
+    } else {
+      // Mode 2 stores R-L. Restore R after updating its predictor.
+      for (let i = 0; i < end; i += 2) {
         let left = low[i] | (high[i] << 8);
         let right = low[i + 1] | (high[i + 1] << 8);
         if (order >= 1) {
@@ -170,19 +202,12 @@ function* unpack(packet: Uint8Array): Generator<void, Uint8Array> {
           right = r4 = (r4 + right) & 0xffff;
         }
         samples.setUint32(
-          i * 2,
+          (block + i) * 2,
           left | ((mode === 2 ? left + right : right) << 16),
           true
         );
       }
     }
-    return result;
-  }
-  for (let block = 0; block < length; block += 8192) {
-    yield;
-    const end = Math.min(length, block + 8192);
-    for (let i = block; i < end; i++)
-      samples.setUint16(i * 2, low[i] | (high[i] << 8), true);
   }
   return result;
 }
