@@ -31,7 +31,10 @@ test("all translated static pages and internal links", () => {
     },
   });
   const sitemap = readFileSync("dist/sitemap.xml", "utf8");
-  assert.equal(sitemap.match(/<loc>/g).length, 60);
+  const entries = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(m => m[1]);
+  assert.equal(entries.length, 105);
+  assert.equal(new Set(entries).size, entries.length);
+  assert.deepEqual(readFileSync("dist/sitemap.txt", "utf8").trim().split("\n"), entries);
   const titles = new Set();
   for (const language of ["en", "uk", "ru"])
     for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
@@ -365,7 +368,7 @@ test("topic pages match the live app, link back to their tool and have distinct 
       titles.add(html.match(/<title>(.*?)<\/title>/)[1]);
     }
   }
-  assert.equal(titles.size,45);
+  assert.equal(titles.size,90);
 });
 
 test("fast images and fonts stay within their delivery budgets", () => {
