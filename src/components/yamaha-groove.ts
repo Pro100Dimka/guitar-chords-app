@@ -200,18 +200,29 @@ function* decodeHit(instrument: Instrument) {
 // A slider sweep must not retain a copy of the kit for every volume.
 const hitWaves = new Map<Instrument, { volume: number; wave: string }>();
 
+export function releaseDrumSamples() {
+  // Keep the current prepared loop: the transport may already rely on it.
+  decoded.clear();
+  hitWaves.clear();
+  releasePreviousGroove();
+}
+
 export function yamahaHitWave(instrument: Instrument, volume = 100) {
   const cached = hitWaves.get(instrument);
   if (cached?.volume === volume) return cached.wave;
   const pcm = decoded.get(instrument) ?? finishParser(decodeHit(instrument));
   const bytes = pcmWave(pcm.length, kitRate(instrument));
-  const wav = new DataView(bytes.buffer);
-  for (let i = 0; i < pcm.length; i++) {
-    const sample = Math.max(
-      -32768,
-      Math.min(32767, Math.round((pcm[i] * volume) / 100))
-    );
-    wav.setInt16(44 + i * 2, sample, true);
+  if (volume === 100 && littleEndian) {
+    new Int16Array(bytes.buffer, 44).set(pcm);
+  } else {
+    const wav = new DataView(bytes.buffer);
+    for (let i = 0; i < pcm.length; i++) {
+      const sample = Math.max(
+        -32768,
+        Math.min(32767, Math.round((pcm[i] * volume) / 100))
+      );
+      wav.setInt16(44 + i * 2, sample, true);
+    }
   }
   const wave = encodeAudioBase64(bytes);
   hitWaves.set(instrument, { volume, wave });

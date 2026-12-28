@@ -92,6 +92,7 @@ import {
 } from "../../components/audio-asset-codec";
 import { finishParserAsync } from "../../components/cooperative-work";
 import { sustainWave } from "../../components/guitar-sustain";
+import { releaseDrumSamples } from "../../components/yamaha-groove";
 import {
   preloadClick,
   prepareDrumLoop,
@@ -552,10 +553,10 @@ export default function PlayGuitar() {
   const active = focused && foreground;
   useEffect(() => {
     if (active) return;
-    const listener = AppState.addEventListener(
-      "memoryWarning",
-      releaseGuitarPreviews
-    );
+    const listener = AppState.addEventListener("memoryWarning", () => {
+      releaseGuitarPreviews();
+      releaseDrumSamples();
+    });
     return () => listener.remove();
   }, [active]);
   const preferences = active ? usePreferences : inactivePreferences;
