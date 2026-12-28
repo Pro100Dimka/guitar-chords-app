@@ -18,7 +18,6 @@ import {
   type PlaybackMeter,
   type MetronomeSettings
 } from "./metronome-settings";
-import recordedElectric from "../../assets/metronome/recorded-electric.json";
 import {
   preloadYamahaGrooveWave,
   grooveOffsetSeconds,
@@ -205,14 +204,19 @@ function electricClickForGuitar(wave: string) {
   return encodeAudioBase64(output);
 }
 
+function electricSample(sample: "accent" | "beat") {
+  const recordings: typeof import("../../assets/metronome/recorded-electric.json") = require("../../assets/metronome/recorded-electric.json");
+  return recordings[sample];
+}
+
 function prepareElectric(kind: number, voice?: MetronomeVoice) {
   const sample = kind === 2 ? "accent" : "beat";
   const key = `metronome:wood:${voice?.guitarMix ? "guitar" : "recorded"}-${sample}`;
   let wave = sampleCache.get(key);
   if (!wave) {
     wave = voice?.guitarMix
-      ? electricClickForGuitar(recordedElectric[sample])
-      : audioAssetBase64(recordedElectric[sample]);
+      ? electricClickForGuitar(electricSample(sample))
+      : audioAssetBase64(electricSample(sample));
     sampleCache.set(key, wave);
   }
   prepareSample(key, wave, voice);
@@ -457,7 +461,7 @@ function* electricPcm(sample: "accent" | "beat") {
   let bytes = electricSamples.get(sample);
   if (!bytes) {
     // Tempo changes can interrupt a cold preload during the first sample.
-    bytes = yield* decodeAudioAssetInChunks(recordedElectric[sample], 8192);
+    bytes = yield* decodeAudioAssetInChunks(electricSample(sample), 8192);
     electricSamples.set(sample, bytes);
   }
   return bytes;

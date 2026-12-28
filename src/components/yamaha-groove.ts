@@ -7,11 +7,16 @@ import {
 import { finishParser, finishParserAsync } from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
 import { drumScoreKey, TAB_DRUMS } from "./tablature-drums";
-import hits from "../../assets/metronome/yamaha-kit-hits.json";
-import patterns from "../../assets/metronome/yamaha-groove-events.json";
 import type { MetronomeSettings, PlaybackMeter } from "./metronome-settings";
 
-type Instrument = keyof typeof hits;
+type Kit = typeof import("../../assets/metronome/yamaha-kit-hits.json");
+type Instrument = keyof Kit;
+// The Play screen also loads this module for a plain click. Metro caches
+// the recordings after the first drum request.
+function kitHit(instrument: Instrument) {
+  const kit: Kit = require("../../assets/metronome/yamaha-kit-hits.json");
+  return kit[instrument];
+}
 type Groove = MetronomeSettings["groove"];
 type Hit = [position: number, instrument: Instrument, gain: number];
 type Pattern = { beats: number; hits: Hit[] };
@@ -103,6 +108,7 @@ export function yamahaPattern(
   meter: PlaybackMeter = "4/4",
   beats = Number(meter.split("/")[0])
 ): Pattern {
+  const patterns: typeof import("../../assets/metronome/yamaha-groove-events.json") = require("../../assets/metronome/yamaha-groove-events.json");
   const original = patterns[groove] as Pattern;
   if (meter === "4/4" && beats === 4) return original;
   const timekeepingHit =
@@ -174,7 +180,7 @@ export function yamahaPattern(
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 function* decodeHit(instrument: Instrument) {
-  const bytes = yield* decodeAudioAssetInChunks(hits[instrument]);
+  const bytes = yield* decodeAudioAssetInChunks(kitHit(instrument));
   // The mixer only reads the decoded recording. Share its storage when
   // native signed samples already match the packed PCM layout.
   if (littleEndian && bytes.byteOffset % 2 === 0) {
@@ -247,12 +253,12 @@ export async function prepareScoreDrum(
   if (
     performanceAudio.preparedFingeringSupported &&
     performanceAudio.hasInstrumentFLAC &&
-    hits[sample].startsWith("f:")
+    kitHit(sample).startsWith("f:")
   ) {
     const ready = await performanceAudio
       .prepareFingering(
         key,
-        `drum-flac:${kitRate(sample)}:${volume}:${hits[sample].slice(2)}`,
+        `drum-flac:${kitRate(sample)}:${volume}:${kitHit(sample).slice(2)}`,
         signal
       )
       .catch(() => false);
@@ -691,7 +697,7 @@ export async function prepareYamahaGrooveWave(
     );
     const samples = instruments.map((name) => ({
       rate: kitRate(name),
-      data: hits[name].slice(2)
+      data: kitHit(name).slice(2)
     }));
     const wave = await performanceAudio.mixDrums(
       { frames: plan.frames, rate: plan.outputRate, samples, events },

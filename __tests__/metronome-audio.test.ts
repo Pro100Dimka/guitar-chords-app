@@ -44,6 +44,33 @@ jest.mock("../src/components/performance-audio", () => ({
   }
 }));
 
+test("opening Play and preparing a plain click do not load the other sound banks", () => {
+  const banks = [
+    "../assets/metronome/recorded-electric.json",
+    "../assets/metronome/yamaha-groove-events.json",
+    "../assets/metronome/yamaha-kit-hits.json"
+  ];
+  const loaded: string[] = [];
+  try {
+    for (const path of banks) jest.doMock(path, () => {
+      loaded.push(path);
+      return jest.requireActual(path);
+    });
+    jest.isolateModules(() => {
+      const audio = require("../src/components/metronome-audio");
+      const kit = require("../src/components/yamaha-groove");
+      audio.prepareMetronomeSounds({ standalone: true }, defaultMetronome);
+      expect(loaded).toEqual([]);
+      kit.yamahaPattern("original");
+      expect(loaded).toEqual([banks[1]]);
+      kit.yamahaHitWave("kick");
+      expect(loaded).toEqual([banks[1], banks[2]]);
+    });
+  } finally {
+    for (const path of banks) jest.dontMock(path);
+  }
+});
+
 test("score drums retain mono PCM and the full cymbal sample rate", () => {
   const waves = TAB_DRUMS.map(({ sample }) => yamahaHitWave(sample));
   expect(new Set(waves).size).toBe(TAB_DRUMS.length);
