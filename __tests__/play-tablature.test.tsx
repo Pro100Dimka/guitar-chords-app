@@ -499,6 +499,31 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+test("memory pressure releases idle guitar previews without changing regenerated audio", async () => {
+  const guitar = jest.requireActual("../src/components/guitar-audio");
+  const listeners = new Set<() => void>();
+  jest.spyOn(AppState, "addEventListener").mockImplementation((type, callback) => {
+    const fn = callback as () => void;
+    if (type === "memoryWarning") listeners.add(fn);
+    return { remove: () => listeners.delete(fn) };
+  });
+  await render();
+  const notes = [45, 52, 57, 60, 64];
+  const key = "442:" + notes.join(",");
+  const original = guitar.prepareGuitar(notes, 442);
+  listeners.forEach(fn => fn());
+  expect(guitar.preparedGuitarWave(key) === original).toBe(true);
+  mockFocused = false;
+  await act(async () => screen!.update(<PlayGuitar />));
+  expect(guitar.preparedGuitarWave(key) === original).toBe(true);
+  listeners.forEach(fn => fn());
+  expect(guitar.preparedGuitarWave(key) === undefined).toBe(true);
+  mockFocused = true;
+  await act(async () => screen!.update(<PlayGuitar />));
+  expect(listeners.size).toBe(0);
+  expect(guitar.prepareGuitar(notes, 442) === original).toBe(true);
+});
+
 test("the picker suspends and restores the same string handlers", async () => {
   await render();
   const handlers = [mockDown, mockMove, mockUp];

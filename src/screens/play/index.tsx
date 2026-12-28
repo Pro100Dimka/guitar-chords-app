@@ -71,6 +71,7 @@ import {
   liveBrushKey,
   preparedGuitarWave,
   prepareLiveBrush,
+  releaseGuitarPreviews,
   warmGuitar
 } from "../../components/guitar-audio";
 import {
@@ -544,6 +545,14 @@ export default function PlayGuitar() {
     AppState.currentState === "active"
   );
   const active = focused && foreground;
+  useEffect(() => {
+    if (active) return;
+    const listener = AppState.addEventListener(
+      "memoryWarning",
+      releaseGuitarPreviews
+    );
+    return () => listener.remove();
+  }, [active]);
   const preferences = active ? usePreferences : inactivePreferences;
   const savedZoom = useStore(preferences, (state) => state.playGuitarZoom);
   const clickSettings = useStore(preferences, (state) => state.metronome);

@@ -196,6 +196,16 @@ type BrushDirection = "down" | "up";
 type Brush = { direction: BrushDirection; strings: readonly number[] };
 
 const pickAttacks = new Map<BrushDirection, Float32Array>();
+
+// Only discard reproducible data. Recordings and pending voices keep
+// their own references to the audio they already use.
+export function releaseGuitarPreviews() {
+  previews.clear();
+  brushPreviews.clear();
+  decoded.clear();
+  pickAttacks.clear();
+}
+
 function pickAttack(direction: BrushDirection) {
   const cached = pickAttacks.get(direction);
   if (cached) return cached;
