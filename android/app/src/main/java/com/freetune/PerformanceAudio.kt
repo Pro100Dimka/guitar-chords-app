@@ -12,6 +12,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -20,6 +21,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.*
 import com.facebook.react.common.LifecycleState
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -37,7 +39,9 @@ import java.nio.ByteOrder
 private const val PREPARED_GUITARS_LIMIT = 12
 
 class PerformanceAudio(private val context: ReactApplicationContext) :
-    ReactContextBaseJavaModule(context), LifecycleEventListener {
+    ReactContextBaseJavaModule(context), LifecycleEventListener, MemoryPressureListener {
+    private val memoryRouter = (context.applicationContext as? ReactApplication)?.reactHost?.memoryPressureRouter
+    private var sampleGeneration = 0L
     private var recorder: PolishedRecorder? = null
     private var player: MediaPlayer? = null
     private var cue: MediaPlayer? = null
@@ -109,6 +113,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     }
     init {
         context.addLifecycleEventListener(this)
+        memoryRouter?.addMemoryPressureListener(this)
         filesWorker.execute { try { reconcileRecordings() } catch (_: Exception) { emit("error") } }
     }
     override fun getName() = "PerformanceAudio"
@@ -536,19 +541,20 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             if (bytes != null) guitarPcm[key] = bytes
             promise.resolve(bytes != null); return
         }
+        val generation = sampleGeneration
         try { samplerWorker.execute {
             var prepared: GuitarVoice? = null
             var ready = false
             try {
                 val bytes = synchronized(this) {
-                    if (invalidated) { promise.resolve(false); return@execute }
+                    if (invalidated || generation != sampleGeneration) { promise.resolve(false); return@execute }
                     if (preparedGuitars.containsKey(key)) { promise.resolve(true); return@execute }
                     guitarPcm[key]
                 } ?: instrumentSample(wave)
                 require(bytes.size > 44)
                 prepared = guitarTrack(bytes)
                 synchronized(this) {
-                    if (!invalidated) {
+                    if (!invalidated && generation == sampleGeneration) {
                         guitarPcm.remove(key); guitarPcm[key] = bytes
                         if (!preparedGuitars.containsKey(key)) {
                             preparedGuitars[key] = prepared!!
@@ -809,12 +815,32 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
         finishTake(); stopPlayback()
         if (!invalidated && context.hasActiveReactInstance()) emit("playbackInterrupted")
     }
+    @Synchronized override fun handleMemoryPressure(level: Int) {
+        // UI_HIDDEN alone is an ordinary app switch. Keep that return path warm.
+        if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || invalidated || instrumentPlaybackActive ||
+            context.lifecycleState == LifecycleState.RESUMED) return
+        clearGuitars()
+        GuitarRender.clear()
+        if (context.hasActiveReactInstance()) {
+            context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("memoryWarning", null)
+        }
+    }
     @Synchronized private fun clearGuitars() {
+        sampleGeneration++
         preparedGuitars.values.forEach { it.release() }
         preparedGuitars.clear(); guitarPcm.clear(); preparingGuitars.clear()
     }
     @Synchronized override fun onHostDestroy() { instrumentPlaybackActive = false; finishTake(); stopPlayback() }
-    @Synchronized override fun invalidate() { invalidated = true; instrumentPlaybackActive = false; finishTake(); stopPlayback(); clearGuitars(); guitarMixer.close(); worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); drumWorker.shutdown(); context.removeLifecycleEventListener(this); super.invalidate() }
+    @Synchronized override fun invalidate() {
+        invalidated = true
+        instrumentPlaybackActive = false
+        memoryRouter?.removeMemoryPressureListener(this)
+        finishTake(); stopPlayback(); clearGuitars(); guitarMixer.close()
+        worker.shutdown(); filesWorker.shutdown(); samplerWorker.shutdown(); drumWorker.shutdown()
+        context.removeLifecycleEventListener(this)
+        super.invalidate()
+    }
     @ReactMethod fun addListener(name: String) {}
     @ReactMethod fun removeListeners(count: Int) {}
 }
