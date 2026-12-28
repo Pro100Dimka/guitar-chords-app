@@ -8,6 +8,13 @@ enum class LifecycleState { BEFORE_CREATE, BEFORE_RESUME, RESUMED }
 object SystemClock {
     var now = 1000L
     fun uptimeMillis() = now
+    fun elapsedRealtimeNanos() = now * 1_000_000L
+}
+object AudioAttributes { const val USAGE_MEDIA = 1 }
+object ComponentCallbacks2 { const val TRIM_MEMORY_BACKGROUND = 40 }
+class InstrumentMemoryRouter {
+    var removed = false
+    fun removeMemoryPressureListener(listener: Any) { removed = true }
 }
 object Settings {
     object System {
@@ -43,6 +50,12 @@ class InstrumentActivity {
     fun performHapticFeedback(effect: Int) = false
 }
 class InstrumentContext(var lifecycleState: LifecycleState = LifecycleState.RESUMED) {
+    val notifications = mutableListOf<String>()
+    fun <T> getJSModule(type: Class<T>): T = type.cast(
+        object : com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter {
+            override fun emit(name: String, params: com.facebook.react.bridge.WritableMap?) { notifications.add(name) }
+        }
+    )
     val currentActivity = InstrumentActivity()
     val contentResolver = Unit
     var connected = true
@@ -60,6 +73,10 @@ class InstrumentTrack(val pcm: ByteArray) {
     var head = 0
     fun setVolume(value: Float) { check(!released); gain = value }
     fun setPlaybackHeadPosition(value: Int): Int { check(!released && !playing); head = value; return SUCCESS }
+    fun setLoopPoints(start: Int, end: Int, count: Int): Int {
+        check(!playing && start == 0 && end > 0 && count == -1)
+        return SUCCESS
+    }
     fun play() { check(!released); playing = true; plays++ }
     fun playOnString(index: Int) = play()
     fun pause() { check(!released); playing = false }
@@ -68,6 +85,7 @@ class InstrumentTrack(val pcm: ByteArray) {
 
 class InstrumentWorker {
     private val pending = ArrayDeque<() -> Unit>()
+    val queue get() = pending
     var closed = false
     var submitted = 0
     fun execute(work: () -> Unit) {
@@ -116,6 +134,11 @@ open class InstrumentModule(val context: InstrumentContext) {
     var guitar: InstrumentTrack? = null
     var metronome: InstrumentTrack? = null
     var drumGroove: InstrumentTrack? = null
+    var drumGeneration = 0L
+    var drumGain = 0f
+    val drumWorker = InstrumentWorker()
+    var sampleGeneration = 0L
+    val memoryRouter = InstrumentMemoryRouter()
     var recordedMetronomeBeat: InstrumentTrack? = null
     val recordedMetronomeBeats = mutableMapOf<String, InstrumentTrack>()
     val metronomeBeats = mutableMapOf<Int, InstrumentTrack>()
@@ -146,7 +169,7 @@ open class InstrumentModule(val context: InstrumentContext) {
     var lastGuitarAttack = -100L
     var lastGuitarImpact = -100L
     fun finishTake() { recorder = null }
-    fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int): InstrumentTrack =
+    fun pcmTrack(bytes: ByteArray, rate: Int, channels: Int, offset: Int = 0, usage: Int = 1): InstrumentTrack =
         InstrumentTrack(bytes).also { tracks.add(it) }
     fun guitarTrack(bytes: ByteArray): InstrumentTrack {
         onCreateGuitar?.invoke()
@@ -159,10 +182,101 @@ open class InstrumentModule(val context: InstrumentContext) {
     open fun onHostResume() {}
     open fun onHostPause() {}
     open fun onHostDestroy() {}
+    open fun handleMemoryPressure(level: Int) {}
     open fun invalidate() {}
 }
 
-fun main() {
+private fun checkInstrumentAssets(root: java.io.File) {
+    // FLAC STREAMINFO contains the digest of the original interleaved PCM.
+    val digest = java.security.MessageDigest.getInstance("MD5")
+    val recording = Regex("fw?:([A-Za-z0-9+/=]+)")
+    var checked = 0
+    for (bank in listOf("bass", "metronome/yamaha-kit-hits.json", "guitar-live-strokes")) {
+        val before = checked
+        for (file in root.resolve(bank).walk().filter { it.extension == "json" }) {
+            for (hit in recording.findAll(file.readText())) {
+                val data = hit.groupValues[1]
+                val flac = java.util.Base64.getDecoder().decode(data)
+                val rate = java.nio.ByteBuffer.wrap(flac).getInt(18) ushr 12
+                val sample = when (bank) {
+                    "bass" -> "bass-flac:50854:1:$data"
+                    "guitar-live-strokes" -> "fw:$data"
+                    else -> "drum-flac:$rate:100:$data"
+                }
+                val wave = instrumentSample(sample)
+                val info = java.nio.ByteBuffer.wrap(wave).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                check(info.getInt(24) == (if (bank == "bass") 50854 else rate))
+                check(info.getInt(40) == wave.size - 44)
+                digest.update(wave, 44, wave.size - 44)
+                check(digest.digest().contentEquals(flac.copyOfRange(26, 42))) { file.name }
+                checked++
+            }
+        }
+        check(checked > before) { "No FLAC samples found in $bank" }
+    }
+    println("Production Android sampler verified $checked recordings against their original PCM.")
+}
+
+private fun checkDrumChanges() {
+    val module = PerformanceAudio(InstrumentContext())
+    val wave = java.util.Base64.getEncoder().encodeToString(com.freetune.instrumentWave(16000, 8000).array())
+    val now = SystemClock.now
+    module.startDrumGroove(wave, 0.8)
+    module.drumWorker.drain()
+    val first = checkNotNull(module.drumGroove)
+    module.startDrumGrooveAt(wave, 0.9, 1.95)
+    module.updateDrumGroove(0.4, 0.0)
+    check(first.playing && !first.released)
+    SystemClock.now += 120
+    module.drumWorker.drain()
+    val second = checkNotNull(module.drumGroove)
+    check(first.released && second.playing && second.head == 560 && second.gain == 0.4f)
+    module.startDrumGroove("AAAA", 0.5)
+    module.drumWorker.drain()
+    check(second.playing && module.drumGroove === second)
+    module.startDrumGroove(wave, 0.8)
+    module.stopDrumGroove()
+    module.drumWorker.drain()
+    check(second.released && module.drumGroove == null)
+    module.invalidate()
+    check(module.drumWorker.closed)
+    SystemClock.now = now
+}
+
+private fun checkBackgroundTrim() {
+    val context = InstrumentContext()
+    val module = PerformanceAudio(context)
+    val wave = java.util.Base64.getEncoder().encodeToString(ByteArray(48))
+    val results = mutableListOf<Any>()
+    val promise = object : com.facebook.react.bridge.Promise {
+        override fun resolve(value: Any) { results.add(value) }
+    }
+    module.prepareFingering("first", wave, promise)
+    module.samplerWorker.drain()
+    module.handleMemoryPressure(40)
+    module.prepareFingering("pending", wave, promise)
+    context.lifecycleState = LifecycleState.BEFORE_RESUME
+    module.onHostPause()
+    module.handleMemoryPressure(20)
+    check(module.guitarPcm.containsKey("first") && context.notifications.isEmpty())
+    module.handleMemoryPressure(40)
+    module.samplerWorker.drain()
+    check(context.notifications == listOf("memoryWarning"))
+    check(module.guitarPcm.isEmpty() && module.preparedGuitars.isEmpty())
+    check(results == listOf(true, false))
+    context.lifecycleState = LifecycleState.RESUMED
+    module.onHostResume()
+    module.prepareFingering("first", wave, promise)
+    module.samplerWorker.drain()
+    check(results.last() == true)
+    module.invalidate()
+    check(module.memoryRouter.removed)
+}
+
+fun main(args: Array<String>) {
+    checkInstrumentAssets(java.io.File(args.single()))
+    checkDrumChanges()
+    checkBackgroundTrim()
     checkGuitarMixer()
     run {
         val module = PerformanceAudio(InstrumentContext())

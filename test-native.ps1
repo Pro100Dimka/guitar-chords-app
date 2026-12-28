@@ -104,9 +104,14 @@ fun readChunk(source: java.io.InputStream, offset: Double, length: Double): Byte
     $instrumentProbe = Join-Path $OutputDirectory 'InstrumentPlaybackProbe.kt'
     $instrumentMethods = @('onHostResume', 'onHostPause', 'onHostDestroy', 'invalidate', 'clearGuitars', 'stopPlayback', 'finishTakePlayback', 'playMetronomeBeat', 'stopMetronomeBeats', 'startGuitarClick', 'stopGuitarClick', 'guitarImpact', 'playDynamicGuitarString', 'playGuitarString', 'attackGuitarString', 'playRecordedMetronome', 'stopRecordedMetronome', 'stopDrumGroove', 'stopGuitarString', 'playPreparedGuitar', 'replenishGuitar', 'prepareFingering', 'scheduleScoreNotes', 'cancelScoreNotes', 'releaseScoreString') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
     $instrumentMethods += @('setScoreSampleCount', 'trimGuitarCache', 'pauseScoreNotes') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
+    $instrumentMethods += @('startDrumGroove', 'startDrumGrooveAt', 'prepareDrumGroove', 'updateDrumGroove', 'handleMemoryPressure') | ForEach-Object { Get-InstrumentMethod $recorder $_ }
+    $audioDir = Join-Path $PSScriptRoot 'android/app/src/main/java/com/freetune'
+    $sources += @('BundledFlac.kt', 'DrumMix.kt', 'GuitarMix.kt') | ForEach-Object { Join-Path $audioDir $_ }
+    $sample = Get-InstrumentMethod (Get-Content -LiteralPath (Join-Path $audioDir 'InstrumentMixer.kt') -Raw) 'instrumentSample'
+    $instrumentImports = "import com.freetune.BundledFlac`nimport com.freetune.instrumentWave`nimport com.freetune.GuitarRender`nimport kotlin.math.roundToInt`nimport com.facebook.react.modules.core.DeviceEventManagerModule`n"
     $recordedMetronomePredicate = [regex]::Match($recorder, '(?m)^    private fun isRecordedMetronome[^\r\n]+\r?\n[^\r\n]+').Value
     if (!$recordedMetronomePredicate) { throw 'Production recorded metronome predicate missing' }
-    Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ("import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport android.os.Build`nimport com.facebook.react.bridge.Promise`nimport com.facebook.react.bridge.ReadableArray`nimport com.freetune.GuitarScoreNote`nimport com.freetune.GUITAR_STRING_VOLUME`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`nimport InstrumentTrack as GuitarVoice`n$instrumentLimit`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n$recordedMetronomePredicate`n" + ($instrumentMethods -join "`n") + "`n}")
+    Set-Content -LiteralPath $instrumentProbe -Encoding utf8 -Value ($instrumentImports + "import java.nio.ByteBuffer`nimport java.nio.ByteOrder`nimport android.os.Build`nimport com.facebook.react.bridge.Promise`nimport com.facebook.react.bridge.ReadableArray`nimport com.freetune.GuitarScoreNote`nimport com.freetune.GUITAR_STRING_VOLUME`nimport java.util.concurrent.RejectedExecutionException`nimport InstrumentTrack as AudioTrack`nimport InstrumentTrack as MediaPlayer`nimport InstrumentTrack as GuitarVoice`n$instrumentLimit`n$sample`nclass PerformanceAudio(context: InstrumentContext) : InstrumentModule(context) {`n$recordedMetronomePredicate`n" + ($instrumentMethods -join "`n") + "`n}")
     $recognition = Get-Content -LiteralPath "$PSScriptRoot/android/app/src/main/java/com/freetune/SongRecognitionModule.kt" -Raw
     $sessionStart = $recognition.IndexOf('internal class RecognitionSession')
     if ($sessionStart -lt 0) { throw 'Recognition session class not found' }
@@ -118,7 +123,7 @@ fun readChunk(source: java.io.InputStream, offset: Double, length: Double): Byte
     if ($LASTEXITCODE -ne 0) { throw 'Android file chunk checks failed' }
     & java -cp "$artifact$separator$standardLibrary" CheckKt "$PSScriptRoot/assets/notebooks" $OutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Native regression checks failed' }
-    & java -cp "$artifact$separator$standardLibrary" InstrumentPlaybackCheckKt
+    & java -cp "$artifact$separator$standardLibrary" InstrumentPlaybackCheckKt "$PSScriptRoot/assets"
     if ($LASTEXITCODE -ne 0) { throw 'Native instrument regression checks failed' }
     & java -cp "$artifact$separator$standardLibrary" ChordPcmStreamCheckKt
     if ($LASTEXITCODE -ne 0) { throw 'Android PCM resampling checks failed' }
