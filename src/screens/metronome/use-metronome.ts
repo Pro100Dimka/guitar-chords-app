@@ -56,8 +56,8 @@ export function useMetronome(settings: MetronomeSettings) {
   const playingGroove = useRef<MetronomeSettings["groove"] | null>(null);
   const nextGroove = useRef<MetronomeSettings["groove"] | null>(null);
   const drumPreload = useRef<DrumPreload | null>(null);
-  const swing = useRef(new Animated.Value(0)).current;
-  const beatLight = useRef(new Animated.Value(0)).current;
+  const [swing] = useState(() => new Animated.Value(0));
+  const [beatLight] = useState(() => new Animated.Value(0));
   const [beatCountLights] = useState(() =>
     divisions.map(() => new Animated.Value(0))
   );
@@ -221,10 +221,10 @@ export function useMetronome(settings: MetronomeSettings) {
             lateness
           );
         }
-        if (Math.floor(last / division) !== beat) {
+        if (!drumsSelected && Math.floor(last / division) !== beat) {
           const beatInBar = beat % beats;
           const countLight = beatCountLights[beatInBar];
-          if (countLight && !drumsSelected) {
+          if (countLight) {
             countLight.setValue(1);
             Animated.timing(countLight, {
               toValue: 0,
@@ -294,6 +294,8 @@ export function useMetronome(settings: MetronomeSettings) {
       nextGroove.current = null;
       if (activeRun.current === preparation) activeRun.current = null;
       clearTimeout(timer);
+      stopMetronomeSounds(voice);
+      if (drumsSelected) return;
       swing.stopAnimation();
       swing.setValue(0);
       beatLight.stopAnimation();
@@ -302,7 +304,6 @@ export function useMetronome(settings: MetronomeSettings) {
         light.stopAnimation();
         light.setValue(0);
       });
-      stopMetronomeSounds(voice);
     };
   }, [
     beatLight,

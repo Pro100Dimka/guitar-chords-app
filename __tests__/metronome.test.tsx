@@ -493,6 +493,8 @@ test("a groove switch keeps the old beat until the latest replacement is ready",
   }
   try {
     await act(async () => { renderer = Renderer.create(<Harness groove="original" />); });
+    const swing = jest.spyOn(transport.swing, "setValue");
+    const lamp = jest.spyOn(transport.beatLight, "setValue");
     await act(async () => transport.setRunning(true));
     await act(async () => pending[0]());
     stop.mockClear();
@@ -505,6 +507,7 @@ test("a groove switch keeps the old beat until the latest replacement is ready",
     await act(async () => pending[2]());
     await act(async () => jest.advanceTimersByTimeAsync(750));
     expect(play.mock.lastCall![0].groove).toBe("2");
+    expect(swing.mock.calls.length + lamp.mock.calls.length).toBe(0);
     expect(play.mock.lastCall![1]).toBe(0);
     expect(stop).not.toHaveBeenCalled();
   } finally {
