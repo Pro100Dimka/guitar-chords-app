@@ -1,3 +1,4 @@
+import { writePcmHeader } from "./pcm-wave";
 import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
 import {
   backgroundTurn,
@@ -355,13 +356,15 @@ function* renderGuitar(
         ? 2.6
         : Math.max(notes.length > 1 ? 5 : 3, expression?.seconds ?? 0))
   );
-  const bytes = new Uint8Array(44 + frames * 2);
-  const view = new DataView(bytes.buffer);
-  const pcm = new Int16Array(bytes.buffer, 44);
-  const mix =
-    !liveBrush && !expression && notes.length === 1
-      ? undefined
-      : new Float32Array(frames);
+  // Convert the finished mix forward in place. Each Int16 write ends
+  // before the next unread Float32, including across cooperative yields.
+  const needsMix = Boolean(liveBrush || expression || notes.length !== 1);
+  const storage = new Uint8Array(44 + frames * (needsMix ? 4 : 2));
+  const bytes = storage.subarray(0, 44 + frames * 2);
+  const pcm = new Int16Array(storage.buffer, 44, frames);
+  const mix = needsMix
+    ? new Float32Array(storage.buffer, 44, frames)
+    : undefined;
   const techniques = new Set(expression?.techniques);
   const tremolo = techniques.has("tremolo");
   const rasgueado = techniques.has("rasgueado");
@@ -573,20 +576,7 @@ function* renderGuitar(
       mix[i + offset] += value * fadeIn * fadeOut * gain;
     }
   }
-  const text = (offset: number, value: string) =>
-    [...value].forEach((char, i) => (bytes[offset + i] = char.charCodeAt(0)));
-  text(0, "RIFF");
-  view.setUint32(4, bytes.length - 8, true);
-  text(8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  text(36, "data");
-  view.setUint32(40, frames * 2, true);
+  writePcmHeader(bytes, frames * 2, rate, 1);
   let scale = 1;
   if (liveBrush && mix) {
     const texture = pickAttack(liveBrush.direction);
@@ -608,11 +598,13 @@ function* renderGuitar(
       if (i % 8192 === 0) yield;
       pcm[i] = Math.max(-1, Math.min(1, mix[i] * scale)) * 32767;
     }
-  if (!littleEndian)
+  if (!littleEndian) {
+    const view = new DataView(bytes.buffer);
     for (let i = 0; i < frames; i++) {
       if (i % 8192 === 0) yield;
       view.setInt16(44 + i * 2, pcm[i], true);
     }
+  }
   const chunks: string[] = [];
   // A non-final chunk must contain complete base64 triplets.
   for (let offset = 0; offset < bytes.length; offset += 12288) {
