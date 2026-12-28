@@ -112,6 +112,9 @@ export default function RecognizeSong() {
   const controller = useRef<AbortController | null>(null);
   const pulse = useRef(new Animated.Value(0)).current;
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [foreground, setForeground] = useState(
+    () => AppState.currentState === "active"
+  );
   const stop = useCallback(() => {
     if (cancellation.current) return cancellation.current;
     generation.current++;
@@ -149,7 +152,7 @@ export default function RecognizeSong() {
     return () => subscription.remove();
   }, []);
   useEffect(() => {
-    if (!busy || reduceMotion) {
+    if (!busy || reduceMotion || !foreground) {
       pulse.setValue(0);
       return;
     }
@@ -169,9 +172,10 @@ export default function RecognizeSong() {
     );
     animation.start();
     return () => animation.stop();
-  }, [busy, pulse, reduceMotion]);
+  }, [busy, foreground, pulse, reduceMotion]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
+      setForeground(state === "active");
       if (
         state === "background" &&
         running.current &&

@@ -4,11 +4,7 @@ import {
   encodeAudioBase64,
   decodeAudioAssetInChunks
 } from "./audio-asset-codec";
-import {
-  backgroundTurn,
-  finishParser,
-  finishParserAsync
-} from "./cooperative-work";
+import { finishParser, finishParserAsync } from "./cooperative-work";
 import { performanceAudio } from "./performance-audio";
 import { drumScoreKey, TAB_DRUMS } from "./tablature-drums";
 import hits from "../../assets/metronome/yamaha-kit-hits.json";
@@ -527,7 +523,7 @@ export function preloadYamahaGrooveWave(
 ) {
   const work = renderYamahaGroove(...args);
   const controller = new AbortController();
-  void finishParserAsync(work, controller.signal, true, backgroundTurn).catch(
+  void finishParserAsync(work, controller.signal, true, undefined, 10).catch(
     (error) => {
       if (!controller.signal.aborted)
         console.warn("Could not preload drum pickup", error);

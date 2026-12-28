@@ -763,24 +763,17 @@ describe("free-play guitar metronome", () => {
     const codec = require("../src/components/audio-asset-codec");
     const encode = jest.spyOn(codec, "encodeAudioBase64");
     const settings = { ...defaultMetronome, sound: "drums", groove: "original" } as const;
-    const work = require("../src/components/cooperative-work");
-    const turn = jest.spyOn(work, "backgroundTurn");
     try {
       const expected = yamahaGrooveWave("original", 510, true, undefined, "4/4", 4, 1);
       yamahaGrooveWave("original", 300, false);
       encode.mockClear();
       const encodeBlock = encode.getMockImplementation()!;
       encode.mockImplementationOnce((bytes) => {
-        jest.setSystemTime(Date.now() + 5);
+        jest.setSystemTime(Date.now() + 11);
         return encodeBlock(bytes);
       });
-      turn.mockImplementationOnce(() => Promise.resolve()).mockImplementationOnce(
-        (signal: unknown) => new Promise<void>((resolve) => {
-          (signal as AbortSignal).addEventListener("abort", () => resolve());
-        })
-      );
       const cancel = startFreePlayMetronome(settings, 4, 510, 0, false, voice, Date.now);
-      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(0);
       expect(encode).toHaveBeenCalledTimes(1);
       if (stop) cancel();
       await jest.advanceTimersByTimeAsync(510);
@@ -792,7 +785,6 @@ describe("free-play guitar metronome", () => {
         expect(jest.mocked(performanceAudio.startDrumGroove).mock.lastCall?.[0] === expected).toBe(true);
       }
     } finally {
-      turn.mockRestore();
       encode.mockRestore();
       performanceAudio.drumGrooveLoopSupported = false;
     }
