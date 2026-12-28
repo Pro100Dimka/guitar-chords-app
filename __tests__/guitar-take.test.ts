@@ -215,6 +215,19 @@ test("short FLAC takes limit even the first stroke to the audible frames", async
   }
 });
 
+test("native export shares strokes, preserves release frames and falls back on invalid output", async () => {
+  const {down,up}=require("../assets/guitar-live-strokes/Am.json");
+  const take=new GuitarTake(0);
+  take.pluck(1,down,0,1);
+  take.pluck(1,up,100,0.5);
+  take.pluck(2,down,200,0.3);
+  const expected=await take.render(400);
+  const mix=jest.fn().mockResolvedValueOnce("bad").mockResolvedValueOnce(expected);
+  expect(await take.render(400,undefined,mix)===expected).toBe(true);
+  expect(mix).toHaveBeenCalledWith({frames:8820, rate:22050,waves:[down,up],events:[[0,0,2558,1],[1,2205,8820,0.5],[0,4410,8820,0.3]]});
+  expect(await take.render(400,undefined,mix)===expected).toBe(true);
+});
+
 test("a bundled strum exports the same complete WAV with or without compression", async () => {
   const bundled = require("../assets/guitar-live-strokes/Am.json").down;
   const raw = audioAssetBase64(bundled);

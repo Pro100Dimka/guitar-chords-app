@@ -231,7 +231,7 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
     @objc override static func requiresMainQueueSetup() -> Bool { true }
     @objc override func constantsToExport() -> [AnyHashable: Any] {
         ["hasMetronomeVoice": true, "hasMultiTrackScore": true, "hasExtendedScoreQueue": true,
-         "hasScorePresentationTime": true]
+         "hasScorePresentationTime": true, "hasInstrumentFLAC": true]
     }
     override var methodQueue: DispatchQueue! { control }
     override func supportedEvents() -> [String]! { ["onPerformanceAudio", "onScorePresentation"] }
@@ -792,7 +792,17 @@ class PerformanceAudio: RCTEventEmitter, AVAudioPlayerDelegate {
         pendingFingerings[key] = [resolve]
         worker.async { [weak self] in
             let prepared: (AVAudioPlayer, AVAudioPlayer, Int)? = {
-                guard let data = Data(base64Encoded: wave),
+                let data: Data?
+                let drum = wave.hasPrefix("drum-flac:")
+                if drum || wave.hasPrefix("bass-flac:") {
+                    let parts = wave.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+                    guard parts.count == 4, let rate = Int32(parts[1]),
+                          let gain = Double(parts[2]) else { return nil }
+                    data = FTInstrumentWave(String(parts[3]), rate, gain, drum)
+                } else {
+                    data = Data(base64Encoded: wave)
+                }
+                guard let data,
                       let first = try? AVAudioPlayer(data: data), let second = try? AVAudioPlayer(data: data),
                       first.prepareToPlay(), second.prepareToPlay() else { return nil }
                 return (first, second, data.count * 2)

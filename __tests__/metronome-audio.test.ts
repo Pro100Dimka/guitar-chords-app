@@ -14,6 +14,7 @@ import {
 } from "../src/components/metronome-settings";
 import {
   prepareYamahaGrooveWave,
+  prepareScoreDrum,
   releasePreviousGroove,
   yamahaGrooveWave,
   yamahaHitWave,
@@ -326,6 +327,49 @@ test("switching back reuses the previous native groove until release", () => {
     expect(render("2", 440) === second).toBe(false);
   } finally {
     spy.mockRestore();
+  }
+});
+
+test("an individual drum uses compressed PCM preparation with an exact fallback", async () => {
+  const {hasInstrumentFLAC,preparedFingeringSupported,prepareFingering}=performanceAudio;
+  const prepare=jest.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("codec")).mockResolvedValueOnce(true);
+  try {
+    Object.assign(performanceAudio,{hasInstrumentFLAC:true,preparedFingeringSupported:true,prepareFingering:prepare});
+    await prepareScoreDrum(0,undefined,65);
+    expect(prepare.mock.calls[1][1]).toMatch(/^drum-flac:(22050|48000):65:ZkxhQw/);
+    expect(prepare.mock.calls[2][1]===yamahaHitWave(TAB_DRUMS[0].sample,65)).toBe(true);
+  } finally {
+    Object.assign(performanceAudio,{hasInstrumentFLAC,preparedFingeringSupported,prepareFingering});
+  }
+});
+
+test("a native drum request populates the shared cache only while current", async () => {
+  const controller = new AbortController();
+  const previous = performanceAudio.mixDrums;
+  const render = () => yamahaGrooveWave("4", 403, false);
+  const reference = render();
+  yamahaGrooveWave("1", 452, false);
+  const mix = jest.fn().mockImplementationOnce(async () => {
+    controller.abort();
+    return reference;
+  }).mockResolvedValue(reference);
+  performanceAudio.mixDrums = mix;
+  try {
+    await expect(prepareYamahaGrooveWave(controller.signal,"4",403,false))
+      .rejects.toHaveProperty("name","AbortError");
+    const current = new AbortController().signal;
+    const result = await prepareYamahaGrooveWave(current,"4",403,false);
+    expect(result === reference).toBe(true);
+    expect(render() === result).toBe(true);
+    await prepareYamahaGrooveWave(current,"4",403,false);
+    expect(mix).toHaveBeenCalledTimes(2);
+    const {samples,events,frames,rate} = mix.mock.calls[1][0];
+    expect(rate).toBe(48000);
+    expect(frames).toBe(619008);
+    expect(samples.length).toBe(3);
+    expect(events.length).toBe(yamahaPattern("4","4/4",4).hits.length);
+  } finally {
+    performanceAudio.mixDrums = previous;
   }
 });
 

@@ -61,7 +61,8 @@ export class GuitarTake {
 
   async render(
     now = clock.performance.now(),
-    unpacked?: (wave: string) => string | undefined
+    unpacked?: (wave: string) => string | undefined,
+    mixTake?: (plan: Record<string, unknown>) => Promise<string | undefined>
   ): Promise<string | undefined> {
     if (!this.attacks.length) return;
     const duration = Math.min(
@@ -103,6 +104,25 @@ export class GuitarTake {
           ? frames
           : Math.round((attack.until * rate) / 1000) + fadeFrames
       );
+    if (mixTake && this.attacks.every((a) => !a.wave.startsWith("z:"))) {
+      const indexes = new Map<string, number>();
+      const events = this.attacks.map((attack) => {
+        if (!indexes.has(attack.wave)) indexes.set(attack.wave, indexes.size);
+        return [
+          indexes.get(attack.wave)!,
+          startFrame(attack),
+          endFrame(attack),
+          attack.gain
+        ];
+      });
+      const waves = [...indexes.keys()];
+      // Keep unusually large bridge transfers on the bounded streaming path.
+      if (waves.reduce((total, wave) => total + wave.length, 0) <= 16_000_000) {
+        const result = await mixTake({ frames, rate, waves, events });
+        if (result && result.length === 4 * Math.ceil(totalBytes / 3))
+          return result;
+      }
+    }
     // Decode each source up to its longest audible use, including release.
     const audio = new Map<
       string,

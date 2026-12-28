@@ -10,6 +10,7 @@ jest.unmock("../src/components/performance-audio");
 jest.mock("react-native", () => ({
   Platform: { OS: "ios" },
   NativeModules: {
+    InstrumentMixer: {mixDrums: jest.fn(), cancelDrums: jest.fn(), mixTake: jest.fn()},
     PerformanceAudio: {
       setScoreSampleCount: jest.fn(),
       playMetronomeBeat: jest.fn(),
@@ -24,6 +25,24 @@ jest.mock("react-native", () => ({
 }));
 
 const native = NativeModules.PerformanceAudio;
+
+test("native mix cancellation applies only to the pending request", async () => {
+  const mixer=NativeModules.InstrumentMixer;
+  const first=new AbortController();
+  const second=new AbortController();
+  mixer.mixDrums.mockResolvedValueOnce(null).mockResolvedValueOnce("wave");
+  const a=performanceAudio.mixDrums!({},first.signal);
+  const b=performanceAudio.mixDrums!({},second.signal);
+  first.abort();
+  expect(mixer.cancelDrums).toHaveBeenCalledWith(mixer.mixDrums.mock.calls[0][0]);
+  expect(mixer.mixDrums.mock.calls[0][0]).not.toBe(mixer.mixDrums.mock.calls[1][0]);
+  await expect(a).resolves.toBeUndefined();
+  await expect(b).resolves.toBe("wave");
+  second.abort();
+  expect(mixer.cancelDrums).toHaveBeenCalledTimes(1);
+  mixer.mixTake.mockRejectedValueOnce(new Error("unsupported"));
+  await expect(performanceAudio.mixTake!({})).resolves.toBeUndefined();
+});
 
 // Keep exercising the packed path independently of the shipping asset format.
 function packedStrokes({ down, up }: { down: string; up: string }) {

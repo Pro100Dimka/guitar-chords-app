@@ -78,6 +78,37 @@ export interface PerformanceEvent {
   uri?: string;
 }
 const native = NativeModules.PerformanceAudio;
+const mixer = NativeModules.InstrumentMixer;
+let drumJob = 0;
+
+// Older Dev installations and other platforms retain the same JS renderers.
+async function mixDrums(
+  plan: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  if (signal.aborted) return;
+  const key = String(++drumJob);
+  const cancel = () => mixer.cancelDrums(key);
+  signal.addEventListener("abort", cancel);
+  try {
+    return (await mixer.mixDrums(key, plan)) ?? undefined;
+  } catch {
+    return undefined;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+function nativeRender(name: "mixTake" | "mixBrush") {
+  if (typeof mixer?.[name] !== "function") return undefined;
+  return async (plan: Record<string, unknown>): Promise<string | undefined> => {
+    try {
+      return (await mixer[name](plan)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
 const emitter = new NativeEventEmitter(native);
 // Only a sample write can evict another key. A worker may commit the write
 // at any point before its promise resolves, so don't certify hits meanwhile.
@@ -107,6 +138,14 @@ async function writeFingering(key: string, wave: string): Promise<boolean> {
   }
 }
 export const performanceAudio = {
+  hasInstrumentFLAC: native.hasInstrumentFLAC === true,
+  mixDrums:
+    typeof mixer?.mixDrums === "function" &&
+    typeof mixer.cancelDrums === "function"
+      ? mixDrums
+      : undefined,
+  mixTake: nativeRender("mixTake"),
+  mixBrush: nativeRender("mixBrush"),
   get guitarCacheRevision() {
     return pendingGuitarWrites ? undefined : guitarCacheRevision;
   },

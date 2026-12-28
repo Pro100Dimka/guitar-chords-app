@@ -2,7 +2,7 @@ import { yamahaHitWave } from "../src/components/yamaha-groove";
 import { toByteArray } from "base64-js";
 import { audioAssetBase64 } from "../src/components/audio-asset-codec";
 import { sustainWave } from "../src/components/guitar-sustain";
-import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar } from "../src/components/guitar-audio";
+import { prepareGuitar, preparedGuitarWave, prepareLiveBrush, warmGuitar, releaseGuitarPreviews, liveBrushKey } from "../src/components/guitar-audio";
 import { playGuitar, guitarNoteKey, tabNoteExpression } from "../src/components/guitar-audio";
 import { TAB_TECHNIQUES, TabNote } from "../src/components/tablature";
 
@@ -98,6 +98,61 @@ test("a plain chord matches all six voices of the neutral expression mixer", () 
   // Accumulating phase instead of multiplying the frame index can round
   // either side of an integer PCM boundary.
   expect(error).toBeLessThanOrEqual(1);
+});
+
+test("native brushes share uploaded prefixes and recover from native cache eviction", async () => {
+  const pitches = [null, 48, 52, 55, 60, 64];
+  const down = await prepareLiveBrush(pitches, "down");
+  const up = await prepareLiveBrush(pitches, "up");
+  releaseGuitarPreviews();
+  const previous = performanceAudio.mixBrush;
+  const mix = jest.fn().mockResolvedValueOnce(down).mockResolvedValueOnce(undefined);
+  performanceAudio.mixBrush = mix;
+  try {
+    expect((await prepareLiveBrush(pitches, "down")) === down).toBe(true);
+    expect((await prepareLiveBrush(pitches, "down")) === down).toBe(true);
+    expect(mix).toHaveBeenCalledTimes(1);
+    const first = mix.mock.calls[0][0];
+    expect(first.voices.map(([index]: number[]) => index)).toEqual([1, 2, 3, 4, 5]);
+    expect(first.sources.every(({ parts }: { parts: string[] }) => parts.length > 0)).toBe(true);
+    expect((await prepareLiveBrush(pitches, "up")) === up).toBe(true);
+    const next = mix.mock.calls[1][0];
+    expect(next.voices.map(([index]: number[]) => index)).toEqual([5, 4, 3, 2, 1]);
+    expect(next.sources.every(({ parts }: { parts: string[] }) => !parts.length)).toBe(true);
+    await prepareLiveBrush([null, 49, 52, 55, 60, 64], "up");
+    expect(mix.mock.calls[2][0].sources.every(({ start }: { start: number }) => !start)).toBe(true);
+  } finally {
+    performanceAudio.mixBrush = previous;
+    releaseGuitarPreviews();
+  }
+});
+
+test("native chord rendering leaves expressive plucks in JS and ignores cancelled results", async () => {
+  const notes = [45, 52, 57, 60, 64];
+  const chord = prepareGuitar(notes);
+  const pitches = [null, ...notes];
+  const brush = await prepareLiveBrush(pitches, "down");
+  releaseGuitarPreviews();
+  const previous = performanceAudio.mixBrush;
+  const controller = new AbortController();
+  const mix = jest.fn().mockResolvedValueOnce(chord).mockImplementationOnce(async () => {
+    controller.abort();
+    return brush;
+  });
+  performanceAudio.mixBrush = mix;
+  try {
+    await warmGuitar(notes, 440, controller.signal);
+    expect(preparedGuitarWave("440:" + notes.join(",")) === chord).toBe(true);
+    expect(mix.mock.calls[0][0].texture).toBe("");
+    const effect = tabNoteExpression({ string: 0, fret: 3, tick: 0, duration: 48, techniques: ["slide"] }, 80);
+    await warmGuitar(notes, 440, controller.signal, undefined, effect);
+    expect(mix).toHaveBeenCalledTimes(1);
+    await expect(prepareLiveBrush(pitches, "down", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(preparedGuitarWave(liveBrushKey(pitches, "down"))).toBeUndefined();
+  } finally {
+    performanceAudio.mixBrush = previous;
+    releaseGuitarPreviews();
+  }
 });
 
 test("a mixed stroke has a strong front, a ringing tail and separate up/down attacks", async () => {

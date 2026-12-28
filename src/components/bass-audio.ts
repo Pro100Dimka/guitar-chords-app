@@ -130,13 +130,31 @@ export async function prepareBassNote(
   )
     return;
   if (signal?.aborted) return;
+  const asset = banks[kind][string]()[index];
+  // Use the normal prepared-player cache and its write tracking. The iOS
+  // worker builds the stereo WAV directly, without a PCM round trip via JS.
+  if (
+    performanceAudio.preparedFingeringSupported &&
+    performanceAudio.hasInstrumentFLAC &&
+    asset.startsWith("f:")
+  ) {
+    const ready = await performanceAudio
+      .prepareFingering(
+        key,
+        `bass-flac:${rate}:${gain}:${asset.slice(2)}`,
+        signal
+      )
+      .catch(() => false);
+    if (ready || signal?.aborted) return;
+    // A native decoder may decline a supported asset. Retry with our codec.
+  }
   const source = `${kind}:${string}:${index}`;
   let pending = signal && decoding.get(signal);
   if (signal && !pending) decoding.set(signal, (pending = new Map()));
   let task = pending?.get(source);
   if (!task) {
     task = finishParserAsync(
-      decodeAudioAssetInChunks(banks[kind][string]()[index]),
+      decodeAudioAssetInChunks(asset),
       signal,
       false,
       backgroundTurn

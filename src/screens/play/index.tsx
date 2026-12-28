@@ -1053,7 +1053,8 @@ export default function PlayGuitar() {
       try {
         const wave = await take.render(
           undefined,
-          performanceAudio.unpackedBrush
+          performanceAudio.unpackedBrush,
+          performanceAudio.mixTake
         );
         if (!wave) return;
         const songId = await playRecordingsSong(t("PlayRecordingsTitle"));

@@ -18,6 +18,57 @@ jest.mock("../src/components/performance-audio", () => ({
 
 const first = { tick: 0, fret: 0, string: 0, duration: 24 };
 
+describe("native stereo bass preparation", () => {
+  const original = performanceAudio.hasInstrumentFLAC;
+  const prepare = jest.fn();
+  beforeEach(() => {
+    performanceAudio.hasInstrumentFLAC = true;
+    performanceAudio.preparedFingeringSupported = true;
+    performanceAudio.prepareFingering = prepare.mockReset();
+  });
+  afterEach(() => {
+    performanceAudio.hasInstrumentFLAC = original;
+    performanceAudio.preparedFingeringSupported = false;
+  });
+
+  test("one compressed write on a miss and only a probe on a hit", async () => {
+    const note = { ...first, fret: 1, velocity: 100 };
+    const key = bassNoteKey(note, 0, 28, 50);
+    const asset = require("../assets/bass/finger-0.json")[0];
+    const { signal } = new AbortController();
+    prepare.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await prepareBassNote(note, 0, 28, 50, signal);
+    await prepareBassNote(note, 0, 28, 50, signal);
+    expect(prepare.mock.calls).toEqual([
+      [key, "", signal],
+      [key, "bass-flac:50854:0.625:" + asset.slice(2), signal],
+      [key, "", signal]
+    ]);
+  });
+
+  test("native refusal falls back to the same stereo wave as an older bridge", async () => {
+    const note = { ...first, accent: "dead" } as const;
+    prepare.mockImplementation(async (_, wave: string) => wave.startsWith("UklG"));
+    await prepareBassNote(note, 0, 28, 45);
+    expect(prepare.mock.calls[1][1]).toMatch(/^bass-flac:48000:0\.45:/);
+    const fallback = prepare.mock.calls[2][1];
+    performanceAudio.hasInstrumentFLAC = false;
+    await prepareBassNote(note, 0, 28, 45);
+    expect(prepare.mock.calls).toHaveLength(5);
+    expect(prepare.mock.calls[4][1] === fallback).toBe(true);
+  });
+
+  test("cancelled native preparation never schedules fallback work", async () => {
+    const controller = new AbortController();
+    prepare.mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+      controller.abort();
+      return false;
+    });
+    await prepareBassNote(first, 0, 28, 100, controller.signal);
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+});
+
 test("concurrent bass voices share only the source PCM within one playback", async () => {
   const codec = require("../src/components/audio-asset-codec");
   const decode = jest.spyOn(codec, "decodeAudioAssetInChunks");

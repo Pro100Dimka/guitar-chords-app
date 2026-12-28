@@ -242,7 +242,22 @@ export async function prepareScoreDrum(
   )
     return;
   if (signal?.aborted) return;
-  const wave = yamahaHitWave(TAB_DRUMS[lane].sample, volume);
+  const sample = TAB_DRUMS[lane].sample;
+  if (
+    performanceAudio.preparedFingeringSupported &&
+    performanceAudio.hasInstrumentFLAC &&
+    hits[sample].startsWith("f:")
+  ) {
+    const ready = await performanceAudio
+      .prepareFingering(
+        key,
+        `drum-flac:${kitRate(sample)}:${volume}:${hits[sample].slice(2)}`,
+        signal
+      )
+      .catch(() => false);
+    if (ready || signal?.aborted) return;
+  }
+  const wave = yamahaHitWave(sample, volume);
   if (!performanceAudio.preparedFingeringSupported) {
     performanceAudio.prepareGuitar(key, wave);
     return;
@@ -348,7 +363,7 @@ function blockPeak(
   return peak;
 }
 
-function* renderYamahaGroove(
+function groovePlan(
   groove: Groove,
   beatMs: number,
   guitarMix: boolean,
@@ -356,7 +371,7 @@ function* renderYamahaGroove(
   meter: PlaybackMeter = "4/4",
   beats = Number(meter.split("/")[0]),
   loopOffset = 0
-): Generator<void, string> {
+) {
   const meterKey = `${meter}:${beats}`;
   const pattern = yamahaPattern(groove, meter, beats);
   const seconds = (pattern.beats * beatMs) / 1000;
@@ -368,6 +383,33 @@ function* renderYamahaGroove(
   const playbackKey = legacy
     ? `${legacy.offset}:${legacy.beatsPerBar}:${legacy.accent ? legacy.barPhase : "-"}`
     : String(loopOffset);
+  return {
+    groove,
+    beatMs,
+    guitarMix,
+    legacy,
+    meterKey,
+    pattern,
+    frames,
+    outputRate,
+    loopOffset,
+    playbackKey
+  };
+}
+type GroovePlan = ReturnType<typeof groovePlan>;
+
+function* cachedGroove(plan: GroovePlan) {
+  const {
+    groove,
+    guitarMix,
+    legacy,
+    meterKey,
+    pattern,
+    frames,
+    outputRate,
+    loopOffset,
+    playbackKey
+  } = plan;
   if (
     !legacy &&
     previousLoop?.groove === groove &&
@@ -408,17 +450,42 @@ function* renderYamahaGroove(
       return wave;
     }
   }
-  const mix = new Float32Array(frames);
-  const { floor, min, round } = Math;
-  // Resample a recording once per loop, even when a groove repeats it hundreds of times.
-  const converted = new Map<Instrument, Float32Array>();
+}
+
+function* renderYamahaGroove(...args: Parameters<typeof groovePlan>) {
+  const plan = groovePlan(...args);
+  return (yield* cachedGroove(plan)) ?? (yield* mixGroove(plan));
+}
+
+function* drumEvents({
+  pattern,
+  frames
+}: GroovePlan): Generator<[Instrument, number, number, number]> {
   const closures = pattern.hits
     .filter(([, name]) => name === "hat")
     .map(([beat]) => beat)
     .sort((a, b) => a - b);
-  const fade = Math.round(outputRate * 0.025);
   for (const [beat, instrument, gain] of pattern.hits) {
     const start = Math.round((beat * frames) / pattern.beats);
+    let close = -1;
+    if (instrument === "hatOpen" && closures.length) {
+      const next =
+        closures.find((position) => position > beat) ??
+        closures[0] + pattern.beats;
+      close = Math.round((next * frames) / pattern.beats) - start;
+    }
+    yield [instrument, start, close, gain];
+  }
+}
+
+function* mixGroove(plan: GroovePlan) {
+  const { guitarMix, legacy, pattern, frames, outputRate, loopOffset } = plan;
+  const mix = new Float32Array(frames);
+  const { floor, min, round } = Math;
+  // Resample a recording once per loop, even when a groove repeats it hundreds of times.
+  const converted = new Map<Instrument, Float32Array>();
+  const fade = Math.round(outputRate * 0.025);
+  for (const [instrument, start, closure, gain] of drumEvents(plan)) {
     const original = decoded.get(instrument) ?? (yield* decodeHit(instrument));
     const stride = kitRate(instrument) / outputRate;
     let pcm: Float32Array | Int16Array = original;
@@ -439,16 +506,8 @@ function* renderYamahaGroove(
       }
       pcm = buffer;
     }
-    let length = pcm.length;
-    let close = length;
-    if (instrument === "hatOpen" && closures.length) {
-      // A closed hat on beat one also damps the previous cycle's open hat.
-      const next =
-        closures.find((position) => position > beat) ??
-        closures[0] + pattern.beats;
-      close = Math.round((next * frames) / pattern.beats) - start;
-      length = Math.min(length, close + fade);
-    }
+    const close = closure < 0 ? pcm.length : closure;
+    const length = min(pcm.length, close + fade);
     let target = start % frames;
     // Stop each run at the loop seam or the start of the hi-hat fade.
     // The common mixing path needs no per-sample wrap or envelope checks.
@@ -541,7 +600,20 @@ function* renderYamahaGroove(
   }
   if (index) encoded.push(encodeAudioBase64(bytes.subarray(0, index)));
   yield;
-  const wave = encoded.join("");
+  return saveLoop(plan, encoded.join(""));
+}
+
+function saveLoop(plan: GroovePlan, wave: string) {
+  const {
+    legacy,
+    groove,
+    beatMs,
+    meterKey,
+    frames,
+    outputRate,
+    guitarMix,
+    playbackKey
+  } = plan;
   previousLoop =
     !legacy &&
     lastLoop &&
@@ -573,20 +645,52 @@ export function yamahaGrooveWave(
   return finishParser(renderYamahaGroove(...args));
 }
 
-export function prepareYamahaGrooveWave(
+export async function prepareYamahaGrooveWave(
   signal: AbortSignal,
-  ...args: Parameters<typeof renderYamahaGroove>
+  ...args: Parameters<typeof groovePlan>
 ) {
-  // The native React scheduler can drain successive low-priority tasks in
-  // one frame. Yield to the event loop between slices so touches and beat
-  // timers run while the replacement is mixed. Cache hits finish immediately.
-  return finishParserAsync(
-    renderYamahaGroove(...args),
+  const plan = groovePlan(...args);
+  const cached = await finishParserAsync(
+    cachedGroove(plan),
     signal,
     false,
     undefined,
     10
   );
+  if (cached) return cached;
+  if (
+    !plan.legacy &&
+    !plan.guitarMix &&
+    !plan.loopOffset &&
+    performanceAudio.mixDrums &&
+    !signal.aborted
+  ) {
+    const instruments: Instrument[] = [];
+    const events = Array.from(
+      drumEvents(plan),
+      ([name, start, close, gain]) => {
+        let index = instruments.indexOf(name);
+        if (index < 0) index = instruments.push(name) - 1;
+        return [index, start, close, gain];
+      }
+    );
+    const samples = instruments.map((name) => ({
+      rate: kitRate(name),
+      data: hits[name].slice(2)
+    }));
+    const wave = await performanceAudio.mixDrums(
+      { frames: plan.frames, rate: plan.outputRate, samples, events },
+      signal
+    );
+    if (
+      !signal.aborted &&
+      wave &&
+      wave.length === 4 * Math.ceil((44 + 2 * plan.frames) / 3)
+    )
+      return saveLoop(plan, wave);
+  }
+  // Older builds and unsupported formats retain interruptible rendering.
+  return finishParserAsync(mixGroove(plan), signal, false, undefined, 10);
 }
 
 // A running chord clock cannot wait for an async render at its next beat.

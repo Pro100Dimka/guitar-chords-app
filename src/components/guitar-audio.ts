@@ -1,5 +1,9 @@
 import { writePcmHeader } from "./pcm-wave";
-import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
+import {
+  encodeAudioBase64,
+  decodeAudioAsset,
+  isPackedAudio
+} from "./audio-asset-codec";
 import {
   backgroundTurn,
   finishParserAsync,
@@ -131,7 +135,8 @@ const decoded = new Map<
     data: Int16Array;
     aligned: Int16Array;
     frames: number;
-    nextBlock: number;
+    ends: number[];
+    uploaded: number;
   }
 >();
 function trimGuitarLeadIn(data: Int16Array) {
@@ -157,7 +162,7 @@ function* readString(index: number, frames: number, required: number) {
   let sample = decoded.get(index);
   if (!sample) {
     const data = new Int16Array(frames);
-    sample = { data, aligned: data, frames: 0, nextBlock: 0 };
+    sample = { data, aligned: data, frames: 0, ends: [], uploaded: 0 };
     decoded.set(index, sample);
   }
   const target = Math.min(frames, required);
@@ -168,7 +173,7 @@ function* readString(index: number, frames: number, required: number) {
       // Another voice on this string may have extended the prefix while the
       // renderer yielded. Publish only whole, completely decoded blocks.
       if (sample.frames >= target) break;
-      const bytes = decodeAudioAsset(blocks[sample.nextBlock]);
+      const bytes = decodeAudioAsset(blocks[sample.ends.length]);
       const count = bytes.byteLength / 2;
       // Keep the original signed PCM. A byte copy also accepts packets
       // whose header leaves the first sample at an odd offset.
@@ -181,10 +186,9 @@ function* readString(index: number, frames: number, required: number) {
         for (let i = 0; i < count; i++)
           sample.data[sample.frames + i] = view.getInt16(i * 2, true);
       }
-      if (sample.nextBlock === 0)
-        sample.aligned = trimGuitarLeadIn(sample.data);
+      if (!sample.ends.length) sample.aligned = trimGuitarLeadIn(sample.data);
       sample.frames += count;
-      sample.nextBlock++;
+      sample.ends.push(sample.frames);
     }
   }
   return sample;
@@ -238,7 +242,7 @@ export function liveBrushKey(
   return `live-mixed-brush:${voicing.join(",")}:${direction}`;
 }
 
-export function prepareLiveBrush(
+export async function prepareLiveBrush(
   voicing: readonly (number | null)[],
   direction: BrushDirection,
   signal?: AbortSignal
@@ -247,21 +251,32 @@ export function prepareLiveBrush(
     midi === null ? [] : [index]
   );
   if (direction === "up") strings.reverse();
-  return finishParserAsync(
-    renderGuitar(
-      strings.map((index) => voicing[index]!),
-      440,
-      undefined,
-      undefined,
-      {
-        direction,
-        strings
-      }
-    ),
-    signal,
-    false,
-    backgroundTurn
-  );
+  let native: NativeBrush | undefined =
+    performanceAudio.mixBrush && littleEndian ? {} : undefined;
+  const render = () =>
+    finishParserAsync(
+      renderGuitar(
+        strings.map((index) => voicing[index]!),
+        440,
+        undefined,
+        undefined,
+        {
+          direction,
+          strings
+        },
+        100,
+        native
+      ),
+      signal,
+      false,
+      backgroundTurn
+    );
+  const wave = await render();
+  if (wave) return wave;
+  const mixed = await native?.mix?.(() => !signal?.aborted);
+  if (mixed) return mixed;
+  native = undefined;
+  return render();
 }
 
 export const preparedGuitarWave = (key: string) =>
@@ -334,13 +349,20 @@ function mixStringFrames(
   }
 }
 
+type NativeBrush = {
+  mix?: (active: () => boolean) => Promise<string | undefined>;
+};
+// A Metro reload can replace the recordings without restarting the native module.
+const brushSession = Date.now();
+
 function* renderGuitar(
   notes: number[],
   reference: number,
   stringIndex?: number,
   expression?: GuitarExpression,
   liveBrush?: Brush,
-  volume = 100
+  volume = 100,
+  native?: NativeBrush
 ): Generator<void, string> {
   const key = liveBrush
     ? liveBrushKey(
@@ -369,12 +391,15 @@ function* renderGuitar(
   // Convert the finished mix forward in place. Each Int16 write ends
   // before the next unread Float32, including across cooperative yields.
   const needsMix = Boolean(liveBrush || expression || notes.length !== 1);
-  const storage = new Uint8Array(44 + frames * (needsMix ? 4 : 2));
+  const storage = new Uint8Array(
+    44 + (native ? 0 : frames * (needsMix ? 4 : 2))
+  );
   const bytes = storage.subarray(0, 44 + frames * 2);
-  const pcm = new Int16Array(storage.buffer, 44, frames);
-  const mix = needsMix
-    ? new Float32Array(storage.buffer, 44, frames)
-    : undefined;
+  const pcm = new Int16Array(storage.buffer, 44, native ? 0 : frames);
+  const mix =
+    needsMix && !native
+      ? new Float32Array(storage.buffer, 44, frames)
+      : undefined;
   const techniques = new Set(expression?.techniques);
   const tremolo = techniques.has("tremolo");
   const rasgueado = techniques.has("rasgueado");
@@ -411,6 +436,7 @@ function* renderGuitar(
         diminuendo: (progress: number) => 1 - progress * 0.7
       }[expression.fade]
     : undefined;
+  const voices: number[][] = [];
   for (const [string, midi] of notes.entries()) {
     const frequency = reference * 2 ** ((midi - 69) / 12);
     const index =
@@ -470,6 +496,17 @@ function* renderGuitar(
       // References play at unity; match the native string voices' headroom.
       (stringIndex === undefined && notes.length === 1 ? 0.22 : 1) *
       Math.sqrt((expression?.velocity ?? 64) / 64);
+    if (native) {
+      voices.push([
+        index,
+        data.byteOffset / 2,
+        offset,
+        step,
+        length,
+        gain / 32768
+      ]);
+      continue;
+    }
     if (!mix) {
       for (let block = 0; block < length; block += 4096) {
         yield;
@@ -586,6 +623,57 @@ function* renderGuitar(
       mix[i + offset] += value * fadeIn * fadeOut * gain;
     }
   }
+  if (native) {
+    const sources = [];
+    const updates: { sample: { uploaded: number }; count: number }[] = [];
+    for (const index of new Set(voices.map((v) => v[0]))) {
+      const sample = decoded.get(index);
+      if (!sample) return "";
+      const blocks = loadStrings[index]();
+      const from = sample.uploaded;
+      const count = sample.ends.length;
+      const parts = [];
+      for (let i = from; i < count; ++i) {
+        if (!isPackedAudio(blocks[i])) parts.push(blocks[i]);
+        else {
+          yield;
+          const start = sample.ends[i - 1] ?? 0;
+          parts.push(
+            encodeAudioBase64(
+              new Uint8Array(
+                sample.data.buffer,
+                start * 2,
+                (sample.ends[i] - start) * 2
+              )
+            )
+          );
+        }
+      }
+      sources.push({ index, start: sample.ends[from - 1] ?? 0, parts });
+      updates.push({ sample, count });
+    }
+    const texture = liveBrush && pickAttack(liveBrush.direction);
+    const plan = {
+      session: brushSession,
+      rate,
+      frames,
+      voices,
+      sources,
+      texture: texture ? encodeAudioBase64(new Uint8Array(texture.buffer)) : "",
+      up: liveBrush?.direction === "up"
+    };
+    native.mix = async (active) => {
+      if (!active()) return;
+      const wave = await performanceAudio.mixBrush?.(plan);
+      const valid =
+        wave && wave.length === 4 * Math.ceil((44 + 2 * frames) / 3);
+      for (const { sample, count } of updates)
+        sample.uploaded = valid ? Math.max(sample.uploaded, count) : 0;
+      if (wave && valid && active())
+        return cacheGuitarWave(cache, key, wave, liveBrush);
+    };
+    return "";
+  }
   writePcmHeader(bytes, frames * 2, rate, 1);
   let scale = 1;
   if (liveBrush && mix) {
@@ -621,7 +709,16 @@ function* renderGuitar(
     yield;
     chunks.push(encodeAudioBase64(bytes.subarray(offset, offset + 12288)));
   }
-  const wave = chunks.join("");
+  return cacheGuitarWave(cache, key, chunks.join(""), liveBrush);
+}
+
+function cacheGuitarWave(
+  cache: Map<string, string>,
+  key: string,
+  wave: string,
+  liveBrush?: Brush
+) {
+  cache.delete(key);
   // Bound encoded audio independently of the native player pool. A normal
   // 22 kHz voice is ~176 KB. Retain recurring phrases across native eviction.
   const limit = liveBrush ? 12 : 96;
@@ -702,14 +799,25 @@ async function warmGuitarWave(
         !previews.has(key);
       let missing = false;
       if (!previews.has(key) && !(probe && immediate)) await nextTurn();
-      const render = renderGuitar(
-        notes,
-        reference,
-        stringIndex,
-        expression,
-        undefined,
-        volume
-      );
+      const native: NativeBrush | undefined =
+        performanceAudio.mixBrush &&
+        littleEndian &&
+        !expression &&
+        notes.length > 1 &&
+        notes.length <= 6
+          ? {}
+          : undefined;
+      const makeRender = (request?: NativeBrush) =>
+        renderGuitar(
+          notes,
+          reference,
+          stringIndex,
+          expression,
+          undefined,
+          volume,
+          request
+        );
+      let render = makeRender(native);
       const active = () => [...signals].some((consumer) => !consumer.aborted);
       try {
         while (active()) {
@@ -730,8 +838,14 @@ async function warmGuitarWave(
           do {
             const step = render.next();
             if (step.done) {
-              await prepareNativeGuitar(key, step.value, missing);
-              return step.value;
+              const wave = step.value || (await native?.mix?.(active));
+              if (!active()) return;
+              if (!wave) {
+                render = makeRender();
+                continue;
+              }
+              await prepareNativeGuitar(key, wave, missing);
+              return wave;
             }
           } while (active() && clock.performance.now() < deadline);
           await nextTurn();

@@ -21,6 +21,8 @@
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		5BD81FA42F61EB5E00227B71 /* MicrophoneStreamModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD81FA32F61EB5E00227B71 /* MicrophoneStreamModule.swift */; };
 		5BD81FAB2F61EFBB00227B71 /* MicrophoneStreamModule.m in Sources */ = {isa = PBXBuildFile; fileRef = 5BD81FAA2F61EFBB00227B71 /* MicrophoneStreamModule.m */; };
+		AAE900000000000000000001 /* InstrumentMixer.m in Sources */ = {isa = PBXBuildFile; fileRef = AAE900000000000000000002 /* InstrumentMixer.m */; };
+		AAE900000000000000000011 /* InstrumentWave.m in Sources */ = {isa = PBXBuildFile; fileRef = AAE900000000000000000012 /* InstrumentWave.m */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
 		E8150F1D3188B57C862CD8A3 /* libPods-freetune.a in Frameworks */ = {isa = PBXBuildFile; fileRef = BD01E36BBDA6828B64FDB240 /* libPods-freetune.a */; };
@@ -74,6 +76,8 @@ AAB200000000000000000006 /* Manrope license in Resources */ = {isa = PBXBuildFil
 		5BD81FA32F61EB5E00227B71 /* MicrophoneStreamModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneStreamModule.swift; sourceTree = "<group>"; };
 		5BD81FA92F61EF4D00227B71 /* freetune-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "freetune-Bridging-Header.h"; sourceTree = "<group>"; };
 		5BD81FAA2F61EFBB00227B71 /* MicrophoneStreamModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MicrophoneStreamModule.m; sourceTree = "<group>"; };
+		AAE900000000000000000002 /* InstrumentMixer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InstrumentMixer.m; sourceTree = "<group>"; };
+		AAE900000000000000000012 /* InstrumentWave.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InstrumentWave.m; sourceTree = "<group>"; };
 		5D75797D868545FDB8873037 /* AntDesign.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = AntDesign.ttf; path = "../node_modules/react-native-vector-icons/Fonts/AntDesign.ttf"; sourceTree = "<group>"; };
 		5F266ADC9EE64F71B57AB476 /* Foundation.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = Foundation.ttf; path = "../node_modules/react-native-vector-icons/Fonts/Foundation.ttf"; sourceTree = "<group>"; };
 		652DB7BF37BC47B4A14DD2C1 /* Entypo.ttf */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 9; includeInIndex = 0; lastKnownFileType = unknown; name = Entypo.ttf; path = "../node_modules/react-native-vector-icons/Fonts/Entypo.ttf"; sourceTree = "<group>"; };
@@ -128,6 +132,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			isa = PBXGroup;
 			children = (
 				5BD81FAA2F61EFBB00227B71 /* MicrophoneStreamModule.m */,
+				AAE900000000000000000002 /* InstrumentMixer.m */,
+				AAE900000000000000000012 /* InstrumentWave.m */,
 				5BD81FA92F61EF4D00227B71 /* freetune-Bridging-Header.h */,
 				5BD81FA32F61EB5E00227B71 /* MicrophoneStreamModule.swift */,
                 AAB100000000000000000002 /* PerformanceAudio.swift */,
@@ -432,6 +438,8 @@ AAB200000000000000000005 /* Manrope license */ = {isa = PBXFileReference; lastKn
 			files = (
 				761780ED2CA45674006654EE /* AppDelegate.swift in Sources */,
 				5BD81FAB2F61EFBB00227B71 /* MicrophoneStreamModule.m in Sources */,
+				AAE900000000000000000001 /* InstrumentMixer.m in Sources */,
+				AAE900000000000000000011 /* InstrumentWave.m in Sources */,
 				5BD81FA42F61EB5E00227B71 /* MicrophoneStreamModule.swift in Sources */,
                 AAB100000000000000000001 /* PerformanceAudio.swift in Sources */,
                 AAC300000000000000000001 /* SongRecognition.swift in Sources */,
