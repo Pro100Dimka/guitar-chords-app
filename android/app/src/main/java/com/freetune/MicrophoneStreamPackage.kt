@@ -9,7 +9,8 @@ import com.facebook.react.uimanager.ViewManager
 class MicrophoneStreamPackage : ReactPackage {
 
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-        return listOf(MicrophoneStreamModule(reactContext), PerformanceAudio(reactContext), SongRecognitionModule(reactContext), OfflineChordAnalysisModule(reactContext), ScreenOrientation(reactContext), ModalUpload(reactContext))
+        return listOf(MicrophoneStreamModule(reactContext), PerformanceAudio(reactContext), InstrumentMixer(reactContext),
+            SongRecognitionModule(reactContext), OfflineChordAnalysisModule(reactContext), ScreenOrientation(reactContext), ModalUpload(reactContext))
     }
 
     override fun createViewManagers(

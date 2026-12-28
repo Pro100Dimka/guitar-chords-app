@@ -80,6 +80,22 @@ test("iOS shares a single native FLAC upload and skips PCM decoding", async () =
   expect(decode).not.toHaveBeenCalled();
 });
 
+test.each([true, false])("Android passes tagged FLAC to a capable sampler and handles acceptance=%s", async accepted => {
+  jest.replaceProperty(Platform, "OS", "android");
+  native.hasInstrumentFLAC = true;
+  const key = `live-brush:android:${accepted}`;
+  native.prepareFingering = jest.fn().mockResolvedValueOnce(accepted).mockResolvedValue(true);
+  try {
+    await expect(performanceAudio.prepareFingering(key, flac)).resolves.toBe(true);
+    expect(native.prepareFingering.mock.calls).toEqual(
+      accepted ? [[key, flac]] : [[key, flac], [key, pcm]]
+    );
+  } finally {
+    delete native.hasInstrumentFLAC;
+    performanceAudio.releaseDecodedBrushes();
+  }
+});
+
 test.each(["refused", "rejected", "android"])("FLAC can use the original PCM WAV (%s)", async mode => {
   const key = `live-brush:${mode}:down`;
   native.prepareFingering = jest.fn().mockResolvedValue(true);

@@ -210,12 +210,15 @@ export const performanceAudio = {
     const active = () => [...consumers].some((consumer) => !consumer?.aborted);
     const promote = immediate ? undefined : new AbortController();
     const prepare = async () => {
-      // AVAudioPlayer accepts FLAC directly. Share both the upload and
-      // the PCM fallback if this device cannot prepare the recording.
-      if (wave.startsWith("fw:") && Platform.OS === "ios") {
-        const ready = await storeFingering(key, wave.slice(3)).catch(
-          () => false
-        );
+      // iOS accepts raw FLAC. Android's sampler uses the tagged recording.
+      if (
+        wave.startsWith("fw:") &&
+        (Platform.OS === "ios" || native.hasInstrumentFLAC === true)
+      ) {
+        const ready = await storeFingering(
+          key,
+          Platform.OS === "ios" ? wave.slice(3) : wave
+        ).catch(() => false);
         if (ready || !active()) return ready;
       }
       const decoded = await unpackStroke(
