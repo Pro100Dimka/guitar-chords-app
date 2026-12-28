@@ -197,7 +197,8 @@ test("short repeated strokes share the longest audible prefix at mixed rates", a
 });
 
 test("a bundled strum exports the same complete WAV with or without compression", async () => {
-  const raw = require("../assets/guitar-live-strokes/Am.json").down;
+  const bundled = require("../assets/guitar-live-strokes/Am.json").down;
+  const raw = audioAssetBase64(bundled);
   const bytes = toByteArray(raw);
   const packet = new Uint8Array(bytes.length + 1);
   packet.set(bytes, 1);
@@ -210,6 +211,7 @@ test("a bundled strum exports the same complete WAV with or without compression"
   };
   const actual = await record(stroke);
   expect(actual === (await record(raw))).toBe(true);
+  expect(actual === (await record(bundled))).toBe(true);
   const pcm = toByteArray(actual);
   const wav = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
   expect(wav.getUint32(4, true)).toBe(pcm.byteLength - 8);

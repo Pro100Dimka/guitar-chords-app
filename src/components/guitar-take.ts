@@ -1,5 +1,9 @@
 import { toByteArray } from "base64-js";
-import { encodeAudioBase64, decodeAudioAsset } from "./audio-asset-codec";
+import {
+  encodeAudioBase64,
+  decodeAudioAsset,
+  isPackedAudio
+} from "./audio-asset-codec";
 import { backgroundTurn, cooperativeWork } from "./cooperative-work";
 import { Dirs, FileSystem } from "react-native-file-access";
 
@@ -67,9 +71,9 @@ export class GuitarTake {
     await backgroundTurn();
     const checkpoint = cooperativeWork(backgroundTurn);
     const resolve = (wave: string) =>
-      wave.startsWith("z:") ? (unpacked?.(wave) ?? wave) : wave;
+      isPackedAudio(wave) ? (unpacked?.(wave) ?? wave) : wave;
     const initial = resolve(this.attacks[0].wave);
-    const compressed = initial.startsWith("z:");
+    const compressed = isPackedAudio(initial);
     const first = compressed
       ? view(decodeAudioAsset(initial))
       : header(initial);
@@ -117,7 +121,7 @@ export class GuitarTake {
         const pause = checkpoint();
         if (pause) await pause;
         let wave = resolve(attack.wave);
-        if (!wave.startsWith("z:")) {
+        if (!isPackedAudio(wave)) {
           const ratio = header(wave).getUint32(24, true) / rate;
           // Include the interpolation neighbour. Six bytes align both
           // 16-bit samples and base64 triplets.

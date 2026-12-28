@@ -86,6 +86,11 @@ import {
   saveGuitarTake
 } from "../../components/guitar-take";
 import { performanceAudio } from "../../components/performance-audio";
+import {
+  isPackedAudio,
+  unpackAudioBase64
+} from "../../components/audio-asset-codec";
+import { finishParserAsync } from "../../components/cooperative-work";
 import { sustainWave } from "../../components/guitar-sustain";
 import {
   preloadClick,
@@ -1577,13 +1582,16 @@ export default function PlayGuitar() {
           if (!strings && recordedStrokeChord) {
             key = `live-brush:${recordedStrokeChord}:${direction}`;
             const source = readLiveStrokes(recordedStrokeChord)?.[direction];
-            if (source?.startsWith("z:")) {
-              wave = performanceAudio.preparedBrush?.(key);
-              if (!wave) {
-                await performanceAudio.prepareFingering(key, source, signal);
-                wave = performanceAudio.preparedBrush?.(key);
-              }
-            } else wave = source;
+            // A natively prepared FLAC needs PCM only for this sustain cut.
+            wave =
+              source && isPackedAudio(source)
+                ? (performanceAudio.preparedBrush?.(key) ??
+                  (await finishParserAsync(
+                    unpackAudioBase64(source),
+                    signal,
+                    false
+                  )))
+                : source;
           } else {
             key = liveBrushKey(shape, direction);
             wave =

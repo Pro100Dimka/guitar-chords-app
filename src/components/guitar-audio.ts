@@ -212,9 +212,9 @@ function pickAttack(direction: BrushDirection) {
   // Use only the short, high-frequency pick noise from the owner's E stroke.
   // The notes and decay of the new chord come from its own strings.
   const recording: typeof import("../../assets/guitar-live-strokes/E.json") = require("../../assets/guitar-live-strokes/E.json");
-  const bytes = decodeAudioAsset(recording[direction]);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const attack = new Float32Array(Math.round(22050 * 0.078));
+  const bytes = decodeAudioAsset(recording[direction], attack.length);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let peak = 0;
   for (let i = 2; i < attack.length; i++) {
     const at = 44 + i * 2;

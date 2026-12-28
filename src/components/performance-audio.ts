@@ -1,5 +1,9 @@
-import { NativeEventEmitter, NativeModules } from "react-native";
-import { audioAssetBase64, unpackAudioBase64 } from "./audio-asset-codec";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
+import {
+  audioAssetBase64,
+  isPackedAudio,
+  unpackAudioBase64
+} from "./audio-asset-codec";
 import { backgroundTurn, cooperativeWork, inputTurn } from "./cooperative-work";
 import {
   prioritizeGuitarTouch,
@@ -147,7 +151,7 @@ export const performanceAudio = {
     // A residency probe always reaches native immediately, even if the same
     // key has a background decode pending.
     if (!wave) return native.prepareFingering(key, wave);
-    if (!wave.startsWith("z:")) return storeFingering(key, wave);
+    if (!isPackedAudio(wave)) return storeFingering(key, wave);
     const cached = decodedBrushes.get(key);
     if (cached?.source === wave) return storeFingering(key, cached.decoded);
     const release =
@@ -165,25 +169,33 @@ export const performanceAudio = {
     const urgent = new Set(immediate ? [signal] : []);
     const active = () => [...consumers].some((consumer) => !consumer?.aborted);
     const promote = immediate ? undefined : new AbortController();
-    const promise = unpackStroke(
-      wave,
-      active,
-      () => [...urgent].some((consumer) => !consumer?.aborted),
-      promote?.signal
-    )
-      .then((decoded) => {
-        if (!decoded || !active()) return false;
-        if (key.startsWith("live-brush:")) {
-          decodedBrushes.set(key, { source: wave, decoded });
-          if (decodedBrushes.size > 8)
-            decodedBrushes.delete(decodedBrushes.keys().next().value!);
-        }
-        return storeFingering(key, decoded);
-      })
-      .finally(() => {
-        if (preparingStrokes.get(key)?.consumers === consumers)
-          preparingStrokes.delete(key);
-      });
+    const prepare = async () => {
+      // AVAudioPlayer accepts FLAC directly. Share both the upload and
+      // the PCM fallback if this device cannot prepare the recording.
+      if (wave.startsWith("fw:") && Platform.OS === "ios") {
+        const ready = await storeFingering(key, wave.slice(3)).catch(
+          () => false
+        );
+        if (ready || !active()) return ready;
+      }
+      const decoded = await unpackStroke(
+        wave,
+        active,
+        () => [...urgent].some((consumer) => !consumer?.aborted),
+        promote?.signal
+      );
+      if (!decoded || !active()) return false;
+      if (key.startsWith("live-brush:")) {
+        decodedBrushes.set(key, { source: wave, decoded });
+        if (decodedBrushes.size > 8)
+          decodedBrushes.delete(decodedBrushes.keys().next().value!);
+      }
+      return storeFingering(key, decoded);
+    };
+    const promise = prepare().finally(() => {
+      if (preparingStrokes.get(key)?.consumers === consumers)
+        preparingStrokes.delete(key);
+    });
     preparingStrokes.set(key, { consumers, urgent, promote, active, promise });
     return release ? promise.finally(release) : promise;
   },

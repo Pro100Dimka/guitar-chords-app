@@ -1,8 +1,13 @@
 import { fromByteArray, toByteArray } from "base64-js";
 import { Inflate, inflateSync } from "fflate";
 import { finishParser } from "./cooperative-work";
+import { decodeBundledFlac } from "./bundled-flac";
 
 const prefix = "z:";
+export const isPackedAudio = (encoded: string) =>
+  encoded.startsWith(prefix) ||
+  encoded.startsWith("fw:") ||
+  encoded.startsWith("f:");
 
 const alphabet =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -53,7 +58,12 @@ export function encodeAudioBase64(bytes: Uint8Array): string {
   return chunks.join("");
 }
 
-export function decodeAudioAsset(encoded: string): Uint8Array {
+export function decodeAudioAsset(
+  encoded: string,
+  flacFrameLimit?: number
+): Uint8Array {
+  if (encoded.startsWith("f:") || encoded.startsWith("fw:"))
+    return finishParser(decodeBundledFlac(encoded, 32768, flacFrameLimit));
   if (!encoded.startsWith(prefix)) return toByteArray(encoded);
   return finishParser(
     unpack(inflateSync(toByteArray(encoded.slice(prefix.length))))
@@ -65,6 +75,8 @@ export function* decodeAudioAssetInChunks(
   encoded: string,
   blockChars: 8192 | 32768 = 32768
 ): Generator<void, Uint8Array> {
+  if (encoded.startsWith("f:") || encoded.startsWith("fw:"))
+    return yield* decodeBundledFlac(encoded, blockChars);
   if (!encoded.startsWith(prefix)) return toByteArray(encoded);
   if (encoded.length - prefix.length <= blockChars) {
     const packet = inflateSync(toByteArray(encoded.slice(prefix.length)));
@@ -213,13 +225,13 @@ function* unpack(
 }
 
 export function audioAssetBase64(encoded: string) {
-  return encoded.startsWith(prefix)
+  return isPackedAudio(encoded)
     ? encodeAudioBase64(decodeAudioAsset(encoded))
     : encoded;
 }
 
 export function* unpackAudioBase64(encoded: string): Generator<void, string> {
-  if (!encoded.startsWith(prefix)) return encoded;
+  if (!isPackedAudio(encoded)) return encoded;
   const bytes = yield* decodeAudioAssetInChunks(encoded);
   const chunks: string[] = [];
   for (let start = 0; start < bytes.length; start += 12288) {
