@@ -790,6 +790,43 @@ describe("free-play guitar metronome", () => {
     }
   });
 
+  test.each([true, false])("an unfinished pickup can defer only one beat and respects stop (%s)", async (stop) => {
+    performanceAudio.drumGrooveLoopSupported = true;
+    const kit = require("../src/components/yamaha-groove");
+    const preload = jest.spyOn(kit, "preloadYamahaGrooveWave");
+    const first = { ready: false, cancel: jest.fn(), finish: jest.fn() };
+    const retry = { ready: false, cancel: jest.fn(), finish: jest.fn() };
+    preload.mockReturnValueOnce(first).mockReturnValueOnce(retry);
+    const settings = { ...defaultMetronome, sound: "drums" } as const;
+    try {
+      const expected = yamahaGrooveWave("original", 501, true, undefined, "4/4", 4, 4);
+      yamahaGrooveWave("original", 501, true);
+      const cancel = startFreePlayMetronome(settings, 4, 501, -1502, false, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(first.cancel).toHaveBeenCalledTimes(1);
+      expect(first.finish).not.toHaveBeenCalled();
+      expect(preload.mock.calls.map(call => call[6])).toEqual([3, 4]);
+      if (stop) cancel();
+      await jest.advanceTimersByTimeAsync(500);
+      expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(preload).toHaveBeenCalledTimes(2);
+      if (stop) {
+        expect(retry.cancel).toHaveBeenCalledTimes(1);
+        expect(performanceAudio.startDrumGroove).not.toHaveBeenCalled();
+      } else {
+        expect(retry.finish).toHaveBeenCalledTimes(1);
+        const calls = jest.mocked(performanceAudio.startDrumGroove).mock.calls;
+        expect(calls).toHaveLength(1);
+        expect(calls[0][0] === expected).toBe(true);
+        expect(calls[0][1]).toBe(settings.volume);
+      }
+    } finally {
+      preload.mockRestore();
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
   test.each([true, false])("drums enter mid-bar using the prepared offset (native %s)", async (native) => {
     performanceAudio.drumGrooveLoopSupported = native;
     const codec = require("../src/components/audio-asset-codec");

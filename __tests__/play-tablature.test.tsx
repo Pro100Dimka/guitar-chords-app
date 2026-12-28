@@ -3,6 +3,7 @@ import { toByteArray } from "base64-js";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  AccessibilityInfo,
   Alert,
   AppState,
   ImageBackground,
@@ -512,6 +513,19 @@ test("the picker suspends and restores the same string handlers", async () => {
   }
 });
 
+test("screen reader users can navigate to every chord without dragging", async () => {
+  await render();
+  const add = screen!.root.findAll(node =>
+    node.props.accessibilityLabel === "AddChord" && typeof node.props.onPress === "function"
+  )[0];
+  jest.mocked(AccessibilityInfo.isScreenReaderEnabled).mockResolvedValueOnce(true);
+  await act(async () => add.props.onPress());
+  const list = screen!.root.findByProps({ testID: "chord-dropdown-list" });
+  expect(list.findAll(node => node.props.accessibilityRole === "button" &&
+    typeof node.props.onPress === "function" && typeof node.props.style === "function")
+  ).toHaveLength(96);
+});
+
 test.each([[377, 3], [378, 4], [379, 4]])(
   "the chord picker mounts only the first viewport and one spare row at width %i",
   async (width, columns) => {
@@ -525,11 +539,13 @@ test.each([[377, 3], [378, 4], [379, 4]])(
     const list = screen!.root.findByProps({ testID: "chord-dropdown-list" });
     const [visible, remaining] = list.props.children;
     expect(visible).toHaveLength(columns * 17);
-    expect(remaining.props.height).toBe((96 / columns - 17) * 34);
+    expect(StyleSheet.flatten(remaining.props.style).height).toBe((96 / columns - 17) * 34);
     const mounted = () => list.findAll(node => node.props.accessibilityRole === "button" &&
       typeof node.props.onPress === "function" && typeof node.props.style === "function");
     expect(mounted()).toHaveLength(columns * 17);
     await act(async () => jest.advanceTimersByTimeAsync(17));
+    expect(mounted()).toHaveLength(columns * 17);
+    await act(async () => list.props.onScrollBeginDrag());
     expect(mounted()).toHaveLength(96);
   }
 );
@@ -557,7 +573,8 @@ test.each([
       });
     };
     await press("AddChord");
-    await act(async () => jest.advanceTimersByTimeAsync(17));
+    const list = screen!.root.findByProps({ testID: "chord-dropdown-list" });
+    await act(async () => list.props.onScroll());
     await press(`${root}${family}`);
     expect(
       screen!.root.findAll(

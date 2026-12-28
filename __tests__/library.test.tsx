@@ -2,6 +2,7 @@ import { pick } from "@react-native-documents/picker";
 import React from "react";
 import Renderer, { act } from "react-test-renderer";
 import {
+  ActivityIndicator,
   AppState,
   FlatList,
   Image,
@@ -760,6 +761,30 @@ test("live search joins bands and binds apostrophes as data", async () => {
     })
   );
 });
+
+test.each(["initial", "next"])(
+  "leaving the library stops the %s page spinner even if the read is pending",
+  async (page) => {
+    let finish!: (rows: typeof songs) => void;
+    const fetch = jest.mocked(getAllItems);
+    if (page === "next") fetch.mockResolvedValueOnce(songs);
+    fetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue(songs);
+    await act(async () => { screen = Renderer.create(<Library />); });
+    if (page === "next")
+      await act(async () => screen.root.findByType(FlatList).props.onEndReached());
+    const spinners = () => screen.root.findAllByType(ActivityIndicator);
+    expect(spinners()).toHaveLength(1);
+    mockFocused = false;
+    await act(async () => screen.update(<Library />));
+    expect(spinners()).toHaveLength(0);
+    await act(async () => finish([]));
+    mockFocused = true;
+    await act(async () => screen.update(<Library />));
+    expect(screen.root.findByType(FlatList).props.data).toEqual(songs);
+    expect(spinners()).toHaveLength(0);
+  }
+);
 
 test("repeated end events share one pending page request", async () => {
   let finish!: (rows: typeof songs) => void;

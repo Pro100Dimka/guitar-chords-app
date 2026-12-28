@@ -10,6 +10,7 @@ import React, {
   useState
 } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   AppState,
@@ -361,20 +362,58 @@ function guitarVoicing(frets: readonly (number | null)[]) {
   );
 }
 
-// Reserve the scroll range without creating offscreen buttons on opening.
-function RemainingChoices({
-  height,
-  children
+// Keep the full scroll range, but skip offscreen buttons for quick selections.
+function PickerList({
+  name,
+  overflows,
+  remainingHeight,
+  visible,
+  remaining
 }: {
-  height: number;
-  children: () => React.ReactNode;
+  name: string;
+  overflows: boolean;
+  remainingHeight: number;
+  visible: React.ReactNode;
+  remaining: () => React.ReactNode;
 }) {
-  const [ready, setReady] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const pending = remainingHeight > 0 && !expanded;
+  const expand = pending ? () => setExpanded(true) : undefined;
   useEffect(() => {
-    const frame = requestAnimationFrame(() => setReady(true));
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return ready ? children() : <View style={[styles.pickerSpace, { height }]} />;
+    if (!pending) return;
+    let active = true;
+    const reveal = (enabled: boolean) => {
+      if (active && enabled) setExpanded(true);
+    };
+    const subscription = AccessibilityInfo.addEventListener(
+      "screenReaderChanged",
+      reveal
+    );
+    AccessibilityInfo.isScreenReaderEnabled().then(reveal, () => reveal(true));
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [pending]);
+  return (
+    <ScrollView
+      testID={`${name}-dropdown-list`}
+      style={styles.dropdownNotes}
+      contentContainerStyle={styles.dropdownList}
+      scrollEnabled={overflows}
+      showsVerticalScrollIndicator={overflows}
+      persistentScrollbar={overflows}
+      onScrollBeginDrag={expand}
+      onScroll={expand}
+    >
+      {visible}
+      {pending ? (
+        <View style={[styles.pickerSpace, { height: remainingHeight }]} />
+      ) : remainingHeight > 0 ? (
+        remaining()
+      ) : null}
+    </ScrollView>
+  );
 }
 
 const chordFamilies = ["", "7", "m7", "maj7", "sus2", "sus4", "5"];
@@ -2827,28 +2866,18 @@ export default function PlayGuitar() {
   };
   const firstChoices = (pickerRows + 1) * pickerColumns;
   const dropdownChoices = picker ? (
-    <ScrollView
+    <PickerList
       key={pickerListName}
-      testID={`${pickerListName}-dropdown-list`}
-      style={styles.dropdownNotes}
-      contentContainerStyle={styles.dropdownList}
-      scrollEnabled={pickerOverflows}
-      showsVerticalScrollIndicator={pickerOverflows}
-      persistentScrollbar={pickerOverflows}
-    >
-      {pickerChoices.slice(0, firstChoices).map(renderChoice)}
-      {pickerChoices.length > firstChoices && (
-        <RemainingChoices
-          height={(choiceRows - pickerRows - 1) * chordPickerRowHeight}
-        >
-          {() =>
-            pickerChoices
-              .slice(firstChoices)
-              .map((name, index) => renderChoice(name, index + firstChoices))
-          }
-        </RemainingChoices>
-      )}
-    </ScrollView>
+      name={pickerListName}
+      overflows={pickerOverflows}
+      remainingHeight={(choiceRows - pickerRows - 1) * chordPickerRowHeight}
+      visible={pickerChoices.slice(0, firstChoices).map(renderChoice)}
+      remaining={() =>
+        pickerChoices
+          .slice(firstChoices)
+          .map((name, index) => renderChoice(name, index + firstChoices))
+      }
+    />
   ) : null;
   const chordControl = useMemo(() => {
     if (tabPlayback || !progression.length) return null;

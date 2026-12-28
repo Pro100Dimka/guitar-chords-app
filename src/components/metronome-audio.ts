@@ -49,7 +49,7 @@ let grooveStart:
       offset: number;
       beatMs: number;
       pattern: ReturnType<typeof yamahaPattern>;
-      lights: Map<number, number>[];
+      lights?: Map<number, number>[];
     }
   | undefined;
 let clickLoopKey: string | undefined;
@@ -243,24 +243,12 @@ function playDrumPulse(
     pulse < grooveStart.pulse;
   if (restart || !grooveStart) {
     const pattern = yamahaPattern(groove, meter, beatsPerBar);
-    const lights = Array.from(
-      { length: pattern.beats },
-      () => new Map<number, number>()
-    );
-    for (const [position, instrument] of pattern.hits) {
-      const beatLights = lights[Math.floor(position)];
-      beatLights.set(
-        position,
-        (beatLights.get(position) ?? 0) | yamahaHitMask(instrument)
-      );
-    }
     grooveStart = {
       key: grooveKey,
       pulse,
       offset: pulse % pattern.beats,
       beatMs,
-      pattern,
-      lights
+      pattern
     };
     controller.prepared?.clear();
   }
@@ -336,6 +324,20 @@ function playDrumPulse(
     }
   }
   if (!controller.onDrumHit) return;
+  if (!grooveStart.lights) {
+    const lights = Array.from(
+      { length: pattern.beats },
+      () => new Map<number, number>()
+    );
+    for (const [position, instrument] of pattern.hits) {
+      const beatLights = lights[Math.floor(position)];
+      beatLights.set(
+        position,
+        (beatLights.get(position) ?? 0) | yamahaHitMask(instrument)
+      );
+    }
+    grooveStart.lights = lights;
+  }
   for (const [position, hits] of grooveStart.lights[beat]) {
     const delay = (position - beat) * beatMs - latenessMs;
     const light = () =>
@@ -743,6 +745,7 @@ export function startFreePlayMetronome(
   const interval = beatMs / division;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pickup: ReturnType<typeof preloadYamahaGrooveWave> | undefined;
+  let deferredPickup = false;
   let needsPickup =
     !downbeat &&
     settings.sound === "drums" &&
@@ -789,8 +792,15 @@ export function startFreePlayMetronome(
         const elapsed = now() - origin;
         const due = Math.floor(elapsed / interval);
         const late = elapsed - due * interval;
-        const onTime = due >= pulse && late <= Math.min(100, interval / 2);
+        let onTime = due >= pulse && late <= Math.min(100, interval / 2);
         if (pickup) {
+          // Joining just before a beat can leave the rotation unfinished.
+          // Give it one full beat at the next offset instead of blocking the
+          // chord clock on this beat. Never postpone repeatedly on slow CPUs.
+          if (onTime && !deferredPickup && (!pickup.ready || due !== pulse)) {
+            deferredPickup = true;
+            onTime = false;
+          }
           if (onTime && due === pulse) pickup.finish();
           else pickup.cancel();
           pickup = undefined;

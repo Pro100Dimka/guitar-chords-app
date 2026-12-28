@@ -460,7 +460,7 @@ const Library: React.FC = () => {
           )}
         </Sheet>
       )}
-      {loading && !songs.length && (
+      {visible && loading && !songs.length && (
         <ActivityIndicator
           size="large"
           color={palette.colors.white}
@@ -504,7 +504,7 @@ const Library: React.FC = () => {
           onEndReachedThreshold={0.5}
           contentContainerStyle={styles.listContent}
           ListFooterComponent={
-            loadingMore ? (
+            visible && loadingMore ? (
               <ActivityIndicator style={styles.activityIndicatorFlat} />
             ) : null
           }

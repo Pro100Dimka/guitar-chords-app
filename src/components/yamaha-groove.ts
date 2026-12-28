@@ -240,42 +240,52 @@ export async function prepareScoreDrum(
 function* rotateLoop(wave: string, frames: number, offset: number) {
   const cut = offset * 2;
   if (!cut) return wave;
-  if (cut % 3 === 0 && frames % 3 === 0) {
-    // The 44-byte header shares its final quartet with the first PCM byte.
-    const first = 56;
-    const seam = first + (cut / 3) * 4;
-    const head = toByteArray(wave.slice(first, first + 4));
-    const split = toByteArray(wave.slice(seam, seam + 4));
-    const tail = toByteArray(wave.slice(-4));
-    return (
-      wave.slice(0, first) +
-      fromByteArray(Uint8Array.of(head[0], head[1], split[2])) +
-      wave.slice(seam + 4, -4) +
-      fromByteArray(Uint8Array.of(tail[0], tail[1], head[2])) +
-      wave.slice(first + 4, seam) +
-      fromByteArray(split.subarray(0, 2))
-    );
-  }
-  const bytes = new Uint8Array(44 + frames * 2);
-  const end = bytes.length - cut;
-  for (let i = 0; i < wave.length; i += 16384) {
-    const block = toByteArray(wave.slice(i, i + 16384));
-    const start = (i / 4) * 3;
-    if (!start) bytes.set(block.subarray(0, 44));
-    const from = Math.max(44 - start, 0);
-    const split = Math.min(block.length, Math.max(0, 44 + cut - start));
-    if (from < split)
-      bytes.set(block.subarray(from, split), end + start + from - 44);
-    if (split < block.length)
-      bytes.set(block.subarray(split), start + split - cut);
-    yield;
-  }
+  const total = 44 + frames * 2;
   const parts: string[] = [];
-  for (let i = 0; i < bytes.length; i += 12288) {
-    parts.push(encodeAudioBase64(bytes.subarray(i, i + 12288)));
-    yield;
+  // Only the two joins can split a base64 triple across source ranges.
+  const seam = new Uint8Array(3);
+  let pending = 0;
+  const read = (start: number, length: number) => {
+    const first = Math.floor(start / 3) * 4;
+    const end = Math.ceil((start + length) / 3) * 4;
+    return toByteArray(wave.slice(first, end)).subarray(
+      start % 3,
+      (start % 3) + length
+    );
+  };
+  for (const [from, end] of [
+    [0, 44],
+    [44 + cut, total],
+    [44, 44 + cut]
+  ]) {
+    let pos = from;
+    if (pending) {
+      const take = Math.min(3 - pending, end - pos);
+      seam.set(read(pos, take), pending);
+      pos += take;
+      pending += take;
+      if (pending < 3) continue;
+      parts.push(fromByteArray(seam));
+      pending = 0;
+    }
+    const fullEnd = end - ((end - pos) % 3);
+    if (pos % 3 === 0) {
+      parts.push(wave.slice((pos / 3) * 4, (fullEnd / 3) * 4));
+    } else {
+      for (; pos < fullEnd; pos += 12288) {
+        const length = Math.min(12288, fullEnd - pos);
+        parts.push(encodeAudioBase64(read(pos, length)));
+        yield;
+      }
+    }
+    pending = end - fullEnd;
+    if (pending) seam.set(read(fullEnd, pending));
   }
-  return parts.join("");
+  if (pending) parts.push(fromByteArray(seam.subarray(0, pending)));
+  // Preserve the cheap concatenation path when both ranges were aligned.
+  return cut % 3 === 0 && frames % 3 === 0
+    ? parts.reduce((result, part) => result + part, "")
+    : parts.join("");
 }
 
 // Keep per-sample counters local instead of in the suspended generator.
@@ -287,6 +297,20 @@ function mixBlock(
   end: number,
   gain: number
 ) {
+  // Keep Float32 rounding and hit order intact while sharing loop control.
+  const stop = end - 7;
+  while (frame < stop) {
+    mix[target] += pcm[frame] * gain;
+    mix[target + 1] += pcm[frame + 1] * gain;
+    mix[target + 2] += pcm[frame + 2] * gain;
+    mix[target + 3] += pcm[frame + 3] * gain;
+    mix[target + 4] += pcm[frame + 4] * gain;
+    mix[target + 5] += pcm[frame + 5] * gain;
+    mix[target + 6] += pcm[frame + 6] * gain;
+    mix[target + 7] += pcm[frame + 7] * gain;
+    frame += 8;
+    target += 8;
+  }
   while (frame < end) mix[target++] += pcm[frame++] * gain;
 }
 
@@ -523,13 +547,20 @@ export function preloadYamahaGrooveWave(
 ) {
   const work = renderYamahaGroove(...args);
   const controller = new AbortController();
-  void finishParserAsync(work, controller.signal, true, undefined, 10).catch(
+  let ready = false;
+  void finishParserAsync(work, controller.signal, true, undefined, 10).then(
+    () => {
+      ready = true;
+    },
     (error) => {
       if (!controller.signal.aborted)
         console.warn("Could not preload drum pickup", error);
     }
   );
   return {
+    get ready() {
+      return ready;
+    },
     cancel: () => controller.abort(),
     finish: () => {
       controller.abort();
