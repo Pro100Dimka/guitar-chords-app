@@ -79,7 +79,12 @@ export class GuitarTake {
     // Full blocks end on a PCM frame and a base64 triplet. Only the last gets padding.
     const bytes = new Uint8Array(Math.min(98_304, totalBytes));
     bytes.set(new Uint8Array(first.buffer, first.byteOffset, 44));
-    const mix = new Float32Array(frames);
+    // Match the encoded blocks, including the 22 sample slots occupied by
+    // the WAV header. Empty stretches of a take need no Float32 storage.
+    const blockFrames = bytes.length / 2;
+    const blocks: (Float32Array | undefined)[] = new Array(
+      Math.ceil(totalBytes / bytes.length)
+    );
     const fadeFrames = Math.max(1, Math.round(rate * 0.016));
     const startFrame = (attack: Attack) =>
       Math.round((attack.at * rate) / 1000);
@@ -130,12 +135,18 @@ export class GuitarTake {
       const direct =
         rateRatio === 1 ? Math.min(length, end - start - fadeFrames) : 0;
       for (let i = 0; i < length; ) {
-        const stop = Math.min(length, i + remaining);
+        const block = Math.floor((start + i + 22) / blockFrames);
+        const base = block * blockFrames - 22;
+        const mix = (blocks[block] ??= new Float32Array(
+          Math.min(blockFrames, frames - base)
+        ));
+        const offset = start - base;
+        const stop = Math.min(length, i + remaining, mix.length - offset);
         remaining -= stop - i;
         // Same-rate PCM before the release tail needs neither interpolation nor a fade.
         const fullGainEnd = Math.min(stop, direct);
         for (; i < fullGainEnd; i++)
-          mix[start + i] +=
+          mix[offset + i] +=
             (pcm.getInt16(44 + 2 * i, true) * attack.gain) / 32768;
         for (; i < stop; i++) {
           const fade = Math.min(1, (end - start - i - 1) / fadeFrames);
@@ -147,7 +158,7 @@ export class GuitarTake {
             true
           );
           const value = a + (b - a) * (source - frame);
-          mix[start + i] += (value * attack.gain * fade) / 32768;
+          mix[offset + i] += (value * attack.gain * fade) / 32768;
         }
         if (!remaining) {
           remaining = 32_768;
@@ -159,9 +170,10 @@ export class GuitarTake {
     // Scale the finished mix as a whole so overlapping strokes keep their
     // relative levels. Leave takes within the PCM range at their original gain.
     let peak = 1;
-    for (let i = 0; i < frames; ) {
-      const stop = Math.min(frames, i + 32_768);
-      for (; i < stop; i++) peak = Math.max(peak, Math.abs(mix[i]));
+    for (const mix of blocks) {
+      if (!mix) continue;
+      for (let i = 0; i < mix.length; i++)
+        peak = Math.max(peak, Math.abs(mix[i]));
       const pause = checkpoint();
       if (pause) await pause;
     }
@@ -170,14 +182,21 @@ export class GuitarTake {
     wav.setUint32(4, totalBytes - 8, true);
     wav.setUint32(40, frames * 2, true);
     const chunks: string[] = [];
-    let offset = 44;
-    for (let frame = 0; frame < frames; ) {
-      const stop = Math.min(frames, frame + (bytes.length - offset) / 2);
-      for (; frame < stop; frame++, offset += 2)
-        wav.setInt16(offset, mix[frame] * pcmScale, true);
-      chunks.push(encodeAudioBase64(bytes.subarray(0, offset)));
-      offset = 0;
-      if (frame < frames) {
+    for (let block = 0; block < blocks.length; block++) {
+      const mix = blocks[block];
+      const length = Math.min(bytes.length, totalBytes - block * bytes.length);
+      if (mix) {
+        for (let i = block ? 0 : 22; i < mix.length; i++)
+          wav.setInt16(i * 2, mix[i] * pcmScale, true);
+        blocks[block] = undefined;
+      } else if (block && length % 3 === 0) {
+        chunks.push("A".repeat((length / 3) * 4));
+        continue;
+      } else {
+        bytes.fill(0, block ? 0 : 44, length);
+      }
+      chunks.push(encodeAudioBase64(bytes.subarray(0, length)));
+      if (block + 1 < blocks.length) {
         const pause = checkpoint();
         if (pause) await pause;
       }

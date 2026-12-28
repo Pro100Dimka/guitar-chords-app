@@ -109,6 +109,24 @@ test("short strokes yield between expensive decodes and share repeated sources",
   }
 });
 
+test("a note crosses the WAV block boundary after a silent recording gap", async () => {
+  const bytes = new Uint8Array(44 + 200 * 2);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(24, 1000, true);
+  for (let i = 0; i < 200; i++) view.setInt16(44 + i * 2, 16384, true);
+  const take = new GuitarTake(0);
+  const boundary = 2 * 49152 - 22;
+  take.pluck(1, fromByteArray(bytes), boundary - 2, 1);
+  const output = toByteArray((await take.render(boundary + 300))!);
+  const pcm = new DataView(output.buffer, output.byteOffset, output.byteLength);
+  expect(pcm.getUint32(40, true)).toBe(2 * (boundary + 300));
+  const sample = (i: number) => pcm.getInt16(44 + i * 2, true);
+  expect(sample(boundary - 3)).toBe(0);
+  expect(sample(boundary - 1)).toBe(16383);
+  expect(sample(boundary)).toBe(16383);
+  expect(sample(boundary + 198)).toBe(0);
+});
+
 test("virtual guitar recording mixes simultaneous strings and preserves their attack timing", async () => {
   const bytes = new Uint8Array(44 + 200 * 2);
   const view = new DataView(bytes.buffer);
