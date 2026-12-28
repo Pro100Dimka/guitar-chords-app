@@ -2499,9 +2499,13 @@ test("the song reader's tab strip starts open and can be collapsed", async () =>
 
 test("slow song autoscroll accumulates fractional motion without sending a native command each frame", async () => {
   jest.useFakeTimers();
+  const frames = jest.spyOn(global, "requestAnimationFrame").mockImplementation(
+    callback => setTimeout(() => callback(Date.now()), 16) as unknown as number
+  );
   jest.spyOn(PixelRatio, "get").mockReturnValue(1);
-  const { usePreferences } = require("../src/components/preferences");
-  usePreferences.getState().updateSong(1, { speed: 4, position: 0 });
+  usePreferences.setState({
+    songs: { 1: { ...defaultSongPreferences, speed: 4, position: 0 } }
+  });
   jest
     .mocked(crud.getAllItems)
     .mockResolvedValue([{ id: 1, title: "Song", content: "Am\nWords" }]);
@@ -2519,7 +2523,10 @@ test("slow song autoscroll accumulates fractional motion without sending a nativ
       .props.onPress();
   });
   scroll.mockClear();
+  frames.mockClear();
   await act(async () => jest.advanceTimersByTime(1000));
+  expect(frames.mock.calls.length).toBeLessThanOrEqual(20);
+  frames.mockRestore();
   expect(scroll.mock.calls.length).toBeLessThanOrEqual(5);
   expect(scroll.mock.lastCall?.[0]).toMatchObject({
     y: expect.any(Number),

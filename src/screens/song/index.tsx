@@ -501,6 +501,7 @@ const SongDetail: React.FC = () => {
     if (!playing || !focused || tuner || tools || chord || isEdit || loading)
       return;
     let frame: number;
+    let wake: ReturnType<typeof setTimeout> | undefined;
     let previous = 0;
     let position: number | undefined;
     let sentOffset: number | undefined;
@@ -557,10 +558,29 @@ const SongDetail: React.FC = () => {
         savePosition();
         return;
       }
+      // Slow lyrics can spend several frames on the same physical pixel.
+      // Keep the score cursor frame-driven and stay below the 100 ms stall cap.
+      if (!silentTabs && preferences.speed > 0) {
+        const distance = Math.min(
+          end - position,
+          pixel - Math.abs(position - sentOffset)
+        );
+        const wait = (1000 * distance) / preferences.speed - 16;
+        if (wait >= 32) {
+          wake = setTimeout(
+            () => {
+              frame = requestAnimationFrame(tick);
+            },
+            Math.min(64, wait)
+          );
+          return;
+        }
+      }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => {
+      clearTimeout(wake);
       cancelAnimationFrame(frame);
       savePosition();
     };
