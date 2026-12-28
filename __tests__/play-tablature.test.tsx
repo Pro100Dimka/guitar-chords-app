@@ -120,10 +120,19 @@ jest.mock("../src/screens/tuner/strings", () => ({
 }));
 let mockChordFrame: () => void;
 const mockSetChordFrameActive = jest.fn();
+let mockCheckDragEdge: () => void;
 jest.mock("react-native-reanimated", () => ({
   __esModule: true,
   default: { Text: require("react-native").Text, createAnimatedComponent: (component: any) => component },
   useAnimatedStyle: (fn: any) => fn(),
+  useAnimatedReaction: (read: () => number, react: (next: number, prev: number | null) => void) => {
+    const previous = require("react").useRef(null);
+    mockCheckDragEdge = () => {
+      const next = read();
+      react(next, previous.current);
+      previous.current = next;
+    };
+  },
   useFrameCallback: (fn: () => void) => {
     mockChordFrame = fn;
     return require("react").useRef({ setActive: mockSetChordFrameActive }).current;
@@ -3493,13 +3502,33 @@ test("overflowing chords keep the add button and account for edge scrolling on d
   expect(button("AddChord")).toBeDefined();
   const strip = screen!.root.findAllByProps({ testID: "play-chord-strip" })[0];
   const [first] = screen!.root.findAllByType(ReorderableChord);
+  const interval = jest.spyOn(global, "setInterval");
   await act(async () => {
     strip.props.onLayout({ nativeEvent: { layout: { width: 100 } } });
     strip.props.onContentSizeChange(300);
     first.props.onStart(0);
-    first.props.dragX.value = 60;
   });
+  mockCheckDragEdge();
   await act(async () => jest.advanceTimersByTime(256));
+  expect(interval).not.toHaveBeenCalled();
+  first.props.dragX.value = 60;
+  mockCheckDragEdge();
+  mockCheckDragEdge();
+  expect(interval).toHaveBeenCalledTimes(1);
+  interval.mockRestore();
+  await act(async () => jest.advanceTimersByTime(256));
+  expect(first.props.scrollDelta.value).toBe(64);
+  first.props.dragX.value = 0;
+  mockCheckDragEdge();
+  await act(async () => jest.advanceTimersByTime(64));
+  expect(first.props.scrollDelta.value).toBe(64);
+  first.props.dragX.value = -40;
+  mockCheckDragEdge();
+  await act(async () => jest.advanceTimersByTime(32));
+  expect(first.props.scrollDelta.value).toBe(56);
+  first.props.dragX.value = 60;
+  mockCheckDragEdge();
+  await act(async () => jest.advanceTimersByTime(32));
   expect(first.props.scrollDelta.value).toBe(64);
   await act(async () => {
     first.props.onDrop(60);

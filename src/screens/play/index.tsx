@@ -34,6 +34,7 @@ import {
   type GestureTouchEvent
 } from "react-native-gesture-handler";
 import Animated, {
+  useAnimatedReaction,
   useAnimatedStyle,
   useFrameCallback,
   useSharedValue,
@@ -745,6 +746,9 @@ export default function PlayGuitar() {
   }, []);
   const dragStartOffset = useRef(0);
   const dragX = useSharedValue(0);
+  const dragBounds = useSharedValue<{ center: number; width: number } | null>(
+    null
+  );
   const scrollDelta = useSharedValue(0);
   const revealInitialStripSelection = useCallback(() => {
     const frame = initialStripSelection.current?.frame;
@@ -757,6 +761,15 @@ export default function PlayGuitar() {
     if (x > 0) chordStrip.current?.scrollTo({ x, animated: false });
   }, []);
   const chordDrag = useRef<number | null>(null);
+  const updateDragBounds = useCallback(() => {
+    const from = chordDrag.current;
+    const frame = from === null ? undefined : chordFrames.current[from];
+    const { width } = stripViewport.current;
+    dragBounds.value =
+      frame && width
+        ? { center: frame.x + frame.width / 2 - dragStartOffset.current, width }
+        : null;
+  }, [dragBounds]);
   const [draggingChord, setDraggingChord] = useState(false);
   const reorderCurrent = useRef({ progression, selected });
   reorderCurrent.current = { progression, selected };
@@ -799,31 +812,58 @@ export default function PlayGuitar() {
     },
     [moveChord, scrollChords, scrollDelta]
   );
+  const edgeTimer = useRef<ReturnType<typeof setInterval> | undefined>(
+    undefined
+  );
+  const edgeEnabled = useRef(false);
+  const scrollAtEdge = useCallback(
+    (direction: number) => {
+      clearInterval(edgeTimer.current);
+      if (!direction || !edgeEnabled.current || chordDrag.current === null)
+        return;
+      edgeTimer.current = setInterval(() => {
+        const viewport = stripViewport.current;
+        const startOffset = dragStartOffset.current;
+        const offset = Math.max(
+          0,
+          Math.min(
+            viewport.contentWidth - viewport.width,
+            viewport.offset + direction * 8
+          )
+        );
+        if (offset === viewport.offset || chordDrag.current === null) {
+          clearInterval(edgeTimer.current);
+          return;
+        }
+        viewport.offset = offset;
+        scrollDelta.value = offset - startOffset;
+        chordStrip.current?.scrollTo({ x: offset, animated: false });
+      }, 32);
+    },
+    [scrollDelta]
+  );
+  // Only edge transitions cross to JS. No polling in the center of the strip.
+  useAnimatedReaction(
+    () => {
+      const bounds = dragBounds.value;
+      if (!bounds) return 0;
+      const x = bounds.center + dragX.value;
+      return x < 32 ? -1 : x > bounds.width - 32 ? 1 : 0;
+    },
+    (direction, previous) => {
+      if (direction !== (previous ?? 0)) runOnJS(scrollAtEdge)(direction);
+    }
+  );
   useEffect(() => {
     if (!scrollChords || !draggingChord) return;
-    const timer = setInterval(() => {
-      const from = chordDrag.current;
-      const frame = from === null ? undefined : chordFrames.current[from];
-      if (!frame) return;
-      const viewport = stripViewport.current;
-      const startOffset = dragStartOffset.current;
-      const position = frame.x + frame.width / 2 + dragX.value - startOffset;
-      const direction =
-        position < 32 ? -1 : position > viewport.width - 32 ? 1 : 0;
-      const offset = Math.max(
-        0,
-        Math.min(
-          viewport.contentWidth - viewport.width,
-          viewport.offset + direction * 8
-        )
-      );
-      if (offset === viewport.offset) return;
-      viewport.offset = offset;
-      scrollDelta.value = offset - startOffset;
-      chordStrip.current?.scrollTo({ x: offset, animated: false });
-    }, 32);
-    return () => clearInterval(timer);
-  }, [draggingChord, scrollChords, dragX, scrollDelta]);
+    edgeEnabled.current = true;
+    updateDragBounds();
+    return () => {
+      edgeEnabled.current = false;
+      dragBounds.value = null;
+      clearInterval(edgeTimer.current);
+    };
+  }, [draggingChord, scrollChords, dragBounds, updateDragBounds]);
   useEffect(() => {
     if (!focused || !foreground) finishChordDrag();
   }, [focused, foreground, finishChordDrag]);
@@ -3262,6 +3302,7 @@ export default function PlayGuitar() {
   const measureChord = useCallback(
     (index: number, frame: LayoutRectangle) => {
       chordFrames.current[index] = frame;
+      if (scrollChords && chordDrag.current === index) updateDragBounds();
       if (
         scrollChords &&
         index === selection.current.index &&
@@ -3277,7 +3318,7 @@ export default function PlayGuitar() {
         return next;
       });
     },
-    [scrollChords, revealInitialStripSelection]
+    [scrollChords, revealInitialStripSelection, updateDragBounds]
   );
   const chooseChord = useCallback(
     (index: number, part: number) => {
@@ -3464,6 +3505,7 @@ export default function PlayGuitar() {
                   }}
                   onLayout={({ nativeEvent }) => {
                     stripViewport.current.width = nativeEvent.layout.width;
+                    if (chordDrag.current !== null) updateDragBounds();
                     revealInitialStripSelection();
                   }}
                   onScroll={({ nativeEvent }) => {
