@@ -1,0 +1,131 @@
+name: Recover FreeTune iOS 1.0.13 upload
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: read
+concurrency:
+  group: recover-apple-52409324210
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Pro100Dimka/guitar-chords-app'
+    runs-on: macos-15-intel
+    environment: app-store-signing
+    timeout-minutes: 65
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      SOURCE_SHA: 928e324c50375459781b4f573eca3029ec70a43e
+      SOURCE_RUN: '52409324210'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyJWT[crypto]==2.10.1'
+      - name: Require the approved release and unstarted Apple jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cd scripts/stores
+          python - <<'PY'
+          import json, os, subprocess
+          import release
+
+          sha = os.environ["SOURCE_SHA"]
+          assert release.github_mode(sha) == "release"
+          path = f"repos/{release.REPO}/actions/runs/{os.environ['SOURCE_RUN']}"
+          def api(suffix):
+              return json.loads(subprocess.check_output(["gh", "api", path + suffix]))
+          run = api("")
+          assert run["head_sha"] == sha and run["head_branch"] == "main"
+          assert run["event"] == "push" and run["path"] == ".github/workflows/store-release.yml"
+          assert run["run_number"] == 6 and run["status"] == "completed"
+          assert run["conclusion"] == "failure"
+          jobs = api("/jobs?filter=all&per_page=100")
+          assert len(jobs["jobs"]) == jobs["total_count"]
+          attempts = [j for j in jobs["jobs"] if j["name"] == "apple"]
+          assert len(attempts) == run["run_attempt"]
+          assert all(j["conclusion"] == "cancelled" and not j["runner_name"] and not j["steps"]
+                     for j in attempts)
+          passed = {j["name"] for j in jobs["jobs"] if j["conclusion"] == "success"}
+          assert {"select", "plan", "sign-iphone", "android", "play"} <= passed
+          PY
+      - name: Verify the original signed IPA and distribution manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18099501335/zip" > signed.zip
+          echo '1dfddcbdccbcb40a9a2c41dfb7cef6fb4945b4abad794a4ec3bfe61fdc59fae0  signed.zip' | shasum -a 256 -c -
+          unzip -q signed.zip -d distribution
+          cd distribution
+          grep -Fx "source=$SOURCE_SHA" distribution-manifest.txt
+          grep -Fx "archive_run=$SOURCE_RUN" distribution-manifest.txt
+          grep -F 'signing=Apple Distribution; preview=false;' distribution-manifest.txt
+          echo 'b971953f901b85e4615300d045ad5b81c9c9d362ad9492c7fe792c7b7c7a58e5  FreeTune-AppStore.ipa' | shasum -a 256 -c -
+          unzip -p FreeTune-AppStore.ipa Payload/freetune.app/Info.plist > info.plist
+          test "$(plutil -extract CFBundleIdentifier raw info.plist)" = com.freetune
+          test "$(plutil -extract CFBundleShortVersionString raw info.plist)" = 1.0.13
+          test "$(plutil -extract CFBundleVersion raw info.plist)" = 42
+      - name: Stop if Apple has already received this build
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          cd scripts/stores
+          python - <<'PY'
+          import release
+          app, = release.apple("apps", bundleId=release.PACKAGE)
+          if release.apple("builds", app=app["id"], version="42",
+                           **{"preReleaseVersion.version": "1.0.13", "preReleaseVersion.platform": "IOS"}):
+              raise SystemExit("Build already received. Check App Store Connect.")
+          PY
+      - name: Validate and upload to App Store Connect
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for secret in APPSTORE_API_KEY_BASE64 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID; do
+            test -n "${!secret}" || { echo "Missing upload secret: $secret" >&2; exit 1; }
+          done
+          [[ "$APPSTORE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]
+          upload="$RUNNER_TEMP/freetune-upload"
+          mkdir -p "$upload/private_keys"
+          trap 'rm -rf "$upload"' EXIT
+          printf '%s' "$APPSTORE_API_KEY_BASE64" | base64 --decode > "$upload/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8"
+          cd "$upload"
+          # Some altool versions report a 409 on stderr but exit with zero.
+          for action in --validate-app --upload-app; do
+            xcrun altool "$action" -f "$RUNNER_TEMP/distribution/FreeTune-AppStore.ipa" \
+              -t ios --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID" \
+              2>&1 | tee "$upload/result.log"
+            test -s "$upload/result.log"
+            if grep -Ei 'ERROR:|Validation failed|UPLOAD FAILED|product-errors' "$upload/result.log"; then
+              exit 1
+            fi
+          done
+      - name: Submit the approved version for review
+        env:
+          APPSTORE_API_KEY_BASE64: ${{ secrets.APPSTORE_RELEASE_KEY_BASE64 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_RELEASE_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          cd scripts/stores
+          python - <<'PY'
+          import json, release
+          release.ios("1.0.13", "42", json.loads(release.NOTES.read_text(encoding="utf-8")))
+          print("Submitted 1.0.13 (42) for review")
+          PY
