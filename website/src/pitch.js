@@ -1,3 +1,10 @@
+// Beyond half an octave the adjacent octave is closer to the target.
+// Don't give string tension advice for such an ambiguous reading.
+export function stringCents(frequency, target) {
+  const cents = 1200 * Math.log2(frequency / target);
+  return Math.abs(cents) < 600 ? cents : null;
+}
+
 // Normalized autocorrelation over a fixed window, with sub-sample peak interpolation.
 export function pitch(samples, rate) {
   const limit = Math.min(Math.ceil(rate / 37), Math.floor(samples.length / 2));

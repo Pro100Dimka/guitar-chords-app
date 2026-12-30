@@ -3,7 +3,17 @@ after(() => execFileSync(process.execPath, ["build.mjs"]));
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { pitch } from "../src/pitch.js";
+import { createHash } from "node:crypto";
+import { pitch, stringCents } from "../src/pitch.js";
+
+test("guitar tuning ignores pitches closer to another octave", () => {
+  for (const ref of [65.41, 82.407, 110, 196, 329.628, 440]) {
+    for (const cents of [-2400, -1200, -650, 650, 1200, 2400])
+      assert.equal(stringCents(ref * 2 ** (cents / 1200), ref), null);
+    for (const cents of [-300, -35, 0, 35, 300])
+      assert.ok(Math.abs(stringCents(ref * 2 ** (cents / 1200), ref) - cents) < 1e-6);
+  }
+});
 
 test("standard tuning with harmonics and detuning", () => {
   for (const rate of [44100, 48000, 96000])
@@ -57,6 +67,54 @@ test("all translated static pages and internal links", () => {
         assert.ok(existsSync("dist" + new URL(file, "https://example.org").pathname));
     }
   assert.equal(titles.size, 15);
+});
+
+test("tool controls use scalable icons and localized names", () => {
+  for (const language of ["uk", "ru", "en", "de", "ar", "ja"]) {
+    for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
+      const html = readFileSync(`dist/${language}/${slug}index.html`, "utf8");
+      const nav = html.match(/<nav>(.*?)<\/nav>/)[1];
+      assert.equal(nav.match(/<svg class="ico"/g)?.length, 4);
+      assert.equal(nav.match(/class="tool-link"/g)?.length, 4);
+      assert.doesNotMatch(html, /class="wrap shelf"/);
+      assert.match(html, /type="search"[^>]*><span role="status" hidden>[^<]+<\/span>/);
+      if (slug === "tabs/") {
+        const label = nav.match(/href="[^"]+\/chords\/">.*?<span>([^<]+)<\/span>/)?.[1];
+        assert.ok(label && html.includes(`class="sheetHead"><a href="/${language}/chords/" aria-label="${label}"`));
+      }
+      assert.equal(html.includes('class="feature"'), slug === "");
+      if (!slug) {
+        assert.equal(html.match(/role="tab"/g)?.length, 4);
+        assert.equal(html.match(/data-src="\//g)?.length, 3);
+        assert.ok(html.includes('loading="lazy" src="/recognize.jpg"'));
+        assert.equal(html.match(/class="stores"/g)?.length, 2);
+        assert.equal(html.match(/role="tabpanel"/g)?.length, 4);
+        assert.equal(html.match(/aria-selected="true"/g)?.length, 1);
+        for (const screen of ["recognize", "play", "rhythm", "tabs"]) {
+          assert.ok(html.includes(`aria-controls="view-${screen}"`));
+          assert.ok(html.includes(`aria-labelledby="show-${screen}"`));
+        }
+      }
+      assert.equal(html.match(/id="download"/g)?.length, 1);
+      if (["uk", "ru", "en"].includes(language)) {
+        const main = html.match(/<main>([\s\S]+)<\/main>/)[1];
+        assert.equal(main.match(/<details>/g)?.length, 2);
+        assert.equal(main.includes('class="wrap guide tool-help"'), Boolean(slug));
+        assert.equal(main.includes('<footer class="wrap">'), Boolean(slug));
+        assert.match(main, /<h1>.*<em>.+<\/em><\/h1>/);
+      }
+      const install = html.match(/<details class="install">(.*?)<\/details>/)[1];
+      assert.match(install, /data-store="ios"/);
+      assert.match(install, /data-store="android"/);
+      assert.equal(nav.match(/aria-current="page"/g)?.length ?? 0, slug ? 1 : 0);
+      assert.doesNotMatch(html, /<button[^>]*>\s*[▶◀■♫🔴⊙Ⅱ⌄↗⋮]/u);
+      assert.doesNotMatch(html, /undefined|🎙/u);
+      for (const [svg] of html.matchAll(/<svg class="ico"[^>]*>/g)) {
+        assert.match(svg, /viewBox="0 0 24 24"/);
+        assert.match(svg, /aria-hidden="true"/);
+      }
+    }
+  }
 });
 
 test("mobile tunings, bridge alignment and recorded strings", async () => {
@@ -117,7 +175,7 @@ test("mobile tunings, bridge alignment and recorded strings", async () => {
     );
     assert.ok(page.includes(locale.GuitarTuning));
     assert.ok(page.includes('src="/fast/guitar.webp"'));
-    assert.ok(page.includes('src="/tuner.js"'));
+    assert.match(page, /src="\/tuner\.js\?v=[0-9a-f]{12}"/);
   }
 });
 test("quiet input and all mobile metronome settings", async () => {
@@ -149,6 +207,13 @@ test("quiet input and all mobile metronome settings", async () => {
         ),
         "RIFF",
       );
+  for (const meter of m.meters) {
+    const beats = parseInt(meter, 10);
+    const settings = { ...m.defaultMetronome, meter, accent: true, accentBeats: [beats] };
+    for (let pulse = 0; pulse < 2 * beats; pulse++) {
+      assert.equal(m.clickPulse(settings, pulse, beats).kind === 2, pulse % beats === beats - 1);
+    }
+  }
   assert.equal(m.metronomeBeatMs(m.defaultMetronome), 750);
 });
 test("app chord catalog, fingerings and split measures", async () => {
@@ -225,6 +290,32 @@ test("every app locale has all five pages, valid tool data and a language menu",
         JSON.parse(match[1].replaceAll("&#39;", "'"));
     }
 });
+test("home preview, guitar clip and starter tab use the same note timeline", async () => {
+  const { example } = await import("../build-demo.mjs");
+  const { emptyTablature, normalizeTablature, TAB_TICKS_PER_BEAT } =
+    await import("../dist/score/tablature.js");
+  const home = readFileSync("dist/ru/index.html", "utf8");
+  const sheet = readFileSync("dist/ru/tabs/index.html", "utf8");
+  const labels = JSON.parse(sheet.match(/data-words='([^']+)'/)[1].replaceAll("&#39;", "'").replaceAll("&amp;", "&"));
+  assert.deepEqual(labels.example, example);
+  const score = normalizeTablature({ ...emptyTablature(), ...example });
+  assert.equal(score.notes.length, example.notes.length);
+  assert.equal(score.barCount, example.barCount);
+  const cells = [...home.matchAll(/grid-column:(\d+);grid-row:(\d+)">(\d+)<\/span>/g)];
+  assert.equal(cells.length, score.notes.length);
+  const clip = readFileSync("dist/example.wav");
+  const version = createHash("sha256").update(clip).digest("hex").slice(0, 12);
+  assert.ok(home.includes(`<audio preload="none" src="/example.wav?v=${version}">`));
+  const framesPerTick = clip.readUInt32LE(24) * 60 / score.tempo / TAB_TICKS_PER_BEAT;
+  const samples = new Int16Array(clip.buffer, clip.byteOffset + 44, (clip.length - 44) / 2);
+  assert.equal(samples.length, Math.round(score.barCount * score.beatsPerBar * TAB_TICKS_PER_BEAT * framesPerTick));
+  score.notes.forEach(({ string, fret, tick, duration }, i) => {
+    assert.deepEqual(cells[i].slice(1).map(Number), [1 + i % 4, 7 - string, fret]);
+    assert.equal(tick, i * duration);
+    assert.ok(samples.subarray(tick * framesPerTick, (tick + duration) * framesPerTick).some(x => Math.abs(x) > 1000));
+  });
+});
+
 test("mobile tablature editor and score rendering", async () => {
   const { importMusicXml } = await import("../dist/score/tablature-musicxml-import.js");
   assert.throws(() => importMusicXml("<!ENTITY", "tab.xml"), /TabXmlInvalid/);
@@ -326,6 +417,21 @@ test("old production hostname redirects to the custom domain", () => {
   }
 });
 
+test("tool modules reference the current dependency versions", () => {
+  for (const [entry, dependency] of [
+    ["tuner.js", "pitch.js"],
+    ["app.js", "icons.js"],
+    ["chords.js", "dial.js"],
+    ["metro/metronome.js", "metro/model.js"],
+    ["score/tabs.js", "score/tablature-musicxml-import.js"],
+    ["score/tablature-musicxml-import.js", "score/tablature.js"],
+  ]) {
+    const hash = createHash("sha256").update(readFileSync("dist/" + dependency)).digest("hex");
+    const code = readFileSync("dist/" + entry, "utf8");
+    assert.ok(code.includes("/" + dependency.split("/").at(-1) + "?v=" + hash.slice(0, 12)), entry);
+  }
+});
+
 test("campaign links lead to FreeTune in both stores for every language and tool", () => {
   const worker = readFileSync("dist/_worker.js", "utf8");
   const languages = JSON.parse(worker.match(/const supported=(\[.*?\]);/)[1]);
@@ -333,6 +439,7 @@ test("campaign links lead to FreeTune in both stores for every language and tool
   for (const lang of languages) for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
     const html = readFileSync("dist/" + lang + "/" + slug + "index.html", "utf8");
     const links = [...html.matchAll(/href="([^"]+)" data-store="(ios|android)"/g)];
+    if (slug) assert.equal(links.length, 2, lang + "/" + slug);
     assert.equal(new Set(links.map(m => m[2])).size, 2);
     for (const [, href, platform] of links) {
       const url = new URL(href.replaceAll("&amp;", "&"));
@@ -356,10 +463,16 @@ test("topic pages match the live app, link back to their tool and have distinct 
   const titles = new Set();
   for (const lang of ["uk","en","ru"]) for (const page of ["tuner","chords"]) {
     const parent = readFileSync("dist/"+lang+"/"+page+"/index.html","utf8");
-    for (const item of practice(lang,page)) {
+    const presets = practice(lang, page);
+    assert.doesNotMatch(parent, /class="wrap guide practice"|class="preview"/);
+    const choices = parent.match(/<div class="choices">(.*?)<\/div>/)[1];
+    assert.equal(choices.match(/<a href=/g).length, presets.length);
+    for (const item of presets) {
       const url = "/" + lang + "/" + item.route + "/";
       const html = readFileSync("dist"+url+"index.html","utf8");
-      assert.ok(parent.includes('href="'+url+'"'));
+      assert.ok(!html.includes(`<h2>${item.group}</h2>`));
+      assert.ok(choices.includes('href="'+url+'"'));
+      assert.ok(html.includes('href="'+url+'" aria-current="true"'));
       assert.ok(html.includes('data-preset="'+item.key+'"'));
       assert.ok(html.includes(item.pattern));
       assert.ok(html.includes('href="/'+lang+'/'+page+'/"'));

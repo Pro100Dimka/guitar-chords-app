@@ -92,15 +92,19 @@
   aspect-ratio: 1;
   border: none;
   background: url(cabinet-knob.png) center/contain no-repeat;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
   border-radius: 50%;
   position: relative;
 }
 #run svg {
+  height: auto;
+  color: #181408;
   fill: #181408;
   width: 55%;
+  min-width: 0;
 }
 #run:active {
   opacity: 0.65;
@@ -108,7 +112,7 @@
 .mc {
   margin: 20px calc(12px + 1.89%);
   padding: 10px;
-  background: #12110c80;
+  background: #19130de3;
   border: 1px solid #5a472e;
   border-radius: 14px;
   display: grid;
@@ -147,16 +151,23 @@
 #segments {
   padding: 0;
   gap: 0;
-  flex: 0 0 63%;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--beats), minmax(0, 1fr));
   overflow: hidden;
 }
+.division:has(.many) > span { display: none; }
 #segments button {
   border-radius: 0;
   border: none;
+  width: 100%;
+  padding: 0;
   min-height: 36px;
+  box-shadow: inset 0 0 0 .5px #ffc35a55;
 }
-#segments button + button {
-  border-left: 1px solid #ffc35a;
+#segments button:focus-visible { outline-offset: -3px; }
+@container (max-width: 369px) {
+  #segments.split { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 #segments [aria-pressed="true"],
 #vibrate[aria-pressed="true"] {
@@ -200,8 +211,12 @@
   opacity: 0.45;
   cursor: default;
 }
-#tap {
-  margin-top: 12px;
+#tap { margin-top: 12px; }
+#run::after {
+  content: "";
+  position: absolute;
+  width: max(100%,44px);
+  height: max(100%,44px);
 }
 .metro [role="alert"]:not([hidden]) {
   display: block;
@@ -269,15 +284,30 @@
   margin-top: 6px;
   fill: #ffc35a;
 }
-@media (max-width: 800px) {
+@media (min-width: 801px) {
+  /* The cabinet scales with width. Reserve the fixed mixer and tap rows. */
   .metro {
-    margin-top: 20px;
+    --controls: 258px;
+    width: min(100%, clamp(270px, (var(--room) - var(--controls) - var(--extra-row, 0px)) * .865, 445px));
   }
+}
+@media (min-width: 801px) and (max-height: 830px) {
+  .metro:has(#segments.split):not(.drums) .mc { margin-block: 6px; padding-block: 4px; gap: 4px; }
+}
+@media (min-width: 801px) and (max-height: 760px) {
+  .metro { --controls: 211px; }
+  .metro:has(#segments.split):not(.drums) { --extra-row: 30px; }
+  .mc { margin-block: 8px; padding: 6px; gap: 5px; }
+  #tap { margin-top: 6px; padding-block: 7px; }
+}
+@media (max-width: 800px) {
+  .metro { width: min(100%, clamp(300px, (100svh - 391px) * .865, 445px)); }
+  .metro:has(#segments.split):not(.drums) .mc { margin-block: 7px; padding-block: 5px; gap: 4px; }
 }
 @media (max-width: 500px) {
   body[data-page="metronome"] .hero {
     width: 100%;
-    padding-top: 12px;
+    padding-top: 6px;
   }
   body[data-page="metronome"] .hero > div:first-child {
     padding: 0 16px;
@@ -286,11 +316,17 @@
     margin: 14px 4%;
     padding: 8px;
   }
-  .mc > div {
-    gap: 5px;
-  }
+  .mc > div { gap: 5px; }
 }
-#accent {
+@media (max-width: 800px) and (max-height: 740px) {
+  .metro { width: min(100%, clamp(252px, (100svh - 339px) * .865, 340px)); }
+  .metro .mc { margin-block: 7px; padding: 5px; gap: 4px; }
+  .metro #tap { margin-top: 6px; }
+  .metro:has(#segments.split):not(.drums) { width: min(100%, clamp(236px, (100svh - 370px) * .865, 340px)); }
+}
+#accent b .ico { display: inline-block; width: 16px; height: 16px; }
+#accent[aria-pressed="true"] { background: #ffca70; color: #201607; border-color: #ffca70; }
+#accent:not([aria-pressed="true"]) {
   color: #f3e1ac;
 }
 .metro .case {

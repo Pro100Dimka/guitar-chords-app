@@ -2,26 +2,23 @@
   "name": "English",
   "menu": "Language",
   "get": "Get the app",
-  "badge": "Guitar studio for iOS & Android",
+  "badge": "FreeTune for iOS and Android",
   "hero": [
-    "From audio",
-    "to guitar tabs"
+    "Your favourite song",
+    "at your fingertips"
   ],
-  "intro": "Use FreeTune for iOS and Android to turn a recording into guitar chords and tabs. Edit the notes and slow down playback to practise tricky passages.",
+  "intro": "Turn a recording into chords and tabs with FreeTune. Slow down tricky parts and play at your own pace.",
   "stores": [
     "Download on the",
     "GET IT ON"
   ],
-  "tools": "Play in your browser",
-  "online": "Free online tools",
-  "app": "Inside FreeTune",
-  "more": "Take it to your guitar",
-  "footer": "Keep your songs, tabs and practice tools together on your phone.",
+  "online": "Free in your browser",
+  "more": "Inside",
   "support": "Support",
   "privacy": "Privacy",
   "home": "Home",
-  "demo": "Try the tab",
-  "play": "Play",
+  "demo": "Sample transcription",
+  "play": "Listen",
   "stop": "Stop",
   "listen": "Listen",
   "next": "Open",
@@ -39,26 +36,26 @@
     "Online Guitar Tab Editor with Playback | FreeTune"
   ],
   "heads": [
-    "Online guitar tuner",
+    "Guitar tuner",
     "Online metronome",
-    "Guitar chord chart",
-    "Guitar tab editor"
+    "Guitar chords",
+    "Tab editor"
   ],
   "desc": [
-    "Tune a six-string guitar with your microphone or by ear. Tap a string to hear its reference pitch in standard tuning.",
-    "Tap along to find the BPM of a song or set the tempo yourself. Choose the number of beats per bar and listen for the accent on beat one.",
-    "Choose a guitar chord to see where to put your fingers. Compare chord shapes and listen to each string in the diagram.",
-    "Write guitar tabs in your browser. Enter fret numbers, play back your part and save your work as MusicXML."
+    "Pluck one open string. The tuner will tell you whether to tighten or loosen it.",
+    "Slide the weight or tap along to a song. Practise with a click or a drum beat.",
+    "Choose a chord and strum the strings. Tap the diagram to try another fingering.",
+    "Tap a string and enter a fret number. Play back your riff or open a MusicXML file."
   ],
   "mic": [
-    "Start tuner",
+    "Turn on microphone",
     "Stop microphone",
     "Pluck one string",
     "Tune up",
     "Tune down",
     "In tune",
     "Allow microphone access over HTTPS or use the reference tones below.",
-    "Tap a string to hear its pitch. The microphone stays on this device.",
+    "Audio stays on your device.",
     "Standard tuning"
   ],
   "beat": [
@@ -78,38 +75,24 @@
   "guide": "How it works",
   "help": [
     [
-      "Tune one string at a time",
-      "Start with the thick low E string. Mute the others and pluck gently. The tuner selects the nearest standard pitch. Tighten slowly if flat and loosen if sharp.",
-      "If a string is far out of tune, match the reference by ear first. The centre mark is the target at A4 = 440 Hz."
+      "How do I tune by ear?",
+      "Tap a string on the screen to hear it. The thickest string is on the left and the thinnest on the right.",
+      "Play the same string on your guitar. If it sounds lower, tighten it a little. If it sounds higher, loosen it."
     ],
     [
-      "Find a steady pulse",
-      "Tap four times in time with the music. Choose four beats for 4/4 or three for a waltz. The higher click marks beat one.",
-      "Start slowly. After three clean repetitions, raise the tempo by 5 BPM. Keep this page open while you practise."
+      "How do I practise chord changes?",
+      "Set the meter to 4/4 and the tempo to 60 BPM. Change chords on beat one and play a downstroke on each of the next three beats.",
+      "Alternate between Am and C. After three smooth rounds, raise the tempo by 5 BPM."
     ],
     [
-      "Read the diagram",
-      "The horizontal lines are frets. Press just behind the fret indicated by each dot. Play open strings marked O and skip strings marked ×.",
-      "For Am, place your index finger on B at fret 1, middle finger on D at fret 2 and ring finger on G at fret 2. Start on the A string."
+      "How do I read a chord diagram?",
+      "The thickest string is on the left. Dots show where to press. Play strings marked O open and skip those marked ×.",
+      "For Am, press the B string at fret 1 and the D and G strings at fret 2. Strum from the A string down."
     ],
     [
-      "How to write and play back a guitar tab",
-      "Choose a string and enter a fret number. The top line represents the thinnest string. Enter 0 for an open string or 2 for the second fret.",
-      "Play the phrase back and listen for notes you want to change. Export the tab as MusicXML to reopen it in the editor later."
-    ]
-  ],
-  "steps": [
-    [
-      "Pick a recording",
-      "Import an audio file you can use or record a short idea with your microphone."
-    ],
-    [
-      "Check the tabs",
-      "FreeTune suggests notes and chords. Listen closely and correct the draft, especially when several instruments overlap."
-    ],
-    [
-      "Practise the part",
-      "Slow down the playback, follow the fretboard and save your version in your songbook."
+      "How do I loop a few bars?",
+      "The top line is the thinnest string. Zero means an open string. Other numbers tell you which fret to press.",
+      "Open the three-dot menu and choose “Practise a range of bars”. Pick the first and last bars and start playback to loop them."
     ]
   ],
   "faq": [
@@ -122,23 +105,41 @@
       "Use an accessible audio file. Protected offline downloads from streaming services cannot be opened as regular files."
     ]
   ],
-  "screen": "Play mode · Ukrainian interface",
   "toolFaq": [
     [
-      "Why is the tuner not picking up my guitar?",
-      "Check microphone permissions in your browser and system settings. Select the right input, reload the page and pluck one open string near the microphone."
+      "Can’t hear your guitar?",
+      "Allow microphone access in your browser. If access is already allowed, check the input next to the microphone button. Pluck one string close to the microphone."
     ],
     [
-      "How do I practise with a metronome?",
-      "Set the tempo to 60 BPM and play one note per click. Once you can repeat the phrase three times in time, increase the tempo by 5 BPM."
+      "How do I find the tempo of a song?",
+      "Play the song and tap the tempo button in time with the beat. The metronome adjusts to your taps."
     ],
     [
-      "How can I check that my chord rings clearly?",
+      "How do I check each string?",
       "Play each string in the chord separately. If a note sounds muted, check whether a neighbouring finger is touching that string."
     ],
     [
-      "Can I edit an existing tab?",
-      "Yes. Import a MusicXML file, edit the part and export a new copy."
+      "How do I save tabs and open them on my phone?",
+      "Choose “Save score (MusicXML)” from the three-dot menu. Transfer the file and open it with “Import XML”."
+    ]
+  ],
+  "editor": "Open editor",
+  "features": [
+    [
+      "Recognise",
+      "Choose a recording or use your microphone. FreeTune helps you find the chords and tabs."
+    ],
+    [
+      "Play",
+      "Strum the strings on the screen and switch chords over a drum beat."
+    ],
+    [
+      "Practise",
+      "Slow down and choose the beat for each chord change. Repeat the transition at your own pace."
+    ],
+    [
+      "Create",
+      "Write your riff in tabs, listen back and save it as MusicXML."
     ]
   ]
 }

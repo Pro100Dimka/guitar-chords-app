@@ -1,3 +1,4 @@
+import { icon } from "./src/icons.js";
 import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -98,6 +99,9 @@ export function tunerMarkup(lang, web) {
           "Resume microphone",
           "Microphone disconnected",
           "Reference tone",
+          "No signal. Try another input",
+          "Input not found. Check the connection",
+          "Input unavailable. Close other audio apps or select another input",
         ],
         ru: [
           "Микрофон",
@@ -107,6 +111,9 @@ export function tunerMarkup(lang, web) {
           "Возобновить микрофон",
           "Микрофон отключён",
           "Эталонный звук",
+          "Нет сигнала. Выбери другой вход",
+          "Вход не найден. Проверь подключение",
+          "Вход недоступен. Закрой другие аудиоприложения или выбери другой вход",
         ],
         uk: [
           "Мікрофон",
@@ -116,6 +123,9 @@ export function tunerMarkup(lang, web) {
           "Відновити мікрофон",
           "Мікрофон відключено",
           "Еталонний звук",
+          "Немає сигналу. Вибери інший вхід",
+          "Вхід не знайдено. Перевір підключення",
+          "Вхід недоступний. Закрий інші аудіозастосунки або вибери інший вхід",
         ],
       }[lang] ?? web.input,
   };
@@ -133,7 +143,11 @@ export function tunerMarkup(lang, web) {
  <div class="tuner-actions"></div></div>
  <div id="frets"></div><div id="references" hidden></div>
  </div>
- <div class="micbar"><button class="primary" id="mic">${web.mic[0]}</button><span role="status" aria-live="polite">${web.mic[2]}</span><div id="inputs" hidden><meter min="0" max="1" aria-label="${labels.input[0]}"></meter><select aria-label="${labels.input[0]}" hidden></select></div></div>
- <dialog aria-labelledby="sheet-title"><header><b id="sheet-title"></b><button aria-label="${labels.Close}" id="dismiss">×</button></header><div id="options"></div></dialog>
+ <div class="micbar">
+  <button class="primary" id="mic">${icon("mic")}<span>${web.mic[0]}</span></button>
+  <div id="inputs" hidden><select aria-label="${labels.input[0]}" hidden></select><meter min="0" max="1" aria-label="${labels.input[0]}" hidden></meter></div>
+  <span role="status" aria-live="polite"></span>
+ </div>
+ <dialog aria-labelledby="sheet-title"><header><b id="sheet-title"></b><button aria-label="${labels.Close}" id="dismiss">${icon("close")}</button></header><div id="options"></div></dialog>
  </div>`;
 }

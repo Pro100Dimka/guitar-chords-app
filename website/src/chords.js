@@ -1,3 +1,4 @@
+import { setIcon } from "/icons.js";
 import palette, {
   initial,
   selectedChordShape,
@@ -57,7 +58,8 @@ for (const [key, value] of Object.entries(palette.playPanel))
   root.style.setProperty("--ch-" + key, value);
 function button(parent, text, fn, label = text) {
   const b = document.createElement("button");
-  b.textContent = text;
+  if (text === null) setIcon(b, "close");
+  else b.textContent = text;
   b.onclick = fn;
   b.setAttribute("aria-label", label);
   parent.append(b);
@@ -90,7 +92,9 @@ function diagram(frets, selected, compact = false) {
       `<path d="M${x} 30V${bottom}" stroke="${line}"/>` +
       (f
         ? `<circle cx="${x}" cy="${42 + (f - start) * 24}" r="7"/>`
-        : `<text x="${x}" y="20" font-size="13">${f === null ? "×" : "○"}</text>`) +
+        : f === null
+          ? `<path stroke="#ff997b" stroke-width="2.4" d="M${x-4} 11l8 8m0-8-8 8"/>`
+          : `<circle cx="${x}" cy="15" r="4" fill="none" stroke="${color}" stroke-width="1.5"/>`) +
       `<text x="${x}" y="${bottom + 22}" font-size="10" fill="${muted}">${"EADGBe"[i]}</text>`;
   });
   return (
@@ -184,7 +188,7 @@ function choose(action) {
     choose(action);
   };
   if (action === "edit" && measures[index].length < 4)
-    button(picker, "+ " + t.SplitChordMeasure, () => choose("split"));
+    setIcon(button(picker, t.SplitChordMeasure, () => choose("split")), "plus", t.SplitChordMeasure);
   for (const chord of choices()) {
     const b = button(picker, chord, () => {
       if (action === "add") {
@@ -277,7 +281,7 @@ function render() {
       if (measures.length > 1 || m.length > 1)
         button(
           cell,
-          "×",
+          null,
           () => {
             stop();
             if (i === index && j < part) part--;
@@ -296,6 +300,11 @@ function render() {
     });
   });
   $("#add").disabled = measures.length >= 24;
+  const expand = $("#expand");
+  const expanded = rail.classList.contains("wrapMeasures");
+  // Measure the available row including the space released by the expander.
+  if (!expanded) expand.hidden = true;
+  expand.hidden = !expanded && rail.scrollWidth <= rail.clientWidth;
   const current = rail.querySelector("[aria-pressed=true]").parentElement;
   if (
     current.offsetLeft < rail.scrollLeft ||
@@ -303,15 +312,12 @@ function render() {
       rail.scrollLeft + rail.clientWidth
   )
     rail.scrollLeft = current.offsetLeft;
-  $("#expand").hidden =
-    !rail.classList.contains("wrapMeasures") &&
-    rail.scrollWidth <= rail.clientWidth;
   stage.style.setProperty("--edge", $(".dock").offsetHeight + 20 + "px");
   showShape();
 }
 $("#expand").onclick = () => {
   const expanded = rail.classList.toggle("wrapMeasures");
-  $("#expand").textContent = expanded ? "⌃" : "⌄";
+  setIcon($("#expand"), expanded ? "up" : "down");
   $("#expand").setAttribute(
     "aria-label",
     expanded ? t.PlayCollapseChords : t.PlayExpandChords,
@@ -478,12 +484,12 @@ meter.value = "4/4";
 function stop() {
   clearInterval(clock);
   clock = null;
-  auto.textContent = "▶";
+  setIcon(auto, "play");
   auto.setAttribute("aria-label", t.AutoChords);
 }
 function start() {
   audio();
-  auto.textContent = "Ⅱ";
+  setIcon(auto, "pause");
   auto.setAttribute("aria-label", t.Pause);
   const origin = ctx.currentTime + 0.05,
     first = index,
@@ -552,11 +558,13 @@ take.onclick = () => {
     );
     $("audio").src = recordingUrl;
     $("audio").hidden = false;
-    take.textContent = "⊙";
+    setIcon(take, "record");
+    take.classList.remove("recording");
     take.setAttribute("aria-label", t.PlayRecordAudio);
   };
   rec.start();
-  take.textContent = "🔴";
+  setIcon(take, "stop");
+  take.classList.add("recording");
   take.setAttribute("aria-label", t.MetronomeStop);
 };
 function pause() {

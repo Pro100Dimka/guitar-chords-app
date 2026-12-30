@@ -1,3 +1,5 @@
+import { example } from "./build-demo.mjs";
+import { icon } from "./src/icons.js";
 import { readFileSync, writeFileSync, cpSync, mkdirSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
 import { decodeSample } from "./build-audio.mjs";
@@ -135,7 +137,7 @@ export async function buildTabs() {
     }
   }
 }
-export function tabsMarkup(lang, back) {
+export function tabsMarkup(lang, chords, chordLabel) {
   const l = mobile(lang),
     keys =
       "TabTitle TabLoopRange TabRangeFrom TabRangeTo TabInvalidRange TabImportXml TabXmlTooLarge TabXmlInvalid TabXmlReadFailed TabPreviousPosition TabPick_up TabPick_down TabUndo TabRedo TabActionsMenu TabViewTabs TabViewNotes TabViewCombined TabKeypadFrets TabKeypadMarks TabShowKeypad TabHideKeypad TabFret TabString TabNextPosition TabDeleteNote TabRewind TabLastPosition TabPlay Pause TabLoopShort TabTempoShort TabBars TabInsertBar TabAppendBar TabDeleteBar TabDuplicateBar TabCopyBar TabPasteBar TabBarCopied TabMeter TabAddRest TabDurationChoice TabDotted TabTriplet TabDynamics TabNew TabSave TabSaved TabOpen TabSaveFailed TabExportScore TabAddTrack TabBass TabMuteTrack TabSoloTrack TabMetronome TabSoundOn TabSoundOffShort TabScoreChords TabGrid TabEditHint TabPracticeLarger TabPracticeSmaller TabEditLimit TabNoteCollision TabRestCollision TabClipboardMeter TabRepeatOverlap TabKeySignature TabPreviousBar TabNextBar TabFullView TabPracticeClose TabNewTitle TabNoSaved TabSaveAsNew guitar MetronomeDrums MetronomeStop Delete Close RhythmAudioError".split(
@@ -147,10 +149,11 @@ export function tabsMarkup(lang, back) {
       ...Object.keys(l).filter((k) => /^Tab(Technique_|Drum)/.test(k)),
     ].map((k) => [k, l[k] || mobile("en")[k]]),
   );
+  labels.example = example;
   return `<div class="sheet" data-words='${JSON.stringify(labels).replaceAll("&", "&amp;").replaceAll("'", "&#39;")}'>
- <div class="sheetHead"><a href="${back}" aria-label="${l.Close}">←</a><strong>${l.TabTitle}</strong><button id="undo">↶</button><button id="redo">↷</button><button id="full">↗</button><button id="actions">⋮</button></div>
+ <div class="sheetHead"><a href="${chords}" aria-label="${chordLabel}" title="${chordLabel}">${icon("chords")}</a><strong>${l.TabTitle}</strong><button id="undo">${icon("undo")}</button><button id="redo">${icon("redo")}</button><button id="full">${icon("expand")}</button><button id="actions">${icon("menu")}</button></div>
  <div class="modesTab"></div><div id="neck"></div>
  <div class="workspace"><div id="paper" tabindex="0"></div><button id="padToggle"></button><aside hidden></aside></div>
- <div class="toolsTab"></div><div class="playerTab"><button id="first">|◀</button><button id="startTab">▶</button><button id="last">▶|</button><label><input type="number" min="40" max="200" value="80" aria-label="BPM"> BPM</label><button id="loop">↻</button><button id="tracks">♫ 1</button></div>
- <div class="notice" role="status"></div><dialog><form method="dialog"><strong></strong><button aria-label="${l.Close}">×</button></form><div id="menuTab"></div></dialog></div>`;
+ <div class="toolsTab"></div><div class="playerTab"><button id="first">${icon("first")}</button><button id="startTab">${icon("play")}</button><button id="last">${icon("last")}</button><label><input type="number" min="40" max="200" value="80" aria-label="BPM"> BPM</label><button id="loop">${icon("loop")}</button><button id="tracks">${icon("note")} 1</button></div>
+ <div class="notice" role="status"></div><dialog><form method="dialog"><strong></strong><button aria-label="${l.Close}">${icon("close")}</button></form><div id="menuTab"></div></dialog></div>`;
 }
