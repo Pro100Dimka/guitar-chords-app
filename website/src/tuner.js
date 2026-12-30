@@ -1,3 +1,4 @@
+import { icon } from "/icons.js";
 import instrument from "./tuner-assets/instrument.js";
 import {
   guitarLayout,
@@ -19,7 +20,7 @@ import {
   signalLevels,
 } from "./tuner-assets/chromatic-signal.js";
 import { chromaticLayout } from "./tuner-assets/chromatic-layout.js";
-import { pitch } from "./pitch.js";
+import { pitch, stringCents } from "./pitch.js";
 import { dial, metal, clamp } from "./dial.js";
 const $ = (s) => document.querySelector(s),
   root = $(".instrument"),
@@ -28,7 +29,8 @@ const stage = $(".stage"),
   canvas = $(".stage canvas"),
   c = canvas.getContext("2d"),
   mic = $("#mic"),
-  status = $(".micbar span"),
+  micLabel = $("#mic span"),
+  status = $(".micbar [role=status]"),
   sheet = $("dialog"),
   options = $("#options");
 const { panel, refs } = instrument;
@@ -114,7 +116,7 @@ function reset() {
   progress = since = previous = 0;
   confirmed = false;
   levels = [];
-  if (status.textContent !== t.mic[6]) status.textContent = t.mic[2];
+  status.textContent = stream ? t.mic[2] : "";
   paint();
 }
 function haltVoice() {
@@ -487,7 +489,7 @@ function resize() {
     );
     const oct = button(
       references,
-      t.OctaveButton.replace("{{value}}", octave ?? t.Auto) + " ⌄",
+      t.OctaveButton.replace("{{value}}", octave ?? t.Auto),
       () => {
         openSheet(t.ChooseOctave);
         for (const n of [null, 1, 2, 3, 4, 5, 6])
@@ -503,6 +505,7 @@ function resize() {
           );
       },
     );
+    oct.insertAdjacentHTML("beforeend", icon("down"));
     place(
       oct,
       layout.octaveLeft,
@@ -622,7 +625,9 @@ function measure(samples, rate) {
     if (reading && now - previous < 250) return;
     if (reading) reset();
     else if (chromatic) paint();
-    const msg = t.input[volume < 0.0001 ? 2 : 3];
+    const msg = volume < 0.0001 && device.length > 1
+      ? (t.input[7] ?? t.input[2])
+      : t.input[volume < 0.0001 ? 2 : 3];
     if (status.textContent !== msg) status.textContent = msg;
     return;
   }
@@ -647,7 +652,15 @@ function measure(samples, rate) {
     reset();
     return;
   }
-  const cents = 1200 * Math.log2(freq / note.refFreq);
+  const cents = chromatic
+    ? 1200 * Math.log2(freq / note.refFreq)
+    : stringCents(freq, note.refFreq);
+  if (cents === null) {
+    if (reading && now - previous < 250) return;
+    if (reading) reset();
+    if (status.textContent !== t.input[3]) status.textContent = t.input[3];
+    return;
+  }
   if (note.refFreq !== reading?.refFreq) {
     since = outsideSince = 0;
     confirmed = false;
@@ -686,9 +699,37 @@ function measure(samples, rate) {
 const inputs = $("#inputs"),
   level = $("#inputs meter"),
   device = $("#inputs select");
-let sink;
+const inputKey = "freetune.tuner.input";
+let sink, preferredInput = "";
+try {
+  preferredInput = localStorage.getItem(inputKey) || "";
+} catch {}
+
+// Only expose inputs the browser has already made available. Listing them
+// never opens a microphone, including when restoring a previous choice.
+async function listInputs(track, requested) {
+  const id = request;
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices();
+    if (id !== request) return;
+    const choices = list.filter(d => d.kind === "audioinput" && d.deviceId);
+    const current = track?.getSettings?.().deviceId || requested || preferredInput;
+    const selected = choices.some(d => d.deviceId === current)
+      ? current : "default";
+    device.replaceChildren(...choices.map(d => new Option(
+      d.label || t.input[0], d.deviceId, false, d.deviceId === selected,
+    )));
+    device.hidden = choices.length < 2;
+    inputs.hidden = !stream && device.hidden;
+  } catch {
+    // Audio can still work without an enumerated device list.
+  }
+}
+listInputs();
+level.hidden = true;
 function release() {
-  inputs.hidden = device.hidden = true;
+  level.hidden = true;
+  inputs.hidden = device.hidden;
   level.value = 0;
   sink?.disconnect();
   request++;
@@ -697,14 +738,18 @@ function release() {
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
   source?.disconnect();
-  mic.textContent = t.mic[0];
+  micLabel.textContent = t.mic[0];
   mic.setAttribute("aria-pressed", "false");
   reset();
 }
 device.onchange = () => {
-  const selected = device.value;
+  preferredInput = device.value;
+  try {
+    localStorage.setItem(inputKey, preferredInput);
+  } catch {}
+  if (mic.getAttribute("aria-pressed") !== "true") return;
   release();
-  startMic(selected);
+  startMic(preferredInput);
 };
 mic.onclick = () => {
   if (stream && context.state !== "running") {
@@ -715,19 +760,19 @@ mic.onclick = () => {
     return;
   }
   if (mic.getAttribute("aria-pressed") === "true") return release();
-  return startMic();
+  return startMic(device.value || preferredInput);
 };
 async function startMic(deviceId) {
   haltVoice();
   const id = ++request;
   mic.setAttribute("aria-pressed", "true");
-  mic.textContent = t.mic[1];
+  micLabel.textContent = t.mic[1];
   status.textContent = t.input[1];
   try {
     const ctx = audio();
     const data = await navigator.mediaDevices.getUserMedia({
       audio: {
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        deviceId: deviceId ? { exact: deviceId } : { ideal: "default" },
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
@@ -739,31 +784,13 @@ async function startMic(deviceId) {
     }
     stream = data;
     audio();
-    inputs.hidden = false;
+    inputs.hidden = level.hidden = false;
     const track = stream.getAudioTracks()[0];
-    navigator.mediaDevices
-      .enumerateDevices?.()
-      .then((list) => {
-        if (id !== request) return;
-        device.replaceChildren(
-          ...list
-            .filter((d) => d.kind === "audioinput" && d.deviceId)
-            .map(
-              (d) =>
-                new Option(
-                  d.label || t.input[0],
-                  d.deviceId,
-                  false,
-                  d.deviceId === track.getSettings().deviceId,
-                ),
-            ),
-        );
-        device.hidden = !device.length;
-      })
-      .catch(() => {});
-    stream.getAudioTracks()[0].onended = () => {
+    listInputs(track, deviceId);
+    track.onended = () => {
       if (request === id) {
         release();
+        listInputs();
         status.textContent = t.input[5];
       }
     };
@@ -780,7 +807,8 @@ async function startMic(deviceId) {
     const step = Math.max(1, Math.floor(ctx.sampleRate / 22050));
     const samples = new Float32Array(Math.floor(raw.length / step));
     timer = setInterval(() => {
-      mic.textContent = ctx.state === "running" ? t.mic[1] : t.input[4];
+      const label = ctx.state === "running" ? t.mic[1] : t.input[4];
+      if (micLabel.textContent !== label) micLabel.textContent = label;
       if (ctx.state !== "running") {
         status.textContent = t.input[4];
         return;
@@ -793,10 +821,18 @@ async function startMic(deviceId) {
       }
       measure(samples, ctx.sampleRate / step);
     }, 75);
-  } catch {
+  } catch (error) {
     if (id === request) {
       release();
-      status.textContent = t.mic[6];
+      const unavailable = ["NotFoundError", "OverconstrainedError"].includes(error.name);
+      if (unavailable) {
+        preferredInput = "";
+        try { localStorage.removeItem(inputKey); } catch {}
+        listInputs();
+      }
+      status.textContent = unavailable ? (t.input[8] ?? t.input[5])
+        : error.name === "NotReadableError" ? (t.input[9] ?? t.input[5])
+        : t.mic[6];
     }
   }
 }

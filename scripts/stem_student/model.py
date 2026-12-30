@@ -141,6 +141,9 @@ class Separator(nn.Module):
         super().__init__()
         self.net = net
         self.register_buffer('window', torch.from_numpy(WINDOW))
+        # Each pair shares a mask. Nyquist uses the last pair's gain.
+        self.register_buffer('mask_index', (torch.arange(SIZE//2+1)//2).clamp_max(SIZE//4-1),
+                             persistent=False)
 
     def forward(self, mix):
         x = F.pad(mix[0], (LEFT, RIGHT))
@@ -162,11 +165,11 @@ class Separator(nn.Module):
         else:
             masks = logits.softmax(1)[0].permute(0, 2, 3, 1)
             channels = 1
-        masks = masks.reshape(6, channels, FRAMES, 1024, 1)
-        masks = masks.expand(6, channels, FRAMES, 1024, 2).reshape(6, channels, FRAMES, 2048)
-        masks = torch.cat((masks, masks[..., -1:]), 3)
-        spectrum = z.unsqueeze(0)*masks[..., None]
-        spectrum = spectrum.permute(0, 1, 4, 3, 2).reshape(12, 2, 2049, FRAMES)
+        # Transpose the two input channels before broadcasting to six stems.
+        # The final multiply now writes the renderer's layout directly.
+        masks = masks.reshape(6, channels, FRAMES, SIZE//4, 1).transpose(2, 4)
+        masks = masks.index_select(3, self.mask_index)
+        spectrum = (z.transpose(1, 3)*masks).reshape(12, 2, SIZE//2+1, FRAMES)
         # Existing synthesis adds the frequency estimate to the time estimate.
         wave = (mix*0).unsqueeze(1).expand(1, 6, 2, N)
         return wave, spectrum

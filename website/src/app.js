@@ -1,3 +1,4 @@
+import { setIcon } from "/icons.js";
 const $ = (s) => document.querySelector(s);
 const page = document.body.dataset.page;
 function countMetric(event) {
@@ -23,96 +24,153 @@ function countMetric(event) {
 if (document.prerendering)
   document.addEventListener("prerenderingchange", () => countMetric("views"), {once:true});
 else countMetric("views");
-const notes = ["E2", "A2", "D3", "G3", "B3", "E4"];
-const hz = [82.407, 110, 146.832, 196, 246.942, 329.628];
-let ctx;
-function audio() {
-  ctx ??= new AudioContext();
-  if (ctx.state !== "running") ctx.resume();
-  return ctx;
-}
-function sound(freq, time = audio().currentTime, length = 1.1) {
-  const osc = ctx.createOscillator(),
-    gain = ctx.createGain();
-  osc.frequency.value = freq;
-  osc.type = length < 0.1 ? "sine" : "triangle";
-  gain.gain.setValueAtTime(0, time);
-  gain.gain.linearRampToValueAtTime(0.18, time + 0.006);
-  gain.gain.exponentialRampToValueAtTime(0.0001, time + length);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(time);
-  osc.stop(time + length);
-  return osc;
-}
 const play = $("#play");
-let timer,
-  playing = false,
-  sources = [],
-  frame;
-function stop() {
-  clearInterval(timer);
-  cancelAnimationFrame(frame);
-  for (const osc of sources) osc.stop();
-  sources = [];
-  playing = false;
-  if (play) play.textContent = "▶ " + play.dataset.play;
-  document
-    .querySelectorAll(".active")
-    .forEach((e) => e.classList.remove("active"));
-}
-function transport(run) {
-  play.onclick = () => {
-    if (playing) return stop();
-    audio();
-    playing = true;
-    play.textContent = "■ " + play.dataset.stop;
-    run();
-  };
-}
-if ($("#grid")) {
-  const strings = [1, 2, 3, 4, 5, 4, 3, 2],
-    frets = [0, 2, 2, 1, 0, 1, 2, 2];
-  const cells = [];
-  for (let i = 5; i >= 0; i--) {
-    const row = document.createElement("div");
-    row.textContent = notes[i][0];
-    $("#grid").append(row);
-    strings.forEach((s, k) => {
-      const cell = document.createElement("span");
-      if (s === i) {
-        const el = document.createElement("b");
-        el.textContent = frets[k];
-        cell.append(el);
-        cells[k] = cell;
-      }
-      row.append(cell);
-    });
+if (play) {
+  const track = $(".demo-track");
+  const audio = track.querySelector("audio");
+  const message = $(".panel [role=alert]");
+  const notes = [...track.querySelectorAll(".demo-bar span")];
+  let active, frame;
+  function highlight(note) {
+    if (note === active) return;
+    active?.classList.remove("active");
+    active = note;
+    active?.classList.add("active");
   }
-  transport(() => {
-    const start = ctx.currentTime + 0.04;
-    sources = strings.map((s, k) =>
-      sound(hz[s] * 2 ** (frets[k] / 12), start + k * 0.375, 0.78),
-    );
-    function animate() {
-      const k = Math.floor((ctx.currentTime - start) / 0.375);
-      if (k >= strings.length) return stop();
-      cells.forEach((el, j) => el.classList.toggle("active", k === j));
-      frame = requestAnimationFrame(animate);
+  function sync() {
+    if (audio.paused) return;
+    if (audio.duration > 0) {
+      const fraction = audio.currentTime / audio.duration;
+      highlight(notes[Math.floor(fraction * notes.length)]);
+      track.style.setProperty("--played", fraction);
     }
-    animate();
+    frame = requestAnimationFrame(sync);
+  }
+  function stop() {
+    cancelAnimationFrame(frame);
+    audio.pause();
+    if (audio.currentTime) audio.currentTime = 0;
+    highlight(null);
+    track.style.removeProperty("--played");
+    delete play.dataset.running;
+    setIcon(play, "play", play.dataset.play);
+  }
+  audio.onended = stop;
+  audio.onplaying = () => {
+    cancelAnimationFrame(frame);
+    sync();
+  };
+  play.onclick = () => {
+    if (play.dataset.running) return stop();
+    message.hidden = true;
+    track.classList.add("revealed");
+    play.dataset.running = "true";
+    setIcon(play, "stop", play.dataset.stop);
+    audio.play().catch(error => {
+      if (error.name === "AbortError") return;
+      stop();
+      message.hidden = false;
+    });
+  };
+  addEventListener("pagehide", stop);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stop();
   });
 }
-function closeAudio() {
-  stop();
+const gallery = $(".feature");
+if (gallery) {
+  const list = gallery.querySelector('[role="tablist"]');
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  const screens = gallery.querySelector(".screens");
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
+  const narrow = matchMedia("(max-width: 800px)");
+  const direction = document.documentElement.dir === "rtl" ? -1 : 1;
+  let selected = 0, start;
 
-  ctx?.suspend();
+  function orientation() {
+    list.setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
+  }
+  orientation();
+  narrow.addEventListener("change", orientation);
+  function load(i) {
+    const image = panels[i].querySelector("img");
+    if (image.dataset.src && (!image.src || (image.complete && !image.naturalWidth))) {
+      image.src = image.dataset.src;
+    }
+    return image;
+  }
+  function mark(i) {
+    selected = i;
+    tabs.forEach((tab, j) => {
+      tab.tabIndex = j === i ? 0 : -1;
+      tab.setAttribute("aria-selected", j === i);
+    });
+  }
+  async function select(index, focus) {
+    const i = (index + tabs.length) % tabs.length;
+    mark(i);
+    if (focus) tabs[i].focus({ preventScroll: true });
+    const image = load(i);
+    // Keep the last screen visible until the requested one can be painted.
+    screens.setAttribute("aria-busy", "true");
+    try {
+      await image.decode();
+    } catch {
+      // A failed request must not replace the previous screenshot with a broken image.
+      if (i === selected && !image.naturalWidth) {
+        mark(panels.findIndex(panel => panel.getAttribute("aria-hidden") === "false"));
+        screens.removeAttribute("aria-busy");
+        return;
+      }
+    }
+    if (i !== selected) return;
+    panels.forEach((panel, j) => panel.setAttribute("aria-hidden", i !== j));
+    screens.removeAttribute("aria-busy");
+  }
+  tabs.forEach((tab, i) => {
+    tab.onclick = () => select(i);
+    tab.onpointerenter = () => load(i);
+  });
+  list.onkeydown = e => {
+    const next = {
+      ArrowLeft: selected - direction, ArrowRight: selected + direction,
+      Home: 0, End: tabs.length - 1,
+      ...(!narrow.matches && { ArrowUp: selected - 1, ArrowDown: selected + 1 }),
+    }[e.key];
+    if (typeof next !== "number" || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    select(next, true);
+  };
+  screens.onpointerdown = e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    screens.setPointerCapture(e.pointerId);
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  };
+  screens.onpointercancel = () => { start = null; };
+  screens.onpointerup = e => {
+    if (start?.id !== e.pointerId) return;
+    const dx = start.x - e.clientX, dy = start.y - e.clientY;
+    start = null;
+    if (Math.abs(dx) > Math.max(36, Math.abs(dy) * 1.5))
+      select(selected + Math.sign(dx) * direction);
+  };
 }
-addEventListener("pagehide", closeAudio);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) closeAudio();
+const header = $("body > header");
+const panels = header.querySelectorAll("details");
+header.addEventListener("click", (e) => {
+  const link = e.target.closest("nav a, .brand");
+  if (!link || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey ||
+      e.shiftKey || e.altKey || link.pathname !== location.pathname) return;
+  // Return to the running instrument without losing its playback or edits.
+  e.preventDefault();
+  link.closest("details")?.querySelector("summary").focus({preventScroll: true});
+  window.scrollTo({top: 0});
 });
 document.addEventListener("click", (e) => {
-  if (!e.target.closest(".language")) $(".language").open = false;
+  for (const panel of panels) {
+    if (!panel.open) continue;
+    if (!panel.contains(e.target) || e.target.closest("a")) panel.open = false;
+  }
   const a = e.target.closest("[data-store]");
   if (a) countMetric(a.dataset.store);
   if (a)
@@ -128,16 +186,33 @@ const menu = document.querySelector(".language");
 const filter = menu.querySelector("input");
 if (filter) {
   const languages = [...menu.querySelectorAll("a[lang]")];
+  const empty = menu.querySelector("[role=status]");
+  const normalize = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  let searchNames;
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
     filter.value = "";
+    empty.hidden = true;
+    if (!searchNames) {
+      const names = [];
+      for (const locale of new Set([document.documentElement.lang, "en"])) {
+        try { names.push(new Intl.DisplayNames(locale, { type: "language" })); } catch {}
+      }
+      searchNames = languages.map(a => normalize(
+        [a.textContent, ...names.map(language => {
+          try { return language.of(a.lang); } catch { return ""; }
+        })].join(" "),
+      ));
+    }
+    if (matchMedia("(pointer:fine)").matches) filter.focus({preventScroll:true});
     for (const link of languages) link.hidden = false;
     menu.querySelector("div").scrollTop = 0;
   });
   filter.oninput = () => {
-    const query = filter.value.trim().toLowerCase();
-    for (const link of languages)
-      link.hidden = !link.textContent.toLowerCase().includes(query);
+    const query = normalize(filter.value.trim());
+    languages.forEach((link, i) => { link.hidden = !searchNames[i].includes(query); });
+    empty.hidden = languages.some(link => !link.hidden);
+    menu.querySelector("div").scrollTop = 0;
   };
   menu.addEventListener("click", (e) => {
     const a = e.target.closest("a[lang]");
@@ -147,10 +222,16 @@ if (filter) {
         encodeURIComponent(a.lang) +
         "; Path=/; Max-Age=31536000; SameSite=Lax; Secure";
   });
-  menu.onkeydown = (e) => {
+}
+
+for (const panel of panels) {
+  panel.addEventListener("focusout", (e) => {
+    if (e.relatedTarget && !panel.contains(e.relatedTarget)) panel.open = false;
+  });
+  panel.onkeydown = (e) => {
     if (e.key === "Escape") {
-      menu.open = false;
-      menu.querySelector("summary").focus();
+      panel.open = false;
+      panel.querySelector("summary").focus();
     }
   };
 }

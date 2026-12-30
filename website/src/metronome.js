@@ -1,3 +1,4 @@
+import { setIcon } from "/icons.js";
 import {
   normalizeMetronome,
   metronomeBeatMs,
@@ -6,7 +7,6 @@ import {
   tempoAtWeight,
   weightPosition,
   clampBpm,
-  divisions,
   yamahaPattern,
   yamahaHitMask,
 } from "./model.js";
@@ -27,6 +27,15 @@ try {
   saved = JSON.parse(localStorage.getItem(key));
 } catch {}
 const s = normalizeMetronome(saved);
+// The shared mobile model only stores the first four accent positions.
+function beatsForMeter() {
+  return Array.from({ length: parseInt(s.meter, 10) }, (_, i) => i + 1);
+}
+if (Array.isArray(saved?.accentBeats)) {
+  const beats = beatsForMeter().filter(n => saved.accentBeats.includes(n));
+  if (!saved.accentBeats.length) s.accent = false;
+  s.accentBeats = beats.length ? beats : [1];
+}
 let ctx,
   bus,
   playing = false,
@@ -47,7 +56,7 @@ const drums = () => s.sound === "drums";
 function render() {
   root.classList.toggle("drums", drums());
   for (const id of ["meter", "sound", "groove"]) $("#" + id).value = s[id];
-  $("#accent b").textContent = s.accent ? "✓" : "−";
+  setIcon($("#accent b"), s.accent ? "check" : "minus");
   $("#accent").setAttribute("aria-pressed", s.accent);
   vibrate.disabled = !navigator.vibrate;
   vibrate.setAttribute("aria-pressed", s.vibration && !vibrate.disabled);
@@ -56,8 +65,21 @@ function render() {
   weight.style.top = ((weightPosition(s.bpm) - 23) / 393) * 100 + "%";
   weight.setAttribute("aria-valuenow", s.bpm);
   $("output").textContent = s.bpm + " BPM";
+  const beats = beatsForMeter();
+  if (segments.children.length !== beats.length) {
+    segments.replaceChildren(...beats.map(n => {
+      const btn = document.createElement("button");
+      btn.textContent = n;
+      btn.onclick = () => toggleBeat(n);
+      return btn;
+    }));
+    segments.style.setProperty("--beats", beats.length);
+    segments.classList.toggle("many", beats.length > 6);
+    segments.classList.toggle("split", beats.length > 9);
+  }
+  const accents = metronomeAccentBeats(s);
   [...segments.children].forEach((el, i) =>
-    el.setAttribute("aria-pressed", metronomeAccentBeats(s).includes(i + 1)),
+    el.setAttribute("aria-pressed", s.accent && accents.includes(i + 1)),
   );
   if (drums()) {
     const pattern = yamahaPattern(s.groove, s.meter);
@@ -77,13 +99,14 @@ function render() {
     "aria-label",
     playing ? run.dataset.stop : run.dataset.start,
   );
-  run.innerHTML =
-    '<svg viewBox="0 0 24 24"><path d="' +
-    (playing ? "M5 5H19V19H5Z" : "M7 3L21 12L7 21Z") +
-    '"/></svg>';
+  setIcon(run, playing ? "stop" : "play");
 }
 function change(patch, restart = true) {
   Object.assign(s, patch);
+  if (patch.meter && s.accentBeats) {
+    const kept = beatsForMeter().filter(n => s.accentBeats.includes(n));
+    s.accentBeats = kept.length ? kept : [1];
+  }
   try {
     localStorage.setItem(key, JSON.stringify(s));
   } catch {}
@@ -235,17 +258,10 @@ for (const id of ["meter", "sound", "groove"])
 $("#accent").onclick = () => change({ accent: !s.accent });
 vibrate.onclick = () => change({ vibration: !s.vibration }, false);
 volume.oninput = () => change({ volume: volume.value / 100 }, false);
-for (const n of divisions) {
-  const btn = document.createElement("button");
-  btn.textContent = n;
-  btn.onclick = () => {
-    const a = metronomeAccentBeats(s);
-    change({
-      accent: true,
-      accentBeats: a.includes(n) ? a.filter((b) => b !== n) : [...a, n],
-    });
-  };
-  segments.append(btn);
+function toggleBeat(n) {
+  const current = s.accent ? metronomeAccentBeats(s) : [];
+  const beats = current.includes(n) ? current.filter(b => b !== n) : [...current, n];
+  change({ accent: !!beats.length, accentBeats: beats.length ? beats : [1] });
 }
 const tempo = (n) => change({ bpm: clampBpm(n) });
 number.onchange = () => tempo(+number.value || s.bpm);

@@ -4,16 +4,15 @@
   --face: #191e1b;
   color: #e1e3db;
   background: #101513;
-  border: 1px solid var(--line);
   border-radius: 20px;
   display: flex;
   flex-direction: column;
-  height: clamp(590px, 82svh, 810px);
+  height: clamp(450px, calc(100svh - 142px), 810px);
   min-width: 0;
   position: relative;
   overflow: hidden;
   font:
-    500 14px/1.25 system-ui,
+    500 14px/1.25 PlayRoboto,
     sans-serif;
   direction: ltr;
   text-align: center;
@@ -106,7 +105,7 @@
   fill: currentColor;
 }
 .sheet .toolsTab svg {
-  width: 24px;
+  width: min(24px,100%);
   height: 24px;
 }
 #neck {
@@ -153,6 +152,11 @@
   height: 42px;
 }
 #padToggle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  overflow: hidden;
   position: absolute;
   right: 0;
   bottom: 5%;
@@ -161,7 +165,7 @@
   padding: 10px 4px;
   height: auto;
   max-height: 62%;
-  width: 29px;
+  width: 36px;
   border-radius: 0 12px 12px 0;
   color: var(--gold);
   font-size: 13px;
@@ -226,6 +230,14 @@
 #tracks {
   font-size: 13px;
 }
+.sheet #tracks {
+  display: flex;
+  justify-content: center;
+  gap: 1px;
+}
+#tracks .ico { width: 15px; }
+.sheet #padToggle .ico { width: 16px; height: 16px; transform: rotate(180deg); }
+.sheet .toolsTab svg.ico { width: 18px; height: 18px; }
 .sheet .notice:not(:empty) {
   position: absolute;
   bottom: 104px;
@@ -286,10 +298,10 @@
 }
 body[data-page="tabs"] .hero {
   grid-template-columns: minmax(0, 36%) minmax(0, 60%);
-  padding-block: 34px;
 }
-body[data-page="tabs"] .hero h1 {
-  font-size: clamp(38px, 5vw, 74px);
+@media (min-width: 801px) {
+  .sheet:not(.expanded) { height: clamp(450px, var(--room), 940px); }
+  body[data-page="tabs"] .hero { --tool-title: clamp(34px, min(4vw, 6.2svh), 62px); }
 }
 @container (max-width:510px) {
   .sheet .workspace {
@@ -307,7 +319,7 @@ body[data-page="tabs"] .hero h1 {
     min-height: 30px;
   }
   .sheet .toolsTab button {
-    width: clamp(23px, 7.8cqw, 34px);
+    width: clamp(24px, (100cqw - 43px) / 11, 34px);
   }
   .sheet .toolsTab {
     gap: 3px;
@@ -318,6 +330,8 @@ body[data-page="tabs"] .hero h1 {
   }
 }
 @container (max-width:335px) {
+  .sheet .toolsTab { gap: 2px; padding-inline: 4px; }
+  .sheet .toolsTab button { width: clamp(24px, (100cqw - 29px) / 11, 28px); }
   .sheetHead,
   .playerTab,
   .modesTab {
@@ -333,21 +347,16 @@ body[data-page="tabs"] .hero h1 {
     font-size: 15px;
   }
 }
-@media (max-width: 800px) {
-  .sheet {
-    margin-top: 18px;
-  }
-}
 @media (max-width: 500px) {
   body[data-page="tabs"] .hero {
     width: 100%;
-    padding-top: 12px;
+    padding-top: 0;
   }
   body[data-page="tabs"] .hero > div:first-child {
     padding: 0 14px;
   }
   .sheet {
-    border-radius: 0;
+    border-radius: 18px;
   }
 }
 @media (max-height: 530px) {
@@ -360,9 +369,6 @@ body[data-page="tabs"] .hero h1 {
   .sheet.expanded .playerTab {
     padding-block: 2px;
   }
-}
-.sheet {
-  font-family: Manrope, Arial, sans-serif;
 }
 .sheet.sounding .selectedCell {
   display: none;
@@ -389,10 +395,5 @@ body[data-page="tabs"] .hero h1 {
 @container (max-width:510px) {
   .sheet.padOpen #neck svg {
     max-height: 74px;
-  }
-}
-@media (max-width: 800px) {
-  .sheet.expanded {
-    margin-top: 0;
   }
 }

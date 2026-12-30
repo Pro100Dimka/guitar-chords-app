@@ -1,3 +1,4 @@
+import { icon } from "./src/icons.js";
 import { mobile } from "./build-languages.mjs";
 import { readFileSync, writeFileSync, cpSync } from "node:fs";
 import { stripTypeScriptTypes as strip } from "node:module";
@@ -51,11 +52,11 @@ export function chordMarkup(lang, web, tabs) {
   }
   return `<div class="chords" data-labels='${JSON.stringify(labels).replaceAll("'", "&#39;")}'>
  <div class="guitar"><picture><source media="(max-width: 480px)" srcset="/fast/guitar-small.webp"><img fetchpriority="high" src="/fast/guitar.webp" alt="" draggable="false"></picture><canvas></canvas><div id="strings"></div>
- <div class="dock"><div class="rail"><div id="measures"></div><button id="add" aria-label="${labels.AddChord}">+</button><button id="expand" hidden>⌄</button></div>
- <div class="row2"><div class="badge"><button id="back" aria-label="${labels.PlayPreviousShape}">‹</button><button id="shape" aria-label="${labels.Fingering}"></button><button id="forward" aria-label="${labels.PlayNextShape}">›</button></div>
- <div class="transportC"><div class="tempo"><button id="clicker" aria-label="${labels.Metronome}"><svg viewBox="0 0 24 24"><path d="M3 21L9 3H14L17 12M18 16L20 21H3M10 18L21 6M11 5V14"/></svg></button><button id="slower" aria-label="${labels.MetronomeSlower}">−</button><label><input aria-label="BPM" type="number" min="30" max="300" value="80">BPM</label><button id="faster" aria-label="${labels.MetronomeFaster}">+</button></div>
- <div class="round"><button id="auto">▶</button><button id="take" aria-label="${labels.PlayRecordAudio}">⊙</button><select id="timeSig" aria-label="${labels.MetronomeMeter}"></select></div></div></div></div>
- <a class="side" href="${tabs}">♫<small>${labels.PlayTabs}</small></a><button class="side zoom" aria-label="${labels.GuitarZoom}"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="6"/><path d="M14 14L21 21M6 9H12M9 6V12"/></svg><small>100%</small></button><input id="zoom" aria-label="${labels.GuitarZoom}" type="range" min="1" step=".01" max="1.5" value="1" hidden>
- </div><button id="listen">♫ ${web.listen}</button><audio controls hidden></audio>
- <dialog><form method="dialog"><strong></strong><button aria-label="${labels.Close}">×</button></form><div id="picker"></div></dialog></div>`;
+ <div class="dock"><div class="rail"><div id="measures"></div><button id="add" aria-label="${labels.AddChord}">${icon("plus")}</button><button id="expand" hidden>${icon("down")}</button></div>
+ <div class="row2"><div class="badge"><button id="back" aria-label="${labels.PlayPreviousShape}">${icon("prev")}</button><button id="shape" aria-label="${labels.Fingering}"></button><button id="forward" aria-label="${labels.PlayNextShape}">${icon("next")}</button></div>
+ <div class="transportC"><div class="tempo"><button id="clicker" aria-label="${labels.Metronome}">${icon("metro")}</button><button id="slower" aria-label="${labels.MetronomeSlower}">${icon("minus")}</button><label><input aria-label="BPM" type="number" min="30" max="300" value="80">BPM</label><button id="faster" aria-label="${labels.MetronomeFaster}">${icon("plus")}</button></div>
+ <div class="round"><button id="auto">${icon("play")}</button><button id="take" aria-label="${labels.PlayRecordAudio}">${icon("record")}</button><select id="timeSig" aria-label="${labels.MetronomeMeter}"></select></div></div></div></div>
+ <a class="side" href="${tabs}">${icon("tabs")}<small>${labels.PlayTabs}</small></a><button class="side zoom" aria-label="${labels.GuitarZoom}"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="6"/><path d="M14 14L21 21M6 9H12M9 6V12"/></svg><small>100%</small></button><input id="zoom" aria-label="${labels.GuitarZoom}" type="range" min="1" step=".01" max="1.5" value="1" hidden>
+ </div><button id="listen">${icon("note")} ${web.listen}</button><audio controls hidden></audio>
+ <dialog><form method="dialog"><strong></strong><button aria-label="${labels.Close}">${icon("close")}</button></form><div id="picker"></div></dialog></div>`;
 }

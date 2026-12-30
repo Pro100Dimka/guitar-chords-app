@@ -1,3 +1,4 @@
+import { setIcon } from "/icons.js";
 import * as M from "./tablature.js";
 import * as E from "./tablature-editor.js";
 import { scoreBars } from "./score-grid.js";
@@ -20,15 +21,7 @@ const paper = $("#paper"),
   tempo = $(".playerTab input"),
   toggle = $("#padToggle"),
   start = $("#startTab");
-const demo = () => ({
-  ...M.emptyTablature(),
-  notes: [1, 2, 3, 4, 5, 4, 3, 2].map((string, i) => ({
-    string,
-    fret: [0, 2, 2, 1, 0, 1, 2, 2][i],
-    tick: i * 12,
-    duration: 12,
-  })),
-});
+const demo = () => ({ ...M.emptyTablature(), ...t.example });
 const storage = "freetune.tabs.draft.v1",
   library = "freetune.tabs.saved.v1";
 function read(key, fallback) {
@@ -92,7 +85,8 @@ function btn(container, title, fn, icon, pressed) {
   const b = document.createElement("button");
   b.type = "button";
   label(b, title);
-  b.textContent = icon ?? title;
+  if (Array.isArray(icon)) setIcon(b, ...icon);
+  else b.textContent = icon ?? title;
   b.onclick = fn;
   if (pressed !== undefined) b.setAttribute("aria-pressed", pressed);
   container.append(b);
@@ -114,7 +108,7 @@ function stop() {
   resumeTick = null;
   playing = false;
   audio.stop();
-  start.textContent = "▶";
+  setIcon(start, "play");
   label(start, t.TabPlay);
   $(".needleLive")?.removeAttribute("d");
   root.classList.remove("sounding");
@@ -272,11 +266,11 @@ function show(title) {
   menu.replaceChildren();
   if (!dialog.open) dialog.showModal();
 }
-function action(title, fn) {
+function action(title, fn, selected) {
   return btn(menu, title, () => {
     dialog.close();
     fn();
-  });
+  }, undefined, selected);
 }
 function barMenu() {
   show(t.TabBars);
@@ -342,7 +336,7 @@ function openTracks() {
           });
           openTracks();
         },
-        "×",
+        ["close"],
       );
   });
   for (const [instrument, name] of [
@@ -469,7 +463,7 @@ function actions() {
             row.remove();
           }
         },
-        "×",
+        ["close"],
       );
     });
   });
@@ -493,13 +487,13 @@ function actions() {
         commit({ tab: { ...tab(), version: 3, keySignature: key } }),
       );
   });
-  action(t.TabSoundOn + " " + (sound ? "✓" : "○"), () => {
+  action(t.TabSoundOn, () => {
     sound = !sound;
-  });
-  action(t.TabMetronome + " " + (click ? "✓" : "○"), () => {
+  }, sound);
+  action(t.TabMetronome, () => {
     click = !click;
     render();
-  });
+  }, click);
   for (const [k, d] of [
     ["TabPracticeLarger", 0.25],
     ["TabPracticeSmaller", -0.25],
@@ -534,8 +528,7 @@ function marks() {
     for (const [k, v] of Object.entries(M.TAB_TECHNIQUES)) {
       const fx = n.techniques || [];
       action(
-        (fx.includes(k) ? "✓ " : "") +
-          v +
+        v +
           " · " +
           (t["TabTechnique_" + k] || k),
         () => {
@@ -547,6 +540,7 @@ function marks() {
             techniques: techniques.length ? techniques : undefined,
           });
         },
+        fx.includes(k),
       );
     }
   }
@@ -584,17 +578,17 @@ function keypad() {
     );
   else
     for (const k of keys) {
-      if (k === "delete") btn(pad, t.TabDeleteNote, remove, "⌫");
-      else if (k === "next") btn(pad, t.TabNextPosition, () => move(1, 0), "→");
+      if (k === "delete") btn(pad, t.TabDeleteNote, remove, ["erase"]);
+      else if (k === "next") btn(pad, t.TabNextPosition, () => move(1, 0), ["right"]);
       else btn(pad, String(k), () => digit(k));
     }
-  btn(pad, t.TabPreviousPosition, () => move(-1, 0), "←");
-  btn(pad, t.TabPick_up, () => move(0, 1), "↑");
-  btn(pad, t.TabPick_down, () => move(0, -1), "↓");
-  btn(pad, t.TabKeypadMarks, marks, "♪ ±");
-  if (drums) btn(pad, t.TabDeleteNote, remove, "⌫");
+  btn(pad, t.TabPreviousPosition, () => move(-1, 0), ["left"]);
+  btn(pad, t.TabPick_up, () => move(0, 1), ["higher"]);
+  btn(pad, t.TabPick_down, () => move(0, -1), ["lower"]);
+  btn(pad, t.TabKeypadMarks, marks, ["marks"]);
+  if (drums) btn(pad, t.TabDeleteNote, remove, ["erase"]);
   if (!drums) btn(pad, t.TabScoreChords, chords, "Am");
-  btn(pad, t.TabHideKeypad, () => showPad(false), "›");
+  btn(pad, t.TabHideKeypad, () => showPad(false), ["next"]);
 }
 function showPad(open) {
   pad.hidden = !open;
@@ -624,7 +618,7 @@ function paintPaper(target = bar()) {
   function jump(b) {
     if (b >= 0 && b < bars()) choose(b * size(), cursor.string, false);
   }
-  if (page) btn(paper, t.TabPreviousBar, () => jump(page - 1), "↑ " + page);
+  if (page) btn(paper, t.TabPreviousBar, () => jump(page - 1), ["higher", page]);
   for (let i = page; i < Math.min(bars(), page + 12); i++) {
     const data = system(p, i, mode, grid, cursor, w),
       box = document.createElement("div");
@@ -662,7 +656,7 @@ function paintPaper(target = bar()) {
     };
   }
   if (page + 12 < bars())
-    btn(paper, t.TabNextBar, () => jump(page + 12), "↓ " + (page + 13));
+    btn(paper, t.TabNextBar, () => jump(page + 12), ["lower", page + 13]);
   paper.scrollTop = old;
   reveal(target, cursor.tick);
 }
@@ -692,7 +686,7 @@ function render() {
   tempo.value = score.tempo;
   $("#undo").disabled = !history.length;
   $("#redo").disabled = !future.length;
-  $("#tracks").textContent = "♫ " + (track + 1);
+  setIcon($("#tracks"), "note", track + 1);
   modes.replaceChildren();
   for (const m of scoreModes)
     btn(
@@ -727,9 +721,9 @@ function render() {
     );
     b.innerHTML = glyph("duration" + d);
   }
-  btn(tools, t.TabKeypadMarks, marks, "±");
-  btn(tools, t.TabBars, barMenu, "▥");
-  btn(tools, t.TabAppendBar, () => editBars("append"), "+");
+  btn(tools, t.TabKeypadMarks, marks, ["marks"]);
+  btn(tools, t.TabBars, barMenu, ["bars"]);
+  btn(tools, t.TabAppendBar, () => editBars("append"), ["plus"]);
   drawNeck(cursor.tick);
   paintPaper();
   if (!pad.hidden) keypad();
@@ -743,7 +737,7 @@ function play() {
     return;
   }
   playing = true;
-  start.textContent = "Ⅱ";
+  setIcon(start, "pause");
   label(start, t.Pause);
   root.classList.add("sounding");
   showPad(false);
@@ -821,9 +815,9 @@ bind("#full", t.TabFullView, () => {
   const expanded = root.classList.toggle("expanded");
   document.body.classList.toggle("tabExpanded", expanded);
   label($("#full"), expanded ? t.TabPracticeClose : t.TabFullView);
-  $("#full").textContent = expanded ? "↙" : "↗";
+  setIcon($("#full"), expanded ? "shrink" : "expand");
 });
-toggle.textContent = "‹ " + t.TabFret;
+setIcon(toggle, "prev", t.TabFret);
 bind("#padToggle", t.TabShowKeypad, () => showPad(true));
 tempo.onchange = () =>
   apply({

@@ -207,6 +207,27 @@ class StudentTests(unittest.TestCase):
         np.testing.assert_allclose(actual[:, 0].transpose(0, 2, 1), expected.real, atol=1e-6)
         np.testing.assert_allclose(actual[:, 1].transpose(0, 2, 1), expected.imag, atol=1e-6)
 
+    def test_stereo_masks_keep_bins_channels_and_nyquist(self):
+        import torch
+        from model import Separator
+        from sc_roformer import SparseRoFormer
+
+        net = SparseRoFormer().eval()
+        model = Separator(net)
+        x = torch.randn(1, 2, N)*.1
+        outputs = []
+        hook = net.register_forward_hook(lambda _, args, result: outputs.append(result))
+        with torch.no_grad():
+            _, actual = model(x)
+        hook.remove()
+        masks = net.shares(*outputs[0])[0].permute(0, 1, 3, 4, 2)
+        masks = masks.reshape(6, 2, FRAMES, 1024).repeat_interleave(2, dim=-1)
+        masks = torch.cat((masks, masks[..., -1:]), -1)
+        expected = spectrum(x[0].numpy())[None]*masks.numpy()
+        planes = actual.reshape(6, 2, 2, 2049, FRAMES).numpy()
+        np.testing.assert_allclose(planes[:, :, 0], expected.real.swapaxes(-1, -2), atol=1e-6)
+        np.testing.assert_allclose(planes[:, :, 1], expected.imag.swapaxes(-1, -2), atol=1e-6)
+
     def test_partial_training_set_rejected(self):
         from train import dataset
         with tempfile.TemporaryDirectory() as folder:

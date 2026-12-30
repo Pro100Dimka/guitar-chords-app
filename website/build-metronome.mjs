@@ -130,8 +130,9 @@ function svg(index, box) {
 export function metroMarkup(lang) {
   const l = mobile(lang);
   const t = (k) => l["Metronome" + k];
+  const beats = { ru: "Доли", uk: "Долі", en: "Beats" }[lang];
   const select = (id, keys, map) =>
-    `<select id="${id}" aria-label="${t(id[0].toUpperCase() + id.slice(1))}">${keys.map((k) => `<option value="${k}">${map ? l[map[k]] : k}</option>`).join("")}</select>`;
+    `<select id="${id}" aria-label="${t(id[0].toUpperCase() + id.slice(1))}">${keys.map((k) => `<option value="${k}">${lang === "ru" && k === "electric" ? "Электро" : map ? l[map[k]] : k}</option>`).join("")}</select>`;
   return `<div class="metro">
  <div class="case"><div class="face"><i id="lamp"></i><div class="scale">${svg(0, "112 414")}</div>
  <div id="rod">${svg(1, "120 393")}<div id="weight" tabindex="0" role="slider" aria-orientation="vertical" aria-label="${t("Weight")}" aria-valuemin="30" aria-valuemax="300">${svg(2, "64 46")}<output></output></div></div></div>
@@ -140,8 +141,8 @@ export function metroMarkup(lang) {
    .join("")}</svg></div>
  <div class="transport"><label><input type="number" min="30" max="300" aria-label="BPM"> BPM</label><button id="run" data-start="${t("Start")}" data-stop="${t("Stop")}"></button></div>
  <div class="mc">
- <div>${select("meter", meters)}<button id="accent" aria-label="${t("Accent")}">${t("AccentShort")} <b></b></button></div>
- <div class="division">${t("AccentShort")}<div id="segments"></div></div>
+ <div>${select("meter", meters)}<button id="accent" aria-label="${t("AccentShort")}">${t("AccentShort")} <b></b></button></div>
+ <div class="division">${beats ? `<span>${beats}</span>` : ""}<div id="segments" role="group" aria-label="${beats || t("AccentShort")}"></div></div>
  <div class="grooves">${select("groove", drumGrooves, labels.grooveLabels)}<svg viewBox="0 0 320 30"></svg></div>
  <div>${select("sound", sounds, labels.soundLabel)}<svg width="22" viewBox="0 0 24 24" fill="currentColor"><path d="M2 9H6L12 4V20L6 15H2Z"/><path d="M15 8Q19 12 15 16M18 5Q25 12 18 19" fill="none" stroke="currentColor" stroke-width="2"/></svg><input type="range" min="0" max="100" aria-label="${t("Volume")}"><button id="vibrate" aria-label="${t("Vibration")}"><svg width="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M4 7V17M20 7V17M1 10V14M23 10V14"/></svg></button></div>
  </div></div>

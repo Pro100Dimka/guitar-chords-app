@@ -3,11 +3,6 @@
   src: url("/fast/roboto.woff2");
   font-display: swap;
 }
-body[data-page="tuner"] .hero {
-  padding: 30px 0 52px;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 46%);
-  gap: 4%;
-}
 .instrument {
   width: min(100%, clamp(330px, 42svh, 420px));
   margin: auto;
@@ -22,9 +17,6 @@ body[data-page="tuner"] .hero {
   background: #20130b;
   aspect-ratio: 852/1774;
   border-radius: 26px;
-  box-shadow:
-    0 18px 60px #0007,
-    0 0 0 1px #ffffff38;
 }
 .stage .wood,
 .stage canvas,
@@ -201,22 +193,60 @@ body[data-page="tuner"] .hero {
   background: transparent;
 }
 .instrument .micbar {
-  margin-top: 16px;
-  gap: 10px;
+  display: flex;
+  align-items: center;
   justify-content: center;
   flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 16px;
+  min-width: 0;
 }
 .instrument #mic {
-  padding: 12px 16px;
-  min-height: 44px;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 20px;
+  min-height: 52px;
+  box-shadow: 0 5px 24px #ffbe5517;
+  border-radius: 30px;
+  background: linear-gradient(115deg, #ffdb98, #f8bb5f);
+  color: #231607;
+  font-size: 15px;
+}
+.instrument #mic:hover { background: #ffdda2; }
+.instrument #mic .ico { width: 20px; height: 20px; }
+.instrument #mic[aria-pressed="true"] {
+  background: #362c20;
+  color: #ffdb98;
+  box-shadow: inset 0 0 0 1px #ffca7970;
+}
+.instrument #mic[aria-pressed="true"] .ico { display: none; }
+.instrument #mic[aria-pressed="true"]::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.instrument #mic[aria-pressed="true"]:hover { background: #473825; }
+.micbar [role=status] {
+  flex-basis: 100%;
   font-size: 14px;
-  border-radius: 24px;
+  font-weight: 600;
+  color: #ffda98;
 }
-.instrument .micbar span {
+.micbar [role=status]:empty { display: none; }
+.inner > .guide.tool-help { margin-top: 14px; }
+.tool-help .privacy-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #b4b9ba;
   font-size: 13px;
-  color: #fff;
-  text-shadow: 0 1px 3px black;
+  margin-bottom: clamp(20px, 4svh, 40px);
 }
+.privacy-note .ico { width: 16px; height: 16px; flex: none; }
 .instrument dialog {
   width: min(94vw, 410px);
   max-height: 82svh;
@@ -232,6 +262,8 @@ body[data-page="tuner"] .hero {
 }
 .instrument dialog header {
   display: flex;
+  align-items: center;
+  gap: 10px;
   justify-content: space-between;
   position: sticky;
   top: 0;
@@ -317,7 +349,7 @@ body[data-page="tuner"] .hero {
   .instrument .stage {
     height: clamp(max(550px, 170vw), calc(100svh - 177px), 215vw);
     aspect-ratio: auto;
-    border-radius: 0;
+    border-radius: 18px;
   }
   .instrument .micbar {
     padding: 0 8px;
@@ -335,39 +367,25 @@ body[data-page="tuner"] .hero {
   }
 }
 
-.instrument .micbar {
-  display: flex;
-  align-items: center;
-}
 @media (min-width: 801px) {
-  body[data-page="tuner"] .hero {
-    grid-template-rows: 1fr 1fr;
-    row-gap: 0;
-  }
-  body[data-page="tuner"] .hero > div:first-child {
-    align-self: end;
-  }
   .instrument {
     display: contents;
   }
   .instrument .stage {
     grid-column: 2;
-    grid-row: 1/3;
-    margin: auto;
-    width: min(100%, clamp(315px, 39svh, 408px));
-    aspect-ratio: 852/1790;
+    grid-row: 1/5;
+    margin: 0 auto;
+    height: clamp(504px, var(--room), 858px);
+    width: min(100%, clamp(310px, var(--room) * .49, 408px));
   }
   .instrument .micbar {
     grid-column: 1;
     grid-row: 2;
     align-self: start;
-    align-items: flex-start;
-    flex-direction: column;
-    margin-top: 24px;
-  }
-  .instrument #mic {
-    font-size: 16px;
-    padding: 14px 25px;
+    justify-content: flex-start;
+    text-align: start;
+    margin-top: clamp(20px, 3.8svh, 36px);
+    width: min(100%, 520px);
   }
 }
 @media (max-width: 500px) {
@@ -385,21 +403,49 @@ body[data-page="tuner"] .hero {
   }
 }
 #inputs {
-  width: min(100%, 340px);
+  flex: 1 1 210px;
   min-width: 0;
+  max-width: 340px;
+  position: relative;
 }
-#inputs meter,
 #inputs select {
-  display: block;
   width: 100%;
-  margin: 0;
+  display: block;
+  height: 52px;
+  padding-block: 0;
+  padding-inline: 16px 34px;
+  border-radius: 24px;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  appearance: none;
+  background: #ffffff0a;
 }
-#inputs select {
-  padding: 4px 8px;
-  font-size: 14px;
+#inputs:has(select:not([hidden]))::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 17px;
+  top: calc(50% - 6px);
+  width: 7px;
+  height: 7px;
+  border: solid #ffcf80;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
 }
-#inputs select[hidden] {
-  display: none;
+#inputs meter { display: block; width: 100%; height: 8px; }
+#inputs select:not([hidden]) + meter {
+  position: absolute;
+  bottom: 1px;
+  left: 8%;
+  width: 84%;
+  pointer-events: none;
+}
+#inputs meter[hidden], #inputs select[hidden] { display: none; }
+@media (max-width: 800px) {
+  .instrument .micbar { gap: 8px; }
+  .instrument #mic { min-height: 46px; }
+  #inputs select { font-size: 16px; height: 46px; }
+  .tool-help .privacy-note { justify-content: center; margin-bottom: 20px; }
 }
 
 /* Reserve the native artwork geometry while the module loads. */
