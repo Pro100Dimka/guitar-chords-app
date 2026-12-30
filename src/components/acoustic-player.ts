@@ -1,3 +1,4 @@
+import { readRecording } from "./recorded-audio";
 import { chordShapes, chordShapeAt } from "../screens/song/chords";
 import { audioAssetBase64 } from "./audio-asset-codec";
 export const recordedChordFrets: Record<string, (number | null)[]> = {
@@ -39,35 +40,19 @@ export function selectedChordShape(chord: string, selected?: number) {
         : -1;
   return chordShapeAt(chord, index);
 }
-const recordedAudio: Record<
-  string,
-  () => typeof import("../../assets/guitar-recordings/Am.json")
-> = {
-  C: () => require("../../assets/guitar-recordings/C.json"),
-  Cm: () => require("../../assets/guitar-recordings/Cm.json"),
-  "C#": () => require("../../assets/guitar-recordings/Csharp.json"),
-  "C#m": () => require("../../assets/guitar-recordings/Csharpm.json"),
-  D: () => require("../../assets/guitar-recordings/D.json"),
-  Dm: () => require("../../assets/guitar-recordings/Dm.json"),
-  "D#": () => require("../../assets/guitar-recordings/Dsharp.json"),
-  "D#m": () => require("../../assets/guitar-recordings/Dsharpm.json"),
-  E: () => require("../../assets/guitar-recordings/E.json"),
-  Em: () => require("../../assets/guitar-recordings/Em.json"),
-  F: () => require("../../assets/guitar-recordings/F.json"),
-  Fm: () => require("../../assets/guitar-recordings/Fm.json"),
-  "F#": () => require("../../assets/guitar-recordings/Fsharp.json"),
-  "F#m": () => require("../../assets/guitar-recordings/Fsharpm.json"),
-  G: () => require("../../assets/guitar-recordings/G.json"),
-  Gm: () => require("../../assets/guitar-recordings/Gm.json"),
-  "G#": () => require("../../assets/guitar-recordings/Gsharp.json"),
-  "G#m": () => require("../../assets/guitar-recordings/Gsharpm.json"),
-  A: () => require("../../assets/guitar-recordings/A.json"),
-  Am: () => require("../../assets/guitar-recordings/Am.json"),
-  "A#": () => require("../../assets/guitar-recordings/Asharp.json"),
-  "A#m": () => require("../../assets/guitar-recordings/Asharpm.json"),
-  B: () => require("../../assets/guitar-recordings/B.json"),
-  Bm: () => require("../../assets/guitar-recordings/Bm.json")
+const recordedAudio = async (chord: string, key: string, preview: boolean) => {
+  const audio = await readRecording(chord);
+  const unpack = (sample: (typeof audio.down)[number]) => ({
+    ...sample,
+    audio: audioAssetBase64(sample.audio)
+  });
+  return {
+    key,
+    down: (preview ? audio.down.slice(0, 1) : audio.down).map(unpack),
+    up: preview ? [] : audio.up.map(unpack)
+  };
 };
+
 const stringMidi = [40, 45, 50, 55, 59, 64];
 export const recordedVoicings = Object.entries(recordedChordFrets).map(
   ([chord, frets]) => ({
@@ -86,7 +71,7 @@ export const voicingKey = (notes: { frequency: number; string: number }[]) =>
         `${note.string}:${Math.round(69 + 12 * Math.log2(note.frequency / 440))}`
     )
     .join(",");
-export function acousticBank(
+export async function acousticBank(
   notes: { frequency: number; string: number }[],
   groups = [notes],
   preview = false,
@@ -121,21 +106,11 @@ export function acousticBank(
     ),
     impulse: audioAssetBase64(bank.impulse),
     wetGain: bank.wetGain,
-    recordings: recordedVoicings.flatMap(({ chord, key }) => {
-      if (!keys.has(key)) return [];
-      const audio = recordedAudio[chord]();
-      const unpack = (sample: (typeof audio.down)[number]) => ({
-        ...sample,
-        audio: audioAssetBase64(sample.audio)
-      });
-      return [
-        {
-          key,
-          down: (preview ? audio.down.slice(0, 1) : audio.down).map(unpack),
-          up: preview ? [] : audio.up.map(unpack)
-        }
-      ];
-    })
+    recordings: await Promise.all(
+      recordedVoicings
+        .filter(({ key }) => keys.has(key))
+        .map(({ chord, key }) => recordedAudio(chord, key, preview))
+    )
   };
 }
 

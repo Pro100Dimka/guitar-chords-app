@@ -150,14 +150,14 @@ export async function prepareAcousticInstrument(
   const usage = preview ? undefined : instrument.usage;
   let soft = 0,
     medium = 0;
-  let bank: ReturnType<typeof acousticBank> | undefined;
+  let bank: Awaited<ReturnType<typeof acousticBank>> | undefined;
   const samples = new Map<
     string,
-    ReturnType<typeof acousticBank>["samples"][number]
+    Awaited<ReturnType<typeof acousticBank>>["samples"][number]
   >();
   const recordings = new Map<
     string,
-    ReturnType<typeof acousticBank>["recordings"][number]
+    Awaited<ReturnType<typeof acousticBank>>["recordings"][number]
   >();
   // Song playback reuses note arrays by chord. Fingering previews can
   // supply equal voicings in different arrays, or different ones per chord.
@@ -188,7 +188,7 @@ export async function prepareAcousticInstrument(
           ? allStrings
           : selectedStrings(needs?.medium ?? 0, group);
         const strings = quiet | normal;
-        bank = acousticBank(
+        bank = await acousticBank(
           strings === allStrings
             ? group
             : group.filter((note) => strings & (1 << note.string)),
@@ -196,6 +196,7 @@ export async function prepareAcousticInstrument(
           preview,
           samples
         );
+        if (signal.aborted) return;
         bank.samples.forEach((sample) => {
           // Muted strings cannot contribute a layer to another voicing.
           const bit = 1 << sample.string;
@@ -217,7 +218,8 @@ export async function prepareAcousticInstrument(
       started = Date.now();
     }
   }
-  bank ??= acousticBank([], [], preview);
+  bank ??= await acousticBank([], [], preview);
+  if (signal.aborted) return;
   const chunks: string[] = [];
   let pending = "";
   const append = (text: string) => {

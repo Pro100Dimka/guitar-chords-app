@@ -27,7 +27,12 @@ import {
 } from "react-native";
 import { TextInput } from "../../components/fields/themed-text-input";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
-import { Canvas, Group } from "@shopify/react-native-skia";
+import {
+  Canvas,
+  Group,
+  Image as SkiaImage,
+  useImage
+} from "@shopify/react-native-skia";
 import {
   Gesture,
   GestureDetector,
@@ -182,7 +187,7 @@ type ChordCardProps = Omit<
   React.ComponentProps<typeof ReorderableChord>,
   "children" | "style" | "onLayout" | "highlight"
 > & {
-  highlight: SharedValue<{ index: number; part: number }>;
+  highlight?: SharedValue<{ index: number; part: number }>;
   measure: string[];
   last: boolean;
   selectedPart: number | null;
@@ -219,6 +224,7 @@ const ChordCard = React.memo(function ChordCard({
       onLayout={({ nativeEvent }) => onMeasure(index, nativeEvent.layout)}
       style={[
         styles.chip,
+        !highlight && selectedPart !== null && styles.selected,
         chordRowWidth !== undefined && { maxWidth: chordRowWidth }
       ]}
     >
@@ -275,7 +281,9 @@ const ChordCard = React.memo(function ChordCard({
               style={styles.chipSelect}
             >
               <ChordLabel
+                key={highlight ? "timed-highlight" : "manual"}
                 position={highlight}
+                selectedPart={highlight ? null : selectedPart}
                 index={index}
                 part={part}
                 split={measure.length > 1}
@@ -308,32 +316,44 @@ const ChordCard = React.memo(function ChordCard({
   );
 });
 
+function chordInk(selected: boolean, underline: boolean) {
+  "worklet";
+  return {
+    color: selected ? palette.gold.ink : palette.finish.highlight,
+    textDecorationLine: selected && underline ? "underline" : "none"
+  } as const;
+}
+
 const ChordLabel = React.memo(function ChordLabel({
   position,
+  selectedPart,
   index,
   part,
   split,
   name
 }: {
-  position: SharedValue<{ index: number; part: number }>;
+  position?: SharedValue<{ index: number; part: number }>;
+  selectedPart: number | null;
   index: number;
   part: number;
   split: boolean;
   name: string;
 }) {
   const ink = useAnimatedStyle(() => {
-    const selected = position.value.index === index;
-    return {
-      color: selected ? palette.gold.ink : palette.finish.highlight,
-      textDecorationLine:
-        selected && split && position.value.part === part ? "underline" : "none"
-    } as const;
+    if (!position) return {};
+    const current = position.value;
+    return chordInk(current.index === index, split && current.part === part);
   });
   return (
     <Animated.Text
       numberOfLines={1}
       adjustsFontSizeToFit
-      style={[styles.chipText, ink]}
+      style={[
+        styles.chipText,
+        position
+          ? ink
+          : chordInk(selectedPart !== null, split && selectedPart === part)
+      ]}
     >
       {name}
     </Animated.Text>
@@ -561,8 +581,10 @@ export default function PlayGuitar() {
     AppState.currentState === "active"
   );
   const active = focused && foreground;
+  const [trimArtwork, setTrimArtwork] = useState(false);
   useEffect(() => {
     const listener = AppState.addEventListener("memoryWarning", () => {
+      if (Platform.OS === "android") setTrimArtwork(true);
       prepared.current.clear();
       if (active) {
         performanceAudio.releaseDecodedBrushes?.(activeRecording.current.chord);
@@ -1206,8 +1228,27 @@ export default function PlayGuitar() {
   const tabWindowOpen =
     tabToolsOpen || !!tabSession.dialog || practiceOpen || waitingForTab;
   const showGuitar = active && !tabWindowOpen;
+  const art = frame.artwork;
+  // Android can present vibrating strings independently of the control
+  // hierarchy. An opaque SurfaceView must also draw every background pixel.
+  const coversStage =
+    layout.width > 0 &&
+    layout.height > 0 &&
+    art.width >= layout.width &&
+    art.height >= layout.height;
+  // Start the asset read alongside layout. Reuse one image across tab
+  // switches, but release it in the background or when memory is tight.
+  const surfaceArt = useImage(
+    Platform.OS === "android" &&
+      foreground &&
+      (showGuitar || !trimArtwork) &&
+      (coversStage || !layout.width)
+      ? require("../../../assets/images/screen-background/tuner-grand-auditorium.webp")
+      : null
+  );
+  const surface = showGuitar && coversStage ? surfaceArt : null;
   // Keep only a short row of controls behind the editor or another tab.
-  // Release artwork, strings and fret overlays whenever the guitar is hidden.
+  // Unmount the drawing surface, strings and fret overlays while hidden.
   const keepControls =
     foreground &&
     layout.width > 0 &&
@@ -1387,6 +1428,21 @@ export default function PlayGuitar() {
     drumRequest &&
     readyDrums !== drumRequest;
   const runClick = wantsClick && !waitingForDrums;
+  const liveDrums = !!(
+    wantsClick &&
+    drumRequest &&
+    performanceAudio.drumGrooveLoopSupported &&
+    performanceAudio.drumPositionMs &&
+    performanceAudio.startDrumGrooveAt
+  );
+  // While a replacement is being mixed, the old track still owns the beat.
+  const holdingDrums =
+    liveDrums &&
+    waitingForDrums &&
+    clock.current.click &&
+    clock.current.beats === beats &&
+    clock.current.beatUnit === beatUnit;
+  const transportBeatMs = holdingDrums ? clock.current.beatMs : measureBeatMs;
   const runChords =
     active &&
     playing &&
@@ -1471,14 +1527,18 @@ export default function PlayGuitar() {
     };
   }, [drumRequest, wantsClick, stopBacking]);
   // Joining a running drum loop must not tear down the native player.
+  useEffect(() => {
+    if (liveDrums) return () => stopMetronomeSounds(metronomeVoice);
+  }, [liveDrums, metronomeVoice]);
   const chordDrivenClock =
     runChords &&
     !(
-      runClick &&
+      (runClick || holdingDrums) &&
       clickSettings.sound === "drums" &&
       performanceAudio.hasMetronomeVoice
     );
   useEffect(() => {
+    if (holdingDrums) return;
     const transport = clock.current;
     transport.click = runClick;
     if (!runClick && !chordDrivenClock) {
@@ -1504,19 +1564,22 @@ export default function PlayGuitar() {
     transport.beats = beats;
     transport.beatUnit = beatUnit;
     const origin = transport.origin;
-    return runClick
-      ? startFreePlayMetronome(
-          clickSettings,
-          beats,
-          beatMs,
-          origin,
-          restart,
-          metronomeVoice,
-          playClockNow,
-          playMeter
-        )
-      : undefined;
+    if (!runClick) return;
+    const stop = startFreePlayMetronome(
+      clickSettings,
+      beats,
+      beatMs,
+      origin,
+      restart,
+      metronomeVoice,
+      playClockNow,
+      playMeter
+    );
+    // Seekable live drums are released by the session effect above.
+    if (!liveDrums) return stop;
   }, [
+    holdingDrums,
+    liveDrums,
     runClick,
     chordDrivenClock,
     beats,
@@ -1544,12 +1607,14 @@ export default function PlayGuitar() {
     }
     transport.playing = runChords;
     if (!runChords) return;
-    const { origin, beatMs, firstChord } = clock.current;
+    const { beatMs, firstChord } = transport;
+    let origin = transport.origin;
     // Keep the entire progression on the gesture thread. Even if JS misses
     // multiple boundaries, each crossing uses the shape at its own timestamp.
+    let chordClock: ChordClock | undefined;
     if (changingChords && !tabWindowOpen) {
       const open = [0, 0, 0, 0, 0, 0];
-      timedFrets.value = {
+      chordClock = {
         measures: progression.map((parts) =>
           parts.map((name) => shapeForChord(name)?.frets ?? open)
         ),
@@ -1558,6 +1623,7 @@ export default function PlayGuitar() {
         beatMs,
         beats
       };
+      timedFrets.value = chordClock;
       nextHighlight.value = 0;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1585,14 +1651,48 @@ export default function PlayGuitar() {
     // instead of rerendering the editor at every hidden chord boundary.
     if (tabWindowOpen) return advance;
     advance();
+    // Follow the presented audio, including output latency and clock drift.
+    // Never replay a chord boundary when a timestamp arrives late.
+    let disposed = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    const readPosition = performanceAudio.drumPositionMs;
+    if (chordClock && liveDrums && !chordDrivenClock && readPosition) {
+      const bar = beatMs * beats;
+      const align = async () => {
+        const sent = playClockNow();
+        const position = await readPosition().catch(() => -1);
+        if (disposed) return;
+        const now = playClockNow();
+        const delta = (sent + now) / 2 - origin - position;
+        const error = delta - Math.round(delta / bar) * bar;
+        let retry = position < 0 || now - sent > 32;
+        if (!retry && Math.abs(error) > 8 && chordClock) {
+          const before = chordAt(chordClock, now);
+          const corrected = { ...chordClock, origin: origin + error };
+          const after = chordAt(corrected, now);
+          if (before.index === after.index && before.part === after.part) {
+            transport.origin = origin = corrected.origin;
+            timedFrets.value = chordClock = corrected;
+            nextHighlight.value = 0;
+            clearTimeout(timer);
+            advance();
+          } else retry = true;
+        }
+        poll = setTimeout(align, retry ? 350 : Math.max(1500, bar));
+      };
+      poll = setTimeout(align, 400);
+    }
     return () => {
+      disposed = true;
+      clearTimeout(poll);
       clearTimeout(timer);
       timedFrets.value = null;
     };
   }, [
     runChords,
     chordDrivenClock,
-    measureBeatMs,
+    liveDrums,
+    transportBeatMs,
     beats,
     beatUnit,
     progression,
@@ -1834,6 +1934,26 @@ export default function PlayGuitar() {
     tabWindowOpen,
     warmingChord
   ]);
+  // Reuse a confirmed PCM hit during repeated strokes. Any concurrent
+  // upload invalidates the check, including uploads from other screens.
+  const probeStroke = useCallback(
+    async (key: string, signal = strokePlayback.current?.signal) => {
+      const revision = performanceAudio.guitarCacheRevision;
+      if (revision !== undefined && prepared.current.get(key) === revision)
+        return true;
+      const ready = await performanceAudio.prepareFingering(key, "");
+      if (
+        ready &&
+        revision !== undefined &&
+        signal &&
+        !signal.aborted &&
+        performanceAudio.guitarCacheRevision === revision
+      )
+        prepared.current.set(key, revision);
+      return ready;
+    },
+    []
+  );
   useEffect(() => {
     if (
       !active ||
@@ -1844,15 +1964,6 @@ export default function PlayGuitar() {
       return;
     const controller = new AbortController();
     const prepare = setTimeout(() => {
-      const resident = async (key: string) => {
-        const revision = performanceAudio.guitarCacheRevision;
-        if (revision !== undefined && prepared.current.get(key) === revision)
-          return true;
-        const ready = await performanceAudio.prepareFingering(key, "");
-        if (ready && revision !== undefined && !controller.signal.aborted)
-          prepared.current.set(key, revision);
-        return ready;
-      };
       const voicings = [
         { chord: recordedStrokeChord, pitches },
         ...(nextStroke && nextStroke.pitches.join(",") !== pitchKey
@@ -1888,7 +1999,10 @@ export default function PlayGuitar() {
         for (const { pending, pitches } of sources) {
           for (const stroke of pending) {
             if (controller.signal.aborted) return;
-            const ready = await resident(stroke.key).catch(() => false);
+            const ready = await probeStroke(
+              stroke.key,
+              controller.signal
+            ).catch(() => false);
             if (!ready && !controller.signal.aborted)
               await performanceAudio
                 .prepareFingering(stroke.key, stroke.wave, controller.signal)
@@ -1900,7 +2014,7 @@ export default function PlayGuitar() {
             if (controller.signal.aborted) return;
             const key = liveBrushKey(pitches, direction);
             try {
-              if (await resident(key)) continue;
+              if (await probeStroke(key, controller.signal)) continue;
               const wave = await prepareLiveBrush(
                 pitches,
                 direction,
@@ -1929,6 +2043,7 @@ export default function PlayGuitar() {
     nextStroke,
     pitchKey,
     pitches,
+    probeStroke,
     recordedStrokeChord,
     tabPlayback,
     tabWindowOpen
@@ -2064,8 +2179,7 @@ export default function PlayGuitar() {
           if (recording) {
             try {
               if (
-                (await (stroke.recordedReady ??
-                  performanceAudio.prepareFingering(recording.key, ""))) ||
+                (await (stroke.recordedReady ?? probeStroke(recording.key))) ||
                 (!signal?.aborted &&
                   (await performanceAudio.prepareFingering(
                     recording.key,
@@ -2091,16 +2205,15 @@ export default function PlayGuitar() {
                 attacks.some((hit) => hit.index === index) ? midi : null
               );
           const key = liveBrushKey(voicing, stroke.direction);
-          const resident = await (stroke.mixedReady ??
-            performanceAudio.prepareFingering(key, ""));
+          const resident = await (stroke.mixedReady ?? probeStroke(key));
           // Never synthesize a missing brush in the touch path. The next
           // attack can arrive before it finishes. Fall back to the actual
           // strings, which also supply the individual WAVs for a take.
           if (signal?.aborted || !resident || guitarTake.current) return;
           return { key, wave: "", voicing: fullVoicing.join(",") };
         };
-        // The native lookup starts at first contact. Under a click, bound
-        // any remaining wait after the last string, then play the notes once.
+        // Bound the remaining lookup even without a metronome. Late samples
+        // must never replay a stroke already sounded by its individual notes.
         let finished = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const finish = (prepared?: PreparedStroke) => {
@@ -2110,7 +2223,7 @@ export default function PlayGuitar() {
           if (signal?.aborted) return;
           soundStrings(attacks, undefined, sequence, prepared);
         };
-        if (clock.current.click) timer = setTimeout(finish, timedBrushWaitMs);
+        timer = setTimeout(finish, timedBrushWaitMs);
         void prepare().then(finish, () => finish());
         return;
       }
@@ -2233,6 +2346,7 @@ export default function PlayGuitar() {
     },
     [
       captureTabNotes,
+      probeStroke,
       prepareTouchedString,
       guitarHaptics,
       hapticStrength,
@@ -2376,23 +2490,20 @@ export default function PlayGuitar() {
               sound: sound.recording
                 ? {
                     ...sound,
-                    recordedReady: performanceAudio
-                      .prepareFingering(sound.recording.key, "")
-                      .catch(() => false)
+                    recordedReady: probeStroke(sound.recording.key).catch(
+                      () => false
+                    )
                   }
                 : {
                     ...sound,
-                    mixedReady: performanceAudio
-                      .prepareFingering(
-                        liveBrushKey(
-                          guitarVoicing(struckFrets).map((midi, index) =>
-                            remaining.includes(index) ? midi : null
-                          ),
-                          motion.direction
+                    mixedReady: probeStroke(
+                      liveBrushKey(
+                        guitarVoicing(struckFrets).map((midi, index) =>
+                          remaining.includes(index) ? midi : null
                         ),
-                        ""
+                        motion.direction
                       )
-                      .catch(() => false)
+                    ).catch(() => false)
                   }
             };
             return;
@@ -2405,7 +2516,7 @@ export default function PlayGuitar() {
       }
       soundStrings(hits);
     },
-    [soundStrings]
+    [probeStroke, soundStrings]
   );
   const stringHandlers = useMemo(() => {
     // A small final move near a string can make a fast brush look like a
@@ -3101,8 +3212,8 @@ export default function PlayGuitar() {
   const { draftReady, dirty } = tabSession;
   const sideTop = controlsLayout.tabsTop + insets.top;
   const stringsLayer = useMemo(() => {
-    // Keep the gesture coordinates full-size. Only allocate drawable pixels
-    // around the strings, including 16 points of bend and the bridge tips.
+    // Keep the gesture coordinates full-size. The transparent fallback only
+    // needs the strings, including 16 points of bend and the bridge tips.
     const left = PixelRatio.roundToNearestPixel(
       Math.max(0, Math.floor(frame.stringLeft - 20))
     );
@@ -3110,20 +3221,39 @@ export default function PlayGuitar() {
     return (
       <GestureDetector gesture={gesture}>
         <View style={StyleSheet.absoluteFill} collapsable={false}>
-          <Canvas
-            style={{
-              left,
-              width: right - left,
-              height: Math.ceil(frame.stringBottom + 3)
-            }}
-            accessible={false}
-          >
-            <Group transform={[{ translateX: -left }]}>{stringScene}</Group>
-          </Canvas>
+          {surface ? (
+            <Canvas
+              key="surface"
+              opaque
+              style={StyleSheet.absoluteFill}
+              accessible={false}
+            >
+              <SkiaImage
+                image={surface}
+                x={art.left}
+                y={art.top}
+                width={art.width}
+                height={art.height}
+                fit="fill"
+              />
+              {stringScene}
+            </Canvas>
+          ) : (
+            <Canvas
+              style={{
+                left,
+                width: right - left,
+                height: Math.ceil(frame.stringBottom + 3)
+              }}
+              accessible={false}
+            >
+              <Group transform={[{ translateX: -left }]}>{stringScene}</Group>
+            </Canvas>
+          )}
         </View>
       </GestureDetector>
     );
-  }, [frame, gesture, stringScene]);
+  }, [frame, gesture, stringScene, surface, art]);
   const sideControls = useMemo(
     () => (
       <>
@@ -3453,10 +3583,13 @@ export default function PlayGuitar() {
       );
   }, []);
 
+  // Commit manual selection with the diagram in one Android frame.
+  // Playback still follows the UI clock even while JS is busy.
+  const clockHighlight = Platform.OS !== "android" || runChords;
   const chordCards = progression.map((measure, index) => (
     <ChordCard
       key={index}
-      highlight={highlight}
+      highlight={clockHighlight ? highlight : undefined}
       index={index}
       onStart={beginChordDrag}
       dragX={scrollChords ? dragX : undefined}
@@ -3530,7 +3663,7 @@ export default function PlayGuitar() {
         hidden={!showGuitar && !keepControls}
         suspended={!showGuitar}
         testID="play-guitar-stage"
-        artwork={frame.artwork}
+        artwork={surface ? undefined : frame.artwork}
         topInset={insets.top}
         onLayout={({ nativeEvent: { layout: next } }) =>
           setLayout((previous) =>

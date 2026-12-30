@@ -849,6 +849,33 @@ describe("free-play guitar metronome", () => {
     jest.useRealTimers();
   });
 
+  test("live drum replacements seek immediately and only the current run can stop them", async () => {
+    const previous = performanceAudio.startDrumGrooveAt;
+    const read = performanceAudio.drumPositionMs;
+    const seek = jest.fn();
+    performanceAudio.startDrumGrooveAt = seek;
+    performanceAudio.drumPositionMs = jest.fn();
+    performanceAudio.drumGrooveLoopSupported = true;
+    const settings = { ...defaultMetronome, sound: "drums", groove: "original", volume: 0.6 } as const;
+    try {
+      const stopOld = startFreePlayMetronome(settings, 4, 750, 0, true, voice, Date.now);
+      await jest.advanceTimersByTimeAsync(975);
+      const stopNew = startFreePlayMetronome(settings, 4, 500, 325, false, voice, Date.now);
+      expect(seek).toHaveBeenCalledTimes(1);
+      expect(seek.mock.calls[0][2]).toBeCloseTo(0.65, 6);
+      stopOld();
+      await jest.advanceTimersByTimeAsync(3200);
+      expect(performanceAudio.stopDrumGroove).not.toHaveBeenCalled();
+      expect(seek).toHaveBeenCalledTimes(1);
+      stopNew();
+      expect(performanceAudio.stopDrumGroove).toHaveBeenCalledTimes(1);
+    } finally {
+      performanceAudio.startDrumGrooveAt = previous;
+      performanceAudio.drumPositionMs = read;
+      performanceAudio.drumGrooveLoopSupported = false;
+    }
+  });
+
   test.each([750, 60000 / 137, 60000 / 91])("native seek joins without re-encoding at %f ms per beat", async ms => {
     const previous = performanceAudio.startDrumGrooveAt;
     const seek = jest.fn();

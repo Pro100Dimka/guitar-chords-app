@@ -27,7 +27,7 @@ jobs:
 
   check-play:
     needs: select
-    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release'
+    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release' || needs.select.outputs.mode == 'android'
     runs-on: ubuntu-latest
     environment: google-play-signing
     permissions:
@@ -37,13 +37,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Require both stores before spending build minutes
+      - name: Require Google Play access before building
         env:
           PROVIDER: ${{ vars.PLAY_WIF_PROVIDER }}
           ACCOUNT: ${{ vars.PLAY_SERVICE_ACCOUNT }}
         run: |
           test -n "$PROVIDER" && test -n "$ACCOUNT" || {
-            echo "::error::Google Play workload identity is not configured. Neither store will be published."
+            echo "::error::Google Play workload identity is not configured. Release stopped."
             exit 1
           }
 
@@ -96,9 +96,13 @@ jobs:
 
   plan:
     needs: [select, check-play, check-apple]
-    if: success() && needs.select.outputs.mode == 'release'
+    if: >-
+      !cancelled() && needs.select.result == 'success' && needs.check-play.result == 'success' &&
+      ((needs.select.outputs.mode == 'android' && needs.check-apple.result == 'skipped') ||
+       (needs.select.outputs.mode == 'release' && needs.check-apple.result == 'success'))
     runs-on: ubuntu-latest
     outputs:
+      mode: ${{ needs.select.outputs.mode }}
       version: ${{ steps.release.outputs.version }}
       build: ${{ steps.release.outputs.build }}
       commit: ${{ steps.release.outputs.commit }}
@@ -113,6 +117,7 @@ jobs:
 
   archive:
     needs: plan
+    if: needs.plan.outputs.mode == 'release'
     uses: ./.github/workflows/ios-application.yml
     with:
       device_ipa: true
@@ -157,6 +162,7 @@ jobs:
 
   android:
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: google-play-signing
@@ -238,7 +244,10 @@ jobs:
 
   play:
     needs: [plan, android, sign-iphone]
-    if: needs.android.result == 'success' && needs.sign-iphone.result == 'success'
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.android.result == 'success' &&
+      ((needs.plan.outputs.mode == 'android' && needs.sign-iphone.result == 'skipped') ||
+       (needs.plan.outputs.mode == 'release' && needs.sign-iphone.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: google-play-signing

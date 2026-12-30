@@ -645,6 +645,44 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
+test("Android starts capture only after painting and cancels a quick refocus", async () => {
+  jest.useFakeTimers();
+  jest.replaceProperty(Platform, "OS", "android");
+  const snapshot = jest.fn(async () => ({
+    readPixels: () => new Uint8Array([2, 3, 3, 255]),
+    dispose: jest.fn()
+  }));
+  await act(async () => {
+    screen = Renderer.create(<Tuner active />, {
+      createNodeMock: (element) =>
+        element.type === "Canvas" ? { makeImageSnapshotAsync: snapshot } : null
+    });
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(3500));
+  expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
+  expect(MicrophoneStream.restartRecording).not.toHaveBeenCalled();
+  await act(async () => {
+    screen.root.findAll((n) => typeof n.props.onLayout === "function")[0]
+      .props.onLayout({ nativeEvent: { layout: { width: 400, height: 800 } } });
+    screen.root.findByType(ImageBackground).props.onLoad();
+    screen.root.findByType(NoteIndicator).props.onReady();
+    screen.root.findByType(require("../src/screens/tuner/strings").default).props.onReady();
+    screen.root.findByType(Buttons).props.onReady();
+  });
+  await act(async () => jest.advanceTimersByTimeAsync(100));
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  expect(MicrophoneStream.startRecording).not.toHaveBeenCalled();
+  await act(async () => jest.advanceTimersByTimeAsync(50));
+  expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+  await act(async () => screen.update(<Tuner active={false} />));
+  expect(MicrophoneStream.stopRecording).toHaveBeenCalledTimes(1);
+  await act(async () => screen.update(<Tuner active />));
+  await act(async () => screen.update(<Tuner active={false} />));
+  await act(async () => jest.advanceTimersByTimeAsync(4000));
+  expect(MicrophoneStream.startRecording).toHaveBeenCalledTimes(1);
+  expect(MicrophoneStream.restartRecording).not.toHaveBeenCalled();
+});
+
 test("the tuner releases its Canvas while another tab is in front", async () => {
   await act(async () => {
     screen = Renderer.create(<Tuner active />);

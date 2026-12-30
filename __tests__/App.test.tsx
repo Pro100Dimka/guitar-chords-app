@@ -3,6 +3,7 @@ import React from "react";
 import ReactTestRenderer from "react-test-renderer";
 import App from "../src/app";
 import Router from "../src/router";
+import Support from "../src/components/support";
 import { pendingAnalysis } from "../src/components/modal-analysis";
 import { LocalSongChords } from "../src/screens/library/local-song-chords";
 import { initDatabase } from "../src/components/database";
@@ -51,7 +52,10 @@ jest.mock("../src/screens/song/tools", () => ({
 jest.mock("../src/components/modal-analysis", () => ({
   pendingAnalysis: jest.fn(async () => undefined)
 }));
-jest.mock("../src/components/support", () => () => null);
+jest.mock("../src/components/support", () => ({
+  __esModule: true,
+  default: jest.fn(() => null)
+}));
 jest.mock("../src/components/database", () => ({ initDatabase: jest.fn() }));
 jest.mock("../src/components/preferences", () => ({
   loadPreferences: jest.fn().mockResolvedValue(undefined),
@@ -93,13 +97,19 @@ test("Ukrainian chord editor uses the correct spelling", () => {
   expect(require("../src/locales/ua.json").ChordsLyrics).toBe("Акорди / текст");
 });
 
-test("renders correctly", async () => {
-  let screen: ReactTestRenderer.ReactTestRenderer;
-  await ReactTestRenderer.act(() => {
-    screen = ReactTestRenderer.create(<App />);
-  });
-  expect(screen!.root.findAllByType(Router)).toHaveLength(1);
-  await ReactTestRenderer.act(() => screen!.unmount());
+test("iOS keeps its in-app launch artwork above the page", async () => {
+  const platform = jest.replaceProperty(Platform, "OS", "ios");
+  let screen: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(() => {
+      screen = ReactTestRenderer.create(<App />);
+    });
+    expect(screen!.root.findAllByType(Router)).toHaveLength(1);
+    expect(screen!.root.findAllByType(ImageBackground)).toHaveLength(2);
+  } finally {
+    if (screen) await ReactTestRenderer.act(() => screen!.unmount());
+    platform.restore();
+  }
 });
 
 test("waits for database and language before mounting navigation and hiding splash", async () => {
@@ -141,6 +151,7 @@ test("waits for database and language before mounting navigation and hiding spla
         .findAll((node) => typeof node.props.onLoadEnd === "function")
         .map((node) => node.props.onLoadEnd)
     );
+    expect(callbacks.size).toBe(1);
     for (const callback of callbacks)
       await ReactTestRenderer.act(async () => callback());
     await ReactTestRenderer.act(async () => {
@@ -148,9 +159,12 @@ test("waits for database and language before mounting navigation and hiding spla
     });
     await ReactTestRenderer.act(async () => jest.advanceTimersByTime(32));
     expect(SplashScreen.hide).not.toHaveBeenCalled();
+    expect(Support).not.toHaveBeenCalled();
     await ReactTestRenderer.act(async () => mockTunerReady?.());
     await ReactTestRenderer.act(async () => jest.advanceTimersByTime(32));
     expect(SplashScreen.hide).toHaveBeenCalledTimes(1);
+    await ReactTestRenderer.act(async () => jest.advanceTimersByTime(500));
+    expect(Support).toHaveBeenCalledTimes(1);
     expect(mockRouterRenders).toBe(1);
   } finally {
     if (screen) await ReactTestRenderer.act(() => screen!.unmount());
@@ -327,7 +341,8 @@ test("slow storage and accessibility bridges cannot trap the app behind the spla
     await ReactTestRenderer.act(async () => {
       screen = ReactTestRenderer.create(<App />);
     });
-    expect(screen!.root.findAllByType(ImageBackground)).toHaveLength(2);
+    // Android's dialog owns the launch artwork. Only the page loads here.
+    expect(screen!.root.findAllByType(ImageBackground)).toHaveLength(1);
     await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(10000));
     await ReactTestRenderer.act(async () => jest.advanceTimersByTimeAsync(32));
     expect(SplashScreen.hide).toHaveBeenCalledTimes(1);

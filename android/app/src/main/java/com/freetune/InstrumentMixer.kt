@@ -22,6 +22,9 @@ internal class InstrumentMixer(context: ReactApplicationContext) : ReactContextB
     private val live = worker(8)
     private val exports = worker(1)
     private val drums = ConcurrentHashMap.newKeySet<String>()
+    // Only the first completed loop of a session is a startup candidate.
+    // Never rewrite the disk cache for every drag of the tempo wheel.
+    private var startupLoop = true
 
     private fun submit(queue: ThreadPoolExecutor, promise: Promise, key: String? = null, render: () -> String?) {
         try {
@@ -44,7 +47,10 @@ internal class InstrumentMixer(context: ReactApplicationContext) : ReactContextB
 
     @ReactMethod fun mixDrums(key: String, plan: ReadableMap, promise: Promise) {
         drums.add(key)
-        submit(live, promise, key) { DrumMix.mix(plan) { !drums.contains(key) } }
+        submit(live, promise, key) {
+            val file = if (startupLoop) reactApplicationContext.cacheDir?.resolve("drum-start-v1") else null
+            DrumMix.mix(plan, file) { !drums.contains(key) }?.also { startupLoop = false }
+        }
     }
 
     @ReactMethod fun cancelDrums(key: String) { drums.remove(key) }

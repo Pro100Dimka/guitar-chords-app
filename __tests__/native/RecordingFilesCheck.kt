@@ -7,7 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import android.media.MediaExtractor
 
-fun checkRecordingFiles(directory: File) {
+fun checkRecordingFiles(directory: File, assetsDir: File) {
     val root=File(directory,"recording-file-regressions").apply { mkdirs() }
     val failures=mutableListOf<String>()
     fun runCase(name: String, failScan: Int? = null, body: (File, RecordingStoreProbe)->Unit) {
@@ -16,7 +16,7 @@ fun checkRecordingFiles(directory: File) {
             override fun listFiles(): Array<File>? =
                 if (++scans == failScan) null else super.listFiles()
         }.apply { mkdirs() }
-        val store=RecordingStoreProbe(folder)
+        val store=RecordingStoreProbe(folder, assetsDir)
         try { body(folder,store) }
         catch(error: Throwable) { failures.add("$name: ${error.message}") }
         finally {
@@ -24,6 +24,20 @@ fun checkRecordingFiles(directory: File) {
             check(store.filesWorker.awaitTermination(5,TimeUnit.SECONDS))
             folder.listFiles()?.forEach { check(it.delete()) }; check(folder.delete())
         }
+    }
+    runCase("chord-assets") { _, store ->
+        val files = assetsDir.listFiles().orEmpty().filter { it.extension == "json" }
+        check(files.isNotEmpty()) { "No guitar recordings found" }
+        for (file in files) {
+            val chord = file.nameWithoutExtension.replace("sharp", "#")
+            val result = java.util.concurrent.CompletableFuture<String>()
+            store.readChordRecording(chord, object : Promise {
+                override fun resolve(value: Any) { result.complete(value as String) }
+                override fun reject(code: String, error: Throwable) { result.completeExceptionally(error) }
+            })
+            check(result.get(5, TimeUnit.SECONDS) == file.readText()) { "Wrong recording for $chord" }
+        }
+        println("Verified ${files.size} chord assets through the Android recording reader.")
     }
     fun list(store: RecordingStoreProbe): WritableArray {
         var result: WritableArray?=null

@@ -14,3 +14,21 @@ diff --git a/node_modules/@shopify/react-native-skia/android/src/main/java/com/s
      }
  
      // Private c++ native methods
+diff --git a/node_modules/@shopify/react-native-skia/cpp/jsi/JsiHostObject.cpp b/node_modules/@shopify/react-native-skia/cpp/jsi/JsiHostObject.cpp
+--- a/node_modules/@shopify/react-native-skia/cpp/jsi/JsiHostObject.cpp
++++ b/node_modules/@shopify/react-native-skia/cpp/jsi/JsiHostObject.cpp
+@@ -86,5 +86,14 @@
+   // Check for dispose symbol as last resort
++#ifdef __ANDROID__
++  // The release VM can run bytecode without exposing a JS source parser.
++  // Resolve the symbol in this runtime, including after a React reload.
++  auto symbol = runtime.global().getPropertyAsObject(runtime, "Symbol");
++  auto disposeSymbol = jsi::PropNameID::forSymbol(
++      runtime, symbol.getPropertyAsFunction(runtime, "for")
++                   .call(runtime, "Symbol.dispose").getSymbol(runtime));
++#else
+   static const auto disposeSymbol = jsi::PropNameID::forSymbol(
+       runtime,
+       eval(runtime, "Symbol.for('Symbol.dispose');").getSymbol(runtime));
++#endif
+   if (jsi::PropNameID::compare(runtime, disposeSymbol, name)) {

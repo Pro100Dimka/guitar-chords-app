@@ -48,6 +48,7 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
     private var guitar: GuitarVoice? = null
     private var metronome: AudioTrack? = null
     private var drumGroove: AudioTrack? = null
+    private var drumOffsetFrames = 0
     private var drumGeneration = 0L
     private var drumGain = 0f
     private val drumWorker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(1))
@@ -270,6 +271,17 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             }
         }
     }
+    @ReactMethod fun readChordRecording(chord: String, promise: Promise) {
+        try {
+            require(chord.matches(Regex("[A-G]#?m?")))
+            filesWorker.execute {
+                try {
+                    val name = chord.replace("#", "sharp") + ".json"
+                    promise.resolve(context.assets.open(name).bufferedReader().use { it.readText() })
+                } catch (error: Exception) { promise.reject("CHORD_READ_FAILED", error) }
+            }
+        } catch (error: Exception) { promise.reject("CHORD_READ_FAILED", error) }
+    }
     @ReactMethod fun listTakes(songId: String, promise: Promise) {
         try {
             filesWorker.execute {
@@ -368,7 +380,8 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(bytes.size - offset)
             .apply {
-                if (usage == AudioAttributes.USAGE_GAME && Build.VERSION.SDK_INT >= 26)
+                // Drum loops and recorded beats can use the fast path at the output rate too.
+                if (Build.VERSION.SDK_INT >= 26 && rate == instrumentSampleRate)
                     setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             }
             .build()
@@ -417,12 +430,26 @@ class PerformanceAudio(private val context: ReactApplicationContext) :
                 track.play()
                 val previous = drumGroove
                 drumGroove = track
+                drumOffsetFrames = position
                 pending = null
                 previous?.release()
             }
         } catch (_: Exception) {
             // Retain the last usable loop if the output route rejected this one.
         } finally { pending?.release() }
+    }
+    @ReactMethod @Synchronized fun drumPositionMs(promise: Promise) {
+        val track = drumGroove
+        val stamp = android.media.AudioTimestamp()
+        // AudioTrack timestamps count frames presented since play, including
+        // loop iterations. A static track may have started partway into a bar.
+        val position = try {
+            if (track != null && track.getTimestamp(stamp) && stamp.framePosition > 0L)
+                (stamp.framePosition + drumOffsetFrames) * 1000.0 / track.sampleRate +
+                    (System.nanoTime() - stamp.nanoTime) / 1e6
+            else -1.0
+        } catch (_: IllegalStateException) { -1.0 }
+        promise.resolve(position)
     }
     @ReactMethod @Synchronized fun updateDrumGroove(volume: Double, haptics: Double) {
         if (!volume.isFinite() || !haptics.isFinite()) return

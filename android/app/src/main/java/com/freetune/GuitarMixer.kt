@@ -267,6 +267,26 @@ internal class GuitarMix(val rate: Int, private val nanoTime: () -> Long = Syste
             output.fill(0, start * 2, end * 2)
             return
         }
+        // Picked strings are already mono PCM at the output rate. Keep the
+        // general mixer for fades, final partial blocks and overlapping notes.
+        if (voices.size == 1) {
+            val voice = voices[0]
+            val count = end - start
+            if (!voice.finished && !voice.fading && voice.channels == 1 &&
+                voice.step == 1.0 && voice.position + count <= voice.frames) {
+                val gain = voice.gain.toDouble()
+                var source = 44 + voice.position.toInt() * 2
+                var dest = start * 2
+                repeat(count) {
+                    val sample = (voice.pcm.getShort(source) * gain).toInt().coerceIn(-32768, 32767).toShort()
+                    output[dest++] = sample
+                    output[dest++] = sample
+                    source += 2
+                }
+                voice.position += count
+                return
+            }
+        }
         for (frame in start until end) {
             var left = 0.0
             var right = 0.0
@@ -341,8 +361,16 @@ internal class GuitarVoice(private val mix: GuitarMix, bytes: ByteArray, val sco
 
 internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                           private val onPresentation: ((Double, Double) -> Unit)? = null) {
-    private val burst = requestedBurst.coerceIn(64, 4096)
-    private var minimumFrames = burst * 2
+    // A blocking write can leave the next attack behind a whole premixed
+    // block. Subdivide long output periods, keeping device capacity for
+    // adaptive recovery and letting AudioTrack enforce its own minimum.
+    private val outputPeriod = requestedBurst.coerceIn(64, 4096)
+    private val burst = outputPeriod / ((outputPeriod - 1) / maxOf(64, rate * 6 / 1000) + 1)
+    // Keep one render block in reserve after the sink takes a full period.
+    // With long periods, recover in smaller steps instead of doubling latency.
+    private val initialFrames = outputPeriod + burst
+    private val bufferStep = maxOf(burst, outputPeriod / 2)
+    private var minimumFrames = initialFrames
     private var bufferFrames = minimumFrames
     private val mix = GuitarMix(rate)
     @Volatile private var discardOutput = false
@@ -389,12 +417,12 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(minimum, burst * 8 * 4))
+            .setBufferSizeInBytes(maxOf(minimum, outputPeriod * 8 * 4))
             .apply { if (android.os.Build.VERSION.SDK_INT >= 26) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
             .build()
         try {
             val target = bufferFrames
-            resizeBuffer(output, burst * 2)
+            resizeBuffer(output, initialFrames)
             minimumFrames = bufferFrames // The device may enforce a larger floor.
             if (target > minimumFrames) resizeBuffer(output, target)
             return output
@@ -486,7 +514,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                                 recoveryWindow = minOf(rate * 60, recoveryWindow * 2)
                             reduced = false
                             steadyFrames = 0
-                            resizeBuffer(output, minOf(output.bufferCapacityInFrames, bufferFrames + burst))
+                            resizeBuffer(output, minOf(output.bufferCapacityInFrames, bufferFrames + bufferStep))
                             underruns = currentUnderruns
                         } else if (sounding && steadyFrames < recoveryWindow) {
                             steadyFrames += burst
@@ -509,7 +537,7 @@ internal class GuitarMixer(private val rate: Int, requestedBurst: Int,
                                     // drained output. Back off if that size underruns again.
                                     if (bufferFrames > minimumFrames && steadyFrames >= recoveryWindow) {
                                         val previous = bufferFrames
-                                        resizeBuffer(output, maxOf(minimumFrames, bufferFrames - burst))
+                                        resizeBuffer(output, maxOf(minimumFrames, bufferFrames - bufferStep))
                                         reduced = bufferFrames < previous
                                         if (!reduced) minimumFrames = bufferFrames
                                         steadyFrames = 0

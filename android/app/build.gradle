@@ -39,6 +39,9 @@ afterEvaluate {
 react {
     autolinkLibrariesWithApp()
     enableBundleCompression = true
+    if (!providers.gradleProperty("hermesV1Enabled").getOrElse("true").toBoolean()) {
+        hermesCommand = file("../../node_modules/hermes-compiler-android/hermesc/%OS-BIN%/hermesc").absolutePath
+    }
 }
 
 tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
@@ -75,6 +78,7 @@ android {
 
     namespace "com.freetune"
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/stem-model"))
+    sourceSets.main.assets.srcDir(file("../../assets/guitar-recordings"))
     sourceSets.main.jniLibs.setSrcDirs([fingerprintOutput])
     defaultConfig {
         applicationId "com.freetune"

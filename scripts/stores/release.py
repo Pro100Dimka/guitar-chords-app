@@ -31,6 +31,8 @@ def select_mode(sha, repo, pulls, events):
         if kind == "merged" and item["commit_id"] == sha:
             if "check-store-access" in labels:
                 return "check"
+            if "release-android" in labels:
+                return "skip" if "release" in labels else "android"
             return "release" if "release" in labels else "skip"
         if kind in ("labeled", "unlabeled"):
             name = item["label"]["name"]
@@ -192,7 +194,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"mode={mode}", file=out)
         sys.exit(0)
-    if command == "plan" and os.environ.get("RELEASE_MODE") == "release":
+    if command == "plan" and os.environ.get("RELEASE_MODE") in ("release", "android"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"commit={sha}\nversion={version}\nbuild={build}", file=out)
     elif os.environ.get("RELEASE_COMMIT") != sha:

@@ -39,6 +39,12 @@ class StoreTests(unittest.TestCase):
             return release.select_mode(sha, release.REPO, [pull] if pulls is None else pulls,
                                        lambda _: events)
         self.assertEqual(mode([label, merged]), "release")
+        android = {"event": "labeled", "label": {"name": "release-android"}}
+        self.assertEqual(mode([android, merged]), "android")
+        self.assertEqual(mode([android, label, merged]), "skip")
+        self.assertEqual(mode([android, check, merged]), "check")
+        self.assertEqual(mode([merged, android]), "skip")
+        self.assertEqual(mode([android, dict(android, event="unlabeled"), merged]), "skip")
         self.assertEqual(mode([label, check, merged]), "check")
         self.assertEqual(mode([merged, label]), "skip")
         self.assertEqual(mode([label, dict(label, event="unlabeled"), merged]), "skip")
