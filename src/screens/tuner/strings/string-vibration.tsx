@@ -75,7 +75,12 @@ const getStringPath = (
   }
   return path;
 };
-function useStringMotion({
+type MotionProps = Omit<
+  StringWithVibrationProps,
+  "x" | "topX" | "top" | "bottom" | "baseColor"
+>;
+
+function useOscillator({
   active,
   volume,
   plucks,
@@ -83,17 +88,13 @@ function useStringMotion({
   pluckLevels,
   index,
   thickness
-}: Omit<
-  StringWithVibrationProps,
-  "x" | "topX" | "top" | "bottom" | "baseColor"
->) {
+}: MotionProps) {
   const reducedMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const pluckAmplitude = useSharedValue(0);
   const oscillationWidth = bends
     ? Math.min(14, 10 + thickness)
     : Math.min(9, 4 + thickness);
-  const pathWidth = bends ? playPathWidth : oscillationWidth;
   useAnimatedReaction(
     () => plucks.value[index] ?? 0,
     (next, previous) => {
@@ -151,6 +152,17 @@ function useStringMotion({
     },
     [progress, pluckAmplitude]
   );
+  return {
+    progress,
+    pluckAmplitude,
+    pathWidth: bends ? playPathWidth : oscillationWidth,
+    width: (reducedMotion ? 0.45 : 1) * oscillationWidth
+  };
+}
+
+function useStringMotion(props: MotionProps) {
+  const { active, volume, bends, index } = props;
+  const { progress, pluckAmplitude, width, pathWidth } = useOscillator(props);
   const amplitude = useDerivedValue(() =>
     withTiming(active ? Math.min(Math.max(volume.value, 0) / 0.15, 1) : 0, {
       duration: 100,
@@ -164,8 +176,7 @@ function useStringMotion({
       0.5 +
       ((progress.value - 0.5) *
         Math.max(amplitude.value, pluckAmplitude.value) *
-        (reducedMotion ? 0.45 : 1) *
-        oscillationWidth) /
+        width) /
         pathWidth
     );
   });
@@ -290,7 +301,7 @@ type ParallelProps = Pick<
 
 function useLane(props: ParallelProps, index: number) {
   const { plucks, bends, pluckLevels, volume, notes } = props;
-  return useStringMotion({
+  return useOscillator({
     active: false,
     plucks,
     bends,
@@ -298,11 +309,21 @@ function useLane(props: ParallelProps, index: number) {
     volume,
     index,
     thickness: notes[index].thickness || 1
-  }).vibration;
+  });
+}
+
+// Play has no microphone amplitude. Read all six oscillators directly in
+// the shader mapper instead of publishing intermediate values per string.
+function offset(lane: ReturnType<typeof useLane>, bend: number | undefined) {
+  "worklet";
+  return (
+    bend ||
+    (lane.progress.value - 0.5) * 2 * lane.pluckAmplitude.value * lane.width
+  );
 }
 
 export function ParallelStrings(props: ParallelProps) {
-  const { left, spacing, bottom } = props;
+  const { left, spacing, bottom, bends } = props;
   const px = PixelRatio.get();
   const a = useLane(props, 0),
     b = useLane(props, 1),
@@ -310,19 +331,14 @@ export function ParallelStrings(props: ParallelProps) {
   const d = useLane(props, 3),
     e = useLane(props, 4),
     f = useLane(props, 5);
-  const uniforms = useDerivedValue(() => ({
-    stage: [left, spacing, bottom, px],
-    low: [
-      (a.value - 0.5) * (2 * playPathWidth),
-      (b.value - 0.5) * (2 * playPathWidth),
-      (c.value - 0.5) * (2 * playPathWidth)
-    ],
-    high: [
-      (d.value - 0.5) * (2 * playPathWidth),
-      (e.value - 0.5) * (2 * playPathWidth),
-      (f.value - 0.5) * (2 * playPathWidth)
-    ]
-  }));
+  const uniforms = useDerivedValue(() => {
+    const bend = bends?.value;
+    return {
+      stage: [left, spacing, bottom, px],
+      low: [offset(a, bend?.[0]), offset(b, bend?.[1]), offset(c, bend?.[2])],
+      high: [offset(d, bend?.[3]), offset(e, bend?.[4]), offset(f, bend?.[5])]
+    };
+  });
   const tips = useMemo(() => {
     const path = Skia.Path.Make();
     for (let i = 0; i < 6; i++) path.addCircle(left + spacing * i, bottom, 1.5);

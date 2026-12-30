@@ -452,9 +452,12 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     signal.value = [];
     if (isChromatic) plucks.value = [];
   }, [isChromatic, signal, plucks]);
+  // Opening Android's audio input can stall the display. Let the verified
+  // canvas reach the screen before starting capture, including on refocus.
+  const captureActive = active && (Platform.OS !== "android" || painted);
   useEffect(() => {
     setCaptureFailed(false);
-    if (!active) {
+    if (!captureActive) {
       setAccessibleReading(null);
       note.value = null;
       rms.value = 0;
@@ -669,11 +672,6 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
       };
       note.value = state.displayed;
     });
-    try {
-      MicrophoneStream.startRecording();
-    } catch (error) {
-      console.warn("Microphone start failed", error);
-    }
     // Buffer callbacks only move the deadline. Do not recreate a native
     // timer at audio frequency or poll while waiting for a restart.
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -732,26 +730,48 @@ const Tuner: FC<{ active: boolean; visible?: boolean }> = ({
     tunerForeground.current =
       AppState.currentState !== "background" &&
       AppState.currentState !== "inactive";
-    scheduleRecovery();
+    let started = false;
+    let startFrame: number | undefined;
+    const start = () => {
+      startFrame = undefined;
+      if (captureState === "stopped" || !tunerForeground.current || started)
+        return;
+      started = true;
+      lastBufferAt = Date.now();
+      try {
+        MicrophoneStream.startRecording();
+      } catch (error) {
+        console.warn("Microphone start failed", error);
+      }
+      scheduleRecovery();
+    };
+    if (Platform.OS === "android") {
+      startFrame = requestAnimationFrame(() => {
+        startFrame = requestAnimationFrame(start);
+      });
+    } else start();
     const subscription = AppState.addEventListener("change", (state) => {
       tunerForeground.current = state === "active";
-      if (tunerForeground.current) scheduleRecovery();
-      else {
+      if (tunerForeground.current) {
+        if (started) scheduleRecovery();
+        else if (startFrame === undefined) start();
+      } else {
         clearTimeout(recoveryTimer);
         stopReference();
       }
     });
     return () => {
       captureState = "stopped";
+      if (startFrame !== undefined) cancelAnimationFrame(startFrame);
       subscription.remove();
       clearTimeout(recoveryTimer);
       clearQueuedSignal();
       if (cueTimer.current !== undefined) clearTimeout(cueTimer.current);
       MicrophoneStream.removeListener(id);
-      MicrophoneStream.stopRecording();
+      if (started) MicrophoneStream.stopRecording();
     };
   }, [
-    active,
+    captureActive,
     note,
     rms,
     plucks,

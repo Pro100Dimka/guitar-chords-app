@@ -5,7 +5,7 @@ import palette from "../theme/palette";
 import { guitarLayout } from "../screens/tuner/guitar-layout";
 
 type GuitarArtworkProps = {
-  artwork: ReturnType<typeof guitarLayout>["artwork"];
+  artwork?: ReturnType<typeof guitarLayout>["artwork"];
   imageKey?: string;
   onBackgroundLoad?: () => void;
   onBackgroundError?: () => void;
@@ -64,7 +64,7 @@ export default function GuitarSurface({
       }
       style={[styles.surface, style, suspended && styles.suspended]}
     >
-      {!suspended && (
+      {!suspended && artwork && (
         <GuitarArtwork
           artwork={artwork}
           imageKey={imageKey}

@@ -8,6 +8,7 @@ import {
   AppState,
   ImageBackground,
   NativeModules,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -113,6 +114,8 @@ jest.mock("@react-navigation/native", () => ({
 jest.mock("react-i18next", () => ({ useTranslation: () => ({ t: String }) }));
 jest.mock("@shopify/react-native-skia", () => ({
   Canvas: "Canvas",
+  Image: "SkiaImage",
+  useImage: jest.fn(() => null),
   Group: "Group"
 }));
 jest.mock("../src/screens/tuner/strings", () => ({
@@ -386,7 +389,7 @@ test.each([false, true])("the tab editor preserves requested drums across open a
   }
 });
 
-test("a cold drum start waits for the latest tempo before advancing linked chords", async () => {
+test.each([0, 125])("a cold drum start follows the latest tempo and %i ms presentation latency", async (latency) => {
   const settings = usePreferences.getState().metronome;
   const drums = { ...settings, sound: "drums", bpm: 80, volume: 0.6 } as const;
   const pending: Array<(wave: string) => void> = [];
@@ -396,6 +399,11 @@ test("a cold drum start waits for the latest tempo before advancing linked chord
     .mockReturnValue(() => {});
   performanceAudio.hasMetronomeVoice = true;
   try {
+    if (latency) {
+      performanceAudio.drumGrooveLoopSupported = true;
+      performanceAudio.startDrumGrooveAt = jest.fn();
+      performanceAudio.drumPositionMs = jest.fn(async () => 400 - latency);
+    }
     usePreferences.setState({ metronome: drums });
     await render();
     const button = (label: string, selected: boolean) => screen!.root.findAll(
@@ -416,15 +424,74 @@ test("a cold drum start waits for the latest tempo before advancing linked chord
     await act(async () => pending[1]("current"));
     expect(start).toHaveBeenCalledTimes(1);
     expect(start.mock.calls[0][2]).toBe(500);
-    await act(async () => jest.advanceTimersByTimeAsync(1999));
+    await act(async () => jest.advanceTimersByTimeAsync(1999 + latency));
     expect(button("Am", true)).toBeDefined();
+    await pluck(3);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+      "440:57:string3", 3, expect.any(Number), expect.any(Number)
+    );
     await act(async () => jest.advanceTimersByTimeAsync(1));
     expect(button("C", true)).toBeDefined();
+    await pluck(3);
+    expect(performanceAudio.dynamicGuitarString).toHaveBeenLastCalledWith(
+      "440:55:string3", 3, expect.any(Number), expect.any(Number)
+    );
   } finally {
+    performanceAudio.drumPositionMs = undefined;
+    performanceAudio.startDrumGrooveAt = undefined;
+    performanceAudio.drumGrooveLoopSupported = false;
     performanceAudio.hasMetronomeVoice = false;
     await act(async () => usePreferences.setState({ metronome: settings }));
     prepare.mockRestore();
     start.mockRestore();
+  }
+});
+
+test("a pending live tempo change preserves the old bar and cannot restart after Stop", async () => {
+  const settings = usePreferences.getState().metronome;
+  const drums = { ...settings, sound: "drums", bpm: 80, volume: 0.6 } as const;
+  const pending: Array<(wave: string) => void> = [];
+  const prepare = jest.spyOn(metronomeAudio, "prepareDrumLoop")
+    .mockImplementation(() => new Promise<string>((resolve) => pending.push(resolve)));
+  const stop = jest.spyOn(metronomeAudio, "stopMetronomeSounds");
+  const start = jest.spyOn(metronomeAudio, "startFreePlayMetronome")
+    .mockImplementation((...args) => () => metronomeAudio.stopMetronomeSounds(args[5]));
+  performanceAudio.hasMetronomeVoice = true;
+  performanceAudio.drumGrooveLoopSupported = true;
+  performanceAudio.startDrumGrooveAt = jest.fn();
+  performanceAudio.drumPositionMs = jest.fn(async () => -1);
+  try {
+    usePreferences.setState({ metronome: drums });
+    await render();
+    const button = (label: string, selected: boolean) => screen!.root.findAll(
+      (node) => node.props.accessibilityLabel === label &&
+        node.props.accessibilityState?.selected === selected &&
+        typeof node.props.onPress === "function"
+    )[0];
+    await act(async () => button("Metronome", false).props.onPress());
+    await act(async () => button("AutoChords", false).props.onPress());
+    await act(async () => pending[0]("first"));
+    stop.mockClear();
+    await act(async () => jest.advanceTimersByTimeAsync(1000));
+    await act(async () => usePreferences.setState({ metronome: { ...drums, bpm: 160 } }));
+    await act(async () => jest.advanceTimersByTimeAsync(1999));
+    expect(button("Am", true)).toBeDefined();
+    await act(async () => jest.advanceTimersByTimeAsync(1));
+    expect(button("C", true)).toBeDefined();
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => button("Metronome", true).props.onPress());
+    expect(stop).toHaveBeenCalled();
+    await act(async () => pending[1]("obsolete"));
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    performanceAudio.drumPositionMs = undefined;
+    performanceAudio.startDrumGrooveAt = undefined;
+    performanceAudio.drumGrooveLoopSupported = false;
+    performanceAudio.hasMetronomeVoice = false;
+    await act(async () => usePreferences.setState({ metronome: settings }));
+    prepare.mockRestore();
+    start.mockRestore();
+    stop.mockRestore();
   }
 });
 
@@ -520,6 +587,31 @@ test.each([
   expect(canvas.findByType(Group).props.transform[0].translateX + bounds.left).toBe(0);
   expect(canvas.parent!.props.collapsable).toBe(false);
 });
+
+test.each([[320, 520], [390, 800], [430, 780], [780, 360], [320, 1000]])(
+  "Android uses an opaque surface only when the full guitar artwork covers %i x %i",
+  async (width, height) => {
+    jest.replaceProperty(Platform, "OS", "android");
+    const { Canvas, Image, useImage } = require("@shopify/react-native-skia");
+    useImage.mockImplementation((asset: unknown) => asset ? {} : null);
+    try {
+      await render({ width, height });
+      const canvas = screen!.root.findByType(Canvas);
+      const { artwork } = guitarLayout(width, height, screen!.root.findByType(Strings).props.zoom);
+      const covered = artwork.width >= width && artwork.height >= height;
+      expect(!!canvas.props.opaque).toBe(covered);
+      expect(canvas.findAllByType(Image)).toHaveLength(covered ? 1 : 0);
+      if (covered) {
+        expect(canvas.findByType(Image).props).toMatchObject({
+          x: artwork.left, y: artwork.top, width: artwork.width, height: artwork.height
+        });
+      }
+      expect(canvas.parent!.props.collapsable).toBe(false);
+    } finally {
+      useImage.mockReturnValue(null);
+    }
+  }
+);
 
 async function pluck(string: number) {
   const frame = guitarLayout(
@@ -816,6 +908,28 @@ test("one unsplit chord needs no frame callbacks", async () => {
     )[0].props.onPress());
   }
   expect(mockSetChordFrameActive).toHaveBeenLastCalledWith(false);
+});
+
+test("Android commits manual card colors without a clock and restores them after playback", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  await render();
+  const cards = () => screen!.root.findAllByType(ReorderableChord);
+  const colors = () => cards().map(card => StyleSheet.flatten(card.props.style).backgroundColor);
+  const press = (label: string) => act(async () => {
+    screen!.root.findAll(node =>
+      node.props.accessibilityLabel === label && typeof node.props.onPress === "function"
+    )[0].props.onPress();
+  });
+  const [selected, resting] = colors();
+  expect(selected).not.toBe(resting);
+  await press("C");
+  expect(colors()).toEqual([resting, selected, resting, resting]);
+  expect(cards().every(card => !card.props.highlight)).toBe(true);
+  await press("AutoChords");
+  expect(cards()[0].props.highlight.value.index).toBe(1);
+  await press("G");
+  expect(cards().every(card => !card.props.highlight)).toBe(true);
+  expect(colors()).toEqual([resting, resting, selected, resting]);
 });
 
 test("highlight frames only resolve a new position at chord boundaries", async () => {
@@ -1749,7 +1863,33 @@ test("repeated and changed chords ring underneath the next pick attack", async (
   expect(stop.mock.calls).toEqual([[first]]);
 });
 
-test("a timed sweep never waits for a delayed brush or repeats its attack", async () => {
+test("repeated brushes reuse only confirmed samples from the same cache revision", async () => {
+  performanceAudio.preparedFingeringSupported = true;
+  const revision = jest.spyOn(performanceAudio, "guitarCacheRevision", "get").mockReturnValue(1);
+  await render();
+  await act(async () => jest.advanceTimersByTimeAsync(2));
+  const prepare = jest.mocked(performanceAudio.prepareFingering);
+  prepare.mockClear();
+  const down = () => act(async () => {
+    mockDown(stringEvent(0.5), manager);
+    mockMove(stringEvent(2.35), manager);
+    mockUp(stringEvent(5.35), manager);
+  });
+  const probes = () => prepare.mock.calls.filter(([key, wave]) =>
+    key === "live-brush:Am:down" && wave === "");
+  await down();
+  await down();
+  expect(probes()).toHaveLength(1);
+  revision.mockReturnValue(2);
+  await down();
+  expect(probes()).toHaveLength(2);
+  revision.mockReturnValue(undefined);
+  await down();
+  await down();
+  expect(probes()).toHaveLength(4);
+});
+
+test.each([false, true])("a sweep bounds a delayed brush without repeating the attack (click: %s)", async click => {
   performanceAudio.preparedFingeringSupported = true;
   await render();
   await act(async () => jest.advanceTimersByTimeAsync(2));
@@ -1759,7 +1899,7 @@ test("a timed sweep never waits for a delayed brush or repeats its attack", asyn
       node.props.accessibilityState?.selected === false &&
       typeof node.props.onPress === "function"
   )[0];
-  await act(async () => toggle.props.onPress());
+  if (click) await act(async () => toggle.props.onPress());
   const prepare = jest.mocked(performanceAudio.prepareFingering);
   const previous = prepare.getMockImplementation();
   let finish!: (ready: boolean) => void;

@@ -43,7 +43,6 @@ import palette from "./theme/palette";
 import { initLanguage, t } from "./locales";
 import { initDatabase } from "./components/database";
 import SplashScreen from "react-native-splash-screen";
-import Support from "./components/support";
 import {
   ParamListBase,
   useNavigationContainerRef
@@ -165,11 +164,14 @@ const App: FC = () => {
   const [launching, setLaunching] = useState(true);
   const [launchExpired, setLaunchExpired] = useState(false);
   const [artReady, setArtReady] = useState(false);
+  // MainActivity already holds the full native splash until hide(), with
+  // its own exit fade. Don't decode a second copy underneath that window.
+  const nativeSplash = Platform.OS === "android";
   const pendingArt = useRef({
     background: true,
-    dawn: true,
-    mark: true,
-    wordmark: true
+    dawn: !nativeSplash,
+    mark: !nativeSplash,
+    wordmark: !nativeSplash
   });
   const markArtReady = useCallback((key: keyof typeof pendingArt.current) => {
     const pending = pendingArt.current;
@@ -184,13 +186,14 @@ const App: FC = () => {
   const launchOpacity = useAnimatedValue(1);
   const reduceLaunchMotion = useRef(true);
   useEffect(() => {
+    if (nativeSplash) return;
     void AccessibilityInfo.isReduceMotionEnabled().then(
       (reduce) => {
         reduceLaunchMotion.current = reduce;
       },
       () => {}
     );
-  }, []);
+  }, [nativeSplash]);
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -255,7 +258,11 @@ const App: FC = () => {
     let active = true;
     let animation: Animated.CompositeAnimation | undefined;
     const frame = requestAnimationFrame(() => {
-      if (Platform.OS === "android") SplashScreen.hide();
+      if (nativeSplash) {
+        SplashScreen.hide();
+        setLaunching(false);
+        return;
+      }
       animation = Animated.timing(launchOpacity, {
         toValue: 0,
         duration: reduceLaunchMotion.current ? 0 : 150,
@@ -270,14 +277,23 @@ const App: FC = () => {
       cancelAnimationFrame(frame);
       animation?.stop();
     };
-  }, [canReveal, launching, launchOpacity]);
+  }, [canReveal, launching, launchOpacity, nativeSplash]);
+
+  // Keep Play Billing off the first Android frame. Still mount on every
+  // successful launch so pending purchases recover without opening Settings.
+  const startSupport = ready && (Platform.OS !== "android" || !launching);
+  const support = useMemo(() => {
+    if (!startSupport) return null;
+    const Support: typeof import("./components/support").default =
+      require("./components/support").default;
+    return <Support />;
+  }, [startSupport]);
 
   // Keep splash progress and dismissal local to the overlay.
   const main = useMemo(
     () =>
       ready && (
         <>
-          <Support />
           <Router
             ref={navigation}
             onReady={() => {
@@ -328,6 +344,7 @@ const App: FC = () => {
                 color={palette.colors.white}
               />
             )}
+            {support}
             {main}
             {!launching && (resume || recovered) && (
               <Sheet
@@ -364,7 +381,7 @@ const App: FC = () => {
               </Pressable>
             )}
           </ImageBackground>
-          {launching && (
+          {!nativeSplash && launching && (
             <Animated.View style={[styles.launch, { opacity: launchOpacity }]}>
               <ImageBackground
                 source={require("../assets/images/screen-background/splash-premium.webp")}

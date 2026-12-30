@@ -764,7 +764,22 @@ export function startFreePlayMetronome(
   now: () => number,
   meter: PlaybackMeter = settings.meter
 ) {
-  if (freePlayRun) stopMetronomeSounds(freePlayRun.voice);
+  const replacingDrums =
+    freePlayRun?.voice === voice &&
+    activeVoice === voice &&
+    nativeGrooveGain !== undefined &&
+    !!grooveStart &&
+    settings.sound === "drums" &&
+    (settings.volume > 0 || settings.vibration) &&
+    !!performanceAudio.startDrumGrooveAt &&
+    !!performanceAudio.drumPositionMs;
+  if (replacingDrums) {
+    // Cancel only the old JS deadlines. Android swaps the PCM tracks once
+    // the replacement is playing, with no stop between the two loops.
+    freePlayRun?.cancel();
+    clearDrumTimers();
+    if (downbeat) grooveStart = undefined;
+  } else if (freePlayRun) stopMetronomeSounds(freePlayRun.voice);
   if (activeVoice && activeVoice !== voice) stopMetronomeSounds(activeVoice);
   activeVoice = voice;
   const division = metronomeDivision(settings);
@@ -871,6 +886,20 @@ export function startFreePlayMetronome(
   const audible = settings.volume > 0 || settings.vibration;
   if (downbeat && audible)
     playMetronomePulse(settings, 0, beats, voice, beatMs, 0, meter);
+  else if (replacingDrums) {
+    // Enter at the current fractional beat. No extra vibration between beats.
+    const elapsed = Math.max(0, now() - origin);
+    const pulse = Math.floor(elapsed / beatMs);
+    playMetronomePulse(
+      { ...settings, vibration: false },
+      pulse,
+      beats,
+      voice,
+      beatMs,
+      elapsed - pulse * beatMs,
+      meter
+    );
+  }
   if (
     !performanceAudio.drumGrooveLoopSupported &&
     performanceAudio.guitarClickSupported &&

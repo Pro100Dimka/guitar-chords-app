@@ -33,18 +33,18 @@ const notesFor = (chord: string) =>
       : [{ string, frequency: 440 * 2 ** ((tuning[string] + fret - 69) / 12) }]
   );
 
-test("fingering preparation decodes only the first downstroke for matching voicings", () => {
+test("fingering preparation decodes only the first downstroke for matching voicings", async () => {
   const notes = notesFor("Am");
-  const bank = acousticBank(notes, [notes], true);
+  const bank = await acousticBank(notes, [notes], true);
   expect(bank.recordings[0].down).toHaveLength(1);
   expect(bank.recordings[0].up).toHaveLength(0);
 });
 
 test.each(Object.keys(recordedChordFrets))(
   "%s has three distinct genuine strokes in both directions",
-  (chord) => {
+  async (chord) => {
     const notes = notesFor(chord),
-      bank = acousticBank(notes);
+      bank = await acousticBank(notes);
     expect(bank.recordings).toHaveLength(1);
     for (const direction of ["down", "up"] as const) {
       const samples = bank.recordings[0][direction];
@@ -56,7 +56,7 @@ test.each(Object.keys(recordedChordFrets))(
       ...note,
       frequency: note.frequency * 2
     }));
-    expect(acousticBank(other).recordings).toHaveLength(0);
+    expect((await acousticBank(other)).recordings).toHaveLength(0);
   }
 );
 
@@ -107,7 +107,7 @@ test("recorded strokes rotate, keep original speed and schedule without new deco
   );
   const engine = create(audio),
     notes = notesFor("Am"),
-    bank = acousticBank(notes);
+    bank = await acousticBank(notes);
   await engine.loadBank({ ...bank, samples: [] });
   expect(decoded).toBe(6);
   for (let i = 0; i < 4; i++)

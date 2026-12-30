@@ -134,6 +134,7 @@ open class InstrumentModule(val context: InstrumentContext) {
     var guitar: InstrumentTrack? = null
     var metronome: InstrumentTrack? = null
     var drumGroove: InstrumentTrack? = null
+    var drumOffsetFrames = 0
     var drumGeneration = 0L
     var drumGain = 0f
     val drumWorker = InstrumentWorker()
@@ -217,6 +218,58 @@ private fun checkInstrumentAssets(root: java.io.File) {
     println("Production Android sampler verified $checked recordings against their original PCM.")
 }
 
+private fun checkDrumCache(root: java.io.File) {
+    class Rows(val items: List<Any>) : com.facebook.react.bridge.ReadableArray {
+        override fun size() = items.size
+        override fun getDouble(index: Int) = (items[index] as Number).toDouble()
+        override fun getMap(index: Int) = items[index] as com.facebook.react.bridge.ReadableMap
+        override fun getArray(index: Int) = items[index] as Rows
+    }
+    class Fields(val fields: Map<String, Any>) : com.facebook.react.bridge.ReadableMap {
+        override fun hasKey(key: String) = key in fields
+        override fun getString(key: String) = fields.getValue(key) as String
+        override fun getDouble(key: String) = (fields.getValue(key) as Number).toDouble()
+        override fun getInt(key: String) = getDouble(key).toInt()
+        override fun getArray(key: String) = fields.getValue(key) as Rows
+    }
+    val kit = root.resolve("metronome/yamaha-kit-hits.json").readText()
+    val samples = Regex("f:([A-Za-z0-9+/=]+)").findAll(kit).map {
+        val data = it.groupValues[1]
+        val rate = java.nio.ByteBuffer.wrap(java.util.Base64.getDecoder().decode(data)).getInt(18) ushr 12
+        Fields(mapOf("data" to data, "rate" to rate))
+    }.toList()
+    check(samples.isNotEmpty())
+    val file = java.io.File.createTempFile("drum-cache-", ".bin")
+    try {
+        for (rate in listOf(22050, 44100, 48000)) {
+            val frames = 17031
+            val hits = samples.indices.map { Rows(listOf(it, frames - it, 15000, 0.75)) }
+            fun plan(events: List<Rows>) = Fields(mapOf(
+                "samples" to Rows(samples), "events" to Rows(events), "frames" to frames, "rate" to rate
+            ))
+            val original = plan(hits)
+            val expected = checkNotNull(com.freetune.DrumMix.mix(original) { false })
+            check(com.freetune.DrumMix.mix(original, file) { false } == expected)
+            // A hit must not rewrite the cached file.
+            check(file.setLastModified(1000000000000L))
+            val saved = file.lastModified()
+            check(com.freetune.DrumMix.mix(original, file) { false } == expected)
+            check(file.lastModified() == saved)
+            check(com.freetune.DrumMix.mix(original, file) { true } == null)
+            java.io.RandomAccessFile(file, "rw").use {
+                it.seek(120)
+                val value = it.read()
+                it.seek(120)
+                it.write(value xor 1)
+            }
+            check(com.freetune.DrumMix.mix(original, file) { false } == expected)
+            val changed = plan(hits.drop(1))
+            val different = checkNotNull(com.freetune.DrumMix.mix(changed) { false })
+            check(different != expected && com.freetune.DrumMix.mix(changed, file) { false } == different)
+        }
+    } finally { file.delete() }
+}
+
 private fun checkDrumChanges() {
     val module = PerformanceAudio(InstrumentContext())
     val wave = java.util.Base64.getEncoder().encodeToString(com.freetune.instrumentWave(16000, 8000).array())
@@ -275,6 +328,7 @@ private fun checkBackgroundTrim() {
 
 fun main(args: Array<String>) {
     checkInstrumentAssets(java.io.File(args.single()))
+    checkDrumCache(java.io.File(args.single()))
     checkDrumChanges()
     checkBackgroundTrim()
     checkGuitarMixer()
@@ -679,6 +733,27 @@ private fun checkGuitarMixer() {
         for (frame in 0 until frames) for (channel in 0 until channels)
             pcm.putShort(44 + (frame * channels + channel) * 2, sample(frame, channel).toShort())
         return pcm.array()
+    }
+    // Compare the solo mono path with the general stereo mixer using
+    // identical samples, including a retrigger, release and partial tail.
+    for (rate in listOf(22050, 44100, 48000, 96000)) {
+        fun output(channels: Int): List<Short> {
+            val mix = com.freetune.GuitarMix(rate)
+            val bytes = wave(rate, 3107, channels) { f, _ -> (f * 10007 % 65536) - 32768 }
+            fun pick() = com.freetune.GuitarVoice(mix, bytes).apply {
+                setVolume(0.217f)
+                playOnString(1)
+            }
+            pick()
+            return buildList {
+                for (frames in listOf(1, 272, 513, 2016, 1101, 80)) {
+                    if (frames == 513) pick()
+                    addAll(ShortArray(frames * 2).also { mix.render(it) }.toList())
+                }
+                check(!mix.sounding())
+            }
+        }
+        check(output(1) == output(2)) { "Solo PCM mismatch at $rate Hz" }
     }
     run {
         val mix = com.freetune.GuitarMix(48000)
@@ -1341,9 +1416,9 @@ private fun checkGuitarMixer() {
         adaptive.close()
         check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))
     }
-    // The requested two bursts may be below the hardware's supported floor.
-    android.media.AudioTrack.minimumFrames = 896
-    val floorMixer = com.freetune.GuitarMixer(48000, 256)
+    // Split long periods while covering a full read and respecting the device floor.
+    android.media.AudioTrack.minimumFrames = 1792
+    val floorMixer = com.freetune.GuitarMixer(48000, 1088)
     try {
         val phrase = floorMixer.prepare(wave(frames = 48000 * 4))
         val output = android.media.AudioTrack.instances.last()
@@ -1351,8 +1426,9 @@ private fun checkGuitarMixer() {
         output.permits.release(1024)
         check(output.parks.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
         floorMixer.prepare(wave(frames = 1))
-        check(output.bufferSizeInFrames == 896)
-        check(output.requestedBufferSizes.count { it < 896 } == 1) { "Repeated an unsupported buffer size" }
+        check(output.bufferSizeInFrames == 1792)
+        check(output.requestedBufferSizes.first() in 1089..(1088 + 48000 * 6 / 1000))
+        check(output.requestedBufferSizes.count { it < 1792 } == 1) { "Repeated an unsupported buffer size" }
     } finally {
         floorMixer.close()
         check(android.media.AudioTrack.instances.last().released.await(2, java.util.concurrent.TimeUnit.SECONDS))

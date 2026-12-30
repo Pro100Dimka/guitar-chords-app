@@ -353,6 +353,10 @@ export const performanceAudio = {
     ),
   stopGuitarClick: (): void => native.stopGuitarClick(),
   drumGrooveLoopSupported: typeof native.startDrumGroove === "function",
+  drumPositionMs:
+    typeof native.drumPositionMs === "function"
+      ? (): Promise<number> => native.drumPositionMs()
+      : undefined,
   startDrumGrooveAt:
     typeof native.startDrumGrooveAt === "function"
       ? (wave: string, volume: number, seconds: number) =>

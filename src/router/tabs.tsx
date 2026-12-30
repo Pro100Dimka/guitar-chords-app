@@ -143,17 +143,6 @@ const TabLayout = () => {
               key={name}
               name={name}
               getComponent={screen.getComponent}
-              listeners={({ navigation }) => ({
-                tabPress: () => {
-                  const state = navigation.getState();
-                  if (
-                    name === "play" &&
-                    state.routes[state.index]?.name === metronomeRoute
-                  ) {
-                    navigation.navigate("play");
-                  }
-                }
-              })}
               options={{
                 title,
                 tabBarButtonTestID: `tab-${name}`,

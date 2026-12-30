@@ -1,9 +1,13 @@
 package com.freetune
 
 import android.util.Base64
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -50,7 +54,44 @@ internal object DrumMix {
         return Sample(null, converted)
     }
 
-    fun mix(plan: ReadableMap, cancelled: () -> Boolean): String? {
+    // Include the ordered hits, exact gains and actual sample contents. A
+    // different kit or a changed arrangement must not reuse the previous loop.
+    private fun cacheKey(frames: Int, rate: Int, sources: ReadableArray, events: ReadableArray): ByteArray? {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val fields = ByteBuffer.allocate(16 + sources.size() * 36 + events.size() * 20)
+        fields.putInt(frames).putInt(rate).putInt(sources.size()).putInt(events.size())
+        for (i in 0 until sources.size()) {
+            val source = sources.getMap(i) ?: return null
+            val data = source.getString("data") ?: return null
+            if (data.length !in 1..8_000_000) return null
+            fields.putInt(source.getInt("rate")).put(digest.digest(data.toByteArray()))
+        }
+        for (i in 0 until events.size()) {
+            val event = events.getArray(i) ?: return null
+            if (event.size() != 4) return null
+            fields.putInt(event.getInt(0)).putInt(event.getInt(1)).putInt(event.getInt(2)).putDouble(event.getDouble(3))
+        }
+        return digest.digest(fields.array())
+    }
+
+    private fun cached(file: File, key: ByteArray, size: Int): ByteArray? {
+        if (file.length() != size + 64L) return null
+        file.inputStream().buffered().use { stream ->
+            val input = java.io.DataInputStream(stream)
+            val header = ByteArray(32)
+            input.readFully(header)
+            if (!header.contentEquals(key)) return null
+            input.readFully(header)
+            val wave = ByteArray(size)
+            input.readFully(wave)
+            return wave.takeIf { checksum(key, it).contentEquals(header) }
+        }
+    }
+
+    private fun checksum(key: ByteArray, wave: ByteArray) =
+        MessageDigest.getInstance("SHA-256").apply { update(key) }.digest(wave)
+
+    fun mix(plan: ReadableMap, cache: File? = null, cancelled: () -> Boolean): String? {
         if (cancelled()) return null
         val frames = plan.getInt("frames")
         val rate = plan.getInt("rate")
@@ -58,8 +99,16 @@ internal object DrumMix {
         val events = plan.getArray("events") ?: return null
         if (frames !in 1..2_990_000 || rate !in 1..48000 ||
             sources.size() !in 1..16 || events.size() !in 1..8192) return null
+        val key = if (cache != null) cacheKey(frames, rate, sources, events) else null
+        if (cache != null && key != null) {
+            val wave = try { cached(cache, key, 44 + frames * 2) } catch (_: IOException) { null }
+            if (cancelled()) return null
+            if (wave != null) return Base64.encodeToString(wave, Base64.NO_WRAP).takeUnless { cancelled() }
+        }
         val samples = arrayOfNulls<Sample>(sources.size())
         val fade = (rate * 0.025).roundToInt()
+        // Closures share the same envelope, including across loop boundaries.
+        var envelope: DoubleArray? = null
         val mix = FloatArray(frames)
         for (h in 0 until events.size()) {
             if (cancelled()) return null
@@ -72,10 +121,15 @@ internal object DrumMix {
             if (index !in samples.indices || target !in 0..frames || closure < -1 || !gain.isFinite()) return null
             val source = samples[index] ?: sample(sources.getMap(index) ?: return null, rate, cancelled)
                 ?.also { samples[index] = it } ?: return null
-            val pcm = source.pcm
             val converted = source.converted
             val close = if (closure < 0) source.size else minOf(closure, source.size)
             val length = minOf(source.size, close + fade)
+            val tail = if (length > close) {
+                envelope ?: DoubleArray(fade) { j ->
+                    val cosine = cos(j * PI / (2.0 * fade))
+                    cosine * cosine
+                }.also { envelope = it }
+            } else null
             var i = 0
             while (i < length) {
                 if (cancelled()) return null
@@ -89,18 +143,23 @@ internal object DrumMix {
                         mix[target] = (mix[target] + converted[i++] * gain).toFloat()
                         target++
                     }
+                    if (tail != null) while (i < end) {
+                        mix[target] = (mix[target] + converted[i] * tail[i - close] * gain).toFloat()
+                        target++
+                        i++
+                    }
                 } else {
+                    // Validate the buffer once per block, outside the sample loop.
+                    val pcm = source.pcm ?: return null
                     while (i < dry) {
-                        mix[target] = (mix[target] + pcm!![i++] * gain).toFloat()
+                        mix[target] = (mix[target] + pcm[i++] * gain).toFloat()
                         target++
                     }
-                }
-                while (i < end) {
-                    val cosine = cos((i - close) * PI / (2.0 * fade))
-                    val value = converted?.get(i) ?: pcm!![i].toFloat()
-                    mix[target] = (mix[target] + value * (cosine * cosine) * gain).toFloat()
-                    target++
-                    i++
+                    if (tail != null) while (i < end) {
+                        mix[target] = (mix[target] + pcm[i] * tail[i - close] * gain).toFloat()
+                        target++
+                        i++
+                    }
                 }
             }
         }
@@ -120,6 +179,17 @@ internal object DrumMix {
             wave[offset++] = (value shr 8).toByte()
         }
         if (cancelled()) return null
+        if (cache != null && key != null) {
+            try {
+                cache.outputStream().use {
+                    it.write(key)
+                    it.write(checksum(key, wave))
+                    it.write(wave)
+                }
+            } catch (_: IOException) {
+                // Full or reclaimed cache storage cannot prevent live playback.
+            }
+        }
         return Base64.encodeToString(wave, Base64.NO_WRAP).takeUnless { cancelled() }
     }
 }

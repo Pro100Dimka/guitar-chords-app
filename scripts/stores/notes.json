@@ -1,5 +1,5 @@
 {
-  "ru": "Барабанные ритмы переключаются быстрее и точнее совпадают со сменой аккордов. На гитаре теперь видно, какие струны не нужно играть. При первом запуске открывается вкладка «Играть». Ускорили поиск по библиотеке и снизили нагрузку на устройство.",
-  "uk": "Барабанні ритми перемикаються швидше й точніше збігаються зі зміною акордів. На гітарі тепер видно, які струни не треба зачіпати. Під час першого запуску відкривається вкладка «Грати». Прискорили пошук у бібліотеці та зменшили навантаження на пристрій.",
-  "en": "Drum rhythms switch faster and stay in sync with chord changes. The guitar now shows which strings to skip. FreeTune opens on the Play tab the first time you launch it. Library search is faster, and the app uses fewer resources."
+  "ru": "Ускорили отклик струн при быстрой игре. Улучшили синхронизацию барабанов со сменой аккордов и убрали паузы при смене темпа. Снизили нагрузку на устройство на экранах игры и тюнера.",
+  "uk": "Струни швидше реагують під час швидкої гри. Поліпшили синхронізацію барабанів зі зміною акордів і прибрали паузи під час зміни темпу. Зменшили навантаження на пристрій під час гри та налаштування гітари.",
+  "en": "Strings respond faster when you play in quick succession. Drum rhythms stay in sync with chord changes and keep playing as you adjust the tempo. Playing and tuning now use fewer device resources."
 }

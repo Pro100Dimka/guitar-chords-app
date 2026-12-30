@@ -1,5 +1,11 @@
 import React, { useMemo } from "react";
-import type { LayoutChangeEvent, StyleProp, ViewStyle } from "react-native";
+import {
+  Platform,
+  StyleSheet,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle
+} from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   useAnimatedStyle,
@@ -8,6 +14,28 @@ import Animated, {
 } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
 import palette from "../../theme/palette";
+
+// Reanimated compares style fields by reference. Keep untouched cards out
+// of the native update when only the highlighted chord changes.
+const restingTransform = [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }];
+type Position = SharedValue<{ index: number; part: number }>;
+
+// Android retains animated colors on a native tag even after the worklet
+// detaches. Give the clock its own layer without remounting the gesture.
+function ClockBackdrop({
+  position,
+  index
+}: {
+  position: Position;
+  index: number;
+}) {
+  const color = useAnimatedStyle(() => ({
+    backgroundColor:
+      position.value.index === index ? palette.playPanel.accent : "transparent"
+  }));
+  return <Animated.View pointerEvents="none" style={[backdrop, color]} />;
+}
+const backdrop = { ...StyleSheet.absoluteFillObject, borderRadius: 16 };
 
 /** The native pan waits for a hold, leaving ordinary taps and scrolling alone. */
 export default function ReorderableChord({
@@ -23,7 +51,7 @@ export default function ReorderableChord({
   scrollDelta
 }: {
   index: number;
-  highlight?: SharedValue<{ index: number; part: number }>;
+  highlight?: Position;
   style: StyleProp<ViewStyle>;
   children: React.ReactNode;
   onLayout: (event: LayoutChangeEvent) => void;
@@ -71,24 +99,31 @@ export default function ReorderableChord({
         }),
     [index, onStart, dragX, onDrop, onFinish, active, origin, translation]
   );
+  const layer = Platform.OS === "android";
   const animated = useAnimatedStyle(() => ({
-    backgroundColor:
-      highlight?.value.index === index
-        ? palette.playPanel.accent
-        : palette.colors.blackOpacity,
+    ...(!layer &&
+      highlight && {
+        backgroundColor:
+          highlight.value.index === index
+            ? palette.playPanel.accent
+            : palette.colors.blackOpacity
+      }),
     zIndex: active.value ? 10 : 0,
     elevation: active.value ? 8 : 0,
-    transform: [
-      {
-        translateX: active.value ? translation.value.x + scrollDelta.value : 0
-      },
-      { translateY: translation.value.y },
-      { scale: active.value ? 1.06 : 1 }
-    ]
+    transform: active.value
+      ? [
+          { translateX: translation.value.x + scrollDelta.value },
+          { translateY: translation.value.y },
+          { scale: 1.06 }
+        ]
+      : restingTransform
   }));
   return (
     <GestureDetector gesture={gesture}>
       <Animated.View onLayout={onLayout} style={[style, animated]}>
+        {layer && highlight && (
+          <ClockBackdrop position={highlight} index={index} />
+        )}
         {children}
       </Animated.View>
     </GestureDetector>

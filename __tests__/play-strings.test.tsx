@@ -5,6 +5,7 @@ import {
   cancelAnimation,
   type SharedValue,
   useAnimatedReaction,
+  useDerivedValue,
   withRepeat,
   withTiming
 } from "react-native-reanimated";
@@ -29,7 +30,11 @@ jest.mock("@shopify/react-native-skia", () => ({
 jest.mock("react-native-reanimated", () => ({
   useReducedMotion: () => false,
   useSharedValue: (value: unknown) => ({ value }),
-  useDerivedValue: (derive: () => unknown) => ({ value: derive() }),
+  useDerivedValue: jest.fn((derive: () => unknown) => ({
+    get value() {
+      return derive();
+    }
+  })),
   useAnimatedReaction: jest.fn(),
   withTiming: jest.fn((value: number) => value),
   withRepeat: jest.fn((value: number) => value),
@@ -81,6 +86,46 @@ test("only new attacks start a decay and only sound transitions switch the oscil
   sound(false, true);
   sound(false, false);
   expect(cancelAnimation).toHaveBeenCalledTimes(1);
+  await act(async () => screen.unmount());
+});
+
+test("one shader update combines oscillation, decay and bend overrides for all strings", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  jest.mocked(useDerivedValue).mockClear();
+  jest.mocked(useAnimatedReaction).mockClear();
+  const notes = Array.from({ length: 6 }, (_, i) => ({
+    name: "E",
+    octave: 2,
+    thickness: 4 - i / 2
+  }));
+  const bends = { value: [0, 0, -10, 0, 0, 16] } as SharedValue<number[]>;
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(
+      <Strings
+        showNoteLabels={false}
+        width={390}
+        height={800}
+        stringNotes={notes}
+        bends={bends}
+        volume={{ value: 0 } as SharedValue<number>}
+        plucks={{ value: [] as number[] } as SharedValue<number[]>}
+      />
+    );
+  });
+  expect(useDerivedValue).toHaveBeenCalledTimes(1);
+  const calls = jest.mocked(useAnimatedReaction).mock.calls;
+  for (let i = 0; i < 6; i++) {
+    jest.mocked(withTiming).mockReturnValueOnce(0.5);
+    calls[i * 2][1](1, 0);
+    calls[i * 2 + 1][1](true, false);
+  }
+  const uniforms = screen.root.findByType(Shader).props.uniforms;
+  expect(uniforms.value.low).toEqual([7, 6.75, -10]);
+  expect(uniforms.value.high).toEqual([6.25, 6, 16]);
+  bends.value = [];
+  expect(uniforms.value.low[2]).toBe(6.5);
+  expect(uniforms.value.high[2]).toBe(5.75);
   await act(async () => screen.unmount());
 });
 
