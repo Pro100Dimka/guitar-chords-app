@@ -31,6 +31,7 @@ import {
   Keyboard,
   Linking,
   Modal,
+  NativeModules,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -419,7 +420,14 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
       const operation = onSubmit(
         actions,
         values,
-        { replace: (...args) => finish(() => navigation.replace(...args)) },
+        {
+          replace: (...args) =>
+            finish(() => {
+              navigation.replace(...args);
+              if (Platform.OS === "ios" && !example)
+                NativeModules.FreeTuneReview?.songSaved?.();
+            })
+        },
         () => finish(() => setIsEdit?.(false)),
         initialValuesState
       ).finally(() => {

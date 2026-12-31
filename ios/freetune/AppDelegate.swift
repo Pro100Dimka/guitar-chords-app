@@ -1,3 +1,4 @@
+import StoreKit
 import UIKit
 import React
 import React_RCTAppDelegate
@@ -43,6 +44,41 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     )
 
     return true
+  }
+}
+
+@objc(FreeTuneReview)
+class FreeTuneReview: NSObject {
+  @objc static func requiresMainQueueSetup() -> Bool { false }
+
+  @objc func songSaved() {
+    DispatchQueue.main.async {
+      let defaults = UserDefaults.standard
+      let countKey = "FreeTuneReview.savedSongs"
+      let count = defaults.integer(forKey: countKey) + 1
+      defaults.set(count, forKey: countKey)
+      guard count >= 3,
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            let window = (UIApplication.shared.delegate as? AppDelegate)?.window else { return }
+
+      // Let the editor close. Never prompt over a modal or a background scene.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak window] in
+        let lastDate = defaults.object(forKey: "FreeTuneReview.lastDate") as? Date ?? .distantPast
+        guard let window, window.isKeyWindow,
+              let scene = window.windowScene, scene.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController == nil,
+              defaults.string(forKey: "FreeTuneReview.lastVersion") != version,
+              Date().timeIntervalSince(lastDate) >= 120 * 86400 else { return }
+        defaults.set(version, forKey: "FreeTuneReview.lastVersion")
+        defaults.set(Date(), forKey: "FreeTuneReview.lastDate")
+        defaults.set(0, forKey: countKey)
+        if #available(iOS 18.0, *) {
+          AppStore.requestReview(in: scene)
+        } else {
+          SKStoreReviewController.requestReview(in: scene)
+        }
+      }
+    }
   }
 }
 
