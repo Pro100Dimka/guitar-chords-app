@@ -42,7 +42,7 @@ test("all translated static pages and internal links", () => {
   });
   const sitemap = readFileSync("dist/sitemap.xml", "utf8");
   const entries = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(m => m[1]);
-  assert.equal(entries.length, 105);
+  assert.equal(entries.length, langs.length * 5 + 90);
   assert.equal(new Set(entries).size, entries.length);
   assert.deepEqual(readFileSync("dist/sitemap.txt", "utf8").trim().split("\n"), entries);
   const titles = new Set();
@@ -57,7 +57,7 @@ test("all translated static pages and internal links", () => {
           'rel="canonical" href="https://example.org' + route + '"',
         ),
       );
-      assert.equal(page.match(/hreflang=/g).length, 4);
+      assert.equal(page.match(/hreflang=/g).length, langs.length + 1);
       assert.ok(
         sitemap.includes("<loc>https://example.org" + route + "</loc>"),
       );
@@ -277,6 +277,7 @@ test("entry routing, language priority and direct links", () => {
 });
 test("every app locale has all five pages, valid tool data and a language menu", () => {
   assert.equal(langs.length, 80);
+  const urls = new Set(readFileSync("dist/sitemap.txt", "utf8").trim().split("\n"));
   for (const lang of langs)
     for (const slug of ["", "chords/", "metronome/", "tuner/", "tabs/"]) {
       const html = readFileSync(
@@ -284,6 +285,11 @@ test("every app locale has all five pages, valid tool data and a language menu",
         "utf8",
       );
       assert.ok(html.includes('<html lang="' + lang + '"'));
+      const url = "https://example.org/" + lang + "/" + slug;
+      assert.ok(urls.has(url), url);
+      assert.doesNotMatch(html, /name="robots" content="noindex"/);
+      assert.ok(html.includes(`rel="canonical" href="${url}"`), url);
+      assert.ok(html.includes(`hreflang="${lang}" href="${url}"`), url);
       assert.equal(html.match(/<a dir="auto" lang=/g).length, langs.length);
       assert.ok(!/undefined|\[object Object\]/.test(html), lang + slug);
       for (const match of html.matchAll(/data-(?:labels|strings)='([^']*)'/g))
@@ -470,6 +476,7 @@ test("topic pages match the live app, link back to their tool and have distinct 
     for (const item of presets) {
       const url = "/" + lang + "/" + item.route + "/";
       const html = readFileSync("dist"+url+"index.html","utf8");
+      assert.equal(html.match(/hreflang=/g).length, 4);
       assert.ok(!html.includes(`<h2>${item.group}</h2>`));
       assert.ok(choices.includes('href="'+url+'"'));
       assert.ok(html.includes('href="'+url+'" aria-current="true"'));

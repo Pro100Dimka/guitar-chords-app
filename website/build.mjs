@@ -131,7 +131,7 @@ for (const lang of langs)
         url = path(lang, slug),
         canonical = base + url;
       const desc = detail ? detail.pattern + ". " + detail.tip : index ? t.desc[i] : t.intro;
-      const alternate = [...primary, "x-default"].map((l) => [
+      const alternate = [...(detail ? primary : langs), "x-default"].map((l) => [
         l,
         base + path(l === "x-default" ? "uk" : l, slug),
       ]);
@@ -191,7 +191,7 @@ for (const lang of langs)
       const html = `<!doctype html>
 <html lang="${lang}" dir="${rtl(lang) ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title><meta name="description" content="${desc}">
-${live && primary.includes(lang) ? "" : '<meta name="robots" content="noindex">'}
+${live ? "" : '<meta name="robots" content="noindex">'}
 ${env.GOOGLE_SITE_VERIFICATION?.match(/^[\w-]+$/) ? `<meta name="google-site-verification" content="${env.GOOGLE_SITE_VERIFICATION}">` : ""}
 <link rel="canonical" href="${canonical}">
 ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`).join("\n")}
@@ -221,7 +221,7 @@ ${inlineFooter ? "" : footer}</body></html>`;
         mkdirSync(entry, { recursive: true });
         writeFileSync(entry + "index.html", html);
       }
-      if (primary.includes(lang)) map.push(canonical);
+      map.push(canonical);
     }
   }
 if (new Set(map).size !== map.length) throw Error("Duplicate sitemap URL");
