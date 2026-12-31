@@ -14,6 +14,10 @@ control_info = plistlib.loads((control / 'Info.plist').read_bytes())
 assert control_info['CFBundleIdentifier'] == info['CFBundleIdentifier'] + '.RecognitionControl'
 assert control_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
 control_binary = (control / control_info['CFBundleExecutable']).read_bytes()
+# Xcode's simulator debug executable can be a launcher for a companion dylib.
+debug_library = control / (control_info['CFBundleExecutable'] + '.debug.dylib')
+if control_info.get('DTPlatformName') == 'iphonesimulator' and debug_library.is_file():
+    control_binary = debug_library.read_bytes()
 assert b'_notify_get_state' in control_binary, 'Control cannot read the listening indicator'
 for target in (app, control):
     assert b'PickStreaks' in (target / 'Assets.car').read_bytes(), f'Missing pick symbol in {target.name}'
