@@ -65,7 +65,7 @@ jobs:
 
   check-apple:
     needs: select
-    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release'
+    if: needs.select.outputs.mode == 'check' || needs.select.outputs.mode == 'release' || needs.select.outputs.mode == 'ios'
     runs-on: ubuntu-latest
     environment: app-store-signing
     steps:
@@ -77,7 +77,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'PyJWT[crypto]==2.10.1'
       - name: Require iPhone signing credentials before building
-        if: needs.select.outputs.mode == 'release'
+        if: needs.select.outputs.mode == 'release' || needs.select.outputs.mode == 'ios'
         env:
           APPSTORE_CERTIFICATE_BASE64: ${{ secrets.APPSTORE_CERTIFICATE_BASE64 }}
           APPSTORE_CERTIFICATE_PASSWORD: ${{ secrets.APPSTORE_CERTIFICATE_PASSWORD }}
@@ -97,9 +97,9 @@ jobs:
   plan:
     needs: [select, check-play, check-apple]
     if: >-
-      !cancelled() && needs.select.result == 'success' && needs.check-play.result == 'success' &&
+      !cancelled() && needs.select.result == 'success' && (needs.check-play.result == 'success' || (needs.select.outputs.mode == 'ios' && needs.check-play.result == 'skipped')) &&
       ((needs.select.outputs.mode == 'android' && needs.check-apple.result == 'skipped') ||
-       (needs.select.outputs.mode == 'release' && needs.check-apple.result == 'success'))
+       (contains(fromJSON('["ios","release"]'), needs.select.outputs.mode) && needs.check-apple.result == 'success'))
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ needs.select.outputs.mode }}
@@ -117,7 +117,7 @@ jobs:
 
   archive:
     needs: plan
-    if: needs.plan.outputs.mode == 'release'
+    if: "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'ios')"
     uses: ./.github/workflows/ios-application.yml
     with:
       device_ipa: true
@@ -126,6 +126,7 @@ jobs:
 
   sign-iphone:
     needs: [plan, archive]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.archive.result == 'success'"
     runs-on: macos-15-intel
     timeout-minutes: 40
     environment: app-store-signing
@@ -162,7 +163,7 @@ jobs:
 
   android:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'ios' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: google-play-signing
@@ -279,7 +280,10 @@ jobs:
 
   apple:
     needs: [plan, android, sign-iphone]
-    if: needs.android.result == 'success' && needs.sign-iphone.result == 'success'
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.sign-iphone.result == 'success' &&
+      ((needs.plan.outputs.mode == 'ios' && needs.android.result == 'skipped') ||
+       (needs.plan.outputs.mode == 'release' && needs.android.result == 'success'))
     runs-on: macos-15
     timeout-minutes: 65
     environment: app-store-signing

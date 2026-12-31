@@ -40,6 +40,12 @@ class StoreTests(unittest.TestCase):
                                        lambda _: events)
         self.assertEqual(mode([label, merged]), "release")
         android = {"event": "labeled", "label": {"name": "release-android"}}
+        ios = {"event": "labeled", "label": {"name": "release-ios"}}
+        self.assertEqual(mode([ios, merged]), "ios")
+        self.assertEqual(mode([ios, label, merged]), "skip")
+        self.assertEqual(mode([ios, android, merged]), "skip")
+        self.assertEqual(mode([ios, check, merged]), "check")
+        self.assertEqual(mode([merged, ios]), "skip")
         self.assertEqual(mode([android, merged]), "android")
         self.assertEqual(mode([android, label, merged]), "skip")
         self.assertEqual(mode([android, check, merged]), "check")
