@@ -1,6 +1,6 @@
 // The app models are emitted before this module is imported by build.mjs.
 import { selectedChordShape } from "./dist/chord-model.js";
-import { guitarTunings, noteNames } from "./dist/tuner-assets/tunings.js";
+import { guitarTunings, noteNames, noteLabel } from "./dist/tuner-assets/tunings.js";
 
 const chords = [
   ["A","D E D","Розмісти три пальці на другому ладу. Не заглуши відкриту першу струну.","Поставь три пальца на втором ладу. Не заглуши открытую первую струну.","Fit three fingertips into fret two. Leave room for the open high E string to ring."],
@@ -62,4 +62,53 @@ export function practice(lang, page) {
       caption:text[isChord ? 4 : 5], exercise:text[6], metro:text[9],
       group:text[isChord ? 7 : 8]};
   });
+}
+
+// Keep the examples in the existing help panels. Links lead to playable presets.
+const examples = {
+  uk: {
+    home: "Налаштуй гітару в [стандартному строї](tuner/standard). Зіграй [Am](chords/am) і [C](chords/c) по чотири удари під [метроном](metronome).",
+    tuner: "У [Drop D](tuner/drop-d) від стандартного строю змінюється лише шоста струна. В [Open D](tuner/open-d) відкриті струни разом утворюють акорд ре мажор. Для соль мажору вибери [Open G](tuner/open-g).",
+    chords: "Порівняй [Am](chords/am) і [C](chords/c). Залиш вказівний палець на першому ладу другої струни. Потім додай [G](chords/g) і повернись до Am.",
+    metronome: "Якщо перехід з [Am](chords/am) на [C](chords/c) дається важко, відведи по два такти на кожен акорд.",
+    tabs: "Якщо ноти звучать не так, перевір [стандартний стрій](tuner/standard). У [Drop D](tuner/drop-d) нуль на нижній лінії означає ре замість мі.",
+  },
+  ru: {
+    home: "Настрой гитару в [стандартном строе](tuner/standard). Сыграй [Am](chords/am) и [C](chords/c) по четыре удара под [метроном](metronome).",
+    tuner: "В [Drop D](tuner/drop-d) по сравнению со стандартным строем меняется только шестая струна. В [Open D](tuner/open-d) открытые струны вместе дают аккорд ре мажор. Для соль мажора выбери [Open G](tuner/open-g).",
+    chords: "Сравни [Am](chords/am) и [C](chords/c). Оставь указательный палец на первом ладу второй струны. Затем добавь [G](chords/g) и вернись к Am.",
+    metronome: "Если переход с [Am](chords/am) на [C](chords/c) даётся тяжело, отведи по два такта на каждый аккорд.",
+    tabs: "Если ноты звучат иначе, проверь [стандартный строй](tuner/standard). В [Drop D](tuner/drop-d) ноль на нижней линии означает ре вместо ми.",
+  },
+  en: {
+    home: "Start in [standard tuning](tuner/standard). Strum [Am](chords/am) and [C](chords/c) for four beats each with the [metronome](metronome).",
+    tuner: "From standard tuning, only the sixth string changes in [Drop D](tuner/drop-d). In [Open D](tuner/open-d), strumming the open strings gives you a D major chord. Try [Open G](tuner/open-g) for G major.",
+    chords: "Compare [Am](chords/am) and [C](chords/c). Keep your index finger on the first fret of the B string. Then add [G](chords/g) and return to Am.",
+    metronome: "If the switch from [Am](chords/am) to [C](chords/c) feels rushed, play each chord for two bars.",
+    tabs: "If the pitches sound off, check [standard tuning](tuner/standard). In [Drop D](tuner/drop-d), a zero on the bottom line means D instead of E.",
+  },
+};
+export function practiceExample(lang, page) {
+  const text = examples[lang]?.[page || "home"];
+  if (!text) return "";
+  return '<p class="example">' + text.replace(/\[([^\]]+)\]\(([a-z/-]+)\)/g,
+    '<a href="/' + lang + '/$2/">$1</a>') + '</p>';
+}
+
+export function tuningComparison(lang, key) {
+  const standard = key === "standard";
+  const from = standard ? "dropD" : "standard";
+  const other = guitarTunings[from];
+  const label = {
+    uk: "Зміни від строю",
+    ru: "Изменения относительно строя",
+    en: "Changes from",
+  }[lang];
+  const changes = guitarTunings[key].notes.flatMap((pitch, i) => {
+    const before = other.notes[i];
+    return before === pitch ? [] : [`${6-i} · ${noteLabel(before)} → ${noteLabel(pitch)}`];
+  });
+  const route = standard ? "drop-d" : "standard";
+  return [`${label} ${other.label}`,
+    `${changes.join(" / ")}<br><a href="/${lang}/tuner/${route}/">${other.label}</a>`];
 }

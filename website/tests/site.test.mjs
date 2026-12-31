@@ -501,3 +501,27 @@ test("fast images and fonts stay within their delivery budgets", () => {
     assert.equal(bytes.toString("ascii",0,4),name.endsWith(".woff2")?"wOF2":"RIFF");
   }
 });
+
+test("practice links stay in the same language and point to canonical pages", () => {
+  const xml = readFileSync("dist/sitemap.xml", "utf8");
+  const entries = [...xml.matchAll(/<url><loc>([^<]+)<\/loc>(?:<lastmod>([^<]+)<\/lastmod>)?<\/url>/g)];
+  const paths = new Set(entries.map(([, url]) => new URL(url).pathname));
+  assert.equal(paths.size, langs.length * 5 + 90);
+  for (const [, url, date] of entries) {
+    const path = new URL(url).pathname;
+    const lang = path.split("/")[1];
+    if (!["uk","ru","en"].includes(lang)) continue;
+    assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+    const main = readFileSync("dist"+path+"index.html","utf8").split("<main>")[1].split("</main>")[0];
+    const section = main.match(/<p class="example">([\s\S]*?)<\/p>/)?.[1] ??
+      main.match(/<section class="wrap guide practice">([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(section, path);
+    const targets = [...section.matchAll(/<a href="([^"]+)"/g)].map(m => m[1]);
+    assert.ok(targets.length, path);
+    for (const target of targets) {
+      assert.ok(target.startsWith("/"+lang+"/") && paths.has(target), path+" to "+target);
+      assert.notEqual(target, path);
+    }
+    if (path.endsWith("/tuner/drop-d/")) assert.ok(section.includes("6 · E2 → D2"));
+  }
+});

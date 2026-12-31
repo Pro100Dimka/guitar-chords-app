@@ -962,3 +962,6 @@ html[dir="rtl"] :is(.instrument, .metro, .chords, .tab) { direction: ltr; }
     .row a:hover .ico { transform: translate(2px,-2px); }
   }
 }
+
+main .example a { color: var(--gold); text-decoration: underline; text-underline-offset: .2em; }
+.inner > .practice strong a { min-width: 0; padding: 0 5px; border: 0; text-decoration: underline; text-underline-offset: .2em; }

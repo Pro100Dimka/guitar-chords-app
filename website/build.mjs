@@ -98,7 +98,7 @@ function asset(path) {
   }
   return assets.get(path);
 }
-const { practice } = await import("./build-practice.mjs");
+const { practice, practiceExample, tuningComparison } = await import("./build-practice.mjs");
 const toolAssets = ["tuner", "metro/metronome", "chords", "score/tabs"].map(name =>
   `<link rel="stylesheet" href="${asset("/"+name+".css")}"><script type="module" src="${asset("/"+name+".js")}"></script>`);
 function showcase(t) {
@@ -121,6 +121,8 @@ function showcase(t) {
   </section>`;
 }
 const map = [];
+// Only record substantial content edits. Never use the deployment clock.
+const modified = new Map();
 for (const lang of langs)
   for (const [index, page] of pages.entries()) {
     const collection = practice(lang, page);
@@ -137,17 +139,23 @@ for (const lang of langs)
       ]);
       const title = detail?.title ?? t.title[index];
       const heading = detail?.heading ?? t.heads[i];
-      const disclosure = ([q, a]) => `<details><summary>${q}${icon("plus")}</summary><p>${a}</p></details>`;
+      const exampleLinks = detail ? "" : practiceExample(lang, page);
+      const disclosure = ([q, a], position) => `<details><summary>${q}${icon("plus")}</summary><p>${a}</p>${position === 0 ? exampleLinks : ""}</details>`;
       const tip = index && t.toolFaq ? disclosure(t.toolFaq[i]) : "";
       const inlineFooter = Boolean(index);
+      const progression = detail?.sequence.map(key => {
+        const target = collection.find(item => item.key === key);
+        if (!target || target === detail) return key;
+        return `<a href="${path(lang,target.route)}" aria-label="${target.heading}">${key}</a>`;
+      }).join(icon("right"));
       const exercise = detail ? `<section class="wrap guide practice">
         <h2>${detail.instruction}</h2><p>${detail.caption}</p><strong dir="ltr">${detail.pattern}</strong>
-        ${detail.sequence.length ? `<p>${detail.exercise}</p><strong dir="ltr">${detail.sequence.join(icon("right"))}</strong><p><a href="${path(lang,"metronome")}">${detail.metro} ${icon("arrow")}</a></p>` : ""}
-        ${tip}
+        ${detail.sequence.length ? `<p>${detail.exercise}</p><strong dir="ltr">${progression}</strong><p><a href="${path(lang,"metronome")}">${detail.metro} ${icon("arrow")}</a></p>` : ""}
+        ${page === "tuner" ? disclosure(tuningComparison(lang, detail.key)) : ""}${tip}
       </section>` : "";
       const guide = !index || detail ? "" : `<section class="wrap guide tool-help">
         ${page === "tuner" ? `<div class="privacy-note">${icon("shield")}${t.mic[7]}</div>` : ""}
-        <details><summary>${t.help[i][0]}${icon("plus")}</summary><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p></details>${tip}
+        <details><summary>${t.help[i][0]}${icon("plus")}</summary><p>${t.help[i][1]}</p><p>${t.help[i][2]}</p>${exampleLinks}</details>${tip}
       </section>`;
       const navigation = t.nav.map((name, j) => {
         const href = path(lang, pages[j + 1]);
@@ -223,6 +231,7 @@ ${inlineFooter ? "" : footer}</body></html>`;
         writeFileSync(entry + "index.html", html);
       }
       map.push(canonical);
+      if (exampleLinks || detail) modified.set(canonical, "2026-12-31");
     }
   }
 if (new Set(map).size !== map.length) throw Error("Duplicate sitemap URL");
@@ -230,7 +239,9 @@ if (new Set(map).size !== map.length) throw Error("Duplicate sitemap URL");
 writeFileSync(
   "dist/sitemap.xml",
   '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-    map.map(url => '<url><loc>' + url.replaceAll('&', '&amp;') + '</loc></url>').join('\n') +
+    map.map(url => '<url><loc>' + url.replaceAll('&', '&amp;') + '</loc>' +
+      (modified.has(url) ? '<lastmod>' + modified.get(url) + '</lastmod>' : '') +
+      '</url>').join('\n') +
     '\n</urlset>\n',
 );
 writeFileSync("dist/sitemap.txt", map.join("\n") + "\n");
