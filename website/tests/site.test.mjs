@@ -40,6 +40,8 @@ test("all translated static pages and internal links", () => {
       CF_PAGES_BRANCH: "",
     },
   });
+  assert.equal(readFileSync("dist/robots.txt", "utf8"),
+    "User-agent: *\nAllow: /\nDisallow: /_metrics/\nSitemap: https://example.org/sitemap.xml\n");
   const sitemap = readFileSync("dist/sitemap.xml", "utf8");
   const entries = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(m => m[1]);
   assert.equal(entries.length, langs.length * 5 + 90);

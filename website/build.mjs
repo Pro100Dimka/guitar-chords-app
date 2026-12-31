@@ -236,7 +236,7 @@ writeFileSync(
 writeFileSync("dist/sitemap.txt", map.join("\n") + "\n");
 writeFileSync(
   "dist/robots.txt",
-  "User-agent: *\nAllow: /\nSitemap: " + base + "/sitemap.xml\n",
+  "User-agent: *\nAllow: /\nDisallow: /_metrics/\nSitemap: " + base + "/sitemap.xml\n",
 );
 writeFileSync(
   "dist/404.html",
