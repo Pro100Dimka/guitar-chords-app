@@ -24,6 +24,10 @@ RCT_EXTERN_METHOD(recognizeFile:(NSString *)uri resolver:(RCTPromiseResolveBlock
 RCT_EXTERN_METHOD(cancel:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 @end
 
+@interface RCT_EXTERN_MODULE(FreeTuneReview, NSObject)
+RCT_EXTERN_METHOD(songSaved)
+@end
+
 @interface RCT_EXTERN_MODULE(ScreenOrientation, NSObject)
 RCT_EXTERN_METHOD(setPortrait:(BOOL)enabled)
 @end
