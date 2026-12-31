@@ -193,6 +193,7 @@ for (const lang of langs)
 <title>${title}</title><meta name="description" content="${desc}">
 ${live ? "" : '<meta name="robots" content="noindex">'}
 ${env.GOOGLE_SITE_VERIFICATION?.match(/^[\w-]+$/) ? `<meta name="google-site-verification" content="${env.GOOGLE_SITE_VERIFICATION}">` : ""}
+<meta name="apple-itunes-app" content="app-id=6842575466">
 <link rel="canonical" href="${canonical}">
 ${alternate.map(([l, h]) => `<link rel="alternate" hreflang="${l}" href="${h}">`).join("\n")}
 <meta property="og:type" content="website"><meta property="og:title" content="${title}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${canonical}"><meta property="og:image" content="${base}/icon.png">

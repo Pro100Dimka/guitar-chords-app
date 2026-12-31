@@ -444,6 +444,7 @@ test("campaign links lead to FreeTune in both stores for every language and tool
   assert.ok(languages.length >= 80);
   for (const lang of languages) for (const slug of ["", "tuner/", "metronome/", "chords/", "tabs/"]) {
     const html = readFileSync("dist/" + lang + "/" + slug + "index.html", "utf8");
+    assert.equal((html.match(/<meta name="apple-itunes-app" content="app-id=6842575466">/g) ?? []).length, 1);
     const links = [...html.matchAll(/href="([^"]+)" data-store="(ios|android)"/g)];
     if (slug) assert.equal(links.length, 2, lang + "/" + slug);
     assert.equal(new Set(links.map(m => m[2])).size, 2);
