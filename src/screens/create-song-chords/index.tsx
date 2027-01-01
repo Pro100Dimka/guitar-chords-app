@@ -424,7 +424,10 @@ const CreateChordSong: React.FC<ICreateChordSongProps> = memo(
           replace: (...args) =>
             finish(() => {
               navigation.replace(...args);
-              if (Platform.OS === "ios" && !example)
+              if (
+                !example &&
+                (Platform.OS === "ios" || Platform.OS === "android")
+              )
                 NativeModules.FreeTuneReview?.songSaved?.();
             })
         },

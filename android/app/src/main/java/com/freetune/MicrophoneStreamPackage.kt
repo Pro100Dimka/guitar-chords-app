@@ -10,7 +10,8 @@ class MicrophoneStreamPackage : ReactPackage {
 
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(MicrophoneStreamModule(reactContext), PerformanceAudio(reactContext), InstrumentMixer(reactContext),
-            SongRecognitionModule(reactContext), OfflineChordAnalysisModule(reactContext), ScreenOrientation(reactContext), ModalUpload(reactContext))
+            SongRecognitionModule(reactContext), OfflineChordAnalysisModule(reactContext), ScreenOrientation(reactContext), ModalUpload(reactContext),
+            FreeTuneReview(reactContext))
     }
 
     override fun createViewManagers(
